@@ -1,6 +1,5 @@
 """将登记范围映射成冻结的任务→子集→原集；准备错误保留为阻断，不用子集名字当任务键。"""
 
-import re
 from collections import defaultdict
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -13,6 +12,7 @@ from rdp.jobs.agibot_g2 import _freeze, _patch, _runtime
 from rdp.jobs.agibot_g2._inputs import snapshot
 from rdp.jobs.agibot_g2._io import diagnostic, metadata
 from rdp.jobs.agibot_g2._plans import Native
+from rdp.jobs.agibot_g2._scope import task as _task
 from rdp.jobs.agibot_g2._stage import Stage, candidate, disambiguate
 from rdp.jobs.agibot_g2.evidence import (
     FrozenEvidence,
@@ -29,15 +29,6 @@ from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.types import JobProgress
 
 
-def _task(path: Path) -> tuple[str, str]:
-    """取原始登记层级及 task_<ID>，不通过拟名或原集号反推归属。"""
-    matches = [i for i, p in enumerate(path.parts) if re.fullmatch(r"task_[0-9]+", p)]
-    if len(matches) != 1:
-        raise ValueError(f"不能唯一定位源任务：{path.name}")
-    i = matches[0]
-    return Path(*path.parts[: i + 1]).as_posix(), Path(*path.parts[i + 1 :]).as_posix()
-
-
 def _format(info: LeRobotInfo) -> None:
     """原工具只处理标准 v2.1 目录；进入 CLI 前固定模板及相机名的单层边界。"""
     if (info.robot_type, info.codebase_version, info.data_path, info.video_path) != (
@@ -47,6 +38,16 @@ def _format(info: LeRobotInfo) -> None:
         "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4",
     ) or any(Path(k).name != k or k in (".", "..") for k in info.features):
         raise ValueError("源不是规范 G2 v2.1 布局")
+
+
+def has_depth(info: LeRobotInfo) -> bool:
+    """以实际视频特征判断深度，预览与编辑共用同一无损约束。"""
+    return any(
+        v.info.get("video.is_depth_map")
+        or v.info.get("is_depth_map")
+        or k.endswith(("_depth", ".depth"))
+        for k, v in info.features.items()
+    )
 
 
 @dataclass
@@ -108,12 +109,7 @@ class Batch:
             sha256(_runtime.raw(result, 64 * 1024 * 1024)).hexdigest(),
         )
         self.materials.append(material)
-        depth = any(
-            v.info.get("video.is_depth_map")
-            or v.info.get("is_depth_map")
-            or k.endswith(("_depth", ".depth"))
-            for k, v in info.features.items()
-        )
+        depth = has_depth(info)
         if depth and (stage.work.depth == "remove" or any(e.before != e.after for e in plans)):
             self.errors[key].append(
                 diagnostic("深度去除不完整或裁剪需要有损重编码，无法满足所选策略")
@@ -123,7 +119,9 @@ class Batch:
         self.plans[key].append(
             SubsetPlan(
                 relative_dir=relative,
-                source_ids=tuple(dict.fromkeys(g.source.source_id for g in groups)),
+                source_ids=tuple(
+                    dict.fromkeys(s.source_id for g in groups for s in (g.source, *g.extra_sources))
+                ),
                 inputs=tuple(g.kind for g in groups),
                 preparation="direct" if material.marker_sha256 is None else "prepared",
                 episodes=plans,
@@ -131,11 +129,16 @@ class Batch:
             )
         )
 
+    def logical_base(self, source: RegisteredSource) -> Path:
+        """已登记文件的组件和归档相对于其父目录；目录源保留自身的登记坐标。"""
+        logical = source.logical_path
+        if logical is None:
+            logical = source.resolved_path.relative_to(self.roots[source.storage_root])
+        return logical if source.resolved_path.is_dir() else logical.parent
+
     def group(self, group: InputGroup) -> None:
         """从 extract 的真实输出布局恢复原层级，不把准备槽名写入血缘。"""
-        base = group.source.resolved_path
-        base = base if base.is_dir() else base.parent
-        relative = base.relative_to(self.roots[group.source.storage_root])
+        relative = self.logical_base(group.source)
         key = ""
         # 归档本身可在任务之上，解压后才有 task_<ID>。
         with suppress(ValueError):
@@ -190,12 +193,7 @@ class Batch:
         for problem in errors:
             fields = {entry.key: entry.value for entry in problem.objects}
             source = sources[fields["source_id"]]
-            base = (
-                source.resolved_path
-                if source.resolved_path.is_dir()
-                else source.resolved_path.parent
-            )
-            scope = base.relative_to(self.roots[source.storage_root]) / fields["relative"]
+            scope = self.logical_base(source) / fields["relative"]
             try:
                 key, _ = _task(scope)
                 keys = {key}
@@ -262,7 +260,7 @@ def build(
     context: ExecutionContext, deps: ConversionDependencies, params: PreviewJob
 ) -> tuple[FrozenEvidence, dict[str, bytes], ToolIdentity]:
     """预览开始和结束核对同一登记范围，最后一次性封存。"""
-    src = _runtime.sources(params.dataset_id, deps)
+    src = _runtime.sources(params.dataset_id, deps, params.task_keys)
     work = _runtime.workspace(
         deps, src, context.job_id, params.depth, context.reporter.check_cancelled
     )
@@ -281,12 +279,14 @@ def build(
     batch.blocked_inputs(src, discovery.blocked)
     tasks = batch.tasks()
     if before != tuple(
-        (s, snapshot(s.resolved_path)) for s in _runtime.sources(params.dataset_id, deps)
+        (s, snapshot(s.resolved_path))
+        for s in _runtime.sources(params.dataset_id, deps, params.task_keys)
     ) or (model, tool) != _runtime.recipe(deps):
         raise ValueError("预览期间登记、输入或工具发生变化")
     view = FrozenReport(
         preview_id=str(context.job_id),
         dataset_id=params.dataset_id,
+        selected_task_keys=params.task_keys,
         source_scope=tuple(
             (s.source_id, str(s.registered_path.relative_to(batch.roots[s.storage_root])))
             for s in src

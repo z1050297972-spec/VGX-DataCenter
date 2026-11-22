@@ -6,13 +6,26 @@ from sqlalchemy.orm import Session
 
 from rdp.accounts.types import Role
 from rdp.infra.db.connection import session_scope
-from rdp.infra.diagnostics import ConflictError, DefectError, DiagnosticCategory, InputError
+from rdp.infra.diagnostics import (
+    ConflictError,
+    DefectError,
+    DiagnosticCategory,
+    ExternalError,
+    InputError,
+)
 from rdp.jobs._followups import enqueue_followup
-from rdp.jobs.agibot_g2 import _build, _runtime, _store, _task
+from rdp.jobs.agibot_g2 import _build, _edit, _freeze, _runtime, _store, _task
 from rdp.jobs.agibot_g2._io import diagnostic
 from rdp.jobs.agibot_g2._stage import managed
-from rdp.jobs.agibot_g2.evidence import FrozenEvidence
-from rdp.jobs.agibot_g2.report import Confirmation, PreviewJob, ReportJob, TaskJob, TaskResult
+from rdp.jobs.agibot_g2.evidence import FrozenEvidence, Workspace
+from rdp.jobs.agibot_g2.report import (
+    Confirmation,
+    EditJob,
+    PreviewJob,
+    ReportJob,
+    TaskJob,
+    TaskResult,
+)
 from rdp.jobs.agibot_g2.validation import revalidate
 from rdp.jobs.conversion.job import ConversionDependencies
 from rdp.jobs.execution import ExecutionContext
@@ -25,11 +38,11 @@ def preview(context: ExecutionContext, deps: ConversionDependencies) -> FrozenEv
     """从登记数据集制作完整 G2 实际预览与服务端证据。
 
     Args:
-        context: worker 预览作业；载荷仅含数据集定位和显式深度，支持取消。
+        context: worker 预览作业；载荷包含数据集、深度与可选登记任务范围，支持取消。
         deps: worker 的登记工具、根、数据库与空间预检依赖，无可写登记根则不运行。
 
     Returns:
-        新版 G2 信封；遍历全部任务/子集，以 info 和真实 verify --result 生成每集计划；
+        新版 G2 信封；遍历所选范围全部任务/子集，以 info 和真实 verify --result 生成每集计划；
         严格匹配原生 schema_version=2、tool_version、config_sha256、首尾规则和全部原集；
         仅从 delete_ranges 计算切除，按源时间轴换算秒数，安全缓冲、事件保护、最低剩余帧沿用登记规则。
         不能生成完整计划的任务带原因阻断，不从 raw_runs/visual_runs 推导删除。
@@ -45,7 +58,7 @@ def preview(context: ExecutionContext, deps: ConversionDependencies) -> FrozenEv
         对 keep 且需重编码深度又无法保证无损的任务标阻断，绝不改策略。
 
     Time Semantics:
-        准备时只发布进度；比较前后输入快照、校验报告与图片后一次冻结，之后不可增补区间。
+        准备时只发布进度；比较前后输入快照、校验报告与图片后一次冻结，确认前可通过编辑作业发布新版。
     """
     if not isinstance(context.parameters, PreviewJob):
         raise InputError((diagnostic("不是受管预览参数"),))
@@ -178,7 +191,7 @@ def job_definitions(
         ingest: worker 入库依赖，Web 为 None，不能凭 HTTP 参数启用。
 
     Returns:
-        预览、确认、批次执行及独立子任务四类定义，分别绑定严格参数与 ExecutionContext 回调；
+        预览、区间编辑、确认、批次执行及独立子任务五类定义，分别绑定严格参数与 ExecutionContext 回调；
         登记预览载荷 PreviewJob 与确认/执行载荷 ReportJob，写导航操作沿用 writes_navigation 门禁。
         仅管理员可发起，执行须验证已落库的确认，不能用通用作业入口伪造授权。
 
@@ -217,6 +230,11 @@ def _definitions(
             raise DefectError()
         execute_confirmed(ctx, deps, ingest)
 
+    def run_edit(ctx: ExecutionContext) -> None:
+        if deps is None:
+            raise DefectError()
+        edit_intervals(ctx, deps)
+
     return (
         JobDefinition(
             _store.PREVIEW,
@@ -243,6 +261,14 @@ def _definitions(
             submission_role=Role.ADMINISTRATOR,
             writes_navigation=True,
         ),
+        JobDefinition(
+            _store.EDIT,
+            "World 2026 编辑区间",
+            EditJob,
+            RecoveryMode.INTERRUPT,
+            run_edit,
+            submission_role=Role.ADMINISTRATOR,
+        ),
     )
 
 
@@ -258,10 +284,10 @@ def _recheck(
     value: FrozenEvidence,
     deps: ConversionDependencies,
     intent: Confirmation,
-) -> None:
+) -> Workspace:
     """在确认和执行两个时间点以相同规则重新验证存储和材料。"""
     try:
-        src = _runtime.sources(value.report.dataset_id, deps)
+        src = _runtime.sources(value.report.dataset_id, deps, value.report.selected_task_keys)
         work = _runtime.workspace(
             deps,
             src,
@@ -274,3 +300,59 @@ def _recheck(
             (diagnostic("源登记或挂载已变化", DiagnosticCategory.CONFLICT),)
         ) from error
     revalidate(value, intent, deps, work)
+    return work
+
+
+def edit_intervals(context: ExecutionContext, deps: ConversionDependencies) -> FrozenEvidence:
+    """重验未确认的 G2 报告，按原集替换区间并原子发布新的冻结证据。
+
+    Args:
+        context: 管理员编辑作业；载荷绑定预览编号、当前摘要和非空编辑列表。
+        deps: worker 的数据库、登记存储、工具和规则重验依赖。
+
+    Returns:
+        重新冻结的报告和证据，包含各原集精确保留序列及对应 verify 字节摘要。
+
+    Raises:
+        DefectError: worker 收到不属于编辑作业的参数模型。
+        ConflictError: 摘要、已选源、工具、规则或暂存变化，或另一确认或编辑已生效。
+        InputError: 目标重复或不可执行、闭区间无序重叠或越界、保留帧过少、
+            删除受保护关键帧或需重编码应保留的深度。
+        ExternalError: 无法读写本作业的私有证据。
+
+    Side Effects:
+        在私有暂存生成新版 verify.json，保留原区间已有图片绑定。作业成功事务同时切换
+        全部子集证据与报告投影；任一项失败或作业取消，原摘要与原文件仍可确认和执行。
+
+    Time Semantics:
+        先重验原版身份，发布事务内再次比对摘要和确认状态；数据库写锁不跨文件 I/O。
+    """
+    params = context.parameters
+    if not isinstance(params, EditJob):
+        raise DefectError()
+    with session_scope(deps.engine, read_only=True) as session:
+        item = _store.row(session, params.preview_id)
+        _store.validate(item, params.digest)
+        value = _store.evidence(item)
+    work = _recheck(context, value, deps, params)
+    try:
+        updated = _edit.revise(value, params, work, context.job_id)
+    except (ValueError, KeyError, TypeError) as error:
+        raise InputError((diagnostic(f"区间编辑失败：{error}"),)) from error
+    except OSError as error:
+        raise ExternalError(
+            (diagnostic(f"编辑证据读写失败：{error}", DiagnosticCategory.EXTERNAL),)
+        ) from error
+
+    def publish(session: Session) -> None:
+        # 成功事务使用 BEGIN IMMEDIATE；同一旧摘要上的并发确认、编辑至多一个获准。
+        item = _store.row(session, params.preview_id)
+        _store.validate(item, params.digest)
+        item.report = {
+            **item.report,
+            "projection": updated.report.model_dump(mode="json"),
+            "evidence": _freeze.CODEC.dump_json(updated).decode(),
+        }
+
+    context.save_on_success(publish)
+    return updated

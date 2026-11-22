@@ -1,8 +1,9 @@
 """详情页可见的 G2 报告投影；不导入 worker，不暴露工具输出路径或私有暂存。"""
 
+from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from rdp.infra.diagnostics import Diagnostic
 from rdp.jobs.conversion.check_models import CheckReport
@@ -26,14 +27,86 @@ class Value(BaseModel):
     )
 
 
+def _task_keys(keys: tuple[str, ...]) -> tuple[str, ...]:
+    """拒绝重复、绝对或含上级引用的任务键，任务集合采用稳定顺序。"""
+    if len(set(keys)) != len(keys) or any(
+        not k.strip()
+        or k == "."
+        or PurePosixPath(k).is_absolute()
+        or ".." in k
+        or PurePosixPath(k).as_posix() != k
+        or "\\" in k
+        for k in keys
+    ):
+        raise ValueError("任务键必须是非空、无重复的规范相对路径")
+    return tuple(sorted(keys))
+
+
+# FastAPI 和作业重载传入 JSON 数组；只放宽数组容器，帧号和键仍严格校验。
+type TaskKeys = Annotated[
+    tuple[str, ...], Field(min_length=1, strict=False), AfterValidator(_task_keys)
+]
+type DeleteRange = Annotated[tuple[Count, Count], Field(strict=False)]
+
+
 class PreviewOptions(Value):
-    """详情页唯一的业务输入，不允许默认选择或额外字段。
+    """预览选择；省略任务范围时处理全部登记源。
 
     Attributes:
-        depth: 必填的保留或去除策略；服务端从登记推导所有其他选择。
+        depth: 必填的保留或去除策略。
+        task_keys: 非空且无重复的登记任务相对路径；None 表示全量。
     """
 
     depth: Depth
+    task_keys: TaskKeys | None = None
+
+
+class G2TaskSummary(Value):
+    """数据集规范入口的一项可选任务。
+
+    Attributes:
+        task_key: 可原样提交给预览的相对任务身份。
+        label: 在任务选择器中显示的名字。
+        source_count: 此任务的登记行数，至少一行；每份分卷各算一行。
+        formats: 非空登记格式去重排序后的结果，可为空。
+    """
+
+    task_key: str
+    label: str
+    source_count: int = Field(gt=0)
+    formats: tuple[str, ...]
+
+
+class G2Latest(Value):
+    """同一数据集最近一次预览及其关联作业；编号使用十进制文本。
+
+    Attributes:
+        preview_id: 最近预览，包括尚未冻结或失败的预览；无记录时为空。
+        edit_id: 此预览的最近一次区间编辑作业号，尚未提交时为空。
+        confirmation_id: 此预览的最近确认意向；成功状态须另查作业。
+        execution_id: 此预览已生效确认所授权的执行作业号，尚未生效时为空。
+    """
+
+    preview_id: str | None
+    edit_id: str | None
+    confirmation_id: str | None
+    execution_id: str | None
+
+
+class G2EpisodeIntervalEdit(Value):
+    """替换一个已冻结原集的全部删除区间，以原帧为坐标。
+
+    Attributes:
+        task_key: 可执行任务在冻结报告中的精确相对键。
+        subset_dir: 同一任务的原子集相对目录，根子集用点表示。
+        source_episode: 此子集内的零基原集号。
+        delete_ranges: 严格递增且不重叠的整数闭区间；空数组表示整集保留。
+    """
+
+    task_key: str = Field(min_length=1)
+    subset_dir: str = Field(min_length=1)
+    source_episode: Count
+    delete_ranges: Annotated[tuple[DeleteRange, ...], Field(strict=False)]
 
 
 class Confirmation(Value):
@@ -44,6 +117,29 @@ class Confirmation(Value):
     """
 
     digest: Digest
+
+
+class G2IntervalEdits(Confirmation):
+    """以页面已读摘要为前提，整批替换若干不同原集的删除计划。
+
+    Attributes:
+        digest: 编辑起点的 SHA-256，发布时须仍是当前版本。
+        edits: 至少一个原集；同一目标在一次请求中只允许出现一次。
+    """
+
+    edits: Annotated[tuple[G2EpisodeIntervalEdit, ...], Field(min_length=1, strict=False)]
+
+
+class EditJob(G2IntervalEdits):
+    """管理员提交后持久化的编辑意向。
+
+    Attributes:
+        preview_id: 路径给出的正整数预览作业号。
+        digest: 当前冻结报告摘要。
+        edits: 本次一起生效的原集区间替换。
+    """
+
+    preview_id: int = Field(gt=0)
 
 
 class Interval(Value):
@@ -142,6 +238,7 @@ class FrozenReport(Value):
     Attributes:
         preview_id: 预览作业十进制编号，避免网页整数精度损失。
         dataset_id: 登记数据集身份。
+        selected_task_keys: 本次选定的登记任务键；None 表示全量，兼容旧报告。
         source_scope: 本次全部登记源标识与各自的登记相对范围。
         version: 唯一输出版本 v2.1。
         depth: 预览时的策略。
@@ -152,6 +249,7 @@ class FrozenReport(Value):
 
     preview_id: str
     dataset_id: str
+    selected_task_keys: TaskKeys | None = None
     source_scope: tuple[tuple[str, str], ...]
     version: Literal["v2.1"]
     depth: Depth
@@ -185,7 +283,8 @@ class PreviewJob(PreviewOptions):
 
     Attributes:
         dataset_id: 详情页登记数据集的稳定身份。
-        depth: 唯一用户选择。
+        depth: 显式深度策略。
+        task_keys: 指定任务集合；省略或 None 表示全量。
     """
 
     dataset_id: DatasetId

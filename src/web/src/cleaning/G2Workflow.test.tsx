@@ -60,7 +60,7 @@ const report: Report = {
     },
   ],
 };
-type Mode = "running" | "ready" | "empty" | "expired" | "missing";
+type Mode = "restore" | "running" | "ready" | "empty" | "expired" | "missing";
 function fixtureReport(mode: Mode) {
   const copy = structuredClone(report);
   if (mode === "empty") copy.tasks = [];
@@ -87,6 +87,20 @@ function fixtureReport(mode: Mode) {
   return copy;
 }
 const respond = (data: unknown, status = 200) => Promise.resolve(Response.json(data, { status }));
+function datasetResponse(path: string, mode: Mode) {
+  if (path.endsWith("/g2-tasks"))
+    return respond([
+      { task_key: "task_1", label: "搬运任务", source_count: 2, formats: ["archives"] },
+    ]);
+  if (path.endsWith("/g2-latest"))
+    return respond({
+      preview_id: mode === "restore" ? "71" : null,
+      edit_id: null,
+      confirmation_id: null,
+      execution_id: null,
+    });
+  return undefined;
+}
 function workflowResponse(path: string, mode: Mode) {
   if (path === "/api/jobs/conversion-ingest") return respond({ ...job, job_id: "88" }, 201);
   if (path.endsWith("/datasets/dataset-14/previews")) return respond({ ...job, job_id: "71" }, 201);
@@ -115,7 +129,7 @@ const taskResults = ["blocked", "failed", "awaiting_warning", "ingested"].map((s
   ingest_preview_id: status === "awaiting_warning" ? "79" : null,
   dataset_id: null,
 }));
-function mount(mode: Mode = "ready") {
+function mount(mode: Mode = "ready", override?: (path: string) => Promise<Response> | undefined) {
   const requests: Request[] = [];
   const fallback = datasetFetch([]);
   const page = mountPage(
@@ -127,28 +141,40 @@ function mount(mode: Mode = "ready") {
         return respond({ ...detail, entry: { ...taskEntry, name: "AgiBot World 2026" } });
       if (path.startsWith(base) || path === "/api/jobs/conversion-ingest")
         requests.push(req.clone());
-      return workflowResponse(path, mode) ?? fallback(req);
+      return (
+        override?.(path) ??
+        datasetResponse(path, mode) ??
+        workflowResponse(path, mode) ??
+        fallback(req)
+      );
     },
   );
   return { ...page, requests };
 }
+async function openDrawer() {
+  fireEvent.click(await screen.findByRole("button", { name: "World 2026 清洗与转换" }));
+}
 async function start() {
+  if (!screen.queryByRole("dialog")) await openDrawer();
   fireEvent.click(await screen.findByLabelText("去除深度"));
   fireEvent.click(screen.getByRole("button", { name: "生成整份预览" }));
 }
 it("G1：必须明确深度，提交只含 keep/remove", async () => {
   const page = mount("running");
   try {
+    await openDrawer();
     const submit = await screen.findByRole("button", { name: "生成整份预览" });
     expect(submit).toHaveProperty("disabled", true);
     expect(
-      within(screen.getByRole("group", { name: "深度策略" })).getAllByRole("radio"),
+      within(screen.getByRole("radiogroup", { name: "深度策略" })).getAllByRole("radio"),
     ).toHaveLength(2);
     await start();
     await waitFor(() => {
-      expect(page.requests.length).toBe(1);
+      expect(page.requests.filter((r) => r.method === "POST").length).toBe(1);
     });
-    expect(await page.requests[0]?.json()).toEqual({ depth: "remove" });
+    expect(await page.requests.find((r) => r.method === "POST")?.json()).toEqual({
+      depth: "remove",
+    });
   } finally {
     page.close();
   }
@@ -158,7 +184,8 @@ it("G3/G4：展示完整源集、拟名、区间及保留序列", async () => {
   try {
     await start();
     expect(await screen.findByText("task_1 → 搬运")).toBeTruthy();
-    for (const text of ["sub/data", "原集 3", "[0, 1]", "0 – 0.03 秒", "2, 3"])
+    fireEvent.click(screen.getByText(/原集 3/));
+    for (const text of ["sub/data", "原集 3", "[0, 1]", "0 – 0.03 秒", "2–3（共 2 帧）"])
       expect(screen.getByText(text, { exact: false })).toBeTruthy();
   } finally {
     page.close();
@@ -168,6 +195,7 @@ it("G8：仅使用当前报告图片 URL，缺图明确原因", async () => {
   const page = mount();
   try {
     await start();
+    fireEvent.click(await screen.findByText(/原集 3/));
     expect((await screen.findByRole("img", { name: "六路复核图" })).getAttribute("src")).toBe(
       `${base}/previews/71/${digest}/sheets/image-one`,
     );
@@ -177,6 +205,7 @@ it("G8：仅使用当前报告图片 URL，缺图明确原因", async () => {
   const missing = mount("missing");
   try {
     await start();
+    fireEvent.click(await screen.findByText(/原集 3/));
     expect(await screen.findByText("缺少手腕相机")).toBeTruthy();
     expect(screen.queryByRole("img", { name: "六路复核图" })).toBeNull();
   } finally {
@@ -226,6 +255,132 @@ it("G11/G12：确认只发摘要，独立显示任务的四种结果", async () 
     expect(await page.requests.find((r) => r.url.endsWith("/conversion-ingest"))?.json()).toEqual({
       preview_job_id: "79",
     });
+  } finally {
+    page.close();
+  }
+});
+
+it("指定任务时必须选择登记任务，提交包含 task_keys", async () => {
+  const page = mount("running");
+  try {
+    await openDrawer();
+    fireEvent.click(await screen.findByLabelText("去除深度"));
+    fireEvent.click(screen.getByLabelText("指定任务"));
+    const submit = screen.getByRole("button", { name: "生成整份预览" });
+    expect(submit).toHaveProperty("disabled", true);
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "选择任务" }));
+    fireEvent.click(await screen.findByText("搬运任务 · task_1"));
+    fireEvent.click(submit);
+    await waitFor(() => {
+      expect(page.requests.some((r) => r.method === "POST")).toBe(true);
+    });
+    expect(await page.requests.find((r) => r.method === "POST")?.json()).toEqual({
+      depth: "remove",
+      task_keys: ["task_1"],
+    });
+  } finally {
+    page.close();
+  }
+});
+
+function revisedReport(revision: string) {
+  const revised = fixtureReport("ready");
+  revised.digest = revision;
+  const ep = revised.tasks[0]?.subsets[0]?.episodes[0];
+  if (!ep) throw new Error("缺少原集夹具");
+  Object.assign(ep, { intervals: [], kept: [0, 1, 2, 3], after: 4 });
+  return revised;
+}
+
+it("从最近预览恢复，编辑与重新冻结期间禁确认，确认使用新摘要", async () => {
+  let editing = false,
+    finished = false;
+  const revision = "2".repeat(64);
+  const page = mount("restore", (path) => {
+    if (path.endsWith("/edit-intervals")) {
+      editing = true;
+      return respond({ ...job, job_id: "74" }, 201);
+    }
+    if (path === "/api/jobs/74")
+      return respond({
+        ...job,
+        state: finished ? "completed" : "running",
+        summary: finished ? { outcome: "succeeded" } : null,
+        ended_at: null,
+      });
+    if (path.endsWith("/previews/71") && editing && finished) {
+      return respond(revisedReport(revision));
+    }
+    return undefined;
+  });
+  try {
+    await openDrawer();
+    const summary = await screen.findByText(/原集 3/);
+    expect(summary.closest("details")?.open).toBe(false);
+    fireEvent.click(summary);
+    fireEvent.click(await screen.findByRole("button", { name: "移除区间" }));
+    const confirm = () => screen.getByRole("button", { name: "确认整份报告" });
+    expect(confirm()).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByRole("button", { name: "重置修改" }));
+    expect(confirm()).toHaveProperty("disabled", false);
+    fireEvent.click(screen.getByRole("button", { name: "移除区间" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存区间调整并重新冻结" }));
+    await screen.findByText("正在重新冻结");
+    expect(confirm()).toHaveProperty("disabled", true);
+    const body: unknown = await page.requests
+      .find((r) => r.url.endsWith("/edit-intervals"))
+      ?.json();
+    expect(body).toEqual({
+      digest,
+      edits: [{ task_key: "task_1", subset_dir: "sub/data", source_episode: 3, delete_ranges: [] }],
+    });
+    finished = true;
+    await waitFor(
+      () => {
+        expect(confirm()).toHaveProperty("disabled", false);
+      },
+      { timeout: 5000 },
+    );
+    fireEvent.click(confirm());
+    await waitFor(() => {
+      expect(page.requests.some((r) => r.url.endsWith("/confirm"))).toBe(true);
+    });
+    expect(await page.requests.find((r) => r.url.endsWith("/confirm"))?.json()).toEqual({
+      digest: revision,
+    });
+  } finally {
+    page.close();
+  }
+});
+
+it("抽屉重开时从最新关联恢复确认、执行及逐任务入库结果", async () => {
+  let executed = false;
+  const page = mount("restore", (path) => {
+    if (executed && path.endsWith("/g2-latest"))
+      return respond({
+        preview_id: "71",
+        edit_id: "74",
+        confirmation_id: "72",
+        execution_id: "73",
+      });
+    if (path === "/api/jobs/74")
+      return respond({ ...job, state: "completed", summary: { outcome: "succeeded" } });
+    return undefined;
+  });
+  try {
+    await openDrawer();
+    expect(await screen.findByText("task_1 → 搬运")).toBeTruthy();
+    const drawer = screen.getByRole("dialog");
+    fireEvent.click(within(drawer).getByRole("button", { name: /close|关闭/i }));
+    executed = true;
+    await openDrawer();
+    expect(await screen.findByText("任务3：已入库")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "查看执行作业" })).toHaveProperty(
+      "pathname",
+      "/jobs/73",
+    );
+    expect(screen.getByText("区间编辑作业")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
   } finally {
     page.close();
   }

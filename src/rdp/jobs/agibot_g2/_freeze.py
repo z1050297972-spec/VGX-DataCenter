@@ -10,7 +10,7 @@ from pydantic import TypeAdapter
 from rdp.jobs.agibot_g2._inputs import snapshot
 from rdp.jobs.agibot_g2._plans import Native
 from rdp.jobs.agibot_g2._runtime import raw, recipe, sources
-from rdp.jobs.agibot_g2.evidence import FrozenEvidence, ToolIdentity, Workspace
+from rdp.jobs.agibot_g2.evidence import FrozenEvidence, PreparedSubset, ToolIdentity, Workspace
 from rdp.jobs.conversion.job import ConversionDependencies
 
 CODEC = TypeAdapter(FrozenEvidence)
@@ -19,13 +19,24 @@ CODEC = TypeAdapter(FrozenEvidence)
 def fingerprint(value: FrozenEvidence) -> str:
     """完整私有信封与公开投影共同签入摘要，唯一排除项为摘要自身。"""
     blank = replace(value, report=value.report.model_copy(update={"digest": "0" * 64}))
-    return sha256(CODEC.dump_json(blank)).hexdigest()
+    # 旧全量预览未序列化选择器；仅指定任务时才把新增范围字段签入。
+    exclude = (
+        {"report": {"selected_task_keys"}} if value.report.selected_task_keys is None else None
+    )
+    return sha256(CODEC.dump_json(blank, exclude=exclude)).hexdigest()
 
 
 def folder(work: Workspace, task: str, subset: str) -> Path:
     """不同子集即使有同号原集也不共享任何结果路径。"""
     key = sha256(json.dumps([task, subset], ensure_ascii=False).encode()).hexdigest()
     return work.private_root / "reports" / key
+
+
+def verify_file(dest: Path, subset: PreparedSubset) -> Path:
+    """新版 verify 文件按编辑作业隔离，数据库事务发布前旧版本仍可复验。"""
+    if subset.revision is not None:
+        dest = dest / "edits" / str(subset.revision)
+    return dest / "verify.json"
 
 
 def marker(work: Workspace, root: Path) -> str | None:
@@ -40,7 +51,7 @@ def marker(work: Workspace, root: Path) -> str | None:
 
 def verify(value: FrozenEvidence, work: Workspace, deps: ConversionDependencies) -> None:
     """不能只验证自述摘要：从当前登记、已准备材料和原始 verify 再构造各集精确投影。"""
-    src = sources(value.report.dataset_id, deps)
+    src = sources(value.report.dataset_id, deps, value.report.selected_task_keys)
     if (value.schema, value.report.version, value.report.depth, value.report.preview_id) != (
         "agibot2026.verify/v1",
         "v2.1",
@@ -48,7 +59,15 @@ def verify(value: FrozenEvidence, work: Workspace, deps: ConversionDependencies)
         str(work.preview_id),
     ):
         raise ValueError("协议、版本、深度或预览号变化")
-    if value.inventory != tuple((s, snapshot(s.resolved_path)) for s in src):
+    # 历史源只有实际路径与登记身份；仅原先已记录的逻辑坐标参与比较。
+    current = tuple(
+        (
+            s if old.logical_path is not None else replace(s, logical_path=None),
+            snapshot(s.resolved_path),
+        )
+        for (old, _), s in zip(value.inventory, src, strict=True)
+    )
+    if value.inventory != current:
         raise ValueError("登记源、解析路径、文件集合、大小或纳秒时间戳变化")
     model, tool = recipe(deps)
     images: dict[str, bytes] = {}
@@ -81,10 +100,12 @@ def _verify_subsets(
             or raw(dest / "rules.toml", 1048576) != tool.rules
         ):
             raise ValueError("准备子集、暂存标记或作业规则副本变化")
-        if sha256(raw(dest / "verify.json", 64 * 1024 * 1024)).hexdigest() != s.verify_sha256:
+        if sha256(raw(verify_file(dest, s), 64 * 1024 * 1024)).hexdigest() != s.verify_sha256:
             raise ValueError("原 verify 字节变化")
         if (
-            Native(s.root, dest, tool, images).read()
+            Native(s.root, dest, tool, images).read(
+                verify_file(dest, s), manual=s.revision is not None
+            )
             != expected[s.task_key, s.relative_dir].episodes
         ):
             raise ValueError("原始报告与冻结计划不一致")

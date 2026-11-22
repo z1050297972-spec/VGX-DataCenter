@@ -11,18 +11,20 @@ from sqlalchemy.orm import Session
 
 from rdp.infra.db.validation import invalid_field
 from rdp.infra.diagnostics import ConflictError, DiagnosticCategory
-from rdp.jobs.agibot_g2 import _freeze
+from rdp.jobs.agibot_g2 import _freeze, _scope
 from rdp.jobs.agibot_g2._io import diagnostic
 from rdp.jobs.agibot_g2.evidence import FrozenEvidence, ToolIdentity
-from rdp.jobs.agibot_g2.report import FrozenReport, TaskPlan, TaskResult
+from rdp.jobs.agibot_g2.report import FrozenReport, G2Latest, G2TaskSummary, TaskPlan, TaskResult
 from rdp.jobs.cleaning.records import CleaningPreviewRow
 from rdp.jobs.conversion.check_models import CheckReport
 from rdp.jobs.conversion.ingest_models import APPLY_TYPE
+from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.errors import JobInputError, JobNotFoundError
 from rdp.jobs.models import JobRow
 from rdp.jobs.records import find_job
 
 PREVIEW = "agibot_g2_preview"
+EDIT = "agibot_g2_edit"
 CONFIRM = "agibot_g2_confirm"
 EXECUTE = "agibot_g2_execute"
 TASK = "agibot_g2_task"
@@ -74,7 +76,9 @@ def validate(item: CleaningPreviewRow, digest: str) -> None:
     from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, DiagnosticLevel
 
     view = report(item)
-    if view.digest != digest or item.report.get("execution") is not None:
+    if view.digest != digest or any(
+        item.report.get(k) is not None for k in ("confirmation", "execution")
+    ):
         raise ConflictError(
             (
                 Diagnostic(
@@ -235,4 +239,63 @@ def save(
             report=payload,
             created_at=now,
         )
+    )
+
+
+def task_list(session: Session, dataset_id: str) -> tuple[G2TaskSummary, ...]:
+    """按任务稳定排序并累计规范入口中的登记格式及行数。"""
+    try:
+        rows = _scope.rows(session, dataset_id)
+    except ValueError as error:
+        raise JobNotFoundError(
+            invalid_field("dataset_id", "有规范入口的登记数据集").diagnostics
+        ) from error
+    groups: dict[str, list[str | None]] = {}
+    for entry, relative in rows:
+        if key := _scope.key(relative):
+            groups.setdefault(key, []).append(entry.format)
+    return tuple(
+        G2TaskSummary(
+            task_key=k,
+            label=k.rsplit("/", 1)[-1],
+            source_count=len(formats),
+            formats=tuple(sorted({f for f in formats if f})),
+        )
+        for k, formats in sorted(groups.items())
+    )
+
+
+def latest(session: Session, dataset_id: str) -> G2Latest:
+    """排队中的意向按关联载荷读取，执行号只取报告库中已经授权的值。"""
+    if session.get(DatasetRow, dataset_id) is None:
+        raise JobNotFoundError(invalid_field("dataset_id", "已登记数据集").diagnostics)
+    preview = session.scalar(
+        select(JobRow.job_id)
+        .where(
+            JobRow.type_name == PREVIEW, JobRow.parameters["dataset_id"].as_string() == dataset_id
+        )
+        .order_by(JobRow.job_id.desc())
+        .limit(1)
+    )
+
+    def last(kind: str) -> str | None:
+        if preview is None:
+            return None
+        found = session.scalar(
+            select(JobRow.job_id)
+            .where(
+                JobRow.type_name == kind, JobRow.parameters["preview_id"].as_integer() == preview
+            )
+            .order_by(JobRow.job_id.desc())
+            .limit(1)
+        )
+        return str(found) if found is not None else None
+
+    item = session.get(CleaningPreviewRow, preview) if preview is not None else None
+    execution = item.report.get("execution") if item is not None else None
+    return G2Latest(
+        preview_id=str(preview) if preview is not None else None,
+        edit_id=last(EDIT),
+        confirmation_id=last(CONFIRM),
+        execution_id=str(execution) if execution is not None else None,
     )

@@ -6,15 +6,13 @@ import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
-from sqlalchemy import select
-
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import InputError
+from rdp.jobs.agibot_g2 import _scope
 from rdp.jobs.agibot_g2._io import diagnostic, reader
 from rdp.jobs.agibot_g2.evidence import RegisteredSource, ToolIdentity, Workspace
 from rdp.jobs.agibot_g2.report import Depth
 from rdp.jobs.conversion.job import ConversionDependencies
-from rdp.jobs.datasets.models import DatasetRow, SourceRow
 from rdp.jobs.registry import StorageUse
 from rdp.jobs.storage import check_storage_before_job
 from rdp.tools.registry import load_tool_registry
@@ -31,19 +29,19 @@ def raw(path: Path, limit: int) -> bytes:
     return value
 
 
-def sources(dataset_id: str, deps: ConversionDependencies) -> tuple[RegisteredSource, ...]:
+def sources(
+    dataset_id: str, deps: ConversionDependencies, task_keys: tuple[str, ...] | None = None
+) -> tuple[RegisteredSource, ...]:
     """读取唯一规范入口全部源，必须各自可唯一归属登记根。"""
     result: list[RegisteredSource] = []
     with session_scope(deps.engine, read_only=True) as session:
-        dataset = session.get(DatasetRow, dataset_id)
-        if dataset is None or not dataset.canonical_entry_path:
-            raise ValueError("数据集未登记或无唯一规范入口")
-        rows = session.scalars(
-            select(SourceRow)
-            .where(SourceRow.entry_path == dataset.canonical_entry_path)
-            .order_by(SourceRow.ordinal)
-        )
-        for row in rows:
+        rows = _scope.rows(session, dataset_id)
+        selected = set(task_keys or ())
+        if selected - {_scope.key(relative) for _, relative in rows}:
+            raise ValueError("所选任务未登记")
+        for row, relative in rows:
+            if selected and _scope.key(relative) not in selected:
+                continue
             path = Path(row.direct_path)
             resolved = path.resolve(strict=True)
             roots = [r for r in deps.roots if resolved.is_relative_to(r.path.resolve())]
@@ -53,7 +51,15 @@ def sources(dataset_id: str, deps: ConversionDependencies) -> tuple[RegisteredSo
                 or row.storage_root_name not in (None, roots[0].name)
             ):
                 raise ValueError("登记源与存储根不匹配")
-            result.append(RegisteredSource(row.source_id, roots[0].name, path, resolved))
+            result.append(
+                RegisteredSource(
+                    row.source_id,
+                    roots[0].name,
+                    path,
+                    resolved,
+                    Path(relative) if relative is not None else resolved.relative_to(roots[0].path),
+                )
+            )
     if not result or len({s.source_id for s in result}) != len(result):
         raise ValueError("源集合为空或重复")
     return tuple(result)

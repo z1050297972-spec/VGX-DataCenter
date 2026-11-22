@@ -3,6 +3,8 @@
 import hashlib
 import json
 import shutil
+import tarfile
+import zlib
 from collections import Counter
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -18,10 +20,10 @@ from rdp.infra.diagnostics import (
     ExternalError,
     InputError,
 )
-from rdp.jobs.agibot_g2._inputs import inventory, snapshot
+from rdp.jobs.agibot_g2._inputs import recheck_group, snapshot
 from rdp.jobs.agibot_g2._io import diagnostic, reader
 from rdp.jobs.agibot_g2.adapter import Operation
-from rdp.jobs.agibot_g2.evidence import InputGroup, RegisteredSource, ToolIdentity, Workspace
+from rdp.jobs.agibot_g2.evidence import InputGroup, ToolIdentity, Workspace
 from rdp.jobs.conversion._process import run_bounded
 from rdp.jobs.downloads._ingest_receipt import atomic_json
 from rdp.jobs.execution import ExecutionContext
@@ -128,18 +130,17 @@ def _fresh(group: InputGroup, stage: Stage, slot: Path) -> None:
         _copy(group, dest)
     else:
         view = slot / "archives"
-        _copy(group, view)
-        # 解压器看到的正是此处重新校验的流，不能用另一份不完整归档或夹带邻居。
-        groups, errors = inventory(RegisteredSource("view", "private", view, view))
-        if len(groups) != 1 or errors or groups[0].kind != group.kind:
-            raise _conflict("归档工作副本无法通过完整性重验")
+        view.mkdir()  # 宿主仅创建空挂载点，归档字节只由受管解压器读取。
         stage.invoke("extract", {"source": str(view), "output": str(dest)})
     roots = _roots(dest)
     if not roots:
         raise ValueError("准备后没有 v2.1 子集")
     if stage.work.depth == "remove":
         for root in roots:
-            if root.name == "lite_depth_patch" and not (root / "data").exists():
+            if not (root / "data").exists() and (
+                root.name == "lite_depth_patch"
+                or group.source.resolved_path.parent.name == "lite_depth_patch"
+            ):
                 continue  # 独立补包需与另一个源的 lite 一起校验。
             stage.invoke("depth", {"source": str(root)})
 
@@ -165,19 +166,19 @@ def _receipt(slot: Path, identity: str) -> str:
 def prepare(group: InputGroup, stage: Stage) -> tuple[Path, ...]:
     """只复用完全匹配的标记，失败作业不得重用外部工具的局部完成戳。"""
     source = group.source.resolved_path
-    stage.guard(source)
-    if (
-        not any(source.is_relative_to(r) for r in stage.work.readonly_roots)
-        or group.source.registered_path.resolve() != source
-    ):
-        raise _conflict("源登记或路径解析变化")
+    for member in (group.source, *group.extra_sources):
+        path = member.resolved_path
+        stage.guard(path)
+        if (
+            not any(path.is_relative_to(r) for r in stage.work.readonly_roots)
+            or member.registered_path.resolve() != path
+        ):
+            raise _conflict("源登记或路径解析变化")
     identity = _identity(group, stage)
     key = hashlib.sha256(json.dumps([group.source.source_id, group.relative]).encode()).hexdigest()
     slot = stage.work.private_root / f"input-{key}"
     marker = slot / "complete.json"
-    groups, _ = inventory(group.source)
-    if group not in groups:
-        raise _conflict("登记输入集合或文件元数据变化")
+    _recheck(group)
     if group.kind == "extracted" and stage.work.depth == "keep":
         return (source / group.relative,)
     if slot.exists():
@@ -191,10 +192,17 @@ def prepare(group: InputGroup, stage: Stage) -> tuple[Path, ...]:
     else:
         slot.mkdir(mode=0o700)
         _fresh(group, stage, slot)
-        if group not in inventory(group.source)[0]:
-            raise _conflict("准备期间源文件发生变化")
+        _recheck(group)
         atomic_json(marker, _receipt(slot, identity))
     return _roots(slot / "data")
+
+
+def _recheck(group: InputGroup) -> None:
+    """准备期间输入失配属于版本冲突，禁止复用旧槽。"""
+    try:
+        recheck_group(group)
+    except (ValueError, OSError, EOFError, zlib.error, tarfile.TarError) as error:
+        raise _conflict(str(error)) from error
 
 
 def _tasks(file: Path) -> set[str]:
