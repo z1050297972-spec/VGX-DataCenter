@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from rdp.accounts.types import Role
@@ -14,7 +15,8 @@ from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError
 from rdp.jobs.agibot_alpha import _host
 from rdp.jobs.agibot_alpha.worker import preview_alpha
-from rdp.jobs.agibot_workflow import _identity, _record
+from rdp.jobs.agibot_workflow import _identity, _publication, _record
+from rdp.jobs.agibot_workflow.edits import EditIntervalsBody, TaskSelection, refreeze_intervals
 from rdp.jobs.agibot_workflow.freeze import ReportRef, revalidate_report
 from rdp.jobs.agibot_workflow.report import DepthPolicy, TaskPlan, WorkflowReport
 from rdp.jobs.cleaning.records import CleaningPreviewRow
@@ -37,6 +39,7 @@ class Preview(_Parameters):
 
     dataset_id: str = Field(min_length=1)
     depth: DepthPolicy
+    task_ids: TaskSelection | None = None
 
 
 class Confirm(_Parameters):
@@ -44,6 +47,12 @@ class Confirm(_Parameters):
 
     preview_job_id: int = Field(ge=1)
     report_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class Edit(EditIntervalsBody):
+    """在整份预览上替换指定原集的裁剪。"""
+
+    preview_job_id: int = Field(ge=1)
 
 
 class Child(Confirm):
@@ -61,10 +70,16 @@ def _execute(deps: ConversionDependencies | None, context: ExecutionContext) -> 
     if deps is None:
         raise DefectError()
     p = context.parameters
+    if isinstance(p, Edit) or (isinstance(p, Confirm) and not isinstance(p, Child)):
+        # 短写事务只登记作业归属；昂贵的重验、规划及外部进程均不占 SQLite 写锁。
+        with session_scope(deps.engine) as session:
+            _record.reserve(session, p.preview_job_id, p.report_sha256, context.job_id)
     if isinstance(p, Preview):
         with session_scope(deps.engine, read_only=True) as session:
-            scope = _identity.scope(session, p.dataset_id, deps)
-        preview_alpha(deps, context, scope, p.depth)
+            scope = _identity.scope(session, p.dataset_id, deps, p.task_ids)
+        preview_alpha(deps, context, scope, p.depth, p.task_ids)
+    elif isinstance(p, Edit):
+        refreeze_intervals(deps, context, ReportRef(p.preview_job_id, p.report_sha256), p.edits)
     elif isinstance(p, Child):
         _child(deps, context, p)
     elif isinstance(p, Confirm):
@@ -78,7 +93,6 @@ def _execute(deps: ConversionDependencies | None, context: ExecutionContext) -> 
                 deps, context, report.source, report.depth, _identity.base(deps, ref.preview_job_id)
             )
         )
-        revalidate_report(deps, ref, report.source, "confirm")
         execute_confirmed(deps, context, ref)
     else:
         raise DefectError()
@@ -98,6 +112,7 @@ def definitions(deps: ConversionDependencies | None) -> tuple[JobDefinition, ...
         for key, name, model in (
             (_record.PREVIEW, "AgiBot 工作流预览", Preview),
             (_record.CONFIRM, "AgiBot 整份确认", Confirm),
+            (_record.EDIT, "AgiBot 区间调整", Edit),
             (_record.CHILD, "AgiBot 任务转换", Child),
         )
     )
@@ -110,6 +125,8 @@ def enqueue(session: Session, run: _host.Run, ref: ReportRef, report: WorkflowRe
     row = session.get(CleaningPreviewRow, ref.preview_job_id)
     if row is None:
         raise DefectError()
+    if row.report["sha256"] != ref.report_sha256:
+        raise nav_conflict_error("ALPHA_CONFIRM", "编辑已更新报告，请刷新后确认")
     if "children" in row.report:
         return
     definition = definitions(run.deps)[-1]
@@ -128,7 +145,14 @@ def enqueue(session: Session, run: _host.Run, ref: ReportRef, report: WorkflowRe
             children[task.task_id] = enqueue_system(
                 session, definition, p, run.context.clock.now()
             ).job_id
-    row.report = {**row.report, "children": children}
+
+    # SQLite 是提交点。事务回滚时 pending 不授权执行，Web 永远只读 SQLite。
+    def publish(_: Session) -> None:
+        with _publication.locked(run.base):
+            _publication.finish_confirmation(run.base, ref.report_sha256)
+
+    event.listen(session, "after_commit", publish, once=True)
+    row.report = {**row.report, "children": children, "confirmed": ref.report_sha256}
 
 
 def _child(deps: ConversionDependencies, ctx: ExecutionContext, p: Child) -> None:
@@ -165,16 +189,18 @@ def _child(deps: ConversionDependencies, ctx: ExecutionContext, p: Child) -> Non
     output = stage / "out"
     product.rename(output)
     run.invoke("verify", stage / "verify", plan=str(plan), output=str(output))
-    _finish(run, task, ref, output)
+    _finish(run, task, ref, output, report)
 
 
-def _finish(run: _host.Run, task: TaskPlan, ref: ReportRef, output: Path) -> None:
+def _finish(
+    run: _host.Run, task: TaskPlan, ref: ReportRef, output: Path, report: WorkflowReport
+) -> None:
     """把逐帧核验结果、源与配置身份绑定到供入库读取的回执。"""
     info = json.loads((output / "meta/info.json").read_bytes())
     tool = _identity.tool(run.deps)
     if tool.manifest is None:
         raise DefectError()
-    product_digest, _ = _identity.manifest({"out": output})
+    product_digest, _ = _identity.manifest({"out": output}, legacy=report.manifest_version == 1)
     sources = _identity.paths(run.deps, run.source)
     receipt = {
         "job_id": run.context.job_id,

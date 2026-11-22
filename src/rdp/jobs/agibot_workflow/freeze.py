@@ -1,15 +1,12 @@
 """管理服务端冻结身份：先封存实际报告与计划，再确认，执行前独立重验。"""
 
 import hashlib
-import os
-import tempfile
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 from rdp.infra.db.connection import session_scope
-from rdp.jobs.agibot_workflow import _identity, _record
+from rdp.jobs.agibot_workflow import _identity, _publication, _record
 from rdp.jobs.agibot_workflow.report import (
     DepthPolicy,
     RegisteredSource,
@@ -132,7 +129,7 @@ def freeze_report(
         ):
             problem = nav_conflict_error("ALPHA_FREEZE", "文件清单不属于本轮预览，请重新预览")
             raise problem
-        _check(deps, report)
+        check_snapshot(deps, report)
         data = _identity.canonical(_record.REPORT.dump_python(report, mode="json"))
         with (base / "report.json").open("xb") as stream:
             stream.write(data)
@@ -154,7 +151,7 @@ def revalidate_report(
         deps: 当前 worker 的登记、存储访问器及数据库，不从确认载荷提供。
         ref: 用户看到的报告引用；执行时来自已持久化的整份确认。
         source: 根据当前登记重新解析的授权源，不接受客户端路径。
-        gate: confirm 核验并记录整份确认；execute 还要求该确认存在。
+        gate: confirm 核验待确认报告；execute 还要求成功事务中的对应确认。
 
     Returns:
         服务端完整报告，仅其中列出的全部可执行任务进入执行队列。
@@ -164,16 +161,26 @@ def revalidate_report(
             包括完整文件集合、准备标记及成员、深度、拟名、工具、配置、规则和原生计划变化。
 
     Side Effects:
-        只读重采当前身份并校验报告字节；确认关口原子记录引用，不改报告、不重算裁剪。
+        重采当前身份并校验报告字节；有中断的编辑时，按已提交的数据库摘要恢复冻结件。
 
     Time Semantics:
         确认时与开始执行前分别重验，排队时间不能延长有效性；冲突必须重新预览。
     """
     try:
-        with session_scope(deps.engine, read_only=True) as session:
-            report, digest = _record.read(session, ref.preview_job_id)
-            current = _identity.scope(session, source.dataset_id, deps)
         base = _identity.base(deps, ref.preview_job_id)
+        with _publication.locked(base):
+            with session_scope(deps.engine, read_only=True) as session:
+                report, digest = _record.read(session, ref.preview_job_id)
+                current = _identity.scope(
+                    session, source.dataset_id, deps, report.selected_task_ids
+                )
+            _publication.recover(base, digest)
+            if gate == "execute":
+                with session_scope(deps.engine, read_only=True) as session:
+                    if not _record.confirmed(session, ref.preview_job_id):
+                        problem = nav_conflict_error("ALPHA_EXPIRED", "缺少数据库确认")
+                        raise problem
+                _publication.finish_confirmation(base, digest)
         if (
             not report.executable_ids
             or source != current
@@ -185,36 +192,58 @@ def revalidate_report(
                 "ALPHA_EXPIRED", "没有可执行任务、范围或报告身份不符，请重新预览"
             )
             raise problem
-        _check(deps, report)
-        mark = base / "confirmed"
-        if gate == "confirm" and not mark.exists():
-            # 先完成写入再原子建立链接，并发确认只能看到同一份完整摘要。
-            with tempfile.NamedTemporaryFile(dir=base) as prepared:
-                prepared.write(digest.encode("ascii"))
-                prepared.flush()
-                with suppress(FileExistsError):
-                    os.link(prepared.name, mark)
-
-        if mark.is_symlink() or mark.read_text(encoding="ascii") != digest:
-            problem = nav_conflict_error("ALPHA_EXPIRED", "缺少同一报告的确认，请重新预览")
-            raise problem
+        check_snapshot(deps, report)
         return report
     except (OSError, ValueError, KeyError) as error:
         problem = nav_conflict_error("ALPHA_EXPIRED", f"{error}，请重新预览")
         raise problem from error
 
 
-def _roots(deps: ConversionDependencies, report: WorkflowReport) -> dict[str, Path]:
-    """重建覆盖全部输入与准备件的具名清单范围。"""
+def snapshot_roots(deps: ConversionDependencies, report: WorkflowReport) -> dict[str, Path]:
+    """重建覆盖全部输入与准备件的具名清单范围。
+
+    Args:
+        deps: worker 的登记、数据库与存储依赖。
+        report: 待重验的冻结预览报告。
+
+    Returns:
+        登记源、准备区、配置与计划的绝对路径。
+
+    Raises:
+        ConflictError: 暂存路径越界或含链接。
+
+    Side Effects:
+        无，只读登记和冻结数据。
+
+    Time Semantics:
+        针对本次核验时的实际输入。
+    """
     base = _identity.base(deps, int(report.preview_job_id))
     return {
-        **{"source:" + k: v for k, v in _identity.paths(deps, report.source).items()},
+        **_identity.source_roots(deps, report.source),
         **{k: base / k for k in ("recipes", "prepared", "plans")},
     }
 
 
-def _check(deps: ConversionDependencies, report: WorkflowReport) -> None:
-    """从当前登记和磁盘重新采集身份，逐项核对冻结计划。"""
+def check_snapshot(deps: ConversionDependencies, report: WorkflowReport) -> None:
+    """从当前登记和磁盘重新采集身份，逐项核对冻结计划。
+
+    Args:
+        deps: worker 的登记、数据库与存储依赖。
+        report: 待重验的冻结预览报告。
+
+    Returns:
+        无，全部冻结件一致时返回。
+
+    Raises:
+        ValueError: 冻结的配置、工具、文件清单或计划已发生变化。
+
+    Side Effects:
+        无，只读登记和冻结数据。
+
+    Time Semantics:
+        针对本次核验时的实际输入。
+    """
     tool = _identity.tool(deps)
     base = _identity.base(deps, int(report.preview_job_id))
     manifest = tool.manifest
@@ -226,7 +255,9 @@ def _check(deps: ConversionDependencies, report: WorkflowReport) -> None:
     for name, data in _identity.recipes(deps, tool).items():
         if data != (base / "recipes" / name).read_bytes():
             raise ValueError("登记配置或规则变化")
-    digest, _ = _identity.manifest(_roots(deps, report))
+    digest, _ = _identity.manifest(
+        snapshot_roots(deps, report), legacy=report.manifest_version == 1
+    )
     if digest != report.input_sha256 or _identity.file_digest(base / "manifest.jsonl") != digest:
         raise ValueError("源、暂存、配置或计划身份变化")
     executable = tuple(t.task_id for t in report.tasks if t.native_plan_sha256 and not t.blockers)

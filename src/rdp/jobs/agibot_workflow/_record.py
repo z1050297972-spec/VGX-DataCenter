@@ -17,6 +17,7 @@ from rdp.jobs.records import find_job
 from rdp.jobs.types import JobState
 
 PREVIEW = "agibot_workflow_preview"
+EDIT = "agibot_workflow_edit"
 CONFIRM = "agibot_workflow_confirm"
 CHILD = "convert_agibot_workflow_task"
 REPORT = TypeAdapter(WorkflowReport)
@@ -71,3 +72,30 @@ def children(session: Session, identifier: int) -> dict[str, int]:
     """授权表随确认事务发布，不能用客户端作业参数反推子作业归属。"""
     row = session.get(CleaningPreviewRow, identifier)
     return cast(dict[str, int], row.report.get("children", {})) if row else {}
+
+
+def confirmed(session: Session, identifier: int) -> bool:
+    """确认状态仅由数据库投影提供给 Web；worker 同时核验磁盘标记。"""
+    row = session.get(CleaningPreviewRow, identifier)
+    return row is not None and ("children" in row.report or "confirmed" in row.report)
+
+
+def reserve(session: Session, preview: int, digest: str, job: int) -> None:
+    """同一预览的编辑和确认共用一个操作名额；终态作业的名额可以直接重用。"""
+    _, current = read(session, preview)
+    row = session.get(CleaningPreviewRow, preview)
+    if row is None or current != digest:
+        raise nav_conflict_error("ALPHA_EXPIRED", "冻结报告已变化，请刷新")
+    owner = row.report.get("operation")
+    if (
+        isinstance(owner, int)
+        and owner != job
+        and find_job(session, owner).state
+        in {
+            JobState.QUEUED,
+            JobState.RUNNING,
+            JobState.CANCELLING,
+        }
+    ):
+        raise nav_conflict_error("ALPHA_BUSY", "同一报告正在编辑或确认，请等待作业完成")
+    row.report = {**row.report, "operation": job}

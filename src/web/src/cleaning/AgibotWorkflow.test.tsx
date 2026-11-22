@@ -140,3 +140,202 @@ it.each(["keep", "remove"] as const)(
     }
   },
 );
+
+const workflow = "/api/agibot-workflows";
+const dataset = workflow + "/datasets/dataset-14";
+const fallback = datasetFetch([]);
+
+// 所有调用都经实际详情页和类型化客户端，只替换 HTTP 传输。
+function openAlpha(
+  answer: (request: Request, path: string) => Promise<Response> | Response | undefined,
+) {
+  return mountPage(
+    `/datasets?selected=${encodeURIComponent(taskEntry.entry_path)}`,
+    async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/auth/me") return Response.json(account);
+      if (path === "/api/datasets/detail")
+        return Response.json({
+          ...detail,
+          entry: { ...detail.entry, name: "agibot_world_alpha" },
+          sources: [{ ...detail.sources[0], format: "agibot_native", source_id: "a" }],
+        });
+      if (path === dataset + "/alpha-tasks")
+        return Response.json([
+          {
+            task_id: "327",
+            task_name: "超市取货",
+            source_count: 1,
+            has_native: true,
+            has_archives: false,
+            robot_model: "agibot_g1",
+          },
+          {
+            task_id: "475",
+            task_name: "灵巧手",
+            source_count: 2,
+            has_native: true,
+            has_archives: true,
+            robot_model: "agibot_g1_dexhand",
+          },
+        ]);
+      return answer(request, path) ?? fallback(request);
+    },
+  );
+}
+
+it("指定单个登记任务时发送任务号，准备进度显示实际计数和作业链接", async () => {
+  const sent: Request[] = [];
+  const page = openAlpha((request, path) => {
+    if (path === dataset + "/alpha-latest")
+      return Response.json({ preview_job_id: null, edit_job_id: null, confirm_job_id: null });
+    if (path === dataset + "/preview") {
+      sent.push(request.clone());
+      return Response.json({ ...job, job_id: "42" }, { status: 201 });
+    }
+    if (path === "/api/jobs/42") return Response.json({ ...job, job_id: "42" });
+  });
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "AgiBot 清洗与转换" }));
+    const panel = within(await screen.findByRole("dialog"));
+    expect(await panel.findByRole("button", { name: "全量任务（共 2 个）" })).toBeTruthy();
+    fireEvent.click(panel.getByRole("radio", { name: "去除深度" }));
+    fireEvent.click(panel.getByRole("button", { name: "指定任务" }));
+    expect(panel.getByRole("button", { name: "预览" })).toHaveProperty("disabled", true);
+    fireEvent.mouseDown(panel.getByRole("combobox", { name: "选择任务" }));
+    fireEvent.click(await screen.findByText("327 · 超市取货 · agibot_g1"));
+    fireEvent.click(panel.getByRole("button", { name: "预览" }));
+    await panel.findByText("2 / 4 条");
+    expect(panel.getByRole("link", { name: "查看作业 42" }).getAttribute("href")).toContain(
+      "/jobs/42",
+    );
+    expect(await sent[0]?.json()).toEqual({ depth: "remove", task_ids: ["327"] });
+  } finally {
+    page.close();
+  }
+});
+
+function editedReport(published: boolean, confirmed: boolean): Response {
+  return Response.json({
+    report_sha256: (published ? "b" : "a").repeat(64),
+    confirmed,
+    report: {
+      preview_job_id: "81",
+      version: "v2.1",
+      depth: "remove",
+      source: { sources: [] },
+      executable_ids: ["327"],
+      tasks: [
+        {
+          task_id: "327",
+          task_name: "移动",
+          before_frames: 181,
+          after_frames: published ? 181 : 75,
+          depth_action: "remove",
+          blockers: [],
+          episodes: [
+            {
+              source_episode_id: "1",
+              before_frames: 181,
+              after_frames: published ? 181 : 75,
+              blockers: [],
+              kept_indices: Array.from({ length: published ? 181 : 75 }, (_, i) =>
+                published ? i : i + 106,
+              ),
+              intervals: published
+                ? []
+                : [
+                    {
+                      action: "cut",
+                      first: 0,
+                      last: 105,
+                      start_ns: 0,
+                      end_ns: 3533333299,
+                      reason: "静止",
+                    },
+                  ],
+            },
+          ],
+        },
+      ],
+    },
+  });
+}
+
+it("重开恢复冻结报告，编辑期间禁确认，重新冻结后只提交新摘要", async () => {
+  const bodies: Request[] = [];
+  let published = false;
+  let confirmed = false;
+  let finish = () => {};
+  const completion = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const answer = async (request: Request, path: string) => {
+    if (path === dataset + "/alpha-latest")
+      return Response.json({
+        preview_job_id: "81",
+        edit_job_id: published ? "83" : null,
+        confirm_job_id: confirmed ? "84" : null,
+      });
+    if (["/api/jobs/81", "/api/jobs/84"].includes(path))
+      return Response.json({ ...completedJob, job_id: path.split("/").at(-1) });
+    if (path === workflow + "/81/tasks")
+      return Response.json([{ task_id: "327", status: "ingested", diagnostics: [] }]);
+    if (path === workflow + "/81/edit-intervals") {
+      bodies.push(request.clone());
+      return Response.json({ ...job, job_id: "83" }, { status: 201 });
+    }
+    if (path === "/api/jobs/83") {
+      await completion;
+      published = true;
+      return Response.json({ ...completedJob, job_id: "83" });
+    }
+    if (path === workflow + "/81/confirm") {
+      bodies.push(request.clone());
+      confirmed = true;
+      return Response.json({ ...job, job_id: "84" }, { status: 201 });
+    }
+    if (path === workflow + "/81/report") return editedReport(published, confirmed);
+    return fallback(request);
+  };
+  const page = openAlpha(answer);
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "AgiBot 清洗与转换" }));
+    const panel = within(await screen.findByRole("dialog"));
+    fireEvent.click(await panel.findByText(/原集 1 ·/));
+    expect(await panel.findByText(/106–180（共 75 帧）/)).toBeTruthy();
+    expect(panel.getByText(/0.00 s – 3.53 s · 0 至 3533333299 ns/)).toBeTruthy();
+    fireEvent.click(panel.getByRole("button", { name: "移除" }));
+    expect(panel.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
+    fireEvent.click(panel.getByRole("button", { name: "重置修改" }));
+    expect(panel.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", false);
+    fireEvent.click(panel.getByRole("button", { name: "移除" }));
+    fireEvent.click(panel.getByRole("button", { name: "保存区间调整并重新冻结" }));
+    await waitFor(() => {
+      expect(bodies).toHaveLength(1);
+    });
+    expect(await bodies[0]?.json()).toEqual({
+      report_sha256: "a".repeat(64),
+      edits: [{ task_id: "327", source_episode_id: "1", cut_ranges: [] }],
+    });
+    expect(panel.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
+    finish();
+    await panel.findByText(/原集 1 · 181 → 181/);
+    fireEvent.click(panel.getByRole("button", { name: "确认整份报告" }));
+    await panel.findByText(/已成功入库/);
+    expect(await bodies[1]?.json()).toEqual({ report_sha256: "b".repeat(64) });
+  } finally {
+    finish();
+    page.close();
+  }
+  // 新挂载没有任何本地 Mutation 状态，只靠 latest 恢复已确认任务及其执行结果。
+  const reopened = openAlpha(answer);
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "AgiBot 清洗与转换" }));
+    const panel = within(await screen.findByRole("dialog"));
+    expect(await panel.findByText(/已成功入库/)).toBeTruthy();
+    expect(panel.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
+  } finally {
+    reopened.close();
+  }
+});

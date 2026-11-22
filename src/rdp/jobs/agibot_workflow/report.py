@@ -29,7 +29,7 @@ class SourceScope:
 
     Attributes:
         dataset_id: 登记数据集标识。
-        sources: 本次登记的全部适用数据块及其解析结果，按身份排序，不可由用户筛选。
+        sources: 全量或所选任务对应的已登记数据块及其解析结果，按身份排序。
     """
 
     dataset_id: str
@@ -46,7 +46,7 @@ class FrameInterval:
         last: 从零开始的尾帧，包含，帧数是 last-first+1。
         start_ns: 首帧相对本源集起点的纳秒数，不是裁后播放时间。
         end_ns: 尾帧相对同一起点的纳秒数。
-        reason: 工具给出的区间依据。
+        reason: 原生工具诊断依据或人工调整说明。
     """
 
     action: Literal["cut", "report"]
@@ -133,6 +133,8 @@ class WorkflowReport:
         depth: 用户明确选择的策略。
         version: 固定 v2.1。
         tasks: 全部适用任务的报告，含不可执行原因。
+        manifest_version: 1 表示旧版完整字节清单；2 表示按大小分级的文件身份。
+        selected_task_ids: 预览前指定的登记任务号；缺省或 None 表示全量，兼容旧报告。
         executable_ids: 无阻断且有计划的全部任务；一次确认，不可挑选。
     """
 
@@ -146,3 +148,5 @@ class WorkflowReport:
     version: Literal["v2.1"]
     tasks: tuple[TaskPlan, ...]
     executable_ids: tuple[str, ...]
+    selected_task_ids: tuple[str, ...] | None = None
+    manifest_version: Literal[1, 2] = 1

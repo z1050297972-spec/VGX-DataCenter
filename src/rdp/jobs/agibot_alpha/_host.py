@@ -42,7 +42,7 @@ class Run:
     depth: DepthPolicy
     base: Path
 
-    def invoke(self, phase: str, work: Path, **arguments: str) -> Any:
+    def invoke(self, phase: str, work: Path, **arguments: Any) -> Any:
         """每次调用前重读登记；输入视图只绑定登记的数据块，不暴露相邻任务。"""
         from rdp.jobs.agibot_alpha.worker import AdapterInvocation, adapter_command
 
@@ -114,7 +114,7 @@ def check_storage(run: Run) -> None:
             raise ValueError("源范围与作业暂存重叠")
 
 
-def _episodes(run: Run, native: Any) -> tuple[EpisodePlan, ...]:
+def project_episodes(run: Run, native: Any) -> tuple[EpisodePlan, ...]:
     """合并体检和裁剪计划；保留无可执行计划的原集及其原因。"""
     plans = {ep["episode_id"]: ep for ep in native.get("episodes", [])}
     result: list[EpisodePlan] = []
@@ -131,7 +131,17 @@ def _episodes(run: Run, native: Any) -> tuple[EpisodePlan, ...]:
         ]
         blockers = tuple(diagnostic("alpha.episode", str(p), path=Path(eid)) for p in problems)
         intervals = (
-            tuple(FrameInterval(**item, reason="工具三层静止检查") for item in ep["intervals"])
+            tuple(
+                FrameInterval(
+                    item["action"],
+                    item["first"],
+                    item["last"],
+                    item["start_ns"],
+                    item["end_ns"],
+                    item.get("reason", "工具三层静止检查"),
+                )
+                for item in ep["intervals"]
+            )
             if ep
             else ()
         )
@@ -167,7 +177,7 @@ def plan(run: Run, task: str) -> TaskPlan:
         target = run.base / "plans" / f"{task}.json"
         source.rename(target)
         native = json.loads(target.read_bytes())
-        episodes = _episodes(run, native)
+        episodes = project_episodes(run, native)
         blockers = tuple(d for ep in episodes for d in ep.blockers)
         if native["blocked"] and not blockers:
             blockers = (diagnostic("alpha.skipped", "工具不能为全部集生成计划", path=Path(task)),)
