@@ -300,6 +300,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agibot-workflows/datasets/{dataset_id}/alpha-latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Alpha Latest
+         * @description 从 SQLite 恢复本数据集最近预览及其关联作业。
+         *
+         *     Args:
+         *         session: 登录请求的只读 SQLite 会话。
+         *         dataset_id: 具有规范入口的 Alpha 数据集编号。
+         *
+         *     Returns:
+         *         规范十进制文本作业号；从未提交的阶段返回 None。
+         *
+         *     Raises:
+         *         JobInputError: 指定数据集不存在或不适用。
+         *
+         *     Side Effects:
+         *         无，只读数据库中的作业及其归属。
+         *
+         *     Time Semantics:
+         *         包括尚在队列中的作业，按作业编号确定最新一次提交。
+         */
+        get: operations["read_alpha_latest_api_agibot_workflows_datasets__dataset_id__alpha_latest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agibot-workflows/datasets/{dataset_id}/alpha-tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Alpha Tasks
+         * @description 按已登记的观测路径列出可选任务和来源计数。
+         *
+         *     Args:
+         *         session: 登录请求的只读 SQLite 会话。
+         *         dataset_id: 具有规范入口的 Alpha 数据集编号。
+         *
+         *     Returns:
+         *         去重并按十进制编号排序的任务，尚无逐任务观测登记时为空列表。
+         *
+         *     Raises:
+         *         JobInputError: 指定数据集不存在或不适用。
+         *
+         *     Side Effects:
+         *         无，仅查询 SQLite 的规范入口、来源及任务文档。
+         *
+         *     Time Semantics:
+         *         反映当前索引快照，不探测存储根在线状态。
+         */
+        get: operations["read_alpha_tasks_api_agibot_workflows_datasets__dataset_id__alpha_tasks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agibot-workflows/datasets/{dataset_id}/preview": {
         parameters: {
             query?: never;
@@ -316,7 +388,7 @@ export interface paths {
          *     Args:
          *         context: 已认证管理员的作业提交上下文。
          *         dataset_id: 详情路径的登记标识，由服务端解析全部适用来源。
-         *         body: 唯一业务选项为显式深度策略。
+         *         body: 显式深度策略和可选的任务号清单。
          *
          *     Returns:
          *         已排队的预览作业，不是可确认报告。
@@ -562,6 +634,46 @@ export interface paths {
          *         此次请求检查存库状态；worker 确认时与执行前独立采集实际身份。
          */
         post: operations["submit_confirmation_api_agibot_workflows__preview_job_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agibot-workflows/{preview_job_id}/edit-intervals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Interval Edits
+         * @description 对未确认的完整报告提交一次受管区间编辑。
+         *
+         *     Args:
+         *         context: 已认证管理员的提交与审计上下文。
+         *         session: 用于核对旧报告摘要及确认状态的只读会话。
+         *         preview_job_id: 原预览作业的规范十进制编号。
+         *         body: 当前摘要和非空的逐集裁剪闭区间替换清单。
+         *
+         *     Returns:
+         *         已入队的编辑作业；成功后重新获取原预览报告。
+         *
+         *     Raises:
+         *         JobNotFoundError: 预览不存在或未产生报告。
+         *         ConflictError: 报告摘要已失效或已确认。
+         *         AuthorizationError: 当前用户没有管理员权限。
+         *
+         *     Side Effects:
+         *         提交受管作业并记录审计；所有文件操作均在 worker 中执行。
+         *
+         *     Time Semantics:
+         *         提交时核对数据库，实际发布前由 worker 重验冻结身份。
+         */
+        post: operations["submit_interval_edits_api_agibot_workflows__preview_job_id__edit_intervals_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4826,6 +4938,49 @@ export interface components {
             name: string;
         };
         /**
+         * AlphaLatest
+         * @description 可用于恢复详情抽屉的服务端作业引用。
+         *
+         *     Attributes:
+         *         preview_job_id: 此数据集最新预览编号，无记录时为 None。
+         *         edit_job_id: 关联该预览的最新编辑编号，无记录时为 None。
+         *         confirm_job_id: 关联该预览的最新确认编号，无记录时为 None。
+         */
+        AlphaLatest: {
+            /** Confirm Job Id */
+            confirm_job_id: string | null;
+            /** Edit Job Id */
+            edit_job_id: string | null;
+            /** Preview Job Id */
+            preview_job_id: string | null;
+        };
+        /**
+         * AlphaTaskItem
+         * @description 从规范入口的登记观测源汇总的可选任务。
+         *
+         *     Attributes:
+         *         task_id: 路径中的十进制任务号。
+         *         source_count: 该任务登记的观测源记录数，含目录与内部归档。
+         *         has_native: 是否登记了原生观测。
+         *         has_archives: 是否登记了观测归档。
+         *         robot_model: 由任务编号决定的配置名。
+         *         task_name: 任务文档中的名称；无名称时为 None。
+         */
+        AlphaTaskItem: {
+            /** Has Archives */
+            has_archives: boolean;
+            /** Has Native */
+            has_native: boolean;
+            /** Robot Model */
+            robot_model: string;
+            /** Source Count */
+            source_count: number;
+            /** Task Id */
+            task_id: string;
+            /** Task Name */
+            task_name?: string | null;
+        };
+        /**
          * AuditValues
          * @description v1 的平面白名单，秘密无字段可容纳；None 表示未提供，序列化时排除。
          *
@@ -5591,6 +5746,10 @@ export interface components {
             queued_jobs: components["schemas"]["QueuedNavigationJob"][];
             report: components["schemas"]["PlanReport"];
         };
+        CutRange: [
+            components["schemas"]["FrameNumber"],
+            components["schemas"]["FrameNumber"]
+        ];
         /**
          * DataOrigin
          * @description 13 Q5 的六种来源编码；信息顶层中文值由扫描映射到这些稳定编码。
@@ -6315,6 +6474,20 @@ export interface components {
             /** Total Files */
             total_files: number;
         };
+        /**
+         * EditIntervalsBody
+         * @description 管理员提交的整批区间替换，任一项失败则原报告继续有效。
+         *
+         *     Attributes:
+         *         report_sha256: 用户实际看到的报告的 64 位小写十六进制摘要。
+         *         edits: 至少一集；同一任务的同一原集最多出现一次。
+         */
+        EditIntervalsBody: {
+            /** Edits */
+            edits: components["schemas"]["EpisodeIntervalEdit"][];
+            /** Report Sha256 */
+            report_sha256: string;
+        };
         /** @enum {string} */
         EditableDocument: "数据集信息.json" | "子任务.json" | "原始路径.json";
         /**
@@ -6398,6 +6571,21 @@ export interface components {
             /** Version */
             version: string | null;
             view: components["schemas"]["View"];
+        };
+        /**
+         * EpisodeIntervalEdit
+         * @description 替换单集的全部裁剪区间，空数组表示保留整集。
+         *
+         *     Attributes:
+         *         task_id: 登记观测任务的十进制编号。
+         *         source_episode_id: 原始集的十进制编号。
+         *         cut_ranges: 在裁前时间轴上按首帧递增、不重叠的零基整数闭区间。
+         */
+        EpisodeIntervalEdit: {
+            /** Cut Ranges */
+            cut_ranges: components["schemas"]["CutRange"][];
+            source_episode_id: components["schemas"]["TaskId"];
+            task_id: components["schemas"]["TaskId"];
         };
         /**
          * EpisodeIssue
@@ -6686,7 +6874,7 @@ export interface components {
          *         last: 从零开始的尾帧，包含，帧数是 last-first+1。
          *         start_ns: 首帧相对本源集起点的纳秒数，不是裁后播放时间。
          *         end_ns: 尾帧相对同一起点的纳秒数。
-         *         reason: 工具给出的区间依据。
+         *         reason: 原生工具诊断依据或人工调整说明。
          */
         FrameInterval: {
             /**
@@ -6705,6 +6893,7 @@ export interface components {
             /** Start Ns */
             start_ns: number;
         };
+        FrameNumber: number;
         /**
          * FrozenReport
          * @description 完成后一次发布的报告；准备中只返回作业进度。
@@ -7954,14 +8143,16 @@ export interface components {
         PositiveCount: number;
         /**
          * PreviewBody
-         * @description 详情路径给出登记范围；请求不提供任何子集、任务、集、型号、输出或区间覆盖。
+         * @description 预览登记的全部任务或指定任务，并显式选择深度策略。
          *
          *     Attributes:
          *         model_config: 严格校验，禁用额外字段和原地修改。
+         *         task_ids: 省略或 null 表示全量，否则为非空且无重复的十进制任务号数组。
          *         depth: 必填 keep 或 remove；未选、null 或其他字符串均拒绝。
          */
         PreviewBody: {
             depth: components["schemas"]["DepthPolicy"];
+            task_ids?: components["schemas"]["TaskSelection"] | null;
         };
         /**
          * PreviewNotice
@@ -8265,10 +8456,16 @@ export interface components {
          * @description 已完成报告的只读详情，避免将原生工具指令发往客户端再回传。
          *
          *     Attributes:
+         *         confirmed: 该版本已由 worker 确认，禁止进一步编辑。
          *         report: 全部适用任务、原集、配置、计划和阻断原因。
          *         report_sha256: 实际展示的服务端封存报告摘要。
          */
         ReportView: {
+            /**
+             * Confirmed
+             * @default false
+             */
+            confirmed: boolean;
             report: components["schemas"]["WorkflowReport"];
             /** Report Sha256 */
             report_sha256: string;
@@ -8667,7 +8864,7 @@ export interface components {
          *
          *     Attributes:
          *         dataset_id: 登记数据集标识。
-         *         sources: 本次登记的全部适用数据块及其解析结果，按身份排序，不可由用户筛选。
+         *         sources: 全量或所选任务对应的已登记数据块及其解析结果，按身份排序。
          */
         SourceScope: {
             /** Dataset Id */
@@ -8872,6 +9069,7 @@ export interface components {
             /** Source Ids */
             source_ids: string[];
         };
+        TaskId: string;
         /**
          * TaskOutcome
          * @description 展示任务的真实终态或等待状态；只有已发布且血缘落盘才算成功。
@@ -8938,6 +9136,7 @@ export interface components {
             /** Task Key */
             task_key: string;
         };
+        TaskSelection: components["schemas"]["TaskId"][];
         /**
          * TimeRange
          * @description 相对 episode 第一条基准 stamp 的区间，单位秒，两个端点均包含。
@@ -9379,6 +9578,8 @@ export interface components {
          *         depth: 用户明确选择的策略。
          *         version: 固定 v2.1。
          *         tasks: 全部适用任务的报告，含不可执行原因。
+         *         manifest_version: 1 表示旧版完整字节清单；2 表示按大小分级的文件身份。
+         *         selected_task_ids: 预览前指定的登记任务号；缺省或 None 表示全量，兼容旧报告。
          *         executable_ids: 无阻断且有计划的全部任务；一次确认，不可挑选。
          */
         WorkflowReport: {
@@ -9389,8 +9590,16 @@ export interface components {
             input_sha256: string;
             /** Launcher Sha256 */
             launcher_sha256: string;
+            /**
+             * Manifest Version
+             * @default 1
+             * @enum {integer}
+             */
+            manifest_version: 1 | 2;
             /** Preview Job Id */
             preview_job_id: string;
+            /** Selected Task Ids */
+            selected_task_ids?: string[] | null;
             source: components["schemas"]["SourceScope"];
             /** Tasks */
             tasks: components["schemas"]["rdp__jobs__agibot_workflow__report__TaskPlan"][];
@@ -10362,6 +10571,230 @@ export interface operations {
             };
         };
     };
+    read_alpha_latest_api_agibot_workflows_datasets__dataset_id__alpha_latest_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlphaLatest"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    read_alpha_tasks_api_agibot_workflows_datasets__dataset_id__alpha_tasks_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlphaTaskItem"][];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
     submit_preview_api_agibot_workflows_datasets__dataset_id__preview_post: {
         parameters: {
             query?: never;
@@ -11060,6 +11493,122 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ConfirmBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    submit_interval_edits_api_agibot_workflows__preview_job_id__edit_intervals_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                preview_job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditIntervalsBody"];
             };
         };
         responses: {

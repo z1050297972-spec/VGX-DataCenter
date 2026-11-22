@@ -1,6 +1,8 @@
 """数据集详情的受管工作流契约；Web 只读索引和报告，写操作交给管理员与 worker。"""
 
-from typing import Annotated
+import re
+from pathlib import PurePosixPath
+from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,10 +19,12 @@ from rdp.api.jobs import JobContext
 from rdp.infra.db.connection import session_scope
 from rdp.infra.db.validation import invalid_field
 from rdp.jobs.agibot_workflow import _record
+from rdp.jobs.agibot_workflow.edits import EditIntervalsBody, TaskSelection
 from rdp.jobs.agibot_workflow.report import DepthPolicy, WorkflowReport
 from rdp.jobs.agibot_workflow.tasks import TaskOutcome, task_status
-from rdp.jobs.datasets.models import DatasetRow, SourceRow
+from rdp.jobs.datasets.models import DatasetRow, DocumentRow, SourceRow
 from rdp.jobs.errors import JobInputError
+from rdp.jobs.models import JobRow
 from rdp.jobs.navwrite.errors import nav_conflict_error
 from rdp.jobs.service import JobRequest
 
@@ -33,15 +37,17 @@ ReadSession = Annotated[Session, Depends(get_read_session, scope="function")]
 
 
 class PreviewBody(BaseModel):
-    """详情路径给出登记范围；请求不提供任何子集、任务、集、型号、输出或区间覆盖。
+    """预览登记的全部任务或指定任务，并显式选择深度策略。
 
     Attributes:
         model_config: 严格校验，禁用额外字段和原地修改。
+        task_ids: 省略或 null 表示全量，否则为非空且无重复的十进制任务号数组。
         depth: 必填 keep 或 remove；未选、null 或其他字符串均拒绝。
     """
 
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
     depth: DepthPolicy
+    task_ids: TaskSelection | None = None
 
 
 class ConfirmBody(BaseModel):
@@ -60,12 +66,14 @@ class ReportView(BaseModel):
     """已完成报告的只读详情，避免将原生工具指令发往客户端再回传。
 
     Attributes:
+        confirmed: 该版本已由 worker 确认，禁止进一步编辑。
         report: 全部适用任务、原集、配置、计划和阻断原因。
         report_sha256: 实际展示的服务端封存报告摘要。
     """
 
     report: WorkflowReport
     report_sha256: str
+    confirmed: bool = False
 
 
 @router.post(
@@ -77,7 +85,7 @@ def submit_preview(context: JobContext, dataset_id: str, body: PreviewBody) -> J
     Args:
         context: 已认证管理员的作业提交上下文。
         dataset_id: 详情路径的登记标识，由服务端解析全部适用来源。
-        body: 唯一业务选项为显式深度策略。
+        body: 显式深度策略和可选的任务号清单。
 
     Returns:
         已排队的预览作业，不是可确认报告。
@@ -93,22 +101,29 @@ def submit_preview(context: JobContext, dataset_id: str, body: PreviewBody) -> J
         仅记录提交 UTC 时间，不以提交时间绑定源文件状态。
     """
     with session_scope(context.service.engine, read_only=True) as session:
-        dataset = session.get(DatasetRow, dataset_id)
-        if (
-            not dataset
-            or dataset.name != "agibot_world_alpha"
-            or not dataset.canonical_entry_path
-            or not session.scalar(
-                select(SourceRow.source_id)
-                .where(
-                    SourceRow.entry_path == dataset.canonical_entry_path,
-                    SourceRow.format.in_(("agibot_native", "archives")),
-                )
-                .limit(1)
+        entry = _entry(session, dataset_id)
+        if not session.scalar(
+            select(SourceRow.source_id)
+            .where(
+                SourceRow.entry_path == entry,
+                SourceRow.format.in_(("agibot_native", "archives", "hdf5")),
             )
+            .limit(1)
         ):
             raise JobInputError(invalid_field("dataset_id", "具有适用来源的登记数据集").diagnostics)
-    return _submit(context, _record.PREVIEW, {"dataset_id": dataset_id, "depth": body.depth})
+    return _submit(
+        context,
+        _record.PREVIEW,
+        {"dataset_id": dataset_id, **body.model_dump(mode="json", exclude_none=True)},
+    )
+
+
+def _entry(session: Session, dataset_id: str) -> str:
+    """从 SQLite 核对数据集与规范入口，不解析实际文件路径。"""
+    dataset = session.get(DatasetRow, dataset_id)
+    if not dataset or dataset.name != "agibot_world_alpha" or not dataset.canonical_entry_path:
+        raise JobInputError(invalid_field("dataset_id", "已登记的 Alpha 数据集").diagnostics)
+    return dataset.canonical_entry_path
 
 
 @router.get("/{preview_job_id}/report")
@@ -133,7 +148,11 @@ def read_report(context: JobContext, session: ReadSession, preview_job_id: Accou
         返回冻结时的快照，不承诺仍可执行。
     """
     report, digest = _record.read(session, _id(preview_job_id))
-    return ReportView(report=report, report_sha256=digest)
+    return ReportView(
+        report=report,
+        report_sha256=digest,
+        confirmed=_record.confirmed(session, _id(preview_job_id)),
+    )
 
 
 @router.post(
@@ -210,3 +229,184 @@ def _statuses(session: ReadSession, preview_job_id: AccountId) -> list[TaskOutco
         )
         for t in report.tasks
     ]
+
+
+class AlphaTaskItem(BaseModel):
+    """从规范入口的登记观测源汇总的可选任务。
+
+    Attributes:
+        task_id: 路径中的十进制任务号。
+        source_count: 该任务登记的观测源记录数，含目录与内部归档。
+        has_native: 是否登记了原生观测。
+        has_archives: 是否登记了观测归档。
+        robot_model: 由任务编号决定的配置名。
+        task_name: 任务文档中的名称；无名称时为 None。
+    """
+
+    task_id: str
+    source_count: int
+    has_native: bool
+    has_archives: bool
+    robot_model: str
+    task_name: str | None = None
+
+
+class AlphaLatest(BaseModel):
+    """可用于恢复详情抽屉的服务端作业引用。
+
+    Attributes:
+        preview_job_id: 此数据集最新预览编号，无记录时为 None。
+        edit_job_id: 关联该预览的最新编辑编号，无记录时为 None。
+        confirm_job_id: 关联该预览的最新确认编号，无记录时为 None。
+    """
+
+    preview_job_id: str | None
+    edit_job_id: str | None
+    confirm_job_id: str | None
+
+
+@router.get("/datasets/{dataset_id}/alpha-tasks")
+def read_alpha_tasks(session: ReadSession, dataset_id: str) -> list[AlphaTaskItem]:
+    """按已登记的观测路径列出可选任务和来源计数。
+
+    Args:
+        session: 登录请求的只读 SQLite 会话。
+        dataset_id: 具有规范入口的 Alpha 数据集编号。
+
+    Returns:
+        去重并按十进制编号排序的任务，尚无逐任务观测登记时为空列表。
+
+    Raises:
+        JobInputError: 指定数据集不存在或不适用。
+
+    Side Effects:
+        无，仅查询 SQLite 的规范入口、来源及任务文档。
+
+    Time Semantics:
+        反映当前索引快照，不探测存储根在线状态。
+    """
+    entry = _entry(session, dataset_id)
+    names: dict[str, str] = {}
+    document = session.get(DocumentRow, (entry, "子任务.json"))
+    labels = (document.payload or {}).get("tasks") if document else None
+    if isinstance(labels, list):
+        for raw in cast(list[object], labels):
+            if isinstance(raw, dict):
+                label = cast(dict[str, object], raw)
+                match = re.fullmatch(r"agibot_alpha_task([0-9]+)", str(label.get("task_key", "")))
+                name = label.get("display_name") or label.get("task_name")
+                if match and isinstance(name, str):
+                    names[match[1]] = name
+    grouped: dict[str, list[str]] = {}
+    for path, fmt in session.execute(
+        select(SourceRow.direct_path, SourceRow.format).where(
+            SourceRow.entry_path == entry, SourceRow.format.in_(("agibot_native", "archives"))
+        )
+    ):
+        parts = PurePosixPath(path).parts
+        if "observations" not in parts:
+            continue
+        following = parts[parts.index("observations") + 1 :]
+        if following and re.fullmatch(r"[0-9]+", following[0]):
+            grouped.setdefault(following[0], []).append(fmt or "")
+    return [
+        AlphaTaskItem(
+            task_id=tid,
+            source_count=len(grouped[tid]),
+            has_native="agibot_native" in grouped[tid],
+            has_archives="archives" in grouped[tid],
+            task_name=names.get(tid),
+            robot_model="agibot_g1_dexhand" if tid == "475" else "agibot_g1",
+        )
+        for tid in sorted(grouped, key=lambda t: (len(t.lstrip("0")), t.lstrip("0"), t))
+    ]
+
+
+@router.get("/datasets/{dataset_id}/alpha-latest")
+def read_alpha_latest(session: ReadSession, dataset_id: str) -> AlphaLatest:
+    """从 SQLite 恢复本数据集最近预览及其关联作业。
+
+    Args:
+        session: 登录请求的只读 SQLite 会话。
+        dataset_id: 具有规范入口的 Alpha 数据集编号。
+
+    Returns:
+        规范十进制文本作业号；从未提交的阶段返回 None。
+
+    Raises:
+        JobInputError: 指定数据集不存在或不适用。
+
+    Side Effects:
+        无，只读数据库中的作业及其归属。
+
+    Time Semantics:
+        包括尚在队列中的作业，按作业编号确定最新一次提交。
+    """
+    _entry(session, dataset_id)
+    preview = session.scalar(
+        select(JobRow.job_id)
+        .where(
+            JobRow.type_name == _record.PREVIEW,
+            JobRow.parameters["dataset_id"].as_string() == dataset_id,
+        )
+        .order_by(JobRow.job_id.desc())
+        .limit(1)
+    )
+
+    def latest(kind: str) -> str | None:
+        if preview is None:
+            return None
+        job = session.scalar(
+            select(JobRow.job_id)
+            .where(
+                JobRow.type_name == kind,
+                JobRow.parameters["preview_job_id"].as_integer() == preview,
+            )
+            .order_by(JobRow.job_id.desc())
+            .limit(1)
+        )
+        return str(job) if job is not None else None
+
+    return AlphaLatest(
+        preview_job_id=str(preview) if preview is not None else None,
+        edit_job_id=latest(_record.EDIT),
+        confirm_job_id=latest(_record.CONFIRM),
+    )
+
+
+@router.post(
+    "/{preview_job_id}/edit-intervals", status_code=201, dependencies=[Depends(get_admin_context)]
+)
+def submit_interval_edits(
+    context: JobContext, session: ReadSession, preview_job_id: AccountId, body: EditIntervalsBody
+) -> JobResponse:
+    """对未确认的完整报告提交一次受管区间编辑。
+
+    Args:
+        context: 已认证管理员的提交与审计上下文。
+        session: 用于核对旧报告摘要及确认状态的只读会话。
+        preview_job_id: 原预览作业的规范十进制编号。
+        body: 当前摘要和非空的逐集裁剪闭区间替换清单。
+
+    Returns:
+        已入队的编辑作业；成功后重新获取原预览报告。
+
+    Raises:
+        JobNotFoundError: 预览不存在或未产生报告。
+        ConflictError: 报告摘要已失效或已确认。
+        AuthorizationError: 当前用户没有管理员权限。
+
+    Side Effects:
+        提交受管作业并记录审计；所有文件操作均在 worker 中执行。
+
+    Time Semantics:
+        提交时核对数据库，实际发布前由 worker 重验冻结身份。
+    """
+    identifier = _id(preview_job_id)
+    _, digest = _record.read(session, identifier)
+    if digest != body.report_sha256 or _record.confirmed(session, identifier):
+        problem = nav_conflict_error("ALPHA_EDIT", "报告摘要已变化或已经确认，请刷新报告")
+        raise problem
+    return _submit(
+        context, _record.EDIT, {"preview_job_id": identifier, **body.model_dump(mode="json")}
+    )

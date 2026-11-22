@@ -15,7 +15,7 @@ from rdp.infra.db.validation import invalid_field
 from rdp.jobs.agibot_workflow.report import RegisteredSource, SourceScope
 from rdp.jobs.conversion._output_storage import select_root
 from rdp.jobs.conversion.job import ConversionDependencies
-from rdp.jobs.datasets.models import DatasetRow, SourceRow
+from rdp.jobs.datasets.models import DatasetRow, LinkRow, SourceRow
 from rdp.jobs.errors import JobInputError
 from rdp.jobs.navwrite.errors import nav_conflict_error
 from rdp.tools.registry import RegisteredTool, load_tool_registry
@@ -42,37 +42,98 @@ def base(deps: ConversionDependencies, identifier: int) -> Path:
     return _checked(select_root(deps.roots, None).path / "暂存/工作流" / str(identifier))
 
 
-def scope(session: Session, dataset_id: str, deps: ConversionDependencies) -> SourceScope:
+def scope(
+    session: Session,
+    dataset_id: str,
+    deps: ConversionDependencies,
+    task_ids: tuple[str, ...] | None = None,
+) -> SourceScope:
     """从唯一规范入口解析有存储根归属的 Alpha 输入。"""
     dataset = session.get(DatasetRow, dataset_id)
     if dataset is None or dataset.name != "agibot_world_alpha" or not dataset.canonical_entry_path:
         raise JobInputError(invalid_field("dataset_id", "具有规范入口的 Alpha 数据集").diagnostics)
+    wanted = _wanted(task_ids)
     rows = session.scalars(
         select(SourceRow)
-        .where(SourceRow.entry_path == dataset.canonical_entry_path)
+        .where(
+            SourceRow.entry_path == dataset.canonical_entry_path,
+            SourceRow.format.in_(("agibot_native", "archives", "hdf5")),
+        )
         .order_by(SourceRow.source_id)
     )
+    roots = {r.name: r.path for r in deps.roots}
     sources: list[RegisteredSource] = []
+    covered: list[Path] = []
+    observed: set[str] = set()
     for row in rows:
-        if row.format not in {"agibot_native", "archives"}:
-            continue
         path = Path(row.direct_path)
-        root = next(
-            (
-                r
-                for r in deps.roots
-                if path.is_relative_to(r.path) and r.name == row.storage_root_name
-            ),
-            None,
-        )
-        if root is None or ".." in path.parts:
-            raise JobInputError(
-                invalid_field("source_id", "唯一已登记的源存储根内路径").diagnostics
+        if "parameters" in path.parts:
+            continue
+        root = roots.get(row.storage_root_name or "")
+        if root is None or not path.is_relative_to(root) or ".." in path.parts:
+            raise JobInputError(invalid_field("source_id", "已登记存储根内的路径").diagnostics)
+        target = _projection(path)
+        if target is None:
+            continue
+        covered.append(path)
+        for selected in _selected_paths(path, target, wanted):
+            display = _projection(_checked(selected))
+            if display and len(display.parts) >= 2 and display.parts[0] == "observations":
+                observed.add(display.parts[1])
+            sources.append(
+                RegisteredSource(
+                    row.source_id
+                    if selected == path
+                    else f"{row.source_id}:{selected.relative_to(path)}",
+                    row.storage_root_name or "",
+                    str(selected.relative_to(root)),
+                )
             )
-        sources.append(RegisteredSource(row.source_id, root.name, str(path.relative_to(root.path))))
+    if wanted - observed:
+        raise JobInputError(
+            invalid_field("task_ids", f"登记观测中缺少任务 {sorted(wanted - observed)}").diagnostics
+        )
+    sources.extend(_links(session, dataset.canonical_entry_path, roots, covered))
     if not sources or len({s.source_id for s in sources}) != len(sources):
         raise JobInputError(invalid_field("source_id", "非空且唯一的 Alpha 来源").diagnostics)
-    return SourceScope(dataset_id, tuple(sources))
+    return SourceScope(dataset_id, tuple(sorted(sources, key=lambda source: source.source_id)))
+
+
+def _wanted(task_ids: tuple[str, ...] | None) -> set[str]:
+    """复核调用方的选区，空集合仅代表未指定的全量预览。"""
+    wanted = set(task_ids or ())
+    if task_ids is not None and (
+        not wanted
+        or len(wanted) != len(task_ids)
+        or any(not i.isascii() or not i.isdecimal() for i in wanted)
+    ):
+        raise JobInputError(invalid_field("task_ids", "非空且无重复的十进制任务号").diagnostics)
+    return wanted
+
+
+def _links(
+    session: Session, entry: str, roots: dict[str, Path], covered: list[Path]
+) -> Iterator[RegisteredSource]:
+    """仅补入规范入口中已登记、未被数据块覆盖的标注链接。"""
+    links = session.scalars(
+        select(LinkRow)
+        .where(LinkRow.entry_path == entry, LinkRow.name == "task_info")
+        .order_by(LinkRow.ordinal)
+    )
+    for link in links:
+        path = Path(link.source_path)
+        root = roots.get(link.storage_root_name or "")
+        if (
+            root is not None
+            and path.is_relative_to(root)
+            and ".." not in path.parts
+            and not any(path.is_relative_to(parent) for parent in covered)
+        ):
+            yield RegisteredSource(
+                "link:task_info",
+                link.storage_root_name or "",
+                str(_checked(path).relative_to(root)),
+            )
 
 
 def paths(deps: ConversionDependencies, scope: SourceScope) -> dict[str, Path]:
@@ -83,26 +144,69 @@ def paths(deps: ConversionDependencies, scope: SourceScope) -> dict[str, Path]:
     }
 
 
+def _projection(path: Path) -> Path | None:
+    """只在登记路径或其直接子目录内识别工具布局。"""
+    parts = path.parts
+    indices = [
+        i for i, part in enumerate(parts) if part in {"observations", "proprio_stats", "task_info"}
+    ]
+    if len(indices) == 1:
+        return Path(*parts[indices[0] :])
+    if len(indices) > 1:
+        raise ValueError(f"登记数据块组件不唯一：{path}")
+    return Path() if (_checked(path) / "task_info").is_dir() else None
+
+
+def _selected_paths(path: Path, target: Path, wanted: set[str]) -> Iterator[Path]:
+    """宽范围登记仅展开到所选任务；保留全库标注以便同名消歧。"""
+    if not wanted or target.parts[:1] == ("task_info",):
+        yield path
+    elif not target.parts:
+        for section in ("task_info", "observations", "proprio_stats"):
+            child = path / section
+            if child.is_dir():
+                yield from _selected_paths(child, Path(section), wanted)
+    elif len(target.parts) == 1:
+        _checked(path)
+        for tid in sorted(wanted):
+            if (path / tid).is_dir():
+                yield path / tid
+        if target.name == "proprio_stats":
+            yield from (path / name for name in _names(path) if name.endswith(".tar"))
+    elif target.parts[1] in wanted or (
+        target.parent == Path("proprio_stats") and path.suffix == ".tar"
+    ):
+        yield path
+
+
 def bindings(paths: dict[str, Path]) -> dict[Path, Path]:
-    """节点在隔离视图中保持工具约定布局。不能为寻找 task_info 向上扫描兄弟。"""
-    bindings: dict[Path, Path] = {}
+    """父子登记只有在两棵树上的相对位置完全一致时才共用父挂载。"""
+    mounts: dict[Path, Path] = {}
+    candidates: list[tuple[Path, Path]] = []
     for path in paths.values():
-        parts = path.parts
-        indices = [
-            i
-            for i, part in enumerate(parts)
-            if part in {"observations", "proprio_stats", "task_info"}
-        ]
-        if len(indices) == 1:
-            target = Path(*parts[indices[0] :])
-        elif not indices and (path / "task_info").is_dir():
-            target = Path()
-        else:
+        target = _projection(path)
+        if target is None:
             raise ValueError(f"登记数据块不能表示为 Alpha 布局：{path}")
-        if any(target.is_relative_to(p) or p.is_relative_to(target) for p in bindings):
+        candidates.append((target, path))
+    for target, path in sorted(candidates, key=lambda pair: len(pair[0].parts)):
+        parent = next((p for p in (target, *target.parents) if p in mounts), None)
+        if parent is None:
+            mounts[target] = path
+        elif mounts[parent] / target.relative_to(parent) != path:
             raise ValueError("登记数据块投影重叠")
-        bindings[target] = path
-    return bindings
+    return mounts
+
+
+def source_roots(deps: ConversionDependencies, source: SourceScope) -> dict[str, Path]:
+    """清单只遍历实际挂载树一次，父子登记关系仍由报告中的完整 SourceScope 绑定。"""
+    registered = paths(deps, source)
+    physical = set(bindings(registered).values())
+    result: dict[str, Path] = {}
+    for identifier, path in registered.items():
+        if path in physical:
+            result["source:" + identifier] = path
+            physical.remove(path)
+    return result
 
 
 def file_digest(path: Path) -> str:
@@ -122,17 +226,43 @@ def entries(path: Path) -> Iterator[tuple[Path, os.stat_result]]:
         return
     if not stat.S_ISDIR(attrs.st_mode):
         raise ValueError(f"登记源含链接或特殊文件：{path}")
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOATIME | os.O_NOFOLLOW)
-    try:
-        with os.scandir(fd) as directory:
-            names = sorted(entry.name for entry in directory)
-    finally:
-        os.close(fd)
-    for name in names:
+    for name in _names(path):
         yield from entries(path / name)
 
 
-def manifest(roots: dict[str, Path], dest: Path | None = None) -> tuple[str, int]:
+def _names(path: Path) -> list[str]:
+    """通过禁止更新访问时间的目录描述符枚举本层名称。"""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOATIME | os.O_NOFOLLOW)
+    try:
+        with os.scandir(fd) as directory:
+            return sorted(entry.name for entry in directory)
+    finally:
+        os.close(fd)
+
+
+# 工单 03 规定的完整字节校验范围，单位为字节；配置和计划没有大小上限。
+_SMALL_FILE_BYTES = 1024**2
+_METADATA_BYTES = 16 * 1024**2
+
+
+def _content_identity(
+    label: str, path: Path, st: os.stat_result, legacy: bool
+) -> str | tuple[str, int, int]:
+    """新版大文件只绑定大小与纳秒修改时间；旧版冻结仍验证原有完整摘要。"""
+    metadata = path.suffix.lower() in {".json", ".jsonl", ".toml"}
+    limit = _METADATA_BYTES if metadata else _SMALL_FILE_BYTES
+    if legacy or label in {"recipes", "plans"} or st.st_size <= limit:
+        return file_digest(path)
+    return ("meta", st.st_size, st.st_mtime_ns)
+
+
+def manifest(
+    roots: dict[str, Path],
+    dest: Path | None = None,
+    *,
+    plans_root: Path | None = None,
+    legacy: bool = False,
+) -> tuple[str, int]:
     """流式计算树的路径、时间及内容身份，可同时独占创建清单。"""
     digest = hashlib.sha256()
     count = 0
@@ -144,11 +274,11 @@ def manifest(roots: dict[str, Path], dest: Path | None = None) -> tuple[str, int
                     canonical(
                         [
                             label,
-                            str(root),
+                            str(plans_root if label == "plans" and plans_root else root),
                             str(path.relative_to(root)),
                             st.st_size,
                             st.st_mtime_ns,
-                            file_digest(path),
+                            _content_identity(label, path, st, legacy),
                         ]
                     )
                     + b"\n"

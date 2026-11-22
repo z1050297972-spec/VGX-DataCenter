@@ -7,10 +7,13 @@
 import hashlib
 import io
 import json
+import os
+import stat
 import sys
 import tarfile
 import tempfile
 import tomllib
+from bisect import bisect_left
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from importlib import import_module
@@ -45,8 +48,11 @@ def _tool(name: str) -> ModuleType:
 
 def _layout(inputs: AlphaInputs) -> Any:
     """用本阶段索引和受管解压位置构造原生工具布局。"""
+    index = inputs.prepared_root / ".tar_index"
     return _tool("layout").Layout.create(
-        inputs.raw_root, inputs.prepared_root, inputs.work_dir / "index"
+        inputs.raw_root,
+        inputs.prepared_root,
+        index if index.is_dir() else inputs.work_dir / "index",
     )
 
 
@@ -118,51 +124,63 @@ def _options(inputs: AlphaInputs, task_id: str) -> Any:
         output_format="v2.1",
         naming_mode="conflict-id",
         with_subtask_index=True,
-        workers=1,
+        workers=min(8, max(1, os.cpu_count() or 1)),
     )
 
 
-def _identity(path: Path) -> tuple[str, int, int, str]:
-    """记录文件规范位置、字节数、纳秒修改时间及内容摘要。"""
-    st = path.stat()
-    return str(path), st.st_size, st.st_mtime_ns, _sha(path)
+# 工单 03：64 MiB 以下（含边界）逐成员验证字节，大包只读 tar 头并比对解压大小。
+_ARCHIVE_HASH_LIMIT = 64 * 1024**2
 
 
-def _member_hashes(inputs: AlphaInputs, task: str, archive: Path) -> dict[str, str]:
-    """读取观测归档，核对安全成员名并计算所选深度策略下的期望成员。"""
-    expected: dict[str, str] = {}
+def _identity(path: Path, *, hash_bytes: bool) -> tuple[str, int, int, str | None]:
+    """检查普通文件并按准备策略保留字节身份或纳秒级元信息。"""
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"准备成员不是普通文件：{path}")
+    return str(path), st.st_size, st.st_mtime_ns, _sha(path) if hash_bytes else None
+
+
+def _member_hashes(inputs: AlphaInputs, task: str, archive: Path) -> dict[str, str | int]:
+    """所有成员检查安全性和唯一性；需解压的成员按归档大小记录摘要或字节数。"""
+    expected: dict[str, str | int] = {}
+    seen: set[Path] = set()
+    small = archive.stat().st_size <= _ARCHIVE_HASH_LIMIT
     with _tool("fsio").open_ro(archive) as raw, tarfile.open(fileobj=raw, mode="r:") as tar:
         for member in tar:
-            if not _tool("archive").safe_member(member):
-                raise ValueError(f"不安全的归档成员：{member.name}")
+            path = Path(member.name)
+            if not _tool("archive").safe_member(member) or path in seen:
+                raise ValueError(f"不安全或重复的归档成员：{task}/{path}")
+            seen.add(path)
             if member.isdir():
                 continue
-            path = Path(member.name)
             if len(path.parts) < 3 or not _id(path.parts[0]):
                 raise ValueError(f"不支持的观测成员：{path}")
             if inputs.depth == "remove" and path.parts[1] == "depth":
                 continue
-            stream = tar.extractfile(member)
-            if stream is None or str(path) in expected:
-                raise ValueError(f"缺失或重复的归档成员：{task}/{path}")
-            with stream:
-                digest = hashlib.sha256()
-                while chunk := stream.read(1024 * 1024):
-                    digest.update(chunk)
-                expected[str(path)] = digest.hexdigest()
+            if small:
+                stream = tar.extractfile(member)
+                if stream is None:
+                    raise ValueError(f"缺失归档成员：{path}")
+                with stream:
+                    digest = hashlib.sha256()
+                    while chunk := stream.read(1024**2):
+                        digest.update(chunk)
+                    expected[str(path)] = digest.hexdigest()
+            else:
+                expected[str(path)] = member.size
     return expected
 
 
 def _prepared_members(
-    layout: Any, task: str, expected: dict[str, str]
-) -> list[tuple[str, int, int, str]]:
-    """逐项比对已准备成员与原归档的字节身份。"""
-    rows: list[tuple[str, int, int, str]] = []
-    for name, digest in sorted(expected.items()):
+    layout: Any, task: str, expected: dict[str, str | int]
+) -> list[tuple[str, int, int, str | None]]:
+    """独立检查实际成员的类型、大小或摘要，比较准备前后身份。"""
+    rows: list[tuple[str, int, int, str | None]] = []
+    for name, identity in sorted(expected.items()):
         episode, *parts = Path(name).parts
         path = layout.observation_dir(task, episode).joinpath(*parts)
-        row = _identity(path)
-        if row[-1] != digest:
+        row = _identity(path, hash_bytes=isinstance(identity, str))
+        if (row[-1] if isinstance(identity, str) else row[1]) != identity:
             raise ValueError(f"准备成员内容不符：{path}")
         rows.append(row)
     return rows
@@ -196,11 +214,14 @@ def _stage(inputs: AlphaInputs, native: Any, ep: Any, options: Any, staging: Pat
         raise ValueError(f"单集转换失败：{result}")
 
 
-def discover_tasks(inputs: AlphaInputs) -> tuple[str, ...]:
+def discover_tasks(
+    inputs: AlphaInputs, selected_task_ids: tuple[str, ...] | None = None
+) -> tuple[str, ...]:
     """巡检完整登记范围，不从已解压集目录推断全部任务。
 
     Args:
         inputs: worker 划定的只读输入和当前作业暂存。
+        selected_task_ids: 经登记校验的任务号；None 返回全部，指定时须在标注与观测中存在。
 
     Returns:
         由 survey、Layout、标注、原生观测、观测归档、H5 及本体归档共同发现的任务编号。
@@ -214,14 +235,30 @@ def discover_tasks(inputs: AlphaInputs) -> tuple[str, ...]:
     Time Semantics:
         针对本轮预览快照；确认前重枚举以识别新增任务。
     """
-    for _ in _walk(inputs.raw_root):
-        pass
     layout = _layout(inputs)
-    ids: set[str] = set(layout.task_ids())
-    for section in ("observations", "proprio_stats"):
-        ids.update(n for n in _names(inputs.raw_root / section) if n.isascii() and n.isdecimal())
-    for archive in layout.proprio_tars():
-        ids.update(_tool("archive").proprio_index(archive, layout.index_dir, _reporter()))
+    annotated = set(layout.task_ids())
+    observed = {
+        n for n in _names(inputs.raw_root / "observations") if n.isascii() and n.isdecimal()
+    }
+    proprio = {
+        n for n in _names(inputs.raw_root / "proprio_stats") if n.isascii() and n.isdecimal()
+    }
+    ids = annotated | observed | proprio
+    if selected_task_ids is not None:
+        ids = {_id(tid) for tid in selected_task_ids}
+        if not ids or len(ids) != len(selected_task_ids) or not ids <= annotated & observed:
+            raise ValueError("选定任务缺少登记观测或 task_info 标注")
+    # 只核对可见组件和任务的直接子项。递归的链接/特殊节点检查由宿主冻结清单完成。
+    for directory in (
+        inputs.raw_root,
+        inputs.raw_root / "task_info",
+        inputs.raw_root / "proprio_stats",
+        *(inputs.raw_root / "observations" / tid for tid in ids),
+    ):
+        for name in _names(directory):
+            mode = (directory / name).lstat().st_mode
+            if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                raise ValueError(f"输入含链接或特殊文件：{directory / name}")
     return tuple(sorted(ids, key=int))
 
 
@@ -246,11 +283,15 @@ def prepare_task(inputs: AlphaInputs, task_id: str) -> Path:
         完整验证后才原子记录完成；中断后仅复用身份和成员均重新核验的完成项。
     """
     task = _id(task_id)
+    # 只有准备阶段可写共享索引；后续阶段的 bwrap 只读绑定也约束工具自身。
+    (inputs.prepared_root / ".tar_index").mkdir(exist_ok=True)
     layout = _layout(inputs)
+    for archive in layout.proprio_tars():
+        _tool("archive").proprio_index(archive, layout.index_dir, _reporter())
     archives = tuple(layout.observation_tars(task))
     config, rules = _recipes(inputs, task)
     marker = inputs.prepared_root / f"complete-{task}.json"
-    expected: dict[str, str] = {}
+    expected: dict[str, str | int] = {}
     for archive in archives:
         members = _member_hashes(inputs, task, archive)
         if expected.keys() & members.keys():
@@ -262,7 +303,9 @@ def prepare_task(inputs: AlphaInputs, task_id: str) -> Path:
         "task": task,
         "depth": inputs.depth,
         "recipe": [_sha(config), _sha(rules)],
-        "archives": [_identity(a) for a in archives],
+        "archives": [
+            _identity(a, hash_bytes=a.stat().st_size <= _ARCHIVE_HASH_LIMIT) for a in archives
+        ],
     }
     if not marker.exists():
         # 工具的旧清单只记录归档名，崩溃恢复不能跳过未经核实的成员。
@@ -338,6 +381,109 @@ def plan_task(inputs: AlphaInputs, task_id: str) -> Path:
     return _save(path, {**plan, **evidence, "blocked": bool(plan["skipped"])})
 
 
+def apply_edits(
+    inputs: AlphaInputs, plan: Path, cuts: dict[str, tuple[tuple[int, int], ...]]
+) -> Path:
+    """在沙箱中基于原集时间轴重建任务计划。
+
+    Args:
+        inputs: 冻结的只读源、准备目录、配置规则及本次编辑的私有工作目录。
+        plan: 当前可执行任务的原生计划文件，已由 worker 校验摘要。
+        cuts: 原集号到完整裁剪闭区间的映射；端点为零基整数原帧，空序列表示全保留。
+
+    Returns:
+        新的候选计划文件，含全任务连续的 index_from 与 total_frames。
+
+    Raises:
+        ValueError: 目标不存在、区间越界或重叠、保留帧不足、原动作被裁空或无法重映射。
+
+    Side Effects:
+        只写本次编辑作业的候选文件；失败时原计划和源数据仍可读取。
+
+    Time Semantics:
+        用原始 int64 源纳秒时间重算所有区间，偏移以该原集首帧为零。
+    """
+    native = json.loads(plan.read_bytes())
+    task = _id(native["task_id"])
+    config, rules = _recipes(inputs, task)
+    if (
+        native["blocked"]
+        or config.read_text() != native["config"]
+        or rules.read_text() != native["rules"]
+    ):
+        raise ValueError("任务已阻断或冻结规则不符")
+    thresholds = tomllib.loads(native["rules"])
+    # v0.4 的最少保留帧在型号配置的 output 段，清洗规则显式提供时取冻结规则值。
+    minimum = thresholds.get("trim", thresholds).get(
+        "min_episode_frames", native["options"]["trim"]["min_episode_frames"]
+    )
+    subtasks = {row["subtask"]: row["subtask_index"] for row in native["subtasks"]}
+    episodes = {ep["episode_id"]: ep for ep in native["episodes"]}
+    if not cuts or not cuts.keys() <= episodes.keys():
+        raise ValueError("编辑目标不属于当前可执行任务")
+    for eid, ranges in cuts.items():
+        _edit_episode(episodes[eid], ranges, minimum, subtasks)
+    total = 0
+    for ep in native["episodes"]:
+        ep["index_from"] = total
+        total += ep["length"]
+    native["total_frames"] = total
+    return _save(inputs.work_dir / f"{task}.json", native)
+
+
+def _edit_episode(
+    ep: Any, ranges: tuple[tuple[int, int], ...], minimum: int, subtasks: dict[str, int]
+) -> None:
+    """重算单集所有依赖裁剪的字段，动作证据始终取自原集。"""
+    length = ep["raw_length"]
+    kept: list[int] = []
+    cursor = 0
+    for first, last in ranges:
+        if type(first) is not int or type(last) is not int or not cursor <= first <= last < length:
+            raise ValueError(f"原集 {ep['episode_id']} 裁剪区间越界、无序或重叠：{first} 至 {last}")
+        kept.extend(range(cursor, first))
+        cursor = last + 1
+    kept.extend(range(cursor, length))
+    if ranges and len(kept) < minimum:
+        raise ValueError(
+            f"原集 {ep['episode_id']} 裁后仅 {len(kept)} 帧，少于最少保留 {minimum} 帧"
+        )
+    for action in ep["raw_action_config"]:
+        # 原工具忽略无有效动作标签的行，不能让空标注额外阻断编辑。
+        if str(action.get("action_text", "")).strip() not in subtasks:
+            continue
+        first = max(0, int(action.get("start_frame", 0)))
+        last = min(length - 1, int(action.get("end_frame", first)))
+        if first <= last:
+            pos = bisect_left(kept, first)
+            if pos == len(kept) or kept[pos] > last:
+                raise ValueError(f"动作区间 {first} 至 {last} 被裁空")
+    try:
+        _, actions = _tool("trim").remap_action_config(
+            ep["raw_action_config"], length, kept, subtasks
+        )
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        raise ValueError(f"动作区间重映射失败：{error}") from error
+    old = {(i["first"], i["last"]): i for i in ep["intervals"] if i["action"] == "cut"}
+    intervals = [
+        {**old.get((a, b), {"reason": "人工调整裁剪区间"}), "action": "cut", "first": a, "last": b}
+        for a, b in ranges
+    ]
+    intervals.extend(i for i in ep["intervals"] if i["action"] == "report")
+    ns = _tool("raw").load_raw_timestamps_ns(ep["proprio"])
+    for interval in intervals:
+        interval["start_ns"] = int(ns[interval["first"]]) - int(ns[0])
+        interval["end_ns"] = int(ns[interval["last"]]) - int(ns[0])
+    ep.update(
+        deleted_ranges=ranges,
+        kept_indices=kept,
+        trimmed=bool(ranges),
+        length=len(kept),
+        action_config=actions,
+        intervals=intervals,
+    )
+
+
 def convert_frozen(inputs: AlphaInputs, plan: Path, plan_sha256: str) -> Path:
     """仅消费经核验的原生计划，不再调用 build_plan、convert_task 或 convert-episodes。
 
@@ -366,6 +512,8 @@ def convert_frozen(inputs: AlphaInputs, plan: Path, plan_sha256: str) -> Path:
     if native["blocked"] or native["depth"] != inputs.depth:
         raise ValueError("深度不符或任务已阻断")
     options = _options(inputs, _id(native["task_id"]))
+    # 并发数只影响规划速度；历史冻结计划保留创建时的 workers，执行按原选项校验。
+    options = replace(options, workers=native["options"]["workers"])
     if options.robot.text != native["config"] or native["options"] != json.loads(
         json.dumps(options.summary())
     ):
@@ -582,7 +730,7 @@ def _metadata(v: _Verification) -> set[Path]:
 
 def _verify_exact(inputs: AlphaInputs, native: Any, output: Path) -> None:
     """比对冻结计划、实际媒体文件集及逐集和汇总统计。"""
-    options = _options(inputs, native["task_id"])
+    options = replace(_options(inputs, native["task_id"]), workers=native["options"]["workers"])
     _equal(inputs.depth, native["depth"], "深度策略")
     actual_files = set(_walk(output))
     timestamps = import_module("pyarrow.parquet").read_table(
@@ -674,11 +822,13 @@ def run_request(request: Path, response: Path) -> None:
         raise ValueError("深度或回执路径无效")
     match data["phase"]:
         case "discover":
-            result = discover_tasks(inputs)
+            result = discover_tasks(inputs, data.get("selected_task_ids"))
         case "prepare":
             result = str(prepare_task(inputs, data["task_id"]))
         case "plan":
             result = str(plan_task(inputs, data["task_id"]))
+        case "apply_edits":
+            result = str(apply_edits(inputs, Path(data["plan"]), data["cuts"]))
         case "convert":
             result = str(convert_frozen(inputs, Path(data["plan"]), data["plan_sha256"]))
         case "verify":

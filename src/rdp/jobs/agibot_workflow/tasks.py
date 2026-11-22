@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import Diagnostic
 from rdp.jobs.agibot_alpha import _host
-from rdp.jobs.agibot_workflow import _identity, _jobs, _record
+from rdp.jobs.agibot_workflow import _identity, _jobs, _publication, _record
 from rdp.jobs.agibot_workflow.freeze import ReportRef, revalidate_report
 from rdp.jobs.agibot_workflow.report import WorkflowReport
 from rdp.jobs.conversion._output_storage import record_root
@@ -80,10 +80,16 @@ def execute_confirmed(
     """
     with session_scope(deps.engine, read_only=True) as session:
         previous, _ = _record.read(session, ref.preview_job_id)
-    report = revalidate_report(deps, ref, previous.source, "execute")
+    report = revalidate_report(deps, ref, previous.source, "confirm")
     run = _host.Run(
         deps, context, report.source, report.depth, _identity.base(deps, ref.preview_job_id)
     )
+    with _publication.locked(run.base):
+        mark = run.base / "confirmed"
+        if mark.exists() and (mark.is_symlink() or mark.read_text() != ref.report_sha256):
+            problem = nav_conflict_error("ALPHA_CONFIRM", "已存在其他摘要的确认")
+            raise problem
+        (run.base / f"confirm-{ref.report_sha256}.pending").write_text(ref.report_sha256)
     context.save_on_success(partial(_jobs.enqueue, run=run, ref=ref, report=report))
     return tuple(
         TaskOutcome(
@@ -158,7 +164,10 @@ def _guard(deps: NavWriteDependencies, ref: ReportRef, task: str, job_id: int) -
         outcome = task_status(session, report, task, job_id)
         if outcome.status == "ingested":
             return outcome
-    if receipt["product_sha256"] != _identity.manifest({"out": output})[0]:
+    if (
+        receipt["product_sha256"]
+        != _identity.manifest({"out": output}, legacy=report.manifest_version == 1)[0]
+    ):
         raise ValueError("已验证产物被替换")
     return outcome
 

@@ -106,14 +106,19 @@ def adapter_command(invocation: AdapterInvocation, timeout_s: float) -> ToolComm
 
 
 def preview_alpha(
-    deps: ConversionDependencies, context: ExecutionContext, source: SourceScope, depth: DepthPolicy
+    deps: ConversionDependencies,
+    context: ExecutionContext,
+    source: SourceScope,
+    depth: DepthPolicy,
+    selected_task_ids: tuple[str, ...] | None = None,
 ) -> ReportRef:
     """在 worker 内编排全范围发现、准备、规划与封存，不触发转换或发布。
 
     Args:
         deps: 复用已有工具登记、数据库与存储访问依赖，不使用无沙箱测试替身。
         context: 预览作业上下文，提供取消、日志和真实阶段进度。
-        source: 从登记详情解析的完整范围，不接受任务、集或绝对路径选择。
+        source: 根据任务范围解析的登记源，不接受客户端路径。
+        selected_task_ids: 可选的十进制任务号，None 代表登记全量。
         depth: 必须显式 keep 或 remove，贯穿准备、体检、计划及最终检查。
 
     Returns:
@@ -141,9 +146,9 @@ def preview_alpha(
         (base / dirname).mkdir()
     for name, data in _identity.recipes(deps, tool).items():
         (base / "recipes" / name).write_bytes(data)
-    roots = {"source:" + k: v for k, v in _identity.paths(deps, source).items()}
+    roots = _identity.source_roots(deps, source)
     before = _identity.manifest(roots)
-    ids = run.invoke("discover", base / "work/discover")
+    ids = run.invoke("discover", base / "work/discover", selected_task_ids=selected_task_ids)
     tasks = _plan_all(run, ids)
     if before != _identity.manifest(roots):
         problem = nav_conflict_error("ALPHA_CHANGED", "规划期间输入变化，请重新预览")
@@ -163,6 +168,8 @@ def preview_alpha(
         "v2.1",
         tasks,
         tuple(t.task_id for t in tasks if not t.blockers),
+        selected_task_ids,
+        manifest_version=2,
     )
     ref = freeze_report(deps, report, InputSnapshot(ManifestRef(manifest, digest, count), ()))
     context.save_on_success(
