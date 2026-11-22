@@ -632,3 +632,32 @@ def test_adapter_verify(episode: EpisodeOutput, tmp_path: Path) -> None:
     assert list((tmp_path / "sheets").glob("*.png"))
     with pytest.raises(InputError):
         adapter_command("clean", req, work, replace(tool, tree_sha256="0" * 64))
+
+
+@pytest.mark.parametrize(
+    ("target", "fields"),
+    [
+        ("batch", {"edits": []}),
+        ("batch", {"intervals": []}),
+        ("episode", {"source_episode": -1}),
+        ("episode", {"delete_ranges": [[True, 3]]}),
+        ("episode", {"delete_ranges": [["1", 3]]}),
+        ("episode", {"extra": 1}),
+    ],
+)
+def test_edit_request_refuses_invalid_payload(
+    tmp_path: Path, target: str, fields: dict[str, object]
+) -> None:
+    """编辑接口在入队前拒绝空编辑、负集号、伪整数及两层模型的额外字段。"""
+    edit: dict[str, object] = {
+        "task_key": "task_1",
+        "subset_dir": ".",
+        "source_episode": 0,
+        "delete_ranges": [],
+    }
+    body: dict[str, object] = {"digest": "a" * 64, "edits": [edit]}
+    (edit if target == "episode" else body).update(fields)
+    with job_api_case(tmp_path / "api") as api:
+        assert api.login().status_code == 200
+        response = api.client.post("/api/agibot-workflows/previews/12/edit-intervals", json=body)
+        assert response.status_code == 422

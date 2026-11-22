@@ -44,7 +44,8 @@ class InputGroup:
     """一次准备的独立输入单元，不把普通归档或分卷拼成旧式任务合并报告。
 
     Attributes:
-        source: 登记输入边界。
+        source: 目录源或同组首个登记文件。
+        extra_sources: 共用同一准备单元的其余独立登记文件，按成员路径排序。
         kind: 普通归档、有序分卷或原子集目录。
         relative: 归档逻辑名或任务/子集的原相对位置。
         files: 完整成员及快照；分卷从 000 连续排序，子集含标注和数据。
@@ -54,6 +55,7 @@ class InputGroup:
     kind: InputKind
     relative: str
     files: tuple[FileStamp, ...]
+    extra_sources: tuple[RegisteredSource, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -20,6 +20,8 @@ from rdp.jobs.agibot_g2.evidence import FileStamp, InputGroup, RegisteredSource
 
 # 单次扫描上限对应平台规模；归档只用固定大小窗口解码，不把多卷拼到磁盘。
 _ENTRY_LIMIT = 8_000_000
+# 每个独立 gzip 流的发现校验阈值，单位字节；大包交给一次受管解压验证。
+_FULL_STREAM_CHECK_LIMIT = 64 * 1024 * 1024
 _BLOCK = 1024 * 1024
 _ARCHIVE = re.compile(r"(.+\.tar\.gz)(?:\.(\d{3}))?(\.aria2)?\Z")
 
@@ -190,3 +192,15 @@ def inventory(source: RegisteredSource) -> tuple[list[InputGroup], list[Diagnost
         except (ValueError, EOFError, gzip.BadGzipFile, zlib.error, tarfile.TarError) as error:
             blocked.append(issue(source, name, str(error)))
     return groups, blocked
+
+
+def registered_files(
+    sources: tuple[RegisteredSource, ...],
+) -> tuple[list[InputGroup], list[Diagnostic]]:
+    """只从同父目录的已登记普通文件恢复归档、分卷组件和下载标记；不扫描磁盘邻居。"""
+    raise NotImplementedError
+
+
+def recheck_group(group: InputGroup) -> None:
+    """复核本组全部登记成员、文件快照与各归档完整性；变化时拒绝使用该准备槽。"""
+    raise NotImplementedError

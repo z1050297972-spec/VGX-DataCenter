@@ -34,19 +34,20 @@ def discover_inputs(sources: tuple[RegisteredSource, ...], workspace: Workspace)
     """仅在已登记范围发现 G2 输入，保留任务、子集与归档补包关系。
 
     Args:
-        sources: 当前数据集全部已登记的只读根或单文件，不可隐式扩到父目录。
+        sources: 本次任务范围内已登记的目录与单文件；仅已登记单文件可按父路径聚组。
         workspace: 当前作业的只读边界和显式深度策略。
 
     Returns:
         普通 .tar.gz、完整 .tar.gz.000/.001… 及含 meta/info.json 或 data/meta/info.json
-        的 v2.1 子集；孤卷、断号、截断、任一 .aria2 或越界成员均给出阻断诊断。
+        的 v2.1 子集。同目录分卷组件共享准备单元和全部成员身份；缺卷和下载标记按任务阻断。
 
     Raises:
         InputError: 登记源为空、重叠归属无法判定或无法保证无 atime 副作用。
         ExternalError: 登记根不可用或输入超出有界扫描的预算。
 
     Side Effects:
-        无（在只读边界内枚举和校验完整 gzip/tar 流及成员；不以 tar 尾进程退出码判断完整）。
+        无（目录只读枚举，独立文件不枚举邻居；每个归档至多 64 MiB 时完整校验流，
+        超过时检查卷号、非空大小与首卷 gzip 魔数，解压后检查产物快照及 info、verify）。
 
     Time Semantics:
         准备前获取集合、大小和原始 mtime_ns，解压及冻结时再次比对。
@@ -87,7 +88,7 @@ def prepare_input(group: InputGroup, workspace: Workspace, tool: ToolIdentity) -
     """解析一组输入对应的子集，拒绝未验证的完成标记或部分解压。
 
     Args:
-        group: 登记范围内通过完整性、成员路径及链接检查的输入单元。
+        group: 已登记的准备单元，包含全部成员身份和每个文件的大小、mtime_ns。
         workspace: 已核对登记、空间及权限的当前私有暂存。
         tool: 已验证的 G2 程序、配置和规则。
 
@@ -99,12 +100,13 @@ def prepare_input(group: InputGroup, workspace: Workspace, tool: ToolIdentity) -
         ExternalError: 解压、独立工作副本或深度处理未成功，不返回部分子集。
 
     Side Effects:
-        只向 extract 提供已选输入的受限视图，避免 rsync 扩大范围。keep 包含深度补包；
+        extract 直接从按成员只读绑定的 tmpfs 视图读取，产生的文件只落在本槽 data。
+        同目录多组件共用解压目录。keep 包含深度补包；
         remove 仅在私有独立副本调用 depth，元数据不可与源硬链接，不 purge、不覆盖。
         完成标记在全量验证后原子写；裸 .extract-ok 不代表成功，中断证据隔离留存。
 
     Time Semantics:
-        解压前核验每卷，结束后重验源及产物；续跑只跳过身份完全一致的已完成单元。
+        解压前后只复核本组登记成员及文件快照，结束后重验产物；续跑只跳过身份完全一致的已完成单元。
     """
     try:
         return prepare(
@@ -156,7 +158,7 @@ def adapter_command(
         tool: 核验过的登记解释器、启动器和 agibot2026 源码根。
 
     Returns:
-        有限正秒数超时的 ToolCommand；sandbox_argv 强制 bwrap、只读工具和源、私有 tmp，
+        单步超时 12 小时的 ToolCommand；sandbox_argv 强制 bwrap、只读工具和源、私有 tmp，
         设置 PYTHONDONTWRITEBYTECODE=1，用工具 Python -B 加载平台脚本，只从登记树导入工具。
 
     Raises:

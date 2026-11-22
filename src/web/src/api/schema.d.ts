@@ -300,6 +300,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agibot-workflows/datasets/{dataset_id}/g2-latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get G2 Latest
+         * @description 读取最近预览及其编辑、确认和执行作业，以便重开页面。
+         *
+         *     Args:
+         *         dataset_id: 已登记数据集的稳定身份。
+         *         session: 当前登录用户的只读事务。
+         *
+         *     Returns:
+         *         四个可空编号；无预览时全部为空，只有同一预览的关联作业才能返回。
+         *
+         *     Raises:
+         *         JobNotFoundError: 数据集不存在。
+         *
+         *     Side Effects:
+         *         无（仅查询 SQLite 中的作业与报告记录）。
+         *
+         *     Time Semantics:
+         *         按单调递增的作业号确定先后，排队和运行中的作业也可恢复。
+         */
+        get: operations["get_g2_latest_api_agibot_workflows_datasets__dataset_id__g2_latest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agibot-workflows/datasets/{dataset_id}/g2-tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get G2 Tasks
+         * @description 从规范入口的登记行投影可选 G2 任务。
+         *
+         *     Args:
+         *         dataset_id: 已登记数据集的稳定身份。
+         *         session: 当前登录用户的只读索引事务。
+         *
+         *     Returns:
+         *         按任务键排序的清单，源数包含分卷和下载标记；尚无可识别任务时为空。
+         *
+         *     Raises:
+         *         JobNotFoundError: 数据集不存在或没有唯一规范入口。
+         *
+         *     Side Effects:
+         *         无（仅查询 SQLite，不解析磁盘链接或访问存储根）。
+         *
+         *     Time Semantics:
+         *         所有行来自同一个已提交索引快照；不等待重新扫描。
+         */
+        get: operations["get_g2_tasks_api_agibot_workflows_datasets__dataset_id__g2_tasks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agibot-workflows/datasets/{dataset_id}/preview": {
         parameters: {
             query?: never;
@@ -353,7 +425,7 @@ export interface paths {
          *
          *     Args:
          *         dataset_id: 详情页唯一登记标识，不是路径。
-         *         body: 仅接受显式 keep/remove，不允许选择源、任务、子集、型号、集、区间或输出版本。
+         *         body: 显式 keep/remove 和可选的非空登记任务集合；省略集合表示全量。
          *         context: 当前管理员的作业服务及审计身份。
          *         query: 空查询；URL 也不能夹带任务、型号或区间等覆盖项。
          *
@@ -484,6 +556,47 @@ export interface paths {
          *         这里仅排队，实际确认与执行前由 worker 各自完整核验最新身份。
          */
         post: operations["submit_confirmation_api_agibot_workflows_previews__preview_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agibot-workflows/previews/{preview_id}/edit-intervals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Interval Edits
+         * @description 提交针对当前未确认报告的管理员区间编辑作业。
+         *
+         *     Args:
+         *         preview_id: 正整数预览编号的十进制文本。
+         *         body: 当前摘要及非空的原集编辑列表；删除区间使用原帧零基闭区间。
+         *         context: 当前管理员、作业服务与审计身份。
+         *         session: 用于检查报告版本和确认状态的只读事务。
+         *         query: 空查询，拒绝 URL 参数覆盖。
+         *
+         *     Returns:
+         *         等待 worker 重验和重新冻结的编辑作业。
+         *
+         *     Raises:
+         *         ConflictError: 当前摘要不同或报告已经确认、执行。
+         *         JobNotFoundError: 预览不存在或尚未冻结。
+         *         AuthorizationError: 登录用户未获管理员权限。
+         *
+         *     Side Effects:
+         *         提交受管作业并记录审计；Web 仅读取数据库投影。
+         *
+         *     Time Semantics:
+         *         同步返回入队编号；版本切换只在 worker 重验和整批保存成功后生效。
+         */
+        post: operations["submit_interval_edits_api_agibot_workflows_previews__preview_id__edit_intervals_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -6040,6 +6153,10 @@ export interface components {
             /** Storage Root */
             storage_root: string;
         };
+        DeleteRange: [
+            components["schemas"]["Count"],
+            components["schemas"]["Count"]
+        ];
         /** @enum {string} */
         Depth: "keep" | "remove";
         /** @enum {string} */
@@ -6712,6 +6829,7 @@ export interface components {
          *     Attributes:
          *         preview_id: 预览作业十进制编号，避免网页整数精度损失。
          *         dataset_id: 登记数据集身份。
+         *         selected_task_keys: 本次选定的登记任务键；None 表示全量，兼容旧报告。
          *         source_scope: 本次全部登记源标识与各自的登记相对范围。
          *         version: 唯一输出版本 v2.1。
          *         depth: 预览时的策略。
@@ -6728,6 +6846,7 @@ export interface components {
             digest: components["schemas"]["Digest"];
             /** Preview Id */
             preview_id: string;
+            selected_task_keys?: components["schemas"]["TaskKeys"] | null;
             /** Source Scope */
             source_scope: [
                 string,
@@ -6740,6 +6859,78 @@ export interface components {
              * @constant
              */
             version: "v2.1";
+        };
+        /**
+         * G2EpisodeIntervalEdit
+         * @description 替换一个已冻结原集的全部删除区间，以原帧为坐标。
+         *
+         *     Attributes:
+         *         task_key: 可执行任务在冻结报告中的精确相对键。
+         *         subset_dir: 同一任务的原子集相对目录，根子集用点表示。
+         *         source_episode: 此子集内的零基原集号。
+         *         delete_ranges: 严格递增且不重叠的整数闭区间；空数组表示整集保留。
+         */
+        G2EpisodeIntervalEdit: {
+            /** Delete Ranges */
+            delete_ranges: components["schemas"]["DeleteRange"][];
+            source_episode: components["schemas"]["Count"];
+            /** Subset Dir */
+            subset_dir: string;
+            /** Task Key */
+            task_key: string;
+        };
+        /**
+         * G2IntervalEdits
+         * @description 以页面已读摘要为前提，整批替换若干不同原集的删除计划。
+         *
+         *     Attributes:
+         *         digest: 编辑起点的 SHA-256，发布时须仍是当前版本。
+         *         edits: 至少一个原集；同一目标在一次请求中只允许出现一次。
+         */
+        G2IntervalEdits: {
+            digest: components["schemas"]["Digest"];
+            /** Edits */
+            edits: components["schemas"]["G2EpisodeIntervalEdit"][];
+        };
+        /**
+         * G2Latest
+         * @description 同一数据集最近一次预览及其关联作业；编号使用十进制文本。
+         *
+         *     Attributes:
+         *         preview_id: 最近预览，包括尚未冻结或失败的预览；无记录时为空。
+         *         edit_id: 此预览的最近一次区间编辑作业号，尚未提交时为空。
+         *         confirmation_id: 此预览的最近确认意向；成功状态须另查作业。
+         *         execution_id: 此预览已生效确认所授权的执行作业号，尚未生效时为空。
+         */
+        G2Latest: {
+            /** Confirmation Id */
+            confirmation_id: string | null;
+            /** Edit Id */
+            edit_id: string | null;
+            /** Execution Id */
+            execution_id: string | null;
+            /** Preview Id */
+            preview_id: string | null;
+        };
+        /**
+         * G2TaskSummary
+         * @description 数据集规范入口的一项可选任务。
+         *
+         *     Attributes:
+         *         task_key: 可原样提交给预览的相对任务身份。
+         *         label: 在任务选择器中显示的名字。
+         *         source_count: 此任务的登记行数，至少一行；每份分卷各算一行。
+         *         formats: 非空登记格式去重排序后的结果，可为空。
+         */
+        G2TaskSummary: {
+            /** Formats */
+            formats: string[];
+            /** Label */
+            label: string;
+            /** Source Count */
+            source_count: number;
+            /** Task Key */
+            task_key: string;
         };
         /**
          * GpuAvailability
@@ -7986,13 +8177,15 @@ export interface components {
         };
         /**
          * PreviewOptions
-         * @description 详情页唯一的业务输入，不允许默认选择或额外字段。
+         * @description 预览选择；省略任务范围时处理全部登记源。
          *
          *     Attributes:
-         *         depth: 必填的保留或去除策略；服务端从登记推导所有其他选择。
+         *         depth: 必填的保留或去除策略。
+         *         task_keys: 非空且无重复的登记任务相对路径；None 表示全量。
          */
         PreviewOptions: {
             depth: components["schemas"]["Depth"];
+            task_keys?: components["schemas"]["TaskKeys"] | null;
         };
         /**
          * PreviewResult
@@ -8872,6 +9065,7 @@ export interface components {
             /** Source Ids */
             source_ids: string[];
         };
+        TaskKeys: string[];
         /**
          * TaskOutcome
          * @description 展示任务的真实终态或等待状态；只有已发布且血缘落盘才算成功。
@@ -10362,6 +10556,230 @@ export interface operations {
             };
         };
     };
+    get_g2_latest_api_agibot_workflows_datasets__dataset_id__g2_latest_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["G2Latest"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_g2_tasks_api_agibot_workflows_datasets__dataset_id__g2_tasks_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["G2TaskSummary"][];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
     submit_preview_api_agibot_workflows_datasets__dataset_id__preview_post: {
         parameters: {
             query?: never;
@@ -10830,6 +11248,122 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["Confirmation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    submit_interval_edits_api_agibot_workflows_previews__preview_id__edit_intervals_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                preview_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["G2IntervalEdits"];
             };
         };
         responses: {

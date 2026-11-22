@@ -21,6 +21,9 @@ from rdp.jobs.agibot_g2.report import (
     Confirmation,
     Digest,
     FrozenReport,
+    G2IntervalEdits,
+    G2Latest,
+    G2TaskSummary,
     PreviewOptions,
     TaskResult,
     Value,
@@ -56,7 +59,7 @@ def submit_preview(
 
     Args:
         dataset_id: 详情页唯一登记标识，不是路径。
-        body: 仅接受显式 keep/remove，不允许选择源、任务、子集、型号、集、区间或输出版本。
+        body: 显式 keep/remove 和可选的非空登记任务集合；省略集合表示全量。
         context: 当前管理员的作业服务及审计身份。
         query: 空查询；URL 也不能夹带任务、型号或区间等覆盖项。
 
@@ -236,3 +239,87 @@ def get_execution(job_id: AccountId, session: ReportSession) -> str | None:
         raise problem
     item = _store.row(session, int(str(job.parameters["preview_id"])))
     return str(item.report["execution"]) if item.report.get("confirmation") == job.job_id else None
+
+
+@router.get("/datasets/{dataset_id}/g2-tasks", dependencies=[Depends(get_authenticated_context)])
+def get_g2_tasks(dataset_id: DatasetId, session: ReportSession) -> tuple[G2TaskSummary, ...]:
+    """从规范入口的登记行投影可选 G2 任务。
+
+    Args:
+        dataset_id: 已登记数据集的稳定身份。
+        session: 当前登录用户的只读索引事务。
+
+    Returns:
+        按任务键排序的清单，源数包含分卷和下载标记；尚无可识别任务时为空。
+
+    Raises:
+        JobNotFoundError: 数据集不存在或没有唯一规范入口。
+
+    Side Effects:
+        无（仅查询 SQLite，不解析磁盘链接或访问存储根）。
+
+    Time Semantics:
+        所有行来自同一个已提交索引快照；不等待重新扫描。
+    """
+    raise NotImplementedError
+
+
+@router.get("/datasets/{dataset_id}/g2-latest", dependencies=[Depends(get_authenticated_context)])
+def get_g2_latest(dataset_id: DatasetId, session: ReportSession) -> G2Latest:
+    """读取最近预览及其编辑、确认和执行作业，以便重开页面。
+
+    Args:
+        dataset_id: 已登记数据集的稳定身份。
+        session: 当前登录用户的只读事务。
+
+    Returns:
+        四个可空编号；无预览时全部为空，只有同一预览的关联作业才能返回。
+
+    Raises:
+        JobNotFoundError: 数据集不存在。
+
+    Side Effects:
+        无（仅查询 SQLite 中的作业与报告记录）。
+
+    Time Semantics:
+        按单调递增的作业号确定先后，排队和运行中的作业也可恢复。
+    """
+    raise NotImplementedError
+
+
+@router.post(
+    "/previews/{preview_id}/edit-intervals",
+    status_code=201,
+    dependencies=[Depends(get_admin_context)],
+)
+def submit_interval_edits(
+    preview_id: AccountId,
+    body: G2IntervalEdits,
+    context: JobContext,
+    session: ReportSession,
+    query: Annotated[NoOverrides, Query()],
+) -> JobResponse:
+    """提交针对当前未确认报告的管理员区间编辑作业。
+
+    Args:
+        preview_id: 正整数预览编号的十进制文本。
+        body: 当前摘要及非空的原集编辑列表；删除区间使用原帧零基闭区间。
+        context: 当前管理员、作业服务与审计身份。
+        session: 用于检查报告版本和确认状态的只读事务。
+        query: 空查询，拒绝 URL 参数覆盖。
+
+    Returns:
+        等待 worker 重验和重新冻结的编辑作业。
+
+    Raises:
+        ConflictError: 当前摘要不同或报告已经确认、执行。
+        JobNotFoundError: 预览不存在或尚未冻结。
+        AuthorizationError: 登录用户未获管理员权限。
+
+    Side Effects:
+        提交受管作业并记录审计；Web 仅读取数据库投影。
+
+    Time Semantics:
+        同步返回入队编号；版本切换只在 worker 重验和整批保存成功后生效。
+    """
+    raise NotImplementedError

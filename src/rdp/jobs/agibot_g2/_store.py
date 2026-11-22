@@ -23,6 +23,7 @@ from rdp.jobs.models import JobRow
 from rdp.jobs.records import find_job
 
 PREVIEW = "agibot_g2_preview"
+EDIT = "agibot_g2_edit"
 CONFIRM = "agibot_g2_confirm"
 EXECUTE = "agibot_g2_execute"
 TASK = "agibot_g2_task"

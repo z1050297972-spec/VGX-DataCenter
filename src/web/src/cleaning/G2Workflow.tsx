@@ -123,12 +123,12 @@ type Preview = ReturnType<typeof usePreview>;
 type Confirmation = ReturnType<typeof useConfirmation>;
 
 /**
- * 呈现自动匹配 World 2026 的统一详情操作与整份报告。
- * @param props - 当前登记详情；不接受子集、任务、型号、Episode、区间或存储根覆盖值。
- * @returns 默认未选深度的表单、准备进度、任务→子集→集的冻结计划及逐任务实际状态。
+ * 在详情抽屉中准备 World 2026 预览、编辑原集区间、确认报告并跟踪入库。
+ * @param props - 当前登记数据集详情；任务选择器的可选范围由服务器返回。
+ * @returns 抽屉入口、默认全量的任务选择、准备进度、按原集折叠的报告与逐任务实际状态。
  * @throws 无；读取或提交失败在页面显示平台诊断，不把缺相机标为已复核。
- * @sideEffects 仅经平台 API 提交 keep/remove、按报告身份取六路图，并提交整份摘要；不直读文件。
- * @timeSemantics 准备中及零可执行任务禁确认；确认意向未复验不算执行许可，入库警告另行确认。
+ * @sideEffects 从 API 恢复当前作业与报告，提交预览或区间编辑，按当前摘要查看六路图和确认。
+ * @timeSemantics 编辑尚未保存或正在重新冻结时禁确认；成功后取新摘要，入库警告另行确认。
  */
 export function G2Workflow(props: Props): ReactElement {
   const preview = usePreview(props.detail.entry.dataset_id ?? "");
