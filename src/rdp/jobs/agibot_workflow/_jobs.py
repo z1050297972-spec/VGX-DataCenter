@@ -1,0 +1,235 @@
+"""工作流作业参数及 Alpha 执行器；独立子作业只认整份确认事务写下的编号。"""
+
+import json
+from dataclasses import asdict
+from functools import partial
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.orm import Session
+
+from rdp.accounts.types import Role
+from rdp.infra.db.connection import session_scope
+from rdp.infra.diagnostics import DefectError
+from rdp.jobs.agibot_alpha import _host
+from rdp.jobs.agibot_alpha.worker import preview_alpha
+from rdp.jobs.agibot_workflow import _identity, _record
+from rdp.jobs.agibot_workflow.freeze import ReportRef, revalidate_report
+from rdp.jobs.agibot_workflow.report import DepthPolicy, TaskPlan, WorkflowReport
+from rdp.jobs.cleaning.records import CleaningPreviewRow
+from rdp.jobs.conversion._output_storage import select_root
+from rdp.jobs.conversion.job import ConversionDependencies
+from rdp.jobs.execution import ExecutionContext
+from rdp.jobs.navwrite.errors import nav_conflict_error
+from rdp.jobs.registry import JobDefinition
+from rdp.jobs.types import ConversionResult, JobProgress, RecoveryMode
+
+
+class _Parameters(BaseModel):
+    """只接受封闭的作业参数，拒绝客户端隐式类型变换。"""
+
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+
+
+class Preview(_Parameters):
+    """整份预览只有登记标识与显式深度。"""
+
+    dataset_id: str = Field(min_length=1)
+    depth: DepthPolicy
+
+
+class Confirm(_Parameters):
+    """无任务清单和源路径的确认引用。"""
+
+    preview_job_id: int = Field(ge=1)
+    report_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class Child(Confirm):
+    """仅系统可执行；所有字段另与服务端已确认计划逐项重验。"""
+
+    dataset_id: str
+    task_id: str
+    dataset_name: str
+    output_root: str
+    output_format: Literal["v2.1"] = "v2.1"
+
+
+def _execute(deps: ConversionDependencies | None, context: ExecutionContext) -> None:
+    """按已登记参数类型派发到预览、整份确认或独立任务。"""
+    if deps is None:
+        raise DefectError()
+    p = context.parameters
+    if isinstance(p, Preview):
+        with session_scope(deps.engine, read_only=True) as session:
+            scope = _identity.scope(session, p.dataset_id, deps)
+        preview_alpha(deps, context, scope, p.depth)
+    elif isinstance(p, Child):
+        _child(deps, context, p)
+    elif isinstance(p, Confirm):
+        from rdp.jobs.agibot_workflow.tasks import execute_confirmed
+
+        ref = ReportRef(p.preview_job_id, p.report_sha256)
+        with session_scope(deps.engine, read_only=True) as session:
+            report, _ = _record.read(session, ref.preview_job_id)
+        _host.check_storage(
+            _host.Run(
+                deps, context, report.source, report.depth, _identity.base(deps, ref.preview_job_id)
+            )
+        )
+        revalidate_report(deps, ref, report.source, "confirm")
+        execute_confirmed(deps, context, ref)
+    else:
+        raise DefectError()
+
+
+def definitions(deps: ConversionDependencies | None) -> tuple[JobDefinition, ...]:
+    """Web 和 worker 共享参数验证；无 worker 依赖时绝不运行。"""
+    return tuple(
+        JobDefinition(
+            key,
+            name,
+            model,
+            RecoveryMode.INTERRUPT,
+            partial(_execute, deps),
+            submission_role=Role.ADMINISTRATOR,
+        )
+        for key, name, model in (
+            (_record.PREVIEW, "AgiBot 工作流预览", Preview),
+            (_record.CONFIRM, "AgiBot 整份确认", Confirm),
+            (_record.CHILD, "AgiBot 任务转换", Child),
+        )
+    )
+
+
+def enqueue(session: Session, run: _host.Run, ref: ReportRef, report: WorkflowReport) -> None:
+    """在确认成功事务内记录子作业及其授权，取消、回滚均不会启动部分批次。"""
+    from rdp.jobs._followups import enqueue_system
+
+    row = session.get(CleaningPreviewRow, ref.preview_job_id)
+    if row is None:
+        raise DefectError()
+    if "children" in row.report:
+        return
+    definition = definitions(run.deps)[-1]
+    root = select_root(run.deps.roots, None)
+    children: dict[str, int] = {}
+    for task in report.tasks:
+        if task.task_id in report.executable_ids:
+            p: dict[str, object] = {
+                **asdict(ref),
+                "dataset_id": report.source.dataset_id,
+                "task_id": task.task_id,
+                "dataset_name": task.output_dir,
+                "output_root": root.name,
+                "output_format": "v2.1",
+            }
+            children[task.task_id] = enqueue_system(
+                session, definition, p, run.context.clock.now()
+            ).job_id
+    row.report = {**row.report, "children": children}
+
+
+def _child(deps: ConversionDependencies, ctx: ExecutionContext, p: Child) -> None:
+    """验证子作业归属与整份报告，再在私有暂存转换一个任务。"""
+    ref = ReportRef(p.preview_job_id, p.report_sha256)
+    with session_scope(deps.engine, read_only=True) as session:
+        report, _ = _record.read(session, ref.preview_job_id)
+        if _record.children(session, p.preview_job_id).get(p.task_id) != ctx.job_id:
+            raise nav_conflict_error("ALPHA_CHILD", "非整份确认创建的子作业")
+    base = _identity.base(deps, ref.preview_job_id)
+    run = _host.Run(deps, ctx, report.source, report.depth, base)
+    _host.check_storage(run)
+    report = revalidate_report(deps, ref, report.source, "execute")
+    task = next(t for t in report.tasks if t.task_id == p.task_id)
+    root = select_root(deps.roots, None)
+    if (p.dataset_name, p.dataset_id, p.output_root) != (
+        task.output_dir,
+        report.source.dataset_id,
+        root.name,
+    ) or not task.native_plan_sha256:
+        raise nav_conflict_error("ALPHA_CHILD", "任务归属、拟名或落点不符")
+    stage = root.path / "暂存/转换" / str(ctx.job_id)
+    if stage.resolve() != stage or any(
+        stage.is_relative_to(v) for v in _identity.paths(deps, report.source).values()
+    ):
+        raise nav_conflict_error("ALPHA_STAGE", "暂存路径不安全")
+    stage.mkdir(parents=True, exist_ok=False)
+    plan = base / "plans" / f"{p.task_id}.json"
+    product = Path(
+        run.invoke(
+            "convert", stage / "convert", plan=str(plan), plan_sha256=task.native_plan_sha256
+        )
+    )
+    output = stage / "out"
+    product.rename(output)
+    run.invoke("verify", stage / "verify", plan=str(plan), output=str(output))
+    _finish(run, task, ref, output)
+
+
+def _finish(run: _host.Run, task: TaskPlan, ref: ReportRef, output: Path) -> None:
+    """把逐帧核验结果、源与配置身份绑定到供入库读取的回执。"""
+    info = json.loads((output / "meta/info.json").read_bytes())
+    tool = _identity.tool(run.deps)
+    if tool.manifest is None:
+        raise DefectError()
+    product_digest, _ = _identity.manifest({"out": output})
+    sources = _identity.paths(run.deps, run.source)
+    receipt = {
+        "job_id": run.context.job_id,
+        "exit_code": 0,
+        "tool": {
+            "name": tool.name,
+            "version": tool.manifest.tool.version,
+            "binary_sha256": tool.fingerprint,
+            "launcher_sha256": tool.manifest.program.sha256,
+            "source_tree_sha256": tool.manifest.program.tree_sha256,
+        },
+        "configuration": {
+            "filename": task.robot_model + ".toml",
+            "sha256": task.config_sha256,
+            "content": task.config_text,
+        },
+        "inputs": [
+            {"dataset_id": run.source.dataset_id, "source_id": s, "path": str(path)}
+            for s, path in sources.items()
+        ],
+        "workflow": {
+            **asdict(ref),
+            "task_id": task.task_id,
+            "output_name": task.output_dir,
+            "depth": run.depth,
+            "product_sha256": product_digest,
+            "plan_sha256": task.native_plan_sha256,
+            "rules_sha256": task.rules_sha256,
+            "rules": (run.base / "recipes" / (task.robot_model + ".cleaning.toml")).read_text(),
+            "original_episodes": [e.source_episode_id for e in task.episodes],
+            "status": "verified",
+        },
+    }
+    path = output.parent / "转换回执.json"
+    path.write_bytes(_identity.canonical(receipt))
+    conversion = ConversionResult(
+        total_episodes=info["total_episodes"],
+        total_frames=info["total_frames"],
+        codebase_version="v2.1",
+        output_path=str(output),
+        receipt_sha256=_identity.file_digest(path),
+    )
+    run.context.reporter.artifact(str(output))
+    run.context.reporter.artifact(str(path))
+    run.context.reporter.report(
+        JobProgress(
+            stage_index=1,
+            stage_count=1,
+            stage_name="逐帧核验完成",
+            done=1,
+            total=1,
+            unit="任务",
+            total_items=1,
+            failed_items=0,
+            warning_count=0,
+            conversion=conversion,
+        )
+    )

@@ -67,6 +67,11 @@ def lineage(value: Conversion, facts: JsonObject, stamp: ActorStamp) -> LineageR
                 for key, item in record.parameters.items()
             },
             **_cleaning_parameters(receipt),
+            **(
+                {"workflow": json.dumps(receipt["workflow"], ensure_ascii=False)}
+                if "workflow" in receipt
+                else {}
+            ),
             # 保留完整来源路径与剔除原因，兼容旧字段；血缘参数使用既有 JSON 文本编码。
             "conversion_inputs": json.dumps(receipt["inputs"], ensure_ascii=False),
             "tool_launcher_sha256": cast(str | None, tool.get("launcher_sha256")),
@@ -171,7 +176,7 @@ def _creation(
         {
             "数据集标识": name,
             "地址": str(value.root.path / target),
-            "信息来源与核验日期": f"mcap2lerobot 转换自 {value.input_name}，转换作业 {value.record.job_id}，{stamp.at[:10]}",
+            "信息来源与核验日期": f"{cast(JsonObject, cast(JsonObject, facts['receipt'])['tool'])['name']} 转换自 {value.input_name}，转换作业 {value.record.job_id}，{stamp.at[:10]}",
         }
     )
     result = shared.build_creation(

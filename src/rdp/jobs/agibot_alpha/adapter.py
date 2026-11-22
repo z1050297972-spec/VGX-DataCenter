@@ -1,0 +1,693 @@
+"""沙箱内的独立脚本契约：由工具解释器按文件启动，只用标准库及只读 agibot2lerobot。
+
+平台必须自己传递计划，因为原 convert-episodes 会再次规划；不复制三层算法，不做 monkey patch。
+沙箱和宿主仅交换作业暂存中的请求及结果文件；此模块不导入平台、数据库、Web 或平台依赖。
+"""
+
+import hashlib
+import io
+import json
+import sys
+import tarfile
+import tempfile
+import tomllib
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
+from importlib import import_module
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Literal
+
+
+@dataclass(frozen=True)
+class AlphaInputs:
+    """由 worker 构造的沙箱数据视图，不能从用户请求注入路径。
+
+    Attributes:
+        raw_root: 根据全部登记数据块形成的只读布局；不能把未登记兄弟目录带入巡检。
+        prepared_root: 受当前预览作业管控的解压目录，执行时只读挂载。
+        work_dir: 当前阶段独立暂存根，不能覆盖准备产物或冻结件。
+        recipe_dir: 服务端绑定的逐任务配置、规则与工具身份文件所在只读目录。
+        depth: 明确映射为提取与转换的 skip_depth，不能使用工具默认值。
+    """
+
+    raw_root: Path
+    prepared_root: Path
+    work_dir: Path
+    recipe_dir: Path
+    depth: Literal["keep", "remove"]
+
+
+def _tool(name: str) -> ModuleType:
+    """仅在沙箱工具解释器中延迟加载已核验的模块，不污染平台解释器。"""
+    return import_module("agibot2lerobot." + name)
+
+
+def _layout(inputs: AlphaInputs) -> Any:
+    """用本阶段索引和受管解压位置构造原生工具布局。"""
+    return _tool("layout").Layout.create(
+        inputs.raw_root, inputs.prepared_root, inputs.work_dir / "index"
+    )
+
+
+def _reporter() -> Any:
+    """建立供工具阶段写入受管日志的报告器。"""
+    return _tool("report").Reporter()
+
+
+def _id(text: str) -> str:
+    """拒绝不能安全作为工具路径分量的任务及原集编号。"""
+    if not text.isascii() or not text.isdecimal():
+        raise ValueError("任务或集编号不是十进制标识")
+    return text
+
+
+def _names(path: Path) -> list[str]:
+    """通过工具的不更新访问时间接口枚举目录。"""
+    return _tool("fsio").listdir(path)
+
+
+def _walk(path: Path) -> Iterator[Path]:
+    """只遍历登记视图；拒绝链接、设备及 FIFO，不把它们交给工具隐式跟随。"""
+    if path.is_symlink():
+        raise ValueError(f"输入不能含符号链接：{path}")
+    if path.is_file():
+        yield path
+    elif path.is_dir():
+        for name in _names(path):
+            yield from _walk(path / name)
+    else:
+        raise ValueError(f"输入不是文件或目录：{path}")
+
+
+def _sha(path: Path) -> str:
+    """计算文件内容身份且保持源访问时间。"""
+    with _tool("fsio").open_ro(path) as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _save(path: Path, data: Any) -> Path:
+    """先生成完整临时文件，读端不会看到半份计划或回执。"""
+    with tempfile.NamedTemporaryFile(
+        dir=path.parent, delete=False, mode="w", encoding="utf-8"
+    ) as out:
+        try:
+            json.dump(data, out, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        except BaseException:
+            Path(out.name).unlink(missing_ok=True)
+            raise
+    Path(out.name).replace(path)
+    return path
+
+
+def _recipes(inputs: AlphaInputs, task_id: str) -> tuple[Path, Path]:
+    """按任务选择同名配置与清洗规则快照。"""
+    stem = "agibot_g1_dexhand" if task_id == "475" else "agibot_g1"
+    return inputs.recipe_dir / (stem + ".toml"), inputs.recipe_dir / (stem + ".cleaning.toml")
+
+
+def _options(inputs: AlphaInputs, task_id: str) -> Any:
+    """使预览、实际裁帧和输出共用冻结的型号与深度动作。"""
+    config, _ = _recipes(inputs, task_id)
+    robot = _tool("robot").load(str(config))
+    # preview 从 robot.output 取深度而 build_plan 从 Options 取；两者必须同时覆盖。
+    robot = replace(robot, output={**robot.output, "skip_depth": inputs.depth == "remove"})
+    return _tool("convert").options_from_config(
+        robot,
+        skip_depth=inputs.depth == "remove",
+        output_format="v2.1",
+        naming_mode="conflict-id",
+        with_subtask_index=True,
+        workers=1,
+    )
+
+
+def _identity(path: Path) -> tuple[str, int, int, str]:
+    """记录文件规范位置、字节数、纳秒修改时间及内容摘要。"""
+    st = path.stat()
+    return str(path), st.st_size, st.st_mtime_ns, _sha(path)
+
+
+def _member_hashes(inputs: AlphaInputs, task: str, archive: Path) -> dict[str, str]:
+    """读取观测归档，核对安全成员名并计算所选深度策略下的期望成员。"""
+    expected: dict[str, str] = {}
+    with _tool("fsio").open_ro(archive) as raw, tarfile.open(fileobj=raw, mode="r:") as tar:
+        for member in tar:
+            if not _tool("archive").safe_member(member):
+                raise ValueError(f"不安全的归档成员：{member.name}")
+            if member.isdir():
+                continue
+            path = Path(member.name)
+            if len(path.parts) < 3 or not _id(path.parts[0]):
+                raise ValueError(f"不支持的观测成员：{path}")
+            if inputs.depth == "remove" and path.parts[1] == "depth":
+                continue
+            stream = tar.extractfile(member)
+            if stream is None or str(path) in expected:
+                raise ValueError(f"缺失或重复的归档成员：{task}/{path}")
+            with stream:
+                digest = hashlib.sha256()
+                while chunk := stream.read(1024 * 1024):
+                    digest.update(chunk)
+                expected[str(path)] = digest.hexdigest()
+    return expected
+
+
+def _prepared_members(
+    layout: Any, task: str, expected: dict[str, str]
+) -> list[tuple[str, int, int, str]]:
+    """逐项比对已准备成员与原归档的字节身份。"""
+    rows: list[tuple[str, int, int, str]] = []
+    for name, digest in sorted(expected.items()):
+        episode, *parts = Path(name).parts
+        path = layout.observation_dir(task, episode).joinpath(*parts)
+        row = _identity(path)
+        if row[-1] != digest:
+            raise ValueError(f"准备成员内容不符：{path}")
+        rows.append(row)
+    return rows
+
+
+def _preview_blocked(row: Any) -> bool:
+    """区分必须阻断整任务的缺陷和可执行的诊断项。"""
+    return bool(row["problems"]) or any(
+        issue["check"] in {"non_finite", "entire_static"} for issue in row["issues"]
+    )
+
+
+def _stage(inputs: AlphaInputs, native: Any, ep: Any, options: Any, staging: Path) -> None:
+    """将冻结的单集计划交给原工具的暂存阶段。"""
+    convert = _tool("convert")
+    result = convert.stage_episode(
+        {
+            "episode": ep,
+            "staging": str(staging / _id(ep["episode_id"])),
+            "task_id": native["task_id"],
+            "raw_root": str(inputs.raw_root),
+            "extracted_root": str(inputs.prepared_root),
+            "features": convert.build_features(native, options),
+            "subtask_map": {row["subtask"]: row["subtask_index"] for row in native["subtasks"]},
+            "stats_frames": options.stats_frames,
+            "fingerprint": staging.name,
+            "robot": options.robot,
+        }
+    )
+    if not result["ok"]:
+        raise ValueError(f"单集转换失败：{result}")
+
+
+def discover_tasks(inputs: AlphaInputs) -> tuple[str, ...]:
+    """巡检完整登记范围，不从已解压集目录推断全部任务。
+
+    Args:
+        inputs: worker 划定的只读输入和当前作业暂存。
+
+    Returns:
+        由 survey、Layout、标注、原生观测、观测归档、H5 及本体归档共同发现的任务编号。
+
+    Raises:
+        ValueError: 登记范围不能安全表示为工具支持的布局，或路径逃逸。
+
+    Side Effects:
+        只读巡检源，禁止更新 atime，不改布局，不解压。
+
+    Time Semantics:
+        针对本轮预览快照；确认前重枚举以识别新增任务。
+    """
+    for _ in _walk(inputs.raw_root):
+        pass
+    layout = _layout(inputs)
+    ids: set[str] = set(layout.task_ids())
+    for section in ("observations", "proprio_stats"):
+        ids.update(n for n in _names(inputs.raw_root / section) if n.isascii() and n.isdecimal())
+    for archive in layout.proprio_tars():
+        ids.update(_tool("archive").proprio_index(archive, layout.index_dir, _reporter()))
+    return tuple(sorted(ids, key=int))
+
+
+def prepare_task(inputs: AlphaInputs, task_id: str) -> Path:
+    """复用 extract 按需准备观测，原生 H5 及可按偏移读的本体归档直接读取。
+
+    Args:
+        inputs: 经登记验证的源、深度策略和作业暂存。
+        task_id: 本次全量巡检发现的单个源任务编号。
+
+    Returns:
+        准备回执文件，列出直接读取项、归档来源、准备成员及身份绑定的完成标记。
+
+    Raises:
+        ValueError: 身份不匹配、深度要求无法满足、成员越界或已准备文件不完整。
+        OSError: 准备空间不可用或读取失败。
+
+    Side Effects:
+        已解压源不写不重解；其余仅写本作业暂存。keep 解压深度，remove 跳过深度。
+
+    Time Semantics:
+        完整验证后才原子记录完成；中断后仅复用身份和成员均重新核验的完成项。
+    """
+    task = _id(task_id)
+    layout = _layout(inputs)
+    archives = tuple(layout.observation_tars(task))
+    config, rules = _recipes(inputs, task)
+    marker = inputs.prepared_root / f"complete-{task}.json"
+    expected: dict[str, str] = {}
+    for archive in archives:
+        members = _member_hashes(inputs, task, archive)
+        if expected.keys() & members.keys():
+            raise ValueError("观测归档成员重叠")
+        expected.update(members)
+    identity = {
+        "owner": str(inputs.prepared_root),
+        "raw": str(inputs.raw_root),
+        "task": task,
+        "depth": inputs.depth,
+        "recipe": [_sha(config), _sha(rules)],
+        "archives": [_identity(a) for a in archives],
+    }
+    if not marker.exists():
+        # 工具的旧清单只记录归档名，崩溃恢复不能跳过未经核实的成员。
+        _tool("extract").manifest_path(layout, task).unlink(missing_ok=True)
+        _tool("extract").run(
+            layout, [task], ["observations"], _reporter(), skip_depth=inputs.depth == "remove"
+        )
+    identity["members"] = _prepared_members(layout, task, expected)
+    if marker.exists():
+        if json.loads(marker.read_bytes()) != json.loads(json.dumps(identity)):
+            raise ValueError("准备身份已变化，请重新预览")
+        return marker
+    return _save(marker, identity)
+
+
+def plan_task(inputs: AlphaInputs, task_id: str) -> Path:
+    """生成一次实际工具计划和只读报告投影，不能将裁前体检作为裁后计划。
+
+    Args:
+        inputs: 含已验证准备结果和已登记逐任务规则的沙箱视图。
+        task_id: 自动发现的任务编号；475 用 agibot_g1_dexhand，其余用 agibot_g1。
+
+    Returns:
+        任务预览清单路径，绑定原生 build_plan 全文、组装所需 task_info 和配置规则；
+        按 conflict-id 拟名，输出固定 v2.1。保留被阻断原集，不把 skipped 当作放行。
+
+    Raises:
+        ValueError: 工具布局或回执不可解析，无法生成可信报告。
+
+    Side Effects:
+        仅写当前作业暂存。先用 preview_task 体检，再用 convert.build_plan 调用
+        trim.plan_episode_trim；使用登记规则的缓冲、最少余帧及事件保护，对未裁集投影完整原帧序列。保留原始区间和仅报告诊断。
+
+    Time Semantics:
+        区间绑定源帧时钟，不使用裁后时间；预览前后快照不符时不得封存。
+    """
+    task = _id(task_id)
+    layout, reporter, options = _layout(inputs), _reporter(), _options(inputs, task)
+    config, rules = _recipes(inputs, task)
+    rules_text = rules.read_text(encoding="utf-8")
+    inspection = _tool("survey").inspect(layout, [task], reporter)
+    preview = _tool("preview").preview_task(
+        layout, task, tomllib.loads(rules_text), options.robot, options.workers, reporter
+    )
+    path = inputs.work_dir / f"plan-{task}.json"
+    evidence = {
+        "task_id": task,
+        "preview": preview,
+        "inspection": inspection,
+        "depth": inputs.depth,
+        "config": config.read_text(encoding="utf-8"),
+        "rules": rules_text,
+        "_task_info": layout.task_info(task),
+    }
+    if any(_preview_blocked(row) for row in preview["episodes"]):
+        return _save(path, {**evidence, "blocked": True})
+    plan = _tool("convert").build_plan(layout, task, options, inputs.work_dir, reporter)
+    for ep in plan["episodes"]:
+        if ep["kept_indices"] is None:
+            ep["kept_indices"] = list(range(ep["raw_length"]))
+        ns = _tool("raw").load_raw_timestamps_ns(ep["proprio"])
+        ep["intervals"] = [
+            {
+                "action": action,
+                "first": a,
+                "last": b,
+                "start_ns": int(ns[a]) - int(ns[0]),
+                "end_ns": int(ns[b]) - int(ns[0]),
+            }
+            for action, key in (("cut", "deleted_ranges"), ("report", "reported_static_ranges"))
+            for a, b in ep[key]
+        ]
+    return _save(path, {**plan, **evidence, "blocked": bool(plan["skipped"])})
+
+
+def convert_frozen(inputs: AlphaInputs, plan: Path, plan_sha256: str) -> Path:
+    """仅消费经核验的原生计划，不再调用 build_plan、convert_task 或 convert-episodes。
+
+    Args:
+        inputs: 已重新核验身份的只读源、准备视图与全新任务输出暂存。
+        plan: 服务端已封存、绑定 task_info 的原生计划，只读挂载。
+        plan_sha256: 来自已确认报告的 SHA-256，不从计划文件自身采信。
+
+    Returns:
+        该任务独立 v2.1 产物目录，未发布。
+
+    Raises:
+        ValueError: 摘要、集顺序、深度或原帧序列不符，或任一集未完整转换。
+
+    Side Effects:
+        按原计划调用 build_features、stage_episode、assemble；续跑只复用绑定计划摘要的
+        暂存。未裁视频不重编码，可变副本不可回写源。禁止调用 run、publish、源清理。
+
+    Time Semantics:
+        标准播放时间独立生成，原 int64 纳秒从源保留于 meta/agibot_timestamps.parquet，不经浮点转换。
+    """
+    payload = plan.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != plan_sha256:
+        raise ValueError("原生计划摘要不符，请重新预览")
+    native = json.loads(payload)
+    if native["blocked"] or native["depth"] != inputs.depth:
+        raise ValueError("深度不符或任务已阻断")
+    options = _options(inputs, _id(native["task_id"]))
+    if options.robot.text != native["config"] or native["options"] != json.loads(
+        json.dumps(options.summary())
+    ):
+        raise ValueError("配置已变化，请重新预览")
+    staging = inputs.work_dir / plan_sha256
+    name = native["dataset_name"]
+    if Path(name).name != name or name in {"", ".", ".."}:
+        raise ValueError("拟名越界")
+    product = inputs.work_dir / name
+    product.mkdir(exist_ok=False)
+    for ep in native["episodes"]:
+        _stage(inputs, native, ep, options, staging)
+    _tool("convert").assemble(native, staging, product, options, _reporter())
+    return product
+
+
+@dataclass
+class _Verification:
+    """只在沙箱内传递可信计划与当前核验资源；路径模板由程序固定。
+
+    Attributes:
+        output: 已转换的 v2.1 暂存目录。
+        inputs: 只读原始及已准备数据的受管视图。
+        native: 生成该产物的冻结工具计划。
+        options: 从冻结配置还原的工具选项。
+        timestamps: 含原始 int64 纳秒时间与原帧索引的表。
+    """
+
+    output: Path
+    inputs: AlphaInputs
+    native: Any
+    options: Any
+    timestamps: Any
+
+
+def _equal(actual: Any, expected: Any, label: str) -> None:
+    """核对结构化元数据，差异保留字段名称。"""
+    if actual != expected:
+        raise ValueError(f"产物与冻结来源不符：{label}")
+
+
+def _array(actual: Any, expected: Any, label: str) -> None:
+    """逐元素核对原帧映射和向量值。"""
+    if not import_module("numpy").array_equal(actual, expected):
+        raise ValueError(f"产物与逐帧源内容不符：{label}")
+
+
+def _rows(path: Path) -> list[Any]:
+    """保留顺序读取逐集 JSONL 元数据。"""
+    with path.open("rb") as stream:
+        return [json.loads(line) for line in stream]
+
+
+def _columns(v: _Verification, ep: Any) -> dict[str, Any]:
+    """从原始 H5 与冻结计划求期望列，独立核验时间与原集映射。"""
+    np, raw = import_module("numpy"), _tool("raw")
+    robot, kept = v.options.robot, ep["kept_indices"]
+    length, index = len(kept), ep["episode_index"]
+    ref = _layout(v.inputs).proprio_ref(v.native["task_id"], ep["episode_id"])
+    source = raw.load_vectors(ref, robot)
+    values = {str(name): arr[kept] for name, arr in source.items()}
+    frame = np.arange(length, dtype="int64")
+    values.update(
+        timestamp=(frame / robot.fps).astype("float32"),
+        frame_index=frame,
+        episode_index=np.full(length, index, dtype="int64"),
+        index=frame + ep["index_from"],
+        task_index=np.full(length, ep["task_index"], dtype="int64"),
+    )
+    subtasks = {row["subtask"]: row["subtask_index"] for row in v.native["subtasks"]}
+    values["subtask_index"], actions = _tool("trim").remap_action_config(
+        ep["raw_action_config"], ep["raw_length"], kept, subtasks
+    )
+    _equal(actions, ep["action_config"], "动作区间")
+    sidecar = v.timestamps.slice(ep["index_from"], length)
+    for name, expected in {
+        "episode_index": values["episode_index"],
+        "frame_index": frame,
+        "agibot_episode_id": np.full(length, int(ep["episode_id"])),
+        "source_frame_index": kept,
+        "timestamp_ns": raw.load_raw_timestamps_ns(ref)[kept],
+    }.items():
+        _equal(str(sidecar[name].type), "int64", name)
+        _array(sidecar[name].to_numpy(), expected, name)
+    return values
+
+
+def _media_stats(v: _Verification, ep: Any, samples: Any, files: set[Path]) -> dict[str, Any]:
+    """核对视频内容与冻结帧序列，并重算工具抽样 RGB 统计。"""
+    stats: dict[str, Any] = {}
+    convert, robot = _tool("convert"), v.options.robot
+    for camera in robot.videos:
+        src = _layout(v.inputs).observation_dir(v.native["task_id"], ep["episode_id"]) / camera.file
+        dst = v.output / convert.V21_VIDEO_PATH.format(
+            episode_chunk=ep["episode_index"] // v.options.chunks_size,
+            video_key=camera.name,
+            episode_index=ep["episode_index"],
+        )
+        files.add(dst)
+        if ep["trimmed"]:
+            # 有损编码后像素容差不能证明帧身份；用同一受信编码器与冻结索引重建对照，不修改产物。
+            with tempfile.TemporaryDirectory(dir=v.inputs.work_dir) as scratch:
+                reference = Path(scratch) / "reference.mp4"
+                _tool("trim").reencode_trimmed_video(src, reference, ep["kept_indices"], robot.fps)
+                _equal(_sha(dst), _sha(reference), camera.name)
+        else:
+            _equal(_sha(dst), _sha(src), camera.name)
+        frames = _tool("raw").decode_frames(dst, samples.tolist())
+        stats[camera.name] = convert._image_stats(
+            convert._downsample(frames.transpose(0, 3, 1, 2)), scale=255.0
+        )
+    return stats
+
+
+def _depth_stats(v: _Verification, ep: Any, parquet: Any, sampled: set[int]) -> Any:
+    """逐帧核对浮点深度精度和原始像素，并按计划采样统计。"""
+    depth = v.options.robot.depth
+    folder = _layout(v.inputs).observation_dir(v.native["task_id"], ep["episode_id"]) / depth.dir
+    images: list[Any] = []
+    np, convert = import_module("numpy"), _tool("convert")
+    # 逐批解码，避免把整集的未压缩深度图驻留在内存中。
+    position = 0
+    for batch in parquet.iter_batches(batch_size=8, columns=[depth.name]):
+        for cell in batch.column(0).to_pylist():
+            with import_module("PIL.Image").open(io.BytesIO(cell["bytes"])) as image:
+                actual = np.asarray(image)
+            original = ep["kept_indices"][position]
+            expected = _tool("raw").read_depth_m(folder / depth.filename(original), depth.unit_m)
+            _equal(str(actual.dtype), "float32", "深度精度")
+            _array(actual, expected, "深度米值")
+            if position in sampled:
+                images.append(convert._downsample(expected[None, None])[0])
+            position += 1
+    return convert._image_stats(np.stack(images), scale=1.0, channels=1)
+
+
+def _check_episode(v: _Verification, ep: Any, files: set[Path]) -> Any:
+    """按集验证原生数据列、视频与逐集统计的来源。"""
+    np, convert = import_module("numpy"), _tool("convert")
+    length = ep["length"]
+    samples = np.unique(
+        np.round(np.linspace(0, length - 1, min(length, v.options.stats_frames))).astype(int)
+    )
+    path = v.output / convert.V21_DATA_PATH.format(
+        episode_chunk=ep["episode_index"] // v.options.chunks_size,
+        episode_index=ep["episode_index"],
+    )
+    files.add(path)
+    parquet = import_module("pyarrow.parquet").ParquetFile(path)
+    schema = convert._arrow_schema(convert.build_features(v.native, v.options))
+    _equal(parquet.schema_arrow.equals(schema), True, "parquet 物理类型")
+    _equal(parquet.schema_arrow.metadata, schema.metadata, "parquet 特征")
+    values = _columns(v, ep)
+    table = parquet.read(columns=list(values))
+    stats = _media_stats(v, ep, samples, files)
+    compute = import_module("lerobot.datasets.compute_stats")
+    for key, value in values.items():
+        _array(table[key].to_pylist(), value, key)
+        stats[key] = compute.get_feature_stats(
+            value.astype(np.float64), axis=0, keepdims=value.ndim == 1
+        )
+    if not v.options.skip_depth:
+        stats[v.options.robot.depth.name] = _depth_stats(v, ep, parquet, set(samples.tolist()))
+    return stats
+
+
+def _metadata(v: _Verification) -> set[Path]:
+    """核对产物元数据、动作区间及原集归属并返回允许的元数据文件。"""
+    meta = v.output / "meta"
+    native, options = v.native, v.options
+    info = json.loads((meta / "info.json").read_bytes())
+    convert = _tool("convert")
+    for key, expected in {
+        "features": convert.build_features(native, options),
+        "data_path": convert.V21_DATA_PATH,
+        "video_path": convert.V21_VIDEO_PATH,
+        "codebase_version": "v2.1",
+        "fps": options.robot.fps,
+        "total_frames": native["total_frames"],
+        "total_episodes": len(native["episodes"]),
+    }.items():
+        _equal(info[key], json.loads(json.dumps(expected)), key)
+    conversion = json.loads((meta / "agibot_conversion.json").read_bytes())
+    _equal(conversion["options"], native["options"], "转换选项")
+    _equal(conversion["robot_config"]["text"], native["config"], "配置全文")
+    _equal(_rows(meta / "subtasks.jsonl"), native["subtasks"], "子任务词表")
+    _equal(v.timestamps.num_rows, native["total_frames"], "时间戳行数")
+    rows, mapping = _rows(meta / "episodes.jsonl"), _rows(meta / "agibot_episodes.jsonl")
+    for ep, row, origin in zip(native["episodes"], rows, mapping, strict=True):
+        for key in ("episode_index", "task_name", "length", "subtasks", "action_config"):
+            _equal((row[key], origin[key]), (ep[key], ep[key]), key)
+        _equal(
+            (row["agibot_episode_id"], origin["agibot_episode_id"], origin["agibot_task_id"]),
+            (int(ep["episode_id"]), int(ep["episode_id"]), int(native["task_id"])),
+            "源集归属",
+        )
+        for key in ("deleted_ranges", "reported_static_ranges", "raw_length", "trimmed"):
+            _equal(origin[key], ep[key], key)
+    return {
+        meta / name
+        for name in (
+            "info.json",
+            "tasks.jsonl",
+            "subtasks.jsonl",
+            "episodes.jsonl",
+            "episodes_stats.jsonl",
+            "stats.json",
+            "agibot_episodes.jsonl",
+            "agibot_timestamps.parquet",
+            "agibot_conversion.json",
+        )
+    }
+
+
+def _verify_exact(inputs: AlphaInputs, native: Any, output: Path) -> None:
+    """比对冻结计划、实际媒体文件集及逐集和汇总统计。"""
+    options = _options(inputs, native["task_id"])
+    _equal(inputs.depth, native["depth"], "深度策略")
+    actual_files = set(_walk(output))
+    timestamps = import_module("pyarrow.parquet").read_table(
+        output / "meta/agibot_timestamps.parquet"
+    )
+    v = _Verification(output, inputs, native, options, timestamps)
+    files = _metadata(v)
+    collected: list[Any] = []
+    convert = _tool("convert")
+    for ep, row in zip(
+        native["episodes"], _rows(output / "meta/episodes_stats.jsonl"), strict=True
+    ):
+        stats = _check_episode(v, ep, files)
+        _equal(
+            row,
+            {"episode_index": ep["episode_index"], "stats": convert._to_lists(stats)},
+            "逐集统计",
+        )
+        collected.append(stats)
+    aggregate = import_module("lerobot.datasets.compute_stats").aggregate_stats(collected)
+    _equal(
+        json.loads((output / "meta/stats.json").read_bytes()),
+        convert._to_lists(aggregate),
+        "汇总统计",
+    )
+    _equal(actual_files, files, "产物实际文件集合")
+
+
+def verify_product(inputs: AlphaInputs, plan: Path, output: Path) -> None:
+    """在工具 verify 之外逐集逐帧对照冻结计划和源内容，不以产物自报的索引为证。
+
+    Args:
+        inputs: 含原生数据、标注和可信深度策略的只读视图。
+        plan: 已验摘要的原生计划，含原集身份、顺序、原帧映射与原 action_config。
+        output: 当前任务独立 v2.1 暂存产物，验证时只读。
+
+    Returns:
+        无；验证通过才允许该任务进入平台四层检查。
+
+    Raises:
+        ValueError: 同数错集、错帧、视频与表格错位、未裁视频字节变化或状态动作损坏；
+            原 ns、subtask_index、meta/subtasks.jsonl、动作区间及源证据、逐集或汇总统计不符；
+            keep 的实际深度米值与源像素按配置单位换算后的 float32 值、映射、特征或统计不符，或 remove 留下数据或元数据。
+
+    Side Effects:
+        调用 verify 并只读比对实际帧内容与源证据；失败留存本任务暂存，不触发入库。
+
+    Time Semantics:
+        原集内以 kept_indices 顺序对齐；逐项核对源整型 ns 和独立标准时间轴。
+    """
+    native = json.loads(plan.read_bytes())
+    _verify_exact(inputs, native, output)
+    outcome = _tool("verify").run(
+        output, _layout(inputs), _reporter(), episodes_to_check=len(native["episodes"]), load=False
+    )
+    if not outcome["ok"]:
+        raise ValueError(f"工具验证失败：{outcome}")
+
+
+def run_request(request: Path, response: Path) -> None:
+    """独立脚本入口；只分派上述封闭的受管阶段，不暴露通用工具 CLI。
+
+    Args:
+        request: worker 生成的只读阶段请求，含本阶段所需的登记与封存绑定。
+        response: 本作业暂存的独立结果文件，未完成时不可见为成功。
+
+    Returns:
+        无。
+
+    Raises:
+        ValueError: 未知阶段、未绑定的路径、输入协议不符或工具阶段失败。
+
+    Side Effects:
+        调用受管阶段并原子写回结果；不向宿主提供任意命令或路径执行能力。
+
+    Time Semantics:
+        同步完成当前阶段，期限与取消由宿主控制。
+    """
+    data = json.loads(request.read_bytes())
+    raw = data["inputs"]
+    inputs = AlphaInputs(
+        Path(raw["raw_root"]),
+        Path(raw["prepared_root"]),
+        Path(raw["work_dir"]),
+        Path(raw["recipe_dir"]),
+        raw["depth"],
+    )
+    if inputs.depth not in {"keep", "remove"} or response.parent != inputs.work_dir:
+        raise ValueError("深度或回执路径无效")
+    match data["phase"]:
+        case "discover":
+            result = discover_tasks(inputs)
+        case "prepare":
+            result = str(prepare_task(inputs, data["task_id"]))
+        case "plan":
+            result = str(plan_task(inputs, data["task_id"]))
+        case "convert":
+            result = str(convert_frozen(inputs, Path(data["plan"]), data["plan_sha256"]))
+        case "verify":
+            verify_product(inputs, Path(data["plan"]), Path(data["output"]))
+            result = True
+        case _:
+            raise ValueError("未知受管阶段")
+    _save(response, result)
+
+
+if __name__ == "__main__":
+    run_request(Path(sys.argv[1]), Path(sys.argv[2]))
