@@ -115,7 +115,9 @@ class Native:
             diagnostics=errors,
         )
 
-    def episode(self, ep: dict[str, Any], idx: int, length: int, fps: float) -> EpisodePlan:
+    def episode(
+        self, ep: dict[str, Any], idx: int, length: int, fps: float, *, manual: bool = False
+    ) -> EpisodePlan:
         """只从 delete_ranges 构造保留索引；其余全部作为报告项。"""
         if ep["episode_index"] != idx or ep["frames"] != length or not 0 < length <= 10_000_000:
             raise ValueError("原集身份或帧数不符")
@@ -124,7 +126,7 @@ class Native:
         intervals: list[Interval] = []
         for bounds in ep["delete_ranges"]:
             a, b = _bounds(bounds, length)
-            if a <= last or (a != 0 and b != length - 1):
+            if a <= last or (not manual and a != 0 and b != length - 1):
                 raise ValueError("首尾规则不符或删除区间重叠")
             kept[a : b + 1] = [-1] * (b - a + 1)
             last = b
@@ -138,6 +140,22 @@ class Native:
                 )
             else:
                 errors.append(warning(json.dumps(issue, ensure_ascii=False)))
+        if manual:
+            # 已取消的原生裁切仍作为仅报告证据；新增区间不能借用其他端点的拼图。
+            cuts = {tuple(bounds) for bounds in ep["delete_ranges"]}
+            for bounds in ep["original_delete_ranges"]:
+                pair = _bounds(bounds, length)
+                if pair not in cuts:
+                    intervals.append(self.interval(ep, pair, ("report_only", "delete_ranges"), fps))
+            # 将仅报告区间提升为裁剪时保留同端点证据，避免同区间出现两种动作。
+            originals = {(v.first, v.last): v for v in intervals if v.action == "report_only"}
+            intervals = [
+                originals[(v.first, v.last)].model_copy(update={"action": "cut"})
+                if v.action == "cut" and v.sheet_id is None and (v.first, v.last) in originals
+                else v
+                for v in intervals
+                if v.action == "cut" or (v.first, v.last) not in cuts
+            ]
         saved = tuple(i for i in kept if i >= 0)
         if (
             not saved
@@ -155,9 +173,9 @@ class Native:
             diagnostics=tuple(errors),
         )
 
-    def read(self) -> tuple[EpisodePlan, ...]:
+    def read(self, path: Path | None = None, *, manual: bool = False) -> tuple[EpisodePlan, ...]:
         """报告顶层、子集与原集逐层一一对应，包括规则正文摘要和最短帧约束。"""
-        report = json.loads(raw(self.folder / "verify.json", 64 * 1024 * 1024))
+        report = json.loads(raw(path or self.folder / "verify.json", 64 * 1024 * 1024))
         trim = tomllib.loads(self.tool.rules.decode())["trim"]
         if (
             report["schema_version"],
@@ -185,7 +203,9 @@ class Native:
         ):
             raise ValueError("原始集集合不完整")
         plans = tuple(
-            self.episode(ep, i, row["length"], info.fps)
+            self.episode(
+                ep, i, row["length"], info.fps, manual=manual and ep.get("manual_edits") is True
+            )
             for i, (ep, row) in enumerate(zip(sub["episodes"], rows, strict=True))
         )
         if any(p.after != p.before and (p.after or 0) < trim["min_episode_frames"] for p in plans):

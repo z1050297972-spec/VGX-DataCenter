@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from account_api_support import ApiCase
-from agibot_g2_support import TOOL, tool_identity
+from agibot_g2_support import TOOL, archive_bytes, native, tool_identity
 from conversion_support import storage_checker
 from creation_support import run_queued
 from jobs_api_support import job_api_case
@@ -289,3 +289,71 @@ def edited_report(
         with session_scope(case.api.engine) as session:
             row = _store.row(session, key)
             row.report = original
+
+
+def register_simulation(case: Case, tmp: Path, source: Path) -> None:
+    """以真实登记粒度注册同子集多个分卷组件，另一个任务的 v3 目录独立阻断。"""
+    import io
+    import tarfile
+
+    root = tmp / "input/agibot_world_2026"
+    lite = root / "simulation/move/g2_swift_picker/lite"
+    lite.mkdir(parents=True)
+    entries = [("src", root / "category/task_1/sub/data")]
+    # 与生产登记一致，深度相机和完整元数据另以分卷补包登记。
+    clean = Path(shutil.copytree(source, tmp / "no-depth"))
+    native(tmp, "-m", "agibot2026", "remove-depth", str(clean), "--apply")
+    patch = lite.with_name("lite_depth_patch")
+    patch.mkdir()
+    depth_video = "videos/chunk-000/observation.images.head_depth"
+    for folder, root_dir, member in (
+        (lite, clean, "meta"),
+        (lite, clean, "data"),
+        (lite, clean, "videos"),
+        (patch, source, "meta"),
+        (patch, source, depth_video),
+    ):
+        name = member.partition("/")[0]
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as out:
+            out.add(root_dir / member, arcname=member)
+        raw = buf.getvalue()
+        pieces = (raw[:14], raw[14:]) if member == "videos" else (raw,)
+        for i, part in enumerate(pieces):
+            path = folder / f"{name}.tar.gz.{i:03d}"
+            path.write_bytes(part)
+            prefix = "patch." if folder == patch else ""
+            entries.append((f"{prefix}{name}.{i}", path))
+    old = root / "simulation/old/g2_swift_picker/lite"
+    (old / "meta").mkdir(parents=True)
+    (old / "meta/info.json").write_text('{"codebase_version":"v3.0"}')
+    entries.append(("old", old))
+    mission = root / "ReinforcementLearning/Industry/task_6767"
+    mission.mkdir(parents=True)
+    for name, body in (
+        ("1648454_1698836.tar.gz", archive_bytes()),
+        ("1648454_1698836.tar.gz.aria2", b"!"),
+    ):
+        path = mission / name
+        path.write_bytes(body)
+        entries.append((name, path))
+    with session_scope(case.api.engine) as session:
+        entry = "按任务/EgoProDemo"
+        original = session.get(SourceRow, (entry, 0))
+        assert original is not None
+        session.delete(original)
+        session.flush()
+        for i, (identity, path) in enumerate(entries):
+            session.add(
+                SourceRow(
+                    entry_path=entry,
+                    ordinal=i,
+                    source_id=identity,
+                    original_path=str(path),
+                    direct_path=str(path),
+                    derived_entry_path=str(Path(entry) / path.relative_to(root)),
+                    format="archives",
+                    storage_root_name="input",
+                    status="unchecked",
+                )
+            )

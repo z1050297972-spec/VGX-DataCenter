@@ -23,11 +23,11 @@ from agibot_g2_support import (
     registered,
     tool_identity,
 )
-from agibot_g2_worker_support import altered, edited_report, evidence, g2_case, gates
+from agibot_g2_worker_support import Case, altered, edited_report, evidence, g2_case, gates
 from jobs_api_support import job_api_case
 
 from rdp.infra.diagnostics import ConflictError, Diagnostic, ExternalError, InputError
-from rdp.jobs.agibot_g2.evidence import Workspace
+from rdp.jobs.agibot_g2.evidence import RegisteredSource, Workspace
 from rdp.jobs.agibot_g2.preparation import (
     adapter_command,
     discover_inputs,
@@ -65,6 +65,10 @@ def test_g1_request_shape(tmp_path: Path) -> None:
             ),
         ):
             assert api.client.post(url, json=body).status_code == 422
+        for keys in ([], ["../outside"], ["/absolute"], ["task_1", "task_1"]):
+            assert (
+                api.client.post(url, json={"depth": "keep", "task_keys": keys}).status_code == 422
+            )
         assert api.client.post(url + "?episode=1", json={"depth": "keep"}).status_code == 422
 
 
@@ -368,6 +372,31 @@ def test_g8_sheets(tmp_path: Path, episode: EpisodeOutput) -> None:
             assert resp.status_code == 200 and resp.content.startswith(b"\x89PNG")
             assert case.api.client.get(f"{base}/{'0' * 64}/sheets/{key}").status_code == 404
         assert case.api.client.get(f"{base}/{report['digest']}/sheets/..%2Ffile").status_code != 200
+        # 撤销裁剪只改第一个子集；两个同端点的 PNG 均继续绑定自己的原集。
+        edit: dict[str, object] = {
+            "task_key": task["task_key"],
+            "subset_dir": task["subsets"][0]["relative_dir"],
+            "source_episode": 0,
+            "delete_ranges": [],
+        }
+        res = case.api.client.post(
+            base + "/edit-intervals", json={"digest": report["digest"], "edits": [edit]}
+        )
+        assert res.status_code == 201
+        case.run(res.json()["job_id"])
+        updated = case.api.client.get(base).json()
+        assert updated["digest"] != report["digest"]
+        first, second = (s["episodes"][0] for s in updated["tasks"][0]["subsets"])
+        assert first["before"] == first["after"] and first["kept"] == list(range(first["before"]))
+        assert any(
+            v["action"] == "report_only" and v["sheet_id"] == ids[0] for v in first["intervals"]
+        )
+        assert second == task["subsets"][1]["episodes"][0]
+        for key in ids:
+            assert (
+                case.api.client.get(f"{base}/{updated['digest']}/sheets/{key}").status_code == 200
+            )
+            assert case.api.client.get(f"{base}/{report['digest']}/sheets/{key}").status_code == 404
 
 
 def test_g8_missing_camera(tmp_path: Path, episode: EpisodeOutput) -> None:
@@ -661,3 +690,264 @@ def test_edit_request_refuses_invalid_payload(
         assert api.login().status_code == 200
         response = api.client.post("/api/agibot-workflows/previews/12/edit-intervals", json=body)
         assert response.status_code == 422
+
+
+def test_registered_volumes_share_subset_and_ignore_neighbours(tmp_path: Path) -> None:
+    """独立登记卷共用一次解压，未登记坏包不得进入视图，独立下载标记阻断其主包。"""
+    src = tmp_path / "simulation/move/g2_swift_picker/lite"
+    src.mkdir(parents=True)
+    raw = archive_bytes()
+    archive = src / "meta.tar.gz"
+    files: list[RegisteredSource] = []
+    for name, data in (
+        ("meta.tar.gz.000", raw[:14]),
+        ("meta.tar.gz.001", raw[14:]),
+        ("ep.tar.gz", raw),
+        ("ep.tar.gz.aria2", b"!"),
+    ):
+        path = src / name
+        path.write_bytes(data)
+        files.append(replace(registered(path), source_id=name))
+    archive.write_bytes(b"unregistered")
+    work = Workspace(1, tmp_path / "private", (src,), "keep")
+    work.private_root.mkdir()
+    discovery = discover_inputs(tuple(files), work)
+    assert len(discovery.blocked) == 1 and ".aria2" in discovery.blocked[0].actual
+    (group,) = discovery.inputs
+    assert group.kind == "split_archive"
+    assert {s.source_id for s in (group.source, *group.extra_sources)} == {
+        "meta.tar.gz.000",
+        "meta.tar.gz.001",
+    }
+    (subset,) = prepare_input(group, work, tool_identity())
+    assert (subset / "meta/info.json").is_file()
+    (view,) = work.private_root.glob("input-*/archives")
+    assert list(view.iterdir()) == []
+    # 在真实 bwrap 挂载命名空间读取目录项和 inode，证明只绑定原卷且不暴露未登记邻居。
+    request = work.private_root / "request.json"
+    request.write_text(json.dumps({"source": str(view), "output": str(view.parent / "data")}))
+    command = adapter_command("extract", request, work, tool_identity(), archive_group=group)
+    assert command.timeout_s == 12 * 3600.0
+    boundary = command.argv.index("--")
+    out, err, rc = run_bounded((*command.argv[:boundary], "--", "/usr/bin/ls", "-1i", str(view)))
+    assert rc == 0, err.decode()
+    expected = {
+        s.resolved_path.name: s.resolved_path.stat().st_ino
+        for s in (group.source, *group.extra_sources)
+    }
+    observed = [line.split(maxsplit=1) for line in out.decode().splitlines()]
+    assert {name: int(inode) for inode, name in observed} == expected
+
+
+def test_large_archive_threshold_and_extract_failure(tmp_path: Path) -> None:
+    """64 MiB 边界仍深验；大包只验首部，实际解压失败时不发布完成标记。"""
+    src = tmp_path / "source"
+    src.mkdir()
+    path = src / "large.tar.gz"
+    work = Workspace(1, tmp_path / "private", (src,), "keep")
+    work.private_root.mkdir()
+    limit = 64 * 1024 * 1024
+    with path.open("wb") as stream:
+        stream.write(bytes.fromhex("1f8b"))
+        stream.truncate(limit)
+    sources = (registered(path),)
+    assert discover_inputs(sources, work).blocked
+    with path.open("r+b") as stream:
+        stream.truncate(limit + 1)
+    (group,) = discover_inputs(sources, work).inputs
+    with pytest.raises(ExternalError):
+        prepare_input(group, work, tool_identity())
+    assert not list(work.private_root.rglob("complete.json"))
+    with path.open("r+b") as stream:
+        stream.write(b"XX")
+    assert "gzip" in discover_inputs(sources, work).blocked[0].actual
+
+
+def test_tree_digest_size_boundary(tmp_path: Path) -> None:
+    """小文件相同大小及时间下仍校验字节；大文件摘要对纳秒时间和长度敏感。"""
+    from rdp.jobs.agibot_g2._task import tree_digest
+
+    path = tmp_path / "video"
+    with path.open("wb") as stream:
+        stream.truncate(1024 * 1024)
+    for size, by_content in ((1024 * 1024, True), (1024 * 1024 + 1, False)):
+        with path.open("r+b") as stream:
+            stream.truncate(size)
+        stamp = path.stat()
+        original = tree_digest(tmp_path)
+        with path.open("r+b") as stream:
+            stream.write(b"A" if by_content else b"B")
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        assert (tree_digest(tmp_path) != original) == by_content
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1))
+        if not by_content:
+            assert tree_digest(tmp_path) != original
+
+
+def test_task_scope_restore_and_simulation_components(tmp_path: Path) -> None:
+    """SQLite 列举真机和仿真键；勾选仿真时只消费登记的三组件，所有成员进入入库血缘。"""
+    from agibot_g2_worker_support import register_simulation
+
+    src = moving(tmp_path)
+    with g2_case(tmp_path, src) as case:
+        register_simulation(case, tmp_path, src)
+        url = "/api/agibot-workflows/datasets/world2026"
+        # 未选真机目录离线后，SQLite 仍可列举它；准备及后续复验均不能打开它。
+        shutil.rmtree(tmp_path / "input/agibot_world_2026/category/task_1")
+        tasks = case.api.client.get(url + "/g2-tasks").json()
+        assert [(row["task_key"], row["source_count"]) for row in tasks] == [
+            ("ReinforcementLearning/Industry/task_6767", 2),
+            ("category/task_1", 1),
+            ("simulation/move", 6),
+            ("simulation/old", 1),
+        ]
+        assert case.api.client.get(url + "/g2-latest").json()["preview_id"] is None
+        chosen = ["ReinforcementLearning/Industry/task_6767", "simulation/move", "simulation/old"]
+
+        def submit(keys: list[str]) -> str:
+            result = case.api.client.post(
+                url + "/previews", json={"depth": "keep", "task_keys": keys}
+            )
+            assert result.status_code == 201, result.text
+            return result.json()["job_id"]
+
+        unknown = case.run(submit(["simulation/unknown"]))
+        assert unknown.summary and unknown.summary.aborted
+        job = submit(chosen)
+        assert case.api.client.get(url + "/g2-latest").json()["preview_id"] == job
+        rec = case.run(job)
+        report = case.api.client.get(f"/api/agibot-workflows/previews/{job}").json()
+        assert "tasks" in report, rec.diagnostics
+        assert report["selected_task_keys"] == chosen
+        downloading, good, old = report["tasks"]
+        assert downloading["task_key"] == chosen[0] and not downloading["executable"]
+        assert any(".aria2" in d["actual"] for d in downloading["diagnostics"])
+        assert good["task_key"] == chosen[1] and good["executable"], good
+        assert old["task_key"] == chosen[2] and not old["executable"]
+        assert len(report["source_scope"]) == 9
+        (subset,) = good["subsets"]
+        assert subset["relative_dir"] == "g2_swift_picker/lite"
+        ids = {"data.0", "meta.0", "videos.0", "videos.1", "patch.meta.0", "patch.videos.0"}
+        assert set(subset["source_ids"]) == ids
+        _assert_depth_edit_blocked(case, report, good, subset)
+        results = case.finish(report)
+        assert [r["status"] for r in results] == ["blocked", "ingested", "blocked"], results
+        receipt = next((tmp_path / "writable/暂存/转换").glob("*/转换回执.json"))
+        assert {r["source_id"] for r in json.loads(receipt.read_bytes())["inputs"]} == ids
+
+
+def _assert_depth_edit_blocked(
+    case: Case, report: dict[str, Any], task: dict[str, Any], subset: dict[str, Any]
+) -> None:
+    """保留真实十位深度时，人工内部区间与原生裁剪遵守同一无损约束。"""
+    edit = {
+        "task_key": task["task_key"],
+        "subset_dir": subset["relative_dir"],
+        "source_episode": 0,
+        "delete_ranges": [[10, 11]],
+    }
+    url = f"/api/agibot-workflows/previews/{report['preview_id']}/edit-intervals"
+    res = case.api.client.post(url, json={"digest": report["digest"], "edits": [edit]})
+    assert res.status_code == 201, res.text
+    rejected = case.run(res.json()["job_id"])
+    assert any("深度" in d.actual for g in rejected.diagnostics for d in g.samples)
+
+
+def test_edit_refreezes_real_clean_and_protects_events(
+    tmp_path: Path, episode: EpisodeOutput
+) -> None:
+    """真实工具按人工内部区间清洗；错误编辑不污染原报告，旧摘要不能确认，原帧 130 精确映射到 120。"""
+    with g2_case(tmp_path, episode.source.root) as case:
+        report = case.preview()
+        base = "/api/agibot-workflows/previews/" + report["preview_id"]
+        task = report["tasks"][0]
+        sub = task["subsets"][0]
+
+        def edit(ranges: list[list[int]]) -> dict[str, object]:
+            return {
+                "digest": report["digest"],
+                "edits": [
+                    {
+                        "task_key": task["task_key"],
+                        "subset_dir": sub["relative_dir"],
+                        "source_episode": 0,
+                        "delete_ranges": ranges,
+                    }
+                ],
+            }
+
+        for ranges, reason in (
+            ([[130, 130]], "受保护"),
+            ([[0, 150]], "最少"),
+            ([[160, 160]], "越界"),
+            ([[3, 6], [5, 8]], "重叠"),
+            ([[115, 115]], "受保护"),
+            ([[141, 142]], "受保护"),
+            ([[0, 0]], "受保护"),
+        ):
+            res = case.api.client.post(base + "/edit-intervals", json=edit(ranges))
+            assert res.status_code == 201, res.text
+            failed = case.run(res.json()["job_id"])
+            assert failed.summary and failed.summary.aborted
+            assert any(reason in d.actual for g in failed.diagnostics for d in g.samples), (
+                failed.diagnostics
+            )
+            assert case.api.client.get(base).json() == report
+        res = case.api.client.post(base + "/edit-intervals", json=edit([[10, 19]]))
+        assert res.status_code == 201, res.text
+        edit_id = res.json()["job_id"]
+        result = case.run(edit_id)
+        new = case.api.client.get(base).json()
+        assert new["digest"] != report["digest"], result.diagnostics
+        ep = new["tasks"][0]["subsets"][0]["episodes"][0]
+        assert ep["after"] == 150 and ep["kept"] == [*range(10), *range(20, 160)]
+        assert [
+            (i["first"], i["last"], i["sheet_id"]) for i in ep["intervals"] if i["action"] == "cut"
+        ] == [(10, 19, None)]
+        assert (
+            case.api.client.post(base + "/confirm", json={"digest": report["digest"]}).status_code
+            == 409
+        )
+        assert case.finish(new)[0]["status"] == "ingested"
+        assert (
+            case.api.client.post(
+                base + "/edit-intervals", json={**edit([]), "digest": new["digest"]}
+            ).status_code
+            == 409
+        )
+        latest = case.api.client.get("/api/agibot-workflows/datasets/world2026/g2-latest").json()
+        assert latest["edit_id"] == edit_id and latest["confirmation_id"] and latest["execution_id"]
+        out = next((tmp_path / "writable/转换").glob("*/sub/data"))
+        assert info(out)["key_frame"]["0"]["single"] == [120, {"frame": 120, "score": 130}]
+
+
+def test_existing_full_scope_evidence_remains_confirmable(
+    tmp_path: Path, episode: EpisodeOutput
+) -> None:
+    """升级前的同协议报告保留其原摘要与全部旧字段的校验，可经新版 worker 确认。"""
+    from hashlib import sha256
+
+    with g2_case(tmp_path, episode.source.root) as case:
+        report = case.preview()
+
+        def old_format(payload: dict[str, Any]) -> None:
+            value = json.loads(payload["evidence"])
+            value["report"].pop("selected_task_keys", None)
+            for source, _ in value["inventory"]:
+                source.pop("logical_path", None)
+            for subset in value["subsets"]:
+                subset.pop("revision", None)
+                for group in subset["inputs"]:
+                    group.pop("extra_sources", None)
+                    group["source"].pop("logical_path", None)
+            value["report"]["digest"] = "0" * 64
+            encoded = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode()
+            value["report"]["digest"] = sha256(encoded).hexdigest()
+            payload["evidence"] = json.dumps(value, ensure_ascii=False)
+            payload["projection"] = value["report"]
+
+        with edited_report(case, report, old_format):
+            uri = "/api/agibot-workflows/previews/" + report["preview_id"]
+            restored = case.api.client.get(uri).json()
+            assert restored["digest"] != report["digest"]
+            assert case.authorize(restored)

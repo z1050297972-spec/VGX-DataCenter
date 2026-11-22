@@ -6,13 +6,26 @@ from sqlalchemy.orm import Session
 
 from rdp.accounts.types import Role
 from rdp.infra.db.connection import session_scope
-from rdp.infra.diagnostics import ConflictError, DefectError, DiagnosticCategory, InputError
+from rdp.infra.diagnostics import (
+    ConflictError,
+    DefectError,
+    DiagnosticCategory,
+    ExternalError,
+    InputError,
+)
 from rdp.jobs._followups import enqueue_followup
-from rdp.jobs.agibot_g2 import _build, _runtime, _store, _task
+from rdp.jobs.agibot_g2 import _build, _edit, _freeze, _runtime, _store, _task
 from rdp.jobs.agibot_g2._io import diagnostic
 from rdp.jobs.agibot_g2._stage import managed
-from rdp.jobs.agibot_g2.evidence import FrozenEvidence
-from rdp.jobs.agibot_g2.report import Confirmation, PreviewJob, ReportJob, TaskJob, TaskResult
+from rdp.jobs.agibot_g2.evidence import FrozenEvidence, Workspace
+from rdp.jobs.agibot_g2.report import (
+    Confirmation,
+    EditJob,
+    PreviewJob,
+    ReportJob,
+    TaskJob,
+    TaskResult,
+)
 from rdp.jobs.agibot_g2.validation import revalidate
 from rdp.jobs.conversion.job import ConversionDependencies
 from rdp.jobs.execution import ExecutionContext
@@ -217,6 +230,11 @@ def _definitions(
             raise DefectError()
         execute_confirmed(ctx, deps, ingest)
 
+    def run_edit(ctx: ExecutionContext) -> None:
+        if deps is None:
+            raise DefectError()
+        edit_intervals(ctx, deps)
+
     return (
         JobDefinition(
             _store.PREVIEW,
@@ -243,6 +261,14 @@ def _definitions(
             submission_role=Role.ADMINISTRATOR,
             writes_navigation=True,
         ),
+        JobDefinition(
+            _store.EDIT,
+            "World 2026 编辑区间",
+            EditJob,
+            RecoveryMode.INTERRUPT,
+            run_edit,
+            submission_role=Role.ADMINISTRATOR,
+        ),
     )
 
 
@@ -258,10 +284,10 @@ def _recheck(
     value: FrozenEvidence,
     deps: ConversionDependencies,
     intent: Confirmation,
-) -> None:
+) -> Workspace:
     """在确认和执行两个时间点以相同规则重新验证存储和材料。"""
     try:
-        src = _runtime.sources(value.report.dataset_id, deps)
+        src = _runtime.sources(value.report.dataset_id, deps, value.report.selected_task_keys)
         work = _runtime.workspace(
             deps,
             src,
@@ -274,6 +300,7 @@ def _recheck(
             (diagnostic("源登记或挂载已变化", DiagnosticCategory.CONFLICT),)
         ) from error
     revalidate(value, intent, deps, work)
+    return work
 
 
 def edit_intervals(context: ExecutionContext, deps: ConversionDependencies) -> FrozenEvidence:
@@ -287,6 +314,7 @@ def edit_intervals(context: ExecutionContext, deps: ConversionDependencies) -> F
         重新冻结的报告和证据，包含各原集精确保留序列及对应 verify 字节摘要。
 
     Raises:
+        DefectError: worker 收到不属于编辑作业的参数模型。
         ConflictError: 摘要、已选源、工具、规则或暂存变化，或另一确认或编辑已生效。
         InputError: 目标重复或不可执行、闭区间无序重叠或越界、保留帧过少、
             删除受保护关键帧或需重编码应保留的深度。
@@ -299,4 +327,32 @@ def edit_intervals(context: ExecutionContext, deps: ConversionDependencies) -> F
     Time Semantics:
         先重验原版身份，发布事务内再次比对摘要和确认状态；数据库写锁不跨文件 I/O。
     """
-    raise NotImplementedError
+    params = context.parameters
+    if not isinstance(params, EditJob):
+        raise DefectError()
+    with session_scope(deps.engine, read_only=True) as session:
+        item = _store.row(session, params.preview_id)
+        _store.validate(item, params.digest)
+        value = _store.evidence(item)
+    work = _recheck(context, value, deps, params)
+    try:
+        updated = _edit.revise(value, params, work, context.job_id)
+    except (ValueError, KeyError, TypeError) as error:
+        raise InputError((diagnostic(f"区间编辑失败：{error}"),)) from error
+    except OSError as error:
+        raise ExternalError(
+            (diagnostic(f"编辑证据读写失败：{error}", DiagnosticCategory.EXTERNAL),)
+        ) from error
+
+    def publish(session: Session) -> None:
+        # 成功事务使用 BEGIN IMMEDIATE；同一旧摘要上的并发确认、编辑至多一个获准。
+        item = _store.row(session, params.preview_id)
+        _store.validate(item, params.digest)
+        item.report = {
+            **item.report,
+            "projection": updated.report.model_dump(mode="json"),
+            "evidence": _freeze.CODEC.dump_json(updated).decode(),
+        }
+
+    context.save_on_success(publish)
+    return updated

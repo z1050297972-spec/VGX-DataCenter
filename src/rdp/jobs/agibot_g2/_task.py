@@ -56,11 +56,15 @@ def definition(
     )
 
 
-def tree_digest(root: Path) -> str:
-    """将相对路径及文件内容签入确认；目录 inode 相同也不能替换内部文件。"""
+def tree_digest(root: Path, *, legacy: bool = False) -> str:
+    """按文件大小绑定产物身份；历史入库预览按原算法重验全文件字节。"""
     digest = hashlib.sha256()
     for stamp in snapshot(root):
         digest.update(stamp.relative.encode() + b"\0")
+        # 大媒体只签入身份、大小和纳秒时间；小文件仍逐字节保护元数据。
+        if not legacy and stamp.size_bytes > 1024 * 1024:
+            digest.update(f"{stamp.size_bytes}:{stamp.mtime_ns}\0".encode())
+            continue
         with reader(root / stamp.relative) as stream:
             data = hashlib.sha256()
             while block := stream.read(1024 * 1024):
@@ -87,7 +91,7 @@ def _clean(task: TaskPlan, frozen: FrozenEvidence, work: Workspace, slot: Path) 
         archive = _freeze.folder(work, task.task_key, sub.relative_dir)
         dest = slot / "out" / sub.relative_dir
         dest.parent.mkdir(parents=True, exist_ok=True)
-        report = archive / "verify.json"
+        report = _freeze.verify_file(archive, source)
         if (
             hashlib.sha256(_runtime.raw(report, 64 * 1024 * 1024)).hexdigest()
             != source.verify_sha256
@@ -203,7 +207,7 @@ def _run(
                 (diagnostic("单任务作业未经整份报告授权", DiagnosticCategory.CONFLICT),)
             )
         frozen = _store.evidence(item)
-    src = _runtime.sources(frozen.report.dataset_id, deps)
+    src = _runtime.sources(frozen.report.dataset_id, deps, frozen.report.selected_task_keys)
     work = _runtime.workspace(
         deps, src, params.preview_id, frozen.report.depth, ctx.reporter.check_cancelled
     )
@@ -251,7 +255,13 @@ def _finish(
         def build(checkpoint: Callable[[], None]) -> PreviewBuild:
             result = _ingest_build.build(nav, params, value, facts, checkpoint)
             return replace(
-                result, parameters={**result.parameters, "output_digest": digest, "g2_facts": facts}
+                result,
+                parameters={
+                    **result.parameters,
+                    "output_digest": digest,
+                    "output_digest_version": 2,
+                    "g2_facts": facts,
+                },
             )
 
         run_preview(ctx, nav, build)
@@ -290,7 +300,10 @@ def prepare_ingest(
 ) -> NavPreview:
     """写入前复验内容；同批其他任务先入库时仅重新分配导航编号，所有业务条件仍绑定原计划。"""
     output = value.root.path / "暂存/转换" / str(value.record.job_id) / "out"
-    if tree_digest(output) != preview.parameters.get("output_digest"):
+    version = preview.parameters.get("output_digest_version", 1)
+    if version not in (1, 2) or tree_digest(output, legacy=version == 1) != preview.parameters.get(
+        "output_digest"
+    ):
         raise InputError((diagnostic("任务产物与检查时不同，请重新预览"),))
     state = preview.plan.state.new_dataset
     if state is None:

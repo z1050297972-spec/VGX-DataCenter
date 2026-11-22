@@ -261,7 +261,7 @@ def get_g2_tasks(dataset_id: DatasetId, session: ReportSession) -> tuple[G2TaskS
     Time Semantics:
         所有行来自同一个已提交索引快照；不等待重新扫描。
     """
-    raise NotImplementedError
+    return _store.task_list(session, dataset_id)
 
 
 @router.get("/datasets/{dataset_id}/g2-latest", dependencies=[Depends(get_authenticated_context)])
@@ -284,7 +284,7 @@ def get_g2_latest(dataset_id: DatasetId, session: ReportSession) -> G2Latest:
     Time Semantics:
         按单调递增的作业号确定先后，排队和运行中的作业也可恢复。
     """
-    raise NotImplementedError
+    return _store.latest(session, dataset_id)
 
 
 @router.post(
@@ -322,4 +322,7 @@ def submit_interval_edits(
     Time Semantics:
         同步返回入队编号；版本切换只在 worker 重验和整批保存成功后生效。
     """
-    raise NotImplementedError
+    _store.validate(_store.row(session, int(preview_id)), body.digest)
+    return _submit(
+        context, _store.EDIT, {"preview_id": int(preview_id), **body.model_dump(mode="json")}
+    )

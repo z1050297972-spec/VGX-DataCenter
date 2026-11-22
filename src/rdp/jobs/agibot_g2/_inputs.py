@@ -11,6 +11,8 @@ import zlib
 from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import ExitStack
+from dataclasses import replace
+from itertools import groupby
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
@@ -128,10 +130,17 @@ def _archive_group(
     expected = [f"{name}.{i:03d}" for i in range(len(files))] if split else [name]
     if [f.relative for f in files] != expected:
         raise ValueError("缺卷、混用普通归档或分卷不连续")
-    with ExitStack() as stack:
-        parts = _Parts((root / f.relative for f in files), stack)
-        with gzip.GzipFile(fileobj=parts, mode="rb") as stream:
-            _validate_stream(stream)
+    if any(f.size_bytes == 0 for f in files):
+        raise ValueError("归档存在空卷")
+    if sum(f.size_bytes for f in files) > _FULL_STREAM_CHECK_LIMIT:
+        with reader(root / files[0].relative) as stream:
+            if stream.read(2) != b"\x1f\x8b":
+                raise ValueError("归档首卷缺少 gzip 魔数")
+    else:
+        with ExitStack() as stack:
+            parts = _Parts((root / f.relative for f in files), stack)
+            with gzip.GzipFile(fileobj=parts, mode="rb") as stream:
+                _validate_stream(stream)
     return InputGroup(source, "split_archive" if split else "archive", name, tuple(files))
 
 
@@ -194,13 +203,79 @@ def inventory(source: RegisteredSource) -> tuple[list[InputGroup], list[Diagnost
     return groups, blocked
 
 
+def _file_stamp(path: Path, relative: str) -> FileStamp:
+    """仅 stat 登记卷本身；文件被替换为目录时也绝不枚举其内容。"""
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("归档成员不是普通文件")
+    return FileStamp(relative, st.st_size, st.st_mtime_ns)
+
+
 def registered_files(
     sources: tuple[RegisteredSource, ...],
 ) -> tuple[list[InputGroup], list[Diagnostic]]:
     """只从同父目录的已登记普通文件恢复归档、分卷组件和下载标记；不扫描磁盘邻居。"""
-    raise NotImplementedError
+    groups: list[InputGroup] = []
+    blocked: list[Diagnostic] = []
+    components: list[InputGroup] = []
+    by_name: dict[str, list[RegisteredSource]] = defaultdict(list)
+    for entry in sorted(sources, key=lambda e: e.resolved_path.name):
+        name = entry.resolved_path.name
+        if match := _ARCHIVE.fullmatch(name):
+            by_name[match[1]].append(entry)
+        else:
+            blocked.append(
+                issue(
+                    entry,
+                    name,
+                    "未完成下载标记 .aria2" if name.endswith(".aria2") else "无法识别的登记文件",
+                )
+            )
+    for name, members in by_name.items():
+        first = members[0]
+        try:
+            stamps = [_file_stamp(s.resolved_path, s.resolved_path.name) for s in members]
+            group = _archive_group(first, first.resolved_path.parent, name, stamps)
+        except (ValueError, EOFError, OSError, zlib.error, tarfile.TarError) as error:
+            blocked.append(issue(first, name, str(error)))
+        else:
+            group = replace(group, extra_sources=tuple(members[1:]))
+            if group.kind == "split_archive" and name in {
+                "data.tar.gz",
+                "meta.tar.gz",
+                "videos.tar.gz",
+            }:
+                components.append(group)
+            else:
+                groups.append(group)
+    if components:
+        # 同一子集的三个 tar 流各自有独立 gzip 头，但共享一个解压目标。
+        entries = tuple(s for g in components for s in (g.source, *g.extra_sources))
+        groups.append(
+            replace(
+                components[0],
+                files=tuple(f for g in components for f in g.files),
+                extra_sources=entries[1:],
+            )
+        )
+    return groups, blocked
 
 
 def recheck_group(group: InputGroup) -> None:
     """复核本组全部登记成员、文件快照与各归档完整性；变化时拒绝使用该准备槽。"""
-    raise NotImplementedError
+    root = group.source.resolved_path
+    if group.kind == "extracted":
+        current = tuple(
+            replace(f, relative=str(Path(group.relative) / f.relative))
+            for f in snapshot(root / group.relative)
+        )
+    else:
+        base = root if root.is_dir() else root.parent
+        current = tuple(_file_stamp(base / f.relative, f.relative) for f in group.files)
+        if current == group.files:
+            for name, component in groupby(
+                current, key=lambda f: f.relative.rpartition(".tar.gz")[0] + ".tar.gz"
+            ):
+                _archive_group(group.source, base, name, list(component))
+    if current != group.files:
+        raise ValueError("登记输入集合或文件元数据变化")

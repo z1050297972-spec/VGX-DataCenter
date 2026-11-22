@@ -1,5 +1,6 @@
 """详情页可见的 G2 报告投影；不导入 worker，不暴露工具输出路径或私有暂存。"""
 
+from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -28,7 +29,17 @@ class Value(BaseModel):
 
 def _task_keys(keys: tuple[str, ...]) -> tuple[str, ...]:
     """拒绝重复、绝对或含上级引用的任务键，任务集合采用稳定顺序。"""
-    raise NotImplementedError
+    if len(set(keys)) != len(keys) or any(
+        not k.strip()
+        or k == "."
+        or PurePosixPath(k).is_absolute()
+        or ".." in k
+        or PurePosixPath(k).as_posix() != k
+        or "\\" in k
+        for k in keys
+    ):
+        raise ValueError("任务键必须是非空、无重复的规范相对路径")
+    return tuple(sorted(keys))
 
 
 # FastAPI 和作业重载传入 JSON 数组；只放宽数组容器，帧号和键仍严格校验。

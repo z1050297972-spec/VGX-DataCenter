@@ -1,13 +1,15 @@
 """worker 准备边界；复用登记根检查、sandbox_argv 和工具进程管理，不在宿主运行清洗。"""
 
 import hashlib
+import json
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
 from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, ExternalError, InputError
-from rdp.jobs.agibot_g2._inputs import inventory, issue
+from rdp.jobs.agibot_g2._inputs import inventory, issue, registered_files
 from rdp.jobs.agibot_g2._io import diagnostic, reader
 from rdp.jobs.agibot_g2._stage import Stage, names, prepare
 from rdp.jobs.agibot_g2.adapter import Operation
@@ -57,18 +59,14 @@ def discover_inputs(sources: tuple[RegisteredSource, ...], workspace: Workspace)
     seen: set[Path] = set()
     inputs: list[InputGroup] = []
     blocked: list[Diagnostic] = []
+    file_parents: dict[Path, list[RegisteredSource]] = defaultdict(list)
     for source in sorted(sources, key=lambda entry: entry.source_id):
         root = source.resolved_path
-        if (
-            not any(root.is_relative_to(r) for r in workspace.readonly_roots)
-            or root.resolve() != root
-            or source.registered_path.resolve() != root
-        ):
-            raise InputError((diagnostic("登记路径解析或只读边界不符"),))
-        if any(root.is_relative_to(old) or old.is_relative_to(root) for old in seen):
-            raise InputError((diagnostic("登记源重叠，归属不唯一"),))
-        seen.add(root)
+        _check_source(source, workspace, seen)
         try:
+            if root.is_file():
+                file_parents[root.parent].append(source)
+                continue
             groups, errors = inventory(source)
         except PermissionError as error:
             raise InputError((diagnostic("不能保证无 atime 副作用"),)) from error
@@ -81,7 +79,25 @@ def discover_inputs(sources: tuple[RegisteredSource, ...], workspace: Workspace)
         else:
             inputs.extend(sorted(groups, key=lambda group: group.relative))
             blocked.extend(errors)
+    for members in file_parents.values():
+        groups, errors = registered_files(tuple(members))
+        inputs.extend(groups)
+        blocked.extend(errors)
     return Discovery(tuple(inputs), tuple(blocked))
+
+
+def _check_source(source: RegisteredSource, workspace: Workspace, seen: set[Path]) -> None:
+    """目录和单文件共享同一登记边界，重叠登记无法唯一分配血缘。"""
+    root = source.resolved_path
+    if (
+        not any(root.is_relative_to(r) for r in workspace.readonly_roots)
+        or root.resolve() != root
+        or source.registered_path.resolve() != root
+    ):
+        raise InputError((diagnostic("登记路径解析或只读边界不符"),))
+    if any(root.is_relative_to(old) or old.is_relative_to(root) for old in seen):
+        raise InputError((diagnostic("登记源重叠，归属不唯一"),))
+    seen.add(root)
 
 
 def prepare_input(group: InputGroup, workspace: Workspace, tool: ToolIdentity) -> tuple[Path, ...]:
@@ -110,7 +126,12 @@ def prepare_input(group: InputGroup, workspace: Workspace, tool: ToolIdentity) -
     """
     try:
         return prepare(
-            group, Stage(workspace, tool, partial(adapter_command, workspace=workspace, tool=tool))
+            group,
+            Stage(
+                workspace,
+                tool,
+                partial(adapter_command, workspace=workspace, tool=tool, archive_group=group),
+            ),
         )
     except (ValueError, OSError) as error:
         raise ExternalError(
@@ -147,7 +168,12 @@ def plan_names(
 
 
 def adapter_command(
-    operation: Operation, request_file: Path, workspace: Workspace, tool: ToolIdentity
+    operation: Operation,
+    request_file: Path,
+    workspace: Workspace,
+    tool: ToolIdentity,
+    *,
+    archive_group: InputGroup | None = None,
 ) -> ToolCommand:
     """构建真实 worker 可交给现有外部进程管理器的单次受管命令。
 
@@ -156,6 +182,7 @@ def adapter_command(
         request_file: 私有作业清单的绝对路径，不从 HTTP 接受 argv。
         workspace: 本次唯一可写持久根，与所有只读输入无交叠。
         tool: 核验过的登记解释器、启动器和 agibot2026 源码根。
+        archive_group: extract 时已核验的登记成员；其他操作无需绑定。
 
     Returns:
         单步超时 12 小时的 ToolCommand；sandbox_argv 强制 bwrap、只读工具和源、私有 tmp，
@@ -181,7 +208,8 @@ def adapter_command(
             raise InputError((diagnostic("请求不属于当前作业私有目录"),))
         _check_tool(tool)
         script = Path(__file__).with_name("adapter.py").resolve(strict=True)
-        roots = (*workspace.readonly_roots, tool.library_root, tool.interpreter.parent, script)
+        tools = (tool.library_root, tool.interpreter.parent, script)
+        roots = (*workspace.readonly_roots, *tools)
         command = (
             str(tool.interpreter),
             "-I",
@@ -194,7 +222,11 @@ def adapter_command(
         argv = sandbox_argv(command, SandboxSpec((root,)), readonly_roots=roots)
         split = argv.index("--")
         # /tmp 是私有 tmpfs；显式重挂登记源，也使临时登记测试与生产具备同样的只读语义。
-        mounts = tuple(token for r in roots for token in ("--ro-bind", str(r), str(r)))
+        # 解压只需当前登记卷，将数据直接绑定到 view 即可；不另挂其他任务或存储根。
+        direct = tools if operation == "extract" else roots
+        mounts = tuple(token for r in direct for token in ("--ro-bind", str(r), str(r)))
+        if operation == "extract":
+            mounts += _archive_mounts(archive_group, request_file, workspace)
         isolated = (
             *argv[:split],
             *mounts,
@@ -202,6 +234,9 @@ def adapter_command(
             "--setenv",
             "PATH",
             "/usr/bin:/bin",
+            "--setenv",
+            "SHELLOPTS",
+            "pipefail",  # 原生 extract 以 bash 管道解压，必须传播 gzip 的 CRC 错误。
             "--setenv",
             "OPENBLAS_NUM_THREADS",
             "1",
@@ -212,9 +247,47 @@ def adapter_command(
             str(root),
             *argv[split:],
         )
-        return ToolCommand("agibot2lerobot-2026", isolated, root, 3600.0)
+        return ToolCommand("agibot2lerobot-2026", isolated, root, 12 * 3600.0)
     except (OSError, ValueError) as error:
         raise InputError((diagnostic(f"不能建立受管工具命令：{error}"),)) from error
+
+
+def _archive_mounts(
+    archive_group: InputGroup | None, request_file: Path, workspace: Workspace
+) -> tuple[str, ...]:
+    """只挂载已核验文件；解压只能修改本槽，其他准备槽和报告库均为只读。"""
+    root = workspace.private_root
+    if archive_group is None:
+        raise ValueError("解压缺少登记归档")
+    view = Path(json.loads(request_file.read_bytes())["source"])
+    if root not in view.parents or view.resolve() != view:
+        raise ValueError("归档视图不属于暂存")
+    base = archive_group.source.resolved_path
+    base = base if base.is_dir() else base.parent
+    binds: list[str] = []
+    for f in archive_group.files:
+        src = base / f.relative
+        if (
+            Path(f.relative).is_absolute()
+            or ".." in Path(f.relative).parts
+            or src.resolve() != src
+            or not any(src.is_relative_to(r) for r in workspace.readonly_roots)
+        ):
+            raise ValueError("归档成员越界")
+        binds.extend(("--ro-bind", str(src), str(view / f.relative)))
+    return (
+        "--ro-bind",
+        str(root),
+        str(root),
+        "--bind",
+        str(view.parent),
+        str(view.parent),
+        "--tmpfs",
+        str(view),
+        *binds,
+        "--remount-ro",
+        str(view),
+    )
 
 
 def _check_tool(tool: ToolIdentity) -> None:

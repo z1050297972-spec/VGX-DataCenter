@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
+
+from pydantic import Field
 
 from rdp.jobs.agibot_g2.report import Depth, Digest, FrozenReport, InputKind
 
@@ -30,6 +32,7 @@ class RegisteredSource:
         source_id: 所属数据集内唯一的登记源编号。
         storage_root: 登记存储根身份。
         registered_path: 登记的源位置；即使解析目标相同也须核对登记。
+        logical_path: 登记入口内的相对坐标；旧登记缺失时按存储根定位。
         resolved_path: 解析后的真实只读文件或目录，须位于获准根内。
     """
 
@@ -37,6 +40,8 @@ class RegisteredSource:
     storage_root: str
     registered_path: Path
     resolved_path: Path
+    # 可选扩展为空时沿用已有 G2 信封的序列化，历史签名仍可从原字段复现。
+    logical_path: Annotated[Path | None, Field(exclude_if=lambda v: v is None)] = None
 
 
 @dataclass(frozen=True)
@@ -55,7 +60,7 @@ class InputGroup:
     kind: InputKind
     relative: str
     files: tuple[FileStamp, ...]
-    extra_sources: tuple[RegisteredSource, ...] = ()
+    extra_sources: Annotated[tuple[RegisteredSource, ...], Field(exclude_if=lambda v: not v)] = ()
 
 
 @dataclass(frozen=True)
@@ -98,6 +103,7 @@ class PreparedSubset:
         root: 两次工具调用所见的同一规范子集根（含 meta）。
         files: 实际工具输入完整文件集合、大小、mtime_ns，包括解压或去深度后的文件。
         marker_sha256: 受管完成标记摘要；仅直接只读的未准备子集可为空。
+        revision: 编辑作业正整数编号；原生 verify 使用 None，在原位置只读保存。
         verify_sha256: 此子集 schema_version=2 原始 verify --result 字节摘要，不能用展示 JSON 代替。
     """
 
@@ -108,6 +114,7 @@ class PreparedSubset:
     files: tuple[FileStamp, ...]
     marker_sha256: Digest | None
     verify_sha256: Digest
+    revision: Annotated[int | None, Field(exclude_if=lambda v: v is None)] = None
 
 
 @dataclass(frozen=True)
