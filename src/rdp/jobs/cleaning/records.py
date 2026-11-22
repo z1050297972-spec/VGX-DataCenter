@@ -98,7 +98,7 @@ def read_preview(session: Session, job_id: int) -> CleaningPreview:
         当前事务快照；不等待作业完成，不重新计算历史报告。
     """
     row = session.get(CleaningPreviewRow, job_id)
-    if row is None:
+    if row is None or row.report.get("kind") == "agibot_workflow_preview":
         raise JobNotFoundError(invalid_field("job_id", "已有成功清洗预览的作业").diagnostics)
     try:
         return CleaningPreview.model_validate(row)

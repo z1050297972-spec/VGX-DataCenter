@@ -8,6 +8,7 @@ import { submitCleaningPreview } from "../api/cleaning";
 import { useTools } from "../tools/queries";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { useJobAction } from "../jobs/_actions";
+import { AgibotWorkflow } from "../cleaning/AgibotWorkflow";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
 
@@ -25,6 +26,17 @@ interface Props {
  */
 export function ConversionEntry(props: Props): ReactElement | null {
   const identity = useCurrentAccount();
+  const entry = props.detail.entry;
+  if (
+    identity.data?.role === "administrator" &&
+    entry.dataset_id &&
+    entry.name === "agibot_world_alpha" &&
+    props.detail.sources.some(
+      (source) => source.format === "agibot_native" || source.format === "archives",
+    )
+  ) {
+    return <AlphaEntry key={entry.dataset_id} datasetId={entry.dataset_id} />;
+  }
   if (
     identity.data?.role !== "administrator" ||
     !props.detail.entry.dataset_id ||
@@ -37,6 +49,31 @@ export function ConversionEntry(props: Props): ReactElement | null {
   )
     return null;
   return <ConversionChoice detail={props.detail} />;
+}
+
+function AlphaEntry({ datasetId }: { datasetId: string }): ReactElement {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button
+        onClick={() => {
+          setOpen(true);
+        }}
+      >
+        AgiBot 清洗与转换
+      </Button>
+      <Drawer
+        title="AgiBot 清洗与转换"
+        open={open}
+        onClose={() => {
+          setOpen(false);
+        }}
+        size="large"
+      >
+        <AgibotWorkflow datasetId={datasetId} />
+      </Drawer>
+    </>
+  );
 }
 
 function ConversionChoice({ detail }: Props): ReactElement {

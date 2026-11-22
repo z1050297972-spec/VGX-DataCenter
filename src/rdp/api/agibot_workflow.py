@@ -1,12 +1,35 @@
-"""数据集详情的受管工作流契约；阶段 A 不创建路由，Web 不打开源或暂存目录。"""
+"""数据集详情的受管工作流契约；Web 只读索引和报告，写操作交给管理员与 worker。"""
 
+from typing import Annotated
+
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from rdp.api._account_context import identity
+from rdp.api._job_views import response
+from rdp.api.account_auth import get_admin_context, get_authenticated_context
 from rdp.api.account_schemas import AccountId
+from rdp.api.database import get_read_session
 from rdp.api.job_schemas import JobResponse
 from rdp.api.jobs import JobContext
+from rdp.infra.db.connection import session_scope
+from rdp.infra.db.validation import invalid_field
+from rdp.jobs.agibot_workflow import _record
 from rdp.jobs.agibot_workflow.report import DepthPolicy, WorkflowReport
+from rdp.jobs.agibot_workflow.tasks import TaskOutcome, task_status
+from rdp.jobs.datasets.models import DatasetRow, SourceRow
+from rdp.jobs.errors import JobInputError
+from rdp.jobs.navwrite.errors import nav_conflict_error
+from rdp.jobs.service import JobRequest
+
+router = APIRouter(
+    prefix="/api/agibot-workflows",
+    tags=["agibot-workflows"],
+    dependencies=[Depends(get_authenticated_context)],
+)
+ReadSession = Annotated[Session, Depends(get_read_session, scope="function")]
 
 
 class PreviewBody(BaseModel):
@@ -45,6 +68,9 @@ class ReportView(BaseModel):
     report_sha256: str
 
 
+@router.post(
+    "/datasets/{dataset_id}/preview", status_code=201, dependencies=[Depends(get_admin_context)]
+)
 def submit_preview(context: JobContext, dataset_id: str, body: PreviewBody) -> JobResponse:
     """从已登记数据集详情提交受管预览，Web 不解析存储布局。
 
@@ -66,10 +92,27 @@ def submit_preview(context: JobContext, dataset_id: str, body: PreviewBody) -> J
     Time Semantics:
         仅记录提交 UTC 时间，不以提交时间绑定源文件状态。
     """
-    raise NotImplementedError
+    with session_scope(context.service.engine, read_only=True) as session:
+        dataset = session.get(DatasetRow, dataset_id)
+        if (
+            not dataset
+            or dataset.name != "agibot_world_alpha"
+            or not dataset.canonical_entry_path
+            or not session.scalar(
+                select(SourceRow.source_id)
+                .where(
+                    SourceRow.entry_path == dataset.canonical_entry_path,
+                    SourceRow.format.in_(("agibot_native", "archives")),
+                )
+                .limit(1)
+            )
+        ):
+            raise JobInputError(invalid_field("dataset_id", "具有适用来源的登记数据集").diagnostics)
+    return _submit(context, _record.PREVIEW, {"dataset_id": dataset_id, "depth": body.depth})
 
 
-def read_report(context: JobContext, session: Session, preview_job_id: AccountId) -> ReportView:
+@router.get("/{preview_job_id}/report")
+def read_report(context: JobContext, session: ReadSession, preview_job_id: AccountId) -> ReportView:
     """读取授权可见的完整报告，准备进度不冒充冻结报告。
 
     Args:
@@ -89,11 +132,15 @@ def read_report(context: JobContext, session: Session, preview_job_id: AccountId
     Time Semantics:
         返回冻结时的快照，不承诺仍可执行。
     """
-    raise NotImplementedError
+    report, digest = _record.read(session, _id(preview_job_id))
+    return ReportView(report=report, report_sha256=digest)
 
 
+@router.post(
+    "/{preview_job_id}/confirm", status_code=201, dependencies=[Depends(get_admin_context)]
+)
 def submit_confirmation(
-    context: JobContext, session: Session, preview_job_id: AccountId, body: ConfirmBody
+    context: JobContext, session: ReadSession, preview_job_id: AccountId, body: ConfirmBody
 ) -> JobResponse:
     """提交整份报告的确认请求，不直接授予转换或警告入库权限。
 
@@ -116,4 +163,50 @@ def submit_confirmation(
     Time Semantics:
         此次请求检查存库状态；worker 确认时与执行前独立采集实际身份。
     """
-    raise NotImplementedError
+    report, digest = _record.read(session, _id(preview_job_id))
+    if digest != body.report_sha256 or not report.executable_ids:
+        failure = nav_conflict_error("ALPHA_CONFIRM", "摘要不符或无可执行任务，请重新预览")
+        raise failure
+    return _submit(
+        context, _record.CONFIRM, {"preview_job_id": int(preview_job_id), "report_sha256": digest}
+    )
+
+
+def _id(value: str) -> int:
+    """把十进制路径编号限制在 SQLite 可表示的范围。"""
+    number = int(value)
+    if number > 2**63 - 1:
+        raise JobInputError(invalid_field("preview_job_id", "合法的作业编号").diagnostics)
+    return number
+
+
+def _submit(context: JobContext, key: str, parameters: dict[str, object]) -> JobResponse:
+    """用请求身份提交作业，按账号角色投影结果。"""
+    account = context.account
+    who = identity(account)
+    return response(
+        context.service.submit(JobRequest(who, account.now, account.audit), key, parameters),
+        role=who.account.role,
+    )
+
+
+@router.get("/{preview_job_id}/tasks")
+def _statuses(session: ReadSession, preview_job_id: AccountId) -> list[TaskOutcome]:
+    """只从服务端授权关联读取当前状态，绝不把已排队表述成已发布。"""
+    job_id = _id(preview_job_id)
+    report, _ = _record.read(session, job_id)
+    children = _record.children(session, job_id)
+    return [
+        task_status(session, report, t.task_id, children[t.task_id])
+        if t.task_id in children
+        else TaskOutcome(
+            t.task_id,
+            "blocked" if t.blockers else "ingest_pending",
+            None,
+            None,
+            None,
+            None,
+            t.blockers,
+        )
+        for t in report.tasks
+    ]

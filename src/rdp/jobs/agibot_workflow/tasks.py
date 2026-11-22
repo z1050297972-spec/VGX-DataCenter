@@ -1,14 +1,31 @@
 """逐任务对接受控转换入库；复用已有检查报告及警告确认，不在工具中 publish。"""
 
+import json
 from dataclasses import dataclass
+from functools import partial
 from typing import Literal
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import Diagnostic
-from rdp.jobs.agibot_workflow.freeze import ReportRef
+from rdp.jobs.agibot_alpha import _host
+from rdp.jobs.agibot_workflow import _identity, _jobs, _record
+from rdp.jobs.agibot_workflow.freeze import ReportRef, revalidate_report
+from rdp.jobs.agibot_workflow.report import WorkflowReport
+from rdp.jobs.conversion._output_storage import record_root
 from rdp.jobs.conversion.check_models import CheckReport
+from rdp.jobs.conversion.ingest_models import APPLY_TYPE, CHECK_TYPE
 from rdp.jobs.conversion.job import ConversionDependencies
+from rdp.jobs.conversion.staging import related
+from rdp.jobs.datasets.models import SourceRow
 from rdp.jobs.execution import ExecutionContext
+from rdp.jobs.navwrite.errors import nav_conflict_error
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
+from rdp.jobs.outcome import JobOutcome
+from rdp.jobs.records import find_job
+from rdp.jobs.types import JobProgress
 
 
 @dataclass(frozen=True)
@@ -23,6 +40,7 @@ class TaskOutcome:
         ingest_job_id: 本任务受控入库关联作业，未发起为空。
         output_source_id: 已成功创建的独立产物来源，未入库为空。
         diagnostics: 此任务的阻断、失败或警告原因。
+        check_job_id: 实际四层检查作业的十进制编号；单独确认警告使用此引用。
     """
 
     task_id: str
@@ -32,6 +50,7 @@ class TaskOutcome:
     ingest_job_id: int | None
     output_source_id: str | None
     diagnostics: tuple[Diagnostic, ...]
+    check_job_id: str | None = None
 
 
 def execute_confirmed(
@@ -59,7 +78,25 @@ def execute_confirmed(
     Time Semantics:
         使用实际作业 UTC 起止时间；全阻断不可确认，等待入库警告确认不算已发布。
     """
-    raise NotImplementedError
+    with session_scope(deps.engine, read_only=True) as session:
+        previous, _ = _record.read(session, ref.preview_job_id)
+    report = revalidate_report(deps, ref, previous.source, "execute")
+    run = _host.Run(
+        deps, context, report.source, report.depth, _identity.base(deps, ref.preview_job_id)
+    )
+    context.save_on_success(partial(_jobs.enqueue, run=run, ref=ref, report=report))
+    return tuple(
+        TaskOutcome(
+            t.task_id,
+            "blocked" if t.blockers else "ingest_pending",
+            None,
+            None,
+            None,
+            None,
+            t.blockers,
+        )
+        for t in report.tasks
+    )
 
 
 def handoff_task_ingest(
@@ -86,4 +123,106 @@ def handoff_task_ingest(
     Time Semantics:
         分别记录实际检查、确认和发布时间；重试按同一报告、任务和转换编号幂等关联。
     """
-    raise NotImplementedError
+    try:
+        return _guard(deps, ref, task_id, conversion_job_id)
+    except (OSError, ValueError, KeyError) as error:
+        failure = nav_conflict_error("ALPHA_HANDOFF", str(error))
+        raise failure from error
+
+
+def _guard(deps: NavWriteDependencies, ref: ReportRef, task: str, job_id: int) -> TaskOutcome:
+    """检查授权关联、实际转换回执及暂存产物身份。"""
+    with session_scope(deps.rescan.engine, read_only=True) as session:
+        report, digest = _record.read(session, ref.preview_job_id)
+        if (
+            _record.children(session, ref.preview_job_id).get(task) != job_id
+            or ref.report_sha256 != digest
+            or task not in report.executable_ids
+        ):
+            raise ValueError("该转换不属于已确认任务")
+        job = find_job(session, job_id)
+        if (
+            job.summary is None
+            or job.summary.aborted
+            or job.tool_exit_code != 0
+            or not job.progress
+            or not job.progress.conversion
+        ):
+            raise ValueError("转换未成功收尾")
+        result = job.progress.conversion
+        output = record_root(deps.rescan.roots, job).path / "暂存/转换" / str(job_id) / "out"
+        path = output.parent / "转换回执.json"
+        if _identity.file_digest(path) != result.receipt_sha256:
+            raise ValueError("转换回执已变化")
+        receipt = json.loads(path.read_bytes())["workflow"]
+        outcome = task_status(session, report, task, job_id)
+        if outcome.status == "ingested":
+            return outcome
+    if receipt["product_sha256"] != _identity.manifest({"out": output})[0]:
+        raise ValueError("已验证产物被替换")
+    return outcome
+
+
+def task_status(session: Session, report: WorkflowReport, task_id: str, job_id: int) -> TaskOutcome:
+    """展示终态以真实检查及入库作业为准；仅有确认或路径存在不算入库。
+
+    Args:
+        session: 当前只读事务。
+        report: 子作业关联的整份冻结报告。
+        task_id: 原生任务的十进制编号。
+        job_id: 已授权转换子作业的正编号。
+
+    Returns:
+        当前任务关联的检查、诊断及发布状态。
+
+    Raises:
+        JobNotFoundError: 关联的转换作业不存在。
+
+    Side Effects:
+        无，只读取关联作业与导航索引。
+
+    Time Semantics:
+        返回当前事务的观察值，处于队列中的作业仍可变化。
+    """
+    job = find_job(session, job_id)
+    check: CheckReport | None = None
+    status: Literal["failed", "ingest_pending", "awaiting_warning", "ingested"] = "ingest_pending"
+    source_id = None
+    ingest_id = None
+    check_id = None
+    tasks = related(session, job_id)
+    for row in tasks:
+        if row.type_name == CHECK_TYPE and row.progress:
+            result = JobProgress.model_validate(row.progress).ingest_check
+            if result:
+                check_id = str(row.job_id)
+                check = result.report
+                if check.result == "有警告":
+                    status = "awaiting_warning"
+        if row.type_name == APPLY_TYPE:
+            ingest_id = row.job_id
+            if row.outcome in ("succeeded", "succeeded_with_warnings"):
+                name = next(t.output_dir for t in report.tasks if t.task_id == task_id)
+                source_id = session.scalar(
+                    select(SourceRow.source_id).where(SourceRow.entry_path == f"按任务/{name}")
+                )
+                if source_id:
+                    status = "ingested"
+        if row.outcome == "failed" or row.state in ("cancelled", "interrupted"):
+            status = "failed"
+    if (
+        job.state.value in ("cancelled", "interrupted")
+        or (check and check.result == "不通过")
+        or (job.summary and job.summary.outcome == JobOutcome.FAILED)
+    ):
+        status = "failed"
+    return TaskOutcome(
+        task_id,
+        status,
+        job_id,
+        check,
+        ingest_id,
+        source_id,
+        tuple(d for g in job.diagnostics for d in g.samples),
+        check_id,
+    )

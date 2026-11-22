@@ -95,6 +95,10 @@ class ConversionResult(BaseModel):
     total_frames: int = Field(strict=True, ge=0)
     codebase_version: str = Field(min_length=1)
     output_path: str = Field(min_length=1)
+    # 只对验证过全产物的工作流保存回执摘要，旧作业不补造身份。
+    receipt_sha256: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda value: value is None
+    )
 
 
 class JobProgress(BaseModel):

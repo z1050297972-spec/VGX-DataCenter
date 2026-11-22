@@ -41,6 +41,7 @@ from rdp.infra.storage import (
 )
 from rdp.infra.version import DeploymentLayout, read_platform_version
 from rdp.jobs._clock import ClockReader
+from rdp.jobs.agibot_workflow import _jobs as workflow_jobs
 from rdp.jobs.cleaning.job import CleaningDependencies
 from rdp.jobs.cleaning.registration import register_cleaning_jobs
 from rdp.jobs.conversion.job import ConversionDependencies
@@ -262,6 +263,13 @@ def _with_conversions(
         if storage is not None
         else None,
     )
+    if (config.tools.registry_dir / "agibot2lerobot/tool.toml").is_file():
+        for definition in workflow_jobs.definitions(
+            ConversionDependencies(engine, config.tools, config.storage_roots, storage=storage)
+            if storage is not None
+            else None
+        ):
+            registry.register(definition)
     return registry
 
 

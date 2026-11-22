@@ -1,9 +1,15 @@
 """管理服务端冻结身份：先封存实际报告与计划，再确认，执行前独立重验。"""
 
+import hashlib
+import os
+import tempfile
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from rdp.infra.db.connection import session_scope
+from rdp.jobs.agibot_workflow import _identity, _record
 from rdp.jobs.agibot_workflow.report import (
     DepthPolicy,
     RegisteredSource,
@@ -11,6 +17,7 @@ from rdp.jobs.agibot_workflow.report import (
     WorkflowReport,
 )
 from rdp.jobs.conversion.job import ConversionDependencies
+from rdp.jobs.navwrite.errors import nav_conflict_error
 
 
 @dataclass(frozen=True)
@@ -116,7 +123,23 @@ def freeze_report(
     Time Semantics:
         所有任务规划完成并重验后才发布引用，不用生成时刻代替内容身份。
     """
-    raise NotImplementedError
+    try:
+        identifier = int(report.preview_job_id)
+        base = _identity.base(deps, identifier)
+        if (
+            snapshot.files.path != base / "manifest.jsonl"
+            or snapshot.files.sha256 != report.input_sha256
+        ):
+            problem = nav_conflict_error("ALPHA_FREEZE", "文件清单不属于本轮预览，请重新预览")
+            raise problem
+        _check(deps, report)
+        data = _identity.canonical(_record.REPORT.dump_python(report, mode="json"))
+        with (base / "report.json").open("xb") as stream:
+            stream.write(data)
+        return ReportRef(identifier, hashlib.sha256(data).hexdigest())
+    except (OSError, ValueError, KeyError) as error:
+        problem = nav_conflict_error("ALPHA_FREEZE", f"{error}，请重新预览")
+        raise problem from error
 
 
 def revalidate_report(
@@ -146,4 +169,73 @@ def revalidate_report(
     Time Semantics:
         确认时与开始执行前分别重验，排队时间不能延长有效性；冲突必须重新预览。
     """
-    raise NotImplementedError
+    try:
+        with session_scope(deps.engine, read_only=True) as session:
+            report, digest = _record.read(session, ref.preview_job_id)
+            current = _identity.scope(session, source.dataset_id, deps)
+        base = _identity.base(deps, ref.preview_job_id)
+        if (
+            not report.executable_ids
+            or source != current
+            or report.source != source
+            or ref.report_sha256 != digest
+            or _identity.file_digest(base / "report.json") != digest
+        ):
+            problem = nav_conflict_error(
+                "ALPHA_EXPIRED", "没有可执行任务、范围或报告身份不符，请重新预览"
+            )
+            raise problem
+        _check(deps, report)
+        mark = base / "confirmed"
+        if gate == "confirm" and not mark.exists():
+            # 先完成写入再原子建立链接，并发确认只能看到同一份完整摘要。
+            with tempfile.NamedTemporaryFile(dir=base) as prepared:
+                prepared.write(digest.encode("ascii"))
+                prepared.flush()
+                with suppress(FileExistsError):
+                    os.link(prepared.name, mark)
+
+        if mark.is_symlink() or mark.read_text(encoding="ascii") != digest:
+            problem = nav_conflict_error("ALPHA_EXPIRED", "缺少同一报告的确认，请重新预览")
+            raise problem
+        return report
+    except (OSError, ValueError, KeyError) as error:
+        problem = nav_conflict_error("ALPHA_EXPIRED", f"{error}，请重新预览")
+        raise problem from error
+
+
+def _roots(deps: ConversionDependencies, report: WorkflowReport) -> dict[str, Path]:
+    """重建覆盖全部输入与准备件的具名清单范围。"""
+    base = _identity.base(deps, int(report.preview_job_id))
+    return {
+        **{"source:" + k: v for k, v in _identity.paths(deps, report.source).items()},
+        **{k: base / k for k in ("recipes", "prepared", "plans")},
+    }
+
+
+def _check(deps: ConversionDependencies, report: WorkflowReport) -> None:
+    """从当前登记和磁盘重新采集身份，逐项核对冻结计划。"""
+    tool = _identity.tool(deps)
+    base = _identity.base(deps, int(report.preview_job_id))
+    manifest = tool.manifest
+    if manifest is None or (manifest.program.sha256, manifest.program.tree_sha256) != (
+        report.launcher_sha256,
+        report.tree_sha256,
+    ):
+        raise ValueError("工具双指纹变化")
+    for name, data in _identity.recipes(deps, tool).items():
+        if data != (base / "recipes" / name).read_bytes():
+            raise ValueError("登记配置或规则变化")
+    digest, _ = _identity.manifest(_roots(deps, report))
+    if digest != report.input_sha256 or _identity.file_digest(base / "manifest.jsonl") != digest:
+        raise ValueError("源、暂存、配置或计划身份变化")
+    executable = tuple(t.task_id for t in report.tasks if t.native_plan_sha256 and not t.blockers)
+    if executable != report.executable_ids or len(set(executable)) != len(executable):
+        raise ValueError("报告可执行任务不一致")
+    for task in report.tasks:
+        if (
+            task.native_plan_sha256
+            and _identity.file_digest(base / "plans" / f"{task.task_id}.json")
+            != task.native_plan_sha256
+        ):
+            raise ValueError("封存计划与投影不符")
