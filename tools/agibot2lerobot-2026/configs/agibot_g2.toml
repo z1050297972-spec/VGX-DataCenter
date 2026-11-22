@@ -1,0 +1,88 @@
+# AgiBot World 2026 (G2 / g2a) 统一处理与三层多模态清洗主配置
+# 覆盖解压、去深度、任务重命名与双模型共识三层清洗全部可调参数
+schema_version = 1
+robot_type = "g2a"
+fps = 30
+format = "v2.1"
+
+[paths]
+source_archives = "/mnt/dataset1/agibot_world_2026"
+target_root = "/mnt/nas_platform/agibot_world_2026"
+
+[extract]
+skip_depth_patch = true
+categories = ["ImitationLearning", "ReinforcementLearning", "RichInteraction", "simulation"]
+
+[depth]
+skip_blocked = true
+remove_backup_dir_on_purge = true
+
+[rename]
+# conflict-id: 仅同级重名时保留 task_<ID> 后缀
+# always-id:   全部保留 task_<ID> 后缀
+# merge:       同名任务直接合并子集目录
+mode = "conflict-id"
+no_spaces = false
+
+[trim]
+# head-tail (默认): 只自动裁剪贴着集首或集尾的净静止段，保持集内时间轴与状态转移严格连续
+# all:             同时裁剪集内中段静止，并在 meta/cleaning_provenance.json 中记录 cut_boundaries
+scope = "head-tail"
+long_static_s = 3.0
+min_delete_s = 3.0
+buffer_frames = 15
+min_episode_frames = 30
+
+[layer1_numeric]
+step_threshold = 0.001
+window_frames = 30
+window_span_threshold = 0.003
+segment_span_threshold = 0.005
+action_jump_threshold = 0.5
+strict_base_observability = true
+state_position_fields = [
+  "state/left_effector/position",
+  "state/right_effector/position",
+  "state/joint/position",
+  "state/head/position",
+  "state/waist/position",
+  "state/robot/position",
+]
+state_orientation_field = "state/robot/orientation"
+action_position_fields = [
+  "action/left_effector/position",
+  "action/right_effector/position",
+  "action/joint/position",
+  "action/head/position",
+  "action/waist/position",
+]
+action_velocity_field = "action/robot/velocity"
+action_jump_field = "action/joint/position"
+
+[layer2_visual]
+enabled = true
+sample_step_frames = 3
+resize_width = 160
+resize_height = 96
+grid_rows = 8
+grid_cols = 8
+global_mean_threshold = 2.0
+max_patch_threshold = 6.0
+confirm_steps = 2
+workspace_cameras = [
+  "observation.images.top_head",
+  "observation.images.hand_left",
+  "observation.images.hand_right",
+]
+all_cameras = [
+  "observation.images.top_head",
+  "observation.images.hand_left",
+  "observation.images.hand_right",
+  "observation.images.head_left_fisheye",
+  "observation.images.head_right_fisheye",
+  "observation.images.head_back_fisheye",
+]
+
+[protection]
+ignore_dual_frame_types = ["Task Frame"]
+rl_terminal_columns = ["done", "succeed", "truncated", "intervened"]

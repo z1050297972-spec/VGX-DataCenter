@@ -1,4 +1,4 @@
-# AgiBot World Alpha（AgiBot G1，双臂 + 灵巧手）→ LeRobot v3.0 的映射配置
+# AgiBot World Alpha（AgiBot G1，双臂 + 灵巧手）→ LeRobot v2.1（RGB-only 默认）的映射配置
 #
 # 每个 [[feature]] 对应 LeRobot 数据集中的一列：
 #   type = "video"  : 一路相机，file 是相对 episode 观测目录的视频文件；只换封装、不重新编码
@@ -17,10 +17,20 @@ fps = 30
 # 任务描述：可用 {task_name}、{init_scene_text}（来自 task_info）。与官方脚本的拼法一致（句号后不加空格）
 task = "{task_name}.{init_scene_text}"
 
-# 输出参数，都可以省略（取下面的默认值）
+# 输出参数，都可以省略（取下面的默认值），也全部支持通过命令行参数覆盖
 [output]
+format = "v2.1"               # 输出版本：v2.1（默认）或 v3.0
+naming_mode = "conflict-id"   # 目录命名：conflict-id（唯一任务用 task_name，重名任务加 __task_<ID>）、always-id、plain
+with_subtask_index = true     # 保持 task_index 指向整集任务描述，同时新增 subtask_index 列与 meta/subtasks.jsonl
+trim_scope = "head-tail"      # 三层静止帧裁剪（对齐 agibot_world_2026 共识）：head-tail（默认只裁首尾）、all、none
+long_static_s = 3.0           # 第一/二层连续静止候选最短时长（秒）
+min_delete_s = 3.0            # 第三层留出安全缓冲后的净删除最短时长（秒）
+buffer_frames = 15            # 动作/交互侧安全缓冲帧数（0.5s @ 30fps）
+visual_global_threshold = 2.0 # 第二层三路工作区相机全局平均像素差阈值（0~255）
+visual_patch_threshold = 6.0  # 第二层 8×8 局部网格最大块像素差阈值（0~255）
+visual_confirm_steps = 2      # 第二层连续超限确认步数（抗单帧传感器闪烁）
 stats_frames = 100            # 图像统计每集均匀抽多少帧；数值特征总是全量统计
-skip_depth = false            # true 时不转深度图（产物小很多）
+skip_depth = true             # 默认只保留 8 路 RGB 视频，不读取、不导出深度图
 data_file_size_in_mb = 100
 video_file_size_in_mb = 500
 # workers = 8                 # 并行进程数；不写时取 CPU 核数的一半，最多 8

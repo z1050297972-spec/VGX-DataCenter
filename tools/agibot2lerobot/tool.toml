@@ -1,30 +1,40 @@
+# 工具登记清单：agibot2lerobot（AgiBot World Alpha 原生数据转换与三层多模态清洗工具 v0.4.0）
+# 工具本体在工具库 /mnt/datasets/工具/agibot2lerobot；已升级取代旧版 v0.2.0。
 schema_version = 1
+
 [tool]
 name = "agibot2lerobot"
-version = "0.2.0"
-summary = "AgiBot World Alpha 原生数据转 LeRobot v3.0"
+version = "0.4.0"
+summary = "AgiBot World Alpha 原生数据一步转 LeRobot v2.1（默认，可选 v3.0），默认仅保留 8 路 RGB，含三层多模态静止帧裁剪、subtask_index 迁移与按 task_name 命名"
 directory = "agibot2lerobot"
+source_note = "已取代旧版 v0.2.0：支持 v2.1/v3.0 直出、默认跳过深度图、对齐 agibot2026 双模型共识三层静止帧裁剪、迁移 task_info subtask_index 与 action_config、按 task_name 冲突消歧命名"
+
 [program]
 path = "bin/agibot2lerobot"
 size = 480
 sha256 = "638728b071c01a34137c50c414223bc3f78f3acf7d3bb9c3aea40725914fe1fb"
 tree = "agibot2lerobot"
-tree_sha256 = "dd098862c3b6d6a5d4b9c35245c97725dd0bf34fddf6f49eb3050af3ed8382f1"
+tree_sha256 = "5d912ced0666d2b051c2fa392046ee0d9674aedd02da218332f0a9d859549ea1"
+
 [io]
 input_format = "agibot_native"
 output_format = "lerobot"
-output_versions = ["v3.0"]
+output_versions = ["v2.1", "v3.0"]
+
 [models]
 "AgiBot G1" = "configs/agibot_g1.toml"
 "AgiBot G1 灵巧手" = "configs/agibot_g1_dexhand.toml"
+
 [cleaning]
 "AgiBot G1" = "cleaning/agibot_g1.toml"
 "AgiBot G1 灵巧手" = "cleaning/agibot_g1_dexhand.toml"
+
 [runtime]
 needs_gpu = false
 progress = "agibot2lerobot-events"
 external_programs = []
-space_ratio_percent = 130
+space_ratio_percent = 120
+
 [command]
 preview = ["--events", "/dev/stderr", "preview", "-c", "{config}", "--rules", "{rules}", "--index-cache", "{cache}", "--result", "{result}", "--task-dir", "{inputs}"]
 verify = ["check-episodes", "-c", "{config}", "--index-cache", "{cache}", "{inputs}"]
