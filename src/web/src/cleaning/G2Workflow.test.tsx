@@ -1,11 +1,232 @@
-// 阶段 A 只登记可见行为；阶段 B 必须以真实组件和请求边界验证，不以这些待办代替验收。
-import { describe, it } from "vitest";
-import { G2Workflow } from "./G2Workflow";
-
-describe(G2Workflow.name, () => {
-  it.todo("G1：详情操作默认未选深度，只有 keep/remove；请求无型号、任务、子集、集或区间覆盖");
-  it.todo("G3/G4：按任务、子集、原集展示拟名、深度、原帧闭区间、源时间与精确保留计划");
-  it.todo("G8：拼图按报告及区间受控读取，缺相机或生成失败时展示对应诊断");
-  it.todo("G9/G11：准备中或零可执行任务不能确认；过期提示重新预览，不提交替代报告");
-  it.todo("G11/G12：整份确认后分别显示预阻断、失败、待入库警告确认和已入库");
+// 真实详情入口 + HTTP 替身：验证请求字段、可见报告、图片引用及确认状态。
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { expect, it } from "vitest";
+import { mountPage } from "../scheduling/pageTestSupport";
+import { detail, datasetFetch, taskEntry } from "../datasets/testSupport";
+import { job } from "../jobs/testSupport";
+import { account } from "../accounts/testSupport";
+import type { components } from "../api/schema";
+type Report = components["schemas"]["FrozenReport"];
+const base = "/api/agibot-workflows";
+const digest = "1".repeat(64);
+const report: Report = {
+  dataset_id: "dataset-14",
+  preview_id: "71",
+  depth: "remove",
+  version: "v2.1",
+  digest,
+  source_scope: [["input", "registered"]],
+  diagnostics: [],
+  tasks: [
+    {
+      task_key: "task_1",
+      proposed_dir: "搬运",
+      executable: true,
+      depth: "remove",
+      depth_action: "去除深度",
+      robot_model: "g2a",
+      config_digest: digest,
+      diagnostics: [],
+      subsets: [
+        {
+          relative_dir: "sub/data",
+          source_ids: ["input"],
+          inputs: ["extracted"],
+          preparation: "direct",
+          diagnostics: [],
+          episodes: [
+            {
+              source_episode: 3,
+              status: "ok",
+              before: 4,
+              after: 2,
+              kept: [2, 3],
+              diagnostics: [],
+              intervals: [
+                {
+                  action: "cut",
+                  first: 0,
+                  last: 1,
+                  source_seconds: [0, 0.03],
+                  reason: "首段静止",
+                  sheet_id: "image-one",
+                  diagnostics: [],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+type Mode = "running" | "ready" | "empty" | "expired" | "missing";
+function fixtureReport(mode: Mode) {
+  const copy = structuredClone(report);
+  if (mode === "empty") copy.tasks = [];
+  if (mode === "missing") {
+    const interval = copy.tasks[0]?.subsets[0]?.episodes[0]?.intervals[0];
+    if (!interval) throw new Error("夹具缺少区间");
+    interval.sheet_id = null;
+    interval.diagnostics = [
+      {
+        error_chain: [],
+        level: "warning",
+        category: "input",
+        stage: "复核",
+        source: "平台",
+        objects: [],
+        rule: "missing",
+        actual: "缺少手腕相机",
+        expected: "六路",
+        consequence: "无法复核",
+        next_step: "补充",
+      },
+    ];
+  }
+  return copy;
+}
+const respond = (data: unknown, status = 200) => Promise.resolve(Response.json(data, { status }));
+function workflowResponse(path: string, mode: Mode) {
+  if (path === "/api/jobs/conversion-ingest") return respond({ ...job, job_id: "88" }, 201);
+  if (path.endsWith("/datasets/dataset-14/previews")) return respond({ ...job, job_id: "71" }, 201);
+  if (["/api/jobs/71", "/api/jobs/72"].includes(path))
+    return respond({
+      ...job,
+      state: mode === "running" ? "running" : "completed",
+      summary: { outcome: "succeeded" },
+    });
+  if (path === `${base}/previews/71`) return respond(fixtureReport(mode));
+  if (path.endsWith("/confirm")) return confirmResponse(mode);
+  if (path.endsWith("/confirmations/72/execution")) return respond("73");
+  if (path.endsWith("/executions/73/tasks")) return respond(taskResults);
+  return undefined;
+}
+function confirmResponse(mode: Mode) {
+  return mode === "expired"
+    ? respond({ detail: "expired" }, 409)
+    : respond({ ...job, job_id: "72" }, 201);
+}
+const taskResults = ["blocked", "failed", "awaiting_warning", "ingested"].map((status, i) => ({
+  task_key: `任务${String(i)}`,
+  status,
+  checks: [],
+  diagnostics: [],
+  ingest_preview_id: status === "awaiting_warning" ? "79" : null,
+  dataset_id: null,
+}));
+function mount(mode: Mode = "ready") {
+  const requests: Request[] = [];
+  const fallback = datasetFetch([]);
+  const page = mountPage(
+    `/datasets?selected=${encodeURIComponent(taskEntry.entry_path)}`,
+    (req) => {
+      const path = new URL(req.url).pathname;
+      if (path === "/api/auth/me") return respond(account);
+      if (path === "/api/datasets/detail")
+        return respond({ ...detail, entry: { ...taskEntry, name: "AgiBot World 2026" } });
+      if (path.startsWith(base) || path === "/api/jobs/conversion-ingest")
+        requests.push(req.clone());
+      return workflowResponse(path, mode) ?? fallback(req);
+    },
+  );
+  return { ...page, requests };
+}
+async function start() {
+  fireEvent.click(await screen.findByLabelText("去除深度"));
+  fireEvent.click(screen.getByRole("button", { name: "生成整份预览" }));
+}
+it("G1：必须明确深度，提交只含 keep/remove", async () => {
+  const page = mount("running");
+  try {
+    const submit = await screen.findByRole("button", { name: "生成整份预览" });
+    expect(submit).toHaveProperty("disabled", true);
+    expect(
+      within(screen.getByRole("group", { name: "深度策略" })).getAllByRole("radio"),
+    ).toHaveLength(2);
+    await start();
+    await waitFor(() => {
+      expect(page.requests.length).toBe(1);
+    });
+    expect(await page.requests[0]?.json()).toEqual({ depth: "remove" });
+  } finally {
+    page.close();
+  }
+});
+it("G3/G4：展示完整源集、拟名、区间及保留序列", async () => {
+  const page = mount();
+  try {
+    await start();
+    expect(await screen.findByText("task_1 → 搬运")).toBeTruthy();
+    for (const text of ["sub/data", "原集 3", "[0, 1]", "0 – 0.03 秒", "2, 3"])
+      expect(screen.getByText(text, { exact: false })).toBeTruthy();
+  } finally {
+    page.close();
+  }
+});
+it("G8：仅使用当前报告图片 URL，缺图明确原因", async () => {
+  const page = mount();
+  try {
+    await start();
+    expect((await screen.findByRole("img", { name: "六路复核图" })).getAttribute("src")).toBe(
+      `${base}/previews/71/${digest}/sheets/image-one`,
+    );
+  } finally {
+    page.close();
+  }
+  const missing = mount("missing");
+  try {
+    await start();
+    expect(await screen.findByText("缺少手腕相机")).toBeTruthy();
+    expect(screen.queryByRole("img", { name: "六路复核图" })).toBeNull();
+  } finally {
+    missing.close();
+  }
+});
+it("G9/G11：准备中和全阻断禁确认；过期不替换计划", async () => {
+  for (const mode of ["running", "empty", "expired"] as const) {
+    const page = mount(mode);
+    try {
+      await start();
+      if (mode === "expired") {
+        await screen.findByText("task_1 → 搬运");
+        fireEvent.click(screen.getByRole("button", { name: "确认整份报告" }));
+        expect(await screen.findByText(/请重新预览/)).toBeTruthy();
+        expect(page.requests.filter((r) => r.url.endsWith("/confirm"))).toHaveLength(1);
+      } else {
+        await screen.findByText(mode === "empty" ? "没有可执行任务" : "正在准备预览", {
+          exact: false,
+        });
+        expect(screen.getByRole("button", { name: "确认整份报告" })).toHaveProperty(
+          "disabled",
+          true,
+        );
+      }
+    } finally {
+      page.close();
+    }
+  }
+});
+it("G11/G12：确认只发摘要，独立显示任务的四种结果", async () => {
+  const page = mount();
+  try {
+    await start();
+    await screen.findByText("task_1 → 搬运");
+    fireEvent.click(screen.getByRole("button", { name: "确认整份报告" }));
+    expect(await screen.findByText("任务3：已入库")).toBeTruthy();
+    for (const text of ["任务0：预览阻断", "任务1：执行失败", "任务2：等待入库警告确认"])
+      expect(screen.getByText(text)).toBeTruthy();
+    expect(await page.requests.find((r) => r.url.endsWith("/confirm"))?.json()).toEqual({ digest });
+    expect(page.requests.some((r) => r.url.endsWith("/conversion-ingest"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "确认检查警告并入库" }));
+    expect(await screen.findByRole("link", { name: "查看入库作业" })).toHaveProperty(
+      "pathname",
+      "/jobs/88",
+    );
+    expect(await page.requests.find((r) => r.url.endsWith("/conversion-ingest"))?.json()).toEqual({
+      preview_job_id: "79",
+    });
+  } finally {
+    page.close();
+  }
 });

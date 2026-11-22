@@ -200,3 +200,11 @@ class ReportJob(Confirmation):
     """
 
     preview_id: int = Field(gt=0)
+
+
+class TaskJob(ReportJob):
+    """worker 分配的单任务编号；还须匹配数据库中已授权的作业号。"""
+
+    task_key: str
+    dataset_id: DatasetId
+    output_root: str

@@ -488,3 +488,33 @@ def _diagnostic(
         if status == "指纹不符"
         else "请执行线检查工具程序路径与读取权限",
     )
+
+
+def source_tree_sha256(directory: Path, tree: str) -> str:
+    """按工具登记协议重新散列指定的 Python 源码树。
+
+    Args:
+        directory: 已登记工具本体的绝对目录，不允许软链接别名。
+        tree: 本体内的非空相对子目录名，不接受上级路径。
+
+    Returns:
+        按相对源文件名及文件摘要计算的 64 位十六进制 SHA-256。
+
+    Raises:
+        ValueError: 本体路径或相对目录不满足登记边界。
+        OSError: 读取失败、源码变化、规模或读取时间超限。
+
+    Side Effects:
+        无（以 NOATIME 只读打开源码，不缓存文件内容或结果）。
+
+    Time Semantics:
+        每次重新读取，使用与登记检查相同的十秒单调时钟预算。
+    """
+    if (
+        directory.resolve() != directory
+        or not tree
+        or Path(tree).is_absolute()
+        or ".." in Path(tree).parts
+    ):
+        raise ValueError("源码路径超出工具本体")
+    return _tree_fingerprint(directory, tree, time.monotonic() + _HASH_TIMEOUT_S)

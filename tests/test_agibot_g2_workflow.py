@@ -1,138 +1,634 @@
 """工单 02 的行为清单；阶段 B 用临时登记、假导航层、自造微型 v2.1 和只读真实工具取证。"""
 
+import json
+import os
+import shutil
+from dataclasses import replace
+from functools import partial
+from importlib import import_module
+from pathlib import Path
+from typing import Any
+
 import pytest
+from agibot_g2_support import (
+    TOOL,
+    archive_bytes,
+    cameras,
+    clean_fixture,
+    immutable_state,
+    info,
+    moving,
+    native,
+    patch_archives,
+    registered,
+    tool_identity,
+)
+from agibot_g2_worker_support import altered, edited_report, evidence, g2_case, gates
+from jobs_api_support import job_api_case
+
+from rdp.infra.diagnostics import ConflictError, Diagnostic, ExternalError, InputError
+from rdp.jobs.agibot_g2.evidence import Workspace
+from rdp.jobs.agibot_g2.preparation import (
+    adapter_command,
+    discover_inputs,
+    plan_names,
+    prepare_input,
+)
+from rdp.jobs.agibot_g2.validation import EpisodeOutput, remap_annotations, validate_task_output
+from rdp.jobs.conversion._process import run_bounded
 
 
-def test_g1_request_shape() -> None:
+@pytest.fixture(scope="module")
+def cleaned(tmp_path_factory: pytest.TempPathFactory) -> EpisodeOutput:
+    """一次真实 verify/clean，修前与修后读取同一原始输出。"""
+    return clean_fixture(tmp_path_factory.mktemp("g2-evidence"))
+
+
+@pytest.fixture
+def episode(cleaned: EpisodeOutput, tmp_path: Path) -> EpisodeOutput:
+    """每个重映射用例持有独立副本，不相互覆盖证据。"""
+    return replace(cleaned, new_root=Path(shutil.copytree(cleaned.new_root, tmp_path / "cleaned")))
+
+
+def test_g1_request_shape(tmp_path: Path) -> None:
     """G1：同一详情操作未选深度不可提交；API 对空值、未知策略、版本或任务/子集/集/型号/区间等多余字段返回 422。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with job_api_case(tmp_path / "api") as api:
+        assert api.login().status_code == 200
+        url = "/api/agibot-workflows/datasets/registered/previews"
+        for body in (
+            {},
+            {"depth": None},
+            {"depth": "auto"},
+            *(
+                {"depth": "keep", key: "override"}
+                for key in ("version", "model", "task", "subset", "episode", "intervals")
+            ),
+        ):
+            assert api.client.post(url, json=body).status_code == 422
+        assert api.client.post(url + "?episode=1", json={"depth": "keep"}).status_code == 422
 
 
-def test_g1_keep() -> None:
+def test_g1_keep(tmp_path: Path) -> None:
     """G1/G10：完整深度补包随 keep 解压；未裁深度视频字节、解码精度、特征与统计逐项未变。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    src = moving(tmp_path)
+    with g2_case(tmp_path, src) as case:
+        source_root = tmp_path / "input/agibot_world_2026"
+        shutil.rmtree(source_root / "category/task_1/sub")
+        patch_archives(src, source_root / "category/task_1/sub")
+        report = case.preview("keep")
+        (result,) = case.finish(report)
+        assert result["status"] == "ingested", result
+        out = tmp_path / "writable/转换" / report["tasks"][0]["proposed_dir"] / "sub/lite"
+        for file in src.rglob("*.mp4"):
+            assert file.read_bytes() == (out / file.relative_to(src)).read_bytes()
+        key = "observation.images.head_depth"
+        assert info(out)["features"][key] == info(src)["features"][key]
+        stats = "meta/episodes_stats.jsonl"
+        assert (
+            json.loads((out / stats).read_bytes())["stats"][key]
+            == json.loads((src / stats).read_bytes())["stats"][key]
+        )
+        assert (out / "meta/episodes.jsonl").read_bytes().strip() == (
+            src / "meta/episodes.jsonl"
+        ).read_bytes().strip()
+        frozen = evidence(case, report)
+        damaged = tmp_path / "damaged"
+        shutil.copytree(out, damaged / "sub/lite")
+        depth = next((damaged / "sub/lite/videos/chunk-000" / key).glob("*.mp4"))
+        rgb = next((out / "videos/chunk-000/observation.images.top_head").glob("*.mp4"))
+        with altered(depth, rgb.read_bytes()), pytest.raises(InputError):
+            validate_task_output(frozen.report.tasks[0], damaged, frozen)
+        depth.unlink()
+        with pytest.raises(InputError):
+            validate_task_output(frozen.report.tasks[0], damaged, frozen)
 
 
-def test_g1_remove() -> None:
+def test_g1_remove(episode: EpisodeOutput, tmp_path: Path) -> None:
     """G1/G10：remove 在独立副本隔离深度，同步删除特征和统计；RGB 与其他信息不变。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    src = episode.source.root
+    private = tmp_path / "stage"
+    private.mkdir()
+    work = Workspace(1, private, (src,), "remove")
+    (group,) = discover_inputs((registered(src),), work).inputs
+    (out,) = prepare_input(group, work, tool_identity())
+    depth = "observation.images.head_depth"
+    assert depth in info(src)["features"] and depth not in info(out)["features"]
+    assert depth not in json.loads((out / "meta/episodes_stats.jsonl").read_bytes())["stats"]
+    for file in (src / "videos").rglob("*.mp4"):
+        target = out / file.relative_to(src)
+        if file.parent.name == depth:
+            assert not target.exists()
+        else:
+            assert target.read_bytes() == file.read_bytes() and not target.samefile(file)
+    assert (out / "data/chunk-000/episode_000000.parquet").read_bytes() == (
+        src / "data/chunk-000/episode_000000.parquet"
+    ).read_bytes()
 
 
-def test_g1_remove_blocked() -> None:
+def test_g1_remove_blocked(episode: EpisodeOutput, tmp_path: Path) -> None:
     """G1：去除前元数据不一致或无法安全隔离则任务阻断，不改源、不留下半成品入库。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    src = tmp_path / "damaged"
+    shutil.copytree(episode.source.root, src)
+    file = src / "videos/chunk-000/observation.images.head_depth/episode_000000.mp4"
+    file.unlink()
+    original = (src / "meta/info.json").read_bytes()
+    private = tmp_path / "private"
+    private.mkdir()
+    work = Workspace(1, private, (src,), "remove")
+    (group,) = discover_inputs((registered(src),), work).inputs
+    with pytest.raises(ExternalError):
+        prepare_input(group, work, tool_identity())
+    assert (src / "meta/info.json").read_bytes() == original and not list(
+        private.rglob("complete.json")
+    )
 
 
-def test_g2_discovery() -> None:
+def test_g2_discovery(tmp_path: Path) -> None:
     """G2：登记范围内同时放普通包、完整分卷、meta 与 data/meta 两种子集；全部发现，已解压不重复解，范围外兄弟不读取。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    src = tmp_path / "src"
+    direct = src / "task_1/one"
+    nested = src / "task_2/two/data"
+    for sub in (direct, nested, tmp_path / "outside"):
+        (sub / "meta").mkdir(parents=True)
+        (sub / "meta/info.json").write_text('{"codebase_version":"v2.1"}')
+    raw = archive_bytes()
+    (src / "three.tar.gz").write_bytes(raw)
+    (src / "four.tar.gz.000").write_bytes(raw[:14])
+    (src / "four.tar.gz.001").write_bytes(raw[14:])
+    work = Workspace(1, tmp_path / "private", (src,), "keep")
+    result = discover_inputs((registered(src),), work)
+    assert not result.blocked
+    assert [(g.kind, g.relative) for g in result.inputs] == [
+        ("split_archive", "four.tar.gz"),
+        ("extracted", "task_1/one"),
+        ("extracted", "task_2/two/data"),
+        ("archive", "three.tar.gz"),
+    ]
+    assert len(result.inputs[0].files) == 2
 
 
-def test_g2_incomplete() -> None:
+def test_g2_incomplete(tmp_path: Path) -> None:
     """G2：缺 000、缺中卷、尾卷截断、任一卷或普通归档伴随 .aria2 均阻断；不能靠 tar 退出码或残留目录放行。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    raw = archive_bytes()
+    for name, data in [
+        ("a.tar.gz.001", raw),
+        ("b.tar.gz.000", raw[:20]),
+        ("b.tar.gz.002", raw[20:]),
+        ("c.tar.gz.000", raw[:-1]),
+        ("d.tar.gz", raw),
+        ("d.tar.gz.aria2", b""),
+        ("e.tar.gz", raw[:-10]),
+    ]:
+        (tmp_path / name).write_bytes(data)
+    result = discover_inputs(
+        (registered(tmp_path),), Workspace(1, tmp_path.parent / "private", (tmp_path,), "keep")
+    )
+    assert not result.inputs
+    assert len(result.blocked) == 5
 
 
-def test_g2_resume() -> None:
+def test_g2_resume(tmp_path: Path) -> None:
     """G2：同一作业同源同策略的有效标记免重复解压；中断残片、裸 .ok、换卷、换作业或换策略必须拒绝复用。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    src = tmp_path / "src"
+    src.mkdir()
+    private = tmp_path / "private"
+    private.mkdir()
+    (src / "thing.tar.gz").write_bytes(archive_bytes())
+    work = Workspace(7, private, (src,), "keep")
+    (group,) = discover_inputs((registered(src),), work).inputs
+    (first,) = prepare_input(group, work, tool_identity())
+    stamp = (first / "meta/info.json").stat()
+    assert prepare_input(group, work, tool_identity()) == (first,)
+    assert (first / "meta/info.json").stat().st_ino == stamp.st_ino
+    for changed in (replace(work, preview_id=8), replace(work, depth="remove")):
+        with pytest.raises(ConflictError):
+            prepare_input(group, changed, tool_identity())
+    (first / "extra").touch()
+    with pytest.raises(ConflictError):
+        prepare_input(group, work, tool_identity())
 
 
-def test_g3_intersection() -> None:
+def test_g3_intersection(tmp_path: Path) -> None:
     """G3：两个子集仅共享一个精确名称；按交集而非首子集命名，同名任务按 task_<ID> 消歧且保留两条子集/原集链。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    src = tmp_path / "src"
+    private = tmp_path / "stage"
+    private.mkdir()
+    dirs = (src / "task_1", src / "task_2")
+    for task in dirs:
+        for i in range(2):
+            meta = task / f"sub{i}/data/meta"
+            meta.mkdir(parents=True)
+            (meta / "info.json").write_text('{"codebase_version":"v2.1"}')
+            (meta / "tasks.jsonl").write_text(
+                json.dumps({"task": "Shared"}) + "\n" + json.dumps({"task": str(i)})
+            )
+    names = plan_names(dirs, Workspace(1, private, (src,), "keep"), tool_identity())
+    assert names == ((dirs[0], "Shared (task_1)"), (dirs[1], "Shared (task_2)"))
 
 
-def test_g3_conflict() -> None:
+def test_g3_conflict(tmp_path: Path) -> None:
     """G3：近似但不相同、空交集、缺 tasks.jsonl 或消歧后仍撞名均阻断；绝不取并集、覆盖或合并。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    src = tmp_path / "task_1"
+    private = tmp_path / "stage"
+    private.mkdir()
+    for i, text in enumerate(("A.", "A")):
+        meta = src / f"sub{i}/meta"
+        meta.mkdir(parents=True)
+        (meta / "info.json").write_text("{}")
+        (meta / "tasks.jsonl").write_text(json.dumps({"task": text}))
+    work = Workspace(1, private, (src,), "keep")
+    assert isinstance(plan_names((src,), work, tool_identity())[0][1], Diagnostic)
+    (src / "sub1/meta/tasks.jsonl").unlink()
+    assert isinstance(plan_names((src,), work, tool_identity())[0][1], Diagnostic)
 
 
-def test_g4_tool_plan() -> None:
+def test_g4_tool_plan(tmp_path: Path, episode: EpisodeOutput) -> None:
     """G4：真实 verify 中同时出现首尾删除及段中仅报告项；clean 消费同一原报告，逐模态输出精确保留序列，未裁视频直接比较原字节。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        task = tmp_path / "input/agibot_world_2026/category/task_1"
+        for name in ("middle", "tail"):
+            shutil.copytree(task / "sub/data", task / name / "data")
+        native(
+            tmp_path,
+            str(Path(__file__).with_name("_agibot_g2_motion.py")),
+            str(task / "tail/data"),
+            str(task / "middle/data"),
+            str(TOOL / "tests/test_agibot2026.py"),
+        )
+        report = case.preview()
+        plans = {s["relative_dir"]: s["episodes"][0] for s in report["tasks"][0]["subsets"]}
+        plan = plans["sub/data"]
+        assert [(i["first"], i["last"]) for i in plan["intervals"] if i["action"] == "cut"] == [
+            (0, 99)
+        ]
+        assert plan["kept"] == list(range(100, 160))
+        tail = plans["tail/data"]
+        assert any(i["action"] == "cut" and i["last"] == 159 for i in tail["intervals"])
+        middle = plans["middle/data"]
+        assert middle["kept"] == list(range(160))
+        assert any(
+            i["action"] == "report_only" and i["reason"] == "mid_episode_static_report_only"
+            for i in middle["intervals"]
+        )
+        (result,) = case.finish(report)
+        assert result["status"] == "ingested", result
 
 
-def test_g5_equal_length() -> None:
+def test_g5_equal_length(tmp_path: Path, episode: EpisodeOutput) -> None:
     """G5：在计数、格式均正确的输出分别交换两帧、替换原集、交换同集号的子集；三者逐一拒绝入库。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        report = case.preview()
+        frozen = evidence(case, report)
+        (task,) = frozen.report.tasks
+        assert case.finish(report)[0]["status"] == "ingested"
+        # 只破坏已验收产物的副本，已入库目录始终保持只读。
+        out = tmp_path / "swapped"
+        shutil.copytree(tmp_path / "writable/转换" / str(task.proposed_dir), out)
+        parquet = next(out.rglob("*.parquet"))
+        pq = import_module("pyarrow.parquet")
+        original = pq.read_table(parquet)
+        order = list(range(len(original)))
+        order[30], order[31] = order[31], order[30]
+        col = original.column_names.index("action")
+        pq.write_table(
+            original.set_column(col, original.schema.field(col), original["action"].take(order)),
+            parquet,
+        )
+        with pytest.raises(InputError):
+            validate_task_output(task, out, frozen)
+        pq.write_table(original, parquet)
+        provenance = next(out.rglob("cleaning_provenance.json"))
+        for key in ("source_subset", "source_episode_index"):
+            value = json.loads(provenance.read_bytes())
+            if key == "source_subset":
+                value[key] = str(out / "other")
+            else:
+                value["episodes"][0][key] = 1
+            with altered(provenance, json.dumps(value).encode()), pytest.raises(InputError):
+                validate_task_output(task, out, frozen)
 
 
-def test_g6_before() -> None:
+def test_g6_before(episode: EpisodeOutput) -> None:
     """G6 修前：以真实未适配 clean 处理含 int/dict 单点的微型原集；记录删 [0,99] 后真实输出仍为 130 而非 30 的失败证据。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    single = info(episode.new_root)["key_frame"]["0"]["single"]
+    assert single == [130, {"frame": 130, "score": 130}]
+    assert info(episode.new_root)["total_frames"] == 60
+    print(f"G6 before: delete=[0,99] output_frames=60 single={single}")  # noqa: T201 # 理由：工单要求留存实测证据。
 
 
-def test_g6_after() -> None:
+def test_g6_after(episode: EpisodeOutput) -> None:
     """G6 修后：相同真实输入经受管适配输出 30，保留 int/dict 形态、附加值和原集第 130 帧证据；不得用 mock JSON。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    remap_annotations(episode)
+    single = info(episode.new_root)["key_frame"]["0"]["single"]
+    assert single == [30, {"frame": 30, "score": 130}]
+    assert episode.plan.kept is not None and episode.plan.kept[30] == 130
+    print(f"G6 after: source_frame[30]=130 single={single}")  # noqa: T201 # 理由：工单要求留存实测证据。
 
 
-def test_g7_events() -> None:
+def test_g7_events(episode: EpisodeOutput) -> None:
     """G7：接管帧区间、dual 和指令按同一保留序列重建，非帧数字/标志原样，核对真实统计与源集映射。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    remap_annotations(episode)
+    output = info(episode.new_root)
+    assert output["key_frame"]["0"]["dual"] == [
+        {"start": 15, "end": 16, "frame_type_name": "Intervention Frame"},
+        {"start": 35, "end": 39, "frame_type_name": "Success Frame"},
+    ]
+    assert output["take_over"]["0"] == [{"start": 41, "end": 43, "code": 130}]
+    assert output["instruction_segments"]["0"] == [
+        {"start_frame_index": 0, "end_frame_index": 59, "success_frame_index": 59}
+    ]
+    stats = json.loads((episode.new_root / "meta/episodes_stats.jsonl").read_bytes())
+    assert stats["stats"]["frame_index"]["max"] == [59]
 
 
-def test_g7_protected() -> None:
+def test_g7_protected(episode: EpisodeOutput) -> None:
     """G7：冻结删除区间命中单点、受保护区间或终止事件立即阻断，不就近吸附后称成功。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    before = (episode.new_root / "meta/info.json").read_bytes()
+    for dropped in (130, 136, 142, 159):
+        kept = tuple(i for i in range(100, 160) if i != dropped)
+        plan = episode.plan.model_copy(update={"kept": kept, "after": len(kept)})
+        with pytest.raises(InputError):
+            remap_annotations(replace(episode, plan=plan))
+        assert (episode.new_root / "meta/info.json").read_bytes() == before
 
 
-def test_g8_sheets() -> None:
+def test_g8_sheets(tmp_path: Path, episode: EpisodeOutput) -> None:
     """G8：两子集有相同集号和区间；六路真图经登录接口按报告及区间匹配，跨报告、篡改、路径穿越均不可读。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        src = tmp_path / "input/agibot_world_2026/category/task_1/sub/data"
+        cameras(src)
+        shutil.copytree(src, src.parent.parent / "second/data")
+        report = case.preview()
+        (task,) = report["tasks"]
+        ids = [s["episodes"][0]["intervals"][0]["sheet_id"] for s in task["subsets"]]
+        assert len(set(ids)) == 2 and all(ids)
+        base = f"/api/agibot-workflows/previews/{report['preview_id']}"
+        for key in ids:
+            resp = case.api.client.get(f"{base}/{report['digest']}/sheets/{key}")
+            assert resp.status_code == 200 and resp.content.startswith(b"\x89PNG")
+            assert case.api.client.get(f"{base}/{'0' * 64}/sheets/{key}").status_code == 404
+        assert case.api.client.get(f"{base}/{report['digest']}/sheets/..%2Ffile").status_code != 200
 
 
-def test_g8_missing_camera() -> None:
+def test_g8_missing_camera(tmp_path: Path, episode: EpisodeOutput) -> None:
     """G8：摄像头未声明、帧解码缺失或 PNG 生成失败时页面显示原因，不把带空格的拼图当完整六路复核。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        report = case.preview()
+        interval = report["tasks"][0]["subsets"][0]["episodes"][0]["intervals"][0]
+        assert interval["sheet_id"] is None
+        assert "六路" in interval["diagnostics"][0]["actual"]
 
 
-def test_g9_report_identity() -> None:
+def test_g9_report_identity(tmp_path: Path, episode: EpisodeOutput) -> None:
     """G9：确认及执行两个时点分别注入旧归档 JSON、改原 verify 字节、改冻结计划、借相同 subset_root 的别份报告；均要求重新预览。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        report = case.preview()
+        (file,) = (tmp_path / "writable").rglob("verify.json")
+        gates(
+            case,
+            report,
+            partial(
+                altered, file, (Path(__file__).parent / "fixtures/g2/preview-v1.json").read_bytes()
+            ),
+        )
+
+        for field in ("depth", "proposed_dir", "version", "kept"):
+            report = case.preview()
+
+            def change(data: dict[str, Any], attr: str = field) -> None:
+                view = data["projection"]
+                if attr == "proposed_dir":
+                    view["tasks"][0][attr] = "替换目标"
+                elif attr == "kept":
+                    view["tasks"][0]["subsets"][0]["episodes"][0][attr].reverse()
+                else:
+                    view[attr] = "keep" if attr == "depth" else "v3.0"
+
+            gates(case, report, partial(edited_report, case, report, change))
 
 
-def test_g9_files() -> None:
+def test_g9_files(tmp_path: Path, episode: EpisodeOutput) -> None:
     """G9：两个关口分别变更登记根、源集/分卷集合、大小、单纳秒 mtime、工作副本或完成标记；相同目录名不能放行。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        report = case.preview()
+        gates(case, report, partial(altered, next((tmp_path / "input").rglob("info.json"))))
+
+        for filename in ("complete.json", "info.json"):
+            report = case.preview()
+            slot = tmp_path / "writable/暂存/G2" / report["preview_id"]
+            file = next(slot.rglob(filename))
+            gates(case, report, partial(altered, file, file.read_bytes() + b" "))
 
 
-def test_g9_recipe() -> None:
+def test_g9_recipe(tmp_path: Path, episode: EpisodeOutput) -> None:
     """G9：两个关口分别替换启动器、源码树、配置、规则、深度、v2.1 或拟名；均拒绝且绝不重算替代计划。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        report = case.preview()
+        rules = tmp_path / "registry/agibot2lerobot-2026/rules.toml"
+        gates(case, report, partial(altered, rules, rules.read_bytes() + b"\n# changed"))
+
+        package = rules.parent
+        for name in ("config.toml", "launcher", "tree"):
+            report = case.preview()
+            file = package / ("config.toml" if name == "config.toml" else "tool.toml")
+            body = file.read_bytes()
+            if name == "config.toml":
+                body += b"\n# changed"
+            else:
+                tool = tool_identity()
+                digest = tool.launcher_sha256 if name == "launcher" else tool.tree_sha256
+                body = body.replace(digest.encode(), b"0" * 64)
+            gates(case, report, partial(altered, file, body))
 
 
-def test_g10_lossy() -> None:
+def test_g10_lossy(tmp_path: Path, episode: EpisodeOutput) -> None:
     """G10：keep 且含深度的集需要有损裁剪时预览阻断；即使可解码且计数正确，内容、精度、统计错误或深度遗漏也禁止入库。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        resp = case.api.client.post(
+            "/api/agibot-workflows/datasets/world2026/previews", json={"depth": "keep"}
+        )
+        assert resp.status_code == 201, resp.text
+        job = resp.json()["job_id"]
+        record = case.run(job)
+        report = case.api.client.get(f"/api/agibot-workflows/previews/{job}")
+        assert report.status_code == 200, (report.text, record.summary)
+        (task,) = report.json()["tasks"]
+        assert not task["executable"] and "重编码" in task["diagnostics"][0]["actual"]
+        assert (
+            case.api.client.post(
+                f"/api/agibot-workflows/previews/{job}/confirm",
+                json={"digest": report.json()["digest"]},
+            ).status_code
+            == 422
+        )
 
 
-def test_g11_isolation() -> None:
+def test_g11_isolation(tmp_path: Path, episode: EpisodeOutput) -> None:
     """G11：一任务预阻断，确认另两任务后第一项 clean 失败；后一项仍完整检查、独立入库并有源任务/子集/原集和真实产物血缘。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        base = tmp_path / "input/agibot_world_2026/category"
+        for i in (2, 3, 4):
+            shutil.copytree(base / "task_1", base / f"task_{i}")
+        (base / "task_1/sub/data/meta/tasks.jsonl").unlink()
+        # 附加相机不参与六路 verify，但每个视频均须实际 clean；在这里注入真实解码失败。
+        folder = base / "task_2/sub/data"
+        meta = info(folder)
+        key = "observation.images.aux"
+        meta["features"][key] = meta["features"]["observation.images.top_head"]
+        meta["total_videos"] += 1
+        (folder / "meta/info.json").write_text(json.dumps(meta))
+        bad = folder / "videos/chunk-000" / key / "episode_000000.mp4"
+        bad.parent.mkdir()
+        bad.write_bytes(b"broken-camera")
+        report = case.preview()
+        results = case.finish(report)
+        assert [r["status"] for r in results] == ["blocked", "failed", "ingested", "ingested"], (
+            results
+        )
+        assert results[0]["ingest_preview_id"] is None
+        assert results[1]["dataset_id"] is None and results[2]["dataset_id"]
+        assert results[2]["dataset_id"] != results[3]["dataset_id"]
+        assert len(list((tmp_path / "writable/转换").iterdir())) == 2
 
 
-def test_g11_no_confirmation() -> None:
+def test_g11_no_confirmation(tmp_path: Path, episode: EpisodeOutput) -> None:
     """G11：准备中、旧摘要或全阻断的报告不能确认；按钮和 API 均拒绝，不能通过附选项挑一个子集执行。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        api = case.api.client
+        job = api.post(
+            "/api/agibot-workflows/datasets/world2026/previews", json={"depth": "keep"}
+        ).json()["job_id"]
+        url = f"/api/agibot-workflows/previews/{job}"
+        assert api.post(url + "/confirm", json={"digest": "0" * 64}).status_code == 404
+        case.run(job)
+        report = api.get(url).json()
+        assert api.post(url + "/confirm", json={"digest": "0" * 64}).status_code == 409
+        assert api.post(url + "/confirm", json={"digest": report["digest"]}).status_code == 422
+        assert (
+            api.post(
+                url + "/confirm", json={"digest": report["digest"], "subset": "sub"}
+            ).status_code
+            == 422
+        )
 
 
-def test_g12_checks() -> None:
+def test_g12_checks(tmp_path: Path, episode: EpisodeOutput) -> None:
     """G12：逐子集读取平台四层结果；坏一个保留整任务暂存，警告另等人工确认，实际通过才发布整任务且不重复发布。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        base = tmp_path / "input/agibot_world_2026/category"
+        shutil.copytree(base / "task_1", base / "task_2")
+        for task in (1, 2):
+            folder = base / f"task_{task}/sub/data"
+            meta = info(folder)
+            if task == 1:
+                meta["features"]["action"]["shape"] = [900]
+            else:
+                meta["vendor_extension"] = "未知字段"
+            (folder / "meta/info.json").write_text(json.dumps(meta))
+        report = case.preview()
+        failed, warning = case.finish(report)
+        assert (
+            failed["status"] == "failed"
+            and failed["checks"][0][1]["layers"][-1]["result"] == "不通过"
+        ), failed
+        assert (
+            warning["status"] == "awaiting_warning"
+            and warning["checks"][0][1]["warning_count"] == 1
+        ), warning
+        assert not (tmp_path / "writable/转换").exists()
+        assert (tmp_path / "writable/暂存/转换" / failed["ingest_preview_id"] / "out").is_dir()
+        url = "/api/jobs/conversion-ingest"
+        request = {"preview_job_id": warning["ingest_preview_id"]}
+        accepted = case.api.client.post(url, json=request)
+        assert accepted.status_code == 201, accepted.text
+        applied = case.run(accepted.json()["job_id"])
+        assert applied.summary and not applied.summary.aborted
+        assert len(list((tmp_path / "writable/转换").iterdir())) == 1
+        again = case.api.client.post(url, json=request)
+        if again.status_code == 201:
+            duplicate = case.run(again.json()["job_id"])
+            assert duplicate.summary and duplicate.summary.aborted
+        assert len(list((tmp_path / "writable/转换").iterdir())) == 1
 
 
-def test_g13_immutable() -> None:
+def test_g13_immutable(tmp_path: Path, episode: EpisodeOutput) -> None:
     """G13：真实沙箱前后核对源和旧入库物的路径、内容、元数据含 atime；去深度、恢复、重命名、清理均不修改源或共享可变 inode。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        root = tmp_path / "input"
+        old = tmp_path / "writable/转换/已有产物"
+        old.mkdir(parents=True)
+        (old / "meta.json").write_bytes(b"original")
+        files = [p for r in (root, old) for p in (r, *r.rglob("*"))]
+        for f in files:
+            os.utime(f, ns=(1, f.stat().st_mtime_ns))
+        before = immutable_state(files)
+        assert case.finish(case.preview())[0]["status"] == "ingested"
+        assert immutable_state(files) == before
+        assert set(files) == {p for r in (root, old) for p in (r, *r.rglob("*"))}
 
 
-def test_worker_roundtrip() -> None:
+def test_worker_roundtrip(tmp_path: Path, episode: EpisodeOutput) -> None:
     """端到端：临时登记微型输入，从详情请求、API、真实 worker/bwrap 与只读真实 agibot2026 到报告、整份确认、暂存四层检查及各任务新入库和血缘；不得用替身替代。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        report = case.preview()
+        (result,) = case.finish(report)
+        assert result["status"] == "ingested", result
+        name = report["tasks"][0]["proposed_dir"]
+        dest = tmp_path / "writable/转换" / name / "sub/data"
+        assert info(dest)["key_frame"]["0"]["single"] == [30, {"frame": 30, "score": 130}]
+        record = json.loads(
+            (case.nav.rescan.nav_root / "按任务" / name / "来源.json").read_bytes()
+        )["lineage"][0]
+        assert json.loads(record["parameters"]["g2"])["report"] == report["digest"]
+        (source,) = json.loads(record["parameters"]["conversion_inputs"])
+        assert source["subset"] == "sub/data" and source["episodes"][0]["kept"] == list(
+            range(100, 160)
+        )
+        assert [layer["result"] for layer in result["checks"][0][1]["layers"]] == ["通过"] * 4
 
 
-def test_ui_report() -> None:
+def test_ui_report(tmp_path: Path, episode: EpisodeOutput) -> None:
     """前端：同一详情入口仅有深度选项；准备进度不可确认，树形报告列出原集、帧/源时间、深度与复核图，执行失败、预阻断、待警告和成功不混淆。"""
-    pytest.skip("骨架阶段：待阶段 B TDD 实现")
+    with g2_case(tmp_path, episode.source.root) as case:
+        report = case.preview()
+        (task,) = report["tasks"]
+        (sub,) = task["subsets"]
+        (ep,) = sub["episodes"]
+        assert (report["dataset_id"], report["version"], task["depth"], sub["relative_dir"]) == (
+            "world2026",
+            "v2.1",
+            "remove",
+            "sub/data",
+        )
+        assert (ep["source_episode"], ep["before"], ep["after"]) == (0, 160, 60)
+        cut = ep["intervals"][0]
+        assert cut["source_seconds"] == [0, 99 / 30] and cut["action"] == "cut"
+
+
+def test_adapter_verify(episode: EpisodeOutput, tmp_path: Path) -> None:
+    """适配入口在真实工具解释器中生成逐子集报告及图片；篡改动作或登记不能启动。"""
+    work = Workspace(9, tmp_path, (episode.source.root,), "keep")
+    tool = tool_identity()
+    req = tmp_path / "verify.request"
+    result = tmp_path / "verify.json"
+    rule = tmp_path / "rules.toml"
+    rule.write_bytes(tool.rules)
+    req.write_text(
+        json.dumps(
+            {
+                "source": str(episode.source.root),
+                "result": str(result),
+                "sheets": str(tmp_path / "sheets"),
+                "rules": str(rule),
+            }
+        )
+    )
+    cmd = adapter_command("verify", req, work, tool)
+    stdout, stderr, code = run_bounded(cmd.argv)
+    assert code == 0, (stdout + stderr).decode()
+    assert json.loads(result.read_bytes())["subsets"][0]["episodes"][0]["delete_ranges"] == [
+        [0, 99]
+    ]
+    assert list((tmp_path / "sheets").glob("*.png"))
+    with pytest.raises(InputError):
+        adapter_command("clean", req, work, replace(tool, tree_sha256="0" * 64))

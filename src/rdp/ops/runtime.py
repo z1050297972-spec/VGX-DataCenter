@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, cast
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import Engine
 
@@ -41,6 +42,7 @@ from rdp.infra.storage import (
 )
 from rdp.infra.version import DeploymentLayout, read_platform_version
 from rdp.jobs._clock import ClockReader
+from rdp.jobs.agibot_g2.workflow import job_definitions as g2_definitions
 from rdp.jobs.cleaning.job import CleaningDependencies
 from rdp.jobs.cleaning.registration import register_cleaning_jobs
 from rdp.jobs.conversion.job import ConversionDependencies
@@ -190,32 +192,7 @@ def prepare_service(
             else None
         )
         zone = local_timezone(inputs.localtime)
-        navigation = (
-            replace(build_nav_write_dependencies(rescan, paths), timezone=zone)
-            if rescan is not None
-            else None
-        )
-        if rescan is None:
-            # Web 不注入存储根访问、进程或散列能力。
-            registry = _with_conversions(
-                production_registry(rescan, navigation), config, engine, None
-            )
-        else:
-            download = _download_dependencies(config, rescan, engine, paths)
-            registry = _with_conversions(
-                production_registry(
-                    rescan,
-                    navigation,
-                    download,
-                    connection_dependencies=ConnectionDependencies(
-                        engine, paths, load_robot_profiles(inputs.layout.root / "profiles")
-                    ),
-                ),
-                config,
-                engine,
-                rescan.storage,
-            )
-
+        registry = _job_registry(config, paths, rescan, inputs.layout.root / "profiles", zone)
         try:
             registry.validate_storage_roots(roots=config.storage_roots)
         except ValueError as error:
@@ -240,29 +217,58 @@ def prepare_service(
         raise
 
 
+def _job_registry(
+    config: PlatformConfig,
+    paths: StatePaths,
+    rescan: RescanDependencies | None,
+    profiles: Path,
+    zone: ZoneInfo,
+) -> JobRegistry:
+    """生产两入口登记相同作业；只有 worker 取得执行与导航写入能力。"""
+    navigation = (
+        replace(build_nav_write_dependencies(rescan, paths), timezone=zone)
+        if rescan is not None
+        else None
+    )
+    if rescan is None:
+        # Web 不注入存储根访问、进程或散列能力。
+        registry = production_registry()
+        conversion = None
+    else:
+        engine = rescan.engine
+        download = _download_dependencies(config, rescan, engine, paths)
+        registry = production_registry(
+            rescan,
+            navigation,
+            download,
+            connection_dependencies=ConnectionDependencies(
+                engine, paths, load_robot_profiles(profiles)
+            ),
+        )
+        conversion = ConversionDependencies(
+            engine, config.tools, config.storage_roots, storage=rescan.storage
+        )
+    _with_conversions(registry, config, conversion)
+    for definition in g2_definitions(conversion, navigation):
+        registry.register(definition)
+
+    return registry
+
+
 def _with_conversions(
     registry: JobRegistry,
     config: PlatformConfig,
-    engine: Engine,
-    storage: StorageAccessChecker | None,
-) -> JobRegistry:
-    """两个入口读同一登记包，只有worker绑定真实转换执行依赖。"""
-    register_conversion_jobs(
-        registry,
-        config.tools,
-        config.storage_roots,
-        ConversionDependencies(engine, config.tools, config.storage_roots, storage=storage)
-        if storage is not None
-        else None,
-    )
+    deps: ConversionDependencies | None,
+) -> None:
+    """两个入口读同一登记包，只有 worker 绑定真实转换执行依赖。"""
+    register_conversion_jobs(registry, config.tools, config.storage_roots, deps)
     register_cleaning_jobs(
         registry,
         config.tools,
-        CleaningDependencies(engine, config.tools, config.storage_roots, storage)
-        if storage is not None
+        CleaningDependencies(deps.engine, config.tools, config.storage_roots, deps.storage)
+        if deps is not None and deps.storage is not None
         else None,
     )
-    return registry
 
 
 def _download_dependencies(

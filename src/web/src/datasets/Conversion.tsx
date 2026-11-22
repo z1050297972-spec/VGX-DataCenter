@@ -8,6 +8,7 @@ import { submitCleaningPreview } from "../api/cleaning";
 import { useTools } from "../tools/queries";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { useJobAction } from "../jobs/_actions";
+import { G2Workflow } from "../cleaning/G2Workflow";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
 
@@ -25,6 +26,13 @@ interface Props {
  */
 export function ConversionEntry(props: Props): ReactElement | null {
   const identity = useCurrentAccount();
+  if (
+    identity.data?.role === "administrator" &&
+    props.detail.entry.dataset_id &&
+    (/agibot[ _-]*world[ _-]*2026/i.test(props.detail.entry.name) ||
+      props.detail.sources.some((s) => s.direct_path.split("/").includes("agibot_world_2026")))
+  )
+    return <G2Workflow key={props.detail.entry.dataset_id} detail={props.detail} />;
   if (
     identity.data?.role !== "administrator" ||
     !props.detail.entry.dataset_id ||

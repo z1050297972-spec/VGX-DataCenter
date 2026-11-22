@@ -1,12 +1,20 @@
 """worker 准备边界；复用登记根检查、sandbox_argv 和工具进程管理，不在宿主运行清洗。"""
 
+import hashlib
+import re
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
-from rdp.infra.diagnostics import Diagnostic
+from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, ExternalError, InputError
+from rdp.jobs.agibot_g2._inputs import inventory, issue
+from rdp.jobs.agibot_g2._io import diagnostic, reader
+from rdp.jobs.agibot_g2._stage import Stage, names, prepare
 from rdp.jobs.agibot_g2.adapter import Operation
 from rdp.jobs.agibot_g2.evidence import InputGroup, RegisteredSource, ToolIdentity, Workspace
 from rdp.jobs.processes import ToolCommand
+from rdp.jobs.sandbox import SandboxSpec, sandbox_argv
+from rdp.tools.registry import source_tree_sha256
 
 
 @dataclass(frozen=True)
@@ -43,7 +51,36 @@ def discover_inputs(sources: tuple[RegisteredSource, ...], workspace: Workspace)
     Time Semantics:
         准备前获取集合、大小和原始 mtime_ns，解压及冻结时再次比对。
     """
-    raise NotImplementedError
+    if not sources:
+        raise InputError((diagnostic("没有登记源"),))
+    seen: set[Path] = set()
+    inputs: list[InputGroup] = []
+    blocked: list[Diagnostic] = []
+    for source in sorted(sources, key=lambda entry: entry.source_id):
+        root = source.resolved_path
+        if (
+            not any(root.is_relative_to(r) for r in workspace.readonly_roots)
+            or root.resolve() != root
+            or source.registered_path.resolve() != root
+        ):
+            raise InputError((diagnostic("登记路径解析或只读边界不符"),))
+        if any(root.is_relative_to(old) or old.is_relative_to(root) for old in seen):
+            raise InputError((diagnostic("登记源重叠，归属不唯一"),))
+        seen.add(root)
+        try:
+            groups, errors = inventory(source)
+        except PermissionError as error:
+            raise InputError((diagnostic("不能保证无 atime 副作用"),)) from error
+        except OSError as error:
+            raise ExternalError(
+                (diagnostic("无法遍历登记源", DiagnosticCategory.EXTERNAL),)
+            ) from error
+        except ValueError as error:
+            blocked.append(issue(source, ".", str(error)))
+        else:
+            inputs.extend(sorted(groups, key=lambda group: group.relative))
+            blocked.extend(errors)
+    return Discovery(tuple(inputs), tuple(blocked))
 
 
 def prepare_input(group: InputGroup, workspace: Workspace, tool: ToolIdentity) -> tuple[Path, ...]:
@@ -69,7 +106,14 @@ def prepare_input(group: InputGroup, workspace: Workspace, tool: ToolIdentity) -
     Time Semantics:
         解压前核验每卷，结束后重验源及产物；续跑只跳过身份完全一致的已完成单元。
     """
-    raise NotImplementedError
+    try:
+        return prepare(
+            group, Stage(workspace, tool, partial(adapter_command, workspace=workspace, tool=tool))
+        )
+    except (ValueError, OSError) as error:
+        raise ExternalError(
+            (diagnostic(f"准备子集失败：{error}", DiagnosticCategory.EXTERNAL),)
+        ) from error
 
 
 def plan_names(
@@ -95,7 +139,9 @@ def plan_names(
     Time Semantics:
         在同批所有子集准备完毕后、冻结和任何任务输出创建前消歧。
     """
-    raise NotImplementedError
+    return names(
+        task_dirs, Stage(workspace, tool, partial(adapter_command, workspace=workspace, tool=tool))
+    )
 
 
 def adapter_command(
@@ -104,7 +150,7 @@ def adapter_command(
     """构建真实 worker 可交给现有外部进程管理器的单次受管命令。
 
     Args:
-        operation: 受管动作，只接受 info/extract/depth/rename/verify/clean。
+        operation: 受管工具动作或产物校验动作，取值见 Operation。
         request_file: 私有作业清单的绝对路径，不从 HTTP 接受 argv。
         workspace: 本次唯一可写持久根，与所有只读输入无交叠。
         tool: 核验过的登记解释器、启动器和 agibot2026 源码根。
@@ -122,4 +168,68 @@ def adapter_command(
     Time Semantics:
         每次启动前核验；沙箱不可用立即失败，无宿主降级路径。
     """
-    raise NotImplementedError
+    root = workspace.private_root
+    try:
+        if (
+            request_file.resolve() != request_file
+            or root not in request_file.parents
+            or not request_file.is_file()
+            or root.resolve() != root
+        ):
+            raise InputError((diagnostic("请求不属于当前作业私有目录"),))
+        _check_tool(tool)
+        script = Path(__file__).with_name("adapter.py").resolve(strict=True)
+        roots = (*workspace.readonly_roots, tool.library_root, tool.interpreter.parent, script)
+        command = (
+            str(tool.interpreter),
+            "-I",
+            "-B",
+            str(script),
+            str(tool.library_root),
+            operation,
+            str(request_file),
+        )
+        argv = sandbox_argv(command, SandboxSpec((root,)), readonly_roots=roots)
+        split = argv.index("--")
+        # /tmp 是私有 tmpfs；显式重挂登记源，也使临时登记测试与生产具备同样的只读语义。
+        mounts = tuple(token for r in roots for token in ("--ro-bind", str(r), str(r)))
+        isolated = (
+            *argv[:split],
+            *mounts,
+            "--clearenv",
+            "--setenv",
+            "PATH",
+            "/usr/bin:/bin",
+            "--setenv",
+            "OPENBLAS_NUM_THREADS",
+            "1",
+            "--setenv",
+            "PYTHONDONTWRITEBYTECODE",
+            "1",
+            "--chdir",
+            str(root),
+            *argv[split:],
+        )
+        return ToolCommand("agibot2lerobot-2026", isolated, root, 3600.0)
+    except (OSError, ValueError) as error:
+        raise InputError((diagnostic(f"不能建立受管工具命令：{error}"),)) from error
+
+
+def _check_tool(tool: ToolIdentity) -> None:
+    """启动前核对启动器原字节、所选解释器、登记源码与规则，禁止替代解释器。"""
+    if tool.launcher != tool.library_root / "bin/agibot2026":
+        raise ValueError("启动器不在登记工具内")
+    with reader(tool.launcher) as stream:
+        launcher = stream.read(65537)
+    if len(launcher) > 65536 or hashlib.sha256(launcher).hexdigest() != tool.launcher_sha256:
+        raise ValueError("启动器身份不符")
+    match = re.search(rb'^exec (/[^\s]+) -B -m agibot2026 "\$@"$', launcher, re.M)
+    if not match or Path(match[1].decode()) != tool.interpreter or not tool.interpreter.is_file():
+        raise ValueError("工具解释器与登记启动器不符")
+    if source_tree_sha256(tool.library_root, "agibot2026") != tool.tree_sha256:
+        raise ValueError("源码树指纹变化")
+    if any(
+        hashlib.sha256(raw).hexdigest() != digest
+        for raw, digest in ((tool.rules, tool.rules_sha256), (tool.config, tool.config_sha256))
+    ):
+        raise ValueError("配置或规则指纹不符")

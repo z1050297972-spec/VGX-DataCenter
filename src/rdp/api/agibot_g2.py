@@ -1,6 +1,6 @@
-"""G2 对共享详情操作的 HTTP 契约；阶段 A 不挂载到生产应用，不依赖存储根或执行器。
+"""G2 详情操作的 HTTP 路由，通过作业索引和冻结报告库服务请求。
 
-未来由统一入口按登记数据集分派，不用工具名/型号选路；读取限服务端报告库和作业索引。
+实际工具调用和存储根访问由受管 worker 承担。
 """
 
 from typing import Annotated
@@ -9,11 +9,14 @@ from fastapi import APIRouter, Depends, Query, Response
 from pydantic import Field
 from sqlalchemy.orm import Session
 
+from rdp.api._account_context import identity
+from rdp.api._job_views import response
 from rdp.api.account_auth import get_admin_context, get_authenticated_context
 from rdp.api.account_schemas import AccountId
 from rdp.api.database import get_read_session
 from rdp.api.job_schemas import JobResponse
 from rdp.api.jobs import JobContext
+from rdp.jobs.agibot_g2 import _store
 from rdp.jobs.agibot_g2.report import (
     Confirmation,
     Digest,
@@ -23,6 +26,8 @@ from rdp.jobs.agibot_g2.report import (
     Value,
 )
 from rdp.jobs.dataset_browser.schemas import DatasetId
+from rdp.jobs.records import find_job
+from rdp.jobs.service import JobRequest
 
 router = APIRouter(prefix="/api/agibot-workflows", tags=["agibot-workflows"])
 
@@ -68,7 +73,9 @@ def submit_preview(
     Time Semantics:
         返回入队结果，不等待沙箱准备或报告冻结。
     """
-    raise NotImplementedError
+    return _submit(
+        context, _store.PREVIEW, {"dataset_id": dataset_id, **body.model_dump(mode="json")}
+    )
 
 
 @router.get("/previews/{preview_id}", dependencies=[Depends(get_authenticated_context)])
@@ -91,7 +98,7 @@ def get_report(preview_id: AccountId, session: ReportSession) -> FrozenReport:
     Time Semantics:
         读取同一提交快照，不返回可确认的中间结果。
     """
-    raise NotImplementedError
+    return _store.report(_store.row(session, int(preview_id)))
 
 
 @router.post(
@@ -127,7 +134,8 @@ def submit_confirmation(
     Time Semantics:
         这里仅排队，实际确认与执行前由 worker 各自完整核验最新身份。
     """
-    raise NotImplementedError
+    _store.validate(_store.row(session, int(preview_id)), body.digest)
+    return _submit(context, _store.CONFIRM, {"preview_id": int(preview_id), "digest": body.digest})
 
 
 @router.get(
@@ -163,7 +171,11 @@ def read_sheet(
     Time Semantics:
         仅在整份报告原子发布后可见，图片沿用报告生命周期。
     """
-    raise NotImplementedError
+    return Response(
+        content=_store.sheet(_store.row(session, int(preview_id)), digest, sheet_id),
+        media_type="image/png",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/executions/{job_id}/tasks", dependencies=[Depends(get_authenticated_context)])
@@ -186,4 +198,41 @@ def get_task_results(job_id: AccountId, session: ReportSession) -> tuple[TaskRes
     Time Semantics:
         当前事务快照；等待入库警告后可再读，不能显示为已入库。
     """
-    raise NotImplementedError
+    return _store.results(session, int(job_id))
+
+
+def _submit(context: JobContext, kind: str, params: dict[str, object]) -> JobResponse:
+    """沿用管理员身份、审计与提交事务；不在 Web 做输入扫描。"""
+    account = identity(context.account)
+    record = context.service.submit(
+        JobRequest(account, context.account.now, context.account.audit), kind, params
+    )
+    return response(record, role=account.account.role)
+
+
+@router.get("/confirmations/{job_id}/execution", dependencies=[Depends(get_authenticated_context)])
+def get_execution(job_id: AccountId, session: ReportSession) -> str | None:
+    """返回这次确认真正授权的执行编号，不把等待复验的意向当作执行。
+
+    Args:
+        job_id: 待查确认意向的正整数作业编号文本。
+        session: 当前已登录请求的只读事务。
+
+    Returns:
+        已生效执行的十进制编号；未生效为 None。
+
+    Raises:
+        JobNotFoundError: 编号不存在或并非确认作业。
+
+    Side Effects:
+        无（只读作业及报告记录）。
+
+    Time Semantics:
+        读取本事务快照；不会等待 worker 或代为确认。
+    """
+    job = find_job(session, int(job_id))
+    if job.type_name != _store.CONFIRM:
+        problem = _store.missing()
+        raise problem
+    item = _store.row(session, int(str(job.parameters["preview_id"])))
+    return str(item.report["execution"]) if item.report.get("confirmation") == job.job_id else None

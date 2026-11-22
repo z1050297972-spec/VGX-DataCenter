@@ -20,7 +20,7 @@ from rdp.jobs import _audit
 from rdp.jobs.conversion.ingest_models import APPLY_TYPE, CHECK_TYPE
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.records import NewJob, insert_job
-from rdp.jobs.registry import JobRegistry
+from rdp.jobs.registry import JobDefinition, JobRegistry
 from rdp.jobs.types import JobRecord, JobState
 
 
@@ -38,7 +38,7 @@ def submit_followup(
         name = CHECK_TYPE
         parameters: dict[str, object] = {"conversion_job_id": record.job_id, "automatic": True}
     elif (
-        record.type_name == CHECK_TYPE
+        record.type_name in (CHECK_TYPE, "agibot_g2_task")
         and record.progress is not None
         and record.progress.ingest_check is not None
         and record.progress.ingest_check.automatic_ready
@@ -50,6 +50,13 @@ def submit_followup(
     definition = registry.lookup(name)
     if definition is None:
         return
+    enqueue_followup(session, definition, parameters, now)
+
+
+def enqueue_followup(
+    session: Session, definition: JobDefinition, parameters: dict[str, object], now: datetime
+) -> JobRecord:
+    """在已有终态事务内同时新增系统后继和审计，并返回实际作业编号。"""
     checked = definition.parameters_model.model_validate(parameters).model_dump(mode="json")
     event = OperationEvent(
         now,
@@ -63,3 +70,4 @@ def submit_followup(
     )
     followup = insert_job(session, NewJob(definition, checked, SYSTEM_ACTOR, now, None))
     _audit.finish(session, event, followup)
+    return followup

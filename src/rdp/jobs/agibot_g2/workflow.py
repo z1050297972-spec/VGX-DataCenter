@@ -1,11 +1,24 @@
 """G2 真实报告和独立任务调度契约；沿用现有作业、检查、警告确认与 worker 入库能力。"""
 
+from functools import partial
+
+from sqlalchemy.orm import Session
+
+from rdp.accounts.types import Role
+from rdp.infra.db.connection import session_scope
+from rdp.infra.diagnostics import ConflictError, DefectError, DiagnosticCategory, InputError
+from rdp.jobs._followups import enqueue_followup
+from rdp.jobs.agibot_g2 import _build, _runtime, _store, _task
+from rdp.jobs.agibot_g2._io import diagnostic
+from rdp.jobs.agibot_g2._stage import managed
 from rdp.jobs.agibot_g2.evidence import FrozenEvidence
-from rdp.jobs.agibot_g2.report import Confirmation, TaskResult
+from rdp.jobs.agibot_g2.report import Confirmation, PreviewJob, ReportJob, TaskJob, TaskResult
+from rdp.jobs.agibot_g2.validation import revalidate
 from rdp.jobs.conversion.job import ConversionDependencies
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.registry import JobDefinition
+from rdp.jobs.types import RecoveryMode
 
 
 def preview(context: ExecutionContext, deps: ConversionDependencies) -> FrozenEvidence:
@@ -34,7 +47,21 @@ def preview(context: ExecutionContext, deps: ConversionDependencies) -> FrozenEv
     Time Semantics:
         准备时只发布进度；比较前后输入快照、校验报告与图片后一次冻结，之后不可增补区间。
     """
-    raise NotImplementedError
+    if not isinstance(context.parameters, PreviewJob):
+        raise InputError((diagnostic("不是受管预览参数"),))
+    try:
+        frozen, images, tool = _build.build(context, deps, context.parameters)
+    except (OSError, ValueError, KeyError) as error:
+        raise InputError((diagnostic(f"无法生成预览：{error}"),)) from error
+    write = partial(
+        _store.save,
+        frozen=frozen,
+        tool=tool,
+        images=images,
+        now=context.clock.now(),
+    )
+    context.save_on_success(write)
+    return frozen
 
 
 def confirm_report(
@@ -60,7 +87,23 @@ def confirm_report(
     Time Semantics:
         意向入队不是确认成功；生效前重验，执行前再重验；不跨外部 I/O 长持数据库写锁。
     """
-    raise NotImplementedError
+    params = _report_job(context)
+    with session_scope(deps.engine, read_only=True) as session:
+        item = _store.row(session, params.preview_id)
+        _store.validate(item, intent.digest)
+        value = _store.evidence(item)
+    _recheck(context, value, deps, intent)
+
+    def authorize(session: Session) -> None:
+        item = _store.row(session, params.preview_id)
+        _store.validate(item, intent.digest)
+        executable = _definitions(deps, None)[2]
+        record = enqueue_followup(
+            session, executable, params.model_dump(mode="json"), context.clock.now()
+        )
+        item.report = {**item.report, "confirmation": context.job_id, "execution": record.job_id}
+
+    context.save_on_success(authorize)
 
 
 def execute_confirmed(
@@ -88,7 +131,41 @@ def execute_confirmed(
     Time Semantics:
         开始先全量重验，再逐任务执行；中断保留证据，以任务入库身份防止恢复时重复发布。
     """
-    raise NotImplementedError
+    params = _report_job(context)
+    with session_scope(deps.engine, read_only=True) as session:
+        item = _store.row(session, params.preview_id)
+        if (
+            item.report.get("execution") != context.job_id
+            or item.report.get("children") is not None
+        ):
+            raise ConflictError(
+                (diagnostic("执行作业没有对应的整份确认", DiagnosticCategory.CONFLICT),)
+            )
+        value = _store.evidence(item)
+    _recheck(context, value, deps, params)
+    blocked = tuple(_store.blocked(t) for t in value.report.tasks if not t.executable)
+    definition = _task.definition(deps, ingest)
+    (root,) = (r.name for r in deps.roots if r.writable)
+
+    def dispatch(session: Session) -> None:
+        item = _store.row(session, params.preview_id)
+        children = {}
+        for task in value.report.tasks:
+            if task.executable:
+                payload = TaskJob(
+                    **params.model_dump(),
+                    dataset_id=value.report.dataset_id,
+                    task_key=task.task_key,
+                    output_root=root,
+                )
+                record = enqueue_followup(
+                    session, definition, payload.model_dump(mode="json"), context.clock.now()
+                )
+                children[task.task_key] = record.job_id
+        item.report = {**item.report, "children": children}
+
+    context.save_on_success(dispatch)
+    return blocked
 
 
 def job_definitions(
@@ -101,7 +178,7 @@ def job_definitions(
         ingest: worker 入库依赖，Web 为 None，不能凭 HTTP 参数启用。
 
     Returns:
-        独立的预览、确认、执行定义，分别绑定严格参数与 ExecutionContext 回调；
+        预览、确认、批次执行及独立子任务四类定义，分别绑定严格参数与 ExecutionContext 回调；
         登记预览载荷 PreviewJob 与确认/执行载荷 ReportJob，写导航操作沿用 writes_navigation 门禁。
         仅管理员可发起，执行须验证已落库的确认，不能用通用作业入口伪造授权。
 
@@ -112,6 +189,88 @@ def job_definitions(
         无（仅构造定义；不访问存储、不注册运行中类型、不触发作业）。
 
     Time Semantics:
-        启动期生成，与请求无关；运行时再加载登记快照。阶段 B 才接入生产登记表。
+        启动期生成，与请求无关；运行时再加载登记快照。
     """
-    raise NotImplementedError
+    if (deps is None) != (ingest is None):
+        raise DefectError()
+    return (*_definitions(deps, ingest), _task.definition(deps, ingest))
+
+
+def _definitions(
+    deps: ConversionDependencies | None, ingest: NavWriteDependencies | None
+) -> tuple[JobDefinition, ...]:
+    """回调仅从作业载荷提取服务端引用；Web 登记没有执行能力。"""
+
+    def run_preview(ctx: ExecutionContext) -> None:
+        if deps is None:
+            raise DefectError()
+        with managed(ctx):
+            preview(ctx, deps)
+
+    def run_confirm(ctx: ExecutionContext) -> None:
+        if deps is None:
+            raise DefectError()
+        confirm_report(ctx, Confirmation(digest=_report_job(ctx).digest), deps)
+
+    def run_execute(ctx: ExecutionContext) -> None:
+        if deps is None or ingest is None:
+            raise DefectError()
+        execute_confirmed(ctx, deps, ingest)
+
+    return (
+        JobDefinition(
+            _store.PREVIEW,
+            "World 2026 清洗预览",
+            PreviewJob,
+            RecoveryMode.INTERRUPT,
+            run_preview,
+            submission_role=Role.ADMINISTRATOR,
+        ),
+        JobDefinition(
+            _store.CONFIRM,
+            "World 2026 确认报告",
+            ReportJob,
+            RecoveryMode.INTERRUPT,
+            run_confirm,
+            submission_role=Role.ADMINISTRATOR,
+        ),
+        JobDefinition(
+            _store.EXECUTE,
+            "World 2026 任务清洗",
+            ReportJob,
+            RecoveryMode.INTERRUPT,
+            run_execute,
+            submission_role=Role.ADMINISTRATOR,
+            writes_navigation=True,
+        ),
+    )
+
+
+def _report_job(context: ExecutionContext) -> ReportJob:
+    """通用作业请求不能替换冻结材料。"""
+    if not isinstance(context.parameters, ReportJob):
+        raise DefectError()
+    return context.parameters
+
+
+def _recheck(
+    context: ExecutionContext,
+    value: FrozenEvidence,
+    deps: ConversionDependencies,
+    intent: Confirmation,
+) -> None:
+    """在确认和执行两个时间点以相同规则重新验证存储和材料。"""
+    try:
+        src = _runtime.sources(value.report.dataset_id, deps)
+        work = _runtime.workspace(
+            deps,
+            src,
+            int(value.report.preview_id),
+            value.report.depth,
+            context.reporter.check_cancelled,
+        )
+    except (OSError, ValueError) as error:
+        raise ConflictError(
+            (diagnostic("源登记或挂载已变化", DiagnosticCategory.CONFLICT),)
+        ) from error
+    revalidate(value, intent, deps, work)
