@@ -19,6 +19,7 @@ from typing import BinaryIO
 from rdp.infra.diagnostics import Diagnostic, DiagnosticObject
 from rdp.jobs.agibot_g2._io import diagnostic, directory, metadata, reader
 from rdp.jobs.agibot_g2.evidence import FileStamp, InputGroup, RegisteredSource
+from rdp.jobs.datasets._readonly import open_fd
 
 # 单次扫描上限对应平台规模；归档只用固定大小窗口解码，不把多卷拼到磁盘。
 _ENTRY_LIMIT = 8_000_000
@@ -42,9 +43,7 @@ def _walk(fd: int, relative: Path, budget: list[int]) -> Iterator[FileStamp]:
             if stat.S_ISREG(st.st_mode):
                 yield FileStamp(path.as_posix(), st.st_size, st.st_mtime_ns)
             elif stat.S_ISDIR(st.st_mode):
-                child = os.open(
-                    entry.name, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NOATIME, dir_fd=fd
-                )
+                child = open_fd(Path(entry.name), directory=True, dir_fd=fd)
                 try:
                     yield from _walk(child, path, budget)
                 finally:
@@ -59,7 +58,7 @@ def snapshot(root: Path) -> tuple[FileStamp, ...]:
     if stat.S_ISREG(st.st_mode):
         return (FileStamp(root.name, st.st_size, st.st_mtime_ns),)
     with directory(root) as parent:
-        fd = os.open(".", os.O_DIRECTORY | os.O_NOATIME, dir_fd=parent)
+        fd = open_fd(Path(), directory=True, dir_fd=parent)
         try:
             return tuple(sorted(_walk(fd, Path(), [_ENTRY_LIMIT]), key=lambda f: f.relative))
         finally:

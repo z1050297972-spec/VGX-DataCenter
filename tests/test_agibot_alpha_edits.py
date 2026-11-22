@@ -383,3 +383,38 @@ def test_edit_publish_rollback_restores_all_frozen_files(managed: Managed) -> No
     assert updated["report"]["tasks"][0]["episodes"][0]["kept_indices"] == list(range(181))
     managed.run(managed.confirm(job, updated["report_sha256"]))
     managed.run(managed.statuses(job)["327"]["conversion_job_id"])
+
+
+def test_alpha_readonly_noatime_eperm_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：NFS 属主映射致 O_NOATIME 报 EPERM 时回退只读，真实 EACCES 仍拒绝。"""
+    import errno
+    import os
+
+    sample = tmp_path / "dir" / "recipe.toml"
+    sample.parent.mkdir()
+    sample.write_bytes(b"ok=1\n")
+    real_open = os.open
+
+    def eperm_noatime(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        if flags & os.O_NOATIME:
+            raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", eperm_noatime)
+    assert len(_identity.file_digest(sample)) == 64
+    assert [p for p, _ in _identity.entries(sample.parent)] == [sample]
+
+    def eacces_open(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(os, "open", eacces_open)
+    with pytest.raises(PermissionError):
+        _identity.file_digest(sample)

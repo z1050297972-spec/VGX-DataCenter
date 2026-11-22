@@ -951,3 +951,42 @@ def test_existing_full_scope_evidence_remains_confirmable(
             restored = case.api.client.get(uri).json()
             assert restored["digest"] != report["digest"]
             assert case.authorize(restored)
+
+
+def test_g2_readonly_noatime_eperm_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：NFS 属主映射致 O_NOATIME 报 EPERM 时回退只读，真实 EACCES 仍拒绝。"""
+    import errno
+    import os
+
+    from rdp.jobs.agibot_g2._inputs import snapshot
+    from rdp.jobs.agibot_g2._io import reader
+
+    sample = tmp_path / "sub" / "info.json"
+    sample.parent.mkdir()
+    sample.write_bytes(b"{}\n")
+    real_open = os.open
+
+    def eperm_noatime(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        if flags & os.O_NOATIME:
+            raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", eperm_noatime)
+    with reader(sample) as stream:
+        assert stream.read() == b"{}\n"
+    assert [f.relative for f in snapshot(tmp_path)] == ["sub/info.json"]
+
+    def eacces_open(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(os, "open", eacces_open)
+    with pytest.raises(PermissionError):
+        snapshot(tmp_path)

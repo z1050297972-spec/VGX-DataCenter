@@ -15,6 +15,7 @@ from rdp.infra.db.validation import invalid_field
 from rdp.jobs.agibot_workflow.report import RegisteredSource, SourceScope
 from rdp.jobs.conversion._output_storage import select_root
 from rdp.jobs.conversion.job import ConversionDependencies
+from rdp.jobs.datasets._readonly import open_fd
 from rdp.jobs.datasets.models import DatasetRow, LinkRow, SourceRow
 from rdp.jobs.errors import JobInputError
 from rdp.jobs.navwrite.errors import nav_conflict_error
@@ -210,8 +211,8 @@ def source_roots(deps: ConversionDependencies, source: SourceScope) -> dict[str,
 
 
 def file_digest(path: Path) -> str:
-    """打开普通文件计算摘要，禁止跟随链接或更新访问时间。"""
-    fd = os.open(path, os.O_RDONLY | os.O_NOATIME | os.O_NOFOLLOW | os.O_NONBLOCK)
+    """打开普通文件计算摘要，禁止跟随链接；复用 O_NOATIME 并在 NFS 属主映射 EPERM 时回退只读。"""
+    fd = open_fd(path, nonblocking=True)
     with os.fdopen(fd, "rb") as stream:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError(f"不是普通文件：{path}")
@@ -231,8 +232,8 @@ def entries(path: Path) -> Iterator[tuple[Path, os.stat_result]]:
 
 
 def _names(path: Path) -> list[str]:
-    """通过禁止更新访问时间的目录描述符枚举本层名称。"""
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOATIME | os.O_NOFOLLOW)
+    """通过只读目录描述符枚举本层名称；优先 O_NOATIME，仅 EPERM 回退。"""
+    fd = open_fd(path, directory=True)
     try:
         with os.scandir(fd) as directory:
             return sorted(entry.name for entry in directory)

@@ -10,6 +10,7 @@ from typing import BinaryIO
 
 from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, DiagnosticLevel
 from rdp.jobs.conversion._check_data import MAX_INFO_BYTES
+from rdp.jobs.datasets._readonly import open_fd
 from rdp.jobs.datasets.types import JsonObject, JsonValue
 
 
@@ -48,11 +49,9 @@ def directory(path: Path) -> Generator[int]:
 
 @contextmanager
 def reader(path: Path) -> Generator[BinaryIO]:
-    """仅从真实普通文件读取，不在 relatime 挂载上隐式更新源 atime。"""
+    """仅从真实普通文件读取；优先 O_NOATIME，仅在 NFS 属主映射触发 EPERM 时回退只读。"""
     with directory(path.parent) as parent:
-        fd = os.open(
-            path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NOATIME | os.O_NONBLOCK, dir_fd=parent
-        )
+        fd = open_fd(Path(path.name), dir_fd=parent, nonblocking=True)
     with os.fdopen(fd, "rb") as stream:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("必须使用普通文件")
