@@ -12,12 +12,58 @@ from rdp.infra.diagnostics import ExternalError
 from rdp.jobs.cleaning._agibot import load_snapshot
 from rdp.jobs.cleaning._g2 import read_report
 
+_G2_LEGACY_CONFIG = """schema_version = 1
+robot_type = "g2a"
+fps = 30
+
+[output]
+data_file_size_in_mb = 100
+video_file_size_in_mb = 500
+chunks_size = 1000
+
+[preview]
+parquet_cache_size_in_mb = 4096
+
+[statistics]
+video_sample_frames = 100
+"""
+
+_G2_LEGACY_RULES = """schema_version = 1
+
+[static]
+feature = "observation.state"
+long_static_s = 3.0
+
+[jump]
+feature = "action"
+
+[[source]]
+field = "state/joint/position"
+static_threshold = 0.001
+
+[[source]]
+field = "state/left_effector/position"
+static_threshold = 0.001
+
+[[source]]
+field = "state/right_effector/position"
+static_threshold = 0.001
+
+[[source]]
+field = "action/joint/position"
+jump_threshold = 0.5
+"""
+
 
 def test_fixed_cli_report_and_strict_result_validation(tmp_path: Path) -> None:
     """固定真实格式报告可映射；错误路径、配置、空元信息、负数、重复集和未知字段均拒绝。"""
     paths = archives(tmp_path / "input")
-    config = Path(__file__).parents[1] / "tools/agibot2lerobot-g2/configs/agibot_g2.toml"
-    rules = config.parent.parent / "cleaning/agibot_g2.toml"
+    config = tmp_path / "configs/agibot_g2.toml"
+    rules = tmp_path / "cleaning/agibot_g2.toml"
+    config.parent.mkdir(parents=True)
+    rules.parent.mkdir(parents=True)
+    config.write_text(_G2_LEGACY_CONFIG, encoding="utf-8")
+    rules.write_text(_G2_LEGACY_RULES, encoding="utf-8")
     result = tmp_path / "result.json"
     raw = report_payload(paths, config)
     result.write_text(json.dumps(raw))

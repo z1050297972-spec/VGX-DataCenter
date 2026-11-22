@@ -304,3 +304,40 @@ def _assert_conversion_lineage(lineage: dict[str, Any]) -> None:
     assert lineage["outputs"][0]["source_id"]
     assert lineage["outputs"][0]["format"] == "lerobot"
     assert lineage["ingest_check"] == {"result": "通过", "warning_count": 0}
+
+
+def test_rename_noreplace_falls_back_on_nfsv3_einval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：NFSv3 下 renameat2(RENAME_NOREPLACE) 报 EINVAL 时，目标缺失可改名、目标已存在仍拒绝。"""
+    import ctypes
+    import errno
+    from types import SimpleNamespace
+
+    from rdp.infra.diagnostics import InputError
+    from rdp.jobs.downloads import job as downloads_job
+
+    def fake_renameat2(*_args: object) -> int:
+        ctypes.set_errno(errno.EINVAL)
+        return -1
+
+    fake_libc = SimpleNamespace(renameat2=fake_renameat2)
+
+    def fake_cdll(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return fake_libc
+
+    monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
+
+    src = tmp_path / "stage_dir"
+    src.mkdir()
+    (src / "info.json").write_text("{}", encoding="utf-8")
+    dst = tmp_path / "target_dir"
+    downloads_job._rename_noreplace(src, dst)  # pyright: ignore[reportPrivateUsage] # 理由：直接覆盖 NFSv3 回退契约。
+    assert not src.exists()
+    assert (dst / "info.json").read_text(encoding="utf-8") == "{}"
+
+    src2 = tmp_path / "stage_dir_2"
+    src2.mkdir()
+    with pytest.raises(InputError):
+        downloads_job._rename_noreplace(src2, dst)  # pyright: ignore[reportPrivateUsage] # 理由：验证目标已存在时绝不覆盖。
+    assert src2.exists() and dst.exists()

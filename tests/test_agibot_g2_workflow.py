@@ -990,3 +990,36 @@ def test_g2_readonly_noatime_eperm_fallback(
     monkeypatch.setattr(os, "open", eacces_open)
     with pytest.raises(PermissionError):
         snapshot(tmp_path)
+
+
+def test_discover_inputs_isolates_overlapping_sources(tmp_path: Path) -> None:
+    """验证契约：父子重叠登记源只阻断重叠项，不阻断同批其他独立任务。"""
+    private = tmp_path / "stage"
+    private.mkdir()
+    input_root = tmp_path / "input"
+    work = Workspace(1, private, (input_root,), "remove")
+    overlap_dir = input_root / "agibot_world_2026/simulation/dirty/lite_old"
+    (overlap_dir / "meta").mkdir(parents=True)
+    (overlap_dir / "meta/info.json").write_text("{}", encoding="utf-8")
+    overlap_archive = overlap_dir / "data.tar.gz.000"
+    overlap_archive.write_bytes(b"\x1f\x8b" + b"\x00" * 16)
+
+    clean_root = tmp_path / "input/agibot_world_2026/ImitationLearning/Clean/task_1/sub"
+    (clean_root / "meta").mkdir(parents=True)
+    (clean_root / "meta/info.json").write_text('{"codebase_version":"v2.1"}', encoding="utf-8")
+
+    sources = (
+        RegisteredSource("src-dir", "disk", overlap_dir, overlap_dir),
+        RegisteredSource("src-arc", "disk", overlap_archive, overlap_archive),
+        RegisteredSource("src-clean", "disk", clean_root, clean_root),
+    )
+    discovery = discover_inputs(sources, work)
+    assert [group.source.source_id for group in discovery.inputs] == ["src-clean"]
+    blocked_ids = {
+        entry.value
+        for diag in discovery.blocked
+        for entry in diag.objects
+        if entry.key == "source_id"
+    }
+    assert blocked_ids == {"src-dir", "src-arc"}
+    assert all("登记源重叠" in diag.actual for diag in discovery.blocked)

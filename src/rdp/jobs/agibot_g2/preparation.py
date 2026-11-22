@@ -44,7 +44,7 @@ def discover_inputs(sources: tuple[RegisteredSource, ...], workspace: Workspace)
         的 v2.1 子集。同目录分卷组件共享准备单元和全部成员身份；缺卷和下载标记按任务阻断。
 
     Raises:
-        InputError: 登记源为空、重叠归属无法判定或无法保证无 atime 副作用。
+        InputError: 登记源为空、越出只读边界或无法保证无 atime 副作用。
         ExternalError: 登记根不可用或输入超出有界扫描的预算。
 
     Side Effects:
@@ -56,29 +56,15 @@ def discover_inputs(sources: tuple[RegisteredSource, ...], workspace: Workspace)
     """
     if not sources:
         raise InputError((diagnostic("没有登记源"),))
-    seen: set[Path] = set()
+    ordered = tuple(sorted(sources, key=lambda entry: entry.source_id))
+    for source in ordered:
+        _check_source_boundary(source, workspace)
+    overlapping = _overlapping_sources(ordered)
     inputs: list[InputGroup] = []
     blocked: list[Diagnostic] = []
     file_parents: dict[Path, list[RegisteredSource]] = defaultdict(list)
-    for source in sorted(sources, key=lambda entry: entry.source_id):
-        root = source.resolved_path
-        _check_source(source, workspace, seen)
-        try:
-            if root.is_file():
-                file_parents[root.parent].append(source)
-                continue
-            groups, errors = inventory(source)
-        except PermissionError as error:
-            raise InputError((diagnostic("不能保证无 atime 副作用"),)) from error
-        except OSError as error:
-            raise ExternalError(
-                (diagnostic("无法遍历登记源", DiagnosticCategory.EXTERNAL),)
-            ) from error
-        except ValueError as error:
-            blocked.append(issue(source, ".", str(error)))
-        else:
-            inputs.extend(sorted(groups, key=lambda group: group.relative))
-            blocked.extend(errors)
+    for source in ordered:
+        _collect_source(source, overlapping, inputs, blocked, file_parents)
     for members in file_parents.values():
         groups, errors = registered_files(tuple(members))
         inputs.extend(groups)
@@ -86,8 +72,36 @@ def discover_inputs(sources: tuple[RegisteredSource, ...], workspace: Workspace)
     return Discovery(tuple(inputs), tuple(blocked))
 
 
-def _check_source(source: RegisteredSource, workspace: Workspace, seen: set[Path]) -> None:
-    """目录和单文件共享同一登记边界，重叠登记无法唯一分配血缘。"""
+def _collect_source(
+    source: RegisteredSource,
+    overlapping: set[str],
+    inputs: list[InputGroup],
+    blocked: list[Diagnostic],
+    file_parents: dict[Path, list[RegisteredSource]],
+) -> None:
+    """按单个登记源归集输入或局部阻断，避免单个重叠目录影响同批其他任务。"""
+    if source.source_id in overlapping:
+        blocked.append(issue(source, ".", "登记源重叠，归属不唯一"))
+        return
+    root = source.resolved_path
+    try:
+        if root.is_file():
+            file_parents[root.parent].append(source)
+            return
+        groups, errors = inventory(source)
+    except PermissionError as error:
+        raise InputError((diagnostic("不能保证无 atime 副作用"),)) from error
+    except OSError as error:
+        raise ExternalError((diagnostic("无法遍历登记源", DiagnosticCategory.EXTERNAL),)) from error
+    except ValueError as error:
+        blocked.append(issue(source, ".", str(error)))
+        return
+    inputs.extend(sorted(groups, key=lambda group: group.relative))
+    blocked.extend(errors)
+
+
+def _check_source_boundary(source: RegisteredSource, workspace: Workspace) -> None:
+    """核对每个登记源都在只读边界内且规范路径一致，拒绝越界或漂移软链。"""
     root = source.resolved_path
     if (
         not any(root.is_relative_to(r) for r in workspace.readonly_roots)
@@ -95,9 +109,19 @@ def _check_source(source: RegisteredSource, workspace: Workspace, seen: set[Path
         or source.registered_path.resolve() != root
     ):
         raise InputError((diagnostic("登记路径解析或只读边界不符"),))
-    if any(root.is_relative_to(old) or old.is_relative_to(root) for old in seen):
-        raise InputError((diagnostic("登记源重叠，归属不唯一"),))
-    seen.add(root)
+
+
+def _overlapping_sources(sources: tuple[RegisteredSource, ...]) -> set[str]:
+    """找出互为父子或完全相同的登记源，交由调用方按源阻断而非混用血缘。"""
+    overlapping: set[str] = set()
+    for index, first in enumerate(sources):
+        first_root = first.resolved_path
+        for second in sources[index + 1 :]:
+            second_root = second.resolved_path
+            if first_root.is_relative_to(second_root) or second_root.is_relative_to(first_root):
+                overlapping.add(first.source_id)
+                overlapping.add(second.source_id)
+    return overlapping
 
 
 def prepare_input(group: InputGroup, workspace: Workspace, tool: ToolIdentity) -> tuple[Path, ...]:

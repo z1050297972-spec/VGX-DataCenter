@@ -704,19 +704,39 @@ def _safe_directory(root: Path, directory: Path) -> None:
 
 
 def _rename_noreplace(source: Path, target: Path) -> None:
-    """Linux 原子不覆盖改名，避免检查与改名之间的竞争。"""
+    """Linux 原子不覆盖改名；NFSv3 等不支持 RENAME_NOREPLACE 时先验目标不存在再改名。"""
     libc = ctypes.CDLL(None, use_errno=True)
     rename = libc.renameat2
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
     # Linux RENAME_NOREPLACE=1，AT_FDCWD=-100；目标存在时内核拒绝替换。
     result = rename(-100, os.fsencode(source), -100, os.fsencode(target), 1)
-    if result != 0:
-        number = ctypes.get_errno()
-        if number == errno.EEXIST:
+    if result == 0:
+        return
+    number = ctypes.get_errno()
+    if number == errno.EEXIST:
+        failure = invalid_field("target", "不存在的模型目标目录")
+        raise failure
+    # NFSv3 等文件系统不支持 renameat2(RENAME_NOREPLACE)，内核返回 EINVAL/ENOSYS/EOPNOTSUPP；
+    # 在导航写锁内复核源存在且目标缺失后再回退普通 rename，仍拒绝覆盖已有目标。
+    if number in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+        os.lstat(source)
+        try:
+            os.lstat(target)
+        except FileNotFoundError:
+            pass
+        else:
             failure = invalid_field("target", "不存在的模型目标目录")
             raise failure
-        raise OSError(number, os.strerror(number))
+        try:
+            source.rename(target)
+        except OSError as error:
+            if error.errno in (errno.EEXIST, errno.ENOTEMPTY):
+                failure = invalid_field("target", "不存在的模型目标目录")
+                raise failure from error
+            raise
+        return
+    raise OSError(number, os.strerror(number))
 
 
 class _MirrorUnavailableError(ExternalError):

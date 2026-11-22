@@ -6,7 +6,6 @@ preview-v1.json 来自真实 factory 两归档加坏 tar 的 report-only 输出�
 
 import hashlib
 import json
-import shutil
 import sys
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -49,13 +48,59 @@ def report_payload(paths: tuple[Path, ...], config: Path) -> dict[str, Any]:
     return payload
 
 
+_LEGACY_CONFIG = """schema_version = 1
+robot_type = "g2a"
+fps = 30
+
+[output]
+data_file_size_in_mb = 100
+video_file_size_in_mb = 500
+chunks_size = 1000
+
+[preview]
+parquet_cache_size_in_mb = 4096
+
+[statistics]
+video_sample_frames = 100
+"""
+
+_LEGACY_RULES = """schema_version = 1
+
+[static]
+feature = "observation.state"
+long_static_s = 3.0
+
+[jump]
+feature = "action"
+
+[[source]]
+field = "state/joint/position"
+static_threshold = 0.001
+
+[[source]]
+field = "state/left_effector/position"
+static_threshold = 0.001
+
+[[source]]
+field = "state/right_effector/position"
+static_threshold = 0.001
+
+[[source]]
+field = "action/joint/position"
+jump_threshold = 0.5
+"""
+
+
 def fake_tool(root: Path, paths: tuple[Path, ...], *, exit_code: int = 0) -> ToolsConfig:
     """临时程序严格解析真实 preview 参数，结果用固定报告；不会运行真实转换或读取数据。"""
     tools = ToolsConfig(
         registry_dir=root / "registry", library_root=root / "library", cache_root=root / "cache"
     )
     package = tools.registry_dir / TOOL_NAME
-    shutil.copytree(Path(__file__).parents[1] / "tools" / TOOL_NAME, package)
+    (package / "configs").mkdir(parents=True)
+    (package / "cleaning").mkdir(parents=True)
+    (package / "configs/agibot_g2.toml").write_text(_LEGACY_CONFIG, encoding="utf-8")
+    (package / "cleaning/agibot_g2.toml").write_text(_LEGACY_RULES, encoding="utf-8")
     program = tools.library_root / TOOL_NAME / "preview"
     program.parent.mkdir(parents=True)
     payload = report_payload(paths, package / "configs/agibot_g2.toml")
@@ -80,12 +125,44 @@ sys.exit({exit_code})
     program.write_text(content)
     program.chmod(0o700)
     manifest = package / "tool.toml"
-    text = manifest.read_text()
-    before, rest = text.split("[program]\n", 1)
-    _, after = rest.split("[io]\n", 1)
     manifest.write_text(
-        before + f'[program]\npath = "preview"\nsize = {program.stat().st_size}\n'
-        f'sha256 = "{hashlib.sha256(program.read_bytes()).hexdigest()}"\n[io]\n' + after
+        f"""schema_version = 1
+
+[tool]
+name = "{TOOL_NAME}"
+version = "0.1.0"
+summary = "旧 G2 归档合并测试夹具"
+directory = "{TOOL_NAME}"
+source_note = "测试专用"
+
+[program]
+path = "preview"
+size = {program.stat().st_size}
+sha256 = "{hashlib.sha256(program.read_bytes()).hexdigest()}"
+
+[io]
+input_format = "archives"
+output_format = "lerobot"
+output_versions = ["v3.0"]
+
+[models]
+"{MODEL}" = "configs/agibot_g2.toml"
+
+[cleaning]
+"{MODEL}" = "cleaning/agibot_g2.toml"
+
+[runtime]
+needs_gpu = false
+progress = "agibot2lerobot-g2-events"
+external_programs = []
+space_ratio_percent = 120
+
+[command]
+verify = ["--events", "/dev/stderr", "verify", "-c", "{{config}}", "{{inputs}}"]
+preview = ["--events", "/dev/stderr", "preview", "--report-only", "-c", "{{config}}", "--rules", "{{rules}}", "--result", "{{result}}", "{{inputs}}"]
+convert = ["--events", "/dev/stderr", "convert", "-c", "{{config}}", "-o", "{{output}}", "--format", "{{format}}", "{{inputs}}"]
+""",
+        encoding="utf-8",
     )
     return tools
 
