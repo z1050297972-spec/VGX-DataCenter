@@ -24,6 +24,7 @@ from rdp.api._asgi import Send as _Send
 from rdp.api._body_limit import RequestBodyLimit, install_body_limit
 from rdp.api.account_auth import install_account_security
 from rdp.api.accounts import router as accounts_router
+from rdp.api.agibot_g2 import router as agibot_g2_router
 from rdp.api.agibot_workflow import router as agibot_workflow_router
 from rdp.api.audit import router as audit_router
 from rdp.api.classification import router as classification_router
@@ -160,6 +161,7 @@ def _install_job_and_monitoring_routes(app: FastAPI) -> None:
     app.include_router(jobs_router)
     app.include_router(cleaning_previews_router)
     app.include_router(agibot_workflow_router)
+    app.include_router(agibot_g2_router)
     app.include_router(classification_router)
     app.include_router(lineage_router)
     app.include_router(download_ingest_router)

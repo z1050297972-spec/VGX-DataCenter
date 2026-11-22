@@ -1220,6 +1220,20 @@
         "title": "ConfirmCreationRequest",
         "type": "object"
       },
+      "Confirmation": {
+        "additionalProperties": false,
+        "description": "整份报告确认意向，不接受客户端提供的报告、任务列表或计划。\n\nAttributes:\n    digest: 页面实际读到的服务端报告 SHA-256；须与路径上的预览编号配对。",
+        "properties": {
+          "digest": {
+            "$ref": "#/components/schemas/Digest"
+          }
+        },
+        "required": [
+          "digest"
+        ],
+        "title": "Confirmation",
+        "type": "object"
+      },
       "ConversionDestinationResponse": {
         "additionalProperties": false,
         "description": "挂载快照与预计位置；模板中的 {job_id} 是未来转换编号，不是预览编号。",
@@ -1519,6 +1533,10 @@
         ],
         "title": "ConversionResult",
         "type": "object"
+      },
+      "Count": {
+        "minimum": 0.0,
+        "type": "integer"
       },
       "CountParameters": {
         "additionalProperties": false,
@@ -3037,6 +3055,13 @@
         "title": "DeleteParameters",
         "type": "object"
       },
+      "Depth": {
+        "enum": [
+          "keep",
+          "remove"
+        ],
+        "type": "string"
+      },
       "DepthPolicy": {
         "enum": [
           "keep",
@@ -3197,6 +3222,10 @@
       "DiagnosticText": {
         "minLength": 1,
         "pattern": "\\S",
+        "type": "string"
+      },
+      "Digest": {
+        "pattern": "^[0-9a-f]{64}$",
         "type": "string"
       },
       "DiskSpace": {
@@ -3677,95 +3706,6 @@
           "diagnostic"
         ],
         "title": "EpisodeIssue",
-        "type": "object"
-      },
-      "EpisodePlan": {
-        "description": "一个源集的报告行；未知计数不是零，阻断行不能伪造完整计划。\n\nAttributes:\n    source_episode_id: 在该任务及子集中的原集标识，按输出顺序列集。\n    source_ids: 该原集实际使用的登记数据块编号，含标注、本体与观测，用于血缘。\n    subset: 原子集相对路径；无此层时为 None。\n    before_frames: 裁前总帧数，体检失败无法判定时为空。\n    after_frames: 实际计划裁后数；不能用裁前检测值代填。\n    kept_indices: 严格递增的零基原帧序列；未裁为完整序列，无计划为空值。\n    intervals: 标注在源集上的全部删除及仅报告闭区间。\n    blockers: 原集阻断原因，任一项向上阻断整任务。",
-        "properties": {
-          "after_frames": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "After Frames"
-          },
-          "before_frames": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Before Frames"
-          },
-          "blockers": {
-            "items": {
-              "$ref": "#/components/schemas/Diagnostic"
-            },
-            "title": "Blockers",
-            "type": "array"
-          },
-          "intervals": {
-            "items": {
-              "$ref": "#/components/schemas/FrameInterval"
-            },
-            "title": "Intervals",
-            "type": "array"
-          },
-          "kept_indices": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "integer"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Kept Indices"
-          },
-          "source_episode_id": {
-            "title": "Source Episode Id",
-            "type": "string"
-          },
-          "source_ids": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Source Ids",
-            "type": "array"
-          },
-          "subset": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Subset"
-          }
-        },
-        "required": [
-          "source_episode_id",
-          "source_ids",
-          "subset",
-          "before_frames",
-          "after_frames",
-          "kept_indices",
-          "intervals",
-          "blockers"
-        ],
-        "title": "EpisodePlan",
         "type": "object"
       },
       "EpisodeReport": {
@@ -4413,6 +4353,74 @@
         "title": "FrameInterval",
         "type": "object"
       },
+      "FrozenReport": {
+        "additionalProperties": false,
+        "description": "完成后一次发布的报告；准备中只返回作业进度。\n\nAttributes:\n    preview_id: 预览作业十进制编号，避免网页整数精度损失。\n    dataset_id: 登记数据集身份。\n    source_scope: 本次全部登记源标识与各自的登记相对范围。\n    version: 唯一输出版本 v2.1。\n    depth: 预览时的策略。\n    digest: 服务端冻结清单摘要；计算时排除自身，包含计划和私有证据摘要。\n    tasks: 全部任务及可执行标志，含准备失败的任务；不接受部分确认。\n    diagnostics: 未能归属具体任务的登记源或准备诊断，不能静默丢弃。",
+        "properties": {
+          "dataset_id": {
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "depth": {
+            "$ref": "#/components/schemas/Depth"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
+          "digest": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "preview_id": {
+            "title": "Preview Id",
+            "type": "string"
+          },
+          "source_scope": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Source Scope",
+            "type": "array"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/rdp__jobs__agibot_g2__report__TaskPlan"
+            },
+            "title": "Tasks",
+            "type": "array"
+          },
+          "version": {
+            "const": "v2.1",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preview_id",
+          "dataset_id",
+          "source_scope",
+          "version",
+          "depth",
+          "digest",
+          "tasks",
+          "diagnostics"
+        ],
+        "title": "FrozenReport",
+        "type": "object"
+      },
       "GpuAvailability": {
         "description": "当前 worker 实例启动核对的展示状态，不通过 Web 再探测硬件。",
         "enum": [
@@ -4893,6 +4901,14 @@
         "title": "InputFileSnapshot",
         "type": "object"
       },
+      "InputKind": {
+        "enum": [
+          "archive",
+          "split_archive",
+          "extracted"
+        ],
+        "type": "string"
+      },
       "InterfaceRate": {
         "description": "单个网卡的平均收发速率。\n\nAttributes:\n    receive_bytes_per_s: 接收字节每秒。\n    send_bytes_per_s: 发送字节每秒。",
         "properties": {
@@ -4910,6 +4926,74 @@
           "send_bytes_per_s"
         ],
         "title": "InterfaceRate",
+        "type": "object"
+      },
+      "Interval": {
+        "additionalProperties": false,
+        "description": "一个在原集时间轴上解释的工具判定，不把仅报告区间变成删除指令。\n\nAttributes:\n    action: 会裁、仅报告或阻断。\n    reason: 登记规则中的原因或工具诊断。\n    first: 零基闭区间起点 a。\n    last: 闭区间终点 b，a ≤ b；共 b-a+1 帧。\n    source_seconds: 两端相对原集首帧的秒数，不是裁后时间。\n    sheet_id: 本报告内的不透明拼图编号；缺图时为空并给出诊断。\n    diagnostics: 缺相机、解码失败等按现行规则分级；占位格不算已复核。",
+        "properties": {
+          "action": {
+            "enum": [
+              "cut",
+              "report_only",
+              "blocked"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
+          "first": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "last": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "sheet_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheet Id"
+          },
+          "source_seconds": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Source Seconds",
+            "type": "array"
+          }
+        },
+        "required": [
+          "action",
+          "reason",
+          "first",
+          "last",
+          "source_seconds",
+          "sheet_id",
+          "diagnostics"
+        ],
+        "title": "Interval",
         "type": "object"
       },
       "IssueDetails": {
@@ -7059,6 +7143,20 @@
         "title": "PreviewNotice",
         "type": "object"
       },
+      "PreviewOptions": {
+        "additionalProperties": false,
+        "description": "详情页唯一的业务输入，不允许默认选择或额外字段。\n\nAttributes:\n    depth: 必填的保留或去除策略；服务端从登记推导所有其他选择。",
+        "properties": {
+          "depth": {
+            "$ref": "#/components/schemas/Depth"
+          }
+        },
+        "required": [
+          "depth"
+        ],
+        "title": "PreviewOptions",
+        "type": "object"
+      },
       "PreviewResult": {
         "additionalProperties": false,
         "description": "仅包含页面所需的只读摘要，不包含文件清单、绝对路径或凭据。",
@@ -8829,6 +8927,63 @@
         "title": "SubmitJobPayload",
         "type": "object"
       },
+      "SubsetPlan": {
+        "additionalProperties": false,
+        "description": "原子集的相对身份与准备结果。\n\nAttributes:\n    relative_dir: 任务内原始子集层级；保留 data 嵌套的输出布局。\n    source_ids: 提供此子集及补包的登记源标识，绝不从相邻目录借用。\n    inputs: 当前子集的输入类型，可混合归档和已解压文件。\n    preparation: 已直接读取、已受管准备或已阻断。\n    episodes: 按原集号排序；缺失不伪造空成功。\n    diagnostics: 子集级准备、版本、缺失文件或校验诊断。",
+        "properties": {
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
+          "episodes": {
+            "items": {
+              "$ref": "#/components/schemas/rdp__jobs__agibot_g2__report__EpisodePlan"
+            },
+            "title": "Episodes",
+            "type": "array"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/InputKind"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "preparation": {
+            "enum": [
+              "direct",
+              "prepared",
+              "blocked"
+            ],
+            "title": "Preparation",
+            "type": "string"
+          },
+          "relative_dir": {
+            "title": "Relative Dir",
+            "type": "string"
+          },
+          "source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "relative_dir",
+          "source_ids",
+          "inputs",
+          "preparation",
+          "episodes",
+          "diagnostics"
+        ],
+        "title": "SubsetPlan",
+        "type": "object"
+      },
       "TaskOutcome": {
         "description": "展示任务的真实终态或等待状态；只有已发布且血缘落盘才算成功。\n\nAttributes:\n    task_id: 全报告中的源任务编号。\n    status: 阻断、运行失败、检查入库排队中、待警告确认或已入库，彼此互斥。\n    conversion_job_id: 该任务独占的转换子作业，预览已阻断时为空。\n    check: 此任务独立的结构、计数、视频、内容四层报告；未到达检查时为空。\n    ingest_job_id: 本任务受控入库关联作业，未发起为空。\n    output_source_id: 已成功创建的独立产物来源，未入库为空。\n    diagnostics: 此任务的阻断、失败或警告原因。\n    check_job_id: 实际四层检查作业的十进制编号；单独确认警告使用此引用。",
         "properties": {
@@ -8921,58 +9076,46 @@
         "title": "TaskOutcome",
         "type": "object"
       },
-      "TaskPlan": {
-        "description": "任务报告和原生计划之间的绑定，不允许通过过滤失败集生成部分任务。\n\nAttributes:\n    task_id: 登记范围内自动发现的源任务标识。\n    task_name: 原标注任务名。\n    output_dir: 已应用 conflict-id 的拟输出相对目录，无法消歧时阻断。\n    robot_model: 自动识别的工具配置名，不能由请求指定。\n    config_text: 本任务实际采用的完整配置文本。\n    config_sha256: 配置原始字节摘要。\n    rules_sha256: 本任务实际清洗规则摘要。\n    preparation: 输入形态、归档直读或解压情况及准备状态。\n    depth_action: 对应整份策略的实际深度准备、转换动作或阻断原因。\n    episodes: 全部原集，含阻断行；有计划的按拟输出集顺序。\n    before_frames: 该任务各原集裁前帧数之和；不完整时为空，不伪造总数。\n    after_frames: 已计划裁后帧数之和；阻断时为空。\n    blockers: 任务级阻断诊断；也汇集原集阻断。\n    native_plan_sha256: 暂存中完整工具计划的摘要；阻断时不提供可执行引用。",
+      "TaskResult": {
+        "additionalProperties": false,
+        "description": "执行状态与每个子集的四层检查证据，不反写已冻结的计划。\n\nAttributes:\n    task_key: 冻结计划中的原任务身份。\n    status: 预览阻断、执行失败、等待入库警告确认或已入库。\n    checks: 原子集相对目录与其结构/计数/视频/内容结论。\n    ingest_preview_id: 指向该任务独立入库检查/警告确认的十进制作业号；未检查为空。\n    dataset_id: 成功新建的数据集身份；非入库态为空。\n    diagnostics: 失败或警告的分级原因。",
         "properties": {
-          "after_frames": {
+          "checks": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/CheckReport"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "dataset_id": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "After Frames"
+            "title": "Dataset Id"
           },
-          "before_frames": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Before Frames"
-          },
-          "blockers": {
+          "diagnostics": {
             "items": {
               "$ref": "#/components/schemas/Diagnostic"
             },
-            "title": "Blockers",
+            "title": "Diagnostics",
             "type": "array"
           },
-          "config_sha256": {
-            "title": "Config Sha256",
-            "type": "string"
-          },
-          "config_text": {
-            "title": "Config Text",
-            "type": "string"
-          },
-          "depth_action": {
-            "title": "Depth Action",
-            "type": "string"
-          },
-          "episodes": {
-            "items": {
-              "$ref": "#/components/schemas/EpisodePlan"
-            },
-            "title": "Episodes",
-            "type": "array"
-          },
-          "native_plan_sha256": {
+          "ingest_preview_id": {
             "anyOf": [
               {
                 "type": "string"
@@ -8981,57 +9124,32 @@
                 "type": "null"
               }
             ],
-            "title": "Native Plan Sha256"
+            "title": "Ingest Preview Id"
           },
-          "output_dir": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+          "status": {
+            "enum": [
+              "blocked",
+              "failed",
+              "awaiting_warning",
+              "ingested"
             ],
-            "title": "Output Dir"
-          },
-          "preparation": {
-            "title": "Preparation",
+            "title": "Status",
             "type": "string"
           },
-          "robot_model": {
-            "title": "Robot Model",
-            "type": "string"
-          },
-          "rules_sha256": {
-            "title": "Rules Sha256",
-            "type": "string"
-          },
-          "task_id": {
-            "title": "Task Id",
-            "type": "string"
-          },
-          "task_name": {
-            "title": "Task Name",
+          "task_key": {
+            "title": "Task Key",
             "type": "string"
           }
         },
         "required": [
-          "task_id",
-          "task_name",
-          "output_dir",
-          "robot_model",
-          "config_text",
-          "config_sha256",
-          "rules_sha256",
-          "preparation",
-          "depth_action",
-          "episodes",
-          "before_frames",
-          "after_frames",
-          "blockers",
-          "native_plan_sha256"
+          "task_key",
+          "status",
+          "checks",
+          "ingest_preview_id",
+          "dataset_id",
+          "diagnostics"
         ],
-        "title": "TaskPlan",
+        "title": "TaskResult",
         "type": "object"
       },
       "TimeRange": {
@@ -10094,7 +10212,7 @@
           },
           "tasks": {
             "items": {
-              "$ref": "#/components/schemas/TaskPlan"
+              "$ref": "#/components/schemas/rdp__jobs__agibot_workflow__report__TaskPlan"
             },
             "title": "Tasks",
             "type": "array"
@@ -10126,6 +10244,360 @@
           "executable_ids"
         ],
         "title": "WorkflowReport",
+        "type": "object"
+      },
+      "rdp__jobs__agibot_g2__report__EpisodePlan": {
+        "additionalProperties": false,
+        "description": "单集真实 verify 结果；源集的完整定位由父任务、子集与本地原集号共同组成。\n\nAttributes:\n    source_episode: 原子集内的零基集号，不用输出集号替代。\n    status: 保留真实工具集级诊断状态，不能把无法生成计划写成无需裁帧。\n    before: 裁前原帧数；未能读取时为空。\n    after: 冻结计划的保留帧数；阻断且不可计算时为空。\n    kept: 严格递增的零基原帧序列；未知时为空值，与已知空序列区分。\n    intervals: 各工具规则区间和对应图片；不丢仅报告项。\n    diagnostics: 不对应特定区间的集级诊断。",
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
+          "intervals": {
+            "items": {
+              "$ref": "#/components/schemas/Interval"
+            },
+            "title": "Intervals",
+            "type": "array"
+          },
+          "kept": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Count"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kept"
+          },
+          "source_episode": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_episode",
+          "status",
+          "before",
+          "after",
+          "kept",
+          "intervals",
+          "diagnostics"
+        ],
+        "title": "EpisodePlan",
+        "type": "object"
+      },
+      "rdp__jobs__agibot_g2__report__TaskPlan": {
+        "additionalProperties": false,
+        "description": "一个源任务的原子执行边界；重复名字不是合并键。\n\nAttributes:\n    task_key: 登记范围内含分类及 task_<ID> 的原始任务身份。\n    proposed_dir: 共有名和 ID 消歧后的拟输出相对目录；命名失败为空。\n    executable: 全部子集均能执行时才为真。\n    depth: 本次显式选择，不因裁剪困难而修改。\n    depth_action: 实际准备/校验动作或不能满足策略的原因。\n    robot_model: 自动匹配的登记型号。\n    config_digest: 实际匹配配置的 SHA-256；缺登记而阻断时为空。\n    subsets: 全部原子集，不按 Episode 或状态筛选。\n    diagnostics: 任务级阻断及警告。",
+        "properties": {
+          "config_digest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Digest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "depth": {
+            "$ref": "#/components/schemas/Depth"
+          },
+          "depth_action": {
+            "title": "Depth Action",
+            "type": "string"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
+          "executable": {
+            "title": "Executable",
+            "type": "boolean"
+          },
+          "proposed_dir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed Dir"
+          },
+          "robot_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Robot Model"
+          },
+          "subsets": {
+            "items": {
+              "$ref": "#/components/schemas/SubsetPlan"
+            },
+            "title": "Subsets",
+            "type": "array"
+          },
+          "task_key": {
+            "title": "Task Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_key",
+          "proposed_dir",
+          "executable",
+          "depth",
+          "depth_action",
+          "robot_model",
+          "config_digest",
+          "subsets",
+          "diagnostics"
+        ],
+        "title": "TaskPlan",
+        "type": "object"
+      },
+      "rdp__jobs__agibot_workflow__report__EpisodePlan": {
+        "description": "一个源集的报告行；未知计数不是零，阻断行不能伪造完整计划。\n\nAttributes:\n    source_episode_id: 在该任务及子集中的原集标识，按输出顺序列集。\n    source_ids: 该原集实际使用的登记数据块编号，含标注、本体与观测，用于血缘。\n    subset: 原子集相对路径；无此层时为 None。\n    before_frames: 裁前总帧数，体检失败无法判定时为空。\n    after_frames: 实际计划裁后数；不能用裁前检测值代填。\n    kept_indices: 严格递增的零基原帧序列；未裁为完整序列，无计划为空值。\n    intervals: 标注在源集上的全部删除及仅报告闭区间。\n    blockers: 原集阻断原因，任一项向上阻断整任务。",
+        "properties": {
+          "after_frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Frames"
+          },
+          "before_frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before Frames"
+          },
+          "blockers": {
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "intervals": {
+            "items": {
+              "$ref": "#/components/schemas/FrameInterval"
+            },
+            "title": "Intervals",
+            "type": "array"
+          },
+          "kept_indices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kept Indices"
+          },
+          "source_episode_id": {
+            "title": "Source Episode Id",
+            "type": "string"
+          },
+          "source_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Source Ids",
+            "type": "array"
+          },
+          "subset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subset"
+          }
+        },
+        "required": [
+          "source_episode_id",
+          "source_ids",
+          "subset",
+          "before_frames",
+          "after_frames",
+          "kept_indices",
+          "intervals",
+          "blockers"
+        ],
+        "title": "EpisodePlan",
+        "type": "object"
+      },
+      "rdp__jobs__agibot_workflow__report__TaskPlan": {
+        "description": "任务报告和原生计划之间的绑定，不允许通过过滤失败集生成部分任务。\n\nAttributes:\n    task_id: 登记范围内自动发现的源任务标识。\n    task_name: 原标注任务名。\n    output_dir: 已应用 conflict-id 的拟输出相对目录，无法消歧时阻断。\n    robot_model: 自动识别的工具配置名，不能由请求指定。\n    config_text: 本任务实际采用的完整配置文本。\n    config_sha256: 配置原始字节摘要。\n    rules_sha256: 本任务实际清洗规则摘要。\n    preparation: 输入形态、归档直读或解压情况及准备状态。\n    depth_action: 对应整份策略的实际深度准备、转换动作或阻断原因。\n    episodes: 全部原集，含阻断行；有计划的按拟输出集顺序。\n    before_frames: 该任务各原集裁前帧数之和；不完整时为空，不伪造总数。\n    after_frames: 已计划裁后帧数之和；阻断时为空。\n    blockers: 任务级阻断诊断；也汇集原集阻断。\n    native_plan_sha256: 暂存中完整工具计划的摘要；阻断时不提供可执行引用。",
+        "properties": {
+          "after_frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Frames"
+          },
+          "before_frames": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before Frames"
+          },
+          "blockers": {
+            "items": {
+              "$ref": "#/components/schemas/Diagnostic"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "config_sha256": {
+            "title": "Config Sha256",
+            "type": "string"
+          },
+          "config_text": {
+            "title": "Config Text",
+            "type": "string"
+          },
+          "depth_action": {
+            "title": "Depth Action",
+            "type": "string"
+          },
+          "episodes": {
+            "items": {
+              "$ref": "#/components/schemas/rdp__jobs__agibot_workflow__report__EpisodePlan"
+            },
+            "title": "Episodes",
+            "type": "array"
+          },
+          "native_plan_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Native Plan Sha256"
+          },
+          "output_dir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Dir"
+          },
+          "preparation": {
+            "title": "Preparation",
+            "type": "string"
+          },
+          "robot_model": {
+            "title": "Robot Model",
+            "type": "string"
+          },
+          "rules_sha256": {
+            "title": "Rules Sha256",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "task_name": {
+            "title": "Task Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "task_name",
+          "output_dir",
+          "robot_model",
+          "config_text",
+          "config_sha256",
+          "rules_sha256",
+          "preparation",
+          "depth_action",
+          "episodes",
+          "before_frames",
+          "after_frames",
+          "blockers",
+          "native_plan_sha256"
+        ],
+        "title": "TaskPlan",
         "type": "object"
       }
     },
@@ -11062,6 +11534,154 @@
         ]
       }
     },
+    "/api/agibot-workflows/confirmations/{job_id}/execution": {
+      "get": {
+        "description": "返回这次确认真正授权的执行编号，不把等待复验的意向当作执行。\n\nArgs:\n    job_id: 待查确认意向的正整数作业编号文本。\n    session: 当前已登录请求的只读事务。\n\nReturns:\n    已生效执行的十进制编号；未生效为 None。\n\nRaises:\n    JobNotFoundError: 编号不存在或并非确认作业。\n\nSide Effects:\n    无（只读作业及报告记录）。\n\nTime Semantics:\n    读取本事务快照；不会等待 worker 或代为确认。",
+        "operationId": "get_execution_api_agibot_workflows_confirmations__job_id__execution_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "maxLength": 19,
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Execution Api Agibot Workflows Confirmations  Job Id  Execution Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Get Execution",
+        "tags": [
+          "agibot-workflows"
+        ]
+      }
+    },
     "/api/agibot-workflows/datasets/{dataset_id}/preview": {
       "post": {
         "description": "从已登记数据集详情提交受管预览，Web 不解析存储布局。\n\nArgs:\n    context: 已认证管理员的作业提交上下文。\n    dataset_id: 详情路径的登记标识，由服务端解析全部适用来源。\n    body: 唯一业务选项为显式深度策略。\n\nReturns:\n    已排队的预览作业，不是可确认报告。\n\nRaises:\n    JobInputError: 数据集不适用、未登记或正文违反契约。\n    AuthorizationError: 操作者无提交权限。\n\nSide Effects:\n    通过现有作业服务提交并审计，不启动工具。\n\nTime Semantics:\n    仅记录提交 UTC 时间，不以提交时间绑定源文件状态。",
@@ -11205,6 +11825,752 @@
           }
         ],
         "summary": "Submit Preview",
+        "tags": [
+          "agibot-workflows"
+        ]
+      }
+    },
+    "/api/agibot-workflows/datasets/{dataset_id}/previews": {
+      "post": {
+        "description": "从已登记数据集的详情操作提交自动发现预览。\n\nArgs:\n    dataset_id: 详情页唯一登记标识，不是路径。\n    body: 仅接受显式 keep/remove，不允许选择源、任务、子集、型号、集、区间或输出版本。\n    context: 当前管理员的作业服务及审计身份。\n    query: 空查询；URL 也不能夹带任务、型号或区间等覆盖项。\n\nReturns:\n    新预览作业；准备中仅能读取进度。\n\nRaises:\n    JobInputError: 未登记或策略缺失/非法、提交额外字段。\n    AuthorizationError: 不是管理员。\n\nSide Effects:\n    只提交受管预览作业与审计记录，不访问数据或工具目录。\n\nTime Semantics:\n    返回入队结果，不等待沙箱准备或报告冻结。",
+        "operationId": "submit_preview_api_agibot_workflows_datasets__dataset_id__previews_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[^/\\\\\\s\\x00]+$",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewOptions"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Submit Preview",
+        "tags": [
+          "agibot-workflows"
+        ]
+      }
+    },
+    "/api/agibot-workflows/executions/{job_id}/tasks": {
+      "get": {
+        "description": "返回逐任务的实际执行结果，独立于不可变预览。\n\nArgs:\n    job_id: 正整数执行作业号的十进制文本。\n    session: 当前只读报告库事务。\n\nReturns:\n    按原任务顺序返回已产生的结果；未有结果可为空。\n\nRaises:\n    JobNotFoundError: 编号不存在或不是本类执行作业。\n\nSide Effects:\n    无（只读数据库）。\n\nTime Semantics:\n    当前事务快照；等待入库警告后可再读，不能显示为已入库。",
+        "operationId": "get_task_results_api_agibot_workflows_executions__job_id__tasks_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "maxLength": 19,
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TaskResult"
+                  },
+                  "title": "Response Get Task Results Api Agibot Workflows Executions  Job Id  Tasks Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Get Task Results",
+        "tags": [
+          "agibot-workflows"
+        ]
+      }
+    },
+    "/api/agibot-workflows/previews/{preview_id}": {
+      "get": {
+        "description": "向登录用户返回完整冻结报告而非旧归档摘要。\n\nArgs:\n    preview_id: 正整数预览作业编号的十进制文本。\n    session: 只读数据库事务，无文件能力。\n\nReturns:\n    包含全部任务、子集、Episode 和可控图片标识的服务端报告。\n\nRaises:\n    JobNotFoundError: 尚未冻结、报告不存在或不属于此协议。\n\nSide Effects:\n    无（只读报告库，不运行 verify）。\n\nTime Semantics:\n    读取同一提交快照，不返回可确认的中间结果。",
+        "operationId": "get_report_api_agibot_workflows_previews__preview_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preview_id",
+            "required": true,
+            "schema": {
+              "maxLength": 19,
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Preview Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FrozenReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Get Report",
+        "tags": [
+          "agibot-workflows"
+        ]
+      }
+    },
+    "/api/agibot-workflows/previews/{preview_id}/confirm": {
+      "post": {
+        "description": "拒绝空计划或摘要不符，只提交尚待 worker 复验的整份确认意向。\n\nArgs:\n    preview_id: 正整数预览编号的十进制文本。\n    body: 唯一字段为已展示报告摘要，不接收任何可修改计划。\n    context: 管理员及作业审计身份。\n    session: 服务端报告库只读事务。\n    query: 不接受任何查询串覆盖项。\n\nReturns:\n    确认意向作业，不是已获执行授权或警告豁免。\n\nRaises:\n    JobInputError: 无可执行任务或非法覆盖参数。\n    ConflictError: 报告未冻结、摘要不符或已确认。\n    AuthorizationError: 不是管理员。\n\nSide Effects:\n    为整份计划记录待复验请求；只读报告，不访问源或私有暂存。\n\nTime Semantics:\n    这里仅排队，实际确认与执行前由 worker 各自完整核验最新身份。",
+        "operationId": "submit_confirmation_api_agibot_workflows_previews__preview_id__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preview_id",
+            "required": true,
+            "schema": {
+              "maxLength": 19,
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Preview Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Confirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Submit Confirmation",
+        "tags": [
+          "agibot-workflows"
+        ]
+      }
+    },
+    "/api/agibot-workflows/previews/{preview_id}/{digest}/sheets/{sheet_id}": {
+      "get": {
+        "description": "按报告成员关系读取 worker 已验证的有界 PNG 副本，不解析用户路径。\n\nArgs:\n    preview_id: 正整数预览编号的十进制文本。\n    digest: 此报告的完整 SHA-256。\n    sheet_id: 绑定到任务、子集、集和闭区间的不透明图片标识，不能是路径。\n    session: 只读平台报告库事务，不具备对数据盘或暂存的文件读取能力。\n\nReturns:\n    image/png 字节响应，仅返回与清单摘要一致的图片。\n\nRaises:\n    JobNotFoundError: 图片缺失、越权跨报告引用或不是该报告登记成员。\n    ConflictError: 报告摘要或图片内容摘要失效。\n\nSide Effects:\n    无（只读已存副本；不跟随路径或符号链接，不现场生成）。\n\nTime Semantics:\n    仅在整份报告原子发布后可见，图片沿用报告生命周期。",
+        "operationId": "read_sheet_api_agibot_workflows_previews__preview_id___digest__sheets__sheet_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "preview_id",
+            "required": true,
+            "schema": {
+              "maxLength": 19,
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Preview Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Digest",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "sheet_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,128}$",
+              "title": "Sheet Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/png": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Read Sheet",
         "tags": [
           "agibot-workflows"
         ]

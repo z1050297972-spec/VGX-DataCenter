@@ -39,7 +39,7 @@ def _read(context: JobContext, identifier: int) -> ConversionIngestPreviewView:
     """认证查询后只读取成功的入库预览，不向 Web 暴露可执行计划正文。"""
     record = context.service.get(_request(context), identifier)
     if (
-        record.type_name != INGEST_PREVIEW_TYPE
+        record.type_name not in (INGEST_PREVIEW_TYPE, "agibot_g2_task")
         or record.state is not JobState.COMPLETED
         or record.summary is None
         or record.summary.outcome not in (JobOutcome.SUCCEEDED, JobOutcome.SUCCEEDED_WITH_WARNINGS)

@@ -1,0 +1,192 @@
+"""发现登记范围内的完整输入。逐卷串读 gzip 保留 CRC 检查，不能相信原工具管道的末端退出码。"""
+
+import gzip
+import io
+import os
+import re
+import stat
+import tarfile
+import time
+import zlib
+from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import ExitStack
+from pathlib import Path, PurePosixPath
+from typing import BinaryIO
+
+from rdp.infra.diagnostics import Diagnostic, DiagnosticObject
+from rdp.jobs.agibot_g2._io import diagnostic, directory, metadata, reader
+from rdp.jobs.agibot_g2.evidence import FileStamp, InputGroup, RegisteredSource
+
+# 单次扫描上限对应平台规模；归档只用固定大小窗口解码，不把多卷拼到磁盘。
+_ENTRY_LIMIT = 8_000_000
+_BLOCK = 1024 * 1024
+_ARCHIVE = re.compile(r"(.+\.tar\.gz)(?:\.(\d{3}))?(\.aria2)?\Z")
+
+
+def _walk(fd: int, relative: Path, budget: list[int]) -> Iterator[FileStamp]:
+    """按描述符递归，不跟随目录链接或打开设备；对目录枚举也禁止 atime 回退。"""
+    if len(relative.parts) > 64:
+        raise ValueError("目录层级超过 64 层")
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            budget[0] -= 1
+            if budget[0] < 0:
+                raise ValueError("登记目录项数超过扫描预算")
+            path = relative / entry.name
+            st = entry.stat(follow_symlinks=False)
+            if stat.S_ISREG(st.st_mode):
+                yield FileStamp(path.as_posix(), st.st_size, st.st_mtime_ns)
+            elif stat.S_ISDIR(st.st_mode):
+                child = os.open(
+                    entry.name, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NOATIME, dir_fd=fd
+                )
+                try:
+                    yield from _walk(child, path, budget)
+                finally:
+                    os.close(child)
+            else:
+                raise ValueError(f"登记范围包含链接或特殊文件：{path}")
+
+
+def snapshot(root: Path) -> tuple[FileStamp, ...]:
+    """完整文件集合按相对名称排序，整数纳秒不经浮点转换。"""
+    st = root.lstat()
+    if stat.S_ISREG(st.st_mode):
+        return (FileStamp(root.name, st.st_size, st.st_mtime_ns),)
+    with directory(root) as parent:
+        fd = os.open(".", os.O_DIRECTORY | os.O_NOATIME, dir_fd=parent)
+        try:
+            return tuple(sorted(_walk(fd, Path(), [_ENTRY_LIMIT]), key=lambda f: f.relative))
+        finally:
+            os.close(fd)
+
+
+class _Parts:
+    """给 gzip 的顺序读取接口；每次只打开一个源卷。"""
+
+    def __init__(self, paths: Iterator[Path], stack: ExitStack) -> None:
+        """用外部上下文确保异常也回收当前卷。"""
+        self.paths = paths
+        self.stack = stack
+        self.part: BinaryIO | None = None
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        """分卷流只作顺序校验，不支持随机定位。"""
+        raise io.UnsupportedOperation("归档验证只支持顺序读取")
+
+    def read(self, size: int = -1) -> bytes:
+        """短卷边界不应向 gzip 返回虚假的 EOF。"""
+        if size < 0:
+            raise ValueError("归档验证只接受有界读取")
+        data = bytearray()
+        while len(data) < size:
+            if self.part is None:
+                path = next(self.paths, None)
+                if path is None:
+                    break
+                self.part = self.stack.enter_context(reader(path))
+            block = self.part.read(size - len(data))
+            if not block:
+                self.stack.close()
+                self.part = None
+            data.extend(block)
+        return bytes(data)
+
+
+def _validate_stream(stream: gzip.GzipFile) -> None:
+    """禁止链接、越界、重复成员和第二个拼接 tar；读到 gzip EOF 校验每卷尾部。"""
+    names: set[PurePosixPath] = set()
+    deadline = time.monotonic() + 3600  # 与大包处理共用一小时单调时间上界。
+    with tarfile.open(fileobj=stream, mode="r|") as archive:
+        for member in archive:
+            path = PurePosixPath(member.name)
+            if path.is_absolute() or ".." in path.parts or not (member.isdir() or member.isreg()):
+                raise ValueError(f"不安全归档成员：{member.name}")
+            if path in names or len(names) >= _ENTRY_LIMIT or time.monotonic() >= deadline:
+                raise ValueError("重复归档成员或归档超限")
+            names.add(path)
+        # GNU tar --ignore-zeros 会继续解释零块后的内容，因此不能忽略第二个头。
+        padding = 0
+        while tail := archive.fileobj.read(_BLOCK):
+            if any(tail) or time.monotonic() >= deadline:
+                raise ValueError("tar 末尾含额外归档或超时")
+            padding += len(tail)
+        if not names or padding < tarfile.BLOCKSIZE:
+            raise ValueError("tar 缺少完整结束标记或没有成员")
+
+
+def _archive_group(
+    source: RegisteredSource, root: Path, name: str, files: list[FileStamp]
+) -> InputGroup:
+    """确认连续卷号和 gzip/tar 完整性，不将 .aria2 当成可忽略旁件。"""
+    if any(f.relative.endswith(".aria2") for f in files):
+        raise ValueError("存在未完成下载标记 .aria2")
+    split = files[0].relative != name
+    expected = [f"{name}.{i:03d}" for i in range(len(files))] if split else [name]
+    if [f.relative for f in files] != expected:
+        raise ValueError("缺卷、混用普通归档或分卷不连续")
+    with ExitStack() as stack:
+        parts = _Parts((root / f.relative for f in files), stack)
+        with gzip.GzipFile(fileobj=parts, mode="rb") as stream:
+            _validate_stream(stream)
+    return InputGroup(source, "split_archive" if split else "archive", name, tuple(files))
+
+
+def issue(source: RegisteredSource, relative: str, text: str) -> Diagnostic:
+    """保存机器可读的归属，其他任务无需因这一份坏包停掉。"""
+    return diagnostic(f"{source.source_id}/{relative}：{text}").model_copy(
+        update={
+            "objects": (
+                DiagnosticObject(key="source_id", value=source.source_id),
+                DiagnosticObject(key="relative", value=relative),
+            )
+        }
+    )
+
+
+def _subsets(
+    source: RegisteredSource, root: Path, files: tuple[FileStamp, ...], blocked: list[Diagnostic]
+) -> Iterator[InputGroup]:
+    """按实际 meta/info.json 定位子集，不对 data 嵌套或根直含 meta 作布局猜测。"""
+    groups: dict[Path, list[FileStamp]] = {
+        Path(f.relative).parent.parent: []
+        for f in files
+        if Path(f.relative).parts[-2:] == ("meta", "info.json")
+    }
+    for file in files:
+        owners = [parent for parent in Path(file.relative).parents if parent in groups]
+        if len(owners) > 1:
+            raise ValueError("子集目录相互嵌套，归属不唯一")
+        if owners:
+            groups[owners[0]].append(file)
+    for path, members in groups.items():
+        try:
+            if metadata(root / path / "meta/info.json").get("codebase_version") != "v2.1":
+                raise ValueError("不是 v2.1 子集")
+        except (ValueError, OSError) as error:
+            blocked.append(issue(source, str(path), str(error)))
+            continue
+        yield InputGroup(source, "extracted", path.as_posix(), tuple(members))
+
+
+def inventory(source: RegisteredSource) -> tuple[list[InputGroup], list[Diagnostic]]:
+    """局部坏包单独返回原因，保证同源其他独立归档仍可检查。"""
+    root = source.resolved_path
+    files = snapshot(root)
+    base = root if root.is_dir() else root.parent
+    archives: dict[str, list[FileStamp]] = defaultdict(list)
+    blocked: list[Diagnostic] = []
+    for file in files:
+        match = _ARCHIVE.fullmatch(file.relative)
+        if match:
+            archives[match[1]].append(file)
+        elif file.relative.endswith(".aria2"):
+            blocked.append(issue(source, file.relative, "下载未完成"))
+    groups = list(_subsets(source, base, files, blocked))
+    for name, members in archives.items():
+        try:
+            groups.append(_archive_group(source, base, name, members))
+        except (ValueError, EOFError, gzip.BadGzipFile, zlib.error, tarfile.TarError) as error:
+            blocked.append(issue(source, name, str(error)))
+    return groups, blocked

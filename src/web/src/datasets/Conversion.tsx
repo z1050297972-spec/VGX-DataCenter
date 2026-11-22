@@ -9,6 +9,7 @@ import { useTools } from "../tools/queries";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { useJobAction } from "../jobs/_actions";
 import { AgibotWorkflow } from "../cleaning/AgibotWorkflow";
+import { G2Workflow } from "../cleaning/G2Workflow";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
 
@@ -26,29 +27,41 @@ interface Props {
  */
 export function ConversionEntry(props: Props): ReactElement | null {
   const identity = useCurrentAccount();
-  const entry = props.detail.entry;
-  if (
-    identity.data?.role === "administrator" &&
-    entry.dataset_id &&
-    entry.name === "agibot_world_alpha" &&
-    props.detail.sources.some(
+  const datasetId = props.detail.entry.dataset_id;
+  if (identity.data?.role !== "administrator" || !datasetId) return null;
+  if (isAlphaDataset(props.detail)) return <AlphaEntry key={datasetId} datasetId={datasetId} />;
+  if (isG2Dataset(props.detail)) return <G2Workflow key={datasetId} detail={props.detail} />;
+  return hasLegacyConversionSource(props.detail) ? (
+    <ConversionChoice detail={props.detail} />
+  ) : null;
+}
+
+// 匹配受管 AgiBot Alpha 工作流入口。
+function isAlphaDataset(detail: DatasetDetail): boolean {
+  return (
+    detail.entry.name === "agibot_world_alpha" &&
+    detail.sources.some(
       (source) => source.format === "agibot_native" || source.format === "archives",
     )
-  ) {
-    return <AlphaEntry key={entry.dataset_id} datasetId={entry.dataset_id} />;
-  }
-  if (
-    identity.data?.role !== "administrator" ||
-    !props.detail.entry.dataset_id ||
-    !props.detail.sources.some(
-      (source) =>
-        source.format === "mcap" ||
-        source.format === "agibot_native" ||
-        (source.format === "archives" && archiveTask(source.direct_path) !== null),
-    )
-  )
-    return null;
-  return <ConversionChoice detail={props.detail} />;
+  );
+}
+
+// 匹配受管 AgiBot G2 2026 工作流入口。
+function isG2Dataset(detail: DatasetDetail): boolean {
+  return (
+    /agibot[ _-]*world[ _-]*2026/i.test(detail.entry.name) ||
+    detail.sources.some((source) => source.direct_path.split("/").includes("agibot_world_2026"))
+  );
+}
+
+// 其余数据集继续使用既有清洗预览抽屉（MCAP 及非工作流格式）。
+function hasLegacyConversionSource(detail: DatasetDetail): boolean {
+  return detail.sources.some(
+    (source) =>
+      source.format === "mcap" ||
+      source.format === "agibot_native" ||
+      (source.format === "archives" && archiveTask(source.direct_path) !== null),
+  );
 }
 
 function AlphaEntry({ datasetId }: { datasetId: string }): ReactElement {

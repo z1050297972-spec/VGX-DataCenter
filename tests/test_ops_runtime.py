@@ -34,7 +34,7 @@ def test_assembly_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     try:
         assert observed
         assert runtime.logging.stderr is False
-        assert len(runtime.registry.definitions()) == 27
+        assert len(runtime.registry.definitions()) == 31
         assert len(runtime.scheduling.schedules.definitions()) == 3
         assert all(path.is_dir() for _, path in runtime.paths.job_logs)
         assert runtime.version == "0.1.0 (aaaaaaa)"
@@ -103,6 +103,15 @@ def test_scheduling_catalog(tmp_path: Path) -> None:
     for process in ("web", "worker"):
         runtime = prepare_service(process, no_stderr=True, inputs=inputs)
         try:
+            for kind in (
+                "agibot_g2_preview",
+                "agibot_g2_confirm",
+                "agibot_g2_execute",
+                "agibot_g2_task",
+                "conversion_ingest_apply",
+                "download",
+            ):
+                assert runtime.registry.lookup(kind) is not None
             settings = runtime.scheduling.settings
             assert settings.gpus == ()
             assert (

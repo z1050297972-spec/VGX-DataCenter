@@ -40,6 +40,8 @@ def _execute_check(deps: NavWriteDependencies | None, context: ExecutionContext)
     parameters = context.parameters
     with download_guard(deps.paths.root, context):
         value = _ingest_read.conversion(deps, parameters.conversion_job_id)
+        if value.record.type_name == "agibot_g2_task":
+            raise nav_input_error("CONVERSION_INGEST", "使用该任务自身冻结的入库检查")
         if deps.rescan.storage is None:
             raise DefectError()
         check_root(value.root, deps.rescan.storage, context.reporter.check_cancelled)
@@ -102,7 +104,7 @@ def _execute_apply(deps: NavWriteDependencies | None, context: ExecutionContext)
         with session_scope(deps.rescan.engine, read_only=True) as session:
             record = find_job(session, identifier)
         if (
-            record.type_name != CHECK_TYPE
+            record.type_name not in (CHECK_TYPE, "agibot_g2_task")
             or record.state is not JobState.COMPLETED
             or record.summary is None
             or record.summary.outcome
@@ -116,6 +118,10 @@ def _execute_apply(deps: NavWriteDependencies | None, context: ExecutionContext)
         _guard_workflow(deps, value, parameters)
         if value.record.type_name == "convert_agibot_workflow_task":
             preview = _allocate_workflow_id(deps, context, value, preview)
+        elif record.type_name == "agibot_g2_task":
+            from rdp.jobs.agibot_g2 import _task
+
+            preview = _task.prepare_ingest(deps, context, value, preview)
         _apply_plan(deps, context, value, preview)
 
 

@@ -94,7 +94,9 @@ def structure(root: Path, expected: str) -> tuple[LeRobotInfo, list[str]]:
     info = LeRobotInfo.model_validate_json(raw)
     if info.codebase_version != expected:
         raise ValueError("codebase_version与转换参数不一致")
-    required = ["meta/stats.json", "data"]
+    # v2.1 将统计按集存放，G2 不生成旧的全局统计文件。
+    per_episode = expected == "v2.1" and safe(root, "meta/episodes_stats.jsonl").is_file()
+    required = ["meta/episodes_stats.jsonl" if per_episode else "meta/stats.json", "data"]
     required += (
         ["meta/tasks.parquet", "meta/episodes"]
         if info.codebase_version == "v3.0"
@@ -113,7 +115,12 @@ def structure(root: Path, expected: str) -> tuple[LeRobotInfo, list[str]]:
             raise ValueError(f"episode {episode['episode_index']} 缺少data文件")
     if not found:
         raise ValueError("没有episode元数据")
-    extras = sorted(info.model_extra or {})
+    known: set[str] = (
+        {"key_frame", "instruction_segments", "take_over"}
+        if info.robot_type == "g2a" and per_episode
+        else set()
+    )
+    extras = sorted(set(info.model_extra or {}) - known)
     return info, [f"未知info顶层字段：{', '.join(extras)}"] if extras else []
 
 

@@ -43,7 +43,7 @@ def conversion(deps: NavWriteDependencies, identifier: int) -> Conversion:
     """只定位已登记转换与输入，不读取产物或把客户端路径当授权。"""
     with session_scope(deps.rescan.engine, read_only=True) as session:
         record = find_job(session, identifier)
-        if not record.type_name.startswith("convert_"):
+        if not record.type_name.startswith("convert_") and record.type_name != "agibot_g2_task":
             raise nav_input_error("CONVERSION_INGEST", "对象不是转换作业")
         dataset = session.get(DatasetRow, str(record.parameters["dataset_id"]))
         if dataset is None or dataset.canonical_entry_path is None:

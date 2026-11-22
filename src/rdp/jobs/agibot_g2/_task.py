@@ -1,0 +1,317 @@
+"""已确认任务独占一个作业、一个暂存和一个导航预览；后继沿用转换入库的移动与恢复协议。"""
+
+import hashlib
+import json
+from collections.abc import Callable
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+from typing import cast
+
+from sqlalchemy.orm import Session
+
+from rdp.accounts.types import Role
+from rdp.infra.db.connection import session_scope
+from rdp.infra.diagnostics import ConflictError, DefectError, DiagnosticCategory, InputError
+from rdp.jobs.agibot_g2 import _freeze, _runtime, _store
+from rdp.jobs.agibot_g2._inputs import snapshot
+from rdp.jobs.agibot_g2._io import diagnostic, metadata, reader
+from rdp.jobs.agibot_g2._plans import comparison_plan
+from rdp.jobs.agibot_g2._stage import Stage, managed
+from rdp.jobs.agibot_g2.evidence import FrozenEvidence, Workspace
+from rdp.jobs.agibot_g2.preparation import adapter_command
+from rdp.jobs.agibot_g2.report import TaskJob, TaskPlan
+from rdp.jobs.agibot_g2.validation import (
+    EpisodeOutput,
+    remap_annotations,
+    revalidate,
+    validate_task_output,
+)
+from rdp.jobs.conversion import _ingest_build, _ingest_read
+from rdp.jobs.conversion.check_models import CheckReport, IngestCheckResult
+from rdp.jobs.conversion.ingest_models import ConversionIngestParameters
+from rdp.jobs.conversion.job import ConversionDependencies
+from rdp.jobs.datasets.types import JsonObject
+from rdp.jobs.downloads._ingest_receipt import atomic_json
+from rdp.jobs.execution import ExecutionContext
+from rdp.jobs.navwrite.allocation import scan_max_dataset_number
+from rdp.jobs.navwrite.jobs import PreviewBuild, run_preview
+from rdp.jobs.navwrite.models import NavPreview
+from rdp.jobs.navwrite.pipeline import NavWriteDependencies
+from rdp.jobs.registry import JobDefinition
+from rdp.jobs.types import JobProgress, RecoveryMode
+
+
+def definition(
+    deps: ConversionDependencies | None, nav: NavWriteDependencies | None
+) -> JobDefinition:
+    """使用独立类型；手工提交同样参数也不能获得报告内登记的子作业身份。"""
+    return JobDefinition(
+        _store.TASK,
+        "World 2026 单任务入库检查",
+        TaskJob,
+        RecoveryMode.INTERRUPT,
+        partial(_run, deps, nav),
+        submission_role=Role.ADMINISTRATOR,
+    )
+
+
+def tree_digest(root: Path) -> str:
+    """将相对路径及文件内容签入确认；目录 inode 相同也不能替换内部文件。"""
+    digest = hashlib.sha256()
+    for stamp in snapshot(root):
+        digest.update(stamp.relative.encode() + b"\0")
+        with reader(root / stamp.relative) as stream:
+            data = hashlib.sha256()
+            while block := stream.read(1024 * 1024):
+                data.update(block)
+            digest.update(data.digest())
+    return digest.hexdigest()
+
+
+def _clean(task: TaskPlan, frozen: FrozenEvidence, work: Workspace, slot: Path) -> None:
+    """执行暂存与整个预览材料分开挂载，只允许新建任务自己的产物。"""
+    slot.mkdir(parents=True, exist_ok=False)
+    if slot.resolve() != slot or any(
+        slot.is_relative_to(r) or r.is_relative_to(slot) for r in work.readonly_roots
+    ):
+        raise InputError((diagnostic("执行暂存含链接"),))
+    private = replace(
+        work, private_root=slot, readonly_roots=(*work.readonly_roots, work.private_root)
+    )
+    tool = dict(frozen.tools)[task.task_key]
+    stage = Stage(private, tool, partial(adapter_command, workspace=private, tool=tool))
+    sources = {s.relative_dir: s for s in frozen.subsets if s.task_key == task.task_key}
+    for sub in task.subsets:
+        source = sources[sub.relative_dir]
+        archive = _freeze.folder(work, task.task_key, sub.relative_dir)
+        dest = slot / "out" / sub.relative_dir
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        report = archive / "verify.json"
+        if (
+            hashlib.sha256(_runtime.raw(report, 64 * 1024 * 1024)).hexdigest()
+            != source.verify_sha256
+            or snapshot(source.root) != source.files
+        ):
+            raise ConflictError(
+                (diagnostic("clean 前原始报告或子集变化", DiagnosticCategory.CONFLICT),)
+            )
+        stage.invoke(
+            "clean",
+            {
+                "source": str(source.root),
+                "output": str(dest),
+                "rules": str(archive / "rules.toml"),
+                "report": str(report),
+            },
+        )
+        for i, plan in enumerate(sub.episodes):
+            remap_annotations(EpisodeOutput(source, dest, i, plan))
+        stage.invoke(
+            "statistics",
+            {
+                "source": str(source.root),
+                "output": str(dest),
+                "episodes": [comparison_plan(e) for e in sub.episodes],
+            },
+        )
+
+
+def _overall(checks: tuple[tuple[str, CheckReport], ...]) -> CheckReport:
+    """保留最严重子集的完整层结论；其余子集报告同时保存在永久任务记录中。"""
+    worst = max((c for _, c in checks), key=lambda c: ("通过", "有警告", "不通过").index(c.result))
+    return CheckReport(
+        result=worst.result,
+        warning_count=sum(c.warning_count for _, c in checks),
+        layers=worst.layers,
+    )
+
+
+def _facts(frozen: FrozenEvidence, task: TaskPlan, output: Path, report: CheckReport) -> JsonObject:
+    """血缘引用准确的子集及逐集原帧映射；规模从实际产物汇总。"""
+    tool = dict(frozen.tools)[task.task_key]
+    metas = [metadata(output / s.relative_dir / "meta/info.json") for s in task.subsets]
+    meta = metas[0].copy()
+    for k in ("total_frames", "total_episodes"):
+        meta[k] = sum(int(str(m[k])) for m in metas)
+    size = sum(f.size_bytes for f in snapshot(output))
+    recipe = {
+        "name": _runtime.TOOL_NAME,
+        "version": tool.version,
+        "binary_sha256": tool.launcher_sha256,
+        "launcher_sha256": tool.launcher_sha256,
+        "source_tree_sha256": tool.tree_sha256,
+    }
+    inputs = [
+        {
+            "dataset_id": frozen.report.dataset_id,
+            "source_id": source_id,
+            "subset": s.relative_dir,
+            "task": task.task_key,
+            "episodes": [
+                {"original": e.source_episode, "output": i, "kept": list(e.kept or ())}
+                for i, e in enumerate(s.episodes)
+            ],
+        }
+        for s in task.subsets
+        for source_id in s.source_ids
+    ]
+    receipt = {
+        "tool": recipe,
+        "configuration": {
+            "filename": task.robot_model,
+            "sha256": tool.config_sha256,
+            "content": tool.config.decode(),
+        },
+        "inputs": inputs,
+        "exit_code": 0,
+        "g2": {
+            "rules_sha256": tool.rules_sha256,
+            "rules": tool.rules.decode(),
+            "report": frozen.report.digest,
+            "depth": task.depth,
+            "frames": meta["total_frames"],
+            "size_bytes": size,
+            "output_version": "v2.1",
+        },
+    }
+    st = output.stat()
+    return cast(
+        JsonObject,
+        {
+            "receipt": receipt,
+            "metadata": meta,
+            "report": report.model_dump(mode="json"),
+            "size_bytes": size,
+            "dev": st.st_dev,
+            "ino": st.st_ino,
+        },
+    )
+
+
+def _run(
+    deps: ConversionDependencies | None, nav: NavWriteDependencies | None, ctx: ExecutionContext
+) -> None:
+    """先核对服务端子作业授权；单任务错误由现有执行器记入独立终态。"""
+    params = ctx.parameters
+    if deps is None or nav is None or not isinstance(params, TaskJob):
+        raise DefectError()
+    with session_scope(deps.engine, read_only=True) as session:
+        item = _store.row(session, params.preview_id)
+        if _store.children(item).get(params.task_key) != ctx.job_id:
+            raise ConflictError(
+                (diagnostic("单任务作业未经整份报告授权", DiagnosticCategory.CONFLICT),)
+            )
+        frozen = _store.evidence(item)
+    src = _runtime.sources(frozen.report.dataset_id, deps)
+    work = _runtime.workspace(
+        deps, src, params.preview_id, frozen.report.depth, ctx.reporter.check_cancelled
+    )
+    revalidate(frozen, params, deps, work)
+    (task,) = (t for t in frozen.report.tasks if t.task_key == params.task_key and t.executable)
+    value = _ingest_read.conversion(nav, ctx.job_id)
+    slot = value.root.path / "暂存/转换" / str(ctx.job_id)
+    if slot.resolve() != slot or any(
+        slot.is_relative_to(r) or r.is_relative_to(slot) for r in work.readonly_roots
+    ):
+        raise InputError((diagnostic("执行暂存不独立"),))
+    output = slot / "out"
+    with managed(ctx):
+        _clean(task, frozen, work, slot)
+        checks = validate_task_output(task, output, frozen)
+    ctx.reporter.tool_exit(0)
+    ctx.reporter.artifact(str(output))
+    _finish(ctx, nav, value, (frozen, task), checks)
+
+
+def _finish(
+    ctx: ExecutionContext,
+    nav: NavWriteDependencies,
+    value: _ingest_read.Conversion,
+    plan: tuple[FrozenEvidence, TaskPlan],
+    checks: tuple[tuple[str, CheckReport], ...],
+) -> None:
+    """落盘四层报告，准备同根无覆盖移动；警告只生成人工确认预览。"""
+    frozen, task = plan
+    params = ConversionIngestParameters(
+        conversion_job_id=ctx.job_id,
+        dataset_name=task.proposed_dir,
+        target_subdir=f"转换/{task.proposed_dir}",
+        automatic=True,
+    )
+    output = value.root.path / "暂存/转换" / str(ctx.job_id) / "out"
+    report = _overall(checks)
+    facts = _facts(frozen, task, output, report)
+    facts["checked_at"] = ctx.clock.now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    atomic_json(output.parent / "转换回执.json", json.dumps(facts["receipt"], ensure_ascii=False))
+    atomic_json(output.parent / "入库检查.json", report.model_dump_json())
+    if report.result != "不通过":
+        digest = tree_digest(output)
+
+        def build(checkpoint: Callable[[], None]) -> PreviewBuild:
+            result = _ingest_build.build(nav, params, value, facts, checkpoint)
+            return replace(
+                result, parameters={**result.parameters, "output_digest": digest, "g2_facts": facts}
+            )
+
+        run_preview(ctx, nav, build)
+    ctx.reporter.report(
+        JobProgress(
+            stage_index=1,
+            stage_count=1,
+            stage_name="入库检查",
+            done=1,
+            total=1,
+            unit="任务",
+            warning_count=report.warning_count,
+            failed_items=int(report.result == "不通过"),
+            total_items=1,
+            ingest_check=IngestCheckResult(
+                conversion_job_id=ctx.job_id,
+                report=report,
+                size_bytes=int(str(facts["size_bytes"])),
+                automatic_ready=report.result == "通过",
+            ),
+        )
+    )
+    with session_scope(nav.rescan.engine) as session:
+        item = _store.row(session, int(frozen.report.preview_id))
+        item.report = {
+            **item.report,
+            str(ctx.job_id): [[k, c.model_dump(mode="json")] for k, c in checks],
+        }
+
+
+def prepare_ingest(
+    nav: NavWriteDependencies,
+    ctx: ExecutionContext,
+    value: _ingest_read.Conversion,
+    preview: NavPreview,
+) -> NavPreview:
+    """写入前复验内容；同批其他任务先入库时仅重新分配导航编号，所有业务条件仍绑定原计划。"""
+    output = value.root.path / "暂存/转换" / str(value.record.job_id) / "out"
+    if tree_digest(output) != preview.parameters.get("output_digest"):
+        raise InputError((diagnostic("任务产物与检查时不同，请重新预览"),))
+    state = preview.plan.state.new_dataset
+    if state is None:
+        raise DefectError()
+    if state.max_number != scan_max_dataset_number(nav.rescan.nav_root):
+        options = ConversionIngestParameters.model_validate(preview.parameters["input"])
+        facts = cast(JsonObject, preview.parameters["g2_facts"])
+        built = _ingest_build.build(nav, options, value, facts, ctx.reporter.check_cancelled)
+        if any(
+            built.parameters[k] != preview.parameters[k]
+            for k in ("move", "input", "fields", "check")
+        ):
+            raise ConflictError((diagnostic("入库预览状态变化", DiagnosticCategory.CONFLICT),))
+        preview = preview.model_copy(update={"plan": built.plan, "report": built.report})
+
+    def saved(session: Session) -> None:
+        item = _store.row(session, int(str(value.record.parameters["preview_id"])))
+        item.report = {
+            **item.report,
+            "dataset-" + str(value.record.job_id): preview.plan.dataset_ids[0],
+        }
+
+    ctx.save_on_success(saved)
+    return preview

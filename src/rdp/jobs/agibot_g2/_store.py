@@ -1,0 +1,238 @@
+"""用既有永久作业报告库承载版本化信封；Web 只访问 SQL 投影与 PNG 副本，不解析存储路径。"""
+
+import base64
+import hashlib
+import json
+from datetime import datetime
+
+from pydantic import TypeAdapter
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from rdp.infra.db.validation import invalid_field
+from rdp.infra.diagnostics import ConflictError, DiagnosticCategory
+from rdp.jobs.agibot_g2 import _freeze
+from rdp.jobs.agibot_g2._io import diagnostic
+from rdp.jobs.agibot_g2.evidence import FrozenEvidence, ToolIdentity
+from rdp.jobs.agibot_g2.report import FrozenReport, TaskPlan, TaskResult
+from rdp.jobs.cleaning.records import CleaningPreviewRow
+from rdp.jobs.conversion.check_models import CheckReport
+from rdp.jobs.conversion.ingest_models import APPLY_TYPE
+from rdp.jobs.errors import JobInputError, JobNotFoundError
+from rdp.jobs.models import JobRow
+from rdp.jobs.records import find_job
+
+PREVIEW = "agibot_g2_preview"
+CONFIRM = "agibot_g2_confirm"
+EXECUTE = "agibot_g2_execute"
+TASK = "agibot_g2_task"
+PROTOCOL = "agibot2026.verify/v1"
+
+
+def missing() -> JobNotFoundError:
+    """不区分未发布、跨报告访问或编号属于其他作业。"""
+    return JobNotFoundError(invalid_field("preview_id", "当前协议已冻结的报告成员").diagnostics)
+
+
+def row(session: Session, identifier: int) -> CleaningPreviewRow:
+    """只有专用预览类型且信封版本一致才允许取数。"""
+    item = session.get(CleaningPreviewRow, identifier)
+    if (
+        item is None
+        or item.report.get("protocol") != PROTOCOL
+        or find_job(session, identifier).type_name != PREVIEW
+    ):
+        raise missing()
+    return item
+
+
+def report(item: CleaningPreviewRow) -> FrozenReport:
+    """只返回预存公开模型，不投影私有工件路径。"""
+    try:
+        return FrozenReport.model_validate_json(json.dumps(item.report["projection"]))
+    except (ValueError, KeyError) as error:
+        raise ConflictError(
+            (diagnostic("报告投影失效，请重新预览", DiagnosticCategory.CONFLICT),)
+        ) from error
+
+
+def evidence(item: CleaningPreviewRow) -> FrozenEvidence:
+    """页面投影、服务端执行信封和真实作业编号必须属于同一冻结操作。"""
+    try:
+        value = _freeze.CODEC.validate_json(str(item.report["evidence"]))
+        if value.report != report(item) or value.report.preview_id != str(item.job_id):
+            raise ValueError("报告身份或展示计划变化")
+    except (ValueError, KeyError) as error:
+        raise ConflictError(
+            (diagnostic("报告失效，请重新预览", DiagnosticCategory.CONFLICT),)
+        ) from error
+    return value
+
+
+def validate(item: CleaningPreviewRow, digest: str) -> None:
+    """整份报告有可执行任务且尚未生效才允许确认。"""
+    from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, DiagnosticLevel
+
+    view = report(item)
+    if view.digest != digest or item.report.get("execution") is not None:
+        raise ConflictError(
+            (
+                Diagnostic(
+                    level=DiagnosticLevel.ERROR,
+                    category=DiagnosticCategory.CONFLICT,
+                    stage="确认 G2 报告",
+                    source="平台",
+                    objects=(),
+                    rule="g2.confirm",
+                    actual="摘要变化或已确认",
+                    expected="尚未确认的原报告",
+                    consequence="拒绝执行",
+                    next_step="重新预览",
+                ),
+            )
+        )
+    if not any(t.executable for t in view.tasks):
+        raise JobInputError(invalid_field("preview_id", "至少一个可执行任务").diagnostics)
+
+
+def sheet(item: CleaningPreviewRow, digest: str, identifier: str) -> bytes:
+    """只从库中复制内容，先检查成员再复算实际字节摘要。"""
+    view = report(item)
+    if view.digest != digest or not any(
+        i.sheet_id == identifier
+        for t in view.tasks
+        for s in t.subsets
+        for e in s.episodes
+        for i in e.intervals
+    ):
+        raise missing()
+    images = TypeAdapter(dict[str, tuple[str, str]]).validate_python(item.report["images"])
+    if identifier not in images:
+        raise missing()
+    expected, encoded = images[identifier]
+    if len(encoded) > 6 * 1024 * 1024:
+        raise missing()
+    out = base64.b64decode(encoded, validate=True)
+    if hashlib.sha256(out).hexdigest() != expected:
+        raise missing()
+    return out
+
+
+def results(session: Session, job_id: int) -> tuple[TaskResult, ...]:
+    """只读取真正获得授权的执行编号；即使载荷相同也不借出其他任务结果。"""
+    job = find_job(session, job_id)
+    if job.type_name != EXECUTE:
+        raise missing()
+    item = row(session, int(str(job.parameters["preview_id"])))
+    if item.report.get("execution") != job_id:
+        raise missing()
+    tasks: list[TaskResult] = []
+    ids = children(item)
+    for t in report(item).tasks:
+        if not t.executable:
+            tasks.append(blocked(t))
+        elif t.task_key in ids:
+            result = _result(session, item, t, ids[t.task_key])
+            if result:
+                tasks.append(result)
+    return tuple(tasks)
+
+
+def children(item: CleaningPreviewRow) -> dict[str, int]:
+    """授权按任务键及真实数据库作业号精确匹配。"""
+    return TypeAdapter(dict[str, int]).validate_python(item.report.get("children", {}))
+
+
+def blocked(t: TaskPlan) -> TaskResult:
+    """预阻断任务始终没有执行作业。"""
+    return TaskResult(
+        task_key=t.task_key,
+        status="blocked",
+        checks=(),
+        ingest_preview_id=None,
+        dataset_id=None,
+        diagnostics=t.diagnostics,
+    )
+
+
+def _result(
+    session: Session, item: CleaningPreviewRow, t: TaskPlan, identifier: int
+) -> TaskResult | None:
+    """从检查和写入的真实终态读取；排队中的自动入库不报成功。"""
+    check = find_job(session, identifier)
+    checks = TypeAdapter(tuple[tuple[str, CheckReport], ...]).validate_json(
+        json.dumps(item.report.get(str(identifier), []))
+    )
+    base = TaskResult(
+        task_key=t.task_key,
+        status="failed",
+        checks=checks,
+        ingest_preview_id=str(identifier),
+        dataset_id=None,
+        diagnostics=(),
+    )
+    if check.ended_at is None:
+        return None
+    if (
+        not check.progress
+        or not check.progress.ingest_check
+        or check.progress.ingest_check.report.result == "不通过"
+        or (check.summary and check.summary.aborted)
+    ):
+        return base.model_copy(
+            update={
+                "diagnostics": tuple(d for g in check.diagnostics for d in g.samples)
+                or (diagnostic("任务检查失败"),)
+            }
+        )
+    saved = item.report.get("dataset-" + str(identifier))
+    if isinstance(saved, str):
+        return base.model_copy(update={"status": "ingested", "dataset_id": saved})
+    apply = session.scalars(
+        select(JobRow)
+        .where(
+            JobRow.type_name == APPLY_TYPE,
+            JobRow.parameters["preview_job_id"].as_integer() == identifier,
+        )
+        .order_by(JobRow.job_id.desc())
+    ).first()
+    if apply is not None and apply.ended_at is not None:
+        return base.model_copy(
+            update={"diagnostics": (diagnostic("入库写入失败，请查看作业记录"),)}
+        )
+    if check.progress.ingest_check.report.result == "有警告":
+        return base.model_copy(update={"status": "awaiting_warning"})
+    return None
+
+
+def save(
+    session: Session,
+    frozen: FrozenEvidence,
+    tool: ToolIdentity,
+    images: dict[str, bytes],
+    now: datetime,
+) -> None:
+    """在成功终态事务内一次写入，复用永久报告表而不是将数据盘路径交给 Web。"""
+    view = frozen.report
+    payload = dict(
+        protocol=PROTOCOL,
+        projection=view.model_dump(mode="json"),
+        evidence=_freeze.CODEC.dump_json(frozen).decode(),
+        images={
+            k: (hashlib.sha256(b).hexdigest(), base64.b64encode(b).decode("ascii"))
+            for k, b in images.items()
+        },
+    )
+    session.add(
+        CleaningPreviewRow(
+            job_id=int(view.preview_id),
+            dataset_id=view.dataset_id,
+            tool_name="agibot2lerobot-2026",
+            robot_model="g2a",
+            binary_sha256=tool.launcher_sha256,
+            config_sha256=tool.config_sha256,
+            rules_sha256=tool.rules_sha256,
+            report=payload,
+            created_at=now,
+        )
+    )

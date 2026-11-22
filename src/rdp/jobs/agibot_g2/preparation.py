@@ -1,0 +1,235 @@
+"""worker 准备边界；复用登记根检查、sandbox_argv 和工具进程管理，不在宿主运行清洗。"""
+
+import hashlib
+import re
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+
+from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, ExternalError, InputError
+from rdp.jobs.agibot_g2._inputs import inventory, issue
+from rdp.jobs.agibot_g2._io import diagnostic, reader
+from rdp.jobs.agibot_g2._stage import Stage, names, prepare
+from rdp.jobs.agibot_g2.adapter import Operation
+from rdp.jobs.agibot_g2.evidence import InputGroup, RegisteredSource, ToolIdentity, Workspace
+from rdp.jobs.processes import ToolCommand
+from rdp.jobs.sandbox import SandboxSpec, sandbox_argv
+from rdp.tools.registry import source_tree_sha256
+
+
+@dataclass(frozen=True)
+class Discovery:
+    """保留局部失败的清单；错误不能导致遗漏整个有问题的输入。
+
+    Attributes:
+        inputs: 可直接检查或完整解压的输入，按登记源、相对路径稳定排序。
+        blocked: 含源/任务/分卷对象的诊断；无法归属时阻断该登记范围，不假装成功。
+    """
+
+    inputs: tuple[InputGroup, ...]
+    blocked: tuple[Diagnostic, ...]
+
+
+def discover_inputs(sources: tuple[RegisteredSource, ...], workspace: Workspace) -> Discovery:
+    """仅在已登记范围发现 G2 输入，保留任务、子集与归档补包关系。
+
+    Args:
+        sources: 当前数据集全部已登记的只读根或单文件，不可隐式扩到父目录。
+        workspace: 当前作业的只读边界和显式深度策略。
+
+    Returns:
+        普通 .tar.gz、完整 .tar.gz.000/.001… 及含 meta/info.json 或 data/meta/info.json
+        的 v2.1 子集；孤卷、断号、截断、任一 .aria2 或越界成员均给出阻断诊断。
+
+    Raises:
+        InputError: 登记源为空、重叠归属无法判定或无法保证无 atime 副作用。
+        ExternalError: 登记根不可用或输入超出有界扫描的预算。
+
+    Side Effects:
+        无（在只读边界内枚举和校验完整 gzip/tar 流及成员；不以 tar 尾进程退出码判断完整）。
+
+    Time Semantics:
+        准备前获取集合、大小和原始 mtime_ns，解压及冻结时再次比对。
+    """
+    if not sources:
+        raise InputError((diagnostic("没有登记源"),))
+    seen: set[Path] = set()
+    inputs: list[InputGroup] = []
+    blocked: list[Diagnostic] = []
+    for source in sorted(sources, key=lambda entry: entry.source_id):
+        root = source.resolved_path
+        if (
+            not any(root.is_relative_to(r) for r in workspace.readonly_roots)
+            or root.resolve() != root
+            or source.registered_path.resolve() != root
+        ):
+            raise InputError((diagnostic("登记路径解析或只读边界不符"),))
+        if any(root.is_relative_to(old) or old.is_relative_to(root) for old in seen):
+            raise InputError((diagnostic("登记源重叠，归属不唯一"),))
+        seen.add(root)
+        try:
+            groups, errors = inventory(source)
+        except PermissionError as error:
+            raise InputError((diagnostic("不能保证无 atime 副作用"),)) from error
+        except OSError as error:
+            raise ExternalError(
+                (diagnostic("无法遍历登记源", DiagnosticCategory.EXTERNAL),)
+            ) from error
+        except ValueError as error:
+            blocked.append(issue(source, ".", str(error)))
+        else:
+            inputs.extend(sorted(groups, key=lambda group: group.relative))
+            blocked.extend(errors)
+    return Discovery(tuple(inputs), tuple(blocked))
+
+
+def prepare_input(group: InputGroup, workspace: Workspace, tool: ToolIdentity) -> tuple[Path, ...]:
+    """解析一组输入对应的子集，拒绝未验证的完成标记或部分解压。
+
+    Args:
+        group: 登记范围内通过完整性、成员路径及链接检查的输入单元。
+        workspace: 已核对登记、空间及权限的当前私有暂存。
+        tool: 已验证的 G2 程序、配置和规则。
+
+    Returns:
+        已解压输入直接只读定位；归档只在暂存内生成，保留原任务下各子集的相对层级。
+
+    Raises:
+        ConflictError: 标记不属于当前预览、源、分卷集合、策略、工具或准备产物文件快照。
+        ExternalError: 解压、独立工作副本或深度处理未成功，不返回部分子集。
+
+    Side Effects:
+        只向 extract 提供已选输入的受限视图，避免 rsync 扩大范围。keep 包含深度补包；
+        remove 仅在私有独立副本调用 depth，元数据不可与源硬链接，不 purge、不覆盖。
+        完成标记在全量验证后原子写；裸 .extract-ok 不代表成功，中断证据隔离留存。
+
+    Time Semantics:
+        解压前核验每卷，结束后重验源及产物；续跑只跳过身份完全一致的已完成单元。
+    """
+    try:
+        return prepare(
+            group, Stage(workspace, tool, partial(adapter_command, workspace=workspace, tool=tool))
+        )
+    except (ValueError, OSError) as error:
+        raise ExternalError(
+            (diagnostic(f"准备子集失败：{error}", DiagnosticCategory.EXTERNAL),)
+        ) from error
+
+
+def plan_names(
+    task_dirs: tuple[Path, ...], workspace: Workspace, tool: ToolIdentity
+) -> tuple[tuple[Path, str | Diagnostic], ...]:
+    """为整批源任务分别拟名，不将输出名当作任务身份。
+
+    Args:
+        task_dirs: 已发现的全部真实任务目录，各自含原子集，不能为空目录的替身。
+        workspace: 当前作业登记及暂存边界。
+        tool: 只读 rename 模块所属的已核验工具。
+
+    Returns:
+        每个原任务及拟相对输出名或阻断诊断。先对所有 meta/tasks.jsonl 原字符串求精确
+        非空交集，再向 rename 提供交集候选，绝不走 union_tasks；同名加 task_<ID> 后缀。
+
+    Raises:
+        InputError: 任务不属于登记范围；缺子集词表、交集为空、无安全拟名、仍撞名按任务返回阻断。
+
+    Side Effects:
+        无（只读词表并复用命名规则；不执行原地 rename 或 merge）。
+
+    Time Semantics:
+        在同批所有子集准备完毕后、冻结和任何任务输出创建前消歧。
+    """
+    return names(
+        task_dirs, Stage(workspace, tool, partial(adapter_command, workspace=workspace, tool=tool))
+    )
+
+
+def adapter_command(
+    operation: Operation, request_file: Path, workspace: Workspace, tool: ToolIdentity
+) -> ToolCommand:
+    """构建真实 worker 可交给现有外部进程管理器的单次受管命令。
+
+    Args:
+        operation: 受管工具动作或产物校验动作，取值见 Operation。
+        request_file: 私有作业清单的绝对路径，不从 HTTP 接受 argv。
+        workspace: 本次唯一可写持久根，与所有只读输入无交叠。
+        tool: 核验过的登记解释器、启动器和 agibot2026 源码根。
+
+    Returns:
+        有限正秒数超时的 ToolCommand；sandbox_argv 强制 bwrap、只读工具和源、私有 tmp，
+        设置 PYTHONDONTWRITEBYTECODE=1，用工具 Python -B 加载平台脚本，只从登记树导入工具。
+
+    Raises:
+        InputError: 工具环境/路径不可验证、可写挂载越界或不能保证只读且不更新 atime。
+
+    Side Effects:
+        无（只校验并构造命令，不启动进程，不继承不受信 PYTHONPATH）。
+
+    Time Semantics:
+        每次启动前核验；沙箱不可用立即失败，无宿主降级路径。
+    """
+    root = workspace.private_root
+    try:
+        if (
+            request_file.resolve() != request_file
+            or root not in request_file.parents
+            or not request_file.is_file()
+            or root.resolve() != root
+        ):
+            raise InputError((diagnostic("请求不属于当前作业私有目录"),))
+        _check_tool(tool)
+        script = Path(__file__).with_name("adapter.py").resolve(strict=True)
+        roots = (*workspace.readonly_roots, tool.library_root, tool.interpreter.parent, script)
+        command = (
+            str(tool.interpreter),
+            "-I",
+            "-B",
+            str(script),
+            str(tool.library_root),
+            operation,
+            str(request_file),
+        )
+        argv = sandbox_argv(command, SandboxSpec((root,)), readonly_roots=roots)
+        split = argv.index("--")
+        # /tmp 是私有 tmpfs；显式重挂登记源，也使临时登记测试与生产具备同样的只读语义。
+        mounts = tuple(token for r in roots for token in ("--ro-bind", str(r), str(r)))
+        isolated = (
+            *argv[:split],
+            *mounts,
+            "--clearenv",
+            "--setenv",
+            "PATH",
+            "/usr/bin:/bin",
+            "--setenv",
+            "OPENBLAS_NUM_THREADS",
+            "1",
+            "--setenv",
+            "PYTHONDONTWRITEBYTECODE",
+            "1",
+            "--chdir",
+            str(root),
+            *argv[split:],
+        )
+        return ToolCommand("agibot2lerobot-2026", isolated, root, 3600.0)
+    except (OSError, ValueError) as error:
+        raise InputError((diagnostic(f"不能建立受管工具命令：{error}"),)) from error
+
+
+def _check_tool(tool: ToolIdentity) -> None:
+    """启动前核对启动器原字节、所选解释器、登记源码与规则，禁止替代解释器。"""
+    if tool.launcher != tool.library_root / "bin/agibot2026":
+        raise ValueError("启动器不在登记工具内")
+    with reader(tool.launcher) as stream:
+        launcher = stream.read(65537)
+    if len(launcher) > 65536 or hashlib.sha256(launcher).hexdigest() != tool.launcher_sha256:
+        raise ValueError("启动器身份不符")
+    match = re.search(rb'^exec (/[^\s]+) -B -m agibot2026 "\$@"$', launcher, re.M)
+    if not match or Path(match[1].decode()) != tool.interpreter or not tool.interpreter.is_file():
+        raise ValueError("工具解释器与登记启动器不符")
+    if source_tree_sha256(tool.library_root, "agibot2026") != tool.tree_sha256:
+        raise ValueError("源码树指纹变化")
+    if any(
+        hashlib.sha256(raw).hexdigest() != digest
+        for raw, digest in ((tool.rules, tool.rules_sha256), (tool.config, tool.config_sha256))
+    ):
+        raise ValueError("配置或规则指纹不符")
