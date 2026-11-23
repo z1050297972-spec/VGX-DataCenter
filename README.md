@@ -2,9 +2,11 @@
 
 机器人数据管理平台，面向工作站与 NAS 上的数据管理，通过 Web 界面逐步整合数据集浏览、开源数据下载、机器人登记、格式转换、实时预览和采集录制。
 
-**已支持**：数据集管理、开源下载、机器人登记、MCAP 清洗转换与入库、R1 Lite 实时预览。采集录制仍在规划中。
+**已支持**：数据集管理、开源下载、机器人登记、MCAP 与 AgiBot（Alpha/G2）清洗转换与独立入库、松灵 Pika 托管转换适配、R1 Lite 实时预览。采集录制仍在规划中。
 
-**AgiBot 工具（2026-11-20 本机核对）**：Alpha（G1）用 `agibot2lerobot` v0.4.0，将原生 H5/视频直出 LeRobot v2.1（默认，8 路 RGB）或 v3.0；World 2026（G2）用 `agibot2026` v0.1.0（平台登记名 `agibot2lerobot-2026`），独立工具对已解压子集做预览和清洗，**输出仍是 v2.1**。工具本体在 `/mnt/datasets/工具/`，两份新版登记已通过本机部署指纹校验，但尚未纳入 Git 主线发布；G2 新工具在工具库可见，不表示网页清洗预览、转换或入库已经接通。详见[使用手册 11.4](docs/manual/使用手册.md#114-agibot-数据的清洗与转换)和[本机部署与 Git 状态](docs/brief/0016-环境事实更新-AgiBot工具与部署.md)。
+**AgiBot 与 Pika（2026-11-22 主分支状态）**：
+- **AgiBot Alpha（G1）与 World 2026（G2）**：完整网页工作流均已并入本地 `main`，支持开启抽屉自动扫描在线可写存储根并填写自定义目标路径（默认 `agibot_world_alpha` / `agibot_world_2026`）、按任务勾选（默认全量）、确认前安全编辑区间、深度保留/去除校验，以及单任务四层入库与暂存自动清理。Alpha 输出 `<存储根>/<目标路径>/<任务名称>/{data, meta, videos}`；G2 自动剥离多余 `/data`，直接输出 `<存储根>/<目标路径>/<任务名称>/<episode_id>/{data, meta, videos}`。
+- **松灵 Pika（M4.7）**：原生目录（`pika_native`）→ LeRobot `v3.0` 托管适配已并入本地 `main`；管理员按 `src/rdp/tools/pika_managed/README.md` 完成 `/mnt/datasets/工具/pika2lerobot-managed` 副本与 `tools/pika2lerobot/tool.toml` 登记后即可在网页使用。详见[使用手册 11.4–11.5](docs/manual/使用手册.md#114-agibot-数据的清洗与转换)及[2026-11-22 环境更新](docs/brief/0017-环境事实更新-AgiBot完整工作流与松灵Pika接入.md)。
 
 Python + React，原生运行于 Linux；Python 包、运维命令和服务名沿用 `rdp`。
 
@@ -130,7 +132,10 @@ $ curl --noproxy '*' -fsS http://127.0.0.1:8600/api/health
 <details>
 <summary>展开更新记录：功能、修复与历史变更</summary>
 
-- **[2026-11-20，本机]** Alpha v0.4.0 和 G2 2026 v0.1.0 的工具本体与部署登记已核对。G2 采用独立工具清洗 v2.1；新版登记和 G2 网页生产流程尚未随主线发布。见[环境核对记录](docs/brief/0016-环境事实更新-AgiBot工具与部署.md)。
+- **[2026-11-22]** **M4.7 松灵 Pika 原生托管转换接入**：合并 `t/m4.7-01-pika-integration`，新增 `pika_native` 格式登记、`pika2lerobot` 预检/选集/转换到 LeRobot v3.0（20 维双臂位姿+夹爪、4 路 RGB H.264 + 2 路 uint16 mm 深度、逐集 `hdf5_sha256` 溯源与前缀移动入库）及 `src/rdp/tools/pika_managed/`；管理员按 `src/rdp/tools/pika_managed/README.md` 制作托管副本并完成 `tools/pika2lerobot/` 登记后可用。
+- **[2026-11-22]** **AgiBot 自定义目标路径、G2 扁平输出、自动清理暂存与测试目录重构**：Alpha 与 G2 抽屉开启时自动扫描 `/api/storage-roots` 可写存储根并允许填写相对目标路径（G2 默认 `agibot_world_2026`，Alpha 默认 `agibot_world_alpha`，预览前与确认前均可改）；G2 自动剥离末尾多余 `/data`，直接输出为 `<存储根>/<目标路径>/<任务名称>/<episode_id>/{data, meta, videos}`；单任务入库后清理 `暂存/转换/<job_id>`，全批入库或预览取消后清理 `暂存/工作流` / `暂存/G2`。同步将 170 个后端测试按功能模块整理到 `tests/<模块>/`（详见 [tests/README.md](tests/README.md)）。
+- **[2026-11-21 – 2026-11-22]** **M4.6 工单 01–04（Alpha 与 G2 完整受管工作流）**：接通 Alpha（`agibot2lerobot` v0.4.0）与 G2（`agibot2lerobot-2026` v0.1.0）网页预览、可选任务勾选、确认前安全区间编辑与事件/关键帧重映射（含 G2 130→30 单点关键帧重建与 `depth=keep` 禁裁防线）、无拷贝分卷归档 bwrap 挂载、TB 级分层指纹优化与 NFSv3 `O_NOATIME`/`_rename_noreplace` 兼容修复；移除遗留 `tools/agibot2lerobot-g2/`。
+- **[2026-11-20，本机]** Alpha v0.4.0 和 G2 2026 v0.1.0 的工具本体与部署登记已核对。见[历史核对记录](docs/brief/0016-环境事实更新-AgiBot工具与部署.md)。
 - **历史 M4.6 验收**：旧版 G2 处理的是同任务 v2.1 归档，流式合并后转 v3.0，保留附加标注并补算无效统计。后端 3120 项、前端 441 项及两条真实工具沙箱入库演练通过，见[当时的验收证据](.scratch/m4.6-agibot/assets/verification-results.md)。这不是本机新版 G2 的验收。
 - **[2026-11-11]** 清洗报告新增六步“清洗流程”，阈值和统计取自报告；工具库增加“说明”抽屉，读取工具目录 README。LeRobot 卡片和工具详情精简指纹/源码信息展示，但保留后端验证。本文截图替换为对应工单保存的新版页面，保留折叠结构。
 - **[2026-11-11]** 实时预览使用带 H.264 等待修复的 Lichtblick `1.30.0-rdp1`；R1 Lite 就绪检查增加 `/HDAS` 节点发现。存储根页新增默认收起的“NAS 接入流程”，仅展示说明，不自动挂载或登记存储根。
@@ -256,6 +261,8 @@ bash scripts/setup.sh
 | M3 | 机器人登记、采集方式/用途词表、采集信息、新建采集任务及人工转换关系 | 6 张工单完成并合并；真实机器人与数据集关联由负责人在页面维护 |
 | M4 | 工具库、格式转换、空间预检、入库检查和血缘记录 | 7 张工单完成，含既有端到端演练；第 07 张新增逻辑待真实演练，LeRobot v3.0 → v2.1 再导出暂不做 |
 | M4.5 | MCAP 转换前数据清洗：清洗预览报告、文件/episode 剔除、LeRobot 删段 | 第 01–08、10 张完成并合并；真实样本对照和副本环境端到端演练已做，真实存储上的转换验收仍需另行确认 |
+| M4.6 | AgiBot Alpha/G2 完整受管工作流（深度策略、任务勾选、区间编辑、可选存储根与目标路径、独立入库与自动清理暂存） | 完整工作流工单 01–04 及后续定制路径与清理改动已并入本地 `main`；升级生产部署实例 `~/.local/opt/rdp` 后生效 |
+| M4.7 | 松灵 Pika 原生数据托管转换（`pika_native` → LeRobot `v3.0`） | 已并入本地 `main`；管理员按 `src/rdp/tools/pika_managed/README.md` 完成托管副本与 `tools/pika2lerobot/` 登记后可用 |
 | M5 | 机器人连接与实时预览 | 第 01–04、06、08–12 张完成并合并；R1 Lite 真机和按钮启停已有演练，手册已补；第 12 张数据流尚未真机实测，AutoLife 接入待补 |
 | M6 | 采集录制 | 规划中 |
 
@@ -343,7 +350,7 @@ bash scripts/setup.sh
 - 暂不做：RobotProfile 核对（先用工具自带的 verify）、v3.0 → v2.1 导出工具。
 
 - **已验证范围**：第 05 张工单记录了真实 MCAP 输入、隔离测试导航层与测试可写根上的全自动转换 → 检查 → 入库演练，核对了上下游关系及数据盘写入计数；这不替代 M2 下载验收或浏览器页面演练。
-- **已知限制**：转换仍固定使用第一个可写根；空间预检只反映执行时的容量，不预留或锁定空间，也不保证估算等于实际产物大小，运行中仍可能写满。失败转换在作业详情已隐藏入库按钮，但转换暂存页仍可能显示，点击会被后端拒绝，不会入库。Vitest 超时已调为 15 秒，历史后端偶发失败不因此视为已修复。其他待办见 [M4 遗留事项](.scratch/m4-tools-conversion/followups.md)。
+- **已知限制**：M4.6 第 10 张及后续工作流已支持在界面选择在线可写存储根并指定目标路径；空间预检仍只反映执行时的容量，不预留或锁定空间，也不保证估算等于实际产物大小，运行中仍可能写满。失败转换在作业详情已隐藏入库按钮，但转换暂存页仍可能显示，点击会被后端拒绝，不会入库。其他待办见 [M4 遗留事项](.scratch/m4-tools-conversion/followups.md)。
 
 实现与操作见 [M4 决定记录](.scratch/m4-tools-conversion/decisions.md)、[工单](.scratch/m4-tools-conversion/issues/)、[使用手册](docs/manual/使用手册.md)第 11 节和[运维手册](docs/manual/运维手册.md)第 8.3 节；设计依据见 [工具清单与转换血缘](docs/adr/0008-血缘写在导航层且转换产物经暂存区检查入库.md)。
 
@@ -355,6 +362,17 @@ bash scripts/setup.sh
 - **报告**：顶部新增六步“清洗流程”，用实际报告参数解释完整读取、时间对齐、坏帧切段、文件级检查、段内质量检查与选择转换；原“规则说明”保留为折叠参数参考。每个文件的对齐统计、坏帧、断点和致命问题；每个 episode 的数值检查（NaN/Inf、整段静止默认剔除；长时间静止、动作跳变、相机冻结、黑屏/过曝只提示）。H.264 话题的画面不检查。有致命问题的文件固定剔除，其余文件和 episode 都能手动改保留/剔除。
 - **进行转换**：只能从报告发起，旧的直接转换入口已取消。转换前核对输入文件、工具、配置和清洗规则自预览以来没变，变了要重新预览；被剔除的文件不交给工具。工具转完先核对产物和报告一致，再用 LeRobot 删掉被剔除的 episode，然后照 M4 的流程检查、入库。血缘和 `转换回执.json` 记录预览编号、规则指纹、剔除的 episode 和原因、LeRobot 版本和指纹、重新编码的编码器参数。
 - **已知限制**：只做 MCAP，已经是 LeRobot 的数据不清洗；只能整段剔除，不做逐帧裁切；剔除时被改动的视频是二次编码（样本 PSNR 约 51–54 dB），不与工具原产物逐字节相同；切段容差保持工具作者的设定，单帧超差也会切段。其他见 [M4.5 遗留事项](.scratch/m4.5-cleaning/followups.md)。
+
+#### M4.6：AgiBot Alpha 与 World 2026（G2）完整工作流
+
+- **统一详情入口与路径控制**：在 `agibot_world_alpha` / `agibot_world_2026` 数据集详情页打开对应清洗转换抽屉时自动扫描在线可写存储根（带「重新扫描存储根」），用户填写目标路径（默认 `agibot_world_alpha` / `agibot_world_2026`，预览前与确认前均可修改），并选定深度策略（`keep` / `remove`）与任务范围（默认全量，可勾选指定任务）。
+- **区间编辑与逐帧核验**：确认前可编辑裁切闭区间并提交受管重冻结作业；G2 在 `keep` 深度下阻止破坏性删帧。执行时严格按报告保留原帧序列与事件/关键帧重映射，按 `<存储根>/<目标路径>/<任务名称>/` 独立入库；G2 自动剥离末尾多余 `/data`，落盘 `<存储根>/<目标路径>/<任务名称>/<episode_id>/{data, meta, videos}`。
+- **暂存自动清理与大盘兼容**：单任务入库后自动删掉 `暂存/转换/<job_id>`，全部可执行任务入库或预览取消后清理 `暂存/工作流` / `暂存/G2`；G2 分卷归档通过 bwrap 只读视图流式解压，适应 NFSv3 权限及大归档性能约束。
+
+#### M4.7：松灵 Pika 原生数据托管转换
+
+- **适用输入与契约**：支持 `pika_native` 格式（目录下直含 `episodeN/data.hdf5` 及六路相机文件），由 `pika2lerobot` 在只读/断网 bwrap 沙箱中完成预检，按集选择保留或剔除（仅 CPU 作业，输出固定 LeRobot `v3.0`，30 fps、20 维双臂位姿/夹爪、4 路 RGB H.264 + 2 路 `uint16` mm 深度）并通过四层检查与溯源指纹核验后入库。
+- **登记边界**：平台代码中已含 `src/rdp/tools/pika_managed/`，上线前需管理员参照其 `README.md` 在工具库建立 `pika2lerobot-managed` 只读副本并补充 `tools/pika2lerobot/tool.toml`。
 
 #### M5：机器人连接与实时预览
 
@@ -538,6 +556,11 @@ Lichtblick 仍使用官方 1.30.0 原始包，安装器校验后自动应用 H.2
 
 参数只是容量估算，不会改变转换质量或下载内容，也不会实际锁定预留空间。不要为了通过预检随意降低数值；估计偏小或其他作业同时占用空间，仍可能导致执行途中失败。空间不足时诊断列出相关容量和参数；转换为 `conversion.insufficient_space`，下载为 `download.insufficient_space`，应先释放空间或按实际需求重新选择参数再提交。
 
+### 转换 AgiBot（Alpha / G2）与松灵 Pika 数据
+
+- **AgiBot Alpha / G2**：在已登记数据集详情打开对应转换抽屉，检查自动扫描到的可写存储根、填写目标路径（默认 `agibot_world_alpha` / `agibot_world_2026`）、选择深度策略与任务范围后点“预览”。待冻结后核对报告（G2 含六路复核图），按需编辑区间并“保存区间并重新冻结”，确认整份报告后各任务独立转换、四层检查、入库并自动清理中间暂存。详见[使用手册 11.4](docs/manual/使用手册.md#114-agibot-数据的清洗与转换)。
+- **松灵 Pika**：管理员按[托管入口说明](src/rdp/tools/pika_managed/README.md)完成 `pika2lerobot` 登记及 `pika_native` 建链后，在数据集详情点“清洗预览”，勾选或剔除故障集，底部选择可写存储根点“进行转换”，经四层检查后自动或手动入库为 LeRobot `v3.0`。详见[使用手册 11.5](docs/manual/使用手册.md#115-松灵pika数据的清洗预览与转换)。
+
 ### 查看存储与诊断
 
 - 在一致性面板点“排查”检查全部数据集，或在详情点“重新检查”检查单个数据集；原文件型号/FPS 差异仅供核对，平台不会自动修复。
@@ -638,7 +661,7 @@ git config core.hooksPath .githooks
 ```text
 src/rdp/          Python 后端：接口、账号、日志、作业、基础设施与运维入口
 src/web/          React + TypeScript 前端
-tests/            Python 测试及假导航层等测试样本；前端测试随前端源码存放
+tests/            按功能模块组织的 Python 测试及假导航层（见 tests/README.md）；前端测试随前端源码存放
 scripts/          契约检查、安装升级和 systemd 服务模板
 tools/            平台侧工具登记包（清单、型号配置和清洗规则，不含工具程序或数据）
 profiles/         按机器人型号维护的 RobotProfile 事实配置
@@ -649,6 +672,6 @@ docs/             需求、架构决策、调研、手册、规范及协作说�
 GLOSSARY.md       统一术语
 ```
 
-查看已实现范围可从 [M1 数据集计划](.scratch/m1-datasets/spec.md)、[M1.5 决定记录](.scratch/m1.5-edit-view-classify/decisions.md)、[M2 下载计划](.scratch/m2-downloads/spec.md)、[M3 决定记录](.scratch/m3-robots-collection/decisions.md)、[M4 决定记录](.scratch/m4-tools-conversion/decisions.md)、[M4.5 决定记录](.scratch/m4.5-cleaning/decisions.md)和 [M5 地图](.scratch/m5-live-preview/map.md)开始；具体任务和进度以对应工单的 `Status:` 为准。
+查看已实现范围可从 [M1 数据集计划](.scratch/m1-datasets/spec.md)、[M1.5 决定记录](.scratch/m1.5-edit-view-classify/decisions.md)、[M2 下载计划](.scratch/m2-downloads/spec.md)、[M3 决定记录](.scratch/m3-robots-collection/decisions.md)、[M4 决定记录](.scratch/m4-tools-conversion/decisions.md)、[M4.5 决定记录](.scratch/m4.5-cleaning/decisions.md)、[M4.6 两工具工作流规格](.scratch/m4.6-agibot-tool-workflows/spec.md)和 [M5 地图](.scratch/m5-live-preview/map.md)开始；具体任务和进度以对应工单的 `Status:` 为准。
 
 </details>
