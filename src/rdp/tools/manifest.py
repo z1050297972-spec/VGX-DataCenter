@@ -114,7 +114,12 @@ class ToolRuntime(_ManifestModel):
     """
 
     needs_gpu: bool = Field(strict=True)
-    progress: Literal["mcap2lerobot-pty", "agibot2lerobot-events", "agibot2lerobot-g2-events"]
+    progress: Literal[
+        "mcap2lerobot-pty",
+        "agibot2lerobot-events",
+        "agibot2lerobot-g2-events",
+        "pika2lerobot-events",
+    ]
     external_programs: tuple[str, ...]
     space_ratio_percent: int = Field(default=25, strict=True, ge=0, le=1000)
 
@@ -138,15 +143,14 @@ class ToolCommands(_ManifestModel):
         required = ("{config}", "{output}", "{format}", "{inputs}")
         if any(sum(arg.count(key) for arg in self.convert) != 1 for key in required):
             raise ValueError("command.convert 必须含 config、output、format、inputs 各一次")
-        if any(not any(key in arg for arg in self.verify) for key in ("{config}", "{inputs}")):
+        if self.verify and any(
+            not any(key in arg for arg in self.verify) for key in ("{config}", "{inputs}")
+        ):
             raise ValueError("command.verify 必须含 config、inputs")
         if any(arg == "--force" or arg.startswith("--force=") for arg in self.convert):
             raise ValueError("command.convert 不允许 --force")
         commands = (self.verify, self.convert)
         if self.preview is not None:
-            required_preview = ("{config}", "{rules}", "{result}", "{inputs}")
-            if any(sum(arg.count(key) for arg in self.preview) != 1 for key in required_preview):
-                raise ValueError("command.preview 必须含 config、rules、result、inputs 各一次")
             commands = (*commands, self.preview)
         if sum(arg.count("{exclude}") for arg in self.convert) > 1:
             raise ValueError("{exclude} 至多出现一次")
@@ -181,10 +185,43 @@ class ToolManifest(_ManifestModel):
     runtime: ToolRuntime
     command: ToolCommands
 
+    @property
+    def preview_models(self) -> tuple[str, ...]:
+        """返回实际可提交预览的型号，保持清单顺序。
+
+        Args:
+            无。
+
+        Returns:
+            Pika 使用已登记的生效 YAML 型号；其他工具使用有清洗规则的型号。
+
+        Raises:
+            无。
+
+        Side Effects:
+            无。
+
+        Time Semantics:
+            同步读取当前清单，不访问磁盘。
+        """
+        return tuple(self.models if self.io.input_format == "pika_native" else self.cleaning)
+
     @model_validator(mode="after")
     def _preview_contract(self) -> Self:
-        """G2 不需要索引缓存；Alpha 预览仍保持原来的强制缓存契约。"""
+        """只有 Pika 用定向预检代替 verify，并且没有独立清洗规则。"""
+        if (
+            self.tool.name == "pika2lerobot"
+            or self.io.input_format == "pika_native"
+            or self.runtime.progress == "pika2lerobot-events"
+        ):
+            self._pika_contract()
+            return self
+        if not self.command.verify:
+            raise ValueError("command.verify 必须含 config、inputs")
         if self.command.preview is not None:
+            required = ("{config}", "{rules}", "{result}", "{inputs}")
+            if any(sum(arg.count(key) for arg in self.command.preview) != 1 for key in required):
+                raise ValueError("command.preview 必须含 config、rules、result、inputs 各一次")
             if self.runtime.progress == "agibot2lerobot-g2-events":
                 if self.io.input_format != "archives":
                     raise ValueError("G2 预览只支持 archives")
@@ -192,12 +229,50 @@ class ToolManifest(_ManifestModel):
                 raise ValueError("Alpha command.preview 必须含 cache 一次")
         return self
 
+    def _pika_contract(self) -> None:
+        """锁定托管 ABI，仍由清单指定参数顺序；既不允许旧入口，也不允许覆盖。"""
+        if (
+            self.tool.name != "pika2lerobot"
+            or self.io.input_format != "pika_native"
+            or self.io.output_format != "lerobot"
+            or self.io.output_versions != ("v3.0",)
+            or self.runtime.needs_gpu
+            or self.runtime.progress != "pika2lerobot-events"
+            or self.program.tree_sha256 is None
+            or self.command.verify
+            or self.cleaning
+            or not self.models
+            or self.command.preview is None
+        ):
+            raise ValueError("Pika 清单必须登记 CPU 托管预检及 LeRobot v3.0 转换")
+        common = {"--config": "{config}", "--episodes": "{episodes}"}
+        for name, command, options in (
+            ("preview", self.command.preview, common | {"--result": "{result}"}),
+            (
+                "convert",
+                self.command.convert,
+                common | {"--output": "{output}", "--format": "{format}"},
+            ),
+        ):
+            expected = {name, "{inputs}", *options, *options.values()}
+            if (
+                not command
+                or command[0] != name
+                or set(command) != expected
+                or len(command) != len(expected)
+                or any(
+                    command[command.index(flag) + 1 : command.index(flag) + 2] != (value,)
+                    for flag, value in options.items()
+                )
+            ):
+                raise ValueError(f"Pika command.{name} 必须使用受管参数和独立占位符")
+
     @model_validator(mode="after")
     def _package(self, info: ValidationInfo) -> Self:
         """提供登记包上下文时核对目录名和每个配置的真实位置。"""
         if not self.cleaning.keys() <= self.models.keys():
             raise ValueError("cleaning 的型号必须全部在 models 中")
-        if self.command.preview is not None and not self.cleaning:
+        if self.command.preview is not None and not self.preview_models:
             raise ValueError("command.preview 必须登记 cleaning 规则")
         if info.context is None:
             return self

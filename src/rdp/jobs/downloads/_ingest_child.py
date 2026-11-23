@@ -8,7 +8,7 @@ import json
 import os
 import stat
 import sys
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import cast
@@ -115,13 +115,21 @@ def _probe(root: Path, stage: str, target: str) -> JsonObject:
     return {"dev": identity.st_dev, "ino": identity.st_ino, "target_exists": occupied}
 
 
-def _move(root: Path, source: str, target: str) -> None:
+def _move(
+    root: Path,
+    source: str,
+    target: str,
+    *,
+    guard: Callable[[int, os.stat_result], None] | None = None,
+) -> None:
     """两端固定父目录后复用内核不覆盖改名；绝不通过路径竞态跟随新软链接。"""
     before, after = _target_parts(source), _target_parts(target)
     with _directory(root, before[:-1]) as src, _directory(root, after[:-1], create=True) as dst:
         info = os.stat(before[-1], dir_fd=src, follow_symlinks=False)
         if not stat.S_ISDIR(info.st_mode):
             raise ValueError("暂存目标不是普通目录")
+        if guard is not None:
+            guard(src, info)
         # /proc/self/fd 指向本进程持有的目录，沿用已有 renameat2 的不覆盖保证。
         _rename_noreplace(
             Path(f"/proc/self/fd/{src}") / before[-1], Path(f"/proc/self/fd/{dst}") / after[-1]

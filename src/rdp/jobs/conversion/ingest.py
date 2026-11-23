@@ -172,7 +172,8 @@ def _apply_plan(
     marker = deps.paths.root / "download-ingest-moves" / f"{context.job_id}.json"
     atomic_json(marker, json.dumps(move))
     try:
-        access("move", value.root, stage, target, marker)
+        if not _ingest_read.move_pika(value, target, move):
+            access("move", value.root, stage, target, marker)
         identifier = context.parameters.preview_job_id
         finalized = with_ingest_date(preview, context.clock.now())
         atomic_bytes(

@@ -1,10 +1,9 @@
 """MCAP/AgiBot 转换选择规则（领域层，M4.5/M4.6）；只消费预览快照，不访问数据盘或套默认选择。"""
 
 from dataclasses import dataclass
-from typing import Literal
 
 from rdp.infra.db.validation import invalid_field
-from rdp.jobs.cleaning.models import EpisodeReport, FileReport
+from rdp.jobs.cleaning.models import CleaningSourceFormat, EpisodeReport, FileReport
 from rdp.jobs.cleaning.records import CleaningPreview
 from rdp.jobs.conversion.parameters import ConversionOptions
 from rdp.jobs.errors import JobInputError
@@ -24,16 +23,17 @@ class Selection:
     files: tuple[FileReport, ...]
     episodes: tuple[EpisodeReport, ...]
     excluded_indices: tuple[int, ...]
-    source_format: Literal["mcap", "agibot_native", "agibot_lerobot21"]
+    source_format: CleaningSourceFormat
 
 
 def select(preview: CleaningPreview, options: ConversionOptions) -> Selection:
     """统一校验最终选择并换算编号；HTTP 与执行器都使用这条规则。"""
     report = preview.report
-    if report.source_format == "agibot_native" and options.excluded_episodes:
+    if report.source_format in ("agibot_native", "pika_native") and options.excluded_episodes:
+        source_label = "Pika" if report.source_format == "pika_native" else "AgiBot"
         raise JobInputError(
             invalid_field(
-                "excluded_episodes", "AgiBot 数据按集剔除，请使用 excluded_files"
+                "excluded_episodes", f"{source_label} 数据按集剔除，请使用 excluded_files"
             ).diagnostics
         )
     files = {item.file_index: item for item in report.files}

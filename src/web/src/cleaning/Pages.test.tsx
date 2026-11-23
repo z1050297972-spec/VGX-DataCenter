@@ -13,6 +13,8 @@ import {
   agibotTools,
   g2Preview,
   g2Tools,
+  pikaPreview,
+  pikaTools,
 } from "./testSupport";
 
 function mountReport(
@@ -37,7 +39,9 @@ function mountReport(
             ? agibotTools
             : snapshot.report.source_format === "agibot_lerobot21"
               ? g2Tools
-              : cleaningTools,
+              : snapshot.report.source_format === "pika_native"
+                ? pikaTools
+                : cleaningTools,
         ),
       );
     if (path === "/api/cleaning-previews/42/convert") {
@@ -353,6 +357,34 @@ it.each(["失效", "无可用根", "失败"])("挂载刷新%s时阻止提交且�
     expect(screen.getByRole("button", { name: "进行转换" }).hasAttribute("disabled")).toBe(true);
     expect(screen.getByText(/预计入库位置.*\/tmp\/a\//)).toBeTruthy();
     expect(page.requests).toHaveLength(0);
+  } finally {
+    page.close();
+  }
+});
+
+it("Pika 按原生集勾选，只提交文件下标，不展示虚构的同步质量指标", async () => {
+  const page = mountReport(false, pikaPreview);
+  try {
+    const process = await screen.findByRole("region", { name: "Pika 预检与转换" });
+    expect(within(process).getByText("逐集预检")).toBeTruthy();
+    expect(screen.queryByText("时间对齐")).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "数值问题" })).toBeNull();
+    expect(screen.getByText("无法读取 data.hdf5")).toBeTruthy();
+    const broken = screen.getByRole("switch", { name: "Episode episode2 保留" });
+    expect(broken.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(screen.getByRole("switch", { name: "Episode episode7 保留" }));
+    expect(screen.getByText(/将只转换保留的 1 个原生集/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "进行转换" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认转换" }));
+    await waitFor(() => {
+      expect(page.requests).toHaveLength(1);
+    });
+    expect(await page.requests[0]?.json()).toMatchObject({
+      output_format: "v3.0",
+      excluded_files: [0, 1],
+      excluded_episodes: [],
+    });
   } finally {
     page.close();
   }

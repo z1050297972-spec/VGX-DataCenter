@@ -29,7 +29,7 @@ const episode: EpisodeReport = {
   fatal_issues: [],
   default_action: "keep",
 };
-export const preview: CleaningPreview = {
+export const preview = {
   job_id: "42",
   dataset_id: "dataset-14",
   tool_name: "mcap2lerobot",
@@ -135,7 +135,7 @@ export const preview: CleaningPreview = {
       { ...episode, file_index: 2 },
     ],
   },
-};
+} satisfies CleaningPreview;
 export const cleaningTools: ToolList = {
   items: [
     {
@@ -281,4 +281,43 @@ export const destinations: ConversionDestinations = {
     staging_template: `/tmp/${name}/暂存/转换/{job_id}/out`,
     expected_output_path: `/tmp/${name}/转换/sample_lerobot`,
   })),
+};
+
+// Pika 按整集处理，源集号跳跃，只有好集有行数，且不包含 MCAP 规则。
+export const pikaTools: ToolList = {
+  ...cleaningTools,
+  items: cleaningTools.items.map((tool) => ({
+    ...tool,
+    name: "pika2lerobot",
+    input_format: "pika_native",
+    output_versions: ["v3.0"],
+    robot_models: ["双 Pika"],
+    cleaning_models: ["双 Pika"],
+    preview_by_tool: true,
+    needs_gpu: false,
+  })),
+};
+
+export const pikaPreview: CleaningPreview = {
+  ...agibotPreview,
+  tool_name: "pika2lerobot",
+  robot_model: "双 Pika",
+  report: {
+    ...agibotPreview.report,
+    source_format: "pika_native",
+    fps: 30,
+    rules: null,
+    files: agibotPreview.report.files.map((file) => ({
+      ...file,
+      episode_id: `episode${String([2, 7, 10][file.file_index] ?? 0)}`,
+      reference_frames: file.fatal_issues.length ? 0 : 100,
+      fatal_issues: file.fatal_issues.map((issue) => ({ ...issue, actual: "无法读取 data.hdf5" })),
+    })),
+    episodes: agibotPreview.report.episodes.map((episode) => ({
+      ...episode,
+      issues: [],
+      default_action: "keep",
+    })),
+    summary: { ...agibotPreview.report.summary, excluded_episodes: 0 },
+  },
 };

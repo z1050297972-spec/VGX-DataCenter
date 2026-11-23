@@ -28,6 +28,7 @@ FORMAT_DIRECTORIES: Final = (
     FormatDirectory("lerobot", "lerobot", True),
     FormatDirectory("mcap", "mcap", False),
     FormatDirectory("tar、tar.gz（含分卷）", "archives", False),
+    FormatDirectory("pika_native", "pika_native", False),
 )
 # 12 L7 比旧手册多一个已移除目录；只识别其名字，不进入目录读取。
 NON_DATASET_DIRECTORIES: Final = frozenset({"索引", "文档", "工具", "解压样本", "已移除"})

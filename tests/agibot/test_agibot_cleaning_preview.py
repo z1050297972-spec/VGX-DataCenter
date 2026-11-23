@@ -69,6 +69,7 @@ def test_preview_maps_tool_result_and_cleans_result(tmp_path: Path) -> None:
         assert report.episodes[1].issues[0].details.ranges[0].end_s == 3.0
         assert report.tool_config_sha256 == hashlib.sha256(CONFIG.encode()).hexdigest()
         assert report.rules_sha256 == hashlib.sha256(RULES.encode()).hexdigest()
+        assert report.rules is not None
         assert report.reference_topic is None and report.rules.sync is None
         assert report.fps == 30
         assert report.rules.checks.model_dump() == {
@@ -214,7 +215,9 @@ def test_tool_rule_snapshot_accepts_zero_and_default_duration(
         (case.tools.registry_dir / "agibot2lerobot/rules.toml").write_text(rules)
         result = case.run()
         assert result.summary is not None and result.summary.outcome is JobOutcome.SUCCEEDED
-        checks = case.preview().report.rules.checks
+        rules = case.preview().report.rules
+        assert rules is not None
+        checks = rules.checks
         assert checks.long_static_s == (3.0 if use_default_duration else 0.0)
         assert checks.sources[0].static_threshold == checks.sources[0].jump_threshold == 0.0
 

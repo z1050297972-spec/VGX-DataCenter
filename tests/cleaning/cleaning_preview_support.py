@@ -151,7 +151,7 @@ def preview_case(root: Path, *, offline: bool = False) -> Generator[PreviewCase]
     web_registry = JobRegistry()
     register_cleaning_jobs(web_registry, settings(files), None)
     with job_api_case(root / "state", registry=web_registry) as api:
-        _seed_input(api, source)
+        seed_input(api, source)
         registry = JobRegistry()
         register_cleaning_jobs(
             registry,
@@ -167,8 +167,8 @@ def preview_case(root: Path, *, offline: bool = False) -> Generator[PreviewCase]
         yield PreviewCase(api, storage, registry, paths)
 
 
-def _seed_input(api: ApiCase, source: Path) -> None:
-    """按工单直接在临时索引登记一个 mcap 规范入口，避免测试依赖导航样本。"""
+def seed_input(api: ApiCase, source: Path, *, data_format: str = "mcap") -> None:
+    """在临时索引登记一个规范入口，避免测试依赖导航样本。"""
     with session_scope(api.engine) as session:
         session.add(
             DatasetScanRow(
@@ -218,7 +218,7 @@ def _seed_input(api: ApiCase, source: Path) -> None:
                 original_path=str(source),
                 direct_path=str(source),
                 derived_entry_path=str(source),
-                format="mcap",
+                format=data_format,
                 status="unchecked",
             )
         )

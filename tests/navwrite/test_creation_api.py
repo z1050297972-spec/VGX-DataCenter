@@ -119,8 +119,10 @@ def test_preview_options_registry(tmp_path: Path, fake_nav: FakeNavigation) -> N
             ("lerobot", True),
             ("mcap", False),
             ("archives", False),
+            ("pika_native", False),
         ]
         assert value["formats"][2]["directory"] == "tar、tar.gz（含分卷）"
+        assert value["formats"][3]["directory"] == "pika_native"
         assert value["data_origins"] == [
             "真机采集",
             "UMI 采集",

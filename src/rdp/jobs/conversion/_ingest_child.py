@@ -12,9 +12,13 @@ from typing import cast
 
 from rdp.jobs.conversion._check_child import check, diagnostic
 from rdp.jobs.conversion._check_data import MAX_INFO_BYTES
+from rdp.jobs.conversion._pika_receipt import validate_handoff
 from rdp.jobs.conversion.check_models import CheckLayer, CheckReport
 from rdp.jobs.datasets.types import JsonObject
-from rdp.jobs.downloads._ingest_child import _directory  # pyright: ignore[reportPrivateUsage] # 理由：复用同根移动的唯一逐层防软链接实现。
+from rdp.jobs.downloads._ingest_child import (
+    _directory,  # pyright: ignore[reportPrivateUsage] # 理由：复用同根移动的唯一逐层防软链接实现。
+    _move,  # pyright: ignore[reportPrivateUsage] # 理由：共用同一条防链接、排他改名路径。
+)
 
 
 def _read(parent: int, name: str) -> JsonObject:
@@ -39,17 +43,35 @@ def _failed(reason: str) -> CheckReport:
 
 
 def _inspect(
-    root: Path, identifier: str, version: str, valid: bool, locations: tuple[Path, str]
+    root: Path,
+    identifier: str,
+    version: str,
+    validation: tuple[bool, str | None],
+    locations: tuple[Path, str],
 ) -> JsonObject:
     """固定暂存目录描述符，先校验转换结果，再检查和写报告。"""
+    valid, pika_digest = validation
     scratch, output_name = locations
-    if output_name not in ("out", "cleaned"):
+    if output_name not in ("out", "cleaned") or (pika_digest is not None and output_name != "out"):
         raise ValueError("产物必须是本作业 out 或 cleaned")
     if not identifier.isdecimal() or int(identifier) < 1:
         raise ValueError("转换编号必须为正整数")
     # 转换可能在建立暂存之前失败；仍须落下直接不通过报告，不能继续读产物。
     with _directory(root, ("暂存", "转换", identifier), create=not valid) as fd:
-        receipt = _read(fd, "转换回执.json") if valid else {}
+        try:
+            receipt = (
+                validate_handoff(fd, pika_digest, int(identifier))
+                if valid and pika_digest is not None
+                else _read(fd, "转换回执.json")
+                if valid
+                else {}
+            )
+        except (ValueError, OSError) as error:
+            if pika_digest is None:
+                raise
+            report = _failed(f"Pika 回执或溯源核对失败：{error}")
+            _report(fd, report)
+            return {"receipt": {}, "size_bytes": None, "report": report.model_dump(mode="json")}
         facts: JsonObject = {"receipt": receipt, "size_bytes": None}
         if not valid or receipt.get("exit_code") != 0:
             report = _failed("转换作业未成功或工具退出码不是0")
@@ -101,15 +123,40 @@ def _report(parent: int, report: CheckReport) -> None:
             os.unlink(temporary, dir_fd=parent)
 
 
-if __name__ == "__main__":
+def _move_pika(root: Path, args: list[str]) -> None:
+    """已持暂存互斥锁，紧邻内核改名前核对原目录、回执及溯源字节。"""
+    identifier, target, digest, dev, ino = args
+
+    def guard(stage: int, info: os.stat_result) -> None:
+        if (info.st_dev, info.st_ino) != (int(dev), int(ino)):
+            raise ValueError("已检查的 Pika 暂存目录被替换")
+        validate_handoff(stage, digest, int(identifier))
+
+    _move(root, f"暂存/转换/{int(identifier)}/out", target, guard=guard)
+
+
+def _main() -> None:
+    """默认仍使用历史检查参数；Pika 移动与通用下载共享排他改名。"""
+    if sys.argv[1] == "move-pika":
+        _move_pika(Path(sys.argv[2]), sys.argv[3:])
+        return
+    root, identifier, version, valid, scratch, output, *extra = sys.argv[1:]
     sys.stdout.write(
         json.dumps(
             _inspect(
-                Path(sys.argv[1]),
-                sys.argv[2],
-                sys.argv[3],
-                sys.argv[4] == "1",
-                (Path(sys.argv[5]), sys.argv[6]),
+                Path(root),
+                identifier,
+                version,
+                (valid == "1", extra[0] if extra else None),
+                (Path(scratch), output),
             )
         )
     )
+
+
+if __name__ == "__main__":
+    try:
+        _main()
+    except (OSError, ValueError) as error:
+        sys.stderr.write(str(error)[:4096] + "\n")
+        sys.exit(1)

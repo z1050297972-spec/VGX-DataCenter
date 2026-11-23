@@ -32,9 +32,10 @@ const CHECK_NAMES: Record<string, string> = {
  */
 export function CleaningProcess(props: Props): ReactElement {
   const { report } = props;
-  const { sync, checks } = report.rules;
+  if (report.source_format === "pika_native") return <PikaProcess report={report} />;
   if (report.source_format !== "mcap") return <NativeProcess report={report} />;
-  if (!sync) throw new Error("MCAP 报告缺少对齐规则");
+  const { sync, checks } = report.rules ?? {};
+  if (!sync || !checks) throw new Error("MCAP 报告缺少对齐规则");
   // 任一文件无法取得大小时，总量也未知，不能把缺失元数据当成零字节。
   const totalBytes = report.files.some((file) => file.size_bytes === null)
     ? null
@@ -187,10 +188,48 @@ export function CleaningProcess(props: Props): ReactElement {
   );
 }
 
+// Pika 沿用源 HDF5 帧序；不能套用 MCAP 同步结果或 AgiBot 视频直拷。
+function PikaProcess({ report }: Props): ReactElement {
+  return (
+    <Card
+      className="cleaning-section"
+      title="Pika 预检与转换"
+      role="region"
+      aria-label="Pika 预检与转换"
+    >
+      <Steps
+        orientation="vertical"
+        size="small"
+        current={-1}
+        items={[
+          {
+            title: "逐集预检",
+            content:
+              "检查 HDF5 帧数、左右位姿、开合角和六路相机文件引用。预检不解码图片，也不检查黑屏、过曝等画面质量。",
+          },
+          {
+            title: "选择保留集",
+            content: "整集保留或剔除；有致命问题的集固定剔除。转换前后复核保留集，不读剔除的集。",
+          },
+          {
+            title: "生成 LeRobot v3.0",
+            content: `沿用 HDF5 帧序，以 ${String(report.fps)} fps 输出。四路彩色编码为视频、两路深度无损保存；动作标签是同一帧的实测状态，不是控制指令。`,
+          },
+          {
+            title: "检查并入库",
+            content: "核对保留集的映射、帧数与溯源后，走平台现有检查和入库。",
+          },
+        ]}
+      />
+    </Card>
+  );
+}
+
 // AgiBot 的六步流程按整集处理；只解释报告快照，不套用 MCAP 对齐、删段或 GPU 编码步骤。
 function NativeProcess({ report }: Props): ReactElement {
   const g2 = report.source_format === "agibot_lerobot21";
-  const checks = report.rules.checks;
+  const checks = report.rules?.checks;
+  if (!checks) throw new Error("AgiBot 报告缺少检查规则");
   const severe = checks.severe_checks.map((check) => CHECK_NAMES[check] ?? check).join("、");
   return (
     <Card className="cleaning-section" title="清洗流程" role="region" aria-label="清洗流程">

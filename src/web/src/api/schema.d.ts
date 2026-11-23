@@ -5360,9 +5360,11 @@ export interface components {
             files: components["schemas"]["FileReport"][];
             /** Fps */
             fps: number;
+            /** Pika Tool Sha256 */
+            pika_tool_sha256?: string | null;
             /** Reference Topic */
             reference_topic: string | null;
-            rules: components["schemas"]["CleaningRuleSnapshot"];
+            rules: components["schemas"]["CleaningRuleSnapshot"] | null;
             /** Rules Sha256 */
             rules_sha256: string;
             /**
@@ -5371,12 +5373,8 @@ export interface components {
              * @constant
              */
             schema_version: 1;
-            /**
-             * Source Format
-             * @default mcap
-             * @enum {string}
-             */
-            source_format: "mcap" | "agibot_native" | "agibot_lerobot21";
+            /** @default mcap */
+            source_format: components["schemas"]["CleaningSourceFormat"];
             summary: components["schemas"]["CleaningSummary"];
             /** Tool Config Sha256 */
             tool_config_sha256: string;
@@ -5394,6 +5392,8 @@ export interface components {
             checks: components["schemas"]["CleaningCheckRules"];
             sync: components["schemas"]["CleaningSyncRules"] | null;
         };
+        /** @enum {string} */
+        CleaningSourceFormat: "mcap" | "agibot_native" | "agibot_lerobot21" | "pika_native";
         /**
          * CleaningSourceRules
          * @description 单个来源话题的规则快照；未配置的阈值和限位显式保存为 null。
@@ -6917,6 +6917,10 @@ export interface components {
             mtime_ns: number | null;
             /** Path */
             path: string;
+            /** Pika Hdf5 Sha256 */
+            pika_hdf5_sha256?: string | null;
+            /** Pika Snapshot Sha256 */
+            pika_snapshot_sha256?: string | null;
             /** Reference Frames */
             reference_frames: number;
             /** Short Frames */

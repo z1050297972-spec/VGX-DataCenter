@@ -61,7 +61,7 @@ def tool_parameters(manifest: ToolManifest) -> type[CleaningPreviewParameters]:
         @model_validator(mode="after")
         def _cleaning_model(self) -> Self:
             """转换支持某型号不等于它已经登记清洗规则。"""
-            if self.robot_model not in manifest.cleaning:
+            if self.robot_model not in manifest.preview_models:
                 raise ValueError("型号没有登记清洗规则")
             return self
 

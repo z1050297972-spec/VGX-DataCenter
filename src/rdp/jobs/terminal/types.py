@@ -12,11 +12,13 @@ class TerminalUpdate:
 
     Attributes:
         progress: 本次识别到的最新进度；没有完整进度记录时为 None。
+        warning: 可选的协议异常说明；由读出器按进程去重。
         lines: 按输出顺序排列的新文本行，去除终端补位空格，不含进度条，可为空。
     """
 
     progress: JobProgress | None = None
     lines: tuple[str, ...] = ()
+    warning: str | None = None
 
 
 class TerminalParser(Protocol):

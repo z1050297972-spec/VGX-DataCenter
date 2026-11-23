@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from fnmatch import fnmatchcase
 from importlib import import_module
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 
 from rdp.jobs.conversion.check_models import LeRobotInfo
 
@@ -54,11 +54,16 @@ def _glob(parent: Path, parts: tuple[str, ...]) -> Iterator[Path]:
 
 def rows(path: Path, columns: list[str] | None = None) -> Iterator[dict[str, Any]]:
     """pyarrow为无类型第三方边界，每批转换至多1024行。"""
-    parquet = import_module("pyarrow.parquet")
     with path.open("rb") as stream:
-        file = parquet.ParquetFile(stream)
-        for batch in file.iter_batches(batch_size=BATCH_ROWS, columns=columns):
-            yield from batch.to_pylist()
+        yield from stream_rows(stream, columns)
+
+
+def stream_rows(stream: BinaryIO, columns: list[str] | None = None) -> Iterator[dict[str, Any]]:
+    """复用 Arrow 批处理；调用方决定怎样打开并限制底层文件。"""
+    parquet = import_module("pyarrow.parquet")
+    file = parquet.ParquetFile(stream)
+    for batch in file.iter_batches(batch_size=BATCH_ROWS, columns=columns):
+        yield from batch.to_pylist()
 
 
 def episodes(root: Path, info: LeRobotInfo) -> Iterator[dict[str, Any]]:

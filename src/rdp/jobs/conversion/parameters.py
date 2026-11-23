@@ -42,6 +42,8 @@ class InputSelection(BaseModel):
     @model_validator(mode="after")
     def _unique_sources(self) -> Self:
         """重复编号会重复处理同一输入，因此提交时拒绝。"""
+        if getattr(type(self), "input_format", None) == "pika_native" and len(self.source_ids) != 1:
+            raise ValueError("Pika 必须恰好选择一个已登记的原生数据块")
         if len(set(self.source_ids)) != len(self.source_ids):
             raise ValueError("数据块编号不得重复")
         return self
@@ -169,6 +171,8 @@ def selected_inputs(
     Time Semantics:
         同一事务快照；提交和执行时分别核对，避免排队期间索引变化被忽略。
     """
+    if input_format == "pika_native" and len(parameters.source_ids) != 1:
+        raise JobInputError(invalid_field("source_ids", "一个已登记的 Pika 原生数据块").diagnostics)
     dataset = session.get(DatasetRow, parameters.dataset_id)
     if dataset is None or dataset.canonical_entry_path is None:
         raise JobInputError(invalid_field("dataset_id", "具有唯一规范入口的数据集").diagnostics)

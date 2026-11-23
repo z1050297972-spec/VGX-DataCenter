@@ -856,6 +856,18 @@
             "title": "Fps",
             "type": "integer"
           },
+          "pika_tool_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pika Tool Sha256"
+          },
           "reference_topic": {
             "anyOf": [
               {
@@ -868,7 +880,14 @@
             "title": "Reference Topic"
           },
           "rules": {
-            "$ref": "#/components/schemas/CleaningRuleSnapshot"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CleaningRuleSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "rules_sha256": {
             "title": "Rules Sha256",
@@ -881,14 +900,8 @@
             "type": "integer"
           },
           "source_format": {
-            "default": "mcap",
-            "enum": [
-              "mcap",
-              "agibot_native",
-              "agibot_lerobot21"
-            ],
-            "title": "Source Format",
-            "type": "string"
+            "$ref": "#/components/schemas/CleaningSourceFormat",
+            "default": "mcap"
           },
           "summary": {
             "$ref": "#/components/schemas/CleaningSummary"
@@ -943,6 +956,15 @@
         ],
         "title": "CleaningRuleSnapshot",
         "type": "object"
+      },
+      "CleaningSourceFormat": {
+        "enum": [
+          "mcap",
+          "agibot_native",
+          "agibot_lerobot21",
+          "pika_native"
+        ],
+        "type": "string"
       },
       "CleaningSourceRules": {
         "additionalProperties": false,
@@ -4349,6 +4371,30 @@
           "path": {
             "title": "Path",
             "type": "string"
+          },
+          "pika_hdf5_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pika Hdf5 Sha256"
+          },
+          "pika_snapshot_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pika Snapshot Sha256"
           },
           "reference_frames": {
             "title": "Reference Frames",

@@ -84,7 +84,7 @@ def test_alignment_segments_and_file_failure_isolation(tmp_path: Path) -> None:
         checkpoint=noop,
         progress=ignore_progress,
     )
-    assert r1lite.rules.sync is not None
+    assert r1lite.rules is not None and r1lite.rules.sync is not None
     assert r1lite.rules.sync.max_frame_gap_ms == pytest.approx(53.333333333333336)
     assert r1lite.rules.sync.min_episode_frames == 90
     assert r1lite.rules.checks.model_dump(mode="json")["severe_checks"] == [

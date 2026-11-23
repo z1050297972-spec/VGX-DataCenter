@@ -14,6 +14,7 @@ from rdp.jobs._process_io import OutputReader
 from rdp.jobs.logs import JobLog
 from rdp.jobs.policy import PROCESS_POLL_INTERVAL_S
 from rdp.jobs.progress import ProgressReporter
+from rdp.jobs.terminal._pika2lerobot import Pika2LerobotParser
 from rdp.jobs.terminal.types import TerminalParser, TerminalUpdate
 from rdp.jobs.types import JobProgress
 
@@ -46,6 +47,7 @@ class TerminalReader(OutputReader):
         self.parsed_progress = False
         self.dirty = False
         self.degraded = False
+        self.protocol_warning = False
 
     def run(self) -> None:
         """EIO是Linux伪终端关闭的EOF；其他读错误交给统一进程收尾诊断。"""
@@ -79,6 +81,26 @@ class TerminalReader(OutputReader):
         """文本完整写日志，进度只保留最新值等待节流；不重置作业累计计数。"""
         for line in update.lines:
             self.capture.feed((line + "\n").encode())
+        if update.warning is not None and not self.protocol_warning:
+            self.protocol_warning = self.dirty = True
+            if self.latest is not None:
+                self.latest = self.latest.model_copy(
+                    update={"warning_count": self.latest.warning_count + 1}
+                )
+            self.reporter.diagnostic(
+                Diagnostic(
+                    level=DiagnosticLevel.WARNING,
+                    category=DiagnosticCategory.EXTERNAL,
+                    stage="工具进度",
+                    source=self.tool_name,
+                    objects=(),
+                    rule="工具进度事件与当前阶段和计数相符",
+                    actual=update.warning,
+                    expected="当前阶段的有界且单调的进度",
+                    consequence="不更新该条进度",
+                    next_step="检查日志；成败仍以退出码和产物核对为准",
+                )
+            )
         if update.progress is not None:
             self.parsed_progress = True
             self.last_progress = self.clock.read()
@@ -89,7 +111,8 @@ class TerminalReader(OutputReader):
                     "total_items": 0 if counts is None else counts.total_items,
                     "failed_items": 0 if counts is None else counts.failed_items,
                     "warning_count": (0 if counts is None else counts.warning_count)
-                    + int(self.degraded),
+                    + int(self.degraded)
+                    + int(self.protocol_warning),
                 }
             )
             self.latest = self._stage_only(progress) if self.degraded else progress
@@ -98,7 +121,12 @@ class TerminalReader(OutputReader):
     def _tick(self) -> None:
         """无输出仍检查30秒期限；降级只警告一次，不改变退出码的成败语义。"""
         now = self.clock.read()
-        if not self.degraded and now - self.last_progress >= _SILENCE_TIMEOUT_S:
+        # 单个 Pika 集可能编码数分钟；无集完成时没有可报告的进度。
+        if (
+            not isinstance(self.parser, Pika2LerobotParser)
+            and not self.degraded
+            and now - self.last_progress >= _SILENCE_TIMEOUT_S
+        ):
             self.degraded = True
             self._degrade()
         self._report(force=False)

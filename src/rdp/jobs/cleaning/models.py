@@ -6,6 +6,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from rdp.infra.diagnostics import Diagnostic
 
+type CleaningSourceFormat = Literal["mcap", "agibot_native", "agibot_lerobot21", "pika_native"]
+_SHA256 = r"^[0-9a-f]{64}$"
+
 
 class _FrozenModel(BaseModel):
     """报告各层共用冻结及未知字段拒绝规则，集合用元组保持深层不可变。"""
@@ -100,6 +103,9 @@ class FileReport(_FrozenModel):
     episode_id: str | None = None
     # 历史报告缺此字段仍可读取；Alpha 转换必须重新预览补齐。
     alpha_input_snapshot: tuple[InputFileSnapshot, ...] | None = None
+    # 文件索引仍是页面勾选键；原生集号用 episode_id，指纹不从目录 mtime 推断。
+    pika_hdf5_sha256: str | None = Field(default=None, pattern=_SHA256)
+    pika_snapshot_sha256: str | None = Field(default=None, pattern=_SHA256)
 
 
 class CleaningSummary(_FrozenModel):
@@ -182,12 +188,13 @@ class CleaningReport(_FrozenModel):
     """版本一报告；Pydantic 的 JSON 方法用于存库，规则指纹取文件原始字节。"""
 
     schema_version: Literal[1] = 1
-    source_format: Literal["mcap", "agibot_native", "agibot_lerobot21"] = "mcap"
+    source_format: CleaningSourceFormat = "mcap"
     tool_config_sha256: str
     rules_sha256: str
     fps: int
     reference_topic: str | None
-    rules: CleaningRuleSnapshot
+    rules: CleaningRuleSnapshot | None
+    pika_tool_sha256: str | None = Field(default=None, pattern=_SHA256)
     files: tuple[FileReport, ...]
     episodes: tuple[EpisodeReport, ...]
     summary: CleaningSummary
@@ -197,6 +204,25 @@ class CleaningReport(_FrozenModel):
     @model_validator(mode="after")
     def _source_shape(self) -> Self:
         """格式决定报告中哪些事实存在，禁止把 AgiBot 缺失的图像或同步结果伪装成 MCAP。"""
+        if self.source_format == "pika_native":
+            if (
+                self.reference_topic is not None
+                or self.rules is not None
+                or self.pika_tool_sha256 is None
+                or any(
+                    not file.episode_id
+                    or file.topics
+                    or (
+                        not file.fatal_issues
+                        and not (file.pika_hdf5_sha256 and file.pika_snapshot_sha256)
+                    )
+                    for file in self.files
+                )
+            ):
+                raise ValueError("Pika 报告必须包含预检指纹，不包含同步或通用清洗规则")
+            return self
+        if self.rules is None or self.pika_tool_sha256 is not None:
+            raise ValueError("非 Pika 报告必须包含既有清洗规则")
         checks = self.rules.checks
         nullable = (
             self.reference_topic,

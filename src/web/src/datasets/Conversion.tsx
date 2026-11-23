@@ -59,6 +59,7 @@ function hasLegacyConversionSource(detail: DatasetDetail): boolean {
   return detail.sources.some(
     (source) =>
       source.format === "mcap" ||
+      source.format === "pika_native" ||
       source.format === "agibot_native" ||
       (source.format === "archives" && archiveTask(source.direct_path) !== null),
   );
@@ -166,7 +167,8 @@ function ConversionForm({
       source.format === tool.input_format &&
       (tool.input_format !== "archives" || archiveTask(source.direct_path) !== null),
   );
-  const native = tool.input_format === "agibot_native";
+  const pika = tool.input_format === "pika_native";
+  const singleSource = ["pika_native", "agibot_native"].includes(tool.input_format ?? "");
   const g2 = tool.input_format === "archives";
   const sourceIds = sources.map((source) => source.source_id);
   return (
@@ -174,8 +176,7 @@ function ConversionForm({
       form={form}
       layout="vertical"
       initialValues={{
-        robot_model:
-          model && tool.cleaning_models.includes(model) ? model : tool.cleaning_models[0],
+        robot_model: defaultModel(tool, model),
         source_ids: tool.input_format === "mcap" ? sourceIds : sourceIds.slice(0, 1),
       }}
       onFinish={(values) => {
@@ -186,10 +187,7 @@ function ConversionForm({
           });
       }}
     >
-      <Typography.Paragraph>先只读检查数据质量，生成报告后再决定是否转换。</Typography.Paragraph>
-      <Typography.Paragraph>
-        预览会把所选数据块里的每个文件完整读一遍，数据越大耗时越长；完成后在报告里看问题、决定保留或剔除，再从报告底部进行转换。
-      </Typography.Paragraph>
+      <PreviewScope pika={pika} />
       <Form.Item label="清洗工具">
         <Select
           aria-label="清洗工具"
@@ -200,8 +198,7 @@ function ConversionForm({
             if (!next) return;
             setTool(next);
             form.setFieldsValue({
-              robot_model:
-                model && next.cleaning_models.includes(model) ? model : next.cleaning_models[0],
+              robot_model: defaultModel(next, model),
               // 工具切换时重置数据块，避免把上一种格式的选择带入预览。
               source_ids: detail.sources
                 .filter(
@@ -210,12 +207,7 @@ function ConversionForm({
                     (next.input_format !== "archives" || archiveTask(source.direct_path) !== null),
                 )
                 .map((source) => source.source_id)
-                .slice(
-                  0,
-                  next.input_format === "agibot_native" || next.input_format === "archives"
-                    ? 1
-                    : undefined,
-                ),
+                .slice(0, next.input_format === "mcap" ? undefined : 1),
             });
           }}
         />
@@ -239,12 +231,12 @@ function ConversionForm({
           description="按选择顺序合并；归档名称只用于筛选候选，预览还会验证 g2a、FPS 和特征。视频仅检查成员存在且非空，未执行画面检查。"
         />
       )}
-      {native ? (
+      {singleSource ? (
         <Form.Item
-          label="选择一个任务的观测目录"
+          label={pika ? "选择一个 Pika 原生数据块" : "选择一个任务的观测目录"}
           name="source_ids"
-          rules={[{ type: "array", len: 1, required: true, message: "请选择一个任务的观测目录" }]}
-          getValueProps={(value: string[]) => ({ value: value[0] })}
+          rules={[{ type: "array", len: 1, required: true, message: "请选择一个数据块" }]}
+          getValueProps={(value: string[] | undefined) => ({ value: value?.[0] })}
           getValueFromEvent={(event: { target: { value: string } }) => [event.target.value]}
         >
           <Radio.Group>
@@ -335,4 +327,22 @@ function archiveTask(path: string): string | null {
   return /^\/(?:[^/]+\/)*task_[0-9]+\/[^/]+\.tar\.gz$/.test(path) && !path.split("/").includes("..")
     ? path.slice(0, path.lastIndexOf("/"))
     : null;
+}
+
+// 模型选择不依赖磁盘；没有匹配项时沿用清单的默认型号。
+function defaultModel(tool: ToolSummary, model: string | null): string | undefined {
+  return model && tool.cleaning_models.includes(model) ? model : tool.cleaning_models[0];
+}
+
+function PreviewScope({ pika }: { pika: boolean }): ReactElement {
+  return (
+    <>
+      <Typography.Paragraph>先只读检查，生成报告后再决定是否转换。</Typography.Paragraph>
+      <Typography.Paragraph>
+        {pika
+          ? "逐集检查 HDF5 和六路相机文件是否可读，不检查画面质量；在报告中选择要转换的原生集。"
+          : "预览会把所选数据块里的每个文件完整读一遍，数据越大耗时越长；完成后在报告里看问题、决定保留或剔除，再从报告底部进行转换。"}
+      </Typography.Paragraph>
+    </>
+  );
 }

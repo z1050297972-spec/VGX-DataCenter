@@ -26,7 +26,11 @@ interface FileTableProps {
  * @timeSemantics 同步展示；对齐时间差单位为毫秒，空统计保持未知。
  */
 export function FileTable(props: FileTableProps): ReactElement {
-  if (props.report.source_format === "agibot_native") return <NativeEpisodeTable {...props} />;
+  if (
+    props.report.source_format === "agibot_native" ||
+    props.report.source_format === "pika_native"
+  )
+    return <NativeEpisodeTable {...props} />;
   const g2 = props.report.source_format === "agibot_lerobot21";
   return (
     <Table<FileReport>
@@ -90,6 +94,7 @@ export function FileTable(props: FileTableProps): ReactElement {
 
 // 原生格式一集就是一个文件；以文件为主表，体检失败而没有段记录的集也必须可见。
 function NativeEpisodeTable(props: FileTableProps): ReactElement {
+  const pika = props.report.source_format === "pika_native";
   const episodes = new Map(props.report.episodes.map((episode) => [episode.file_index, episode]));
   return (
     <Table<FileReport>
@@ -99,10 +104,17 @@ function NativeEpisodeTable(props: FileTableProps): ReactElement {
       scroll={{ x: "max-content" }}
       columns={[
         { title: "episode ID", dataIndex: "episode_id" },
-        { title: "帧数", dataIndex: "reference_frames" },
+        {
+          title: "帧数",
+          render: (_, file) =>
+            pika && file.reference_frames === 0 ? "未知" : file.reference_frames,
+        },
         {
           title: "时长",
-          render: (_, file) => formatNumber(file.reference_frames / props.report.fps, "seconds"),
+          render: (_, file) =>
+            pika && file.reference_frames === 0
+              ? "未知"
+              : formatNumber(file.reference_frames / props.report.fps, "seconds"),
         },
         { title: "大小", render: (_, file) => formatBytes(file.size_bytes) },
         {
@@ -117,20 +129,24 @@ function NativeEpisodeTable(props: FileTableProps): ReactElement {
             </Space>
           ),
         },
-        {
-          title: "数值问题",
-          render: (_, file) => (
-            <Space wrap>
-              {episodes.get(file.file_index)?.issues.map((issue, index) => (
-                <Tooltip key={index} title={issue.message}>
-                  <Tag color={issue.severity === "severe" ? "red" : "orange"}>
-                    {issue.severity === "severe" ? "严重" : "提示"} · {issue.check}
-                  </Tag>
-                </Tooltip>
-              ))}
-            </Space>
-          ),
-        },
+        ...(!pika
+          ? [
+              {
+                title: "数值问题",
+                render: (_: unknown, file: FileReport) => (
+                  <Space wrap>
+                    {episodes.get(file.file_index)?.issues.map((issue, index) => (
+                      <Tooltip key={index} title={issue.message}>
+                        <Tag color={issue.severity === "severe" ? "red" : "orange"}>
+                          {issue.severity === "severe" ? "严重" : "提示"} · {issue.check}
+                        </Tag>
+                      </Tooltip>
+                    ))}
+                  </Space>
+                ),
+              },
+            ]
+          : []),
         {
           title: "处理",
           render: (_, file) => (

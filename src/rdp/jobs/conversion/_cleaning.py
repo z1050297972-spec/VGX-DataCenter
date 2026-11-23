@@ -22,6 +22,7 @@ from rdp.infra.diagnostics import (
 )
 from rdp.jobs.cleaning._alpha_snapshot import SnapshotBudget, episode_snapshot
 from rdp.jobs.cleaning._config import load_configs
+from rdp.jobs.cleaning._pika import rules_sha256
 from rdp.jobs.cleaning.models import FileReport
 from rdp.jobs.cleaning.records import CleaningPreview, read_preview
 from rdp.jobs.conversion._check_data import safe
@@ -65,14 +66,21 @@ def preview_selection(
     configuration = next(
         (item for item in tool.configurations if item.robot_model == parameters.robot_model), None
     )
-    try:
-        package = settings.registry_dir / tool.name
-        rules = package / manifest.cleaning[parameters.robot_model]
-        if not rules.resolve().is_relative_to(package.resolve()):
-            raise InputError((problem("清洗规则路径越界，请重新清洗预览"),))
-        rules_sha = hashlib.sha256(rules.read_bytes()).hexdigest()
-    except (OSError, KeyError) as error:
-        raise InputError((problem("规则不可读取，请重新清洗预览"),)) from error
+    if (
+        manifest.io.input_format == "pika_native"
+        and configuration is not None
+        and manifest.program.tree_sha256 is not None
+    ):
+        rules_sha = rules_sha256(manifest.program.tree_sha256, configuration.sha256)
+    else:
+        try:
+            package = settings.registry_dir / tool.name
+            rules = package / manifest.cleaning[parameters.robot_model]
+            if not rules.resolve().is_relative_to(package.resolve()):
+                raise InputError((problem("清洗规则路径越界，请重新清洗预览"),))
+            rules_sha = hashlib.sha256(rules.read_bytes()).hexdigest()
+        except (OSError, KeyError) as error:
+            raise InputError((problem("规则不可读取，请重新清洗预览"),)) from error
     if (
         (preview.dataset_id, preview.robot_model, preview.tool_name)
         != (parameters.dataset_id, parameters.robot_model, tool.name)
@@ -81,6 +89,8 @@ def preview_selection(
         or configuration is None
         or preview.config_sha256 != configuration.sha256
         or preview.rules_sha256 != rules_sha
+        or (preview.report.source_format == "pika_native")
+        != (manifest.io.input_format == "pika_native")
     ):
         raise InputError((problem("预览身份、工具、配置或规则已变化，请重新清洗预览"),))
     selection = select(preview, parameters)

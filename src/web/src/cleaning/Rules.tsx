@@ -19,7 +19,29 @@ interface Props {
  */
 export function ReportRules(props: Props): ReactElement {
   const { report } = props;
-  const { sync, checks } = report.rules;
+  if (!report.rules)
+    return (
+      <Descriptions
+        items={[
+          {
+            key: "scope",
+            label: "检查范围",
+            children: "全量核对 HDF5 数值、形状及相机文件引用；预检不解码图片、不重做对齐。",
+          },
+          { key: "fps", label: "输出帧率", children: <>{report.fps} 帧/秒</> },
+          { key: "config", label: "配置指纹", children: report.tool_config_sha256 },
+          { key: "rules", label: "预检指纹", children: report.rules_sha256 },
+        ]}
+      />
+    );
+  return <StandardRules report={report} rules={report.rules} />;
+}
+
+function StandardRules({
+  report,
+  rules,
+}: Props & { rules: NonNullable<CleaningReport["rules"]> }): ReactElement {
+  const { sync, checks } = rules;
   const native = report.source_format !== "mcap";
 
   return (

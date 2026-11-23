@@ -36,7 +36,7 @@ def register_cleaning_jobs(
         if not package.is_dir():
             continue
         manifest = read_package_manifest(package, tools.registry_dir)
-        if manifest is None or not manifest.cleaning:
+        if manifest is None or not manifest.preview_models:
             continue
         registry.register(
             JobDefinition(

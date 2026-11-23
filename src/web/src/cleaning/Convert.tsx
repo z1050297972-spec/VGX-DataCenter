@@ -73,8 +73,8 @@ function ReadyConversionForm(
   const destinations = props.destinations;
   const destination = useDestination(destinations);
   const { outputRoot, selected, storageReason } = destination;
-  const native = props.preview.report.source_format === "agibot_native";
-  const remux = props.preview.report.source_format !== "mcap";
+  const sourceFormat = props.preview.report.source_format;
+  const native = ["agibot_native", "pika_native"].includes(sourceFormat);
   const [form] = Form.useForm<FormValues>();
   const [pending, setPending] = useState<CleaningConversionInput | null>(null);
   const submit = useJobAction(
@@ -89,16 +89,13 @@ function ReadyConversionForm(
       : props.episodeCount === 0
         ? "没有保留的 episode，无法转换。"
         : null);
-  const hasExclusions = props.excludedFiles.length > 0 || props.excludedEpisodes.length > 0;
-  const confirmation = remux
-    ? `将只转换保留的 ${String(props.episodeCount)} 个 Episode，视频不重新编码，产出清洗后的 LeRobot 数据集`
-    : `将把 ${String(props.fileCount)} 个文件交给工具，转换后剔除 ${String(props.excludedEpisodes.length)} 个 episode，产出清洗后的 LeRobot 数据集`;
+  const confirmation = conversionMessage(props);
   return (
     <>
       <Typography.Paragraph>
         空间检查按输入大小的百分比加偏置估算，不保证转换途中空间足够。
       </Typography.Paragraph>
-      {!remux && hasExclusions && <Alert type="info" title="产物按两倍估算" />}
+      {showSecondPassEstimate(props) && <Alert type="info" title="产物按两倍估算" />}
       <Typography.Paragraph>{confirmation}</Typography.Paragraph>
       {reason && <Alert type="warning" title={reason} />}
       <Form
@@ -177,6 +174,26 @@ function ReadyConversionForm(
         <SelectedDestination selected={selected} />
       </Modal>
     </>
+  );
+}
+
+// 确认使用当前报告选择，避免描述与实际提交的原生集不一致。
+function conversionMessage(props: Props): string {
+  const count = String(props.episodeCount);
+  switch (props.preview.report.source_format) {
+    case "pika_native":
+      return `将只转换保留的 ${count} 个原生集，用 CPU 编码四路彩色视频、无损保存两路深度，生成 LeRobot v3.0`;
+    case "mcap":
+      return `将把 ${String(props.fileCount)} 个文件交给工具，转换后剔除 ${String(props.excludedEpisodes.length)} 个 episode，产出清洗后的 LeRobot 数据集`;
+    default:
+      return `将只转换保留的 ${count} 个 Episode，视频不重新编码，产出清洗后的 LeRobot 数据集`;
+  }
+}
+
+function showSecondPassEstimate(props: Props): boolean {
+  return (
+    props.preview.report.source_format === "mcap" &&
+    (props.excludedFiles.length > 0 || props.excludedEpisodes.length > 0)
   );
 }
 

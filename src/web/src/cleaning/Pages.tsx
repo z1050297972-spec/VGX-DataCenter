@@ -63,7 +63,7 @@ export function CleaningReportPage(): ReactElement {
 
 function Report({ preview, jobId }: { preview: CleaningPreview; jobId: string }): ReactElement {
   const report = preview.report;
-  const native = report.source_format === "agibot_native";
+  const native = ["agibot_native", "pika_native"].includes(report.source_format);
   const [excludedFiles, setExcludedFiles] = useState(
     () =>
       new Set([

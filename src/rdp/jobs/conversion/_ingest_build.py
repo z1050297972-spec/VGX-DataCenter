@@ -73,6 +73,11 @@ def lineage(value: Conversion, facts: JsonObject, stamp: ActorStamp) -> LineageR
                 else {}
             ),
             **({"g2": json.dumps(receipt["g2"], ensure_ascii=False)} if "g2" in receipt else {}),
+            **(
+                {"pika": json.dumps(receipt["pika"], ensure_ascii=False)}
+                if "pika" in receipt
+                else {}
+            ),
             # 保留完整来源路径与剔除原因，兼容旧字段；血缘参数使用既有 JSON 文本编码。
             "conversion_inputs": json.dumps(receipt["inputs"], ensure_ascii=False),
             "tool_launcher_sha256": cast(str | None, tool.get("launcher_sha256")),

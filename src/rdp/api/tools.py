@@ -252,7 +252,7 @@ def _summary(item: RegisteredTool) -> ToolSummaryResponse:
         output_format=manifest.io.output_format if manifest else None,
         output_versions=manifest.io.output_versions if manifest else (),
         robot_models=tuple(manifest.models) if manifest else (),
-        cleaning_models=tuple(manifest.cleaning) if manifest else (),
+        cleaning_models=manifest.preview_models if manifest else (),
         preview_by_tool=manifest.command.preview is not None if manifest else False,
         default_space_ratio_percent=manifest.runtime.space_ratio_percent if manifest else 25,
         source_tree_sha256=manifest.program.tree_sha256 if manifest else None,

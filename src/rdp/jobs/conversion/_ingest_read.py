@@ -12,9 +12,11 @@ from rdp.infra.config import StorageRootConfig
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError
 from rdp.jobs.conversion._output_storage import record_root
+from rdp.jobs.conversion._pika_receipt import PIKA_CONVERT_TYPE
 from rdp.jobs.conversion._process import run_bounded
 from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.datasets.types import JsonObject
+from rdp.jobs.downloads._ingest_access import INGEST_IO_TIMEOUT_S
 from rdp.jobs.navwrite.errors import nav_external_error, nav_input_error
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.outcome import JobOutcome
@@ -88,6 +90,7 @@ def inspect(value: Conversion) -> JsonObject:
         and record.summary.outcome in (JobOutcome.SUCCEEDED, JobOutcome.SUCCEEDED_WITH_WARNINGS)
         and record.tool_exit_code == 0
     )
+    digest = _pika_digest(value)
     command = (
         sys.executable,
         "-m",
@@ -100,10 +103,52 @@ def inspect(value: Conversion) -> JsonObject:
     try:
         with TemporaryDirectory(prefix="rdp-conversion-check-") as scratch:
             stdout, stderr, code = run_bounded(
-                (*command, scratch, output_name(value) if valid else "out")
+                (
+                    *command,
+                    scratch,
+                    output_name(value) if valid else "out",
+                    *((digest,) if digest is not None else ()),
+                )
             )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise nav_external_error("CONVERSION_CHECK", "检查或回收进程超时") from error
     if code:
         raise nav_external_error("CONVERSION_CHECK", stderr.decode(errors="replace")[-4096:])
     return cast(JsonObject, json.loads(stdout))
+
+
+def _pika_digest(value: Conversion) -> str | None:
+    """仅历史非 Pika 作业可省略摘要；Pika 缺摘要传空串并由子进程拒绝。"""
+    if value.record.type_name != PIKA_CONVERT_TYPE:
+        return None
+    progress = value.record.progress
+    result = progress.conversion if progress is not None else None
+    return (result.receipt_sha256 or "") if result is not None else ""
+
+
+def move_pika(value: Conversion, target: str, move: JsonObject) -> bool:
+    """Pika 在隔离子进程复核后改名；其他工具返回 False 并走既有通道。"""
+    digest = _pika_digest(value)
+    if digest is None:
+        return False
+    if output_name(value) != "out":
+        raise nav_input_error("PIKA_INGEST", "Pika 产物必须位于本作业的 out")
+    command = (
+        sys.executable,
+        "-m",
+        "rdp.jobs.conversion._ingest_child",
+        "move-pika",
+        str(value.root.path),
+        str(value.record.job_id),
+        target,
+        digest,
+        str(move["dev"]),
+        str(move["ino"]),
+    )
+    try:
+        _, stderr, code = run_bounded(command, timeout_s=INGEST_IO_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise nav_external_error("PIKA_INGEST", "复核或改名失败或超时") from error
+    if code:
+        raise nav_external_error("PIKA_INGEST", stderr.decode(errors="replace")[-4096:])
+    return True

@@ -52,6 +52,6 @@ def test_mcap_worker_keeps_existing_preview_path(tmp_path: Path) -> None:
         assert report.source_format == "mcap"
         assert report.summary.files == report.summary.episodes == 1
         assert report.summary.reference_frames == report.summary.kept_frames == 120
-        assert report.rules.sync is not None
+        assert report.rules is not None and report.rules.sync is not None
         assert report.files[0].episode_id is None
         assert not case.cache.exists()
