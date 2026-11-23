@@ -11,6 +11,11 @@ import type { components } from "../api/schema";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
 import { G2Episodes } from "./_g2Episodes";
+import {
+  useWorkflowDestination,
+  WorkflowDestinationFields,
+  type WorkflowDestinationState,
+} from "./_workflowDestination";
 
 type Report = components["schemas"]["FrozenReport"];
 type Latest = components["schemas"]["G2Latest"];
@@ -86,10 +91,12 @@ function JobProgress({ id, job, title }: { id: string; job?: Job; title: string 
 
 function PreviewForm({
   dataset,
+  destination,
   submit,
   busy,
 }: {
   dataset: string;
+  destination: WorkflowDestinationState;
   submit: (o: Options) => void;
   busy: boolean;
 }) {
@@ -164,9 +171,15 @@ function PreviewForm({
         )}
         <Button
           type="primary"
-          disabled={!depth || busy || (partial && !keys.length)}
+          disabled={!depth || busy || (partial && !keys.length) || !destination.ready}
           onClick={() => {
-            if (depth) submit(partial ? { depth, task_keys: keys } : { depth });
+            if (!depth) return;
+            const body: Options = {
+              depth,
+              ...(partial ? { task_keys: keys } : {}),
+              ...(destination.outputRoot ? { output_root: destination.outputRoot } : {}),
+            };
+            submit(body);
           }}
         >
           生成整份预览
@@ -213,6 +226,7 @@ function Summary({
 function Review({
   report,
   locked,
+  destinationReady,
   onEdit,
   onConfirm,
   results,
@@ -220,6 +234,7 @@ function Review({
 }: {
   report: Report;
   locked: boolean;
+  destinationReady: boolean;
   onEdit: (edits: Edit[]) => void;
   onConfirm: () => void;
   results: ResultData[];
@@ -263,7 +278,11 @@ function Review({
           </>
         )}
         {!executable && <Alert title="没有可执行任务" type="warning" />}
-        <Button type="primary" disabled={!executable || locked || dirty} onClick={onConfirm}>
+        <Button
+          type="primary"
+          disabled={!executable || locked || dirty || !destinationReady}
+          onClick={onConfirm}
+        >
           确认整份报告
         </Button>
       </Space>
@@ -417,6 +436,18 @@ function ProgressList({
   );
 }
 
+function sampleG2Suffix(report?: Report): string {
+  const first = report?.tasks.find((t) => t.executable && t.proposed_dir);
+  if (!first?.proposed_dir) return "<任务名称>/<episode_id>/{data, meta, videos}";
+  const rawSub = first.subsets[0]?.relative_dir;
+  const sub = rawSub
+    ? rawSub.endsWith("/data") && rawSub !== "data"
+      ? rawSub.slice(0, -"/data".length)
+      : rawSub
+    : "<episode_id>";
+  return `${first.proposed_dir}/${sub}/{data, meta, videos}`;
+}
+
 function WorkflowBody({
   dataset,
   ids,
@@ -428,6 +459,7 @@ function WorkflowBody({
 }) {
   const client = useAccountClient();
   const state = useReport(ids);
+  const destination = useWorkflowDestination("agibot_world_2026");
   const preview = useMutation({
     mutationFn: async (body: Options) =>
       required(
@@ -443,12 +475,12 @@ function WorkflowBody({
   });
   const id = ids.preview_id ?? "";
   const confirm = useMutation({
-    mutationFn: async (digest: string) =>
+    mutationFn: async (body: components["schemas"]["Confirmation"]) =>
       required(
         (
           await client.POST("/api/agibot-workflows/previews/{preview_id}/confirm", {
             params: { path: { preview_id: id } },
-            body: { digest },
+            body,
             signal: AbortSignal.timeout(JOB_REQUEST_TIMEOUT_MS),
           })
         ).data,
@@ -490,8 +522,16 @@ function WorkflowBody({
   ];
   return (
     <Space orientation="vertical">
+      <Card title="输出位置">
+        <WorkflowDestinationFields
+          destination={destination}
+          disabled={preview.isPending || confirm.isPending}
+          sampleSuffix={sampleG2Suffix(revision)}
+        />
+      </Card>
       <PreviewForm
         dataset={dataset}
+        destination={destination}
         submit={(body) => {
           edit.reset();
           confirm.reset();
@@ -505,13 +545,18 @@ function WorkflowBody({
           key={revision.digest}
           report={revision}
           locked={locked}
+          destinationReady={destination.ready}
           running={!!state.executionId}
           results={state.results.data ?? []}
           onEdit={(edits) => {
             edit.mutate({ digest: revision.digest, edits });
           }}
           onConfirm={() => {
-            confirm.mutate(revision.digest);
+            confirm.mutate({
+              digest: revision.digest,
+              ...(destination.outputRoot ? { output_root: destination.outputRoot } : {}),
+              ...(destination.targetDir ? { target_dir: destination.targetDir } : {}),
+            });
           }}
         />
       ) : (

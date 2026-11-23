@@ -1,6 +1,7 @@
 """工作流作业参数及 Alpha 执行器；独立子作业只认整份确认事务写下的编号。"""
 
 import json
+import shutil
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -12,19 +13,26 @@ from sqlalchemy.orm import Session
 
 from rdp.accounts.types import Role
 from rdp.infra.db.connection import session_scope
-from rdp.infra.diagnostics import DefectError
+from rdp.infra.diagnostics import DefectError, InputError
 from rdp.jobs.agibot_alpha import _host
 from rdp.jobs.agibot_alpha.worker import preview_alpha
 from rdp.jobs.agibot_workflow import _identity, _publication, _record
-from rdp.jobs.agibot_workflow.edits import EditIntervalsBody, TaskSelection, refreeze_intervals
+from rdp.jobs.agibot_workflow.edits import (
+    EditIntervalsBody,
+    TargetDir,
+    TaskSelection,
+    refreeze_intervals,
+)
 from rdp.jobs.agibot_workflow.freeze import ReportRef, revalidate_report
 from rdp.jobs.agibot_workflow.report import DepthPolicy, TaskPlan, WorkflowReport
 from rdp.jobs.cleaning.records import CleaningPreviewRow
 from rdp.jobs.conversion._output_storage import select_root
 from rdp.jobs.conversion.job import ConversionDependencies
+from rdp.jobs.errors import JobCancelledError
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite.errors import nav_conflict_error
-from rdp.jobs.registry import JobDefinition
+from rdp.jobs.registry import JobDefinition, StorageUse
+from rdp.jobs.storage import check_storage_before_job
 from rdp.jobs.types import ConversionResult, JobProgress, RecoveryMode
 
 
@@ -35,18 +43,21 @@ class _Parameters(BaseModel):
 
 
 class Preview(_Parameters):
-    """整份预览只有登记标识与显式深度。"""
+    """整份预览只有登记标识、显式深度及可选暂存根。"""
 
     dataset_id: str = Field(min_length=1)
     depth: DepthPolicy
     task_ids: TaskSelection | None = None
+    output_root: str | None = Field(default=None, min_length=1)
 
 
 class Confirm(_Parameters):
-    """无任务清单和源路径的确认引用。"""
+    """无任务清单和源路径的确认引用，可附带输出根和目标目录。"""
 
     preview_job_id: int = Field(ge=1)
     report_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    output_root: str | None = Field(default=None, min_length=1)
+    target_dir: TargetDir | None = None
 
 
 class Edit(EditIntervalsBody):
@@ -61,7 +72,7 @@ class Child(Confirm):
     dataset_id: str
     task_id: str
     dataset_name: str
-    output_root: str
+    target_subdir: str | None = None
     output_format: Literal["v2.1"] = "v2.1"
 
 
@@ -77,7 +88,11 @@ def _execute(deps: ConversionDependencies | None, context: ExecutionContext) -> 
     if isinstance(p, Preview):
         with session_scope(deps.engine, read_only=True) as session:
             scope = _identity.scope(session, p.dataset_id, deps, p.task_ids)
-        preview_alpha(deps, context, scope, p.depth, p.task_ids)
+        try:
+            preview_alpha(deps, context, scope, p.depth, p.task_ids)
+        except JobCancelledError:
+            _cleanup_cancelled_preview(deps, context.job_id, p.output_root)
+            raise
     elif isinstance(p, Edit):
         refreeze_intervals(deps, context, ReportRef(p.preview_job_id, p.report_sha256), p.edits)
     elif isinstance(p, Child):
@@ -93,7 +108,7 @@ def _execute(deps: ConversionDependencies | None, context: ExecutionContext) -> 
                 deps, context, report.source, report.depth, _identity.base(deps, ref.preview_job_id)
             )
         )
-        execute_confirmed(deps, context, ref)
+        execute_confirmed(deps, context, ref, output_root=p.output_root, target_dir=p.target_dir)
     else:
         raise DefectError()
 
@@ -118,7 +133,25 @@ def definitions(deps: ConversionDependencies | None) -> tuple[JobDefinition, ...
     )
 
 
-def enqueue(session: Session, run: _host.Run, ref: ReportRef, report: WorkflowReport) -> None:
+def _cleanup_cancelled_preview(
+    deps: ConversionDependencies, preview_job_id: int, output_root: str | None
+) -> None:
+    """取消 Alpha 预览时清理已解压的中间工作区，避免残留半成品。"""
+    try:
+        stage = _identity.base(deps, preview_job_id, output_root)
+        if stage.exists() and not stage.is_symlink() and stage.resolve() == stage:
+            shutil.rmtree(stage)
+    except (OSError, InputError):
+        pass
+
+
+def enqueue(
+    session: Session,
+    run: _host.Run,
+    ref: ReportRef,
+    report: WorkflowReport,
+    destination: tuple[str | None, str | None] = (None, None),
+) -> None:
     """在确认成功事务内记录子作业及其授权，取消、回滚均不会启动部分批次。"""
     from rdp.jobs._followups import enqueue_system
 
@@ -130,7 +163,9 @@ def enqueue(session: Session, run: _host.Run, ref: ReportRef, report: WorkflowRe
     if "children" in row.report:
         return
     definition = definitions(run.deps)[-1]
-    root = select_root(run.deps.roots, None)
+    output_root, target_dir = destination
+    root = select_root(run.deps.roots, output_root)
+    parent = target_dir or "转换"
     children: dict[str, int] = {}
     for task in report.tasks:
         if task.task_id in report.executable_ids:
@@ -140,6 +175,7 @@ def enqueue(session: Session, run: _host.Run, ref: ReportRef, report: WorkflowRe
                 "task_id": task.task_id,
                 "dataset_name": task.output_dir,
                 "output_root": root.name,
+                "target_subdir": f"{parent}/{task.output_dir}",
                 "output_format": "v2.1",
             }
             children[task.task_id] = enqueue_system(
@@ -167,7 +203,13 @@ def _child(deps: ConversionDependencies, ctx: ExecutionContext, p: Child) -> Non
     _host.check_storage(run)
     report = revalidate_report(deps, ref, report.source, "execute")
     task = next(t for t in report.tasks if t.task_id == p.task_id)
-    root = select_root(deps.roots, None)
+    root = select_root(deps.roots, p.output_root)
+    if deps.storage is not None:
+        check_storage_before_job(
+            (StorageUse(root.name, True),),
+            checker=deps.storage,
+            checkpoint=ctx.reporter.check_cancelled,
+        )
     if (p.dataset_name, p.dataset_id, p.output_root) != (
         task.output_dir,
         report.source.dataset_id,

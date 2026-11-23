@@ -12,7 +12,9 @@ from rdp.jobs.agibot_g2 import _scope
 from rdp.jobs.agibot_g2._io import diagnostic, reader
 from rdp.jobs.agibot_g2.evidence import RegisteredSource, ToolIdentity, Workspace
 from rdp.jobs.agibot_g2.report import Depth
+from rdp.jobs.conversion._output_storage import select_root
 from rdp.jobs.conversion.job import ConversionDependencies
+from rdp.jobs.models import JobRow
 from rdp.jobs.registry import StorageUse
 from rdp.jobs.storage import check_storage_before_job
 from rdp.tools.registry import load_tool_registry
@@ -112,6 +114,14 @@ def recipe(deps: ConversionDependencies) -> tuple[str, ToolIdentity]:
     )
 
 
+def preview_output_root(deps: ConversionDependencies, preview_id: int) -> str | None:
+    """从原预览作业参数读取其暂存所在存储根名；旧记录未填时返回 None。"""
+    with session_scope(deps.engine, read_only=True) as session:
+        row = session.get(JobRow, preview_id)
+        raw_root = row.parameters.get("output_root") if row is not None else None
+        return raw_root if isinstance(raw_root, str) and raw_root else None
+
+
 def workspace(
     deps: ConversionDependencies,
     src: tuple[RegisteredSource, ...],
@@ -120,10 +130,9 @@ def workspace(
     checkpoint: Callable[[], None],
 ) -> Workspace:
     """验证真实挂载许可后才定位暂存；不在源根中建立可写子树。"""
-    writable = [r for r in deps.roots if r.writable]
-    if len(writable) != 1 or deps.storage is None:
+    if deps.storage is None:
         raise InputError((diagnostic("无法唯一确定经挂载检查的可写根"),))
-    root = writable[0]
+    root = select_root(deps.roots, preview_output_root(deps, key))
     used = {s.storage_root for s in src} | {root.name}
     check_storage_before_job(
         tuple(StorageUse(r.name, r.writable) for r in deps.roots if r.name in used),

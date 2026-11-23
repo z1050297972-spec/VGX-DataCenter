@@ -5,7 +5,10 @@
 
 import gzip
 import json
+import logging
+import shutil
 from functools import partial
+from pathlib import Path
 from typing import cast
 
 from rdp.accounts.types import Role
@@ -31,6 +34,8 @@ from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.records import find_job
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import JobProgress, JobState, RecoveryMode
+
+logger = logging.getLogger(__name__)
 
 
 def _execute_check(deps: NavWriteDependencies | None, context: ExecutionContext) -> None:
@@ -179,6 +184,85 @@ def _apply_plan(
         _rollback_move(deps, context.job_id, (value.root, stage, target), marker)
         raise
     marker.unlink()
+    _cleanup_intermediate(deps, value)
+
+
+def _remove_staging_dir(root_path: Path, parent_rel: str, leaf: str) -> None:
+    """只删除可写存储根内固定暂存层级下的普通数字目录，绝不跟随软链接或影响正式产物。"""
+    if not leaf.isdigit():
+        return
+    parent = root_path / parent_rel
+    target = parent / leaf
+    try:
+        if not target.exists() or target.is_symlink() or target.resolve() != target:
+            return
+        if target.parent != parent:
+            return
+        shutil.rmtree(target)
+    except OSError as error:
+        logger.warning("入库后清理暂存目录失败 path=%s error=%s", target, error)
+
+
+def _preview_root_path(deps: NavWriteDependencies, preview_job_id: int, fallback: Path) -> Path:
+    """按预览作业记录的 output_root 定位预览工作区所在存储根。"""
+    from rdp.jobs.conversion._output_storage import select_root
+    from rdp.jobs.models import JobRow
+
+    with session_scope(deps.rescan.engine, read_only=True) as session:
+        row = session.get(JobRow, preview_job_id)
+        raw_root = row.parameters.get("output_root") if row is not None else None
+    if isinstance(raw_root, str) and raw_root:
+        try:
+            return select_root(deps.rescan.roots, raw_root).path
+        except Exception:
+            return fallback
+    return fallback
+
+
+def _cleanup_intermediate(deps: NavWriteDependencies, value: _ingest_read.Conversion) -> None:
+    """AgiBot 工作流入库成功后清理本任务转换暂存；整批可执行任务均入库后再清理预览中间目录。"""
+    kind = value.record.type_name
+    if kind not in ("convert_agibot_workflow_task", "agibot_g2_task"):
+        # 非 AgiBot 托管转换（如 MCAP 清洗入库）保留原暂存目录，不破坏既有契约。
+        return
+    _remove_staging_dir(value.root.path, "暂存/转换", str(value.record.job_id))
+    if kind == "convert_agibot_workflow_task":
+        from rdp.jobs.agibot_workflow import _record
+        from rdp.jobs.agibot_workflow.tasks import task_status
+
+        preview_id = int(str(value.record.parameters["preview_job_id"]))
+        current_task = str(value.record.parameters["task_id"])
+        with session_scope(deps.rescan.engine, read_only=True) as session:
+            report, _ = _record.read(session, preview_id)
+            children = _record.children(session, preview_id)
+            all_done = bool(report.executable_ids) and all(
+                tid == current_task
+                or (
+                    tid in children
+                    and task_status(session, report, tid, children[tid]).status == "ingested"
+                )
+                for tid in report.executable_ids
+            )
+        if all_done:
+            root_path = _preview_root_path(deps, preview_id, value.root.path)
+            _remove_staging_dir(root_path, "暂存/工作流", str(preview_id))
+    elif kind == "agibot_g2_task":
+        from rdp.jobs.agibot_g2 import _store
+
+        preview_id = int(str(value.record.parameters["preview_id"]))
+        with session_scope(deps.rescan.engine, read_only=True) as session:
+            item = _store.row(session, preview_id)
+            frozen = _store.evidence(item)
+            children = _store.children(item)
+            executable = [t.task_key for t in frozen.report.tasks if t.executable]
+            all_done = bool(executable) and all(
+                children.get(key) == value.record.job_id
+                or (key in children and f"dataset-{children[key]}" in item.report)
+                for key in executable
+            )
+        if all_done:
+            root_path = _preview_root_path(deps, preview_id, value.root.path)
+            _remove_staging_dir(root_path, "暂存/G2", str(preview_id))
 
 
 def build_ingest_definitions(
@@ -234,9 +318,13 @@ def _guard_workflow(
     from rdp.jobs.agibot_workflow.tasks import handoff_task_ingest
 
     p = value.record.parameters
-    if parameters.dataset_name != p["dataset_name"] or parameters.target_subdir != "转换/" + str(
-        p["dataset_name"]
-    ):
+    raw_subdir = p.get("target_subdir")
+    expected_subdir = (
+        raw_subdir
+        if isinstance(raw_subdir, str) and raw_subdir
+        else "转换/" + str(p["dataset_name"])
+    )
+    if parameters.dataset_name != p["dataset_name"] or parameters.target_subdir != expected_subdir:
         raise nav_input_error("ALPHA_HANDOFF", "目标与冻结拟名不一致")
     handoff_task_ingest(
         deps,

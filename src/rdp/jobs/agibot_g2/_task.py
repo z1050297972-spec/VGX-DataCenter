@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from rdp.accounts.types import Role
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import ConflictError, DefectError, DiagnosticCategory, InputError
-from rdp.jobs.agibot_g2 import _freeze, _runtime, _store
+from rdp.jobs.agibot_g2 import _freeze, _runtime, _scope, _store
 from rdp.jobs.agibot_g2._inputs import snapshot
 from rdp.jobs.agibot_g2._io import diagnostic, metadata, reader
 from rdp.jobs.agibot_g2._plans import comparison_plan
@@ -86,10 +86,11 @@ def _clean(task: TaskPlan, frozen: FrozenEvidence, work: Workspace, slot: Path) 
     tool = dict(frozen.tools)[task.task_key]
     stage = Stage(private, tool, partial(adapter_command, workspace=private, tool=tool))
     sources = {s.relative_dir: s for s in frozen.subsets if s.task_key == task.task_key}
+    out_dirs = _scope.output_subset_dirs(tuple(s.relative_dir for s in task.subsets))
     for sub in task.subsets:
         source = sources[sub.relative_dir]
         archive = _freeze.folder(work, task.task_key, sub.relative_dir)
-        dest = slot / "out" / sub.relative_dir
+        dest = slot / "out" / out_dirs[sub.relative_dir]
         dest.parent.mkdir(parents=True, exist_ok=True)
         report = _freeze.verify_file(archive, source)
         if (
@@ -134,7 +135,8 @@ def _overall(checks: tuple[tuple[str, CheckReport], ...]) -> CheckReport:
 def _facts(frozen: FrozenEvidence, task: TaskPlan, output: Path, report: CheckReport) -> JsonObject:
     """血缘引用准确的子集及逐集原帧映射；规模从实际产物汇总。"""
     tool = dict(frozen.tools)[task.task_key]
-    metas = [metadata(output / s.relative_dir / "meta/info.json") for s in task.subsets]
+    out_dirs = _scope.output_subset_dirs(tuple(s.relative_dir for s in task.subsets))
+    metas = [metadata(output / out_dirs[s.relative_dir] / "meta/info.json") for s in task.subsets]
     meta = metas[0].copy()
     for k in ("total_frames", "total_episodes"):
         meta[k] = sum(int(str(m[k])) for m in metas)
@@ -237,10 +239,16 @@ def _finish(
 ) -> None:
     """落盘四层报告，准备同根无覆盖移动；警告只生成人工确认预览。"""
     frozen, task = plan
+    job_params = ctx.parameters
+    target_subdir = (
+        job_params.target_subdir
+        if isinstance(job_params, TaskJob) and job_params.target_subdir
+        else f"转换/{task.proposed_dir}"
+    )
     params = ConversionIngestParameters(
         conversion_job_id=ctx.job_id,
         dataset_name=task.proposed_dir,
-        target_subdir=f"转换/{task.proposed_dir}",
+        target_subdir=target_subdir,
         automatic=True,
     )
     output = value.root.path / "暂存/转换" / str(ctx.job_id) / "out"

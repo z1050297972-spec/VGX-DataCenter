@@ -59,3 +59,19 @@ def key(relative: PurePosixPath | None) -> str | None:
         except ValueError:
             pass
     return None
+
+
+def output_subset_dir(relative_dir: str) -> str:
+    """去掉归档解压多出的尾部 /data 目录层，让子集直接存放 data/meta/videos。"""
+    path = PurePosixPath(relative_dir)
+    if len(path.parts) >= 2 and path.name == "data":
+        return path.parent.as_posix()
+    return path.as_posix()
+
+
+def output_subset_dirs(relative_dirs: tuple[str, ...]) -> dict[str, str]:
+    """为同一任务下全部子集计算无冲突的输出相对目录；若去尾后重名则回退原层级。"""
+    flattened = {item: output_subset_dir(item) for item in relative_dirs}
+    if len(set(flattened.values())) != len(relative_dirs):
+        return {item: item for item in relative_dirs}
+    return flattened

@@ -5526,15 +5526,20 @@ export interface components {
         };
         /**
          * ConfirmBody
-         * @description 确认路径标识服务端预览作业，正文只接受用户实际看到的摘要。
+         * @description 确认路径标识服务端预览作业，正文只接受用户实际看到的摘要与目标落点。
          *
          *     Attributes:
          *         model_config: 拒绝包括自造报告或部分选择在内的额外参数。
          *         report_sha256: 整份报告的 64 位小写十六进制 SHA-256。
+         *         output_root: 可选输出可写存储根名称；省略时沿用默认可写根。
+         *         target_dir: 可选目标根目录（所选存储根内相对路径），默认「转换」。
          */
         ConfirmBody: {
+            /** Output Root */
+            output_root?: string | null;
             /** Report Sha256 */
             report_sha256: string;
+            target_dir?: components["schemas"]["TargetDir"] | null;
         };
         /**
          * ConfirmCreationRequest
@@ -5560,9 +5565,14 @@ export interface components {
          *
          *     Attributes:
          *         digest: 页面实际读到的服务端报告 SHA-256；须与路径上的预览编号配对。
+         *         output_root: 可选输出可写存储根名称；省略时沿用默认可写根。
+         *         target_dir: 可选目标根目录（所选存储根内相对路径），默认「转换」。
          */
         Confirmation: {
             digest: components["schemas"]["Digest"];
+            /** Output Root */
+            output_root?: string | null;
+            target_dir?: components["schemas"]["TargetDir"] | null;
         };
         /**
          * ConversionDestinationResponse
@@ -7080,6 +7090,9 @@ export interface components {
             digest: components["schemas"]["Digest"];
             /** Edits */
             edits: components["schemas"]["G2EpisodeIntervalEdit"][];
+            /** Output Root */
+            output_root?: string | null;
+            target_dir?: components["schemas"]["TargetDir"] | null;
         };
         /**
          * G2Latest
@@ -8340,9 +8353,12 @@ export interface components {
          *         model_config: 严格校验，禁用额外字段和原地修改。
          *         task_ids: 省略或 null 表示全量，否则为非空且无重复的十进制任务号数组。
          *         depth: 必填 keep 或 remove；未选、null 或其他字符串均拒绝。
+         *         output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。
          */
         PreviewBody: {
             depth: components["schemas"]["DepthPolicy"];
+            /** Output Root */
+            output_root?: string | null;
             task_ids?: components["schemas"]["TaskSelection"] | null;
         };
         /**
@@ -8373,9 +8389,12 @@ export interface components {
          *     Attributes:
          *         depth: 必填的保留或去除策略。
          *         task_keys: 非空且无重复的登记任务相对路径；None 表示全量。
+         *         output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。
          */
         PreviewOptions: {
             depth: components["schemas"]["Depth"];
+            /** Output Root */
+            output_root?: string | null;
             task_keys?: components["schemas"]["TaskKeys"] | null;
         };
         /**
@@ -9262,6 +9281,7 @@ export interface components {
             /** Source Ids */
             source_ids: string[];
         };
+        TargetDir: string;
         TaskId: string;
         TaskKeys: string[];
         /**

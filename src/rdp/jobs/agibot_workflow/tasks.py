@@ -14,7 +14,7 @@ from rdp.jobs.agibot_alpha import _host
 from rdp.jobs.agibot_workflow import _identity, _jobs, _publication, _record
 from rdp.jobs.agibot_workflow.freeze import ReportRef, revalidate_report
 from rdp.jobs.agibot_workflow.report import WorkflowReport
-from rdp.jobs.conversion._output_storage import record_root
+from rdp.jobs.conversion._output_storage import record_root, select_root
 from rdp.jobs.conversion.check_models import CheckReport
 from rdp.jobs.conversion.ingest_models import APPLY_TYPE, CHECK_TYPE
 from rdp.jobs.conversion.job import ConversionDependencies
@@ -25,6 +25,8 @@ from rdp.jobs.navwrite.errors import nav_conflict_error
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.records import find_job
+from rdp.jobs.registry import StorageUse
+from rdp.jobs.storage import check_storage_before_job
 from rdp.jobs.types import JobProgress
 
 
@@ -54,7 +56,11 @@ class TaskOutcome:
 
 
 def execute_confirmed(
-    deps: ConversionDependencies, context: ExecutionContext, ref: ReportRef
+    deps: ConversionDependencies,
+    context: ExecutionContext,
+    ref: ReportRef,
+    output_root: str | None = None,
+    target_dir: str | None = None,
 ) -> tuple[TaskOutcome, ...]:
     """在 worker 内执行整份有效确认，按任务隔离转换、检查、入库与失败证据。
 
@@ -62,6 +68,8 @@ def execute_confirmed(
         deps: worker 专有的登记、引擎与存储根访问器。
         context: 当前 worker 作业、取消、日志与受控导航写入能力。
         ref: 服务端已确认引用；必须先通过执行关口的整份身份复核。
+        output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。
+        target_dir: 可选目标根目录（所选存储根内相对路径）；省略时默认「转换」。
 
     Returns:
         按报告顺序的一任务一结果；阻断不启动，单任务失败不阻止兄弟任务。
@@ -81,6 +89,13 @@ def execute_confirmed(
     with session_scope(deps.engine, read_only=True) as session:
         previous, _ = _record.read(session, ref.preview_job_id)
     report = revalidate_report(deps, ref, previous.source, "confirm")
+    selected = select_root(deps.roots, output_root)
+    if deps.storage is not None:
+        check_storage_before_job(
+            (StorageUse(selected.name, True),),
+            checker=deps.storage,
+            checkpoint=context.reporter.check_cancelled,
+        )
     run = _host.Run(
         deps, context, report.source, report.depth, _identity.base(deps, ref.preview_job_id)
     )
@@ -90,7 +105,15 @@ def execute_confirmed(
             problem = nav_conflict_error("ALPHA_CONFIRM", "已存在其他摘要的确认")
             raise problem
         (run.base / f"confirm-{ref.report_sha256}.pending").write_text(ref.report_sha256)
-    context.save_on_success(partial(_jobs.enqueue, run=run, ref=ref, report=report))
+    context.save_on_success(
+        partial(
+            _jobs.enqueue,
+            run=run,
+            ref=ref,
+            report=report,
+            destination=(output_root, target_dir),
+        )
+    )
     return tuple(
         TaskOutcome(
             t.task_id,
@@ -156,14 +179,14 @@ def _guard(deps: NavWriteDependencies, ref: ReportRef, task: str, job_id: int) -
         ):
             raise ValueError("转换未成功收尾")
         result = job.progress.conversion
+        outcome = task_status(session, report, task, job_id)
+        if outcome.status == "ingested":
+            return outcome
         output = record_root(deps.rescan.roots, job).path / "暂存/转换" / str(job_id) / "out"
         path = output.parent / "转换回执.json"
         if _identity.file_digest(path) != result.receipt_sha256:
             raise ValueError("转换回执已变化")
         receipt = json.loads(path.read_bytes())["workflow"]
-        outcome = task_status(session, report, task, job_id)
-        if outcome.status == "ingested":
-            return outcome
     if (
         receipt["product_sha256"]
         != _identity.manifest({"out": output}, legacy=report.manifest_version == 1)[0]

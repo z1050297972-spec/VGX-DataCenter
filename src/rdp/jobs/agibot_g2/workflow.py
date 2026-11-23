@@ -1,5 +1,6 @@
 """G2 真实报告和独立任务调度契约；沿用现有作业、检查、警告确认与 worker 入库能力。"""
 
+import shutil
 from functools import partial
 
 from sqlalchemy.orm import Session
@@ -27,10 +28,13 @@ from rdp.jobs.agibot_g2.report import (
     TaskResult,
 )
 from rdp.jobs.agibot_g2.validation import revalidate
+from rdp.jobs.conversion._output_storage import select_root
 from rdp.jobs.conversion.job import ConversionDependencies
+from rdp.jobs.errors import JobCancelledError
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
-from rdp.jobs.registry import JobDefinition
+from rdp.jobs.registry import JobDefinition, StorageUse
+from rdp.jobs.storage import check_storage_before_job
 from rdp.jobs.types import RecoveryMode
 
 
@@ -51,6 +55,7 @@ def preview(context: ExecutionContext, deps: ConversionDependencies) -> FrozenEv
         InputError: 输入未登记、不能唯一匹配 agibot2lerobot-2026 或没有可用配置/存储边界。
         ConflictError: 准备期间文件集合、工具或配置变化，不能冻结。
         ExternalError: 无法安全运行沙箱或保存整份证据。
+        JobCancelledError: 预览被取消；清理已解压中间暂存后原样传播。
 
     Side Effects:
         写作业进度、独立暂存与服务端报告；按子集隔离六路 PNG，验证六路实际帧、尺寸/字节预算，
@@ -64,6 +69,9 @@ def preview(context: ExecutionContext, deps: ConversionDependencies) -> FrozenEv
         raise InputError((diagnostic("不是受管预览参数"),))
     try:
         frozen, images, tool = _build.build(context, deps, context.parameters)
+    except JobCancelledError:
+        _cleanup_cancelled_preview(deps, context.job_id, context.parameters.output_root)
+        raise
     except (OSError, ValueError, KeyError) as error:
         raise InputError((diagnostic(f"无法生成预览：{error}"),)) from error
     write = partial(
@@ -106,6 +114,13 @@ def confirm_report(
         _store.validate(item, intent.digest)
         value = _store.evidence(item)
     _recheck(context, value, deps, intent)
+    selected = select_root(deps.roots, intent.output_root)
+    if deps.storage is not None:
+        check_storage_before_job(
+            (StorageUse(selected.name, True),),
+            checker=deps.storage,
+            checkpoint=context.reporter.check_cancelled,
+        )
 
     def authorize(session: Session) -> None:
         item = _store.row(session, params.preview_id)
@@ -158,7 +173,8 @@ def execute_confirmed(
     _recheck(context, value, deps, params)
     blocked = tuple(_store.blocked(t) for t in value.report.tasks if not t.executable)
     definition = _task.definition(deps, ingest)
-    (root,) = (r.name for r in deps.roots if r.writable)
+    root = select_root(deps.roots, params.output_root).name
+    parent = params.target_dir or "转换"
 
     def dispatch(session: Session) -> None:
         item = _store.row(session, params.preview_id)
@@ -166,10 +182,11 @@ def execute_confirmed(
         for task in value.report.tasks:
             if task.executable:
                 payload = TaskJob(
-                    **params.model_dump(),
+                    **params.model_dump(exclude={"output_root"}),
                     dataset_id=value.report.dataset_id,
                     task_key=task.task_key,
                     output_root=root,
+                    target_subdir=f"{parent}/{task.proposed_dir}",
                 )
                 record = enqueue_followup(
                     session, definition, payload.model_dump(mode="json"), context.clock.now()
@@ -223,7 +240,12 @@ def _definitions(
     def run_confirm(ctx: ExecutionContext) -> None:
         if deps is None:
             raise DefectError()
-        confirm_report(ctx, Confirmation(digest=_report_job(ctx).digest), deps)
+        job = _report_job(ctx)
+        confirm_report(
+            ctx,
+            Confirmation(digest=job.digest, output_root=job.output_root, target_dir=job.target_dir),
+            deps,
+        )
 
     def run_execute(ctx: ExecutionContext) -> None:
         if deps is None or ingest is None:
@@ -277,6 +299,19 @@ def _report_job(context: ExecutionContext) -> ReportJob:
     if not isinstance(context.parameters, ReportJob):
         raise DefectError()
     return context.parameters
+
+
+def _cleanup_cancelled_preview(
+    deps: ConversionDependencies, preview_id: int, output_root: str | None
+) -> None:
+    """取消预览时清理本次已解压的中间暂存目录，不遗留半成品。"""
+    try:
+        root = select_root(deps.roots, output_root)
+        stage = root.path / "暂存/G2" / str(preview_id)
+        if stage.exists() and not stage.is_symlink() and stage.resolve() == stage:
+            shutil.rmtree(stage)
+    except (OSError, InputError):
+        pass
 
 
 def _recheck(

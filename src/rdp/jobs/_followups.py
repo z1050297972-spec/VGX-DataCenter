@@ -38,9 +38,15 @@ def submit_followup(
         name = CHECK_TYPE
         parameters: dict[str, object] = {"conversion_job_id": record.job_id, "automatic": True}
         if record.type_name == "convert_agibot_workflow_task":
+            raw_subdir = record.parameters.get("target_subdir")
+            target_subdir = (
+                raw_subdir
+                if isinstance(raw_subdir, str) and raw_subdir
+                else "转换/" + str(record.parameters["dataset_name"])
+            )
             parameters.update(
                 dataset_name=record.parameters["dataset_name"],
-                target_subdir="转换/" + str(record.parameters["dataset_name"]),
+                target_subdir=target_subdir,
             )
     elif (
         record.type_name in (CHECK_TYPE, "agibot_g2_task")

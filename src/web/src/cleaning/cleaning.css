@@ -52,3 +52,16 @@
   background: var(--rdp-subtle);
   color: var(--rdp-muted);
 }
+
+/* 存储根与目标路径输入区占满抽屉宽度，选择器与路径框保持可读下限。 */
+.workflow-destination {
+  width: 100%;
+}
+
+.workflow-destination-select {
+  min-width: 16rem;
+}
+
+.workflow-destination-input {
+  min-width: 18rem;
+}

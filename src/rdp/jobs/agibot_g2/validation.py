@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from rdp.infra.diagnostics import ConflictError, DiagnosticCategory, ExternalError, InputError
-from rdp.jobs.agibot_g2 import _freeze
+from rdp.jobs.agibot_g2 import _freeze, _scope
 from rdp.jobs.agibot_g2._annotations import FrameMap, rebuild
 from rdp.jobs.agibot_g2._inputs import snapshot
 from rdp.jobs.agibot_g2._io import diagnostic, metadata
@@ -150,7 +150,8 @@ def validate_task_output(
     """
     materials = {s.relative_dir: s for s in frozen.subsets if s.task_key == task.task_key}
     inputs = tuple(s.root for s in materials.values())
-    planned = {s.relative_dir for s in task.subsets}
+    out_dirs = _scope.output_subset_dirs(tuple(s.relative_dir for s in task.subsets))
+    planned = set(out_dirs)
     actual = {
         str(Path(f.relative).parent.parent)
         for f in snapshot(output)
@@ -159,7 +160,7 @@ def validate_task_output(
     if (
         not task.executable
         or task not in frozen.report.tasks
-        or actual != planned
+        or actual != set(out_dirs.values())
         or set(materials) != planned
     ):
         raise InputError((diagnostic("任务或子集集合不完整"),))
@@ -169,7 +170,7 @@ def validate_task_output(
         work = Workspace(int(frozen.report.preview_id), Path(temp), (*inputs, output), task.depth)
         stage = Stage(work, tool, partial(adapter_command, workspace=work, tool=tool))
         for sub in task.subsets:
-            src, dst = materials[sub.relative_dir], output / sub.relative_dir
+            src, dst = materials[sub.relative_dir], output / out_dirs[sub.relative_dir]
             for i, plan in enumerate(sub.episodes):
                 _check_annotations(EpisodeOutput(src, dst, i, plan))
             try:

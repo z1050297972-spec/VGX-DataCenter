@@ -8,13 +8,19 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from download_ingest_support import COMMIT, PREVIEW_ID, build, ingest_case, save
-from nav_manifest import FakeNavigation
-from navwrite_support import tree_state
 
 from rdp.infra.diagnostics import InputError
 from rdp.jobs.navwrite.create_models import INFORMATION_FIELD_NAMES
 from rdp.jobs.navwrite.jobs import NavApplyParameters
+from tests.jobs.downloads.download_ingest_support import (
+    COMMIT,
+    PREVIEW_ID,
+    build,
+    ingest_case,
+    save,
+)
+from tests.navwrite.navwrite_support import tree_state
+from tests.support.nav_manifest import FakeNavigation
 
 
 @pytest.mark.parametrize("failure", ["missing", "size", "not_lerobot", "occupied"])

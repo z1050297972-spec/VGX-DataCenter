@@ -174,6 +174,7 @@ it("G1：必须明确深度，提交只含 keep/remove", async () => {
     });
     expect(await page.requests.find((r) => r.method === "POST")?.json()).toEqual({
       depth: "remove",
+      output_root: "nas_platform",
     });
   } finally {
     page.close();
@@ -241,11 +242,21 @@ it("G11/G12：确认只发摘要，独立显示任务的四种结果", async () 
   try {
     await start();
     await screen.findByText("task_1 → 搬运");
+    // 验证最终路径预览去掉了多余的 /data，并支持确认前自定义目标路径。
+    expect(screen.getByText(/\/mnt\/nas_platform\/agibot_world_2026\/搬运\/sub\//)).toBeTruthy();
+    const targetInput = screen.getByLabelText("目标路径");
+    fireEvent.change(targetInput, { target: { value: "../escape" } });
+    expect(screen.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
+    fireEvent.change(targetInput, { target: { value: "agibot_world_2026" } });
     fireEvent.click(screen.getByRole("button", { name: "确认整份报告" }));
     expect(await screen.findByText("任务3：已入库")).toBeTruthy();
     for (const text of ["任务0：预览阻断", "任务1：执行失败", "任务2：等待入库警告确认"])
       expect(screen.getByText(text)).toBeTruthy();
-    expect(await page.requests.find((r) => r.url.endsWith("/confirm"))?.json()).toEqual({ digest });
+    expect(await page.requests.find((r) => r.url.endsWith("/confirm"))?.json()).toEqual({
+      digest,
+      output_root: "nas_platform",
+      target_dir: "agibot_world_2026",
+    });
     expect(page.requests.some((r) => r.url.endsWith("/conversion-ingest"))).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "确认检查警告并入库" }));
     expect(await screen.findByRole("link", { name: "查看入库作业" })).toHaveProperty(
@@ -277,6 +288,7 @@ it("指定任务时必须选择登记任务，提交包含 task_keys", async () 
     expect(await page.requests.find((r) => r.method === "POST")?.json()).toEqual({
       depth: "remove",
       task_keys: ["task_1"],
+      output_root: "nas_platform",
     });
   } finally {
     page.close();
@@ -347,6 +359,8 @@ it("从最近预览恢复，编辑与重新冻结期间禁确认，确认使用�
     });
     expect(await page.requests.find((r) => r.url.endsWith("/confirm"))?.json()).toEqual({
       digest: revision,
+      output_root: "nas_platform",
+      target_dir: "agibot_world_2026",
     });
   } finally {
     page.close();

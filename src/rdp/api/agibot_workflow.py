@@ -19,7 +19,7 @@ from rdp.api.jobs import JobContext
 from rdp.infra.db.connection import session_scope
 from rdp.infra.db.validation import invalid_field
 from rdp.jobs.agibot_workflow import _record
-from rdp.jobs.agibot_workflow.edits import EditIntervalsBody, TaskSelection
+from rdp.jobs.agibot_workflow.edits import EditIntervalsBody, TargetDir, TaskSelection
 from rdp.jobs.agibot_workflow.report import DepthPolicy, WorkflowReport
 from rdp.jobs.agibot_workflow.tasks import TaskOutcome, task_status
 from rdp.jobs.datasets.models import DatasetRow, DocumentRow, SourceRow
@@ -43,23 +43,29 @@ class PreviewBody(BaseModel):
         model_config: 严格校验，禁用额外字段和原地修改。
         task_ids: 省略或 null 表示全量，否则为非空且无重复的十进制任务号数组。
         depth: 必填 keep 或 remove；未选、null 或其他字符串均拒绝。
+        output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。
     """
 
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
     depth: DepthPolicy
     task_ids: TaskSelection | None = None
+    output_root: str | None = Field(default=None, min_length=1)
 
 
 class ConfirmBody(BaseModel):
-    """确认路径标识服务端预览作业，正文只接受用户实际看到的摘要。
+    """确认路径标识服务端预览作业，正文只接受用户实际看到的摘要与目标落点。
 
     Attributes:
         model_config: 拒绝包括自造报告或部分选择在内的额外参数。
         report_sha256: 整份报告的 64 位小写十六进制 SHA-256。
+        output_root: 可选输出可写存储根名称；省略时沿用默认可写根。
+        target_dir: 可选目标根目录（所选存储根内相对路径），默认「转换」。
     """
 
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
     report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    output_root: str | None = Field(default=None, min_length=1)
+    target_dir: TargetDir | None = None
 
 
 class ReportView(BaseModel):
@@ -187,7 +193,12 @@ def submit_confirmation(
         failure = nav_conflict_error("ALPHA_CONFIRM", "摘要不符或无可执行任务，请重新预览")
         raise failure
     return _submit(
-        context, _record.CONFIRM, {"preview_job_id": int(preview_job_id), "report_sha256": digest}
+        context,
+        _record.CONFIRM,
+        {
+            "preview_job_id": int(preview_job_id),
+            **body.model_dump(mode="json", exclude_none=True),
+        },
     )
 
 

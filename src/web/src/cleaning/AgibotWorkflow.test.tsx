@@ -6,43 +6,77 @@ import { datasetFetch, detail, taskEntry } from "../datasets/testSupport";
 import { completedJob, job } from "../jobs/testSupport";
 import { mountPage } from "../scheduling/pageTestSupport";
 
+function previewReport(depth: "keep" | "remove") {
+  return {
+    preview_job_id: "81",
+    depth,
+    version: "v2.1",
+    source: { sources: [{ relative_path: "observations" }] },
+    executable_ids: depth === "keep" ? ["327"] : [],
+    tasks: [
+      {
+        task_id: "327",
+        task_name: "移动",
+        output_dir: "移动",
+        robot_model: "G1",
+        depth_action: depth,
+        preparation: "准备完成",
+        before_frames: 5,
+        after_frames: 3,
+        blockers: depth === "keep" ? [] : [{ actual: "没有可用深度" }],
+        episodes: [
+          {
+            source_episode_id: "2",
+            before_frames: 5,
+            after_frames: 3,
+            blockers: [],
+            kept_indices: [2, 3, 4],
+            intervals: [
+              { action: "cut", first: 0, last: 1, start_ns: 0, end_ns: 10, reason: "首段静止" },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+async function verifyConfirmAndWarning(
+  dialog: HTMLElement,
+  confirm: HTMLElement,
+  requests: Request[],
+) {
+  const panel = within(dialog);
+  // 验证确认前仍可修改目标路径并拦截非法路径。
+  const targetInput = panel.getByLabelText("目标路径");
+  fireEvent.change(targetInput, { target: { value: "/bad/abs" } });
+  expect(confirm).toHaveProperty("disabled", true);
+  fireEvent.change(targetInput, { target: { value: "custom_alpha/v1" } });
+  expect(panel.getByText(/\/mnt\/nas_platform\/custom_alpha\/v1\//)).toBeTruthy();
+  fireEvent.click(confirm);
+  await waitFor(() => {
+    expect(requests).toHaveLength(2);
+  });
+  expect(await requests[1]?.json()).toEqual({
+    report_sha256: "a".repeat(64),
+    output_root: "nas_platform",
+    target_dir: "custom_alpha/v1",
+  });
+  for (const text of ["已成功入库", "预览阻断", "运行失败", "待入库警告确认"])
+    expect(await panel.findByText(new RegExp(text))).toBeTruthy();
+  fireEvent.click(panel.getByRole("button", { name: "确认此任务的入库警告" }));
+  await waitFor(() => {
+    expect(requests).toHaveLength(3);
+  });
+  expect(await requests[2]?.json()).toEqual({ preview_job_id: "95" });
+}
+
 it.each(["keep", "remove"] as const)(
   "整份预览 %s 只提交深度，准备中或零任务不能确认",
   async (depth) => {
     const requests: Request[] = [];
     const fallback = datasetFetch([]);
-    const report = {
-      preview_job_id: "81",
-      depth,
-      version: "v2.1",
-      source: { sources: [{ relative_path: "observations" }] },
-      executable_ids: depth === "keep" ? ["327"] : [],
-      tasks: [
-        {
-          task_id: "327",
-          task_name: "移动",
-          output_dir: "移动",
-          robot_model: "G1",
-          depth_action: depth,
-          preparation: "准备完成",
-          before_frames: 5,
-          after_frames: 3,
-          blockers: depth === "keep" ? [] : [{ actual: "没有可用深度" }],
-          episodes: [
-            {
-              source_episode_id: "2",
-              before_frames: 5,
-              after_frames: 3,
-              blockers: [],
-              kept_indices: [2, 3, 4],
-              intervals: [
-                { action: "cut", first: 0, last: 1, start_ns: 0, end_ns: 10, reason: "首段静止" },
-              ],
-            },
-          ],
-        },
-      ],
-    };
+    const report = previewReport(depth);
     let finish = () => {};
     const ready = new Promise<void>((resolve) => {
       finish = resolve;
@@ -95,20 +129,22 @@ it.each(["keep", "remove"] as const)(
     );
     try {
       fireEvent.click(await screen.findByRole("button", { name: "AgiBot 清洗与转换" }));
-      const panel = within(await screen.findByRole("dialog"));
+      const dialog = await screen.findByRole("dialog");
+      const panel = within(dialog);
       const preview = panel.getByRole("button", { name: "预览" });
       expect(preview).toHaveProperty("disabled", true);
-      expect(panel.queryByRole("combobox")).toBeNull();
       expect(panel.queryByRole("spinbutton")).toBeNull();
       expect(panel.queryByRole("checkbox")).toBeNull();
       expect(panel.getAllByRole("radio")).toHaveLength(2);
+      // 等待存储根扫描完成后再提交，确认目标路径与最终输出预览可见。
+      expect(await panel.findByText(/\/mnt\/nas_platform\/agibot_world_alpha\//)).toBeTruthy();
       fireEvent.click(
         panel.getByRole("radio", { name: depth === "keep" ? "保留深度" : "去除深度" }),
       );
       fireEvent.click(panel.getByRole("button", { name: "预览" }));
       await panel.findByText(/准备中/);
       expect(panel.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
-      expect(await requests[0]?.json()).toEqual({ depth });
+      expect(await requests[0]?.json()).toEqual({ depth, output_root: "nas_platform" });
       finish();
       await panel.findByText("任务 327 · 移动");
       const confirm = panel.getByRole("button", { name: "确认整份报告" });
@@ -116,18 +152,7 @@ it.each(["keep", "remove"] as const)(
         expect(confirm).toHaveProperty("disabled", true);
         expect(panel.getByText(/没有可用深度/)).toBeTruthy();
       } else {
-        fireEvent.click(confirm);
-        await waitFor(() => {
-          expect(requests).toHaveLength(2);
-        });
-        expect(await requests[1]?.json()).toEqual({ report_sha256: "a".repeat(64) });
-        for (const text of ["已成功入库", "预览阻断", "运行失败", "待入库警告确认"])
-          expect(await panel.findByText(new RegExp(text))).toBeTruthy();
-        fireEvent.click(panel.getByRole("button", { name: "确认此任务的入库警告" }));
-        await waitFor(() => {
-          expect(requests).toHaveLength(3);
-        });
-        expect(await requests[2]?.json()).toEqual({ preview_job_id: "95" });
+        await verifyConfirmAndWarning(dialog, confirm, requests);
       }
       fireEvent.click(
         panel.getByRole("radio", { name: depth === "keep" ? "去除深度" : "保留深度" }),
@@ -209,7 +234,11 @@ it("指定单个登记任务时发送任务号，准备进度显示实际计数�
     expect(panel.getByRole("link", { name: "查看作业 42" }).getAttribute("href")).toContain(
       "/jobs/42",
     );
-    expect(await sent[0]?.json()).toEqual({ depth: "remove", task_ids: ["327"] });
+    expect(await sent[0]?.json()).toEqual({
+      depth: "remove",
+      task_ids: ["327"],
+      output_root: "nas_platform",
+    });
   } finally {
     page.close();
   }
@@ -323,7 +352,11 @@ it("重开恢复冻结报告，编辑期间禁确认，重新冻结后只提交�
     await panel.findByText(/原集 1 · 181 → 181/);
     fireEvent.click(panel.getByRole("button", { name: "确认整份报告" }));
     await panel.findByText(/已成功入库/);
-    expect(await bodies[1]?.json()).toEqual({ report_sha256: "b".repeat(64) });
+    expect(await bodies[1]?.json()).toEqual({
+      report_sha256: "b".repeat(64),
+      output_root: "nas_platform",
+      target_dir: "agibot_world_alpha",
+    });
   } finally {
     finish();
     page.close();

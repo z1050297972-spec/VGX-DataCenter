@@ -49,16 +49,37 @@ type TaskKeys = Annotated[
 type DeleteRange = Annotated[tuple[Count, Count], Field(strict=False)]
 
 
+def _target_dir(value: str) -> str:
+    """校验用户指定的同根相对目标目录，拒绝绝对路径、上级引用和反斜杠。"""
+    if (
+        not value
+        or value.strip() != value
+        or value in (".", "..")
+        or "\x00" in value
+        or "\\" in value
+        or PurePosixPath(value).is_absolute()
+        or ".." in PurePosixPath(value).parts
+        or PurePosixPath(value).as_posix() != value
+    ):
+        raise ValueError("目标路径必须是非空且不含越界或反斜杠的规范相对路径")
+    return value
+
+
+type TargetDir = Annotated[str, Field(strict=True, min_length=1), AfterValidator(_target_dir)]
+
+
 class PreviewOptions(Value):
     """预览选择；省略任务范围时处理全部登记源。
 
     Attributes:
         depth: 必填的保留或去除策略。
         task_keys: 非空且无重复的登记任务相对路径；None 表示全量。
+        output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。
     """
 
     depth: Depth
     task_keys: TaskKeys | None = None
+    output_root: str | None = Field(default=None, min_length=1)
 
 
 class G2TaskSummary(Value):
@@ -114,9 +135,13 @@ class Confirmation(Value):
 
     Attributes:
         digest: 页面实际读到的服务端报告 SHA-256；须与路径上的预览编号配对。
+        output_root: 可选输出可写存储根名称；省略时沿用默认可写根。
+        target_dir: 可选目标根目录（所选存储根内相对路径），默认「转换」。
     """
 
     digest: Digest
+    output_root: str | None = Field(default=None, min_length=1)
+    target_dir: TargetDir | None = None
 
 
 class G2IntervalEdits(Confirmation):
@@ -306,4 +331,4 @@ class TaskJob(ReportJob):
 
     task_key: str
     dataset_id: DatasetId
-    output_root: str
+    target_subdir: str | None = None

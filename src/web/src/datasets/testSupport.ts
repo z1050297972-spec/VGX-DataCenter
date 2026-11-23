@@ -262,6 +262,31 @@ export const panel: Schema["DatasetPanelResponse"] = {
 /** 一个账号保存的布局偏好；测试里用两个对象模拟两个账号，互不影响。 */
 export type LayoutStore = Schema["LayoutResponse"];
 
+const STATIC_DATASET_RESPONSES: Record<string, unknown> = {
+  "/api/storage-roots": {
+    items: [
+      {
+        name: "dataset1",
+        path: "/mnt/dataset1",
+        writable: false,
+        online: true,
+        reason: null,
+        checked_at: "2026-10-29T12:00:00Z",
+      },
+      {
+        name: "nas_platform",
+        path: "/mnt/nas_platform",
+        writable: true,
+        online: true,
+        reason: null,
+        checked_at: "2026-10-29T12:00:00Z",
+      },
+    ],
+  },
+  "/api/datasets/filters": filters,
+  "/api/datasets/panel": panel,
+};
+
 /**
  * 创建数据集页面的 HTTP 边界替身，其他页面复用现有样本。
  * @param requests - 接收实际 Request，供测试检查 URL 与请求体，不访问网络。
@@ -279,6 +304,9 @@ export function datasetFetch(
   return (request) => {
     requests.push(request);
     const url = new URL(request.url);
+    if (url.pathname in STATIC_DATASET_RESPONSES) {
+      return Promise.resolve(Response.json(STATIC_DATASET_RESPONSES[url.pathname]));
+    }
     if (url.pathname === "/api/datasets/layout") {
       if (request.method !== "PUT") return Promise.resolve(Response.json(layout));
       return request.json().then((body: Schema["LayoutRequest"]) => {
@@ -295,8 +323,6 @@ export function datasetFetch(
         : trees.nodes;
       return Promise.resolve(Response.json({ ...trees, nodes }));
     }
-    if (url.pathname === "/api/datasets/filters") return Promise.resolve(Response.json(filters));
-    if (url.pathname === "/api/datasets/panel") return Promise.resolve(Response.json(panel));
     if (url.pathname === "/api/datasets/detail")
       return Promise.resolve(
         Response.json({

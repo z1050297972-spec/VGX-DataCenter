@@ -138,7 +138,11 @@ def submit_confirmation(
         这里仅排队，实际确认与执行前由 worker 各自完整核验最新身份。
     """
     _store.validate(_store.row(session, int(preview_id)), body.digest)
-    return _submit(context, _store.CONFIRM, {"preview_id": int(preview_id), "digest": body.digest})
+    return _submit(
+        context,
+        _store.CONFIRM,
+        {"preview_id": int(preview_id), **body.model_dump(mode="json", exclude_none=True)},
+    )
 
 
 @router.get(

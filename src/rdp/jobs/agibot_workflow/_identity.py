@@ -11,6 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from rdp.infra.db.connection import session_scope
 from rdp.infra.db.validation import invalid_field
 from rdp.jobs.agibot_workflow.report import RegisteredSource, SourceScope
 from rdp.jobs.conversion._output_storage import select_root
@@ -18,6 +19,7 @@ from rdp.jobs.conversion.job import ConversionDependencies
 from rdp.jobs.datasets._readonly import open_fd
 from rdp.jobs.datasets.models import DatasetRow, LinkRow, SourceRow
 from rdp.jobs.errors import JobInputError
+from rdp.jobs.models import JobRow
 from rdp.jobs.navwrite.errors import nav_conflict_error
 from rdp.tools.registry import RegisteredTool, load_tool_registry
 
@@ -36,11 +38,18 @@ def _checked(path: Path) -> Path:
     return path
 
 
-def base(deps: ConversionDependencies, identifier: int) -> Path:
-    """从预览编号定位所选登记根内的工作区。"""
+def base(deps: ConversionDependencies, identifier: int, output_root: str | None = None) -> Path:
+    """从预览编号定位所选登记根内的工作区；未指定时回查预览作业参数。"""
     if identifier <= 0:
         raise ValueError("预览编号须为正")
-    return _checked(select_root(deps.roots, None).path / "暂存/工作流" / str(identifier))
+    root_name = output_root
+    if root_name is None:
+        with session_scope(deps.engine, read_only=True) as session:
+            row = session.get(JobRow, identifier)
+            raw_root = row.parameters.get("output_root") if row is not None else None
+            if isinstance(raw_root, str) and raw_root:
+                root_name = raw_root
+    return _checked(select_root(deps.roots, root_name).path / "暂存/工作流" / str(identifier))
 
 
 def scope(

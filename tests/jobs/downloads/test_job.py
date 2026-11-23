@@ -770,12 +770,11 @@ def test_model_rename(tmp_path: Path) -> None:
 
 def test_adjustment_race(tmp_path: Path) -> None:
     """验证确认旧版本不会覆盖并发提交的请求，生效值仍反映已应用版本。"""
-    from jobs_storage_support import job_database, job_row
-
     from rdp.infra.db.connection import session_scope
     from rdp.jobs.downloads.adjustments import SqlAdjustmentChannel
     from rdp.jobs.downloads.job import DownloadAdjustment
     from rdp.jobs.models import DownloadAdjustmentRow
+    from tests.jobs.jobs_storage_support import job_database, job_row
 
     with job_database(tmp_path) as (engine, _):
         with session_scope(engine) as session:
@@ -1174,11 +1173,10 @@ def test_followup_transport_rejects_non_https_and_userinfo() -> None:
 
 def test_adjustment_channel_initializes_once_without_overwriting(tmp_path: Path) -> None:
     """验证初始化使用提交参数，恢复时不覆盖尚待生效的调整。"""
-    from jobs_storage_support import job_database, job_row
-
     from rdp.infra.db.connection import session_scope
     from rdp.jobs.downloads.adjustments import SqlAdjustmentChannel
     from rdp.jobs.downloads.job import DownloadAdjustment
+    from tests.jobs.jobs_storage_support import job_database, job_row
 
     with job_database(tmp_path) as (engine, _):
         with session_scope(engine) as session:

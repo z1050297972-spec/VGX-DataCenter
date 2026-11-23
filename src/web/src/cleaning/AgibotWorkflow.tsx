@@ -13,6 +13,11 @@ import { useJob } from "../jobs/queries";
 import { isJobTerminal, jobStatusLabel } from "../jobs/progress";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
+import {
+  useWorkflowDestination,
+  WorkflowDestinationFields,
+  type WorkflowDestinationState,
+} from "./_workflowDestination";
 
 export type DepthPolicy = "keep" | "remove";
 type Schema = components["schemas"];
@@ -43,12 +48,36 @@ function required<T>(value: T | undefined): T {
   return value;
 }
 
+function buildPreviewPayload(
+  depth: DepthPolicy,
+  subset: boolean,
+  ids: string[],
+  outputRoot: string | undefined,
+): Schema["PreviewBody"] {
+  return {
+    depth,
+    ...(subset ? { task_ids: ids } : {}),
+    ...(outputRoot ? { output_root: outputRoot } : {}),
+  };
+}
+
+function canStartPreview(
+  depth: DepthPolicy | undefined,
+  pending: boolean,
+  subset: boolean,
+  ids: string[],
+  ready: boolean,
+): boolean {
+  return Boolean(depth && !pending && (!subset || ids.length) && ready);
+}
+
 function Detail({ datasetId }: WorkflowDetailProps): ReactElement {
   const client = useAccountClient();
   const [depth, setDepth] = useState<DepthPolicy>();
   const [subset, setSubset] = useState(false);
   const [ids, setIds] = useState<string[]>([]);
   const [restore, setRestore] = useState(true);
+  const destination = useWorkflowDestination("agibot_world_alpha");
   const params = { path: { dataset_id: datasetId } };
   const latest = useQuery({
     queryKey: ["alpha-latest", datasetId],
@@ -102,6 +131,10 @@ function Detail({ datasetId }: WorkflowDetailProps): ReactElement {
   };
   const restored = restore ? latest.data : undefined;
   const id = submission.data?.job_id ?? restored?.preview_job_id;
+  const canPreview = canStartPreview(depth, submission.isPending, subset, ids, destination.ready);
+  const submitPreview = () => {
+    if (depth) submission.mutate(buildPreviewPayload(depth, subset, ids, destination.outputRoot));
+  };
   return (
     <Space orientation="vertical">
       <Radio.Group aria-label="深度策略" value={depth} disabled={submission.isPending}>
@@ -129,20 +162,19 @@ function Detail({ datasetId }: WorkflowDetailProps): ReactElement {
           clear={clear}
         />
       )}
-      <Button
-        aria-label="预览"
-        disabled={!depth || submission.isPending || (subset && !ids.length)}
-        onClick={() => {
-          if (depth) submission.mutate(subset ? { depth, task_ids: ids } : { depth });
-        }}
-      >
+      <WorkflowDestinationFields
+        destination={destination}
+        disabled={submission.isPending}
+        sampleSuffix="<任务名称>/{data, meta, videos}"
+      />
+      <Button aria-label="预览" disabled={!canPreview} onClick={submitPreview}>
         预览
       </Button>
       {[submission.error, latest.error, tasks.error].map(
         (error, i) => error && <DiagnosticCard key={i} failure={toFailureView(error)} />,
       )}
       {id ? (
-        <PreviewJob key={id} id={id} restored={restored} />
+        <PreviewJob key={id} id={id} restored={restored} destination={destination} />
       ) : (
         <Button disabled>确认整份报告</Button>
       )}
@@ -258,9 +290,11 @@ function Errors({ errors }: { errors: (Error | null)[] }): ReactElement {
 function PreviewJob({
   id,
   restored,
+  destination,
 }: {
   id: string;
   restored: Schema["AlphaLatest"] | undefined;
+  destination: WorkflowDestinationState;
 }): ReactElement {
   const job = useJob(id);
   const client = useAccountClient();
@@ -306,6 +340,7 @@ function PreviewJob({
           view={report.data}
           locked={locked}
           restoredConfirm={restored?.confirm_job_id ?? null}
+          destination={destination}
           save={(edits) => {
             save.mutate({ report_sha256: report.data.report_sha256, edits });
           }}
@@ -363,11 +398,13 @@ function Report({
   view,
   locked,
   restoredConfirm,
+  destination,
   save,
 }: {
   view: Schema["ReportView"];
   locked: boolean;
   restoredConfirm: string | null;
+  destination: WorkflowDestinationState;
   save: (edits: Edit[]) => void;
 }): ReactElement {
   const client = useAccountClient();
@@ -375,14 +412,14 @@ function Report({
   const id = report.preview_job_id;
   const [only, setOnly] = useState(false);
   const [drafts, setDrafts] = useState(new Map<string, Edit>());
-  const confirm = useJobAction<string>(
-    (digest, signal) =>
+  const confirm = useJobAction<Schema["ConfirmBody"]>(
+    (body, signal) =>
       boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (s) =>
         required(
           (
             await client.POST("/api/agibot-workflows/{preview_job_id}/confirm", {
               params: { path: { preview_job_id: id } },
-              body: { report_sha256: digest },
+              body,
               signal: s,
             })
           ).data,
@@ -487,9 +524,13 @@ function Report({
         </Space>
       )}
       <Button
-        disabled={!report.executable_ids.length || dirty || unavailable}
+        disabled={!report.executable_ids.length || dirty || unavailable || !destination.ready}
         onClick={() => {
-          confirm.mutate(view.report_sha256);
+          confirm.mutate({
+            report_sha256: view.report_sha256,
+            ...(destination.outputRoot ? { output_root: destination.outputRoot } : {}),
+            ...(destination.targetDir ? { target_dir: destination.targetDir } : {}),
+          });
         }}
       >
         确认整份报告

@@ -6,7 +6,7 @@ import os
 import shutil
 from dataclasses import replace
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -43,6 +43,25 @@ type TaskSelection = Annotated[
     Field(strict=False, min_length=1, json_schema_extra={"uniqueItems": True}),
     AfterValidator(_unique),
 ]
+
+
+def _target_dir(value: str) -> str:
+    """校验用户指定的同根相对目标目录，拒绝绝对路径、上级引用和反斜杠。"""
+    if (
+        not value
+        or value.strip() != value
+        or value in (".", "..")
+        or "\x00" in value
+        or "\\" in value
+        or PurePosixPath(value).is_absolute()
+        or ".." in PurePosixPath(value).parts
+        or PurePosixPath(value).as_posix() != value
+    ):
+        raise ValueError("目标路径必须是非空且不含越界或反斜杠的规范相对路径")
+    return value
+
+
+type TargetDir = Annotated[str, Field(strict=True, min_length=1), AfterValidator(_target_dir)]
 
 
 class EpisodeIntervalEdit(BaseModel):
