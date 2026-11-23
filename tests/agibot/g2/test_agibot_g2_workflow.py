@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import tarfile
 from dataclasses import replace
 from functools import partial
 from importlib import import_module
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 
 from rdp.infra.diagnostics import ConflictError, Diagnostic, ExternalError, InputError
-from rdp.jobs.agibot_g2.evidence import RegisteredSource, Workspace
+from rdp.jobs.agibot_g2.evidence import FrozenEvidence, RegisteredSource, Workspace
 from rdp.jobs.agibot_g2.preparation import (
     adapter_command,
     discover_inputs,
@@ -293,8 +294,14 @@ def test_g4_tool_plan(tmp_path: Path, episode: EpisodeOutput) -> None:
 
 
 def test_g5_equal_length(tmp_path: Path, episode: EpisodeOutput) -> None:
-    """G5：在计数、格式均正确的输出分别交换两帧、替换原集、交换同集号的子集；三者逐一拒绝入库。"""
+    """G5：拒绝同数错帧、错原集、错子集及裁后 RGB 统计计数错误。"""
     with g2_case(tmp_path, episode.source.root) as case:
+        camera = "observation.images.top_head"
+        source_stats = next((tmp_path / "input").rglob("episodes_stats.jsonl"))
+        row = json.loads(source_stats.read_bytes())
+        # 让真实流程计算一次非平凡 RGB 统计，而不只经过 count-only 分支。
+        row["stats"][camera]["mean"] = [[[0.0]], [[0.0]], [[0.0]]]
+        source_stats.write_text(json.dumps(row))
         report = case.preview()
         frozen = evidence(case, report)
         (task,) = frozen.report.tasks
@@ -321,6 +328,7 @@ def test_g5_equal_length(tmp_path: Path, episode: EpisodeOutput) -> None:
         with pytest.raises(InputError):
             validate_task_output(task, out, frozen)
         pq.write_table(original, parquet)
+        _assert_cropped_rgb_stats(frozen, out, camera)
         provenance = next(out.rglob("cleaning_provenance.json"))
         for key in ("source_subset", "source_episode_index"):
             value = json.loads(provenance.read_bytes())
@@ -330,6 +338,18 @@ def test_g5_equal_length(tmp_path: Path, episode: EpisodeOutput) -> None:
                 value["episodes"][0][key] = 1
             with altered(provenance, json.dumps(value).encode()), pytest.raises(InputError):
                 validate_task_output(task, out, frozen)
+
+
+def _assert_cropped_rgb_stats(frozen: FrozenEvidence, out: Path, camera: str) -> None:
+    """实际 RGB 统计存在；保留媒体与表格不变，错误统计计数仍被拒绝。"""
+    stats = next(out.rglob("episodes_stats.jsonl"))
+    row = json.loads(stats.read_bytes())
+    assert row["stats"][camera]["count"] == [60]
+    assert len(row["stats"][camera]["mean"]) == 3
+    row["stats"][camera]["count"] = [59]
+    with altered(stats, json.dumps(row).encode()), pytest.raises(InputError) as failure:
+        validate_task_output(frozen.report.tasks[0], out, frozen)
+    assert "统计字段或计数不符" in failure.value.diagnostics[0].actual
 
 
 def test_g6_before(episode: EpisodeOutput) -> None:
@@ -761,13 +781,13 @@ def test_registered_volumes_share_subset_and_ignore_neighbours(tmp_path: Path) -
 
 
 def test_large_archive_threshold_and_extract_failure(tmp_path: Path) -> None:
-    """64 MiB 边界仍深验；大包只验首部，实际解压失败时不发布完成标记。"""
+    """1 MiB 边界仍深验；大包只验首部，实际解压失败时不发布完成标记。"""
     src = tmp_path / "source"
     src.mkdir()
     path = src / "large.tar.gz"
     work = Workspace(1, tmp_path / "private", (src,), "keep")
     work.private_root.mkdir()
-    limit = 64 * 1024 * 1024
+    limit = 1024 * 1024
     with path.open("wb") as stream:
         stream.write(bytes.fromhex("1f8b"))
         stream.truncate(limit)
@@ -784,25 +804,53 @@ def test_large_archive_threshold_and_extract_failure(tmp_path: Path) -> None:
     assert "gzip" in discover_inputs(sources, work).blocked[0].actual
 
 
-def test_tree_digest_size_boundary(tmp_path: Path) -> None:
-    """小文件相同大小及时间下仍校验字节；大文件摘要对纳秒时间和长度敏感。"""
+@pytest.mark.parametrize("version", [1, 2, 3])
+def test_tree_digest_size_boundary(tmp_path: Path, version: int) -> None:
+    """v3 不读产物字节；现存 v1/v2 的摘要规则保持不变。"""
     from rdp.jobs.agibot_g2._task import tree_digest
 
     path = tmp_path / "video"
     with path.open("wb") as stream:
         stream.truncate(1024 * 1024)
-    for size, by_content in ((1024 * 1024, True), (1024 * 1024 + 1, False)):
+    for size in (1024 * 1024, 1024 * 1024 + 1):
+        by_content = version == 1 or (version == 2 and size == 1024 * 1024)
         with path.open("r+b") as stream:
             stream.truncate(size)
         stamp = path.stat()
-        original = tree_digest(tmp_path)
+        original = tree_digest(tmp_path, version=version)
         with path.open("r+b") as stream:
-            stream.write(b"A" if by_content else b"B")
+            stream.write(b"A" if size == 1024 * 1024 else b"B")
         os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-        assert (tree_digest(tmp_path) != original) == by_content
+        assert (tree_digest(tmp_path, version=version) != original) == by_content
         os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1))
         if not by_content:
-            assert tree_digest(tmp_path) != original
+            assert tree_digest(tmp_path, version=version) != original
+
+
+def test_archive_recheck_does_not_open_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """发现阶段检查小包一次；后续复核不能再次打开卷，变化仍失效。"""
+    from rdp.jobs.agibot_g2 import _inputs
+
+    src = tmp_path / "source"
+    src.mkdir()
+    archive = src / "meta.tar.gz"
+    with tarfile.open(archive, "w:gz") as stream:
+        stream.addfile(tarfile.TarInfo("marker"))
+    work = Workspace(1, tmp_path / "private", (src,), "keep")
+    work.private_root.mkdir()
+    (group,) = discover_inputs((registered(archive),), work).inputs
+
+    def no_read(path: Path) -> None:
+        pytest.fail(f"登记复核打开了归档：{path}")
+
+    monkeypatch.setattr(_inputs, "reader", no_read)
+    _inputs.recheck_group(group)
+    st = archive.stat()
+    os.utime(archive, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
+    with pytest.raises(ValueError, match="元数据变化"):
+        _inputs.recheck_group(group)
 
 
 def test_task_scope_restore_and_simulation_components(tmp_path: Path) -> None:

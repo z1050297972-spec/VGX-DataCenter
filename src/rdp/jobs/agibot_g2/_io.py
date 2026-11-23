@@ -1,4 +1,4 @@
-"""G2 证据读取不允许常规只读打开的 atime 回退，沿绝对路径逐级拒绝符号链接。"""
+"""G2 证据读取；调用方先核对登记或暂存边界，遍历时用描述符拒绝目录链接。"""
 
 import json
 import os
@@ -32,16 +32,11 @@ def diagnostic(actual: str, category: DiagnosticCategory = DiagnosticCategory.IN
 
 @contextmanager
 def directory(path: Path) -> Generator[int]:
-    """逐层固定目录描述符，避免检查后换链导致读取其他源。"""
+    """打开已核对归属的目录；扫描的下层仍相对描述符打开。"""
     if not path.is_absolute() or ".." in path.parts:
         raise ValueError("必须使用规范绝对路径")
-    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
-    fd = os.open("/", flags)
+    fd = open_fd(path, directory=True)
     try:
-        for part in path.parts[1:]:
-            child = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
         yield fd
     finally:
         os.close(fd)
@@ -50,8 +45,9 @@ def directory(path: Path) -> Generator[int]:
 @contextmanager
 def reader(path: Path) -> Generator[BinaryIO]:
     """仅从真实普通文件读取；优先 O_NOATIME，仅在 NFS 属主映射触发 EPERM 时回退只读。"""
-    with directory(path.parent) as parent:
-        fd = open_fd(Path(path.name), dir_fd=parent, nonblocking=True)
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("必须使用规范绝对路径")
+    fd = open_fd(path, nonblocking=True)
     with os.fdopen(fd, "rb") as stream:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("必须使用普通文件")

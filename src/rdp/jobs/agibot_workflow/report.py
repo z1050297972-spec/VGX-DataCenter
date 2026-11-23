@@ -133,7 +133,8 @@ class WorkflowReport:
         depth: 用户明确选择的策略。
         version: 固定 v2.1。
         tasks: 全部适用任务的报告，含不可执行原因。
-        manifest_version: 1 表示旧版完整字节清单；2 表示按大小分级的文件身份。
+        manifest_version: 1 表示完整字节清单；2 表示按大小分级；3 只对控制文件绑定字节，
+            数据文件绑定路径、大小和纳秒修改时间，去除深度时跳过原生深度目录。
         selected_task_ids: 预览前指定的登记任务号；缺省或 None 表示全量，兼容旧报告。
         executable_ids: 无阻断且有计划的全部任务；一次确认，不可挑选。
     """
@@ -149,4 +150,4 @@ class WorkflowReport:
     tasks: tuple[TaskPlan, ...]
     executable_ids: tuple[str, ...]
     selected_task_ids: tuple[str, ...] | None = None
-    manifest_version: Literal[1, 2] = 1
+    manifest_version: Literal[1, 2, 3] = 1

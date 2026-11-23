@@ -124,13 +124,16 @@ def _overlapping_sources(sources: tuple[RegisteredSource, ...]) -> set[str]:
     return overlapping
 
 
-def prepare_input(group: InputGroup, workspace: Workspace, tool: ToolIdentity) -> tuple[Path, ...]:
+def prepare_input(
+    group: InputGroup, workspace: Workspace, tool: ToolIdentity, *, tool_verified: bool = False
+) -> tuple[Path, ...]:
     """解析一组输入对应的子集，拒绝未验证的完成标记或部分解压。
 
     Args:
         group: 已登记的准备单元，包含全部成员身份和每个文件的大小、mtime_ns。
         workspace: 已核对登记、空间及权限的当前私有暂存。
         tool: 已验证的 G2 程序、配置和规则。
+        tool_verified: 仅当前 worker 已复核登记双指纹时为真；单独调用仍复核。
 
     Returns:
         已解压输入直接只读定位；归档只在暂存内生成，保留原任务下各子集的相对层级。
@@ -149,12 +152,18 @@ def prepare_input(group: InputGroup, workspace: Workspace, tool: ToolIdentity) -
         解压前后只复核本组登记成员及文件快照，结束后重验产物；续跑只跳过身份完全一致的已完成单元。
     """
     try:
+        command = registered_adapter_command if tool_verified else adapter_command
         return prepare(
             group,
             Stage(
                 workspace,
                 tool,
-                partial(adapter_command, workspace=workspace, tool=tool, archive_group=group),
+                partial(
+                    command,
+                    workspace=workspace,
+                    tool=tool,
+                    archive_group=group,
+                ),
             ),
         )
     except (ValueError, OSError) as error:
@@ -219,7 +228,46 @@ def adapter_command(
         无（只校验并构造命令，不启动进程，不继承不受信 PYTHONPATH）。
 
     Time Semantics:
-        每次启动前核验；沙箱不可用立即失败，无宿主降级路径。
+        独立调用核验双指纹；受管批次复用当前作业已核验的登记身份。
+    """
+    try:
+        _check_tool(tool)
+        _check_fingerprints(tool)
+    except (OSError, ValueError) as error:
+        raise InputError((diagnostic(f"不能建立受管工具命令：{error}"),)) from error
+    return registered_adapter_command(
+        operation, request_file, workspace, tool, archive_group=archive_group
+    )
+
+
+def registered_adapter_command(
+    operation: Operation,
+    request_file: Path,
+    workspace: Workspace,
+    tool: ToolIdentity,
+    *,
+    archive_group: InputGroup | None = None,
+) -> ToolCommand:
+    """复用当前作业已核验的登记身份构建命令。
+
+    Args:
+        operation: 受管白名单动作。
+        request_file: 当前私有作业内的绝对清单路径。
+        workspace: 当前独占可写目录及已登记只读边界。
+        tool: 当前作业关口已验证双指纹的工具身份。
+        archive_group: 解压时必填，只挂载本组冻结的分卷。
+
+    Returns:
+        可交给受管进程管理器的工具命令，单步期限 12 小时。
+
+    Raises:
+        InputError: 工具路径、内存配置、挂载边界或请求归属不合法。
+
+    Side Effects:
+        无（只读请求和路径元数据，不启动命令或扫描工具源码树）。
+
+    Time Semantics:
+        作业关口先核验工具；同一作业内各子集调用不重新计算双指纹。
     """
     root = workspace.private_root
     try:
@@ -251,6 +299,11 @@ def adapter_command(
         mounts = tuple(token for r in direct for token in ("--ro-bind", str(r), str(r)))
         if operation == "extract":
             mounts += _archive_mounts(archive_group, request_file, workspace)
+        elif operation in ("info", "verify"):
+            source = Path(json.loads(request_file.read_bytes())["source"])
+            if source.is_relative_to(root):
+                # 准备区整体可写以生成报告，但体检和预览必须看只读子集。
+                mounts += ("--ro-bind", str(source), str(source))
         isolated = (
             *argv[:split],
             *mounts,
@@ -315,20 +368,30 @@ def _archive_mounts(
 
 
 def _check_tool(tool: ToolIdentity) -> None:
-    """启动前核对启动器原字节、所选解释器、登记源码与规则，禁止替代解释器。"""
-    if tool.launcher != tool.library_root / "bin/agibot2026":
+    """只核对运行路径和内存配置，不从磁盘重新读取工具源码。"""
+    if (
+        tool.launcher != tool.library_root / "bin/agibot2026"
+        or tool.launcher.resolve() != tool.launcher
+        or not tool.launcher.is_file()
+    ):
         raise ValueError("启动器不在登记工具内")
-    with reader(tool.launcher) as stream:
-        launcher = stream.read(65537)
-    if len(launcher) > 65536 or hashlib.sha256(launcher).hexdigest() != tool.launcher_sha256:
-        raise ValueError("启动器身份不符")
-    match = re.search(rb'^exec (/[^\s]+) -B -m agibot2026 "\$@"$', launcher, re.M)
-    if not match or Path(match[1].decode()) != tool.interpreter or not tool.interpreter.is_file():
+    if not tool.interpreter.is_absolute() or not tool.interpreter.is_file():
         raise ValueError("工具解释器与登记启动器不符")
-    if source_tree_sha256(tool.library_root, "agibot2026") != tool.tree_sha256:
-        raise ValueError("源码树指纹变化")
     if any(
         hashlib.sha256(raw).hexdigest() != digest
         for raw, digest in ((tool.rules, tool.rules_sha256), (tool.config, tool.config_sha256))
     ):
         raise ValueError("配置或规则指纹不符")
+
+
+def _check_fingerprints(tool: ToolIdentity) -> None:
+    """独立调用没有作业关口，直接重验登记的启动器和源码双指纹。"""
+    with reader(tool.launcher) as stream:
+        launcher = stream.read(65537)
+    if len(launcher) > 65536 or hashlib.sha256(launcher).hexdigest() != tool.launcher_sha256:
+        raise ValueError("启动器身份不符")
+    match = re.search(rb'^exec (/[^\s]+) -B -m agibot2026 "\$@"$', launcher, re.M)
+    if not match or Path(match[1].decode()) != tool.interpreter:
+        raise ValueError("工具解释器与登记启动器不符")
+    if source_tree_sha256(tool.library_root, "agibot2026") != tool.tree_sha256:
+        raise ValueError("源码树指纹变化")

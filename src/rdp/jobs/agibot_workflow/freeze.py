@@ -77,7 +77,7 @@ class InputSnapshot:
     """按规范相对路径排序的完整清点；完成标记不是实际文件核验的替代品。
 
     Attributes:
-        files: 完整清单，逐行含登记源标识和 FileIdentity，覆盖 task_info、观测、H5、归档。
+        files: 按报告版本生成的清单，覆盖 task_info、观测、H5、归档及冻结件。
         markers: 经逐项验证的暂存完成标记；直接只读输入无需标记。
     """
 
@@ -129,7 +129,11 @@ def freeze_report(
         ):
             problem = nav_conflict_error("ALPHA_FREEZE", "文件清单不属于本轮预览，请重新预览")
             raise problem
-        check_snapshot(deps, report)
+        if report.manifest_version == 3:
+            # 预览刚完成独占清单及源前后复核，此处检查落盘冻结件，不第三次枚举源。
+            _check_frozen_artifacts(deps, report, base, snapshot.files.sha256)
+        else:
+            check_snapshot(deps, report)
         data = _identity.canonical(_record.REPORT.dump_python(report, mode="json"))
         with (base / "report.json").open("xb") as stream:
             stream.write(data)
@@ -244,8 +248,22 @@ def check_snapshot(deps: ConversionDependencies, report: WorkflowReport) -> None
     Time Semantics:
         针对本次核验时的实际输入。
     """
-    tool = _identity.tool(deps)
     base = _identity.base(deps, int(report.preview_job_id))
+    roots = snapshot_roots(deps, report)
+    if report.manifest_version == 3:
+        digest = _identity.input_manifest(roots, report.depth).sha256
+    else:
+        digest, _ = _identity.manifest(roots, legacy=report.manifest_version == 1)
+    _check_frozen_artifacts(deps, report, base, digest)
+
+
+def _check_frozen_artifacts(
+    deps: ConversionDependencies, report: WorkflowReport, base: Path, digest: str
+) -> None:
+    """核对已采集清单及落盘冻结件，同一作业封存无需再枚举源。"""
+    if digest != report.input_sha256 or _identity.file_digest(base / "manifest.jsonl") != digest:
+        raise ValueError("源、暂存、配置或计划身份变化")
+    tool = _identity.tool(deps)
     manifest = tool.manifest
     if manifest is None or (manifest.program.sha256, manifest.program.tree_sha256) != (
         report.launcher_sha256,
@@ -255,11 +273,6 @@ def check_snapshot(deps: ConversionDependencies, report: WorkflowReport) -> None
     for name, data in _identity.recipes(deps, tool).items():
         if data != (base / "recipes" / name).read_bytes():
             raise ValueError("登记配置或规则变化")
-    digest, _ = _identity.manifest(
-        snapshot_roots(deps, report), legacy=report.manifest_version == 1
-    )
-    if digest != report.input_sha256 or _identity.file_digest(base / "manifest.jsonl") != digest:
-        raise ValueError("源、暂存、配置或计划身份变化")
     executable = tuple(t.task_id for t in report.tasks if t.native_plan_sha256 and not t.blockers)
     if executable != report.executable_ids or len(set(executable)) != len(executable):
         raise ValueError("报告可执行任务不一致")

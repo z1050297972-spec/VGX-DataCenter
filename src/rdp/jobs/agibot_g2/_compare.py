@@ -1,10 +1,9 @@
-"""在登记工具的只读沙箱解释器内对照实物；用原编码器复现有损输出的逐帧选择。"""
+"""在受管解释器内核对表格原帧、视频保真约束和统计，不复跑有损编码。"""
 
 import hashlib
 import json
 from importlib import import_module
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
 
@@ -14,25 +13,16 @@ def _hash(path: Path) -> bytes:
         return hashlib.file_digest(stream, "sha256").digest()
 
 
-def _video(src: Path, dst: Path, kept: list[int], before: int, fps: int) -> None:
-    """未裁直接核对原字节；裁剪按登记编码器重放，比较压缩视频流而非有损像素阈值。"""
+def _video(src: Path, dst: Path, kept: list[int], before: int) -> None:
+    """未裁视频（含保留深度）核对原字节；有损 RGB 只核对实际可解码帧数。"""
     if len(kept) == before:
         if _hash(src) != _hash(dst):
             raise ValueError("未裁视频字节不一致")
         return
     av = import_module("av")
-    trim = import_module("agibot2026.cleaning")._trim_video_by_kept_indices
-    with TemporaryDirectory() as temporary:
-        reference = Path(temporary) / "reference.mp4"
-        if trim(src, reference, set(kept), fps) != len(kept):
-            raise ValueError("源视频缺少冻结帧")
-        with av.open(str(reference)) as expected, av.open(str(dst)) as actual:
-            for a, b in zip(expected.decode(video=0), actual.decode(video=0), strict=True):
-                if (
-                    a.pts * a.time_base != b.pts * b.time_base
-                    or not (a.to_ndarray() == b.to_ndarray()).all()
-                ):
-                    raise ValueError("视频原帧内容或时间顺序不符")
+    with av.open(str(dst)) as actual:
+        if sum(1 for _ in actual.decode(video=0)) != len(kept):
+            raise ValueError("裁后视频实际帧数与冻结计划不符")
 
 
 def _table(
@@ -94,10 +84,10 @@ def _image_stats(path: Path, fields: dict[str, Any]) -> dict[str, Any]:
         "mean": mean,
         "std": np.sqrt(np.maximum(0, squares / pixels - mean**2)),
     }
-    out: dict[str, Any] = {}
+    out: dict[str, Any] = {"count": [frames]}
     for name, old in fields.items():
         if name == "count":
-            out[name] = [frames]
+            continue
         elif np.shape(old) == (3, 1, 1):
             out[name] = stats[name].reshape(3, 1, 1).tolist()
         else:
@@ -106,16 +96,16 @@ def _image_stats(path: Path, fields: dict[str, Any]) -> dict[str, Any]:
 
 
 def _stats(
-    root: Path,
-    paths: tuple[Path, Path],
+    table_path: Path,
     plan: dict[str, Any],
     original: dict[str, Any],
     video_paths: dict[str, Path],
+    saved: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """只修正来源已有统计；视频非平凡统计不能由陈旧数字冒充。"""
+    """重算表格统计；裁后视频像素统计只生成一次，复核时核对模态、字段和帧数。"""
     pq = import_module("pyarrow.parquet")
     np = import_module("numpy")
-    table = pq.read_table(paths[1])
+    table = pq.read_table(table_path)
     result: dict[str, Any] = {}
     for key, fields in original.items():
         if key in table.column_names:
@@ -133,9 +123,15 @@ def _stats(
         elif set(fields) == {"count"}:
             result[key] = {"count": [len(table)]}
         elif key in video_paths:
-            result[key] = _image_stats(video_paths[key], fields)
+            if saved is None:
+                result[key] = _image_stats(video_paths[key], fields)
+                continue
+            observed = saved[key]
+            if set(observed) != set(fields) | {"count"} or observed["count"] != [len(table)]:
+                raise ValueError(f"裁后视频统计字段或计数不符：{key}")
+            result[key] = observed
         else:
-            raise ValueError(f"裁后统计没有对应模态：{root.name}/{key}")
+            raise ValueError(f"裁后统计没有对应模态：{key}（{table_path.name}）")
     return result
 
 
@@ -157,8 +153,18 @@ def _identity(src: Path, dst: Path, plans: list[dict[str, Any]], features: dict[
         raise ValueError("附加标注字典变化")
 
 
+def _saved_stats(root: Path, episodes: int, repair: bool) -> list[dict[str, Any]] | None:
+    """统计阶段不依赖工具旧统计；复核读取当前产物的全体统计行。"""
+    if repair:
+        return None
+    rows = _rows(root, "episodes_stats.jsonl")
+    if len(rows) != episodes:
+        raise ValueError("产物统计集数不符")
+    return rows
+
+
 def compare(body: dict[str, Any], *, repair: bool) -> None:
-    """从真实映射检验每一集，只有修正阶段能原子更新新产物的统计。"""
+    """从真实映射检验每一集；只有修正阶段计算视频像素统计并原子落盘。"""
     src, dst = Path(body["source"]), Path(body["output"])
     info, out = (json.loads((p / "meta/info.json").read_bytes()) for p in (src, dst))
     plans = body["episodes"]
@@ -173,6 +179,7 @@ def compare(body: dict[str, Any], *, repair: bool) -> None:
     offset = 0
     stats: list[dict[str, Any]] = []
     inputs = _rows(src, "episodes_stats.jsonl")
+    saved = _saved_stats(dst, len(plans), repair)
     for i, (plan, mapped, row) in enumerate(zip(plans, prov["episodes"], inputs, strict=True)):
         kept = plan["kept"]
         old = plan["source_episode"]
@@ -188,29 +195,32 @@ def compare(body: dict[str, Any], *, repair: bool) -> None:
             src / info["data_path"].format(**args[0]),
             dst / out["data_path"].format(**args[1]),
         )
-        _table(paths, plan, info["fps"], offset, i)
-        offset += len(kept)
         video_paths = {
             key: dst / out["video_path"].format(**args[1], video_key=key)
             for key, feature in info["features"].items()
             if feature["dtype"] == "video"
         }
-        for key, video in video_paths.items():
-            if not repair:
+        if saved is not None:
+            _table(paths, plan, info["fps"], offset, i)
+            for key, video in video_paths.items():
                 _video(
                     src / info["video_path"].format(**args[0], video_key=key),
                     video,
                     kept,
                     plan["before"],
-                    info["fps"],
                 )
+        offset += len(kept)
+        observed = None if saved is None else saved[i]["stats"]
         stats.append(
-            {"episode_index": i, "stats": _stats(src, paths, plan, row["stats"], video_paths)}
+            {
+                "episode_index": i,
+                "stats": _stats(paths[1], plan, row["stats"], video_paths, observed),
+            }
         )
     if repair:
         target = dst / "meta/episodes_stats.jsonl"
         temporary = target.with_suffix(".tmp")
         temporary.write_text("".join(json.dumps(s, allow_nan=False) + "\n" for s in stats))
         temporary.replace(target)
-    elif stats != _rows(dst, "episodes_stats.jsonl"):
+    elif stats != saved:
         raise ValueError("产物统计与实际保留帧不符")

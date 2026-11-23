@@ -14,7 +14,7 @@ from rdp.jobs.agibot_g2._io import diagnostic, metadata
 from rdp.jobs.agibot_g2._plans import comparison_plan
 from rdp.jobs.agibot_g2._stage import Stage
 from rdp.jobs.agibot_g2.evidence import FrozenEvidence, PreparedSubset, Workspace
-from rdp.jobs.agibot_g2.preparation import adapter_command
+from rdp.jobs.agibot_g2.preparation import adapter_command, registered_adapter_command
 from rdp.jobs.agibot_g2.report import Confirmation, EpisodePlan, TaskPlan
 from rdp.jobs.conversion.check import check_output
 from rdp.jobs.conversion.check_models import CheckReport
@@ -125,25 +125,26 @@ def remap_annotations(episode: EpisodeOutput) -> None:
 
 
 def validate_task_output(
-    task: TaskPlan, output: Path, frozen: FrozenEvidence
+    task: TaskPlan, output: Path, frozen: FrozenEvidence, *, tool_verified: bool = False
 ) -> tuple[tuple[str, CheckReport], ...]:
-    """逐子集验证真实产物与源映射并运行平台四层检查，不以帧数相等代替内容一致。
+    """逐子集核对表格与源映射、视频约束，再运行平台四层检查。
 
     Args:
         task: 原报告内单个可执行任务，必须完整包含全部原子集和原集。
         output: 该任务的独占新目录，不是工具声明的任意输出位置。
         frozen: 实际输入快照、源映射、每集确切原帧及深度动作。
+        tool_verified: 当前任务执行已复核登记双指纹时为真；独立检查仍复核。
 
     Returns:
         每个原子集相对目录与 check_output(v2.1) 的四层结论；任何一项失败不能整任务入库。
 
     Raises:
-        InputError: 换集、换子集、同数错帧、错误源序列或原帧证据不足；未裁视频非逐字节一致；
-            深度保留的逐帧内容/精度、特征/统计不符，或去除后有残留/误删非深度；标注、统计不符。
-        ExternalError: 不能完成工具格式复核、视频或表格独立解码比对。
+        InputError: 换集、换子集、表格同数错帧、未裁视频字节不一致或裁后 RGB 解码帧数不符；
+            深度保留的内容、特征或统计不符，去除后有残留/误删非深度，标注或统计校验失败。
+        ExternalError: 不能完成工具格式复核、视频解码或表格独立比对。
 
     Side Effects:
-        无（读真实源、输出视频、表格及元数据；不单靠产物自述的 provenance 或结构判成功）。
+        无（读真实源、输出视频、表格及元数据；不重编码裁后 RGB 做逐像素比对）。
 
     Time Semantics:
         完成各集重映射后检查全部子集，尚未入库；发现部分失败时保留证据。
@@ -168,7 +169,8 @@ def validate_task_output(
     checks: list[tuple[str, CheckReport]] = []
     with TemporaryDirectory() as temp:
         work = Workspace(int(frozen.report.preview_id), Path(temp), (*inputs, output), task.depth)
-        stage = Stage(work, tool, partial(adapter_command, workspace=work, tool=tool))
+        command = registered_adapter_command if tool_verified else adapter_command
+        stage = Stage(work, tool, partial(command, workspace=work, tool=tool))
         for sub in task.subsets:
             src, dst = materials[sub.relative_dir], output / out_dirs[sub.relative_dir]
             for i, plan in enumerate(sub.episodes):

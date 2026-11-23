@@ -147,31 +147,37 @@ def preview_alpha(
     for name, data in _identity.recipes(deps, tool).items():
         (base / "recipes" / name).write_bytes(data)
     roots = _identity.source_roots(deps, source)
-    before = _identity.manifest(roots)
+    before = _identity.input_manifest(roots, depth, scan=_input_scan(context))
     ids = run.invoke("discover", base / "work/discover", selected_task_ids=selected_task_ids)
     tasks = _plan_all(run, ids)
-    if before != _identity.manifest(roots):
+    manifest = base / "manifest.jsonl"
+    # 封存时同一趟遍历同时采集源和准备件，避免为规划期的变化另扫一遍源。
+    after = _identity.input_manifest(
+        {**roots, **{k: base / k for k in ("prepared", "recipes", "plans")}},
+        depth,
+        dest=manifest,
+        scan=_input_scan(context, tasks_done=len(tasks)),
+    )
+    if before.source_sha256 != after.source_sha256:
         problem = nav_conflict_error("ALPHA_CHANGED", "规划期间输入变化，请重新预览")
         raise problem
-    manifest = base / "manifest.jsonl"
-    digest, count = _identity.manifest(
-        {**roots, **{k: base / k for k in ("prepared", "recipes", "plans")}}, manifest
-    )
     report = WorkflowReport(
         str(context.job_id),
         source,
         tool.name,
         tool.manifest.program.sha256,
         tool.manifest.program.tree_sha256,
-        digest,
+        after.sha256,
         depth,
         "v2.1",
         tasks,
         tuple(t.task_id for t in tasks if not t.blockers),
         selected_task_ids,
-        manifest_version=2,
+        manifest_version=3,
     )
-    ref = freeze_report(deps, report, InputSnapshot(ManifestRef(manifest, digest, count), ()))
+    ref = freeze_report(
+        deps, report, InputSnapshot(ManifestRef(manifest, after.sha256, after.file_count), ())
+    )
     context.save_on_success(
         partial(_record.save, report=report, digest=ref.report_sha256, now=context.clock.now())
     )
@@ -185,8 +191,8 @@ def _plan_all(run: _host.Run, ids: list[str]) -> tuple[TaskPlan, ...]:
         done = len(tasks)
         run.context.reporter.report(
             JobProgress(
-                stage_index=1,
-                stage_count=1,
+                stage_index=2,
+                stage_count=3,
                 stage_name=f"准备与规划任务 {task_id}",
                 done=done,
                 total=len(ids),
@@ -197,17 +203,28 @@ def _plan_all(run: _host.Run, ids: list[str]) -> tuple[TaskPlan, ...]:
             )
         )
         tasks.append(_host.plan(run, task_id))
-    run.context.reporter.report(
-        JobProgress(
-            stage_index=1,
-            stage_count=1,
-            stage_name="核对并封存整份报告",
-            done=len(tasks),
-            total=len(ids),
-            unit="任务",
-            warning_count=0,
-            failed_items=0,
-            total_items=len(tasks),
-        )
-    )
     return tuple(tasks)
+
+
+def _input_scan(
+    context: ExecutionContext, *, tasks_done: int | None = None
+) -> _identity.ManifestScan:
+    """显示真实文件计数，不为总数预扫；累计条目仍按完成的任务计算。"""
+    reporter = context.reporter
+
+    def on_progress(count: int) -> None:
+        reporter.report(
+            JobProgress(
+                stage_index=1 if tasks_done is None else 3,
+                stage_count=3,
+                stage_name="扫描登记输入" if tasks_done is None else "核对并封存整份报告",
+                done=count,
+                total=None,
+                unit="文件",
+                warning_count=0,
+                failed_items=0,
+                total_items=0 if tasks_done is None else tasks_done,
+            )
+        )
+
+    return _identity.ManifestScan(reporter.check_cancelled, on_progress)

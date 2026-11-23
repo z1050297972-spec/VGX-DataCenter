@@ -219,13 +219,19 @@ def _stage(
                 native_plan_sha256=_identity.file_digest(stage / relative),
             )
         )
-    roots = freeze.snapshot_roots(run.deps, report)
-    digest, _ = _identity.manifest(
-        {**roots, "plans": stage / "plans"}, stage / "manifest.jsonl", plans_root=base / "plans"
-    )
+    roots = {**freeze.snapshot_roots(run.deps, report), "plans": stage / "plans"}
+    dest = stage / "manifest.jsonl"
+    if report.manifest_version == 3:
+        digest = _identity.input_manifest(
+            roots, report.depth, dest=dest, plans_root=base / "plans"
+        ).sha256
+    else:
+        digest, _ = _identity.manifest(
+            roots, dest, plans_root=base / "plans", legacy=report.manifest_version == 1
+        )
     # 不能把编辑执行期间改变的源混入新身份。
     _verify(run.deps, report)
-    updated = replace(report, tasks=tuple(tasks), input_sha256=digest, manifest_version=2)
+    updated = replace(report, tasks=tuple(tasks), input_sha256=digest)
     value = _record.REPORT.dump_python(updated, mode="json")
     data = _identity.canonical(value)
     (stage / "report.json").write_bytes(data)

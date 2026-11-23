@@ -21,7 +21,11 @@ from rdp.jobs.agibot_g2.evidence import (
     RegisteredSource,
     ToolIdentity,
 )
-from rdp.jobs.agibot_g2.preparation import adapter_command, discover_inputs, prepare_input
+from rdp.jobs.agibot_g2.preparation import (
+    discover_inputs,
+    prepare_input,
+    registered_adapter_command,
+)
 from rdp.jobs.agibot_g2.report import FrozenReport, PreviewJob, SubsetPlan, TaskPlan
 from rdp.jobs.conversion.check_models import LeRobotInfo
 from rdp.jobs.conversion.job import ConversionDependencies
@@ -76,7 +80,7 @@ class Batch:
     pending: dict[Path, _patch.Part] = field(default_factory=dict)
 
     def subset(self, groups: tuple[InputGroup, ...], root: Path, logical: Path) -> None:
-        """每个子集独立 verify，前后输入集合必须相同。"""
+        """只读 verify 复用子集快照；登记源在整批结束时独立重验。"""
         key, relative = _task(logical)
         stage = self.stage
         dest = _freeze.folder(stage.work, key, relative)
@@ -97,8 +101,6 @@ class Batch:
             },
         )
         plans = Native(root, dest, stage.tool, self.images).read()
-        if files != snapshot(root):
-            raise ValueError("verify 期间原子集发生变化")
         material = PreparedSubset(
             key,
             relative,
@@ -144,7 +146,7 @@ class Batch:
         with suppress(ValueError):
             key, _ = _task(relative / group.relative)
         try:
-            for root in prepare_input(group, self.stage.work, self.stage.tool):
+            for root in prepare_input(group, self.stage.work, self.stage.tool, tool_verified=True):
                 if group.kind == "extracted":
                     logical = relative / group.relative
                 else:
@@ -266,7 +268,7 @@ def build(
     )
     model, tool = _runtime.recipe(deps)
     work.private_root.mkdir(mode=0o700, parents=True, exist_ok=False)
-    stage = Stage(work, tool, partial(adapter_command, workspace=work, tool=tool))
+    stage = Stage(work, tool, partial(registered_adapter_command, workspace=work, tool=tool))
     batch = Batch(stage, {r.name: r.path for r in deps.roots}, model)
     before = tuple((s, snapshot(s.resolved_path)) for s in src)
     discovery = discover_inputs(src, work)

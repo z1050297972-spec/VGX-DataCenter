@@ -128,23 +128,39 @@ def _options(inputs: AlphaInputs, task_id: str) -> Any:
     )
 
 
-# 工单 03：64 MiB 以下（含边界）逐成员验证字节，大包只读 tar 头并比对解压大小。
-_ARCHIVE_HASH_LIMIT = 64 * 1024**2
-
-
-def _identity(path: Path, *, hash_bytes: bool) -> tuple[str, int, int, str | None]:
-    """检查普通文件并按准备策略保留字节身份或纳秒级元信息。"""
+def _identity(path: Path) -> tuple[str, int, int, None]:
+    """准备凭据只绑定数据文件元信息，保留旧凭据的第四项结构。"""
     st = path.lstat()
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"准备成员不是普通文件：{path}")
-    return str(path), st.st_size, st.st_mtime_ns, _sha(path) if hash_bytes else None
+    return str(path), st.st_size, st.st_mtime_ns, None
 
 
-def _member_hashes(inputs: AlphaInputs, task: str, archive: Path) -> dict[str, str | int]:
-    """所有成员检查安全性和唯一性；需解压的成员按归档大小记录摘要或字节数。"""
-    expected: dict[str, str | int] = {}
+def archive_member_sizes(inputs: AlphaInputs, task: str, archive: Path) -> dict[str, int]:
+    """从原生观测 tar 的成员头取得解压校验所需的路径与字节数。
+
+    Args:
+        inputs: 受管沙箱内的登记只读视图和本次深度选项。
+        task: 当前数字任务标识，仅用于身份诊断。
+        archive: 已授权的原生未压缩 tar 绝对路径。
+
+    Returns:
+        相对成员路径到非负字节数的映射；remove 不包含深度成员。
+
+    Raises:
+        ValueError: 归档含路径逃逸、重复成员、链接、特殊节点或非法观测成员路径。
+        OSError: 无法只读打开或读取归档头。
+        tarfile.TarError: tar 布局不可解析。
+
+    Side Effects:
+        只读取 tar 头及格式必要元数据，不为生成准备快照打开或哈希任何成员的载荷。
+
+    Time Semantics:
+        逐成员验证，包括会被跳过的深度成员的路径安全性；数据解压仍由独立原生阶段完成。
+        被跳过的成员不参与后续对解出文件的路径、大小与纳秒 mtime 核验。
+    """
+    expected: dict[str, int] = {}
     seen: set[Path] = set()
-    small = archive.stat().st_size <= _ARCHIVE_HASH_LIMIT
     with _tool("fsio").open_ro(archive) as raw, tarfile.open(fileobj=raw, mode="r:") as tar:
         for member in tar:
             path = Path(member.name)
@@ -153,35 +169,26 @@ def _member_hashes(inputs: AlphaInputs, task: str, archive: Path) -> dict[str, s
             seen.add(path)
             if member.isdir():
                 continue
-            if len(path.parts) < 3 or not _id(path.parts[0]):
+            if len(path.parts) < 3 or member.size < 0:
                 raise ValueError(f"不支持的观测成员：{path}")
+            _id(path.parts[0])
             if inputs.depth == "remove" and path.parts[1] == "depth":
                 continue
-            if small:
-                stream = tar.extractfile(member)
-                if stream is None:
-                    raise ValueError(f"缺失归档成员：{path}")
-                with stream:
-                    digest = hashlib.sha256()
-                    while chunk := stream.read(1024**2):
-                        digest.update(chunk)
-                    expected[str(path)] = digest.hexdigest()
-            else:
-                expected[str(path)] = member.size
+            expected[str(path)] = member.size
     return expected
 
 
 def _prepared_members(
-    layout: Any, task: str, expected: dict[str, str | int]
-) -> list[tuple[str, int, int, str | None]]:
-    """独立检查实际成员的类型、大小或摘要，比较准备前后身份。"""
-    rows: list[tuple[str, int, int, str | None]] = []
+    layout: Any, task: str, expected: dict[str, int]
+) -> list[tuple[str, int, int, None]]:
+    """核对解出的普通成员与归档头的字节数，续跑再比对纳秒 mtime。"""
+    rows: list[tuple[str, int, int, None]] = []
     for name, identity in sorted(expected.items()):
         episode, *parts = Path(name).parts
         path = layout.observation_dir(task, episode).joinpath(*parts)
-        row = _identity(path, hash_bytes=isinstance(identity, str))
-        if (row[-1] if isinstance(identity, str) else row[1]) != identity:
-            raise ValueError(f"准备成员内容不符：{path}")
+        row = _identity(path)
+        if row[1] != identity:
+            raise ValueError(f"准备成员大小不符：{path}")
         rows.append(row)
     return rows
 
@@ -291,9 +298,9 @@ def prepare_task(inputs: AlphaInputs, task_id: str) -> Path:
     archives = tuple(layout.observation_tars(task))
     config, rules = _recipes(inputs, task)
     marker = inputs.prepared_root / f"complete-{task}.json"
-    expected: dict[str, str | int] = {}
+    expected: dict[str, int] = {}
     for archive in archives:
-        members = _member_hashes(inputs, task, archive)
+        members = archive_member_sizes(inputs, task, archive)
         if expected.keys() & members.keys():
             raise ValueError("观测归档成员重叠")
         expected.update(members)
@@ -303,9 +310,7 @@ def prepare_task(inputs: AlphaInputs, task_id: str) -> Path:
         "task": task,
         "depth": inputs.depth,
         "recipe": [_sha(config), _sha(rules)],
-        "archives": [
-            _identity(a, hash_bytes=a.stat().st_size <= _ARCHIVE_HASH_LIMIT) for a in archives
-        ],
+        "archives": [_identity(a) for a in archives],
     }
     if not marker.exists():
         # 工具的旧清单只记录归档名，崩溃恢复不能跳过未经核实的成员。

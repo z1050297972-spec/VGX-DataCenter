@@ -244,19 +244,18 @@ def test_a8_stale_whole_report_is_rejected(
 ) -> None:
     """确认和执行前分别拒绝已过期或被替换的整份报告。
 
-    在各关口单独改变源集合/大小/纳秒 mtime/等长内容、标注、归档、绑定路径、工具两指纹、
-    配置/规则、深度、准备标记或成员、拟名、报告或原生计划；旧确认一律拒绝，不能自动重算。
+    各关口独立检测源路径、大小、纳秒 mtime 及控制文件内容变化；旧确认不能自动重算。
     """
     identifier, view = managed.preview("remove")
     digest = view["report_sha256"]
     if gate == "execute":
         managed.run(managed.confirm(identifier, digest))
     check_frozen_inputs(managed, identifier, view, gate)
-    # 恢复长度和纳秒 mtime，使拒绝只能来自内容身份复核。
+    # 保持长度，只改纳秒 mtime；新版不读取标注字节来计算源身份。
     annotation = managed.raw / "task_info/task_327.json"
     st = annotation.stat()
     annotation.write_bytes(annotation.read_bytes().replace(b"Move", b"Same"))
-    os.utime(annotation, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.utime(annotation, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
     if gate == "confirm":
         job = managed.confirm(identifier, digest)
     else:

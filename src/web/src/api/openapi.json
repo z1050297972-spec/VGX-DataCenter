@@ -10696,7 +10696,7 @@
         "type": "object"
       },
       "WorkflowReport": {
-        "description": "冻结后供整份确认的报告；准备中的进度不是报告。\n\nAttributes:\n    preview_job_id: 生成完整报告的预览作业编号，投影用规范十进制文本，避免浏览器丢精度。\n    source: 登记源范围。\n    tool_name: 登记工具名。\n    launcher_sha256: 启动器字节摘要。\n    tree_sha256: 工具源码树版本摘要。\n    input_sha256: 服务端完整文件清单及准备凭据的摘要，而非目录 mtime。\n    depth: 用户明确选择的策略。\n    version: 固定 v2.1。\n    tasks: 全部适用任务的报告，含不可执行原因。\n    manifest_version: 1 表示旧版完整字节清单；2 表示按大小分级的文件身份。\n    selected_task_ids: 预览前指定的登记任务号；缺省或 None 表示全量，兼容旧报告。\n    executable_ids: 无阻断且有计划的全部任务；一次确认，不可挑选。",
+        "description": "冻结后供整份确认的报告；准备中的进度不是报告。\n\nAttributes:\n    preview_job_id: 生成完整报告的预览作业编号，投影用规范十进制文本，避免浏览器丢精度。\n    source: 登记源范围。\n    tool_name: 登记工具名。\n    launcher_sha256: 启动器字节摘要。\n    tree_sha256: 工具源码树版本摘要。\n    input_sha256: 服务端完整文件清单及准备凭据的摘要，而非目录 mtime。\n    depth: 用户明确选择的策略。\n    version: 固定 v2.1。\n    tasks: 全部适用任务的报告，含不可执行原因。\n    manifest_version: 1 表示完整字节清单；2 表示按大小分级；3 只对控制文件绑定字节，\n        数据文件绑定路径、大小和纳秒修改时间，去除深度时跳过原生深度目录。\n    selected_task_ids: 预览前指定的登记任务号；缺省或 None 表示全量，兼容旧报告。\n    executable_ids: 无阻断且有计划的全部任务；一次确认，不可挑选。",
         "properties": {
           "depth": {
             "$ref": "#/components/schemas/DepthPolicy"
@@ -10720,7 +10720,8 @@
             "default": 1,
             "enum": [
               1,
-              2
+              2,
+              3
             ],
             "title": "Manifest Version",
             "type": "integer"

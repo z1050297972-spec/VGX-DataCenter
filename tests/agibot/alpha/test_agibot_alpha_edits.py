@@ -3,7 +3,7 @@
 业务验收清单：
 - 临时重建仅链接登记的 task_info、H5 本体、无关 parameters 和重叠观测目录/归档。
 - 仅选一个任务，检查实际清单、全局同名消歧及最终产物；不同源投影冲突须拒绝。
-- 分别覆盖 1 MiB、16 MiB、64 MiB 临界值，检查恢复时间后的篡改和只读索引复用。
+- 覆盖旧清单 1 MiB、16 MiB 边界，以及大小观测包的元数据准备和只读索引复用。
 - 替换、追加、清空裁剪后核对新摘要、原帧、精确相对 ns、动作映射、跨集偏移和总帧。
 - 用真实工具对新计划转换并逐帧验证；旧摘要、动作裁空、越界、重叠、余帧不足均被拒绝。
 - 编辑失败、取消、并发编辑或确认后，文件和 SQLite 仍引用同一份有效报告。
@@ -187,6 +187,7 @@ def test_edit_refreeze_converts_exact_frames_and_restores_jobs(managed: Managed)
     managed.run(edit)
     managed.run(stale, success=False)
     after = managed.api.client.get(url + "/report").json()
+    assert before["report"]["manifest_version"] == after["report"]["manifest_version"] == 3
     digest = after["report_sha256"]
     assert old != digest
     assert managed.api.client.post(url + "/confirm", json={"report_sha256": old}).status_code == 409
@@ -293,16 +294,17 @@ def test_manifest_binary_metadata_and_frozen_config_boundaries(tmp_path: Path) -
                 assert identity == hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-@pytest.mark.parametrize("extra_byte", [0, 1])
+@pytest.mark.parametrize("large", [False, True])
 def test_index_reused_and_large_archive_members_checked(
-    alpha_raw: Path, tmp_path: Path, extra_byte: int
+    alpha_raw: Path, tmp_path: Path, large: bool
 ) -> None:
-    """大包只读头；只读 plan/convert/verify 复用准备索引，大小不符仍阻断续跑。"""
+    """大小观测包均不做成员哈希，后续工具阶段复用索引；解出文件大小不符仍拒绝。"""
     raw = tmp_path / "raw"
     shutil.copytree(alpha_raw, raw)
     archive = raw / "observations/475/fixture.tar"
-    with archive.open("ab") as stream:
-        stream.truncate(64 * 1024**2 + extra_byte)
+    if large:
+        with archive.open("ab") as stream:
+            stream.truncate(64 * 1024**2 + 1)
     marker = Path(stage(raw, tmp_path, "keep", "prepare", task_id="475"))
     cache = tmp_path / "prepared/.tar_index"
     files = list(cache.glob("*.json"))
@@ -321,11 +323,8 @@ def test_index_reused_and_large_archive_members_checked(
     assert not list(tmp_path.glob("*/index/*.json"))
     assert files[0].stat().st_mtime_ns == stamp
     evidence = json.loads(marker.read_bytes())
-    for path, _, _, expected in evidence["members"]:
-        if extra_byte:
-            assert expected is None
-        else:
-            assert expected == hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    assert evidence["members"]
+    assert all(expected is None for _, _, _, expected in evidence["members"])
     Path(evidence["members"][0][0]).write_bytes(b"")
     with pytest.raises(CalledProcessError):
         stage(raw, tmp_path, "keep", "prepare", task_id="475")

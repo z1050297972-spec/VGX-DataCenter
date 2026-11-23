@@ -1,4 +1,4 @@
-"""发现登记范围内的完整输入。逐卷串读 gzip 保留 CRC 检查，不能相信原工具管道的末端退出码。"""
+"""发现登记范围内的输入；小包发现时深验，大包完整性由受管解压验证。"""
 
 import gzip
 import io
@@ -12,7 +12,6 @@ from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import ExitStack
 from dataclasses import replace
-from itertools import groupby
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
@@ -24,7 +23,7 @@ from rdp.jobs.datasets._readonly import open_fd
 # 单次扫描上限对应平台规模；归档只用固定大小窗口解码，不把多卷拼到磁盘。
 _ENTRY_LIMIT = 8_000_000
 # 每个独立 gzip 流的发现校验阈值，单位字节；大包交给一次受管解压验证。
-_FULL_STREAM_CHECK_LIMIT = 64 * 1024 * 1024
+_FULL_STREAM_CHECK_LIMIT = 1024 * 1024
 _BLOCK = 1024 * 1024
 _ARCHIVE = re.compile(r"(.+\.tar\.gz)(?:\.(\d{3}))?(\.aria2)?\Z")
 
@@ -57,12 +56,8 @@ def snapshot(root: Path) -> tuple[FileStamp, ...]:
     st = root.lstat()
     if stat.S_ISREG(st.st_mode):
         return (FileStamp(root.name, st.st_size, st.st_mtime_ns),)
-    with directory(root) as parent:
-        fd = open_fd(Path(), directory=True, dir_fd=parent)
-        try:
-            return tuple(sorted(_walk(fd, Path(), [_ENTRY_LIMIT]), key=lambda f: f.relative))
-        finally:
-            os.close(fd)
+    with directory(root) as fd:
+        return tuple(sorted(_walk(fd, Path(), [_ENTRY_LIMIT]), key=lambda f: f.relative))
 
 
 class _Parts:
@@ -261,7 +256,7 @@ def registered_files(
 
 
 def recheck_group(group: InputGroup) -> None:
-    """复核本组全部登记成员、文件快照与各归档完整性；变化时拒绝使用该准备槽。"""
+    """复核本组登记成员的路径、大小和时间；不重新读取已发现的归档流。"""
     root = group.source.resolved_path
     if group.kind == "extracted":
         current = tuple(
@@ -271,10 +266,5 @@ def recheck_group(group: InputGroup) -> None:
     else:
         base = root if root.is_dir() else root.parent
         current = tuple(_file_stamp(base / f.relative, f.relative) for f in group.files)
-        if current == group.files:
-            for name, component in groupby(
-                current, key=lambda f: f.relative.rpartition(".tar.gz")[0] + ".tar.gz"
-            ):
-                _archive_group(group.source, base, name, list(component))
     if current != group.files:
         raise ValueError("登记输入集合或文件元数据变化")

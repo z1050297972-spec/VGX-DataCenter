@@ -3,8 +3,6 @@
 import hashlib
 import json
 import shutil
-import tarfile
-import zlib
 from collections import Counter
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -23,7 +21,7 @@ from rdp.infra.diagnostics import (
 from rdp.jobs.agibot_g2._inputs import recheck_group, snapshot
 from rdp.jobs.agibot_g2._io import diagnostic, reader
 from rdp.jobs.agibot_g2.adapter import Operation
-from rdp.jobs.agibot_g2.evidence import InputGroup, ToolIdentity, Workspace
+from rdp.jobs.agibot_g2.evidence import FileStamp, InputGroup, ToolIdentity, Workspace
 from rdp.jobs.conversion._process import run_bounded
 from rdp.jobs.downloads._ingest_receipt import atomic_json
 from rdp.jobs.execution import ExecutionContext
@@ -123,7 +121,7 @@ def _copy(group: InputGroup, dest: Path) -> None:
             raise _conflict("复制期间源文件大小变化")
 
 
-def _fresh(group: InputGroup, stage: Stage, slot: Path) -> None:
+def _fresh(group: InputGroup, stage: Stage, slot: Path) -> tuple[FileStamp, ...]:
     """单独准备受限输入视图，在不可共享的私有副本上调用 extract 和 depth。"""
     dest = slot / "data"
     if group.kind == "extracted":
@@ -132,7 +130,8 @@ def _fresh(group: InputGroup, stage: Stage, slot: Path) -> None:
         view = slot / "archives"
         view.mkdir()  # 宿主仅创建空挂载点，归档字节只由受管解压器读取。
         stage.invoke("extract", {"source": str(view), "output": str(dest)})
-    roots = _roots(dest)
+    files = snapshot(dest)
+    roots = _roots(dest, files)
     if not roots:
         raise ValueError("准备后没有 v2.1 子集")
     if stage.work.depth == "remove":
@@ -143,22 +142,25 @@ def _fresh(group: InputGroup, stage: Stage, slot: Path) -> None:
             ):
                 continue  # 独立补包需与另一个源的 lite 一起校验。
             stage.invoke("depth", {"source": str(root)})
+        # 去深度会修改成员及元数据；只为这次实际写入重新采集。
+        return snapshot(dest)
+    return files
 
 
-def _roots(base: Path) -> tuple[Path, ...]:
+def _roots(base: Path, files: tuple[FileStamp, ...]) -> tuple[Path, ...]:
     """从已验证快照导出子集路径，不接受标记内传入的目标目录。"""
     return tuple(
         base / Path(f.relative).parent.parent
-        for f in snapshot(base)
+        for f in files
         if Path(f.relative).parts[-2:] == ("meta", "info.json")
         and not any(part.startswith(".") for part in Path(f.relative).parts)
     )
 
 
-def _receipt(slot: Path, identity: str) -> str:
+def _receipt(files: tuple[FileStamp, ...], identity: str) -> str:
     """使用源清单摘要和完整产物快照生成确定性完成凭据。"""
     return json.dumps(
-        {"identity": identity, "files": [asdict(f) for f in snapshot(slot / "data")]},
+        {"identity": identity, "files": [asdict(f) for f in files]},
         sort_keys=True,
     )
 
@@ -182,26 +184,24 @@ def prepare(group: InputGroup, stage: Stage) -> tuple[Path, ...]:
     if group.kind == "extracted" and stage.work.depth == "keep":
         return (source / group.relative,)
     if slot.exists():
-        if (
-            slot.resolve() != slot
-            or not marker.is_file()
-            or marker.is_symlink()
-            or marker.read_text() != _receipt(slot, identity)
-        ):
+        if slot.resolve() != slot or not marker.is_file() or marker.is_symlink():
+            raise _conflict("已有暂存无有效身份标记或产物变化")
+        files = snapshot(slot / "data")
+        if marker.read_text() != _receipt(files, identity):
             raise _conflict("已有暂存无有效身份标记或产物变化")
     else:
         slot.mkdir(mode=0o700)
-        _fresh(group, stage, slot)
+        files = _fresh(group, stage, slot)
         _recheck(group)
-        atomic_json(marker, _receipt(slot, identity))
-    return _roots(slot / "data")
+        atomic_json(marker, _receipt(files, identity))
+    return _roots(slot / "data", files)
 
 
 def _recheck(group: InputGroup) -> None:
     """准备期间输入失配属于版本冲突，禁止复用旧槽。"""
     try:
         recheck_group(group)
-    except (ValueError, OSError, EOFError, zlib.error, tarfile.TarError) as error:
+    except (ValueError, OSError) as error:
         raise _conflict(str(error)) from error
 
 
@@ -246,7 +246,7 @@ def names(tasks: tuple[Path, ...], stage: Stage) -> tuple[tuple[Path, str | Diag
     for task in tasks:
         stage.guard(task)
         try:
-            name = candidate(_roots(task), stage)
+            name = candidate(_roots(task, snapshot(task)), stage)
         except (OSError, ValueError, KeyError, TypeError) as error:
             planned.append((task, diagnostic(f"{task.name}：{error}")))
         else:

@@ -19,7 +19,7 @@ from rdp.jobs.agibot_g2._io import diagnostic, metadata, reader
 from rdp.jobs.agibot_g2._plans import comparison_plan
 from rdp.jobs.agibot_g2._stage import Stage, managed
 from rdp.jobs.agibot_g2.evidence import FrozenEvidence, Workspace
-from rdp.jobs.agibot_g2.preparation import adapter_command
+from rdp.jobs.agibot_g2.preparation import registered_adapter_command
 from rdp.jobs.agibot_g2.report import TaskJob, TaskPlan
 from rdp.jobs.agibot_g2.validation import (
     EpisodeOutput,
@@ -56,13 +56,15 @@ def definition(
     )
 
 
-def tree_digest(root: Path, *, legacy: bool = False) -> str:
-    """按文件大小绑定产物身份；历史入库预览按原算法重验全文件字节。"""
+def tree_digest(root: Path, *, version: int = 3) -> str:
+    """按入库预览版本绑定产物；新预览只读取文件元数据。"""
+    if version not in (1, 2, 3):
+        raise ValueError("不支持的产物清单版本")
     digest = hashlib.sha256()
     for stamp in snapshot(root):
         digest.update(stamp.relative.encode() + b"\0")
-        # 大媒体只签入身份、大小和纳秒时间；小文件仍逐字节保护元数据。
-        if not legacy and stamp.size_bytes > 1024 * 1024:
+        # v1/v2 必须重现已冻结的摘要；新版本不因小文件而重复读产物。
+        if version == 3 or (version == 2 and stamp.size_bytes > 1024 * 1024):
             digest.update(f"{stamp.size_bytes}:{stamp.mtime_ns}\0".encode())
             continue
         with reader(root / stamp.relative) as stream:
@@ -84,7 +86,7 @@ def _clean(task: TaskPlan, frozen: FrozenEvidence, work: Workspace, slot: Path) 
         work, private_root=slot, readonly_roots=(*work.readonly_roots, work.private_root)
     )
     tool = dict(frozen.tools)[task.task_key]
-    stage = Stage(private, tool, partial(adapter_command, workspace=private, tool=tool))
+    stage = Stage(private, tool, partial(registered_adapter_command, workspace=private, tool=tool))
     sources = {s.relative_dir: s for s in frozen.subsets if s.task_key == task.task_key}
     out_dirs = _scope.output_subset_dirs(tuple(s.relative_dir for s in task.subsets))
     for sub in task.subsets:
@@ -224,7 +226,7 @@ def _run(
     output = slot / "out"
     with managed(ctx):
         _clean(task, frozen, work, slot)
-        checks = validate_task_output(task, output, frozen)
+        checks = validate_task_output(task, output, frozen, tool_verified=True)
     ctx.reporter.tool_exit(0)
     ctx.reporter.artifact(str(output))
     _finish(ctx, nav, value, (frozen, task), checks)
@@ -267,7 +269,7 @@ def _finish(
                 parameters={
                     **result.parameters,
                     "output_digest": digest,
-                    "output_digest_version": 2,
+                    "output_digest_version": 3,
                     "g2_facts": facts,
                 },
             )
@@ -309,8 +311,10 @@ def prepare_ingest(
     """写入前复验内容；同批其他任务先入库时仅重新分配导航编号，所有业务条件仍绑定原计划。"""
     output = value.root.path / "暂存/转换" / str(value.record.job_id) / "out"
     version = preview.parameters.get("output_digest_version", 1)
-    if version not in (1, 2) or tree_digest(output, legacy=version == 1) != preview.parameters.get(
-        "output_digest"
+    if (
+        type(version) is not int
+        or version not in (1, 2, 3)
+        or tree_digest(output, version=version) != preview.parameters.get("output_digest")
     ):
         raise InputError((diagnostic("任务产物与检查时不同，请重新预览"),))
     state = preview.plan.state.new_dataset
