@@ -1,9 +1,11 @@
 """Alpha 元数据快照回归；测试仅使用临时夹具。"""
 
+import hashlib
 import io
 import json
 import os
 import tarfile
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +13,7 @@ from typing import BinaryIO
 
 import pytest
 
-from rdp.jobs.agibot_alpha import adapter
+from rdp.jobs.agibot_alpha import _host, adapter
 from rdp.jobs.agibot_workflow import _identity, _record, freeze
 from rdp.jobs.errors import JobCancelledError
 from rdp.jobs.navwrite.errors import nav_conflict_error
@@ -214,3 +216,220 @@ def test_legacy_manifest_is_not_reinterpreted(managed: Managed) -> None:
         digest, _ = _identity.manifest(roots, manifest, legacy=version == 1)
         historical = replace(report, manifest_version=version, input_sha256=digest)
         freeze.check_snapshot(managed.conversion, historical)
+
+
+def _fake_fsio_module(opened: list[Path]) -> SimpleNamespace:
+    """构造带打开次数追踪的最小 fsio 工具替身。"""
+
+    def open_seq(path: Path | str) -> BinaryIO:
+        opened.append(Path(path))
+        return Path(path).open("rb")
+
+    def listdir(path: Path | str) -> list[str]:
+        target = Path(path)
+        return sorted(x.name for x in target.iterdir()) if target.is_dir() else []
+
+    def write_json(path: Path | str, obj: object, indent: int | None = None) -> None:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(obj, indent=indent))
+
+    def free_bytes(_path: Path | str) -> int:
+        return 10 * 1024**3
+
+    return SimpleNamespace(
+        open_ro=open_seq,
+        open_ro_seq=open_seq,
+        listdir=listdir,
+        free_bytes=free_bytes,
+        human=str,
+        write_json=write_json,
+    )
+
+
+def _fake_alpha_tools(opened: list[Path]) -> Callable[[str], SimpleNamespace]:
+    """构造准备阶段所需的最小 agibot2lerobot 工具模块查找表。"""
+
+    def safe_member(member: tarfile.TarInfo) -> bool:
+        return ".." not in Path(member.name).parts and member.isfile()
+
+    def proprio_index(*_args: object, **_kwargs: object) -> dict[str, object]:
+        return {}
+
+    def manifest_path(layout: SimpleNamespace, tid: str) -> Path:
+        return Path(layout.extracted_root) / f".manifest-{tid}.json"
+
+    def noop(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    def create_layout(raw: Path | str, ext: Path | str, idx: Path | str) -> SimpleNamespace:
+        raw_dir, ext_dir = Path(raw), Path(ext)
+
+        def observation_tars(tid: str) -> list[Path]:
+            return [raw_dir / "observations" / tid / "1-1.tar"]
+
+        def observation_dir(tid: str, eid: str) -> Path:
+            return ext_dir / "observations" / tid / eid
+
+        return SimpleNamespace(
+            raw_root=raw_dir,
+            extracted_root=ext_dir,
+            index_dir=Path(idx),
+            proprio_tars=list,
+            observation_tars=observation_tars,
+            observation_dir=observation_dir,
+        )
+
+    modules = {
+        "fsio": _fake_fsio_module(opened),
+        "archive": SimpleNamespace(safe_member=safe_member, proprio_index=proprio_index),
+        "extract": SimpleNamespace(SPACE_MARGIN=1024, manifest_path=manifest_path),
+        "report": SimpleNamespace(
+            Reporter=lambda: SimpleNamespace(log=noop, progress=noop, event=noop)
+        ),
+        "layout": SimpleNamespace(Layout=SimpleNamespace(create=create_layout)),
+    }
+    return modules.__getitem__
+
+
+def test_prepare_task_scans_archive_once_and_reuses_cached_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：prepare_task 单遍完成校验与按需解压，续跑直接复用 .tar_index 成员缓存而不重扫归档。"""
+    raw_root = tmp_path / "raw"
+    prepared = tmp_path / "prepared"
+    recipes = tmp_path / "recipes"
+    work = tmp_path / "work"
+    for d in (raw_root / "task_info", raw_root / "observations/42", raw_root / "proprio_stats"):
+        d.mkdir(parents=True)
+    for d in (prepared, recipes, work):
+        d.mkdir()
+    (raw_root / "task_info/task_42.json").write_text('[{"episode_id": 1, "task_name": "demo"}]')
+    (recipes / "agibot_g1.toml").write_text("robot = 'g1'\n")
+    (recipes / "agibot_g1.cleaning.toml").write_text("rules = 1\n")
+    archive_path = raw_root / "observations/42/1-1.tar"
+    with tarfile.open(archive_path, "w") as tf:
+        for name, payload in (("1/videos/head.mp4", b"rgb!"), ("1/depth/0001.png", b"dep!")):
+            ti = tarfile.TarInfo(name)
+            ti.size = len(payload)
+            tf.addfile(ti, io.BytesIO(payload))
+
+    opened: list[Path] = []
+    monkeypatch.setattr(adapter, "_tool", _fake_alpha_tools(opened))
+    inputs = adapter.AlphaInputs(raw_root, prepared, work, recipes, "remove")
+    marker = adapter.prepare_task(inputs, "42")
+    assert marker.is_file()
+    assert (prepared / "observations/42/1/videos/head.mp4").read_bytes() == b"rgb!"
+    assert not (prepared / "observations/42/1/depth").exists()
+    # 1-1.tar 在首次 prepare 时只打开 1 次，续跑命中 .tar_index 后不再打开归档。
+    assert opened.count(archive_path) == 1
+    opened.clear()
+    assert adapter.prepare_task(inputs, "42") == marker
+    assert opened.count(archive_path) == 0
+
+
+def test_host_plan_isolates_nfs_recipe_permission_error_after_tool_failure(
+    managed: Managed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：单任务工具超时/失败且暂存 recipes 不可读时，依赖内存快照转化为单任务阻断而非整单崩溃。"""
+    from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, DiagnosticLevel, ExternalError
+    from rdp.jobs.agibot_workflow.report import SourceScope
+
+    base = managed.output / "broken-nfs"
+    (base / "recipes").mkdir(parents=True)
+    locked = base / "recipes/agibot_g1.toml"
+    locked.write_bytes(b"locked")
+    locked.chmod(0o000)
+    try:
+        dummy_run = _host.Run(
+            managed.conversion,
+            cast_any := SimpleNamespace(),  # pyright: ignore[reportArgumentType]  # 理由：仅构造最小 Run 测试配方快照。
+            SourceScope("dataset-31", ()),
+            "remove",
+            base,
+            recipes_snapshot={
+                "agibot_g1.toml": b"robot = 'g1'\n",
+                "agibot_g1.cleaning.toml": b"rules = 1\n",
+            },
+        )
+        del cast_any
+
+        def fail_prepare(*_args: object, **_kwargs: object) -> object:
+            raise ExternalError(
+                (
+                    Diagnostic(
+                        level=DiagnosticLevel.ERROR,
+                        category=DiagnosticCategory.EXTERNAL,
+                        stage="外部工具",
+                        source="agibot2lerobot",
+                        objects=(),
+                        rule="r",
+                        actual="工具执行超过timeout_s",
+                        expected="0",
+                        consequence="c",
+                        next_step="n",
+                    ),
+                )
+            )
+
+        monkeypatch.setattr(_host.Run, "invoke", fail_prepare)
+        result = _host.plan(dummy_run, "362")
+        assert result.task_id == "362"
+        assert result.config_text == "robot = 'g1'\n"
+        assert result.config_sha256 == hashlib.sha256(b"robot = 'g1'\n").hexdigest()
+        assert result.rules_sha256 == hashlib.sha256(b"rules = 1\n").hexdigest()
+        assert result.blockers and "timeout_s" in result.blockers[0].actual
+    finally:
+        locked.chmod(0o600)
+
+
+def test_alpha_stage_parser_tracks_probe_and_enforces_monotonicity() -> None:
+    """验证契约：_AlphaStageParser 解析 archive_list/extract/preview/probe，同归档不倒退且跨归档重置。"""
+    base = JobProgress(
+        stage_index=2,
+        stage_count=3,
+        stage_name="准备与规划任务 42",
+        done=0,
+        total=2,
+        unit="任务",
+        warning_count=0,
+        failed_items=0,
+        total_items=0,
+    )
+    parser = _host._AlphaStageParser(base)  # pyright: ignore[reportPrivateUsage]  # 理由：直接验证领域内部进度解析单调性。
+    assert parser.degrade_on_silence is False
+
+    # 忽略普通 log 事件而不重复输出，普通 stderr 行原样透传。
+    log_only = parser.feed(
+        b'{"event":"log","message":"hello"}\nplain line\n'
+        b'{"event":"progress","stage":"archive_list","done":0,"total":2}\n'
+        b'{"event":"progress","stage":"extract","done":2097152,"total":4194304}\n'
+    )
+    assert log_only.lines == ("plain line",)
+    assert log_only.progress is not None
+    assert [(p.name, p.done, p.total, p.unit) for p in log_only.progress.parts] == [
+        ("观测归档", 0, 2, "个"),
+        ("当前归档", 2, 4, "MiB"),
+    ]
+
+    # 同归档内的倒退进度必须被忽略。
+    regressed = parser.feed(
+        b'{"event":"progress","stage":"extract","done":1048576,"total":4194304}\n'
+    )
+    assert regressed.progress is None
+
+    # 切到下一归档后，当前归档进度允许重新从 0 计，同时 probe 映射为裁剪规划。
+    next_archive = parser.feed(
+        b'{"event":"progress","stage":"archive_list","done":1,"total":2}\n'
+        b'{"event":"progress","stage":"extract","done":1048576,"total":2097152}\n'
+        b'{"event":"progress","stage":"probe","done":3,"total":5}\n'
+    )
+    assert next_archive.progress is not None
+    assert [(p.name, p.done, p.total, p.unit) for p in next_archive.progress.parts] == [
+        ("观测归档", 1, 2, "个"),
+        ("当前归档", 1, 2, "MiB"),
+        ("裁剪规划", 3, 5, "集"),
+    ]
+    assert (
+        parser.feed(b'{"event":"progress","stage":"probe","done":2,"total":5}\n').progress is None
+    )

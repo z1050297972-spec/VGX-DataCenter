@@ -14,7 +14,7 @@ path = "bin/agibot2026"
 size = 267
 sha256 = "c381de84f3198b935fcd75a5e4a4b4e8c8d25dcdf8df11f1b797dd6fd71d372c"
 tree = "agibot2026"
-tree_sha256 = "1a1a32467564653ef1124654916f324cf642cd85df55821f23016828d7ae4bc4"
+tree_sha256 = "c2dd94628d26b09d217d2f11446439618a8144c301a554e75678999e9ec2026f"
 
 [io]
 input_format = "lerobot_v21"

@@ -15,11 +15,21 @@ import tempfile
 import tomllib
 from bisect import bisect_left
 from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path
+from threading import BoundedSemaphore
 from types import ModuleType
-from typing import Any, Literal
+from typing import Any, Literal, cast
+
+# 16 MiB 分块对齐机械盘顺序预读与 NFS 1 MiB wsize，减少大视频落盘往返。
+_EXTRACT_CHUNK_BYTES = 16 * 1024 * 1024
+# 异步写队列仅缓存不超过 64 MiB 的普通视频；超限成员改走同步流写以保证内存有界（规范 2.7）。
+_INLINE_MEMBER_MAX_BYTES = 64 * 1024 * 1024
+# 4 线程重叠本地机械盘顺序读与 NFS 落盘，在途成员由信号量限制在 6 个以内。
+_ASYNC_WRITE_WORKERS = 4
+_ASYNC_WRITE_INFLIGHT = 6
 
 
 @dataclass(frozen=True)
@@ -57,8 +67,18 @@ def _layout(inputs: AlphaInputs) -> Any:
 
 
 def _reporter() -> Any:
-    """建立供工具阶段写入受管日志的报告器。"""
-    return _tool("report").Reporter()
+    """建立供工具阶段写入受管日志的报告器；受管调用同时向 stderr 输出结构化进度事件。"""
+    reporter = _tool("report").Reporter()
+    if os.environ.get("RDP_ALPHA_EVENTS") == "1":
+        reporter._events = sys.stderr
+    return reporter
+
+
+def _open_archive(path: Path) -> Any:
+    """优先用 16 MiB 顺序缓冲打开未压缩 tar，测试替身未提供时回退 open_ro。"""
+    fsio = _tool("fsio")
+    opener = getattr(fsio, "open_ro_seq", fsio.open_ro)
+    return opener(path)
 
 
 def _id(text: str) -> str:
@@ -136,6 +156,24 @@ def _identity(path: Path) -> tuple[str, int, int, None]:
     return str(path), st.st_size, st.st_mtime_ns, None
 
 
+def _validate_obs_member(
+    inputs: AlphaInputs, task: str, member: tarfile.TarInfo, seen: set[Path]
+) -> Path | None:
+    """统一校验观测 tar 成员路径安全性与目录层级；被跳过的目录或深度成员返回 None。"""
+    path = Path(member.name)
+    if not _tool("archive").safe_member(member) or path in seen:
+        raise ValueError(f"不安全或重复的归档成员：{task}/{path}")
+    seen.add(path)
+    if member.isdir():
+        return None
+    if len(path.parts) < 3 or member.size < 0:
+        raise ValueError(f"不支持的观测成员：{path}")
+    _id(path.parts[0])
+    if inputs.depth == "remove" and path.parts[1] == "depth":
+        return None
+    return path
+
+
 def archive_member_sizes(inputs: AlphaInputs, task: str, archive: Path) -> dict[str, int]:
     """从原生观测 tar 的成员头取得解压校验所需的路径与字节数。
 
@@ -161,20 +199,257 @@ def archive_member_sizes(inputs: AlphaInputs, task: str, archive: Path) -> dict[
     """
     expected: dict[str, int] = {}
     seen: set[Path] = set()
-    with _tool("fsio").open_ro(archive) as raw, tarfile.open(fileobj=raw, mode="r:") as tar:
+    with _open_archive(archive) as raw, tarfile.open(fileobj=raw, mode="r:") as tar:
         for member in tar:
-            path = Path(member.name)
-            if not _tool("archive").safe_member(member) or path in seen:
-                raise ValueError(f"不安全或重复的归档成员：{task}/{path}")
-            seen.add(path)
-            if member.isdir():
+            kept = _validate_obs_member(inputs, task, member, seen)
+            if kept is not None:
+                expected[str(kept)] = member.size
+    return expected
+
+
+def _obs_cache_path(inputs: AlphaInputs, task: str, archive: Path) -> Path:
+    """按归档路径、大小、纳秒 mtime 与深度策略生成成员大小索引缓存路径。"""
+    st = archive.lstat()
+    raw_key = f"{archive}|{st.st_size}|{st.st_mtime_ns}|{inputs.depth}".encode()
+    digest = hashlib.sha256(raw_key).hexdigest()[:16]
+    return inputs.prepared_root / ".tar_index" / f"obs-{task}-{archive.stem}.{digest}.json"
+
+
+def _cached_member_sizes(inputs: AlphaInputs, task: str, archive: Path) -> dict[str, int]:
+    """优先复用已核验的观测 tar 成员索引，避免中断恢复或复核时重扫大包头。"""
+    cache = _obs_cache_path(inputs, task, archive)
+    if cache.is_file():
+        try:
+            loaded: object = json.loads(cache.read_bytes())
+        except (OSError, ValueError):
+            loaded = None
+        if isinstance(loaded, dict):
+            entries = cast(dict[object, object], loaded)
+            if all(isinstance(k, str) and type(v) is int and v >= 0 for k, v in entries.items()):
+                return cast(dict[str, int], entries)
+    members = archive_member_sizes(inputs, task, archive)
+    _save(cache, members)
+    return members
+
+
+def _atomic_write_bytes(target: Path, payload: bytes, mtime: int) -> None:
+    """以 .part 临时文件原子落盘单个观测成员并保留归档秒级 mtime。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(target.name + ".part")
+    try:
+        part.write_bytes(payload)
+        os.utime(part, (mtime, mtime))
+        part.replace(target)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+
+
+def _stream_large_member(source: Any, target: Path, expected_size: int, mtime: int) -> None:
+    """对超过内存内联上限的大成员分块流式落盘，避免无界内存占用。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(target.name + ".part")
+    written = 0
+    try:
+        with source, part.open("wb") as out:
+            while chunk := source.read(_EXTRACT_CHUNK_BYTES):
+                out.write(chunk)
+                written += len(chunk)
+        if written != expected_size:
+            raise ValueError(f"归档成员不完整：{target}")
+        os.utime(part, (mtime, mtime))
+        part.replace(target)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+
+
+class _AsyncWriter:
+    """限制在途成员数的并发落盘器，使机械盘顺序读取与 NFS 写入重叠执行。"""
+
+    def __init__(self) -> None:
+        """初始化固定工作线程池与在途信号量。"""
+        self._sem = BoundedSemaphore(_ASYNC_WRITE_INFLIGHT)
+        self._pool = ThreadPoolExecutor(max_workers=_ASYNC_WRITE_WORKERS)
+        self._futures: list[Future[None]] = []
+
+    def __enter__(self) -> "_AsyncWriter":
+        """进入上下文管理。"""
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        """确保异常或正常退出时均关闭线程池。"""
+        self._pool.shutdown(wait=True, cancel_futures=True)
+
+    def submit(self, target: Path, payload: bytes, mtime: int) -> None:
+        """提交一次有界异步写并在提交前检查既有写线程错误。"""
+        self._reap_finished()
+        self._sem.acquire()
+        try:
+            fut = self._pool.submit(self._run_one, target, payload, mtime)
+        except BaseException:
+            self._sem.release()
+            raise
+        self._futures.append(fut)
+
+    def _run_one(self, target: Path, payload: bytes, mtime: int) -> None:
+        """执行单文件原子落盘并在完成后归还信号量配额。"""
+        try:
+            _atomic_write_bytes(target, payload, mtime)
+        finally:
+            self._sem.release()
+
+    def _reap_finished(self) -> None:
+        """及时回收已完成 Future 并尽早传播后台落盘异常。"""
+        still_pending: list[Future[None]] = []
+        for fut in self._futures:
+            if fut.done():
+                fut.result()
+            else:
+                still_pending.append(fut)
+        self._futures = still_pending
+
+    def drain(self) -> None:
+        """等待全部在途成员落盘完成并传播首个异常。"""
+        for fut in self._futures:
+            fut.result()
+        self._futures.clear()
+
+
+@dataclass(frozen=True)
+class _ExtractBatch:
+    """单任务观测归档单遍校验与解压所需的共享参数。
+
+    Attributes:
+        inputs: 沙箱只读输入与暂存目录。
+        task: 十进制任务标识。
+        raw_episodes: 原生目录下已存在的集目录集合，用于免重复落盘。
+        reporter: 受管进度与日志报告器。
+        writer: 有界并发落盘器。
+    """
+
+    inputs: AlphaInputs
+    task: str
+    raw_episodes: frozenset[str]
+    reporter: Any
+    writer: _AsyncWriter
+
+
+def _member_already_ready(batch: _ExtractBatch, path: Path, size: int) -> Path | None:
+    """若源目录或暂存目录已有大小相符的普通文件则返回 None 表示跳过，否则返回待写路径。"""
+    if path.parts[0] in batch.raw_episodes:
+        raw_candidate = (batch.inputs.raw_root / "observations" / batch.task).joinpath(*path.parts)
+        try:
+            st = raw_candidate.lstat()
+            if stat.S_ISREG(st.st_mode) and st.st_size == size:
+                return None
+        except FileNotFoundError:
+            pass
+    target = (batch.inputs.prepared_root / "observations" / batch.task).joinpath(*path.parts)
+    try:
+        st = target.lstat()
+        if stat.S_ISREG(st.st_mode) and st.st_size == size:
+            return None
+    except FileNotFoundError:
+        pass
+    return target
+
+
+def _extract_single_archive(
+    batch: _ExtractBatch, archive: Path, index: int, total: int
+) -> tuple[dict[str, int], set[str]]:
+    """单遍完成单个观测 tar 的成员头校验、深度跳过与缺失成员提取。"""
+    archive_bytes = archive.lstat().st_size
+    batch.reporter.log(f"解压 {index}/{total}：{archive.name}（任务 {batch.task}，observations）")
+    members: dict[str, int] = {}
+    episodes: set[str] = set()
+    seen: set[Path] = set()
+    done_bytes = 0
+    with _open_archive(archive) as raw, tarfile.open(fileobj=raw, mode="r:") as tar:
+        for member in tar:
+            kept = _validate_obs_member(batch.inputs, batch.task, member, seen)
+            if kept is None:
+                done_bytes += max(0, member.size)
+                batch.reporter.progress(
+                    "extract", min(done_bytes, archive_bytes), archive_bytes, task_id=batch.task
+                )
                 continue
-            if len(path.parts) < 3 or member.size < 0:
-                raise ValueError(f"不支持的观测成员：{path}")
-            _id(path.parts[0])
-            if inputs.depth == "remove" and path.parts[1] == "depth":
-                continue
-            expected[str(path)] = member.size
+            members[str(kept)] = member.size
+            target = _member_already_ready(batch, kept, member.size)
+            if target is not None:
+                source = tar.extractfile(member)
+                if source is None:
+                    raise ValueError(f"读不出归档成员：{member.name}")
+                if member.size <= _INLINE_MEMBER_MAX_BYTES:
+                    with source:
+                        payload = source.read()
+                    if len(payload) != member.size:
+                        raise ValueError(f"归档成员不完整：{member.name}")
+                    batch.writer.submit(target, payload, int(member.mtime))
+                else:
+                    _stream_large_member(source, target, member.size, int(member.mtime))
+                episodes.add(kept.parts[0])
+            done_bytes += member.size
+            batch.reporter.progress(
+                "extract", min(done_bytes, archive_bytes), archive_bytes, task_id=batch.task
+            )
+    # 必须先等待当前归档的所有异步写落盘并传播错误，再保存成员索引缓存。
+    batch.writer.drain()
+    _save(_obs_cache_path(batch.inputs, batch.task, archive), members)
+    return members, episodes
+
+
+def _check_prepare_space(inputs: AlphaInputs, archives: tuple[Path, ...], reporter: Any) -> None:
+    """单遍解压前按原工具同一余量规则核对目标盘剩余空间。"""
+    if not archives:
+        reporter.log("没有需要解压的观测归档（已展开或该任务无归档）。")
+        return
+    fsio = _tool("fsio")
+    margin = _tool("extract").SPACE_MARGIN
+    need = sum(a.lstat().st_size for a in archives)
+    free = fsio.free_bytes(inputs.prepared_root)
+    estimated = int(need * 0.4) if inputs.depth == "remove" else need
+    if estimated + margin > free:
+        raise ValueError(
+            f"空间不够：需要约 {fsio.human(estimated)}（另留 {fsio.human(margin)}），"
+            f"只剩 {fsio.human(free)}"
+        )
+
+
+def _prepare_observation_archives(
+    inputs: AlphaInputs, layout: Any, task: str, archives: tuple[Path, ...], reporter: Any
+) -> dict[str, int]:
+    """一次遍历完成全任务观测归档的成员校验、按需提取、索引缓存与工具清单落盘。"""
+    extract_mod = _tool("extract")
+    extract_mod.manifest_path(layout, task).unlink(missing_ok=True)
+    _check_prepare_space(inputs, archives, reporter)
+    if not archives:
+        return {}
+    raw_episodes = frozenset(
+        n for n in _names(inputs.raw_root / "observations" / task) if n.isascii() and n.isdecimal()
+    )
+    expected: dict[str, int] = {}
+    extracted_eps: set[str] = set()
+    reporter.event("progress", stage="archive_list", done=0, total=len(archives), task_id=task)
+    with _AsyncWriter() as writer:
+        batch = _ExtractBatch(inputs, task, raw_episodes, reporter, writer)
+        for idx, archive in enumerate(archives, 1):
+            members, eps = _extract_single_archive(batch, archive, idx, len(archives))
+            if expected.keys() & members.keys():
+                raise ValueError("观测归档成员重叠")
+            expected.update(members)
+            extracted_eps.update(eps)
+            writer.drain()
+            reporter.event(
+                "progress", stage="archive_list", done=idx, total=len(archives), task_id=task
+            )
+    manifest = {
+        "task_id": task,
+        "observation_tars_done": [a.name for a in archives],
+        "proprio_tars_done": [],
+        "episodes": sorted(extracted_eps, key=int),
+    }
+    _tool("fsio").write_json(extract_mod.manifest_path(layout, task), manifest, indent=None)
     return expected
 
 
@@ -292,18 +567,23 @@ def prepare_task(inputs: AlphaInputs, task_id: str) -> Path:
     task = _id(task_id)
     # 只有准备阶段可写共享索引；后续阶段的 bwrap 只读绑定也约束工具自身。
     (inputs.prepared_root / ".tar_index").mkdir(exist_ok=True)
+    reporter = _reporter()
     layout = _layout(inputs)
     for archive in layout.proprio_tars():
-        _tool("archive").proprio_index(archive, layout.index_dir, _reporter())
+        _tool("archive").proprio_index(archive, layout.index_dir, reporter)
     archives = tuple(layout.observation_tars(task))
     config, rules = _recipes(inputs, task)
     marker = inputs.prepared_root / f"complete-{task}.json"
-    expected: dict[str, int] = {}
-    for archive in archives:
-        members = archive_member_sizes(inputs, task, archive)
-        if expected.keys() & members.keys():
-            raise ValueError("观测归档成员重叠")
-        expected.update(members)
+    if marker.exists():
+        expected: dict[str, int] = {}
+        for archive in archives:
+            members = _cached_member_sizes(inputs, task, archive)
+            if expected.keys() & members.keys():
+                raise ValueError("观测归档成员重叠")
+            expected.update(members)
+    else:
+        # 未完成准备时单遍流式完成包头安全校验与按需提取，消除双遍扫包与静默寻道。
+        expected = _prepare_observation_archives(inputs, layout, task, archives, reporter)
     identity = {
         "owner": str(inputs.prepared_root),
         "raw": str(inputs.raw_root),
@@ -311,14 +591,8 @@ def prepare_task(inputs: AlphaInputs, task_id: str) -> Path:
         "depth": inputs.depth,
         "recipe": [_sha(config), _sha(rules)],
         "archives": [_identity(a) for a in archives],
+        "members": _prepared_members(layout, task, expected),
     }
-    if not marker.exists():
-        # 工具的旧清单只记录归档名，崩溃恢复不能跳过未经核实的成员。
-        _tool("extract").manifest_path(layout, task).unlink(missing_ok=True)
-        _tool("extract").run(
-            layout, [task], ["observations"], _reporter(), skip_depth=inputs.depth == "remove"
-        )
-    identity["members"] = _prepared_members(layout, task, expected)
     if marker.exists():
         if json.loads(marker.read_bytes()) != json.loads(json.dumps(identity)):
             raise ValueError("准备身份已变化，请重新预览")

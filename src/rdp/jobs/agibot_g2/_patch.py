@@ -25,12 +25,14 @@ def combine(stage: Stage, base: Part, patch: Part) -> Path:
     for (_, source), name in ((base, "lite"), (patch, "lite_depth_patch")):
         for stamp in snapshot(source):
             relative = Path(stamp.relative)
-            if any(p.startswith(".") for p in relative.parts):
+            if any(p.startswith(".") and p != ".depth-skipped" for p in relative.parts):
                 continue
             dest = slot / name / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
             with reader(source / relative) as stream, dest.open("xb") as out:
                 shutil.copyfileobj(stream, out)
     stage.invoke("patch", {"source": str(slot / "lite_depth_patch"), "depth": stage.work.depth})
+    (slot / "lite_depth_patch" / ".depth-skipped").unlink(missing_ok=True)
+    (slot / "lite" / ".depth-skipped").unlink(missing_ok=True)
     atomic_json(slot / "complete.json", identity)
     return slot / "lite"

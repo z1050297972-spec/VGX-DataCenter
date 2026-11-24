@@ -1125,3 +1125,29 @@ def test_custom_destination_flattens_data_and_cleans_staging(
         assert not (tmp_path / "writable/转换").exists()
         assert not (nas2 / "暂存/G2" / report["preview_id"]).exists()
         assert list((nas2 / "暂存/转换").glob("*")) == []
+
+
+def test_archive_remove_skips_depth_video_payload_extraction(
+    tmp_path: Path, episode: EpisodeOutput
+) -> None:
+    """验证契约：G2 归档在 remove 策略下流式解压直接免写深度 MP4 载荷，同时完整剔除深度特征与统计。"""
+    src = episode.source.root
+    arc_dir = tmp_path / "arc_src/ImitationLearning/Home/task_1"
+    arc_dir.mkdir(parents=True)
+    archive = arc_dir / "001_002.tar.gz"
+    with tarfile.open(archive, "w:gz") as tf:
+        tf.add(src, arcname="data")
+    private = tmp_path / "private_stage"
+    private.mkdir()
+    work = Workspace(99, private, (tmp_path / "arc_src",), "remove")
+    (group,) = discover_inputs((registered(tmp_path / "arc_src"),), work).inputs
+    (out,) = prepare_input(group, work, tool_identity())
+    depth = "observation.images.head_depth"
+    assert depth in info(src)["features"] and depth not in info(out)["features"]
+    assert depth not in json.loads((out / "meta/episodes_stats.jsonl").read_bytes())["stats"]
+    # 暂存槽内不应落地任何深度 MP4（无论工作目录还是 .depth-backup）。
+    assert not list(private.rglob(f"*/{depth}/*.mp4"))
+    assert not list(private.rglob("*.depth-backup/streams/*/*.mp4"))
+    for file in (src / "videos").rglob("*.mp4"):
+        if file.parent.name != depth:
+            assert (out / file.relative_to(src)).read_bytes() == file.read_bytes()

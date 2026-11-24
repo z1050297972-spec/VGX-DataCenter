@@ -121,9 +121,10 @@ class TerminalReader(OutputReader):
     def _tick(self) -> None:
         """无输出仍检查30秒期限；降级只警告一次，不改变退出码的成败语义。"""
         now = self.clock.read()
-        # 单个 Pika 集可能编码数分钟；无集完成时没有可报告的进度。
+        # 单个 Pika 集或 Alpha 大任务单步归档检查可能耗时超过 30 秒，显式声明时不触发协议降级警告。
         if (
             not isinstance(self.parser, Pika2LerobotParser)
+            and getattr(self.parser, "degrade_on_silence", True)
             and not self.degraded
             and now - self.last_progress >= _SILENCE_TIMEOUT_S
         ):

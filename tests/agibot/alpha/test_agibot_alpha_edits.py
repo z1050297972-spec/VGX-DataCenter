@@ -307,9 +307,10 @@ def test_index_reused_and_large_archive_members_checked(
             stream.truncate(64 * 1024**2 + 1)
     marker = Path(stage(raw, tmp_path, "keep", "prepare", task_id="475"))
     cache = tmp_path / "prepared/.tar_index"
-    files = list(cache.glob("*.json"))
-    assert len(files) == 1
-    stamp = files[0].stat().st_mtime_ns
+    files = sorted(cache.glob("*.json"))
+    assert len(files) == 2
+    assert any(f.name.startswith("obs-475-") for f in files)
+    stamps = {f: f.stat().st_mtime_ns for f in files}
     native = Path(stage(raw, tmp_path, "keep", "plan", task_id="475"))
     out = stage(
         raw,
@@ -321,7 +322,7 @@ def test_index_reused_and_large_archive_members_checked(
     )
     stage(raw, tmp_path, "keep", "verify", plan=str(native), output=out)
     assert not list(tmp_path.glob("*/index/*.json"))
-    assert files[0].stat().st_mtime_ns == stamp
+    assert {f: f.stat().st_mtime_ns for f in files} == stamps
     evidence = json.loads(marker.read_bytes())
     assert evidence["members"]
     assert all(expected is None for _, _, _, expected in evidence["members"])

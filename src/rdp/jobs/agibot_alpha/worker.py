@@ -1,7 +1,7 @@
 """宿主侧 Alpha 桥接契约；外部工具不在服务进程内 import，不注册半成品作业。"""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
@@ -94,6 +94,9 @@ def adapter_command(invocation: AdapterInvocation, timeout_s: float) -> ToolComm
         "PYTHONDONTWRITEBYTECODE",
         "1",
         "--setenv",
+        "RDP_ALPHA_EVENTS",
+        "1",
+        "--setenv",
         "PYTHONPATH",
         str(root),
     )  # 理由：HOME 是私有 tmpfs。
@@ -144,8 +147,10 @@ def preview_alpha(
     base.mkdir(parents=True, exist_ok=False)
     for dirname in ("recipes", "plans", "prepared", "view"):
         (base / dirname).mkdir()
-    for name, data in _identity.recipes(deps, tool).items():
+    recipe_files = _identity.recipes(deps, tool)
+    for name, data in recipe_files.items():
         (base / "recipes" / name).write_bytes(data)
+    run = replace(run, recipes_snapshot=recipe_files)
     roots = _identity.source_roots(deps, source)
     before = _identity.input_manifest(roots, depth, scan=_input_scan(context))
     ids = run.invoke("discover", base / "work/discover", selected_task_ids=selected_task_ids)
@@ -189,20 +194,19 @@ def _plan_all(run: _host.Run, ids: list[str]) -> tuple[TaskPlan, ...]:
     tasks: list[TaskPlan] = []
     for task_id in ids:
         done = len(tasks)
-        run.context.reporter.report(
-            JobProgress(
-                stage_index=2,
-                stage_count=3,
-                stage_name=f"准备与规划任务 {task_id}",
-                done=done,
-                total=len(ids),
-                unit="任务",
-                warning_count=0,
-                failed_items=0,
-                total_items=done,
-            )
+        current = JobProgress(
+            stage_index=2,
+            stage_count=3,
+            stage_name=f"准备与规划任务 {task_id}",
+            done=done,
+            total=len(ids),
+            unit="任务",
+            warning_count=0,
+            failed_items=0,
+            total_items=done,
         )
-        tasks.append(_host.plan(run, task_id))
+        run.context.reporter.report(current)
+        tasks.append(_host.plan(replace(run, task_progress=current), task_id))
     return tuple(tasks)
 
 

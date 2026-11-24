@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import cast
 
 from rdp.infra.diagnostics import (
     ConflictError,
@@ -107,44 +108,155 @@ def _identity(group: InputGroup, stage: Stage) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def _copy(group: InputGroup, dest: Path) -> None:
-    """仅复制冻结清单的普通文件；元数据与视频均不通过共享 inode 回写源。"""
+def _is_depth_mp4(relative: Path) -> bool:
+    """仅匹配标准 v2.1 视频分块下的深度相机 MP4，不误伤元数据或 RGB 视频。"""
+    if len(relative.parts) < 4:
+        return False
+    parent = relative.parent.name
+    return (
+        relative.suffix == ".mp4"
+        and relative.parts[-4] == "videos"
+        and relative.parts[-3].startswith("chunk-")
+        and parent.startswith("observation.images.")
+        and parent.endswith("_depth")
+    )
+
+
+def _subset_depth_complete(
+    base: Path, sub: Path, info_rel: Path, files: tuple[FileStamp, ...]
+) -> bool:
+    """核对单个已展开子集的深度视频清单与 info.json 一致，确保损坏源不被误跳过。"""
+    try:
+        with reader(base / info_rel) as stream:
+            raw_info: object = json.loads(stream.read(16 * 1024 * 1024))
+    except ValueError:
+        return False
+    if not isinstance(raw_info, dict):
+        return False
+    info = cast(dict[str, object], raw_info)
+    raw_feats = info.get("features")
+    feats = cast(dict[str, object], raw_feats) if isinstance(raw_feats, dict) else {}
+    depth_keys = {k for k in feats if k.endswith("_depth")}
+    chunks_size, ep_count = info.get("chunks_size"), info.get("total_episodes")
+    if (
+        not depth_keys
+        or type(chunks_size) is not int
+        or chunks_size <= 0
+        or type(ep_count) is not int
+        or ep_count <= 0
+    ):
+        return False
+    expected_depth = {
+        ("videos", f"chunk-{idx // chunks_size:03d}", cam, f"episode_{idx:06d}.mp4")
+        for idx in range(ep_count)
+        for cam in depth_keys
+    }
+    vprefix, dprefix, sub_len = (sub / "videos").parts, (sub / "data").parts, len(sub.parts)
+    video_files = [f for f in files if Path(f.relative).parts[: len(vprefix)] == vprefix]
+    mp4s = sum(1 for f in video_files if f.relative.endswith(".mp4") and f.size_bytes > 0)
+    depth_files = [
+        (Path(f.relative).parts[sub_len:], f.size_bytes)
+        for f in video_files
+        if len(Path(f.relative).parts[sub_len:]) >= 3
+        and Path(f.relative).parts[sub_len + 2] in depth_keys
+    ]
+    has_data = any(Path(f.relative).parts[: len(dprefix)] == dprefix for f in files)
+    expected = info.get("total_videos") if has_data else len(expected_depth)
+    return (
+        type(expected) is int
+        and expected > 0
+        and mp4s == expected
+        and len(depth_files) == len(expected_depth)
+        and {tail for tail, size in depth_files if size > 0} == expected_depth
+    )
+
+
+def _skippable_subsets(base: Path, files: tuple[FileStamp, ...]) -> set[Path]:
+    """收集满足完整性核对、可免复制深度载荷的已展开子集相对路径。"""
+    return {
+        Path(entry.relative).parent.parent
+        for entry in files
+        if Path(entry.relative).parts[-2:] == ("meta", "info.json")
+        and _subset_depth_complete(
+            base, Path(entry.relative).parent.parent, Path(entry.relative), files
+        )
+    }
+
+
+def _copy(group: InputGroup, dest: Path, *, skip_depth: bool = False) -> None:
+    """仅复制冻结清单的普通文件；remove 策略仅对核验完整的子集免复制深度 MP4 载荷。"""
     base = group.source.resolved_path
     if not base.is_dir():
         base = base.parent
+    skippable: set[Path] = _skippable_subsets(base, group.files) if skip_depth else set()
     for f in group.files:
-        path = dest / f.relative
+        rel = Path(f.relative)
+        if skip_depth and _is_depth_mp4(rel) and any(rel.is_relative_to(sub) for sub in skippable):
+            continue
+        path = dest / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        with reader(base / f.relative) as src, path.open("xb") as dst:
+        with reader(base / rel) as src, path.open("xb") as dst:
             shutil.copyfileobj(src, dst)
         if path.stat().st_size != f.size_bytes:
             raise _conflict("复制期间源文件大小变化")
+    for sub in skippable:
+        marker = dest / sub / ".depth-skipped"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("1\n", encoding="utf-8")
+
+
+def _discover_subset_roots(base: Path) -> tuple[Path, ...]:
+    """轻量定位子集根，避免在去深度前对整棵视频树多跑一次全量 snapshot。"""
+    found: list[Path] = []
+    stack = [base]
+    while stack:
+        here = stack.pop()
+        if (here / "meta/info.json").is_file():
+            found.append(here)
+            continue
+        if not here.is_dir():
+            continue
+        for child in sorted(here.iterdir(), reverse=True):
+            if (
+                child.name.startswith(".")
+                or child.name in ("videos", "meta")
+                or child.name.startswith("chunk-")
+            ):
+                continue
+            if child.is_dir() and not child.is_symlink():
+                stack.append(child)
+    return tuple(sorted(found))
 
 
 def _fresh(group: InputGroup, stage: Stage, slot: Path) -> tuple[FileStamp, ...]:
     """单独准备受限输入视图，在不可共享的私有副本上调用 extract 和 depth。"""
     dest = slot / "data"
+    remove = stage.work.depth == "remove"
     if group.kind == "extracted":
-        _copy(group, dest)
+        _copy(group, dest, skip_depth=remove)
     else:
         view = slot / "archives"
         view.mkdir()  # 宿主仅创建空挂载点，归档字节只由受管解压器读取。
-        stage.invoke("extract", {"source": str(view), "output": str(dest)})
-    files = snapshot(dest)
-    roots = _roots(dest, files)
+        stage.invoke("extract", {"source": str(view), "output": str(dest), "skip_depth": remove})
+    if not remove:
+        files = snapshot(dest)
+        if not _roots(dest, files):
+            raise ValueError("准备后没有 v2.1 子集")
+        return files
+    roots = _discover_subset_roots(dest)
     if not roots:
         raise ValueError("准备后没有 v2.1 子集")
-    if stage.work.depth == "remove":
-        for root in roots:
-            if not (root / "data").exists() and (
-                root.name == "lite_depth_patch"
-                or group.source.resolved_path.parent.name == "lite_depth_patch"
-            ):
-                continue  # 独立补包需与另一个源的 lite 一起校验。
-            stage.invoke("depth", {"source": str(root)})
-        # 去深度会修改成员及元数据；只为这次实际写入重新采集。
-        return snapshot(dest)
-    return files
+    for root in roots:
+        if not (root / "data").exists() and (
+            root.name == "lite_depth_patch"
+            or group.source.resolved_path.parent.name == "lite_depth_patch"
+        ):
+            continue  # 独立补包需与另一个源的 lite 一起校验。
+        stage.invoke("depth", {"source": str(root)})
+        # 无深度特征的 lite 子集从归档 --skip-depth 解压后也会带标记，需在此清理避免残留。
+        (root / ".depth-skipped").unlink(missing_ok=True)
+    # 去深度完成后一次性采集最终产物快照，避免在 NFS 上双遍枚举。
+    return snapshot(dest)
 
 
 def _roots(base: Path, files: tuple[FileStamp, ...]) -> tuple[Path, ...]:

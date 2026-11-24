@@ -50,7 +50,9 @@ def run_operation(operation: Operation, request_file: Path) -> int:
     if not isinstance(loaded, dict):
         raise ValueError("操作清单必须是对象")
     body = cast(dict[str, object], loaded)
-    if set(body) != _FIELDS[operation]:
+    required = _FIELDS[operation]
+    optional = _OPTIONAL_FIELDS.get(operation, set())
+    if not (required <= set(body) <= required | optional):
         raise ValueError("操作清单字段不符")
     if operation == "patch":
         return _patch(body)
@@ -80,6 +82,7 @@ _FIELDS: dict[str, set[str]] = {
     "clean": {"source", "output", "report", "rules"},
     "verify": {"source", "result", "sheets", "rules"},
 }
+_OPTIONAL_FIELDS: dict[str, set[str]] = {"extract": {"skip_depth"}}
 
 
 def _path(body: dict[str, object], key: str, *, private: bool = False, fresh: bool = False) -> str:
@@ -107,7 +110,11 @@ def _args(action: Operation, body: dict[str, object]) -> list[str]:
     if action == "depth":
         return ["remove-depth", src, "--apply"]
     if action == "extract":
-        return ["extract", "--src", src, "--dst", _path(body, "output", private=True, fresh=True)]
+        skip = body.get("skip_depth", False)
+        if not isinstance(skip, bool):
+            raise ValueError("skip_depth 必须是布尔值")
+        out = _path(body, "output", private=True, fresh=True)
+        return ["extract", "--src", src, "--dst", out, *(["--skip-depth"] if skip else [])]
     rules = _path(body, "rules", private=action != "clean")
     if action == "verify":
         return [

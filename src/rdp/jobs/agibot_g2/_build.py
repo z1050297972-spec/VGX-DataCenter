@@ -30,7 +30,7 @@ from rdp.jobs.agibot_g2.report import FrozenReport, PreviewJob, SubsetPlan, Task
 from rdp.jobs.conversion.check_models import LeRobotInfo
 from rdp.jobs.conversion.job import ConversionDependencies
 from rdp.jobs.execution import ExecutionContext
-from rdp.jobs.types import JobProgress
+from rdp.jobs.types import JobProgress, ProgressPart
 
 
 def _format(info: LeRobotInfo) -> None:
@@ -241,8 +241,24 @@ class Batch:
         return tuple(result)
 
 
-def progress(context: ExecutionContext, stage: str, done: int, total: int) -> None:
-    """只发布准备进度，不向确认方泄露尚可变化的报告。"""
+def progress(
+    context: ExecutionContext,
+    stage: str,
+    done: int,
+    total: int,
+    *,
+    current: str | None = None,
+) -> None:
+    """只发布准备进度及当前正在处理的输入名，不向确认方泄露尚可变化的报告。"""
+    stripped = current.strip() if current else ""
+    if stripped:
+        label = f"当前处理：{stripped}"
+        # ProgressPart.name 上限 40 字符，超长输入名截断后保留省略号避免校验失败。
+        if len(label) > 40:
+            label = label[:39] + "…"
+        parts: tuple[ProgressPart, ...] = (ProgressPart(name=label, done=0, total=1, unit="项"),)
+    else:
+        parts = ()
     context.reporter.report(
         JobProgress(
             stage_index=1,
@@ -254,6 +270,7 @@ def progress(context: ExecutionContext, stage: str, done: int, total: int) -> No
             warning_count=0,
             failed_items=0,
             total_items=done,
+            parts=parts,
         )
     )
 
@@ -275,6 +292,8 @@ def build(
     progress(context, "准备 G2 输入", 0, len(discovery.inputs))
     for i, group in enumerate(discovery.inputs, 1):
         context.reporter.check_cancelled()
+        label = Path(group.relative).name or group.source.source_id
+        progress(context, "准备 G2 输入", i - 1, len(discovery.inputs), current=label)
         batch.group(group)
         progress(context, "准备 G2 输入", i, len(discovery.inputs))
     batch.paired()

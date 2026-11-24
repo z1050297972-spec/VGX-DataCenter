@@ -1,9 +1,11 @@
 """宿主仅编排受管进程并投影 JSON，不导入工具的科学计算环境。"""
 
+import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from rdp.infra.diagnostics import Diagnostic, ExternalError
 from rdp.jobs.agibot_workflow import _identity
@@ -18,10 +20,119 @@ from rdp.jobs.cleaning._io import diagnostic
 from rdp.jobs.conversion._output_storage import select_root
 from rdp.jobs.conversion.job import ConversionDependencies
 from rdp.jobs.execution import ExecutionContext
-from rdp.jobs.processes import run_external_process
+from rdp.jobs.processes import run_external_process, run_terminal_process
 from rdp.jobs.registry import StorageUse
 from rdp.jobs.sandbox import SandboxSpec
 from rdp.jobs.storage import check_storage_before_job
+from rdp.jobs.terminal.types import TerminalUpdate
+from rdp.jobs.types import JobProgress, ProgressPart
+
+_MAX_EVENT_LINE_BYTES = 64 * 1024
+_STAGE_LABELS: dict[str, tuple[str, str]] = {
+    "archive_list": ("观测归档", "个"),
+    "extract": ("当前归档", "MiB"),
+    "preview": ("逐集体检", "集"),
+    "probe": ("裁剪规划", "集"),
+}
+
+
+class _AlphaStageParser:
+    """消费准备与规划阶段的结构化事件并投影为子进度分项，静默期不触发降级警告。"""
+
+    degrade_on_silence = False
+
+    def __init__(self, base_progress: JobProgress) -> None:
+        """保存当前任务的顶层进度基线。"""
+        self._base = base_progress
+        self._pending = bytearray()
+        self._discarding = False
+        self._parts: dict[str, ProgressPart] = {}
+        self._archive_gen = 0
+        self._extract_gen = -1
+        self.latest: JobProgress | None = None
+
+    def feed(self, chunk: bytes) -> TerminalUpdate:
+        """按换行切分输出流，仅消费事件行并原样透传普通日志。"""
+        lines: list[str] = []
+        updated = False
+        start = 0
+        while start < len(chunk):
+            nl = chunk.find(b"\n", start)
+            end = len(chunk) if nl < 0 else nl
+            if not self._discarding:
+                if len(self._pending) + end - start > _MAX_EVENT_LINE_BYTES:
+                    self._pending.clear()
+                    self._discarding = True
+                else:
+                    self._pending.extend(chunk[start:end])
+            if nl < 0:
+                break
+            if not self._discarding:
+                updated = self._consume_line(lines) or updated
+            self._discarding = False
+            start = end + 1
+        return TerminalUpdate(self.latest if updated else None, tuple(lines))
+
+    def finish(self) -> TerminalUpdate:
+        """流结束时排出残余普通文本。"""
+        lines: list[str] = []
+        if self._pending and not self._discarding:
+            self._consume_line(lines)
+        self._pending.clear()
+        self._discarding = False
+        return TerminalUpdate(self.latest, tuple(lines))
+
+    def _consume_line(self, lines: list[str]) -> bool:
+        """识别受支持的 progress JSON 行并更新分项计数。"""
+        raw = bytes(self._pending).rstrip(b"\r")
+        self._pending.clear()
+        if not raw.startswith(b'{"event"'):
+            lines.append(raw.decode("utf-8", errors="replace").rstrip())
+            return False
+        try:
+            parsed: object = json.loads(raw)
+        except ValueError:
+            return False
+        if not isinstance(parsed, dict):
+            return False
+        event = cast(dict[str, object], parsed)
+        stage, done, total = event.get("stage"), event.get("done"), event.get("total")
+        if (
+            event.get("event") != "progress"
+            or not isinstance(stage, str)
+            or stage not in _STAGE_LABELS
+            or type(done) is not int
+            or type(total) is not int
+            or not 0 <= done <= total
+        ):
+            return False
+        label, unit = _STAGE_LABELS[stage]
+        prev = self._parts.get(stage)
+        if stage == "extract":
+            raw_done, raw_total = done, total
+            total = max(1, raw_total // 1048576) if raw_total > 0 else 0
+            done = (
+                total
+                if raw_done == raw_total and raw_total > 0
+                else min(raw_done // 1048576, total)
+            )
+            # 同一归档内的字节进度不得倒退；仅当 archive_list 切到下一归档时允许重新从 0 计。
+            if prev is not None and self._extract_gen == self._archive_gen and done < prev.done:
+                return False
+            self._extract_gen = self._archive_gen
+        else:
+            if prev is not None and (
+                done < prev.done or (prev.total is not None and total < prev.total)
+            ):
+                return False
+            if stage == "archive_list" and (prev is None or done > prev.done):
+                self._archive_gen += 1
+        part = ProgressPart(name=label, done=done, total=total, unit=unit)
+        if prev == part:
+            return False
+        self._parts[stage] = part
+        self.latest = self._base.model_copy(update={"parts": tuple(self._parts.values())})
+        return True
 
 
 @dataclass(frozen=True)
@@ -34,6 +145,8 @@ class Run:
         source: 经登记核验的只读来源。
         depth: 整份报告的深度动作。
         base: 本次预览独占的暂存位置。
+        recipes_snapshot: 预览启动时缓存的登记配置与清洗规则原字节，避免异常收尾重读 NFS。
+        task_progress: 当前任务的阶段进度基线，用于附带实时子进度分项。
     """
 
     deps: ConversionDependencies
@@ -41,6 +154,8 @@ class Run:
     source: SourceScope
     depth: DepthPolicy
     base: Path
+    recipes_snapshot: Mapping[str, bytes] | None = None
+    task_progress: JobProgress | None = None
 
     def invoke(self, phase: str, work: Path, **arguments: Any) -> Any:
         """每次调用前重读登记；输入视图只绑定登记的数据块，不暴露相邻任务。"""
@@ -89,14 +204,24 @@ class Run:
             for relative, src in mounts.items()
             for x in ("--ro-bind", str(src), str(view / relative))
         )
-        run_external_process(
-            replace(
-                cmd, argv=(*cmd.argv[:boundary], "--tmpfs", str(view), *binds, *cmd.argv[boundary:])
-            ),
-            self.context.reporter,
-            self.context.log,
-            self.context.clock,
+        isolated = replace(
+            cmd, argv=(*cmd.argv[:boundary], "--tmpfs", str(view), *binds, *cmd.argv[boundary:])
         )
+        if self.task_progress is not None and phase in ("prepare", "plan"):
+            run_terminal_process(
+                isolated,
+                self.context.reporter,
+                self.context.log,
+                self.context.clock,
+                parser=_AlphaStageParser(self.task_progress),
+            )
+        else:
+            run_external_process(
+                isolated,
+                self.context.reporter,
+                self.context.log,
+                self.context.clock,
+            )
         return json.loads(response.read_bytes())
 
 
@@ -161,17 +286,38 @@ def project_episodes(run: Run, native: Any) -> tuple[EpisodePlan, ...]:
     return tuple(result)
 
 
+def _recipe_fields(run: Run, stem: str) -> tuple[str, str, str]:
+    """优先使用内存已核验的配方字节计算文本与摘要，回退读取文件供独立单测使用。"""
+    cfg_name, rules_name = f"{stem}.toml", f"{stem}.cleaning.toml"
+    snap = run.recipes_snapshot
+    if snap is not None and cfg_name in snap and rules_name in snap:
+        cfg_bytes = snap[cfg_name]
+        rules_bytes = snap[rules_name]
+        return (
+            cfg_bytes.decode("utf-8"),
+            hashlib.sha256(cfg_bytes).hexdigest(),
+            hashlib.sha256(rules_bytes).hexdigest(),
+        )
+    recipe = run.base / "recipes" / cfg_name
+    return (
+        recipe.read_text(encoding="utf-8"),
+        _identity.file_digest(recipe),
+        _identity.file_digest(recipe.with_suffix(".cleaning.toml")),
+    )
+
+
 def plan(run: Run, task: str) -> TaskPlan:
     """保留所有坏集；单任务准备或工具失败转换为阻断诊断，取消信号不被捕获。"""
     if not task.isascii() or not task.isdecimal():
         raise ValueError("源任务编号无效")
     stem = "agibot_g1_dexhand" if task == "475" else "agibot_g1"
-    recipe = run.base / "recipes" / f"{stem}.toml"
     blockers: tuple[Diagnostic, ...] = ()
     native: dict[str, Any] = {}
     episodes: tuple[EpisodePlan, ...] = ()
     sha = None
+    recipe_text, recipe_sha, rules_sha = "", "", ""
     try:
+        recipe_text, recipe_sha, rules_sha = _recipe_fields(run, stem)
         run.invoke("prepare", run.base / "work" / f"prepare-{task}", task_id=task)
         source = Path(run.invoke("plan", run.base / "work" / f"plan-{task}", task_id=task))
         target = run.base / "plans" / f"{task}.json"
@@ -197,9 +343,9 @@ def plan(run: Run, task: str) -> TaskPlan:
         preview.get("task_name", task),
         native.get("dataset_name", preview.get("dataset_name")),
         stem,
-        recipe.read_text(),
-        _identity.file_digest(recipe),
-        _identity.file_digest(recipe.with_suffix(".cleaning.toml")),
+        recipe_text,
+        recipe_sha,
+        rules_sha,
         _preparation(native),
         run.depth,
         episodes,
