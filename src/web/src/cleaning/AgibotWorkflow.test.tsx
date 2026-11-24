@@ -372,3 +372,63 @@ it("重开恢复冻结报告，编辑期间禁确认，重新冻结后只提交�
     reopened.close();
   }
 });
+
+it("自动剔除缺失集时展示保留/剔除汇总且仍允许确认可执行任务", async () => {
+  const page = openAlpha((_request, path) => {
+    if (path === dataset + "/alpha-latest")
+      return Response.json({ preview_job_id: "91", edit_job_id: null, confirm_job_id: null });
+    if (path === "/api/jobs/91") return Response.json({ ...completedJob, job_id: "91" });
+    if (path === workflow + "/91/report")
+      return Response.json({
+        report_sha256: "c".repeat(64),
+        confirmed: false,
+        report: {
+          preview_job_id: "91",
+          version: "v2.1",
+          depth: "remove",
+          source: { sources: [] },
+          executable_ids: ["327"],
+          tasks: [
+            {
+              task_id: "327",
+              task_name: "超市取货",
+              output_dir: "pickup__task_327",
+              robot_model: "agibot_g1",
+              depth_action: "remove",
+              preparation: "已准备观测 1 集，自动剔除缺失/异常 1 集（保留 1 集）",
+              before_frames: 180,
+              after_frames: 150,
+              blockers: [],
+              episodes: [
+                {
+                  source_episode_id: "1",
+                  before_frames: 180,
+                  after_frames: 150,
+                  blockers: [],
+                  kept_indices: [0, 1, 2],
+                  intervals: [],
+                },
+                {
+                  source_episode_id: "9",
+                  before_frames: null,
+                  after_frames: null,
+                  blockers: [{ actual: "没有观测目录" }],
+                  kept_indices: null,
+                  intervals: [],
+                },
+              ],
+            },
+          ],
+        },
+      });
+  });
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "AgiBot 清洗与转换" }));
+    const panel = within(await screen.findByRole("dialog"));
+    expect(await panel.findByText(/保留 1 集，已自动剔除 1 集/)).toBeTruthy();
+    expect(panel.getByText("原集 9 · 已自动剔除（不参与转换）")).toBeTruthy();
+    expect(panel.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", false);
+  } finally {
+    page.close();
+  }
+});

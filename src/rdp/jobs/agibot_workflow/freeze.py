@@ -271,7 +271,7 @@ def _check_frozen_artifacts(
     ):
         raise ValueError("工具双指纹变化")
     for name, data in _identity.recipes(deps, tool).items():
-        if data != (base / "recipes" / name).read_bytes():
+        if data != _identity.read_bytes_retry(base / "recipes" / name):
             raise ValueError("登记配置或规则变化")
     executable = tuple(t.task_id for t in report.tasks if t.native_plan_sha256 and not t.blockers)
     if executable != report.executable_ids or len(set(executable)) != len(executable):

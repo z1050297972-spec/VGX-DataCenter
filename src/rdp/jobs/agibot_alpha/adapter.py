@@ -4,17 +4,20 @@
 沙箱和宿主仅交换作业暂存中的请求及结果文件；此模块不导入平台、数据库、Web 或平台依赖。
 """
 
+import errno
 import hashlib
 import io
 import json
 import os
+import shutil
 import stat
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
 from bisect import bisect_left
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from importlib import import_module
@@ -30,6 +33,21 @@ _INLINE_MEMBER_MAX_BYTES = 64 * 1024 * 1024
 # 4 线程重叠本地机械盘顺序读与 NFS 落盘，在途成员由信号量限制在 6 个以内。
 _ASYNC_WRITE_WORKERS = 4
 _ASYNC_WRITE_INFLIGHT = 6
+# NFSv3 瞬时权限/句柄抖动错误码；仅对瞬时 I/O 做短退避重试，避免偶发抖动导致整任务报废。
+_TRANSIENT_ERRNOS = frozenset({errno.EACCES, errno.ESTALE, errno.EAGAIN, errno.EINTR})
+_RETRY_DELAYS = (0.1, 0.25, 0.5, 1.0)
+
+
+def _retry_nfs[T](op: Callable[[], T]) -> T:
+    """对 NFS 瞬时 EACCES/ESTALE/EAGAIN/EINTR 做有界短退避重试，永久错误立即抛出。"""
+    for attempt in range(len(_RETRY_DELAYS) + 1):
+        try:
+            return op()
+        except OSError as error:
+            if error.errno not in _TRANSIENT_ERRNOS or attempt >= len(_RETRY_DELAYS):
+                raise
+            time.sleep(_RETRY_DELAYS[attempt])
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 @dataclass(frozen=True)
@@ -42,6 +60,7 @@ class AlphaInputs:
         work_dir: 当前阶段独立暂存根，不能覆盖准备产物或冻结件。
         recipe_dir: 服务端绑定的逐任务配置、规则与工具身份文件所在只读目录。
         depth: 明确映射为提取与转换的 skip_depth，不能使用工具默认值。
+        cache_root: 可选同存储根跨作业受管准备缓存，仅 prepare 阶段可写挂载，用于硬链接复用已解压归档。
     """
 
     raw_root: Path
@@ -49,6 +68,7 @@ class AlphaInputs:
     work_dir: Path
     recipe_dir: Path
     depth: Literal["keep", "remove"]
+    cache_root: Path | None = None
 
 
 def _tool(name: str) -> ModuleType:
@@ -106,24 +126,43 @@ def _walk(path: Path) -> Iterator[Path]:
         raise ValueError(f"输入不是文件或目录：{path}")
 
 
+def _read_ro_bytes(path: Path) -> bytes:
+    """经工具只读接口读取字节并对瞬时 NFS 权限抖动做有界重试。"""
+
+    def _read() -> bytes:
+        with _tool("fsio").open_ro(path) as stream:
+            return cast(bytes, stream.read())
+
+    return _retry_nfs(_read)
+
+
 def _sha(path: Path) -> str:
-    """计算文件内容身份且保持源访问时间。"""
-    with _tool("fsio").open_ro(path) as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+    """计算文件内容身份且保持源访问时间，遇到瞬时 NFS 抖动自动短重试。"""
+
+    def _digest() -> str:
+        with _tool("fsio").open_ro(path) as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    return _retry_nfs(_digest)
 
 
 def _save(path: Path, data: Any) -> Path:
-    """先生成完整临时文件，读端不会看到半份计划或回执。"""
-    with tempfile.NamedTemporaryFile(
-        dir=path.parent, delete=False, mode="w", encoding="utf-8"
-    ) as out:
-        try:
-            json.dump(data, out, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        except BaseException:
-            Path(out.name).unlink(missing_ok=True)
-            raise
-    Path(out.name).replace(path)
-    return path
+    """先生成完整临时文件，读端不会看到半份计划或回执；对瞬时 NFS 抖动重试。"""
+
+    def _write() -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent, delete=False, mode="w", encoding="utf-8"
+        ) as out:
+            try:
+                json.dump(data, out, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            except BaseException:
+                Path(out.name).unlink(missing_ok=True)
+                raise
+        Path(out.name).replace(path)
+        return path
+
+    return _retry_nfs(_write)
 
 
 def _recipes(inputs: AlphaInputs, task_id: str) -> tuple[Path, Path]:
@@ -132,10 +171,20 @@ def _recipes(inputs: AlphaInputs, task_id: str) -> tuple[Path, Path]:
     return inputs.recipe_dir / (stem + ".toml"), inputs.recipe_dir / (stem + ".cleaning.toml")
 
 
-def _options(inputs: AlphaInputs, task_id: str) -> Any:
+def _load_recipe_pair(inputs: AlphaInputs, task_id: str) -> tuple[Path, Path, bytes, bytes]:
+    """阶段入口一次性读取并缓存配置与规则原字节，避免耗时操作后再重读 NFS 触发权限抖动。"""
+    config, rules = _recipes(inputs, task_id)
+    return config, rules, _read_ro_bytes(config), _read_ro_bytes(rules)
+
+
+def _options(inputs: AlphaInputs, task_id: str, *, config_text: str | None = None) -> Any:
     """使预览、实际裁帧和输出共用冻结的型号与深度动作。"""
     config, _ = _recipes(inputs, task_id)
-    robot = _tool("robot").load(str(config))
+    robot_mod = _tool("robot")
+    if config_text is not None and hasattr(robot_mod, "parse"):
+        robot = robot_mod.parse(config_text, path=str(config))
+    else:
+        robot = _retry_nfs(lambda: robot_mod.load(str(config)))
     # preview 从 robot.output 取深度而 build_plan 从 Options 取；两者必须同时覆盖。
     robot = replace(robot, output={**robot.output, "skip_depth": inputs.depth == "remove"})
     return _tool("convert").options_from_config(
@@ -150,7 +199,7 @@ def _options(inputs: AlphaInputs, task_id: str) -> Any:
 
 def _identity(path: Path) -> tuple[str, int, int, None]:
     """准备凭据只绑定数据文件元信息，保留旧凭据的第四项结构。"""
-    st = path.lstat()
+    st = _retry_nfs(path.lstat)
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"准备成员不是普通文件：{path}")
     return str(path), st.st_size, st.st_mtime_ns, None
@@ -207,61 +256,144 @@ def archive_member_sizes(inputs: AlphaInputs, task: str, archive: Path) -> dict[
     return expected
 
 
-def _obs_cache_path(inputs: AlphaInputs, task: str, archive: Path) -> Path:
-    """按归档路径、大小、纳秒 mtime 与深度策略生成成员大小索引缓存路径。"""
-    st = archive.lstat()
-    raw_key = f"{archive}|{st.st_size}|{st.st_mtime_ns}|{inputs.depth}".encode()
+def _obs_cache_name(task: str, archive: Path, depth: str) -> str:
+    """按任务、归档名、字节数、纳秒 mtime 与深度生成跨作业一致的成员索引文件名。"""
+    st = _retry_nfs(archive.lstat)
+    raw_key = f"obs|{task}|{archive.name}|{st.st_size}|{st.st_mtime_ns}|{depth}".encode()
     digest = hashlib.sha256(raw_key).hexdigest()[:16]
-    return inputs.prepared_root / ".tar_index" / f"obs-{task}-{archive.stem}.{digest}.json"
+    return f"obs-{task}-{archive.stem}.{digest}.json"
+
+
+def _obs_cache_path(inputs: AlphaInputs, task: str, archive: Path) -> Path:
+    """返回本作业 .tar_index 下的观测归档成员索引缓存路径。"""
+    return inputs.prepared_root / ".tar_index" / _obs_cache_name(task, archive, inputs.depth)
+
+
+def _load_member_cache(cache: Path) -> dict[str, int] | None:
+    """读取并校验观测 tar 成员索引映射，路径越界、类型不合法或读取失败时返回 None。"""
+    if not cache.is_file():
+        return None
+    try:
+        loaded: object = json.loads(_retry_nfs(cache.read_bytes))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    entries = cast(dict[object, object], loaded)
+    validated: dict[str, int] = {}
+    for key, val in entries.items():
+        if not isinstance(key, str) or type(val) is not int or val < 0:
+            return None
+        rel = Path(key)
+        if (
+            rel.is_absolute()
+            or ".." in rel.parts
+            or len(rel.parts) < 3
+            or not rel.parts[0].isdecimal()
+        ):
+            return None
+        validated[key] = val
+    return validated
 
 
 def _cached_member_sizes(inputs: AlphaInputs, task: str, archive: Path) -> dict[str, int]:
     """优先复用已核验的观测 tar 成员索引，避免中断恢复或复核时重扫大包头。"""
     cache = _obs_cache_path(inputs, task, archive)
-    if cache.is_file():
-        try:
-            loaded: object = json.loads(cache.read_bytes())
-        except (OSError, ValueError):
-            loaded = None
-        if isinstance(loaded, dict):
-            entries = cast(dict[object, object], loaded)
-            if all(isinstance(k, str) and type(v) is int and v >= 0 for k, v in entries.items()):
-                return cast(dict[str, int], entries)
+    cached = _load_member_cache(cache)
+    if cached is not None:
+        return cached
     members = archive_member_sizes(inputs, task, archive)
     _save(cache, members)
     return members
 
 
 def _atomic_write_bytes(target: Path, payload: bytes, mtime: int) -> None:
-    """以 .part 临时文件原子落盘单个观测成员并保留归档秒级 mtime。"""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    part = target.with_name(target.name + ".part")
-    try:
-        part.write_bytes(payload)
-        os.utime(part, (mtime, mtime))
-        part.replace(target)
-    except BaseException:
-        part.unlink(missing_ok=True)
-        raise
+    """以 .part 临时文件原子落盘单个观测成员并保留归档秒级 mtime，对瞬时 NFS 抖动重试。"""
+
+    def _write() -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part = target.with_name(target.name + ".part")
+        try:
+            part.write_bytes(payload)
+            os.utime(part, (mtime, mtime))
+            part.replace(target)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+
+    _retry_nfs(_write)
 
 
 def _stream_large_member(source: Any, target: Path, expected_size: int, mtime: int) -> None:
     """对超过内存内联上限的大成员分块流式落盘，避免无界内存占用。"""
-    target.parent.mkdir(parents=True, exist_ok=True)
+    _retry_nfs(lambda: target.parent.mkdir(parents=True, exist_ok=True))
     part = target.with_name(target.name + ".part")
     written = 0
     try:
-        with source, part.open("wb") as out:
+        with source, _retry_nfs(lambda: part.open("wb")) as out:
             while chunk := source.read(_EXTRACT_CHUNK_BYTES):
                 out.write(chunk)
                 written += len(chunk)
         if written != expected_size:
             raise ValueError(f"归档成员不完整：{target}")
-        os.utime(part, (mtime, mtime))
-        part.replace(target)
+        _retry_nfs(lambda: os.utime(part, (mtime, mtime)))
+        _retry_nfs(lambda: part.replace(target))
     except BaseException:
         part.unlink(missing_ok=True)
         raise
+
+
+def _link_or_copy(src: Path, dst: Path, expected_size: int | None = None) -> None:
+    """优先同盘原子硬链接复用已验证文件（零额外空间）；跨设备回退原子拷贝。"""
+
+    def _place() -> None:
+        try:
+            st = dst.lstat()
+            if stat.S_ISREG(st.st_mode) and (expected_size is None or st.st_size == expected_size):
+                return
+        except FileNotFoundError:
+            pass
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        part = dst.with_name(f".{dst.name}.{os.getpid()}.part")
+        part.unlink(missing_ok=True)
+        try:
+            try:
+                os.link(src, part)
+            except OSError as error:
+                if error.errno not in {errno.EXDEV, errno.EMLINK, errno.EPERM, errno.EOPNOTSUPP}:
+                    raise
+                shutil.copy2(src, part)
+            part.replace(dst)
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+
+    _retry_nfs(_place)
+
+
+def _sync_proprio_cache(inputs: AlphaInputs, layout: Any, archive: Path, reporter: Any) -> None:
+    """复用跨作业共享的共用本体归档索引，避免每次新建预览重扫 45 GB 归档。"""
+    if inputs.cache_root is None:
+        _tool("archive").proprio_index(archive, layout.index_dir, reporter)
+        return
+    st = _retry_nfs(archive.stat)
+    # 缓存键算法需与 agibot2lerobot.archive.proprio_index 对齐，不用于安全校验。
+    key = hashlib.sha1(
+        f"{archive.name}|{st.st_size}|{st.st_mtime_ns}".encode(),
+        usedforsecurity=False,
+    ).hexdigest()[:16]
+    fname = f"{archive.stem}.{key}.json"
+    local_cache = Path(layout.index_dir) / fname
+    shared_cache = inputs.cache_root / ".tar_index" / fname
+    if not local_cache.is_file() and shared_cache.is_file():
+        try:
+            if isinstance(json.loads(_retry_nfs(shared_cache.read_bytes)), dict):
+                _link_or_copy(shared_cache, local_cache)
+        except (OSError, ValueError):
+            pass
+    _tool("archive").proprio_index(archive, layout.index_dir, reporter)
+    if local_cache.is_file() and not shared_cache.is_file():
+        _link_or_copy(local_cache, shared_cache)
 
 
 class _AsyncWriter:
@@ -340,19 +472,77 @@ def _member_already_ready(batch: _ExtractBatch, path: Path, size: int) -> Path |
     if path.parts[0] in batch.raw_episodes:
         raw_candidate = (batch.inputs.raw_root / "observations" / batch.task).joinpath(*path.parts)
         try:
-            st = raw_candidate.lstat()
+            st = _retry_nfs(raw_candidate.lstat)
             if stat.S_ISREG(st.st_mode) and st.st_size == size:
                 return None
         except FileNotFoundError:
             pass
     target = (batch.inputs.prepared_root / "observations" / batch.task).joinpath(*path.parts)
     try:
-        st = target.lstat()
+        st = _retry_nfs(target.lstat)
         if stat.S_ISREG(st.st_mode) and st.st_size == size:
             return None
     except FileNotFoundError:
         pass
     return target
+
+
+def _try_reuse_cached_archive(
+    batch: _ExtractBatch, archive: Path, index: int, total: int
+) -> tuple[dict[str, int], set[str]] | None:
+    """若跨作业共享缓存中该归档的全部成员已逐项校验完好，硬链接复用到当前暂存并跳过重解。"""
+    if batch.inputs.cache_root is None:
+        return None
+    cache_dir = batch.inputs.cache_root / batch.inputs.depth
+    cache_name = _obs_cache_name(batch.task, archive, batch.inputs.depth)
+    members = _load_member_cache(cache_dir / ".tar_index" / cache_name)
+    if members is None:
+        return None
+    to_link: list[tuple[Path, Path, int]] = []
+    for rel_str, size in members.items():
+        rel = Path(rel_str)
+        target = _member_already_ready(batch, rel, size)
+        if target is None:
+            continue
+        cached_file = (cache_dir / "observations" / batch.task).joinpath(*rel.parts)
+        try:
+            st = _retry_nfs(cached_file.lstat)
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(st.st_mode) or st.st_size != size:
+            return None
+        to_link.append((cached_file, target, size))
+    episodes: set[str] = set()
+    for src, dst, size in to_link:
+        _link_or_copy(src, dst, size)
+        episodes.add(
+            dst.relative_to(batch.inputs.prepared_root / "observations" / batch.task).parts[0]
+        )
+    _save(_obs_cache_path(batch.inputs, batch.task, archive), members)
+    batch.reporter.log(
+        f"复用缓存归档 {index}/{total}：{archive.name}（任务 {batch.task}，跳过重解）"
+    )
+    return members, episodes
+
+
+def _publish_archive_to_cache(batch: _ExtractBatch, archive: Path, members: dict[str, int]) -> None:
+    """将当前已校验落盘的观测归档成员与索引原子发布到跨作业共享缓存，供后续预览零拷贝复用。"""
+    if batch.inputs.cache_root is None:
+        return
+    cache_dir = batch.inputs.cache_root / batch.inputs.depth
+    prep_task = batch.inputs.prepared_root / "observations" / batch.task
+    cache_task = cache_dir / "observations" / batch.task
+    for rel_str, size in members.items():
+        rel = Path(rel_str)
+        src = prep_task.joinpath(*rel.parts)
+        try:
+            st = _retry_nfs(src.lstat)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_size == size:
+            _link_or_copy(src, cache_task.joinpath(*rel.parts), size)
+    cache_name = _obs_cache_name(batch.task, archive, batch.inputs.depth)
+    _save(cache_dir / ".tar_index" / cache_name, members)
 
 
 def _extract_single_archive(
@@ -434,7 +624,12 @@ def _prepare_observation_archives(
     with _AsyncWriter() as writer:
         batch = _ExtractBatch(inputs, task, raw_episodes, reporter, writer)
         for idx, archive in enumerate(archives, 1):
-            members, eps = _extract_single_archive(batch, archive, idx, len(archives))
+            reused = _try_reuse_cached_archive(batch, archive, idx, len(archives))
+            if reused is not None:
+                members, eps = reused
+            else:
+                members, eps = _extract_single_archive(batch, archive, idx, len(archives))
+                _publish_archive_to_cache(batch, archive, members)
             if expected.keys() & members.keys():
                 raise ValueError("观测归档成员重叠")
             expected.update(members)
@@ -565,14 +760,19 @@ def prepare_task(inputs: AlphaInputs, task_id: str) -> Path:
         完整验证后才原子记录完成；中断后仅复用身份和成员均重新核验的完成项。
     """
     task = _id(task_id)
+    # 阶段入口先一次性读取并缓存配置与规则摘要，避免漫长解压结束后再读 NFS 触发偶发权限报错。
+    _, _, cfg_bytes, rules_bytes = _load_recipe_pair(inputs, task)
+    recipe_digests = [
+        hashlib.sha256(cfg_bytes).hexdigest(),
+        hashlib.sha256(rules_bytes).hexdigest(),
+    ]
     # 只有准备阶段可写共享索引；后续阶段的 bwrap 只读绑定也约束工具自身。
     (inputs.prepared_root / ".tar_index").mkdir(exist_ok=True)
     reporter = _reporter()
     layout = _layout(inputs)
     for archive in layout.proprio_tars():
-        _tool("archive").proprio_index(archive, layout.index_dir, reporter)
+        _sync_proprio_cache(inputs, layout, archive, reporter)
     archives = tuple(layout.observation_tars(task))
-    config, rules = _recipes(inputs, task)
     marker = inputs.prepared_root / f"complete-{task}.json"
     if marker.exists():
         expected: dict[str, int] = {}
@@ -589,19 +789,32 @@ def prepare_task(inputs: AlphaInputs, task_id: str) -> Path:
         "raw": str(inputs.raw_root),
         "task": task,
         "depth": inputs.depth,
-        "recipe": [_sha(config), _sha(rules)],
+        "recipe": recipe_digests,
         "archives": [_identity(a) for a in archives],
         "members": _prepared_members(layout, task, expected),
     }
     if marker.exists():
-        if json.loads(marker.read_bytes()) != json.loads(json.dumps(identity)):
+        if json.loads(_retry_nfs(marker.read_bytes)) != json.loads(json.dumps(identity)):
             raise ValueError("准备身份已变化，请重新预览")
         return marker
     return _save(marker, identity)
 
 
+def _assert_planned_episodes(
+    plan: dict[str, Any], healthy_ids: list[str], excluded_ids: list[str]
+) -> None:
+    """严格核对 build_plan 输出的集集合与预期健康集逐项一致，禁止静默丢集。"""
+    planned_ids = {str(ep["episode_id"]) for ep in plan["episodes"]}
+    if planned_ids != set(healthy_ids):
+        raise ValueError("规划结果集集合与体检完好集不符")
+    excluded_set = set(excluded_ids)
+    unexpected = [item for item in plan["skipped"] if str(item["episode_id"]) not in excluded_set]
+    if unexpected:
+        raise ValueError(f"工具意外跳过了健康集：{unexpected[0]}")
+
+
 def plan_task(inputs: AlphaInputs, task_id: str) -> Path:
-    """生成一次实际工具计划和只读报告投影，不能将裁前体检作为裁后计划。
+    """生成一次实际工具计划和只读报告投影；缺失或坏集自动剔除，仅无完好集时阻断整任务。
 
     Args:
         inputs: 含已验证准备结果和已登记逐任务规则的沙箱视图。
@@ -609,10 +822,11 @@ def plan_task(inputs: AlphaInputs, task_id: str) -> Path:
 
     Returns:
         任务预览清单路径，绑定原生 build_plan 全文、组装所需 task_info 和配置规则；
-        按 conflict-id 拟名，输出固定 v2.1。保留被阻断原集，不把 skipped 当作放行。
+        按 conflict-id 拟名，输出固定 v2.1。缺失/坏集留在 preview 与 excluded_episodes 中
+        明确展示并自动剔除，剩余完好集按严格集清单生成冻结计划。
 
     Raises:
-        ValueError: 工具布局或回执不可解析，无法生成可信报告。
+        ValueError: 工具布局、回执不可解析，或规划意外跳过健康集。
 
     Side Effects:
         仅写当前作业暂存。先用 preview_task 体检，再用 convert.build_plan 调用
@@ -622,9 +836,10 @@ def plan_task(inputs: AlphaInputs, task_id: str) -> Path:
         区间绑定源帧时钟，不使用裁后时间；预览前后快照不符时不得封存。
     """
     task = _id(task_id)
-    layout, reporter, options = _layout(inputs), _reporter(), _options(inputs, task)
-    config, rules = _recipes(inputs, task)
-    rules_text = rules.read_text(encoding="utf-8")
+    _, _, cfg_bytes, rules_bytes = _load_recipe_pair(inputs, task)
+    cfg_text, rules_text = cfg_bytes.decode("utf-8"), rules_bytes.decode("utf-8")
+    layout, reporter = _layout(inputs), _reporter()
+    options = _options(inputs, task, config_text=cfg_text)
     inspection = _tool("survey").inspect(layout, [task], reporter)
     preview = _tool("preview").preview_task(
         layout, task, tomllib.loads(rules_text), options.robot, options.workers, reporter
@@ -635,13 +850,17 @@ def plan_task(inputs: AlphaInputs, task_id: str) -> Path:
         "preview": preview,
         "inspection": inspection,
         "depth": inputs.depth,
-        "config": config.read_text(encoding="utf-8"),
+        "config": cfg_text,
         "rules": rules_text,
         "_task_info": layout.task_info(task),
     }
-    if any(_preview_blocked(row) for row in preview["episodes"]):
-        return _save(path, {**evidence, "blocked": True})
-    plan = _tool("convert").build_plan(layout, task, options, inputs.work_dir, reporter)
+    healthy_ids = [row["episode_id"] for row in preview["episodes"] if not _preview_blocked(row)]
+    excluded_ids = [row["episode_id"] for row in preview["episodes"] if _preview_blocked(row)]
+    if not healthy_ids:
+        return _save(path, {**evidence, "blocked": True, "excluded_episodes": excluded_ids})
+    plan_options = replace(options, episodes=tuple(healthy_ids)) if excluded_ids else options
+    plan = _tool("convert").build_plan(layout, task, plan_options, inputs.work_dir, reporter)
+    _assert_planned_episodes(plan, healthy_ids, excluded_ids)
     for ep in plan["episodes"]:
         if ep["kept_indices"] is None:
             ep["kept_indices"] = list(range(ep["raw_length"]))
@@ -657,7 +876,7 @@ def plan_task(inputs: AlphaInputs, task_id: str) -> Path:
             for action, key in (("cut", "deleted_ranges"), ("report", "reported_static_ranges"))
             for a, b in ep[key]
         ]
-    return _save(path, {**plan, **evidence, "blocked": bool(plan["skipped"])})
+    return _save(path, {**plan, **evidence, "blocked": False, "excluded_episodes": excluded_ids})
 
 
 def apply_edits(
@@ -682,13 +901,13 @@ def apply_edits(
     Time Semantics:
         用原始 int64 源纳秒时间重算所有区间，偏移以该原集首帧为零。
     """
-    native = json.loads(plan.read_bytes())
+    native = json.loads(_retry_nfs(plan.read_bytes))
     task = _id(native["task_id"])
-    config, rules = _recipes(inputs, task)
+    _, _, cfg_bytes, rules_bytes = _load_recipe_pair(inputs, task)
     if (
         native["blocked"]
-        or config.read_text() != native["config"]
-        or rules.read_text() != native["rules"]
+        or cfg_bytes.decode("utf-8") != native["config"]
+        or rules_bytes.decode("utf-8") != native["rules"]
     ):
         raise ValueError("任务已阻断或冻结规则不符")
     thresholds = tomllib.loads(native["rules"])
@@ -784,15 +1003,23 @@ def convert_frozen(inputs: AlphaInputs, plan: Path, plan_sha256: str) -> Path:
     Time Semantics:
         标准播放时间独立生成，原 int64 纳秒从源保留于 meta/agibot_timestamps.parquet，不经浮点转换。
     """
-    payload = plan.read_bytes()
+    payload = _retry_nfs(plan.read_bytes)
     if hashlib.sha256(payload).hexdigest() != plan_sha256:
         raise ValueError("原生计划摘要不符，请重新预览")
     native = json.loads(payload)
     if native["blocked"] or native["depth"] != inputs.depth:
         raise ValueError("深度不符或任务已阻断")
-    options = _options(inputs, _id(native["task_id"]))
-    # 并发数只影响规划速度；历史冻结计划保留创建时的 workers，执行按原选项校验。
-    options = replace(options, workers=native["options"]["workers"])
+    task = _id(native["task_id"])
+    _, _, cfg_bytes, _ = _load_recipe_pair(inputs, task)
+    cfg_text = cfg_bytes.decode("utf-8")
+    options = _options(inputs, task, config_text=cfg_text)
+    planned_episodes = (
+        tuple(str(ep["episode_id"]) for ep in native["episodes"])
+        if native["options"].get("episodes") is not None
+        else None
+    )
+    # 并发数与自动剔除后的完好集清单均取自冻结计划，执行阶段逐项核验防止篡改。
+    options = replace(options, workers=native["options"]["workers"], episodes=planned_episodes)
     if options.robot.text != native["config"] or native["options"] != json.loads(
         json.dumps(options.summary())
     ):
@@ -1088,7 +1315,7 @@ def run_request(request: Path, response: Path) -> None:
     Time Semantics:
         同步完成当前阶段，期限与取消由宿主控制。
     """
-    data = json.loads(request.read_bytes())
+    data = json.loads(_retry_nfs(request.read_bytes))
     raw = data["inputs"]
     inputs = AlphaInputs(
         Path(raw["raw_root"]),
@@ -1096,6 +1323,7 @@ def run_request(request: Path, response: Path) -> None:
         Path(raw["work_dir"]),
         Path(raw["recipe_dir"]),
         raw["depth"],
+        Path(raw["cache_root"]) if raw.get("cache_root") else None,
     )
     if inputs.depth not in {"keep", "remove"} or response.parent != inputs.work_dir:
         raise ValueError("深度或回执路径无效")

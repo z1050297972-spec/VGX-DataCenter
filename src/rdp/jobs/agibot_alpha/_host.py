@@ -147,6 +147,7 @@ class Run:
         base: 本次预览独占的暂存位置。
         recipes_snapshot: 预览启动时缓存的登记配置与清洗规则原字节，避免异常收尾重读 NFS。
         task_progress: 当前任务的阶段进度基线，用于附带实时子进度分项。
+        cache_root: 同存储根的跨作业受管准备缓存目录，仅在 prepare 阶段可写挂载。
     """
 
     deps: ConversionDependencies
@@ -156,6 +157,7 @@ class Run:
     base: Path
     recipes_snapshot: Mapping[str, bytes] | None = None
     task_progress: JobProgress | None = None
+    cache_root: Path | None = None
 
     def invoke(self, phase: str, work: Path, **arguments: Any) -> Any:
         """每次调用前重读登记；输入视图只绑定登记的数据块，不暴露相邻任务。"""
@@ -173,15 +175,18 @@ class Run:
         view = self.base / "view"
         paths = _identity.paths(self.deps, self.source)
         mounts = _identity.bindings(paths)
+        inputs_payload: dict[str, Any] = {
+            "raw_root": str(view),
+            "prepared_root": str(prepared),
+            "work_dir": str(work),
+            "recipe_dir": str(recipes),
+            "depth": self.depth,
+        }
+        if phase == "prepare" and self.cache_root is not None:
+            inputs_payload["cache_root"] = str(self.cache_root)
         command = {
             "phase": phase,
-            "inputs": {
-                "raw_root": str(view),
-                "prepared_root": str(prepared),
-                "work_dir": str(work),
-                "recipe_dir": str(recipes),
-                "depth": self.depth,
-            },
+            "inputs": inputs_payload,
             **arguments,
         }
         request.write_bytes(_identity.canonical(command))
@@ -191,7 +196,12 @@ class Run:
             *(Path(arguments[k]) for k in ("plan", "output") if k in arguments),
         ]
         write = [work]
-        (write if phase == "prepare" else read).append(prepared)
+        if phase == "prepare":
+            write.append(prepared)
+            if self.cache_root is not None:
+                write.append(self.cache_root)
+        else:
+            read.append(prepared)
         tool_root = self.deps.tools.library_root / tool.manifest.tool.directory
         invocation = AdapterInvocation(
             tool_root, tuple(read), SandboxSpec(tuple(write)), request, response
@@ -306,8 +316,16 @@ def _recipe_fields(run: Run, stem: str) -> tuple[str, str, str]:
     )
 
 
+def _task_before_frames(episodes: tuple[EpisodePlan, ...], executable: bool) -> int | None:
+    """可执行任务按保留集汇总裁前帧数，使裁前/裁后同口径可比；阻断任务全量已知时才汇总。"""
+    scope = tuple(e for e in episodes if not e.blockers) if executable else episodes
+    if not scope or any(e.before_frames is None for e in scope):
+        return None
+    return sum(e.before_frames or 0 for e in scope)
+
+
 def plan(run: Run, task: str) -> TaskPlan:
-    """保留所有坏集；单任务准备或工具失败转换为阻断诊断，取消信号不被捕获。"""
+    """保留所有坏集记录；缺失或坏集自动剔除，仅整任务无完好集或准备失败时阻断任务。"""
     if not task.isascii() or not task.isdecimal():
         raise ValueError("源任务编号无效")
     stem = "agibot_g1_dexhand" if task == "475" else "agibot_g1"
@@ -322,12 +340,13 @@ def plan(run: Run, task: str) -> TaskPlan:
         source = Path(run.invoke("plan", run.base / "work" / f"plan-{task}", task_id=task))
         target = run.base / "plans" / f"{task}.json"
         source.rename(target)
-        native = json.loads(target.read_bytes())
+        native = json.loads(_identity.read_bytes_retry(target))
         episodes = project_episodes(run, native)
-        blockers = tuple(d for ep in episodes for d in ep.blockers)
-        if native["blocked"] and not blockers:
-            blockers = (diagnostic("alpha.skipped", "工具不能为全部集生成计划", path=Path(task)),)
-        if not blockers:
+        if native["blocked"]:
+            blockers = tuple(d for ep in episodes for d in ep.blockers)
+            if not blockers:
+                blockers = (diagnostic("alpha.skipped", "任务没有可转换的完好集", path=Path(task)),)
+        else:
             sha = _identity.file_digest(target)
     except ExternalError as error:
         blockers = tuple(_tool_blocker(task, detail) for detail in error.diagnostics)
@@ -349,9 +368,7 @@ def plan(run: Run, task: str) -> TaskPlan:
         _preparation(native),
         run.depth,
         episodes,
-        sum(e.before_frames or 0 for e in episodes)
-        if episodes and all(e.before_frames is not None for e in episodes)
-        else None,
+        _task_before_frames(episodes, executable=sha is not None),
         native.get("total_frames") if sha else None,
         blockers,
         sha,
@@ -359,15 +376,20 @@ def plan(run: Run, task: str) -> TaskPlan:
 
 
 def _preparation(native: dict[str, Any]) -> str:
-    """用工具巡检的真实计数区分按需解压、原生观测与归档本体直读。"""
+    """用工具巡检的真实计数区分按需解压、原生观测、归档本体直读与自动剔除集数。"""
     if not native.get("inspection"):
         return "未能完成巡检与准备"
     row = native["inspection"][0]
-    return (
+    summary = (
         f"已准备观测 {row['observations_extracted']} 集（观测归档 {row['observation_tars']} 个），"
         f"原生 H5 {row['proprio_extracted']} 集，本体归档直读 "
         f"{row['proprio_available'] - row['proprio_extracted']} 集"
     )
+    excluded = len(native.get("excluded_episodes", ()))
+    if excluded and not native.get("blocked"):
+        kept = len(native.get("episodes", ()))
+        summary += f"，自动剔除缺失/异常 {excluded} 集（保留 {kept} 集）"
+    return summary
 
 
 def _tool_blocker(task: str, detail: Diagnostic) -> Diagnostic:

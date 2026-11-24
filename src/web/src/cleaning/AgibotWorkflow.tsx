@@ -460,48 +460,55 @@ function Report({
       <label>
         <Switch checked={only} onChange={setOnly} /> 仅看有裁剪/有问题
       </label>
-      {report.tasks.map((task) => (
-        <section key={task.task_id}>
-          <h3>
-            任务 {task.task_id} · {task.task_name}
-          </h3>
-          <p>
-            {task.preparation} · {task.robot_model} · 拟名 {task.output_dir ?? "待定"}
-          </p>
-          <p>
-            裁前 {task.before_frames ?? "未知"} 帧，计划裁后 {task.after_frames ?? "未知"} 帧
-          </p>
-          {task.blockers.map((d, i) => (
-            <p key={i}>预览阻断：{d.actual}</p>
-          ))}
-          {task.episodes.map((ep) => {
-            const key = task.task_id + "/" + ep.source_episode_id;
-            if (only && !drafts.has(key) && !hasIssues(ep, task)) return null;
-            return (
-              <Episode
-                key={key}
-                ep={ep}
-                draft={drafts.get(key)}
-                editable={!frozen && report.executable_ids.includes(task.task_id)}
-                disabled={unavailable}
-                update={(next) => {
-                  setDrafts((previous) => {
-                    const updated = new Map(previous);
-                    if (next === null) updated.delete(key);
-                    else
-                      updated.set(key, {
-                        task_id: task.task_id,
-                        source_episode_id: ep.source_episode_id,
-                        cut_ranges: next,
-                      });
-                    return updated;
-                  });
-                }}
-              />
-            );
-          })}
-        </section>
-      ))}
+      {report.tasks.map((task) => {
+        const excluded = task.episodes.filter((ep) => ep.blockers.length > 0).length;
+        const kept = task.episodes.length - excluded;
+        return (
+          <section key={task.task_id}>
+            <h3>
+              任务 {task.task_id} · {task.task_name}
+            </h3>
+            <p>
+              {task.preparation} · {task.robot_model} · 拟名 {task.output_dir ?? "待定"}
+            </p>
+            <p>
+              裁前 {task.before_frames ?? "未知"} 帧，计划裁后 {task.after_frames ?? "未知"} 帧
+              {excluded > 0 && !task.blockers.length
+                ? ` · 保留 ${String(kept)} 集，已自动剔除 ${String(excluded)} 集`
+                : ""}
+            </p>
+            {task.blockers.map((d, i) => (
+              <p key={i}>预览阻断：{d.actual}</p>
+            ))}
+            {task.episodes.map((ep) => {
+              const key = task.task_id + "/" + ep.source_episode_id;
+              if (only && !drafts.has(key) && !hasIssues(ep, task)) return null;
+              return (
+                <Episode
+                  key={key}
+                  ep={ep}
+                  draft={drafts.get(key)}
+                  editable={!frozen && report.executable_ids.includes(task.task_id)}
+                  disabled={unavailable}
+                  update={(next) => {
+                    setDrafts((previous) => {
+                      const updated = new Map(previous);
+                      if (next === null) updated.delete(key);
+                      else
+                        updated.set(key, {
+                          task_id: task.task_id,
+                          source_episode_id: ep.source_episode_id,
+                          cut_ranges: next,
+                        });
+                      return updated;
+                    });
+                  }}
+                />
+              );
+            })}
+          </section>
+        );
+      })}
       {dirty && (
         <Space>
           <Alert type="warning" title="有未保存的区间调整" />
@@ -573,7 +580,9 @@ function Episode({
       }}
     >
       <summary>
-        原集 {ep.source_episode_id} · {ep.before_frames ?? "未知"} → {ep.after_frames ?? "未知"} 帧
+        {ep.blockers.length > 0
+          ? `原集 ${ep.source_episode_id} · 已自动剔除（不参与转换）`
+          : `原集 ${ep.source_episode_id} · ${String(ep.before_frames ?? "未知")} → ${String(ep.after_frames ?? "未知")} 帧`}
       </summary>
       {open && (
         <>

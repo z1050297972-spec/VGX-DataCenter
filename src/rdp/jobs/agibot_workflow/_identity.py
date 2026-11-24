@@ -231,6 +231,15 @@ def file_digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def read_bytes_retry(path: Path) -> bytes:
+    """只读普通文件字节，复用底层 O_NOATIME 回退与 NFS 瞬时 EACCES/ESTALE 短退避重试。"""
+    fd = open_fd(path, nonblocking=True)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"不是普通文件：{path}")
+        return stream.read()
+
+
 def entries(
     path: Path,
     *,

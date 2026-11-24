@@ -6,10 +6,15 @@
 
 import errno
 import os
+import time
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
+
+# NFSv3 偶发瞬时权限/句柄抖动错误码；做有界短退避重试，同时保持仅 EPERM 才放开 O_NOATIME。
+_TRANSIENT_ERRNOS = frozenset({errno.EACCES, errno.ESTALE, errno.EAGAIN, errno.EINTR})
+_RETRY_DELAYS = (0.1, 0.25, 0.5, 1.0)
 
 
 def open_fd(
@@ -21,12 +26,22 @@ def open_fd(
         flags |= os.O_NONBLOCK
     if directory:
         flags |= os.O_DIRECTORY
-    try:
-        return os.open(path, flags | os.O_NOATIME, dir_fd=dir_fd)
-    except OSError as error:
-        if error.errno != errno.EPERM:
-            raise
-        return os.open(path, flags, dir_fd=dir_fd)
+    use_noatime = True
+    for attempt in range(len(_RETRY_DELAYS) + 1):
+        try:
+            if use_noatime:
+                try:
+                    return os.open(path, flags | os.O_NOATIME, dir_fd=dir_fd)
+                except OSError as error:
+                    if error.errno != errno.EPERM:
+                        raise
+                    use_noatime = False
+            return os.open(path, flags, dir_fd=dir_fd)
+        except OSError as error:
+            if error.errno not in _TRANSIENT_ERRNOS or attempt >= len(_RETRY_DELAYS):
+                raise
+            time.sleep(_RETRY_DELAYS[attempt])
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 @contextmanager

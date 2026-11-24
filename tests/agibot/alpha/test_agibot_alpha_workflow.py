@@ -307,15 +307,25 @@ def test_a9_task_block_failure_success_are_isolated(managed: Managed) -> None:
 
 
 def test_a10_depth_policy_validates_both_directions(alpha_raw: Path, tmp_path: Path) -> None:
-    """选择 keep 后缺深度在预览阻断，错帧、降精度、假特征或错统计在产物失败，不默降级。
+    """选择 keep 后单集缺深度自动剔除并保留其余集深度，全任务无深度则整任务阻断不降级。
 
     remove 时残留深度文件、列、特征或统计即拒绝；两策略均核对 RGB、状态、动作未损坏。
     """
     raw = tmp_path / "raw"
     shutil.copytree(alpha_raw, raw)
     (raw / "observations/327/1/depth/head_depth_000012.png").unlink()
-    blocked = json.loads(Path(stage(raw, tmp_path, "keep", "plan", task_id="327")).read_bytes())
-    assert blocked["blocked"] and blocked["preview"]["episodes"][0]["problems"]
+    partial = json.loads(Path(stage(raw, tmp_path, "keep", "plan", task_id="327")).read_bytes())
+    assert not partial["blocked"]
+    assert partial["excluded_episodes"] == ["1"]
+    assert [ep["episode_id"] for ep in partial["episodes"]] == ["2", "3"]
+    assert partial["preview"]["episodes"][0]["problems"]
+    # 若全部集在 keep 模式下都缺深度，整任务必须阻断，不能静默降级为 remove。
+    for eid in ("2", "3"):
+        shutil.rmtree(raw / f"observations/327/{eid}/depth")
+    blocked_dir = tmp_path / "all-no-depth"
+    blocked_dir.mkdir()
+    blocked = json.loads(Path(stage(raw, blocked_dir, "keep", "plan", task_id="327")).read_bytes())
+    assert blocked["blocked"] and set(blocked["excluded_episodes"]) == {"1", "2", "3"}
     plan, out = product(raw, tmp_path, "remove", "327")
     _reject_depth_mutations(raw, tmp_path, "remove", plan, out)
     keep = tmp_path / "keep"
@@ -326,6 +336,41 @@ def test_a10_depth_policy_validates_both_directions(alpha_raw: Path, tmp_path: P
     (out / "depth.png").write_bytes(b"residue")
     with pytest.raises(CalledProcessError):
         stage(raw, tmp_path, "remove", "verify", plan=str(plan), output=str(out))
+
+
+def test_partial_missing_observations_excludes_bad_episodes_and_ingests_healthy(
+    managed: Managed,
+) -> None:
+    """验证契约：任务缺少部分观测集时自动剔除缺失集，放行完好集完成转换、核验、入库与血缘记录。"""
+    shutil.rmtree(managed.raw / "observations/327/1")
+    identifier, view = managed.preview("remove")
+    report = view["report"]
+    assert report["executable_ids"] == ["327", "475"], report["tasks"]
+    task_327 = next(t for t in report["tasks"] if t["task_id"] == "327")
+    assert task_327["blockers"] == []
+    assert "自动剔除缺失/异常 1 集（保留 2 集）" in task_327["preparation"]
+    assert task_327["before_frames"] == 60 + 201
+    assert task_327["after_frames"] == 60 + 201
+    by_ep = {ep["source_episode_id"]: ep for ep in task_327["episodes"]}
+    assert by_ep["1"]["blockers"] and by_ep["1"]["kept_indices"] is None
+    assert not by_ep["2"]["blockers"] and not by_ep["3"]["blockers"]
+
+    managed.run(managed.confirm(identifier, view["report_sha256"]))
+    for outcome in managed.statuses(identifier).values():
+        managed.run(outcome["conversion_job_id"])
+    for kind in (CHECK_TYPE, APPLY_TYPE):
+        for job in managed.queued(kind):
+            managed.run(job)
+    assert managed.statuses(identifier)["327"]["status"] == "ingested"
+    root = managed.output / "转换/move__task_327"
+    info = json.loads((root / "meta/info.json").read_bytes())
+    assert info["total_episodes"] == 2 and info["total_frames"] == 261
+    lineage = json.loads(
+        (managed.deps.rescan.nav_root / "按任务/move__task_327/来源.json").read_bytes()
+    )["lineage"][0]
+    binding = json.loads(lineage["parameters"]["workflow"])
+    assert binding["original_episodes"] == ["2", "3"]
+    assert binding["excluded_episodes"] == ["1"]
 
 
 def _reject_depth_mutations(raw: Path, base: Path, depth: str, plan: Path, out: Path) -> None:

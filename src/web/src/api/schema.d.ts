@@ -9903,7 +9903,7 @@ export interface components {
          *         after_frames: 实际计划裁后数；不能用裁前检测值代填。
          *         kept_indices: 严格递增的零基原帧序列；未裁为完整序列，无计划为空值。
          *         intervals: 标注在源集上的全部删除及仅报告闭区间。
-         *         blockers: 原集阻断原因，任一项向上阻断整任务。
+         *         blockers: 原集阻断/剔除原因；有阻断的原集自动剔除不参与转换。
          */
         rdp__jobs__agibot_workflow__report__EpisodePlan: {
             /** After Frames */
@@ -9925,7 +9925,7 @@ export interface components {
         };
         /**
          * TaskPlan
-         * @description 任务报告和原生计划之间的绑定，不允许通过过滤失败集生成部分任务。
+         * @description 任务报告和原生计划之间的绑定；缺失或坏集自动剔除，仅在无完好集或准备失败时阻断整任务。
          *
          *     Attributes:
          *         task_id: 登记范围内自动发现的源任务标识。
@@ -9937,10 +9937,10 @@ export interface components {
          *         rules_sha256: 本任务实际清洗规则摘要。
          *         preparation: 输入形态、归档直读或解压情况及准备状态。
          *         depth_action: 对应整份策略的实际深度准备、转换动作或阻断原因。
-         *         episodes: 全部原集，含阻断行；有计划的按拟输出集顺序。
-         *         before_frames: 该任务各原集裁前帧数之和；不完整时为空，不伪造总数。
+         *         episodes: 全部原集，含已自动剔除行；有计划的按拟输出集顺序。
+         *         before_frames: 该任务保留原集裁前帧数之和；阻断或缺失时为空，不伪造总数。
          *         after_frames: 已计划裁后帧数之和；阻断时为空。
-         *         blockers: 任务级阻断诊断；也汇集原集阻断。
+         *         blockers: 任务级阻断诊断；仅整任务不可执行时非空。
          *         native_plan_sha256: 暂存中完整工具计划的摘要；阻断时不提供可执行引用。
          */
         rdp__jobs__agibot_workflow__report__TaskPlan: {

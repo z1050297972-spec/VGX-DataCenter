@@ -1,9 +1,11 @@
 """Alpha 元数据快照回归；测试仅使用临时夹具。"""
 
+import errno
 import hashlib
 import io
 import json
 import os
+import shutil
 import tarfile
 from collections.abc import Callable
 from dataclasses import replace
@@ -433,3 +435,115 @@ def test_alpha_stage_parser_tracks_probe_and_enforces_monotonicity() -> None:
     assert (
         parser.feed(b'{"event":"progress","stage":"probe","done":2,"total":5}\n').progress is None
     )
+
+
+def _prepare_cache_fixture(tmp_path: Path) -> tuple[Path, Path, Path, Path, Path]:
+    """构造含单个观测归档与最小配方目录的临时 Alpha 准备夹具。"""
+    raw_root, recipes, shared_cache = (
+        tmp_path / "raw",
+        tmp_path / "recipes",
+        tmp_path / "_cache",
+    )
+    for d in (
+        raw_root / "task_info",
+        raw_root / "observations/42",
+        raw_root / "proprio_stats",
+        recipes,
+        shared_cache,
+    ):
+        d.mkdir(parents=True)
+    (raw_root / "task_info/task_42.json").write_text('[{"episode_id": 1, "task_name": "demo"}]')
+    (recipes / "agibot_g1.toml").write_text("robot = 'g1'\n")
+    rules_file = recipes / "agibot_g1.cleaning.toml"
+    rules_file.write_text("rules = 1\n")
+    archive_path = raw_root / "observations/42/1-1.tar"
+    with tarfile.open(archive_path, "w") as tf:
+        for name, payload in (("1/videos/head.mp4", b"rgb!"), ("1/depth/0001.png", b"dep!")):
+            ti = tarfile.TarInfo(name)
+            ti.size = len(payload)
+            tf.addfile(ti, io.BytesIO(payload))
+    return raw_root, recipes, shared_cache, rules_file, archive_path
+
+
+def _job_inputs(
+    tmp_path: Path,
+    name: str,
+    raw_root: Path,
+    recipes: Path,
+    shared_cache: Path,
+) -> tuple[Path, adapter.AlphaInputs]:
+    """为指定临时作业名创建独立的 prepared/work 目录并返回 AlphaInputs。"""
+    prep, work = tmp_path / name / "prepared", tmp_path / name / "work"
+    prep.mkdir(parents=True)
+    work.mkdir(parents=True)
+    return prep, adapter.AlphaInputs(raw_root, prep, work, recipes, "remove", shared_cache)
+
+
+def test_prepare_task_caches_recipes_at_entry_and_reuses_cross_job_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：prepare_task 入口一次性读配方并容忍瞬时 EACCES；跨作业通过共享缓存硬链接复用且坏缓存自愈。"""
+    raw_root, recipes, shared_cache, rules_file, archive_path = _prepare_cache_fixture(tmp_path)
+    opened: list[Path] = []
+    monkeypatch.setattr(adapter, "_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    tools = _fake_alpha_tools(opened)
+    real_open = tools("fsio").open_ro
+    rules_attempts = 0
+
+    def flaky_open(path: Path | str) -> BinaryIO:
+        nonlocal rules_attempts
+        if Path(path) == rules_file:
+            rules_attempts += 1
+            if rules_attempts == 1:
+                raise PermissionError(errno.EACCES, "simulated NFS transient EACCES")
+        return real_open(path)
+
+    tools("fsio").open_ro = flaky_open
+    monkeypatch.setattr(adapter, "_tool", tools)
+
+    # 作业 1：首次解压并发布到共享缓存；配方只在入口读取一次（含 1 次瞬时重试 = 2 次调用）。
+    _, inputs1 = _job_inputs(tmp_path, "job1", raw_root, recipes, shared_cache)
+    adapter.prepare_task(inputs1, "42")
+    assert opened.count(archive_path) == 1
+    assert rules_attempts == 2
+    cached_video = shared_cache / "remove/observations/42/1/videos/head.mp4"
+    assert cached_video.read_bytes() == b"rgb!"
+
+    # 模拟取消作业 1 并清理 job1 暂存后，作业 2 应直接硬链接复用共享缓存，零次打开源 tar。
+    shutil.rmtree(tmp_path / "job1")
+    opened.clear()
+    prep2, inputs2 = _job_inputs(tmp_path, "job2", raw_root, recipes, shared_cache)
+    adapter.prepare_task(inputs2, "42")
+    assert opened.count(archive_path) == 0
+    reused_video = prep2 / "observations/42/1/videos/head.mp4"
+    assert reused_video.read_bytes() == b"rgb!"
+    assert reused_video.stat().st_ino == cached_video.stat().st_ino
+
+    # 缓存文件损坏（大小不符）时不得静默复用，必须回退重解并自愈共享缓存。
+    cached_video.unlink()
+    cached_video.write_bytes(b"bad")
+    opened.clear()
+    prep3, inputs3 = _job_inputs(tmp_path, "job3", raw_root, recipes, shared_cache)
+    adapter.prepare_task(inputs3, "42")
+    assert opened.count(archive_path) == 1
+    assert (prep3 / "observations/42/1/videos/head.mp4").read_bytes() == b"rgb!"
+    assert cached_video.read_bytes() == b"rgb!"
+
+
+def test_assert_planned_episodes_rejects_unexpected_silent_skips() -> None:
+    """验证契约：build_plan 意外跳过健康集时必须显式失败，禁止静默缩小数据集。"""
+    with pytest.raises(ValueError, match="不符"):
+        adapter._assert_planned_episodes(  # pyright: ignore[reportPrivateUsage]  # 理由：直接验证防静默丢集断言。
+            {"episodes": [{"episode_id": "2"}], "skipped": []},
+            healthy_ids=["2", "3"],
+            excluded_ids=["1"],
+        )
+    with pytest.raises(ValueError, match="意外跳过"):
+        adapter._assert_planned_episodes(  # pyright: ignore[reportPrivateUsage]  # 理由：直接验证防静默丢集断言。
+            {
+                "episodes": [{"episode_id": "2"}],
+                "skipped": [{"episode_id": "99", "reason": "unexpected"}],
+            },
+            healthy_ids=["2"],
+            excluded_ids=["1"],
+        )

@@ -138,6 +138,7 @@ def preview_alpha(
         准备中仅上报进度；在所有任务已有计划或明确阻断后才返回引用。
     """
     base = _identity.base(deps, context.job_id)
+    cache_dir = base.parent / "_cache"
     run = _host.Run(deps, context, source, depth, base)
     _host.check_storage(run)
     tool = _identity.tool(deps)
@@ -145,12 +146,16 @@ def preview_alpha(
         problem = nav_conflict_error("ALPHA_TOOL", "未登记双指纹，请重新预览")
         raise problem
     base.mkdir(parents=True, exist_ok=False)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    if cache_dir.is_symlink() or cache_dir.resolve() != cache_dir:
+        problem = nav_conflict_error("ALPHA_PATH", "共享准备缓存路径含链接或越界，请检查暂存区")
+        raise problem
     for dirname in ("recipes", "plans", "prepared", "view"):
         (base / dirname).mkdir()
     recipe_files = _identity.recipes(deps, tool)
     for name, data in recipe_files.items():
         (base / "recipes" / name).write_bytes(data)
-    run = replace(run, recipes_snapshot=recipe_files)
+    run = replace(run, recipes_snapshot=recipe_files, cache_root=cache_dir)
     roots = _identity.source_roots(deps, source)
     before = _identity.input_manifest(roots, depth, scan=_input_scan(context))
     ids = run.invoke("discover", base / "work/discover", selected_task_ids=selected_task_ids)

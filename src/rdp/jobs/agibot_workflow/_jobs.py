@@ -1,6 +1,8 @@
 """工作流作业参数及 Alpha 执行器；独立子作业只认整份确认事务写下的编号。"""
 
+import hashlib
 import json
+import logging
 import shutil
 from dataclasses import asdict
 from functools import partial
@@ -133,16 +135,21 @@ def definitions(deps: ConversionDependencies | None) -> tuple[JobDefinition, ...
     )
 
 
+_LOGGER = logging.getLogger(__name__)
+
+
 def _cleanup_cancelled_preview(
     deps: ConversionDependencies, preview_job_id: int, output_root: str | None
 ) -> None:
-    """取消 Alpha 预览时清理已解压的中间工作区，避免残留半成品。"""
+    """取消 Alpha 预览时清理单次作业暂存目录（保留共享 _cache 供后续预览复用），异常须留日志。"""
     try:
         stage = _identity.base(deps, preview_job_id, output_root)
         if stage.exists() and not stage.is_symlink() and stage.resolve() == stage:
             shutil.rmtree(stage)
-    except (OSError, InputError):
-        pass
+    except (OSError, InputError) as error:
+        _LOGGER.warning(
+            "取消预览 #%s 后清理暂存失败，可安全手动删除暂存目录：%s", preview_job_id, error
+        )
 
 
 def enqueue(
@@ -234,6 +241,19 @@ def _child(deps: ConversionDependencies, ctx: ExecutionContext, p: Child) -> Non
     _finish(run, task, ref, output, report)
 
 
+def _read_rules_text(run: _host.Run, task: TaskPlan) -> str:
+    """优先经重试读取本预览暂存的规则文件；NFS 异常时按摘要回退核验本地登记包，避免收尾丢成果。"""
+    rules_name = task.robot_model + ".cleaning.toml"
+    try:
+        data = _identity.read_bytes_retry(run.base / "recipes" / rules_name)
+    except OSError:
+        tool = _identity.tool(run.deps)
+        data = _identity.recipes(run.deps, tool)[rules_name]
+    if hashlib.sha256(data).hexdigest() != task.rules_sha256:
+        raise ValueError("清洗规则摘要与冻结任务不符")
+    return data.decode("utf-8")
+
+
 def _finish(
     run: _host.Run, task: TaskPlan, ref: ReportRef, output: Path, report: WorkflowReport
 ) -> None:
@@ -244,6 +264,8 @@ def _finish(
         raise DefectError()
     product_digest, _ = _identity.manifest({"out": output}, legacy=report.manifest_version == 1)
     sources = _identity.paths(run.deps, run.source)
+    kept_episodes = [e.source_episode_id for e in task.episodes if not e.blockers]
+    excluded_episodes = [e.source_episode_id for e in task.episodes if e.blockers]
     receipt = {
         "job_id": run.context.job_id,
         "exit_code": 0,
@@ -271,8 +293,9 @@ def _finish(
             "product_sha256": product_digest,
             "plan_sha256": task.native_plan_sha256,
             "rules_sha256": task.rules_sha256,
-            "rules": (run.base / "recipes" / (task.robot_model + ".cleaning.toml")).read_text(),
-            "original_episodes": [e.source_episode_id for e in task.episodes],
+            "rules": _read_rules_text(run, task),
+            "original_episodes": kept_episodes,
+            "excluded_episodes": excluded_episodes,
             "status": "verified",
         },
     }
