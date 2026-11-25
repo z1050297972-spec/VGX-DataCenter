@@ -14,7 +14,7 @@ path = "bin/agibot2lerobot"
 size = 480
 sha256 = "638728b071c01a34137c50c414223bc3f78f3acf7d3bb9c3aea40725914fe1fb"
 tree = "agibot2lerobot"
-tree_sha256 = "2e3df6d5de38cb44f95f2a89966a9e5be06f92dafff005018821c501a79d7e97"
+tree_sha256 = "8802eb8c235b896dd6abbb4590dbd0f5cbf2a8d3886e7d041eafee30016bf14b"
 
 [io]
 input_format = "agibot_native"
