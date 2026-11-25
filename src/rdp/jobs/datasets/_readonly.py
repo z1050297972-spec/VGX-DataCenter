@@ -8,13 +8,26 @@ import errno
 import os
 import time
 from collections.abc import Generator, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import BinaryIO
 
-# NFSv3 偶发瞬时权限/句柄抖动错误码；做有界短退避重试，同时保持仅 EPERM 才放开 O_NOATIME。
+# NFSv3 偶发瞬时权限/句柄抖动错误码；做有界退避重试，同时保持仅 EPERM 才放开 O_NOATIME。
+# 首轮 50ms 配合父目录 READDIRPLUS 刷新可即刻修正群晖 Windows ACL 冷 LOOKUP 返回 0o000 的内核缓存；
+# 后续总退避 3.75s（超过 Linux NFSv3 默认 acregmin=3s），兜底偶发网络/服务端抖动。
 _TRANSIENT_ERRNOS = frozenset({errno.EACCES, errno.ESTALE, errno.EAGAIN, errno.EINTR})
-_RETRY_DELAYS = (0.1, 0.25, 0.5, 1.0)
+_REFRESH_ERRNOS = frozenset({errno.EACCES, errno.ESTALE})
+_RETRY_DELAYS = (0.05, 0.2, 0.5, 1.0, 2.0)
+
+
+def _refresh_parent_cache(path: Path) -> None:
+    """对父目录执行只读 listdir（触发 NFSv3 READDIRPLUS），刷新群晖冷 LOOKUP 缓存的 0o000 权限位。"""
+    parent = path.parent
+    if parent == path:
+        return
+    with suppress(OSError):
+        for _ in parent.iterdir():
+            pass
 
 
 def open_fd(
@@ -40,6 +53,9 @@ def open_fd(
         except OSError as error:
             if error.errno not in _TRANSIENT_ERRNOS or attempt >= len(_RETRY_DELAYS):
                 raise
+            # 仅 dir_fd 为空时刷新父目录，避免改写调用方已打开目录描述符的遍历偏移。
+            if dir_fd is None and error.errno in _REFRESH_ERRNOS:
+                _refresh_parent_cache(path)
             time.sleep(_RETRY_DELAYS[attempt])
     raise AssertionError("unreachable")  # pragma: no cover
 

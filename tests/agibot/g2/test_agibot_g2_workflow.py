@@ -1067,6 +1067,49 @@ def test_g2_readonly_noatime_eperm_fallback(
         snapshot(tmp_path)
 
 
+def test_readonly_open_fd_refreshes_parent_dir_on_synology_cold_lookup_eacces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：open_fd 遇 NFSv3 冷 LOOKUP 导致的 EACCES 时先 listdir 父目录刷新缓存再重试成功。"""
+    import errno
+    import os
+
+    from rdp.jobs.agibot_g2._io import reader
+    from rdp.jobs.datasets import _readonly
+
+    monkeypatch.setattr(_readonly, "_RETRY_DELAYS", (0.0, 0.0))
+    sample = tmp_path / "reports" / "verify.json"
+    sample.parent.mkdir()
+    sample.write_bytes(b'{"ok":true}\n')
+
+    refreshed = False
+    real_open = os.open
+    real_listdir = os.listdir
+
+    def spy_listdir(path: object) -> list[str]:
+        nonlocal refreshed
+        if Path(str(path)) == sample.parent:
+            refreshed = True
+        return real_listdir(str(path))
+
+    def cold_lookup_open(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        if dir_fd is None and Path(os.fsdecode(path)) == sample and not refreshed:
+            raise PermissionError(errno.EACCES, "simulated Synology cold LOOKUP 0o000")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "listdir", spy_listdir)
+    monkeypatch.setattr(os, "open", cold_lookup_open)
+    with reader(sample) as stream:
+        assert stream.read() == b'{"ok":true}\n'
+    assert refreshed is True
+
+
 def test_discover_inputs_isolates_overlapping_sources(tmp_path: Path) -> None:
     """验证契约：父子重叠登记源只阻断重叠项，不阻断同批其他独立任务。"""
     private = tmp_path / "stage"
