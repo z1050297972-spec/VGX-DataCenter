@@ -1322,3 +1322,72 @@ def test_compare_short_circuits_same_inode_and_retries_eacces(tmp_path: Path) ->
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_verify_preserves_shared_sheet_budget_across_parallel_and_scoped_runs(
+    tmp_path: Path, episode: EpisodeOutput, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：超 64 MiB 复核图预算时，全量并发复验与单任务复验均精确复现原预算边界并拦截篡改。"""
+    from rdp.jobs.agibot_g2 import _freeze, _plans
+    from rdp.jobs.agibot_g2.report import Confirmation
+    from rdp.jobs.agibot_g2.validation import revalidate
+
+    with g2_case(tmp_path, episode.source.root) as case:
+        base = tmp_path / "input/agibot_world_2026"
+        first_src = base / "category/task_1/sub/data"
+        cameras(first_src)
+        shutil.copytree(first_src, base / "category/task_1/sub2/data")
+        shutil.copytree(first_src, base / "category/task_2/sub3/data")
+        tasks_file = base / "category/task_2/sub3/data/meta/tasks.jsonl"
+        tasks_file.write_text('{"task_index": 0, "task": "second g2 budget task"}\n')
+
+        real_picture = _plans.picture
+        capped = False
+
+        def cap_after_first(path: Path, cols: int) -> bytes:
+            nonlocal capped
+            content = real_picture(path, cols)
+            if not capped:
+                capped = True
+                # 精确设为仅容纳首张复核图，使后续两个子集必然触发全局预算上限。
+                monkeypatch.setattr(_plans, "IMAGE_BUDGET_BYTES", len(content))
+            return content
+
+        monkeypatch.setattr(_plans, "picture", cap_after_first)
+        report = case.preview()
+        monkeypatch.setattr(_plans, "picture", real_picture)
+
+        ev = evidence(case, report)
+        assert len(ev.subsets) == 3
+        assert len(ev.sheets) == 1
+        over_budget = [
+            iv
+            for t in ev.report.tasks
+            for sub in t.subsets
+            for ep in sub.episodes
+            for iv in ep.intervals
+            if any("64 MiB" in d.actual for d in iv.diagnostics)
+        ]
+        assert len(over_budget) >= 2
+
+        work = Workspace(
+            int(report["preview_id"]),
+            tmp_path / "writable/暂存/G2" / report["preview_id"],
+            (tmp_path / "input",),
+            ev.report.depth,
+        )
+        intent = Confirmation(digest=report["digest"])
+        # 全量并发复验（3 子集命中并发池）与混合/纯超预算单任务复验都必须通过。
+        revalidate(ev, intent, case.deps, work)
+        revalidate(ev, intent, case.deps, work, task_key="category/task_1")
+        revalidate(ev, intent, case.deps, work, task_key="category/task_2")
+
+        # 篡改纯超预算任务的复核图 PNG，单任务复验仍须实读并拒绝。
+        task2_sub = next(s for s in ev.subsets if s.task_key == "category/task_2")
+        task2_png = next(
+            (_freeze.folder(work, task2_sub.task_key, task2_sub.relative_dir) / "sheets").glob(
+                "*.png"
+            )
+        )
+        with altered(task2_png, b"corrupted-png"), pytest.raises(ConflictError):
+            revalidate(ev, intent, case.deps, work, task_key="category/task_2")

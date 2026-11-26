@@ -19,6 +19,8 @@ from rdp.jobs.conversion.check_models import LeRobotInfo
 
 # 原工具六路 x 至多五列，每格 192x120，正常 PNG 远小于 4 MiB。
 PNG_LIMIT = 4 * 1024 * 1024
+# 整份冻结报告内联保存的复核图总字节上限；超过后记录警告但不阻断裁剪计划。
+IMAGE_BUDGET_BYTES = 64 * 1024 * 1024
 
 
 def comparison_plan(episode: EpisodePlan) -> dict[str, object]:
@@ -65,12 +67,38 @@ class Native:
         folder: 子集独占的报告与图目录。
         tool: 登记版本和配置。
         images: 本份报告截至当前的已验证副本。
+        image_digests: 仅复验时使用，按插入顺序记录复核图 (字节数, sha256) 以免常驻原图。
+        prefetched: 仅复验时使用，并发预校验阶段缓存的拼图 (字节数, sha256) 或失败原因。
+        collect_prefetched: 为真时只收集拼图预校验结果、不淘汰超预算图，供主线程按序重放。
+        allowed_sheets: 仅单任务范围复验时传入已冻结的复核图键集合，精确复现全局 64 MiB 预算边界。
     """
 
     root: Path
     folder: Path
     tool: ToolIdentity
     images: dict[str, bytes]
+    image_digests: dict[str, tuple[int, str]] | None = None
+    prefetched: dict[Path, tuple[int, str] | str] | None = None
+    collect_prefetched: bool = False
+    allowed_sheets: frozenset[str] | None = None
+
+    def _load_digest(self, png: Path, cols: int) -> tuple[int, str]:
+        """复用并发预校验结果或当场校验 PNG，仅保留字节数与 SHA-256 摘要。"""
+        if self.prefetched is not None and png in self.prefetched:
+            cached = self.prefetched[png]
+            if isinstance(cached, str):
+                raise ValueError(cached)
+            return cached
+        try:
+            content = picture(png, cols)
+        except (OSError, ValueError) as error:
+            if self.prefetched is not None and self.collect_prefetched:
+                self.prefetched[png] = str(error)
+            raise
+        result = (len(content), hashlib.sha256(content).hexdigest())
+        if self.prefetched is not None and self.collect_prefetched:
+            self.prefetched[png] = result
+        return result
 
     def interval(
         self,
@@ -97,11 +125,23 @@ class Native:
         try:
             if str(png) not in ep["contact_sheets"]:
                 raise ValueError("原工具未为此区间生成复核图")
-            content = picture(png, min(5, b - a + 1))
             sheet = hashlib.sha256(str(png).encode()).hexdigest()
-            if sum(map(len, self.images.values())) + len(content) > 64 * 1024 * 1024:
-                raise ValueError("报告图片超过 64 MiB 预算")
-            self.images[sheet] = content
+            if self.image_digests is not None:
+                size, digest = self._load_digest(png, min(5, b - a + 1))
+                if not self.collect_prefetched:
+                    if self.allowed_sheets is not None:
+                        if sheet not in self.allowed_sheets:
+                            raise ValueError("报告图片超过 64 MiB 预算")
+                    elif (
+                        sum(sz for sz, _ in self.image_digests.values()) + size > IMAGE_BUDGET_BYTES
+                    ):
+                        raise ValueError("报告图片超过 64 MiB 预算")
+                    self.image_digests[sheet] = (size, digest)
+            else:
+                content = picture(png, min(5, b - a + 1))
+                if sum(map(len, self.images.values())) + len(content) > IMAGE_BUDGET_BYTES:
+                    raise ValueError("报告图片超过 64 MiB 预算")
+                self.images[sheet] = content
         except (OSError, ValueError) as error:
             sheet = None
             errors = (warning(str(error)),)

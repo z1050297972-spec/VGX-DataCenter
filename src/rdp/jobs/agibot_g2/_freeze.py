@@ -102,8 +102,7 @@ def verify(
     model, tool = recipe(deps)
     if value.tools != tuple((t.task_key, tool) for t in value.report.tasks):
         raise ValueError("工具启动器、源码、规则或配置变化")
-    images = _verify_subsets(value, work, tool, task_key)
-    sheet_digests = tuple((k, sha256(b).hexdigest()) for k, b in images.items())
+    sheet_digests = _verify_subsets(value, work, tool, task_key)
     if task_key is None:
         if sheet_digests != value.sheets:
             raise ValueError("复核图变化")
@@ -118,13 +117,10 @@ def verify(
         raise ValueError("任务策略或型号变化")
 
 
-def _verify_one_subset(
-    subset: PreparedSubset,
-    expected_plan: SubsetPlan,
-    work: Workspace,
-    tool: ToolIdentity,
-) -> dict[str, bytes]:
-    """复核单个准备子集的快照、暂存标记、规则副本、原生报告与对应复核图。"""
+def _check_subset_files(
+    subset: PreparedSubset, work: Workspace, tool: ToolIdentity
+) -> tuple[Path, Path]:
+    """复核单个准备子集的快照、暂存标记、规则副本与原生 verify 字节摘要。"""
     dest = folder(work, subset.task_key, subset.relative_dir)
     if (
         snapshot(subset.root) != subset.files
@@ -135,15 +131,52 @@ def _verify_one_subset(
     vfile = verify_file(dest, subset)
     if sha256(raw(vfile, 64 * 1024 * 1024)).hexdigest() != subset.verify_sha256:
         raise ValueError("原 verify 字节变化")
-    local_images: dict[str, bytes] = {}
+    return dest, vfile
+
+
+def _prefetch_subset(
+    subset: PreparedSubset,
+    work: Workspace,
+    tool: ToolIdentity,
+) -> dict[Path, tuple[int, str] | str]:
+    """并发预核单子集文件与全部复核图几何/摘要，不保留原始字节、不提前裁剪 64 MiB 预算。"""
+    dest, vfile = _check_subset_files(subset, work, tool)
+    prefetched: dict[Path, tuple[int, str] | str] = {}
+    Native(
+        subset.root,
+        dest,
+        tool,
+        {},
+        image_digests={},
+        prefetched=prefetched,
+        collect_prefetched=True,
+    ).read(vfile, manual=subset.revision is not None)
+    return prefetched
+
+
+def _verify_scoped_subset(
+    subset: PreparedSubset,
+    expected_plan: SubsetPlan,
+    work: Workspace,
+    tool: ToolIdentity,
+    allowed_sheets: frozenset[str],
+) -> tuple[tuple[str, str], ...]:
+    """单任务范围复验：仍实读每张复核图，并按冻结键集合精确复现全局 64 MiB 预算边界。"""
+    dest, vfile = _check_subset_files(subset, work, tool)
+    local_digests: dict[str, tuple[int, str]] = {}
     if (
-        Native(subset.root, dest, tool, local_images).read(
-            vfile, manual=subset.revision is not None
-        )
+        Native(
+            subset.root,
+            dest,
+            tool,
+            {},
+            image_digests=local_digests,
+            allowed_sheets=allowed_sheets,
+        ).read(vfile, manual=subset.revision is not None)
         != expected_plan.episodes
     ):
         raise ValueError("原始报告与冻结计划不一致")
-    return local_images
+    return tuple((k, digest) for k, (_, digest) in local_digests.items())
 
 
 def _verify_subsets(
@@ -151,24 +184,61 @@ def _verify_subsets(
     work: Workspace,
     tool: ToolIdentity,
     task_key: str | None,
-) -> dict[str, bytes]:
-    """确保每份原生报告都与展示的准确任务、子集和计划一一对应。"""
+) -> tuple[tuple[str, str], ...]:
+    """确保每份原生报告都与展示的准确任务、子集、计划及全局 64 MiB 复核图预算一一对应。"""
     expected = {(t.task_key, p.relative_dir): p for t in value.report.tasks for p in t.subsets}
     if len(expected) != len(value.subsets) or len(
         {(s.task_key, s.relative_dir) for s in value.subsets}
     ) != len(expected):
         raise ValueError("子集映射不唯一")
     targets = [s for s in value.subsets if task_key is None or s.task_key == task_key]
-    images: dict[str, bytes] = {}
+    if task_key is not None:
+        allowed_sheets = frozenset(k for k, _ in value.sheets)
+        digests: list[tuple[str, str]] = []
+        if len(targets) <= 2:
+            for s in targets:
+                digests.extend(
+                    _verify_scoped_subset(
+                        s, expected[s.task_key, s.relative_dir], work, tool, allowed_sheets
+                    )
+                )
+            return tuple(digests)
+        with ThreadPoolExecutor(max_workers=min(_VERIFY_WORKERS, len(targets))) as pool:
+            futures = [
+                pool.submit(
+                    _verify_scoped_subset,
+                    s,
+                    expected[s.task_key, s.relative_dir],
+                    work,
+                    tool,
+                    allowed_sheets,
+                )
+                for s in targets
+            ]
+            for future in futures:
+                digests.extend(future.result())
+        return tuple(digests)
+    # 全量复验：先并发预校验文件与 PNG，再按 value.subsets 精确顺序重放共享的 64 MiB 预算。
     if len(targets) <= 2:
-        for s in targets:
-            images.update(_verify_one_subset(s, expected[s.task_key, s.relative_dir], work, tool))
-        return images
-    with ThreadPoolExecutor(max_workers=min(_VERIFY_WORKERS, len(targets))) as pool:
-        futures = [
-            pool.submit(_verify_one_subset, s, expected[s.task_key, s.relative_dir], work, tool)
-            for s in targets
-        ]
-        for future in futures:
-            images.update(future.result())
-    return images
+        prefetched_list = [_prefetch_subset(s, work, tool) for s in targets]
+    else:
+        with ThreadPoolExecutor(max_workers=min(_VERIFY_WORKERS, len(targets))) as pool:
+            prefetch_futures = [pool.submit(_prefetch_subset, s, work, tool) for s in targets]
+            prefetched_list = [future.result() for future in prefetch_futures]
+    shared_digests: dict[str, tuple[int, str]] = {}
+    for s, prefetched in zip(targets, prefetched_list, strict=True):
+        dest = folder(work, s.task_key, s.relative_dir)
+        vfile = verify_file(dest, s)
+        if (
+            Native(
+                s.root,
+                dest,
+                tool,
+                {},
+                image_digests=shared_digests,
+                prefetched=prefetched,
+            ).read(vfile, manual=s.revision is not None)
+            != expected[s.task_key, s.relative_dir].episodes
+        ):
+            raise ValueError("原始报告与冻结计划不一致")
+    return tuple((k, digest) for k, (_, digest) in shared_digests.items())
