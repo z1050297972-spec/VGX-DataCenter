@@ -207,6 +207,18 @@ def recheckable(job: JobRecord) -> bool:
     )
 
 
+def retryable(job: JobRecord) -> bool:
+    """冻结预览提供输入，排队时即被取消的 G2 单任务也能重新清洗。"""
+    return job.type_name == TASK and (
+        job.state in (JobState.CANCELLED, JobState.INTERRUPTED)
+        or (
+            job.state is JobState.COMPLETED
+            and job.summary is not None
+            and job.summary.outcome is JobOutcome.FAILED
+        )
+    )
+
+
 def _result(
     session: Session, state: _execution.ExecutionState, t: _execution.TaskSummary, identifier: int
 ) -> TaskResult | None:
@@ -222,22 +234,25 @@ def _result(
     )
     if check.ended_at is None:
         return None
+    saved = state.datasets.get(str(identifier))
+    if isinstance(saved, str):
+        return base.model_copy(update={"status": "ingested", "dataset_id": saved})
+    can_retry = retryable(check)
     if (
-        not check.progress
+        can_retry
+        or not check.progress
         or not check.progress.ingest_check
         or check.progress.ingest_check.report.result == "不通过"
         or (check.summary and check.summary.aborted)
     ):
         return base.model_copy(
             update={
+                "retry_job_id": str(identifier) if can_retry else None,
                 "recheck_job_id": str(identifier) if recheckable(check) else None,
                 "diagnostics": tuple(d for g in check.diagnostics for d in g.samples)
                 or (diagnostic("任务检查失败"),),
             }
         )
-    saved = state.datasets.get(str(identifier))
-    if isinstance(saved, str):
-        return base.model_copy(update={"status": "ingested", "dataset_id": saved})
     apply = session.scalars(
         select(JobRow)
         .where(
@@ -315,18 +330,31 @@ def latest(session: Session, dataset_id: str) -> G2Latest:
     """排队中的意向按关联载荷读取，执行号只取报告库中已经授权的值。"""
     if session.get(DatasetRow, dataset_id) is None:
         raise JobNotFoundError(invalid_field("dataset_id", "已登记数据集").diagnostics)
-    preview = session.scalar(
-        select(JobRow.job_id)
+    previews = (
+        select(JobRow.job_id, JobRow.state)
         .where(
             JobRow.type_name == PREVIEW, JobRow.parameters["dataset_id"].as_string() == dataset_id
         )
         .order_by(JobRow.job_id.desc())
         .limit(1)
     )
+    newest = session.execute(previews).one_or_none()
+    if newest is None:
+        return G2Latest(preview_id=None, edit_id=None, confirmation_id=None, execution_id=None)
+    preview, state = newest
+    execution = _execution.authorized(session, preview)
+    if state == JobState.CANCELLED.value and execution is None:
+        # 尚未确认的冻结预览也可恢复。只投影主键判断是否已发布，避免读入逐集报告。
+        frozen = session.scalar(
+            select(CleaningPreviewRow.job_id).where(CleaningPreviewRow.job_id == preview)
+        )
+        if frozen is None:
+            previous = session.scalar(previews.where(JobRow.state != JobState.CANCELLED.value))
+            if previous is not None:
+                preview = previous
+                execution = _execution.authorized(session, preview)
 
     def last(kind: str) -> str | None:
-        if preview is None:
-            return None
         found = session.scalar(
             select(JobRow.job_id)
             .where(
@@ -337,9 +365,8 @@ def latest(session: Session, dataset_id: str) -> G2Latest:
         )
         return str(found) if found is not None else None
 
-    execution = _execution.authorized(session, preview) if preview is not None else None
     return G2Latest(
-        preview_id=str(preview) if preview is not None else None,
+        preview_id=str(preview),
         edit_id=last(EDIT),
         confirmation_id=last(CONFIRM),
         execution_id=str(execution) if execution is not None else None,

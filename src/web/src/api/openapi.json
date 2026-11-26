@@ -4772,7 +4772,7 @@
       },
       "G2Latest": {
         "additionalProperties": false,
-        "description": "同一数据集最近一次预览及其关联作业；编号使用十进制文本。\n\nAttributes:\n    preview_id: 最近预览，包括尚未冻结或失败的预览；无记录时为空。\n    edit_id: 此预览的最近一次区间编辑作业号，尚未提交时为空。\n    confirmation_id: 此预览的最近确认意向；成功状态须另查作业。\n    execution_id: 此预览已生效确认所授权的执行作业号，尚未生效时为空。",
+        "description": "同一数据集最近一次预览及其关联作业；编号使用十进制文本。\n\nAttributes:\n    preview_id: 最近预览号。最新预览已取消且未冻结时优先取最近非取消预览；无记录时为空。\n    edit_id: 此预览的最近一次区间编辑作业号，尚未提交时为空。\n    confirmation_id: 此预览的最近确认意向；成功状态须另查作业。\n    execution_id: 此预览已生效确认所授权的执行作业号，尚未生效时为空。",
         "properties": {
           "confirmation_id": {
             "anyOf": [
@@ -9583,7 +9583,7 @@
       },
       "TaskResult": {
         "additionalProperties": false,
-        "description": "执行状态与每个子集的四层检查证据，不反写已冻结的计划。\n\nAttributes:\n    task_key: 冻结计划中的原任务身份。\n    status: 预览阻断、执行失败、等待入库警告确认或已入库。\n    checks: 原子集相对目录与其结构/计数/视频/内容结论。\n    ingest_preview_id: 指向该任务独立入库检查/警告确认的十进制作业号；未检查为空。\n    dataset_id: 成功新建的数据集身份；非入库态为空。\n    recheck_job_id: 允许管理员尝试复验的失败或中断作业号；不代表暂存仍在。\n    diagnostics: 失败或警告的分级原因。",
+        "description": "执行状态与每个子集的四层检查证据，不反写已冻结的计划。\n\nAttributes:\n    task_key: 冻结计划中的原任务身份。\n    status: 预览阻断、执行失败、等待入库警告确认或已入库。\n    checks: 原子集相对目录与其结构/计数/视频/内容结论。\n    ingest_preview_id: 指向该任务独立入库检查/警告确认的十进制作业号；未检查为空。\n    dataset_id: 成功新建的数据集身份；非入库态为空。\n    recheck_job_id: 允许管理员尝试复验的失败或中断作业号；不代表暂存仍在。\n    retry_job_id: 允许管理员基于同一冻结预览重新清洗并入库的未完成作业号，\n        为正整数的十进制文本；阻断、等待警告确认或已入库时为空。\n    diagnostics: 失败或警告的分级原因。",
         "properties": {
           "checks": {
             "items": {
@@ -9641,6 +9641,17 @@
               }
             ],
             "title": "Recheck Job Id"
+          },
+          "retry_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Job Id"
           },
           "status": {
             "enum": [
@@ -12512,7 +12523,7 @@
     },
     "/api/agibot-workflows/datasets/{dataset_id}/g2-latest": {
       "get": {
-        "description": "读取最近预览及其编辑、确认和执行作业，以便重开页面。\n\nArgs:\n    dataset_id: 已登记数据集的稳定身份。\n    session: 当前登录用户的只读事务。\n\nReturns:\n    四个可空编号；无预览时全部为空，只有同一预览的关联作业才能返回。\n\nRaises:\n    JobNotFoundError: 数据集不存在。\n\nSide Effects:\n    无（仅查询 SQLite 中的作业与报告记录）。\n\nTime Semantics:\n    按单调递增的作业号确定先后，排队和运行中的作业也可恢复。",
+        "description": "读取最近预览及其编辑、确认和执行作业，以便重开页面。\n\nArgs:\n    dataset_id: 已登记数据集的稳定身份。\n    session: 当前登录用户的只读事务。\n\nReturns:\n    四个可空编号；无预览时全部为空，只有同一预览的关联作业才能返回。\n\nRaises:\n    JobNotFoundError: 数据集不存在。\n\nSide Effects:\n    无（仅查询 SQLite 中的作业与报告记录）。\n\nTime Semantics:\n    按作业号取最近预览。最新预览已取消且未冻结时，优先恢复最近一次非取消预览。",
         "operationId": "get_g2_latest_api_agibot_workflows_datasets__dataset_id__g2_latest_get",
         "parameters": [
           {
@@ -13975,6 +13986,146 @@
           }
         ],
         "summary": "Submit Task Recheck",
+        "tags": [
+          "agibot-workflows"
+        ]
+      }
+    },
+    "/api/agibot-workflows/tasks/{job_id}/retry": {
+      "post": {
+        "description": "按同一冻结预览为管理员重新提交一个未完成的 G2 单任务。\n\nArgs:\n    job_id: 当前获授权且已取消、中断或失败的单任务作业号，正整数的十进制文本。\n    context: 当前请求的管理员身份、作业服务及审计上下文。\n    query: 仅允许空查询。输出根、目标目录、深度和任务范围均沿用原授权。\n\nReturns:\n    HTTP 201 及新排队作业的详情，含新编号和原作业号。\n\nRaises:\n    RequestValidationError: 作业编号格式非法或查询串含额外参数（422）。\n    AuthenticationError: 会话失效（401）。\n    PasswordChangeRequiredError: 账号仍需修改密码（403）。\n    AuthorizationError: 当前账号没有管理员权限（403）。\n    JobNotFoundError: 原作业不存在或授权引用的作业无效（404）。\n    ConflictError: 原作业不可重跑、授权或摘要失效、任务已入库或已有活跃入库作业（409）。\n\nSide Effects:\n    服务在同一事务中入队、换发单任务授权并写成功审计。失败时回滚业务写入。\n\nTime Semantics:\n    返回时入队事务已提交。同一原作业的重复请求至多一次成功，worker 异步处理。",
+        "operationId": "submit_task_retry_api_agibot_workflows_tasks__job_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "maxLength": 19,
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Submit Task Retry",
         "tags": [
           "agibot-workflows"
         ]

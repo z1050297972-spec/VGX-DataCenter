@@ -455,3 +455,70 @@ it("关闭抽屉时不请求工作流，重开已执行批次先显示复验，�
     page.close();
   }
 });
+
+it("同批两个未完成任务可独立重跑，结果刷新后仍可查看各自的新作业", async () => {
+  const submitted = new Set<string>();
+  const failed = (task_key: string, id: string, canRecheck: boolean) => ({
+    task_key,
+    status: "failed",
+    checks: [],
+    diagnostics: [],
+    dataset_id: null,
+    ingest_preview_id: id,
+    recheck_job_id: canRecheck ? id : null,
+    retry_job_id: id,
+  });
+  const page = mount("restore", (path) => {
+    if (path.endsWith("/g2-latest"))
+      return respond({
+        preview_id: "71",
+        confirmation_id: "72",
+        edit_id: null,
+        execution_id: "73",
+      });
+    if (path.endsWith("/executions/73/tasks"))
+      return respond(
+        [failed("苹果", "78", true), failed("梨", "80", false)].filter(
+          (t) => !submitted.has(t.retry_job_id),
+        ),
+      );
+    for (const [old, fresh] of [
+      ["78", "91"],
+      ["80", "92"],
+    ] as const) {
+      if (path === `${base}/tasks/${old}/retry`) {
+        submitted.add(old);
+        return respond({ ...job, job_id: fresh, resubmitted_from: old }, 201);
+      }
+    }
+    return undefined;
+  });
+  try {
+    await openDrawer();
+    const retry = { name: "重新清洗并入库" };
+    const rows = await screen.findAllByRole("button", retry);
+    const first = rows[0]?.closest("section");
+    const second = rows[1]?.closest("section");
+    if (!first || !second) throw new Error("应显示两个可重跑的任务");
+    expect(within(first).getByRole("button", { name: "复验已有暂存并入库" })).toBeTruthy();
+    expect(within(second).queryByRole("button", { name: "复验已有暂存并入库" })).toBeNull();
+    fireEvent.click(within(first).getByRole("button", retry));
+    await waitFor(() => {
+      expect(screen.queryByText("苹果：执行失败")).toBeNull();
+    });
+    fireEvent.click(screen.getByRole("button", retry));
+    await waitFor(() => {
+      expect(screen.queryByText("梨：执行失败")).toBeNull();
+    });
+    expect(
+      screen.getAllByRole("link", { name: "查看重跑作业" }).map((a) => a.getAttribute("href")),
+    ).toEqual(["/jobs/91", "/jobs/92"]);
+    const calls = page.requests.filter((r) => r.url.endsWith("/retry"));
+    expect(calls.map((r) => [r.method, new URL(r.url).pathname, r.body])).toEqual([
+      ["POST", `${base}/tasks/78/retry`, null],
+      ["POST", `${base}/tasks/80/retry`, null],
+    ]);
+  } finally {
+    page.close();
+  }
+});

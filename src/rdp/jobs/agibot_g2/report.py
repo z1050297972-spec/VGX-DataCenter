@@ -102,7 +102,7 @@ class G2Latest(Value):
     """同一数据集最近一次预览及其关联作业；编号使用十进制文本。
 
     Attributes:
-        preview_id: 最近预览，包括尚未冻结或失败的预览；无记录时为空。
+        preview_id: 最近预览号。最新预览已取消且未冻结时优先取最近非取消预览；无记录时为空。
         edit_id: 此预览的最近一次区间编辑作业号，尚未提交时为空。
         confirmation_id: 此预览的最近确认意向；成功状态须另查作业。
         execution_id: 此预览已生效确认所授权的执行作业号，尚未生效时为空。
@@ -293,6 +293,8 @@ class TaskResult(Value):
         ingest_preview_id: 指向该任务独立入库检查/警告确认的十进制作业号；未检查为空。
         dataset_id: 成功新建的数据集身份；非入库态为空。
         recheck_job_id: 允许管理员尝试复验的失败或中断作业号；不代表暂存仍在。
+        retry_job_id: 允许管理员基于同一冻结预览重新清洗并入库的未完成作业号，
+            为正整数的十进制文本；阻断、等待警告确认或已入库时为空。
         diagnostics: 失败或警告的分级原因。
     """
 
@@ -303,6 +305,7 @@ class TaskResult(Value):
     dataset_id: str | None
     diagnostics: tuple[Diagnostic, ...]
     recheck_job_id: str | None = None
+    retry_job_id: str | None = None
 
 
 class PreviewJob(PreviewOptions):

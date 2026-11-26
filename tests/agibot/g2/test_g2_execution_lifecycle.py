@@ -4,6 +4,7 @@ import hashlib
 import json
 import shutil
 import sys
+import tarfile
 from pathlib import Path
 from typing import Any, Literal
 
@@ -89,13 +90,20 @@ def _verify(source: Path, rules: Path, result: Path) -> None:
     )
 
 
-def _simulate_tool(monkeypatch: pytest.MonkeyPatch) -> None:
-    """只替换外部命令边界，第一次比对失败，复验时保留同一目录。"""
+def _simulate_tool(
+    monkeypatch: pytest.MonkeyPatch, archive: Path | None = None
+) -> list[tuple[str, dict[str, object]]]:
+    """记录外部命令并模拟第一次比对失败；归档用测试自己的 tar 文件实际解压。"""
+    calls: list[tuple[str, dict[str, object]]] = []
     comparisons = 0
 
     def external(_stage: _stage.Stage, op: str, body: dict[str, object]) -> None:
         nonlocal comparisons
-        if op == "rename":
+        calls.append((op, body))
+        if op == "extract" and archive is not None:
+            with tarfile.open(archive, "r:gz") as contents:
+                contents.extractall(str(body["output"]), filter="data")
+        elif op == "rename":
             Path(str(body["result"])).write_text(json.dumps("收桌子"))
         elif op == "verify":
             _verify(Path(str(body["source"])), Path(str(body["rules"])), Path(str(body["result"])))
@@ -109,6 +117,7 @@ def _simulate_tool(monkeypatch: pytest.MonkeyPatch) -> None:
             pytest.fail(f"未预期的外部工具动作 {op}")
 
     monkeypatch.setattr(_stage.Stage, "invoke", external)
+    return calls
 
 
 def _guard_preview(session: Session) -> None:
@@ -220,3 +229,61 @@ def test_worker_rechecks_and_ingests_frozen_preview(
         assert task["checks"][0][1]["result"] == "通过"
         assert (tmp_path / "writable/转换/收桌子/sub/meta/info.json").is_file()
         assert not (tmp_path / "writable/暂存/G2" / str(preview)).exists()
+
+
+def _assert_frozen_inputs_reused(
+    calls: list[tuple[str, dict[str, object]]], tmp_path: Path, preview: str, first: str, retry: str
+) -> None:
+    """相同冻结材料只准备一次；两个 clean 的输出分属原作业及重跑作业。"""
+    actions = [op for op, _ in calls]
+    assert actions.count("extract") == actions.count("verify") == 1
+    old, new = [body for op, body in calls if op == "clean"]
+    frozen = tmp_path / "writable/暂存/G2" / preview
+    for key in ("source", "report"):
+        assert old[key] == new[key] and Path(str(new[key])).is_relative_to(frozen)
+    slots = tmp_path / "writable/暂存/转换"
+    assert Path(str(old["output"])).is_relative_to(slots / first / "out")
+    assert Path(str(new["output"])).is_relative_to(slots / retry / "out")
+
+
+def test_worker_retries_cancelled_recheck_from_frozen_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """复验排队即取消后，从原解压子集和 verify 报告重新清洗到新槽，四层通过才入库。"""
+    _test_tool(tmp_path, monkeypatch)
+    root = tmp_path / "input/agibot_world_2026"
+    archive = root / "input.tar.gz"
+    calls = _simulate_tool(monkeypatch, archive)
+    with g2_case(tmp_path, _product(tmp_path)) as case:
+        with tarfile.open(archive, "w:gz") as contents:
+            contents.add(root / "category", arcname="category")
+        shutil.rmtree(root / "category")
+        api = case.api.client
+        base = "/api/agibot-workflows"
+        report = case.preview(depth="keep")
+        assert report["tasks"][0]["subsets"][0]["preparation"] == "prepared"
+        with session_scope(case.api.engine) as session:
+            _guard_preview(session)
+        execution = case.authorize(report)
+        case.run(execution)
+        (first,) = case.pending("agibot_g2_task")
+        result = case.run(first)
+        assert result.summary and result.summary.aborted
+        recheck = api.post(f"{base}/tasks/{first}/recheck").json()["job_id"]
+        cancelled = api.post(f"/api/jobs/{recheck}/cancel").json()
+        assert cancelled["state"] == "cancelled" and cancelled["started_at"] is None
+        response = api.post(f"{base}/tasks/{recheck}/retry")
+        assert response.status_code == 201, response.text
+        retry = response.json()["job_id"]
+        assert "reuse_staging_from" not in response.json()["parameters"]
+        result = case.run(retry)
+        assert result.summary and not result.summary.aborted, result.diagnostics
+        _assert_frozen_inputs_reused(calls, tmp_path, report["preview_id"], first, retry)
+        (apply,) = case.pending("conversion_ingest_apply")
+        result = case.run(apply)
+        assert result.summary and not result.summary.aborted, result.diagnostics
+        (task,) = api.get(f"{base}/executions/{execution}/tasks").json()
+        assert task["status"] == "ingested" and task["retry_job_id"] is None
+        check = task["checks"][0][1]
+        assert check["result"] == "通过" and len(check["layers"]) == 4
+        assert (tmp_path / "writable/转换/收桌子/sub/meta/info.json").is_file()

@@ -1,6 +1,7 @@
-"""恢复失败的 G2 单任务暂存，复用既有作业授权、产物检查和入库流程。"""
+"""G2 单任务恢复服务，负责从冻结预览重跑或复验已有产物所需的入队和授权。"""
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from rdp.accounts.service import authorize_job_actor
 from rdp.audit.types import OperationEvent, OperationType
@@ -10,7 +11,7 @@ from rdp.jobs import _audit
 from rdp.jobs.agibot_g2 import _execution, _store
 from rdp.jobs.agibot_g2._io import diagnostic
 from rdp.jobs.agibot_g2.report import TaskJob
-from rdp.jobs.conversion.ingest_models import DELETE_TYPE
+from rdp.jobs.conversion.ingest_models import APPLY_TYPE, DELETE_TYPE
 from rdp.jobs.models import JobRow
 from rdp.jobs.records import NewJob, find_job, insert_job
 from rdp.jobs.service import JobRequest, JobService
@@ -41,6 +42,78 @@ def submit_recheck(service: JobService, request: JobRequest, failed_job_id: int)
     Time Semantics:
         提交时在事务内重验当前授权，双击至多入队一次。不等待 worker 或 NAS。
     """
+    return _submit_recovery(service, request, failed_job_id, recheck=True)
+
+
+def submit_retry(service: JobService, request: JobRequest, previous_job_id: int) -> JobRecord:
+    """为未完成的 G2 单任务提交基于同一冻结预览的重新清洗和入库作业。
+
+    Args:
+        service: 提供作业类型登记、数据库事务及审计的作业服务。
+        request: 当前管理员的会话身份、带时区的请求时刻及审计来源。
+        previous_job_id: 当前获授权的 G2 单任务作业号，正整数。允许取消（含从未启动）、
+            中断或已完成且结果为失败的作业。
+
+    Returns:
+        新排队的单任务记录，resubmitted_from 为原作业号。沿用冻结摘要、任务范围和
+        输出位置，参数中移除 reuse_staging_from。worker 从原预览暂存读取输入，
+        在新作业的转换槽位清洗、执行四层检查并按检查结果入库。
+
+    Raises:
+        AuthenticationError: 会话失效或账号停用。
+        PasswordChangeRequiredError: 当前账号仍需修改密码。
+        AuthorizationError: 当前账号没有管理员权限。
+        DefectError: 请求上下文无效或单任务作业类型未登记。
+        JobNotFoundError: 原作业不存在，或执行授权引用的预览或执行作业无效。
+        ConflictError: 原作业类型或终态不符、执行授权或摘要失效、任务已入库，
+            或原作业已有排队、运行或取消中的入库作业。
+
+    Side Effects:
+        在同一事务内入队、仅换发该任务授权并记成功审计。遗留预览首次需要时
+        只补种轻量执行态。失败回滚业务写入，已开始提交的失败尝试另记审计。
+
+    Time Semantics:
+        以请求时刻的 UTC 值登记作业。在 BEGIN IMMEDIATE 写事务内重验身份和授权，
+        同一原作业的并发提交至多成功一次。事务提交即返回，清洗和入库由 worker 执行。
+    """
+    return _submit_recovery(service, request, previous_job_id, recheck=False)
+
+
+def _recovery_parameters(
+    session: Session, previous: JobRecord, params: TaskJob, *, recheck: bool
+) -> dict[str, object]:
+    """复验锁定旧产物，重跑使用新槽位；两者都保留原授权选定的位置和范围。"""
+    parameters = dict(previous.parameters)
+    if recheck:
+        owner = params.reuse_staging_from or previous.job_id
+        kind = DELETE_TYPE
+        reference = JobRow.parameters["conversion_job_id"].as_integer() == owner
+        reason = "原暂存正在等待删除或正在删除"
+        parameters["reuse_staging_from"] = owner
+    else:
+        kind = APPLY_TYPE
+        reference = JobRow.parameters["preview_job_id"].as_integer() == previous.job_id
+        reason = "原任务已有活跃入库作业"
+        # 复验可能引用更早作业的 out；重新清洗只能写新作业自己的槽位。
+        parameters.pop("reuse_staging_from", None)
+    active = session.scalar(
+        select(JobRow.job_id)
+        .where(
+            JobRow.type_name == kind,
+            reference,
+            JobRow.state.in_(("queued", "running", "cancelling")),
+        )
+        .limit(1)
+    )
+    if active is not None:
+        raise _conflict(reason)
+    return parameters
+
+
+def _submit_recovery(
+    service: JobService, request: JobRequest, previous_job_id: int, *, recheck: bool
+) -> JobRecord:
+    """两种恢复动作共用写事务，使原作业的授权只能被换发一次。"""
     _audit.validate_request(request)
     definition = service.registry.lookup(_store.TASK)
     if definition is None:
@@ -49,37 +122,30 @@ def submit_recheck(service: JobService, request: JobRequest, failed_job_id: int)
     try:
         with session_scope(service.engine) as session:
             actor = authorize_job_actor(session, request.identity, now=request.now, admin=True)
-            failed = find_job(session, failed_job_id)
-            if not _store.recheckable(failed):
-                problem = _conflict("仅可复验已开始但失败或中断的 G2 单任务")
+            previous = find_job(session, previous_job_id)
+            eligible = _store.recheckable if recheck else _store.retryable
+            if not eligible(previous):
+                problem = _conflict(
+                    "仅可复验已开始但失败或中断的 G2 单任务"
+                    if recheck
+                    else "仅可重跑已取消、中断或失败的 G2 单任务"
+                )
                 raise problem
-            params = TaskJob.model_validate(failed.parameters)
-            state = _execution.task_state(session, params, failed_job_id, seed=True)
-            if str(failed_job_id) in state.datasets:
+            params = TaskJob.model_validate(previous.parameters)
+            state = _execution.task_state(session, params, previous_job_id, seed=True)
+            if str(previous_job_id) in state.datasets:
                 problem = _conflict("任务授权已变更或任务已入库")
                 raise problem
-            owner = params.reuse_staging_from or failed_job_id
-            deleting = session.scalar(
-                select(JobRow.job_id)
-                .where(
-                    JobRow.type_name == DELETE_TYPE,
-                    JobRow.parameters["conversion_job_id"].as_integer() == owner,
-                    JobRow.state.in_(("queued", "running", "cancelling")),
-                )
-                .limit(1)
-            )
-            if deleting is not None:
-                problem = _conflict("原暂存正在等待删除或正在删除")
-                raise problem
+            parameters = _recovery_parameters(session, previous, params, recheck=recheck)
             attempted = _audit.event(request, actor, OperationType.SUBMIT_JOB, None)
             new = insert_job(
                 session,
                 NewJob(
                     definition,
-                    {**failed.parameters, "reuse_staging_from": owner},
+                    parameters,
                     actor,
                     request.now,
-                    failed_job_id,
+                    previous_job_id,
                 ),
             )
             # 换发授权和入队同事务，worker 不会领到半完成的恢复。

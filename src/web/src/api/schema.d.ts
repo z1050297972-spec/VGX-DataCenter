@@ -397,7 +397,7 @@ export interface paths {
          *         无（仅查询 SQLite 中的作业与报告记录）。
          *
          *     Time Semantics:
-         *         按单调递增的作业号确定先后，排队和运行中的作业也可恢复。
+         *         按作业号取最近预览。最新预览已取消且未冻结时，优先恢复最近一次非取消预览。
          */
         get: operations["get_g2_latest_api_agibot_workflows_datasets__dataset_id__g2_latest_get"];
         put?: never;
@@ -747,6 +747,48 @@ export interface paths {
          *         作业排队即返回，不等待复验。
          */
         post: operations["submit_task_recheck_api_agibot_workflows_tasks__job_id__recheck_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agibot-workflows/tasks/{job_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Task Retry
+         * @description 按同一冻结预览为管理员重新提交一个未完成的 G2 单任务。
+         *
+         *     Args:
+         *         job_id: 当前获授权且已取消、中断或失败的单任务作业号，正整数的十进制文本。
+         *         context: 当前请求的管理员身份、作业服务及审计上下文。
+         *         query: 仅允许空查询。输出根、目标目录、深度和任务范围均沿用原授权。
+         *
+         *     Returns:
+         *         HTTP 201 及新排队作业的详情，含新编号和原作业号。
+         *
+         *     Raises:
+         *         RequestValidationError: 作业编号格式非法或查询串含额外参数（422）。
+         *         AuthenticationError: 会话失效（401）。
+         *         PasswordChangeRequiredError: 账号仍需修改密码（403）。
+         *         AuthorizationError: 当前账号没有管理员权限（403）。
+         *         JobNotFoundError: 原作业不存在或授权引用的作业无效（404）。
+         *         ConflictError: 原作业不可重跑、授权或摘要失效、任务已入库或已有活跃入库作业（409）。
+         *
+         *     Side Effects:
+         *         服务在同一事务中入队、换发单任务授权并写成功审计。失败时回滚业务写入。
+         *
+         *     Time Semantics:
+         *         返回时入队事务已提交。同一原作业的重复请求至多一次成功，worker 异步处理。
+         */
+        post: operations["submit_task_retry_api_agibot_workflows_tasks__job_id__retry_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7142,7 +7184,7 @@ export interface components {
          * @description 同一数据集最近一次预览及其关联作业；编号使用十进制文本。
          *
          *     Attributes:
-         *         preview_id: 最近预览，包括尚未冻结或失败的预览；无记录时为空。
+         *         preview_id: 最近预览号。最新预览已取消且未冻结时优先取最近非取消预览；无记录时为空。
          *         edit_id: 此预览的最近一次区间编辑作业号，尚未提交时为空。
          *         confirmation_id: 此预览的最近确认意向；成功状态须另查作业。
          *         execution_id: 此预览已生效确认所授权的执行作业号，尚未生效时为空。
@@ -9372,6 +9414,8 @@ export interface components {
          *         ingest_preview_id: 指向该任务独立入库检查/警告确认的十进制作业号；未检查为空。
          *         dataset_id: 成功新建的数据集身份；非入库态为空。
          *         recheck_job_id: 允许管理员尝试复验的失败或中断作业号；不代表暂存仍在。
+         *         retry_job_id: 允许管理员基于同一冻结预览重新清洗并入库的未完成作业号，
+         *             为正整数的十进制文本；阻断、等待警告确认或已入库时为空。
          *         diagnostics: 失败或警告的分级原因。
          */
         TaskResult: {
@@ -9388,6 +9432,8 @@ export interface components {
             ingest_preview_id: string | null;
             /** Recheck Job Id */
             recheck_job_id?: string | null;
+            /** Retry Job Id */
+            retry_job_id?: string | null;
             /**
              * Status
              * @enum {string}
@@ -12083,6 +12129,118 @@ export interface operations {
         };
     };
     submit_task_recheck_api_agibot_workflows_tasks__job_id__recheck_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    submit_task_retry_api_agibot_workflows_tasks__job_id__retry_post: {
         parameters: {
             query?: never;
             header?: never;

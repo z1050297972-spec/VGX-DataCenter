@@ -17,7 +17,7 @@ from rdp.api.database import get_read_session
 from rdp.api.job_schemas import JobResponse
 from rdp.api.jobs import JobContext
 from rdp.jobs.agibot_g2 import _execution, _store
-from rdp.jobs.agibot_g2._recovery import submit_recheck
+from rdp.jobs.agibot_g2._recovery import submit_recheck, submit_retry
 from rdp.jobs.agibot_g2.report import (
     Confirmation,
     Digest,
@@ -252,6 +252,43 @@ def submit_task_recheck(
     return response(record, role=account.account.role)
 
 
+@router.post("/tasks/{job_id}/retry", status_code=201, dependencies=[Depends(get_admin_context)])
+def submit_task_retry(
+    job_id: AccountId, context: JobContext, query: Annotated[NoOverrides, Query()]
+) -> JobResponse:
+    """按同一冻结预览为管理员重新提交一个未完成的 G2 单任务。
+
+    Args:
+        job_id: 当前获授权且已取消、中断或失败的单任务作业号，正整数的十进制文本。
+        context: 当前请求的管理员身份、作业服务及审计上下文。
+        query: 仅允许空查询。输出根、目标目录、深度和任务范围均沿用原授权。
+
+    Returns:
+        HTTP 201 及新排队作业的详情，含新编号和原作业号。
+
+    Raises:
+        RequestValidationError: 作业编号格式非法或查询串含额外参数（422）。
+        AuthenticationError: 会话失效（401）。
+        PasswordChangeRequiredError: 账号仍需修改密码（403）。
+        AuthorizationError: 当前账号没有管理员权限（403）。
+        JobNotFoundError: 原作业不存在或授权引用的作业无效（404）。
+        ConflictError: 原作业不可重跑、授权或摘要失效、任务已入库或已有活跃入库作业（409）。
+
+    Side Effects:
+        服务在同一事务中入队、换发单任务授权并写成功审计。失败时回滚业务写入。
+
+    Time Semantics:
+        返回时入队事务已提交。同一原作业的重复请求至多一次成功，worker 异步处理。
+    """
+    account = identity(context.account)
+    record = submit_retry(
+        context.service,
+        JobRequest(account, context.account.now, context.account.audit),
+        int(job_id),
+    )
+    return response(record, role=account.account.role)
+
+
 @router.get("/confirmations/{job_id}/execution", dependencies=[Depends(get_authenticated_context)])
 def get_execution(job_id: AccountId, session: ReportSession) -> str | None:
     """返回这次确认真正授权的执行编号，不把等待复验的意向当作执行。
@@ -325,7 +362,7 @@ def get_g2_latest(dataset_id: DatasetId, session: ReportSession) -> G2Latest:
         无（仅查询 SQLite 中的作业与报告记录）。
 
     Time Semantics:
-        按单调递增的作业号确定先后，排队和运行中的作业也可恢复。
+        按作业号取最近预览。最新预览已取消且未冻结时，优先恢复最近一次非取消预览。
     """
     return _store.latest(session, dataset_id)
 

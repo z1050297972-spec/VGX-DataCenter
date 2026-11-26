@@ -21,7 +21,7 @@ type Report = components["schemas"]["FrozenReport"];
 type Latest = components["schemas"]["G2Latest"];
 type Edit = components["schemas"]["G2EpisodeIntervalEdit"];
 type Options = components["schemas"]["PreviewOptions"];
-// 已有可操作结果时每五个进度周期刷新一次，提交复验后仍立即失效重取。
+// 已有可操作结果时每五个进度周期刷新一次，提交复验或重跑后立即重取。
 const RESULT_REFRESH_INTERVAL_MS = 5 * JOB_POLL_INTERVAL_MS;
 const empty: Latest = {
   preview_id: null,
@@ -624,46 +624,88 @@ function WorkflowBody({
 }
 type ResultData = NonNullable<ReturnType<typeof useReport>["results"]["data"]>[number];
 
+type RecoveryAction = "recheck" | "retry";
+type RecoveryJob = { taskKey: string; jobId: string; action: RecoveryAction };
+
 function TaskResults({
   executionId,
   tasks,
 }: {
-  executionId: string | null;
+  executionId: string;
   tasks: readonly ResultData[];
 }) {
-  const client = useAccountClient();
   const cache = useQueryClient();
-  const recheck = useMutation({
-    mutationFn: async (jobId: string) =>
+  // 换发授权后，结果接口会暂时省略排队中的任务。链接随批次保存，仍能查看每次提交。
+  const [submitted, setSubmitted] = useState<RecoveryJob[]>([]);
+  function onSubmitted(job: RecoveryJob) {
+    setSubmitted((previous) => [...previous, job]);
+    return cache.invalidateQueries({ queryKey: ["g2-results", executionId] });
+  }
+  return (
+    <>
+      {submitted.map(({ jobId, taskKey, action }) => (
+        <Space key={jobId}>
+          {taskKey}
+          <JobLink id={jobId}>{action === "retry" ? "查看重跑作业" : "查看复验作业"}</JobLink>
+        </Space>
+      ))}
+      {tasks.map((t) => (
+        <Result key={t.task_key} task={t}>
+          {(t.retry_job_id || t.recheck_job_id) && (
+            <TaskRecovery
+              key={t.retry_job_id ?? t.recheck_job_id}
+              task={t}
+              onSubmitted={onSubmitted}
+            />
+          )}
+        </Result>
+      ))}
+    </>
+  );
+}
+
+function TaskRecovery({
+  task,
+  onSubmitted,
+}: {
+  task: ResultData;
+  onSubmitted: (job: RecoveryJob) => Promise<void>;
+}) {
+  const client = useAccountClient();
+  // 同一旧作业的复验和重跑会争用授权，两个按钮共享提交状态；其他任务可以继续提交。
+  const recovery = useMutation({
+    mutationFn: async ({ action, sourceId }: { action: RecoveryAction; sourceId: string }) =>
       required(
         (
-          await client.POST("/api/agibot-workflows/tasks/{job_id}/recheck", {
-            params: { path: { job_id: jobId } },
+          await client.POST(`/api/agibot-workflows/tasks/{job_id}/${action}`, {
+            params: { path: { job_id: sourceId } },
             signal: AbortSignal.timeout(JOB_REQUEST_TIMEOUT_MS),
           })
         ).data,
       ),
-    onSuccess: () => cache.invalidateQueries({ queryKey: ["g2-results", executionId] }),
+    onSuccess: (job, { action }) =>
+      onSubmitted({ taskKey: task.task_key, jobId: job.job_id, action }),
     retry: false,
   });
+  function button(action: RecoveryAction, sourceId: string | null | undefined, label: string) {
+    return sourceId ? (
+      <Button
+        disabled={recovery.isPending || recovery.isSuccess}
+        onClick={() => {
+          recovery.mutate({ action, sourceId });
+        }}
+      >
+        {label}
+      </Button>
+    ) : null;
+  }
   return (
     <>
-      {recheck.error && <DiagnosticCard failure={toFailureView(recheck.error)} />}
-      {recheck.data && <JobLink id={recheck.data.job_id}>查看复验作业</JobLink>}
-      {tasks.map((t) => (
-        <Result key={t.task_key} task={t}>
-          {t.recheck_job_id && (
-            <Button
-              disabled={recheck.isPending || recheck.data?.resubmitted_from === t.recheck_job_id}
-              onClick={() => {
-                if (t.recheck_job_id) recheck.mutate(t.recheck_job_id);
-              }}
-            >
-              复验已有暂存并入库
-            </Button>
-          )}
-        </Result>
-      ))}
+      <Space>
+        {button("recheck", task.recheck_job_id, "复验已有暂存并入库")}
+        {button("retry", task.retry_job_id, "重新清洗并入库")}
+      </Space>
+      {recovery.error && <DiagnosticCard failure={toFailureView(recovery.error)} />}
     </>
   );
 }
