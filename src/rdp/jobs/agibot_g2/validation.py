@@ -10,7 +10,7 @@ from rdp.infra.diagnostics import ConflictError, DiagnosticCategory, ExternalErr
 from rdp.jobs.agibot_g2 import _freeze, _scope
 from rdp.jobs.agibot_g2._annotations import FrameMap, rebuild
 from rdp.jobs.agibot_g2._inputs import snapshot
-from rdp.jobs.agibot_g2._io import diagnostic, metadata
+from rdp.jobs.agibot_g2._io import diagnostic, metadata, warm_directory_tree
 from rdp.jobs.agibot_g2._plans import comparison_plan
 from rdp.jobs.agibot_g2._stage import Stage
 from rdp.jobs.agibot_g2.evidence import FrozenEvidence, PreparedSubset, Workspace
@@ -40,7 +40,12 @@ class EpisodeOutput:
 
 
 def revalidate(
-    frozen: FrozenEvidence, intent: Confirmation, deps: ConversionDependencies, workspace: Workspace
+    frozen: FrozenEvidence,
+    intent: Confirmation,
+    deps: ConversionDependencies,
+    workspace: Workspace,
+    *,
+    task_key: str | None = None,
 ) -> None:
     """按实时登记与实际文件重新核对整个服务端冻结信封，而非比较 subset_root 字符串。
 
@@ -49,6 +54,8 @@ def revalidate(
         intent: 用户见到的摘要；执行时是已通过确认关口的原摘要。
         deps: 供 worker 重读登记源、工具、配置及暂存的服务能力。
         workspace: 属于原预览的挂载、标记与策略，不以执行作业替换预览身份。
+        task_key: 可选单任务键；为 None 时全量复验全部任务与子集，非空时在全局信封、工具与
+            规则核验之外仅扫描该任务对应的登记源、准备子集及复核图。
 
     Returns:
         无；仅当整份证据仍可复现且至少一个任务可执行时放行。
@@ -64,12 +71,12 @@ def revalidate(
         无（只读重验；拒绝后必须重新预览，不偷偷再跑 verify 修复旧报告）。
 
     Time Semantics:
-        确认生效前和执行启动前各重验全量；启动各 clean 前再绑定其只读快照、原报告摘要。
+        确认生效前和执行启动前各重验全量；单任务启动前按本任务范围复验，clean 前再绑定其只读快照。
     """
     try:
         if intent.digest != frozen.report.digest or _freeze.fingerprint(frozen) != intent.digest:
             raise ConflictError((diagnostic("冻结报告摘要不符", DiagnosticCategory.CONFLICT),))
-        _freeze.verify(frozen, workspace, deps)
+        _freeze.verify(frozen, workspace, deps, task_key=task_key)
     except (ValueError, KeyError, OSError, TypeError) as error:
         raise ConflictError(
             (diagnostic(f"需重新预览：{error}", DiagnosticCategory.CONFLICT),)
@@ -116,6 +123,58 @@ def remap_annotations(episode: EpisodeOutput) -> None:
             FrameMap(plan.kept, plan.before),
         )
         atomic_json(path, json.dumps(out, ensure_ascii=False, allow_nan=False) + "\n")
+    except (ValueError, KeyError, TypeError) as error:
+        raise InputError((diagnostic(str(error)),)) from error
+    except OSError as error:
+        raise ExternalError(
+            (diagnostic("无法安全读取或原子替换标注", DiagnosticCategory.EXTERNAL),)
+        ) from error
+
+
+def remap_subset_annotations(
+    source: PreparedSubset, new_root: Path, episodes: tuple[EpisodePlan, ...]
+) -> None:
+    """按子集一次读入并原子写回全部集标注，避免逐集反复重写 NAS meta/info.json。
+
+    Args:
+        source: 同一冻结任务、子集的受管输入。
+        new_root: 本任务私有输出中生成的子集目录，不得与源目录重叠。
+        episodes: 该子集按输出顺序排列的全部冻结集计划。
+
+    Returns:
+        无；全部集标注结果与逐集调用 remap_annotations 完全一致。
+
+    Raises:
+        InputError: 任一集缺少保留帧序列、路径重叠、受保护帧被删或标注非法。
+        ExternalError: 无法安全读取或原子替换 meta/info.json。
+
+    Side Effects:
+        仅对 new_root/meta/info.json 执行一次原子替换，不修改源目录。
+
+    Time Semantics:
+        clean 后、statistics 与四层检查前执行一次。
+    """
+    try:
+        src = source.root
+        if (
+            new_root.resolve() != new_root
+            or src.is_relative_to(new_root)
+            or new_root.is_relative_to(src)
+        ):
+            raise InputError((diagnostic("禁止在输入目录或其别名上原地修正"),))
+        path = new_root / "meta/info.json"
+        src_meta = metadata(src / "meta/info.json")
+        out_meta = metadata(path)
+        for index, plan in enumerate(episodes):
+            if plan.kept is None or plan.before is None or plan.after != len(plan.kept):
+                raise InputError((diagnostic("没有完整的冻结原帧序列"),))
+            rebuild(
+                src_meta,
+                out_meta,
+                (str(plan.source_episode), str(index)),
+                FrameMap(plan.kept, plan.before),
+            )
+        atomic_json(path, json.dumps(out_meta, ensure_ascii=False, allow_nan=False) + "\n")
     except (ValueError, KeyError, TypeError) as error:
         raise InputError((diagnostic(str(error)),)) from error
     except OSError as error:
@@ -173,8 +232,9 @@ def validate_task_output(
         stage = Stage(work, tool, partial(command, workspace=work, tool=tool))
         for sub in task.subsets:
             src, dst = materials[sub.relative_dir], output / out_dirs[sub.relative_dir]
-            for i, plan in enumerate(sub.episodes):
-                _check_annotations(EpisodeOutput(src, dst, i, plan))
+            warm_directory_tree(src.root)
+            warm_directory_tree(dst)
+            _check_subset_annotations(src, dst, sub.episodes)
             try:
                 stage.invoke(
                     "compare",
@@ -190,21 +250,23 @@ def validate_task_output(
     return tuple(checks)
 
 
-def _check_annotations(episode: EpisodeOutput) -> None:
-    """从冻结的源独立投影，拒绝 clean 后标注被替换。"""
+def _check_subset_annotations(
+    source: PreparedSubset, new_root: Path, episodes: tuple[EpisodePlan, ...]
+) -> None:
+    """按子集一次读取源和目标元数据并独立投影，拒绝 clean 后标注被替换。"""
     import copy
 
-    src = metadata(episode.source.root / "meta/info.json")
-    actual = metadata(episode.new_root / "meta/info.json")
+    src = metadata(source.root / "meta/info.json")
+    actual = metadata(new_root / "meta/info.json")
     expected = copy.deepcopy(actual)
-    plan = episode.plan
     try:
-        rebuild(
-            src,
-            expected,
-            (str(plan.source_episode), str(episode.new_episode)),
-            FrameMap(plan.kept or (), plan.before or 0),
-        )
+        for index, plan in enumerate(episodes):
+            rebuild(
+                src,
+                expected,
+                (str(plan.source_episode), str(index)),
+                FrameMap(plan.kept or (), plan.before or 0),
+            )
         if expected != actual:
             raise ValueError("产物标注与保留帧不符")
     except (ValueError, KeyError, TypeError) as error:

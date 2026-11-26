@@ -232,3 +232,112 @@ def test_feature_normalization_preserves_extra_fields() -> None:
         "names": ["height", "width", "channels"],
         "vendor_extension": {"depth": True},
     }
+
+
+def _v21_cleaned_product(root: Path, declared_codec: str) -> Path:
+    """构造两集 G2 清洗 v2.1 产物：ep 0 发生裁剪重编，ep 1 未裁保持原流。"""
+    arrow = import_module("pyarrow")
+    parquet = import_module("pyarrow.parquet")
+    (root / "meta").mkdir(parents=True)
+    (root / "data/chunk-000").mkdir(parents=True)
+    vdir = root / "videos/chunk-000/observation.images.top_head"
+    vdir.mkdir(parents=True)
+    for idx in (0, 1):
+        (vdir / f"episode_{idx:06d}.mp4").write_bytes(b"mp4-fixture")
+        parquet.write_table(
+            arrow.table(
+                {
+                    "episode_index": [idx, idx],
+                    "observation.state": [[0.0], [1.0]],
+                    "action": [[0.0], [1.0]],
+                }
+            ),
+            root / f"data/chunk-000/episode_{idx:06d}.parquet",
+        )
+    (root / "meta/info.json").write_text(
+        json.dumps(
+            {
+                "codebase_version": "v2.1",
+                "robot_type": "g2a",
+                "fps": 2,
+                "chunks_size": 1000,
+                "total_episodes": 2,
+                "total_frames": 4,
+                "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
+                "video_path": (
+                    "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
+                ),
+                "features": {
+                    "observation.state": {"dtype": "float32", "shape": [1]},
+                    "action": {"dtype": "float32", "shape": [1]},
+                    "observation.images.top_head": {
+                        "dtype": "video",
+                        "shape": [16, 32, 3],
+                        "video_info": {
+                            "video.codec": declared_codec,
+                            "video.is_depth_map": False,
+                            "video.fps": 2.0,
+                        },
+                    },
+                },
+            }
+        )
+    )
+    (root / "meta/tasks.jsonl").write_text('{"task_index": 0, "task": "测试"}\n')
+    (root / "meta/episodes.jsonl").write_text(
+        '{"episode_index": 0, "length": 2}\n{"episode_index": 1, "length": 2}\n'
+    )
+    (root / "meta/episodes_stats.jsonl").write_text(
+        '{"episode_index": 0, "stats": {}}\n{"episode_index": 1, "stats": {}}\n'
+    )
+    (root / "meta/cleaning_provenance.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "episodes": [
+                    {
+                        "source_episode_index": 0,
+                        "output_episode_index": 0,
+                        "delete_ranges": [[0, 9]],
+                    },
+                    {"source_episode_index": 1, "output_episode_index": 1, "delete_ranges": []},
+                ],
+            }
+        )
+    )
+    return root
+
+
+@pytest.mark.parametrize("declared, native", [("libdav1d", "av1"), ("hevc", "hevc")])
+def test_g2_cleaned_trimmed_episode_allows_h264_while_untrimmed_stays_strict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    declared: str,
+    native: str,
+) -> None:
+    """验证契约：G2 清洗裁剪集允许 h264 重编码，同子集未裁集仍严格核对原编码。"""
+    root = _v21_cleaned_product(tmp_path / f"out_{native}", declared)
+    codecs_by_name = {"episode_000000.mp4": "h264", "episode_000001.mp4": native}
+
+    def run(argv: tuple[str, ...], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        name = Path(argv[-1]).name
+        payload = {
+            "streams": [
+                {"codec_name": codecs_by_name[name], "width": 32, "height": 16, "duration": "1.0"}
+            ],
+            "format": {"duration": "1.0"},
+        }
+        return subprocess.CompletedProcess(argv, 0, json.dumps(payload).encode(), b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    scratch_pass = tmp_path / f"scratch_pass_{native}"
+    scratch_fail = tmp_path / f"scratch_fail_{native}"
+    scratch_pass.mkdir()
+    scratch_fail.mkdir()
+    passed = check(root, "v2.1", scratch_pass)
+    assert [layer.result for layer in passed.layers] == ["通过"] * 4
+
+    # 未裁集 ep 1 若编码失配仍必须被视频层拒绝。
+    codecs_by_name["episode_000001.mp4"] = "h264"
+    rejected = check(root, "v2.1", scratch_fail)
+    assert [layer.result for layer in rejected.layers] == ["通过", "通过", "不通过", "未检查"]

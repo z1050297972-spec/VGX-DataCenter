@@ -1194,3 +1194,131 @@ def test_archive_remove_skips_depth_video_payload_extraction(
     for file in (src / "videos").rglob("*.mp4"):
         if file.parent.name != depth:
             assert (out / file.relative_to(src)).read_bytes() == file.read_bytes()
+
+
+def _make_compare_fixture(tmp_path: Path) -> tuple[Path, Path]:
+    """构造最小同 inode 未裁对比夹具，避免单测超过语句上限。"""
+    import os
+    from importlib import import_module
+
+    arrow, parquet = import_module("pyarrow"), import_module("pyarrow.parquet")
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    for root in (src, dst):
+        (root / "meta").mkdir(parents=True)
+        (root / "data/chunk-000").mkdir(parents=True)
+        (root / "videos/chunk-000/observation.images.top_head").mkdir(parents=True)
+        (root / "meta/info.json").write_text(
+            json.dumps(
+                {
+                    "fps": 30,
+                    "chunks_size": 1000,
+                    "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
+                    "video_path": (
+                        "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
+                    ),
+                    "features": {
+                        "observation.state": {"dtype": "float32", "shape": [1]},
+                        "observation.images.top_head": {"dtype": "video", "shape": [16, 32, 3]},
+                    },
+                }
+            )
+        )
+        (root / "meta/tasks.jsonl").write_text('{"task_index": 0, "task": "t"}\n')
+        (root / "meta/episodes.jsonl").write_text('{"episode_index": 0, "length": 2}\n')
+        parquet.write_table(
+            arrow.table(
+                {
+                    "index": [0, 1],
+                    "episode_index": [0, 0],
+                    "frame_index": [0, 1],
+                    "timestamp": arrow.array([0.0, 1.0 / 30], type=arrow.float32()),
+                    "observation.state": [[0.0], [1.0]],
+                }
+            ),
+            root / "data/chunk-000/episode_000000.parquet",
+        )
+        (root / "meta/episodes_stats.jsonl").write_text(
+            json.dumps(
+                {
+                    "episode_index": 0,
+                    "stats": {
+                        "observation.state": {
+                            "min": [0.0],
+                            "max": [1.0],
+                            "mean": [0.5],
+                            "std": [0.5],
+                            "count": [2],
+                        },
+                        "observation.images.top_head": {"count": [2]},
+                    },
+                }
+            )
+            + "\n"
+        )
+    (dst / "meta/cleaning_provenance.json").write_text(
+        json.dumps(
+            {
+                "source_subset": str(src),
+                "episodes": [
+                    {
+                        "source_episode_index": 0,
+                        "output_episode_index": 0,
+                        "source_frames": 2,
+                        "output_frames": 2,
+                    }
+                ],
+            }
+        )
+    )
+    src_vid = src / "videos/chunk-000/observation.images.top_head/episode_000000.mp4"
+    dst_vid = dst / "videos/chunk-000/observation.images.top_head/episode_000000.mp4"
+    src_vid.write_bytes(b"identical-mp4")
+    os.link(src_vid, dst_vid)
+    return src, dst
+
+
+def test_compare_short_circuits_same_inode_and_retries_eacces(tmp_path: Path) -> None:
+    """验证契约：_compare.compare 在真实工具解释器内对同 inode 跳过哈希，遇 EACCES 刷新目录后恢复。"""
+    import subprocess
+
+    from rdp.jobs.agibot_g2 import _compare
+
+    src, dst = _make_compare_fixture(tmp_path)
+    compare_file = Path(_compare.__file__).resolve()
+    script = "\n".join(
+        [
+            "import errno, runpy",
+            "from pathlib import Path",
+            f"mod = runpy.run_path({str(compare_file)!r})",
+            "ns = mod['compare'].__globals__",
+            "ns['_NFS_RETRY_DELAYS'] = (0.0, 0.0)",
+            f"target = Path({str(src / 'meta/info.json')!r})",
+            "real_iter, real_read = Path.iterdir, Path.read_bytes",
+            "state = {'flaky': True, 'refreshed': False}",
+            "def spy_iter(self):",
+            "    if self == target.parent and not state['flaky']:",
+            "        state['refreshed'] = True",
+            "    return real_iter(self)",
+            "def flaky_read(self):",
+            "    if self == target and state['flaky']:",
+            "        state['flaky'] = False",
+            "        raise PermissionError(errno.EACCES, 'simulated Synology cold LOOKUP')",
+            "    return real_read(self)",
+            "def forbid_hash(_p):",
+            "    raise AssertionError('same inode must skip sha256')",
+            "Path.iterdir = spy_iter",
+            "Path.read_bytes = flaky_read",
+            "ns['_hash'] = forbid_hash",
+            f"body = {{'source': {str(src)!r}, 'output': {str(dst)!r}, "
+            "'episodes': [{'source_episode': 0, 'before': 2, 'ranges': [[0, 2]]}]}",
+            "mod['compare'](body, repair=False)",
+            "assert state['refreshed'] is True",
+        ]
+    )
+    result = subprocess.run(  # noqa: S603 # 理由：仅在已登记工具解释器内运行测试脚本。
+        [str(tool_identity().interpreter), "-B", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

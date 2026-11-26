@@ -455,7 +455,7 @@ class FileViewerService:
             request,
             dataset_id,
             query,
-            lambda path, root: cast(_file_video.VideoInfo, _video_open(path, root, query, None)),
+            lambda path, root: _video_probe(path, root, query),
         )
 
     def video_stream(
@@ -483,17 +483,45 @@ class FileViewerService:
             只读安全描述符，启动ffmpeg；关闭或120秒总时限杀进程归还许可，不写缓存。
 
         Time Semantics:
-            起点和片长以源视频开始为零点；启动受存储预算，流总时限120秒，无自动重试。
+            起点和片长以源视频开始为零点；打开源文件受存储访问预算，工具启动限10秒，流总时限120秒，无自动重试。
         """
         location = FileQuery(link_name=query.link_name, path=query.path)
-        return self._access(
-            request,
-            dataset_id,
-            location,
-            lambda path, root: cast(
-                _file_video.VideoStream, _video_open(path, root, location, query)
-            ),
-        )
+        # 打开和校验视频源文件受存储访问预算保护；ffmpeg 编码器探测与启动属于本机/GPU工具调用，
+        # 放在存储超时边界之外执行，避免并发 CUDA/NVENC 驱动初始化耗时把在线存储误判为离线。
+        guard = Lock()
+        abandoned = False
+        opened: list[int] = []
+
+        def open_regular(path: Path, root: Path) -> int:
+            descriptor = _safe_open(path, root, location.path)
+            try:
+                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    raise _reject("视频输入必须是普通文件")
+                _checkpoint()
+                with guard:
+                    if abandoned:
+                        raise TimeoutError("存储访问已超时，丢弃迟到的视频文件描述符")
+                    opened.append(descriptor)
+                    return descriptor
+            except BaseException:
+                os.close(descriptor)
+                raise
+
+        try:
+            descriptor = self._access(request, dataset_id, location, open_regular)
+        except BaseException:
+            with guard:
+                abandoned = True
+                while opened:
+                    os.close(opened.pop())
+            raise
+        try:
+            return _file_video.transcode(descriptor, query, _file_video.TOOL_TIMEOUT_S)
+        except (InputError, ExternalError) as error:
+            identified = _identified_failure(error, dataset_id, location)
+            raise identified from error
+        finally:
+            os.close(descriptor)
 
     def _access(
         self,
@@ -614,10 +642,8 @@ def _read_slice(path: Path, root: Path, part: FileSlice) -> bytes:
         os.close(descriptor)
 
 
-def _video_open(
-    path: Path, root: Path, location: FileQuery, query: _file_video.VideoQuery | None
-) -> _file_video.VideoInfo | _file_video.VideoStream:
-    """在既有路径边界内借出安全fd；迟到的启动结果在发布前关闭，防止超时泄漏。"""
+def _video_probe(path: Path, root: Path, location: FileQuery) -> _file_video.VideoInfo:
+    """在既有路径边界内借出安全fd探测视频编码与时长，结束后立即关闭。"""
     descriptor = _safe_open(path, root, location.path)
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
@@ -628,15 +654,7 @@ def _video_open(
             if deadline is not None
             else _file_video.TOOL_TIMEOUT_S
         )
-        if query is None:
-            return _file_video.probe(descriptor, max(0.001, remaining_s))
-        stream = _file_video.transcode(descriptor, query, max(0.001, remaining_s))
-        try:
-            _checkpoint()
-        except BaseException:
-            stream.close()
-            raise
-        return stream
+        return _file_video.probe(descriptor, max(0.001, remaining_s))
     finally:
         os.close(descriptor)
 

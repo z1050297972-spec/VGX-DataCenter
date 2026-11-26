@@ -1,6 +1,7 @@
 """冻结与复验共用的身份序列化；原生报告的位置仅由平台的任务/子集联合键派生。"""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -10,10 +11,19 @@ from pydantic import TypeAdapter
 from rdp.jobs.agibot_g2._inputs import snapshot
 from rdp.jobs.agibot_g2._plans import Native
 from rdp.jobs.agibot_g2._runtime import raw, recipe, sources
-from rdp.jobs.agibot_g2.evidence import FrozenEvidence, PreparedSubset, ToolIdentity, Workspace
+from rdp.jobs.agibot_g2.evidence import (
+    FrozenEvidence,
+    PreparedSubset,
+    RegisteredSource,
+    ToolIdentity,
+    Workspace,
+)
+from rdp.jobs.agibot_g2.report import SubsetPlan
 from rdp.jobs.conversion.job import ConversionDependencies
 
 CODEC = TypeAdapter(FrozenEvidence)
+# 全量复验时并发读取各子集快照与 PNG 复核图，将 333 子集复验耗时压至十余秒。
+_VERIFY_WORKERS = 8
 
 
 def fingerprint(value: FrozenEvidence) -> str:
@@ -49,7 +59,35 @@ def marker(work: Workspace, root: Path) -> str | None:
     return sha256(raw(work.private_root / slot / "complete.json", 64 * 1024 * 1024)).hexdigest()
 
 
-def verify(value: FrozenEvidence, work: Workspace, deps: ConversionDependencies) -> None:
+def _verify_inventory(
+    value: FrozenEvidence, src: tuple[RegisteredSource, ...], task_key: str | None
+) -> None:
+    """核对登记源集合及快照；单任务执行阶段只扫描该任务关联的登记源，避免重复扫全盘。"""
+    if len(value.inventory) != len(src):
+        raise ValueError("登记源数量变化")
+    scoped_ids: set[str] | None = None
+    if task_key is not None:
+        matched = [t for t in value.report.tasks if t.task_key == task_key]
+        if len(matched) != 1:
+            raise ValueError("任务不在冻结报告内")
+        scoped_ids = {sid for sub in matched[0].subsets for sid in sub.source_ids}
+    for (old, old_files), item in zip(value.inventory, src, strict=True):
+        normalized = item if old.logical_path is not None else replace(item, logical_path=None)
+        if old != normalized:
+            raise ValueError("登记源、解析路径变化")
+        if scoped_ids is not None and item.source_id not in scoped_ids:
+            continue
+        if snapshot(item.resolved_path) != old_files:
+            raise ValueError("登记源、解析路径、文件集合、大小或纳秒时间戳变化")
+
+
+def verify(
+    value: FrozenEvidence,
+    work: Workspace,
+    deps: ConversionDependencies,
+    *,
+    task_key: str | None = None,
+) -> None:
     """不能只验证自述摘要：从当前登记、已准备材料和原始 verify 再构造各集精确投影。"""
     src = sources(value.report.dataset_id, deps, value.report.selected_task_keys)
     if (value.schema, value.report.version, value.report.depth, value.report.preview_id) != (
@@ -59,23 +97,20 @@ def verify(value: FrozenEvidence, work: Workspace, deps: ConversionDependencies)
         str(work.preview_id),
     ):
         raise ValueError("协议、版本、深度或预览号变化")
-    # 历史源只有实际路径与登记身份；仅原先已记录的逻辑坐标参与比较。
-    current = tuple(
-        (
-            s if old.logical_path is not None else replace(s, logical_path=None),
-            snapshot(s.resolved_path),
-        )
-        for (old, _), s in zip(value.inventory, src, strict=True)
-    )
-    if value.inventory != current:
-        raise ValueError("登记源、解析路径、文件集合、大小或纳秒时间戳变化")
+    _verify_inventory(value, work_src := src, task_key)
+    del work_src
     model, tool = recipe(deps)
-    images: dict[str, bytes] = {}
     if value.tools != tuple((t.task_key, tool) for t in value.report.tasks):
         raise ValueError("工具启动器、源码、规则或配置变化")
-    _verify_subsets(value, work, tool, images)
-    if tuple((k, sha256(b).hexdigest()) for k, b in images.items()) != value.sheets:
-        raise ValueError("复核图变化")
+    images = _verify_subsets(value, work, tool, task_key)
+    sheet_digests = tuple((k, sha256(b).hexdigest()) for k, b in images.items())
+    if task_key is None:
+        if sheet_digests != value.sheets:
+            raise ValueError("复核图变化")
+    else:
+        saved = dict(value.sheets)
+        if any(saved.get(k) != digest for k, digest in sheet_digests):
+            raise ValueError("复核图变化")
     if any(
         t.robot_model != model or t.config_digest != tool.config_sha256 or t.depth != work.depth
         for t in value.report.tasks
@@ -83,29 +118,57 @@ def verify(value: FrozenEvidence, work: Workspace, deps: ConversionDependencies)
         raise ValueError("任务策略或型号变化")
 
 
+def _verify_one_subset(
+    subset: PreparedSubset,
+    expected_plan: SubsetPlan,
+    work: Workspace,
+    tool: ToolIdentity,
+) -> dict[str, bytes]:
+    """复核单个准备子集的快照、暂存标记、规则副本、原生报告与对应复核图。"""
+    dest = folder(work, subset.task_key, subset.relative_dir)
+    if (
+        snapshot(subset.root) != subset.files
+        or marker(work, subset.root) != subset.marker_sha256
+        or raw(dest / "rules.toml", 1048576) != tool.rules
+    ):
+        raise ValueError("准备子集、暂存标记或作业规则副本变化")
+    vfile = verify_file(dest, subset)
+    if sha256(raw(vfile, 64 * 1024 * 1024)).hexdigest() != subset.verify_sha256:
+        raise ValueError("原 verify 字节变化")
+    local_images: dict[str, bytes] = {}
+    if (
+        Native(subset.root, dest, tool, local_images).read(
+            vfile, manual=subset.revision is not None
+        )
+        != expected_plan.episodes
+    ):
+        raise ValueError("原始报告与冻结计划不一致")
+    return local_images
+
+
 def _verify_subsets(
-    value: FrozenEvidence, work: Workspace, tool: ToolIdentity, images: dict[str, bytes]
-) -> None:
+    value: FrozenEvidence,
+    work: Workspace,
+    tool: ToolIdentity,
+    task_key: str | None,
+) -> dict[str, bytes]:
     """确保每份原生报告都与展示的准确任务、子集和计划一一对应。"""
     expected = {(t.task_key, p.relative_dir): p for t in value.report.tasks for p in t.subsets}
     if len(expected) != len(value.subsets) or len(
         {(s.task_key, s.relative_dir) for s in value.subsets}
     ) != len(expected):
         raise ValueError("子集映射不唯一")
-    for s in value.subsets:
-        dest = folder(work, s.task_key, s.relative_dir)
-        if (
-            snapshot(s.root) != s.files
-            or marker(work, s.root) != s.marker_sha256
-            or raw(dest / "rules.toml", 1048576) != tool.rules
-        ):
-            raise ValueError("准备子集、暂存标记或作业规则副本变化")
-        if sha256(raw(verify_file(dest, s), 64 * 1024 * 1024)).hexdigest() != s.verify_sha256:
-            raise ValueError("原 verify 字节变化")
-        if (
-            Native(s.root, dest, tool, images).read(
-                verify_file(dest, s), manual=s.revision is not None
-            )
-            != expected[s.task_key, s.relative_dir].episodes
-        ):
-            raise ValueError("原始报告与冻结计划不一致")
+    targets = [s for s in value.subsets if task_key is None or s.task_key == task_key]
+    images: dict[str, bytes] = {}
+    if len(targets) <= 2:
+        for s in targets:
+            images.update(_verify_one_subset(s, expected[s.task_key, s.relative_dir], work, tool))
+        return images
+    with ThreadPoolExecutor(max_workers=min(_VERIFY_WORKERS, len(targets))) as pool:
+        futures = [
+            pool.submit(_verify_one_subset, s, expected[s.task_key, s.relative_dir], work, tool)
+            for s in targets
+        ]
+        for future in futures:
+            images.update(future.result())
+    return images

@@ -4,7 +4,7 @@ import json
 import os
 import stat
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import BinaryIO
 
@@ -12,6 +12,18 @@ from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, DiagnosticLeve
 from rdp.jobs.conversion._check_data import MAX_INFO_BYTES
 from rdp.jobs.datasets._readonly import open_fd
 from rdp.jobs.datasets.types import JsonObject, JsonValue
+
+
+def warm_directory_tree(root: Path) -> None:
+    """递归只读遍历目录触发 NFSv3 READDIRPLUS，为沙箱内子进程预热群晖 ACL 权限缓存。"""
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        with suppress(OSError):
+            for entry in current.iterdir():
+                with suppress(OSError):
+                    if entry.is_dir() and not entry.is_symlink():
+                        stack.append(entry)
 
 
 def diagnostic(actual: str, category: DiagnosticCategory = DiagnosticCategory.INPUT) -> Diagnostic:

@@ -1,37 +1,116 @@
 """在受管解释器内核对表格原帧、视频保真约束和统计，不复跑有损编码。"""
 
+import errno
 import hashlib
 import json
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from importlib import import_module
 from pathlib import Path
 from typing import Any
 
+# 群晖 NFSv3 冷 LOOKUP 偶发 EACCES/ESTALE 时的短暂退避序列（秒）；沙箱内独立于 rdp 模块。
+_NFS_ERRNOS = frozenset({errno.EACCES, errno.ESTALE})
+_NFS_RETRY_DELAYS = (0.05, 0.2, 0.5, 1.5, 3.0)
+_HASH_WORKERS = 8
+_DECODE_WORKERS = 4
+_DECODE_THREADS_PER_VIDEO = 2
+
+
+def _refresh_dir(directory: Path) -> None:
+    """只读遍历父目录触发 NFSv3 READDIRPLUS，修正冷 LOOKUP 缓存的 0o000 权限位。"""
+    with suppress(OSError):
+        for _ in directory.iterdir():
+            pass
+
+
+def _retry_nfs[T](action: Callable[[], T], path: Path) -> T:
+    """在沙箱读取遇 NFSv3 EACCES/ESTALE 时先刷新父目录再有界重试。"""
+    for attempt in range(len(_NFS_RETRY_DELAYS) + 1):
+        try:
+            return action()
+        except OSError as error:
+            if error.errno not in _NFS_ERRNOS or attempt >= len(_NFS_RETRY_DELAYS):
+                raise
+            _refresh_dir(path.parent)
+            time.sleep(_NFS_RETRY_DELAYS[attempt])
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _read_bytes(path: Path) -> bytes:
+    """带 NFSv3 权限刷新重试读取字节内容。"""
+    return _retry_nfs(path.read_bytes, path)
+
+
+def _read_table(path: Path) -> Any:
+    """带 NFSv3 权限刷新重试读取 parquet 表格。"""
+    pq = import_module("pyarrow.parquet")
+    return _retry_nfs(lambda: pq.read_table(path), path)
+
 
 def _hash(path: Path) -> bytes:
     """大视频按块读，不以容器时间或文件大小代替字节一致。"""
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").digest()
+
+    def _digest() -> bytes:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").digest()
+
+    return _retry_nfs(_digest, path)
+
+
+def _count_frames(path: Path) -> int:
+    """开启受限多线程解码统计裁后视频真实帧数。"""
+    av = import_module("av")
+
+    def _decode() -> int:
+        with av.open(str(path)) as actual:
+            vstream = actual.streams.video[0]
+            vstream.thread_type = "AUTO"
+            vstream.thread_count = _DECODE_THREADS_PER_VIDEO
+            return sum(1 for _ in actual.decode(vstream))
+
+    return _retry_nfs(_decode, path)
 
 
 def _video(src: Path, dst: Path, kept: list[int], before: int) -> None:
     """未裁视频（含保留深度）核对原字节；有损 RGB 只核对实际可解码帧数。"""
     if len(kept) == before:
-        if _hash(src) != _hash(dst):
+        st_a = _retry_nfs(src.stat, src)
+        st_b = _retry_nfs(dst.stat, dst)
+        if (st_a.st_dev, st_a.st_ino) == (st_b.st_dev, st_b.st_ino):
+            return
+        if st_a.st_size != st_b.st_size or _hash(src) != _hash(dst):
             raise ValueError("未裁视频字节不一致")
         return
-    av = import_module("av")
-    with av.open(str(dst)) as actual:
-        if sum(1 for _ in actual.decode(video=0)) != len(kept):
-            raise ValueError("裁后视频实际帧数与冻结计划不符")
+    if _count_frames(dst) != len(kept):
+        raise ValueError("裁后视频实际帧数与冻结计划不符")
+
+
+def _verify_videos(items: list[tuple[Path, Path, list[int], int]]) -> None:
+    """先预热目录再并发核对视频字节或裁后帧数，避免上十万文件串行阻塞。"""
+    if not items:
+        return
+    parents = dict.fromkeys(p.parent for src, dst, _, _ in items for p in (src, dst))
+    for parent in parents:
+        _refresh_dir(parent)
+    if len(items) <= 2:
+        for src, dst, kept, before in items:
+            _video(src, dst, kept, before)
+        return
+    with ThreadPoolExecutor(max_workers=min(_HASH_WORKERS, len(items))) as pool:
+        futures = [pool.submit(_video, src, dst, kept, before) for src, dst, kept, before in items]
+        for future in futures:
+            future.result()
 
 
 def _table(
     paths: tuple[Path, Path], plan: dict[str, Any], fps: int, offset: int, output_episode: int
 ) -> None:
     """除工具按契约重建的四个坐标列，其余所有列逐值和类型对照。"""
-    pq = import_module("pyarrow.parquet")
     np = import_module("numpy")
-    a, b = (pq.read_table(p) for p in paths)
+    a, b = (_read_table(p) for p in paths)
     kept = plan["kept"]
     if a.schema != b.schema or len(a) != plan["before"] or len(b) != len(kept):
         raise ValueError("表结构或帧数不符")
@@ -56,56 +135,94 @@ def _table(
 
 def _rows(root: Path, name: str) -> list[dict[str, Any]]:
     """只读取当前子集的标准逐集元数据。"""
-    return [json.loads(s) for s in (root / "meta" / name).read_text().splitlines() if s.strip()]
+    text = _read_bytes(root / "meta" / name).decode()
+    return [json.loads(s) for s in text.splitlines() if s.strip()]
+
+
+def _histogram(path: Path) -> tuple[Any, int, int]:
+    """用 3x256 整型直方图逐帧累计像素分布，数学等价于 float64/255 且省 8 倍内存。"""
+    av = import_module("av")
+    np = import_module("numpy")
+
+    def _run() -> tuple[Any, int, int]:
+        hist = np.zeros((3, 256), dtype=np.int64)
+        pixels = frames = 0
+        with av.open(str(path)) as stream:
+            vstream = stream.streams.video[0]
+            vstream.thread_type = "AUTO"
+            vstream.thread_count = _DECODE_THREADS_PER_VIDEO
+            for frame in stream.decode(vstream):
+                flat = frame.to_ndarray(format="rgb24").reshape(-1, 3)
+                for channel in range(3):
+                    hist[channel] += np.bincount(flat[:, channel], minlength=256)
+                pixels += len(flat)
+                frames += 1
+        return hist, pixels, frames
+
+    return _retry_nfs(_run, path)
 
 
 def _image_stats(path: Path, fields: dict[str, Any]) -> dict[str, Any]:
-    """按 LeRobot RGB [C,1,1] 的归一化通道统计，逐帧累计一阶和二阶矩。"""
-    av = import_module("av")
+    """按 LeRobot RGB [C,1,1] 的归一化通道统计，基于像素直方图精确计算一阶与二阶矩。"""
     np = import_module("numpy")
-    lo, hi = np.ones(3), np.zeros(3)
-    total, squares = np.zeros(3), np.zeros(3)
-    pixels = frames = 0
-    with av.open(str(path)) as stream:
-        for frame in stream.decode(video=0):
-            values = frame.to_ndarray(format="rgb24").reshape(-1, 3).astype(np.float64) / 255
-            lo = np.minimum(lo, values.min(axis=0))
-            hi = np.maximum(hi, values.max(axis=0))
-            total += values.sum(axis=0)
-            squares += np.square(values).sum(axis=0)
-            pixels += len(values)
-            frames += 1
+    hist, pixels, frames = _histogram(path)
     if not pixels or fields.keys() - {"min", "max", "mean", "std", "count"}:
         raise ValueError("无法核验视频统计字段")
-    mean = total / pixels
+    bins = np.arange(256, dtype=np.float64)
+    nonzero = hist > 0
+    lo = np.array([bins[nonzero[c]][0] / 255.0 for c in range(3)])
+    hi = np.array([bins[nonzero[c]][-1] / 255.0 for c in range(3)])
+    mean = (hist @ bins) / (pixels * 255.0)
+    second = (hist @ (bins * bins)) / (pixels * 255.0 * 255.0)
     stats = {
         "min": lo,
         "max": hi,
         "mean": mean,
-        "std": np.sqrt(np.maximum(0, squares / pixels - mean**2)),
+        "std": np.sqrt(np.maximum(0.0, second - mean**2)),
     }
     out: dict[str, Any] = {"count": [frames]}
     for name, old in fields.items():
         if name == "count":
             continue
-        elif np.shape(old) == (3, 1, 1):
+        if np.shape(old) == (3, 1, 1):
             out[name] = stats[name].reshape(3, 1, 1).tolist()
         else:
             raise ValueError("无法识别视频统计维度")
     return out
 
 
+def _compute_image_stats(
+    tasks: list[tuple[int, str, Path, dict[str, Any]]],
+) -> dict[tuple[int, str], dict[str, Any]]:
+    """并发计算全部裁剪集的视频像素统计（PyAV 解码与 NumPy 直方图均释放 GIL）。"""
+    if not tasks:
+        return {}
+    for parent in dict.fromkeys(path.parent for _, _, path, _ in tasks):
+        _refresh_dir(parent)
+    if len(tasks) <= 1:
+        idx, key, path, fields = tasks[0]
+        return {(idx, key): _image_stats(path, fields)}
+    results: dict[tuple[int, str], dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=min(_DECODE_WORKERS, len(tasks))) as pool:
+        futures = [
+            ((idx, key), pool.submit(_image_stats, path, fields))
+            for idx, key, path, fields in tasks
+        ]
+        for token, future in futures:
+            results[token] = future.result()
+    return results
+
+
 def _stats(
     table_path: Path,
     plan: dict[str, Any],
     original: dict[str, Any],
-    video_paths: dict[str, Path],
+    video_stats: dict[str, dict[str, Any]],
     saved: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """重算表格统计；裁后视频像素统计只生成一次，复核时核对模态、字段和帧数。"""
-    pq = import_module("pyarrow.parquet")
     np = import_module("numpy")
-    table = pq.read_table(table_path)
+    table = _read_table(table_path)
     result: dict[str, Any] = {}
     for key, fields in original.items():
         if key in table.column_names:
@@ -122,10 +239,9 @@ def _stats(
             result[key] = fields
         elif set(fields) == {"count"}:
             result[key] = {"count": [len(table)]}
-        elif key in video_paths:
-            if saved is None:
-                result[key] = _image_stats(video_paths[key], fields)
-                continue
+        elif key in video_stats:
+            result[key] = video_stats[key]
+        elif saved is not None and key in saved:
             observed = saved[key]
             if set(observed) != set(fields) | {"count"} or observed["count"] != [len(table)]:
                 raise ValueError(f"裁后视频统计字段或计数不符：{key}")
@@ -163,26 +279,52 @@ def _saved_stats(root: Path, episodes: int, repair: bool) -> list[dict[str, Any]
     return rows
 
 
+def _collect_repair_videos(
+    plans: list[dict[str, Any]],
+    inputs: list[dict[str, Any]],
+    dst: Path,
+    out: dict[str, Any],
+    video_keys: tuple[str, ...],
+) -> list[tuple[int, str, Path, dict[str, Any]]]:
+    """筛出裁剪集中需要重算像素统计的视频任务。"""
+    tasks: list[tuple[int, str, Path, dict[str, Any]]] = []
+    for i, (plan, row) in enumerate(zip(plans, inputs, strict=True)):
+        if len(plan["kept"]) == plan["before"]:
+            continue
+        args = {"episode_index": i, "episode_chunk": i // out["chunks_size"]}
+        for key, fields in row["stats"].items():
+            if key in video_keys and set(fields) != {"count"}:
+                video = dst / out["video_path"].format(**args, video_key=key)
+                tasks.append((i, key, video, fields))
+    return tasks
+
+
 def compare(body: dict[str, Any], *, repair: bool) -> None:
     """从真实映射检验每一集；只有修正阶段计算视频像素统计并原子落盘。"""
     src, dst = Path(body["source"]), Path(body["output"])
-    info, out = (json.loads((p / "meta/info.json").read_bytes()) for p in (src, dst))
+    _refresh_dir(src / "meta")
+    _refresh_dir(dst / "meta")
+    info, out = (json.loads(_read_bytes(p / "meta/info.json")) for p in (src, dst))
     plans = body["episodes"]
     for plan in plans:
         plan["kept"] = [frame for first, end in plan["ranges"] for frame in range(first, end)]
-    prov = json.loads((dst / "meta/cleaning_provenance.json").read_bytes())
+    prov = json.loads(_read_bytes(dst / "meta/cleaning_provenance.json"))
     if prov["source_subset"] != str(src) or info["features"] != out["features"]:
         raise ValueError("源子集身份或模态特征不符")
     if _rows(src, "tasks.jsonl") != _rows(dst, "tasks.jsonl"):
         raise ValueError("子集任务词表变化")
     _identity(src, dst, plans, info["features"])
-    offset = 0
-    stats: list[dict[str, Any]] = []
     inputs = _rows(src, "episodes_stats.jsonl")
     saved = _saved_stats(dst, len(plans), repair)
+    video_keys = tuple(k for k, f in info["features"].items() if f["dtype"] == "video")
+    precomputed = _compute_image_stats(
+        _collect_repair_videos(plans, inputs, dst, out, video_keys) if repair else []
+    )
+    offset = 0
+    stats: list[dict[str, Any]] = []
+    video_checks: list[tuple[Path, Path, list[int], int]] = []
     for i, (plan, mapped, row) in enumerate(zip(plans, prov["episodes"], inputs, strict=True)):
-        kept = plan["kept"]
-        old = plan["source_episode"]
+        kept, old = plan["kept"], plan["source_episode"]
         if row["episode_index"] != old or (old, i, len(kept), plan["before"]) != (
             mapped["source_episode_index"],
             mapped["output_episode_index"],
@@ -195,28 +337,24 @@ def compare(body: dict[str, Any], *, repair: bool) -> None:
             src / info["data_path"].format(**args[0]),
             dst / out["data_path"].format(**args[1]),
         )
-        video_paths = {
-            key: dst / out["video_path"].format(**args[1], video_key=key)
-            for key, feature in info["features"].items()
-            if feature["dtype"] == "video"
-        }
         if saved is not None:
             _table(paths, plan, info["fps"], offset, i)
-            for key, video in video_paths.items():
-                _video(
-                    src / info["video_path"].format(**args[0], video_key=key),
-                    video,
-                    kept,
-                    plan["before"],
+            for key in video_keys:
+                video_checks.append(
+                    (
+                        src / info["video_path"].format(**args[0], video_key=key),
+                        dst / out["video_path"].format(**args[1], video_key=key),
+                        kept,
+                        plan["before"],
+                    )
                 )
         offset += len(kept)
         observed = None if saved is None else saved[i]["stats"]
+        ep_vstats = {k: precomputed[i, k] for k in video_keys if (i, k) in precomputed}
         stats.append(
-            {
-                "episode_index": i,
-                "stats": _stats(paths[1], plan, row["stats"], video_paths, observed),
-            }
+            {"episode_index": i, "stats": _stats(paths[1], plan, row["stats"], ep_vstats, observed)}
         )
+    _verify_videos(video_checks)
     if repair:
         target = dst / "meta/episodes_stats.jsonl"
         temporary = target.with_suffix(".tmp")

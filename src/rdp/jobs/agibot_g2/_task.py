@@ -15,15 +15,14 @@ from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import ConflictError, DefectError, DiagnosticCategory, InputError
 from rdp.jobs.agibot_g2 import _freeze, _runtime, _scope, _store
 from rdp.jobs.agibot_g2._inputs import snapshot
-from rdp.jobs.agibot_g2._io import diagnostic, metadata, reader
+from rdp.jobs.agibot_g2._io import diagnostic, metadata, reader, warm_directory_tree
 from rdp.jobs.agibot_g2._plans import comparison_plan
 from rdp.jobs.agibot_g2._stage import Stage, managed
 from rdp.jobs.agibot_g2.evidence import FrozenEvidence, Workspace
 from rdp.jobs.agibot_g2.preparation import registered_adapter_command
 from rdp.jobs.agibot_g2.report import TaskJob, TaskPlan
 from rdp.jobs.agibot_g2.validation import (
-    EpisodeOutput,
-    remap_annotations,
+    remap_subset_annotations,
     revalidate,
     validate_task_output,
 )
@@ -103,6 +102,9 @@ def _clean(task: TaskPlan, frozen: FrozenEvidence, work: Workspace, slot: Path) 
             raise ConflictError(
                 (diagnostic("clean 前原始报告或子集变化", DiagnosticCategory.CONFLICT),)
             )
+        # 沙箱内 agibot2026 clean 直接读取源子集与报告目录；启动前预热 READDIRPLUS 防群晖 0o000。
+        warm_directory_tree(archive)
+        warm_directory_tree(source.root)
         stage.invoke(
             "clean",
             {
@@ -112,8 +114,8 @@ def _clean(task: TaskPlan, frozen: FrozenEvidence, work: Workspace, slot: Path) 
                 "report": str(report),
             },
         )
-        for i, plan in enumerate(sub.episodes):
-            remap_annotations(EpisodeOutput(source, dest, i, plan))
+        remap_subset_annotations(source, dest, sub.episodes)
+        warm_directory_tree(dest)
         stage.invoke(
             "statistics",
             {
@@ -215,7 +217,7 @@ def _run(
     work = _runtime.workspace(
         deps, src, params.preview_id, frozen.report.depth, ctx.reporter.check_cancelled
     )
-    revalidate(frozen, params, deps, work)
+    revalidate(frozen, params, deps, work, task_key=params.task_key)
     (task,) = (t for t in frozen.report.tasks if t.task_key == params.task_key and t.executable)
     value = _ingest_read.conversion(nav, ctx.job_id)
     slot = value.root.path / "暂存/转换" / str(ctx.job_id)

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 
 from rdp.jobs.conversion.check_models import LeRobotInfo
+from rdp.jobs.datasets._readonly import open_file
 
 # 一批1024行限制Arrow转Python对象的内存；JSONL单行最多4MiB，与info预算相同。
 BATCH_ROWS = 1024
@@ -54,7 +55,7 @@ def _glob(parent: Path, parts: tuple[str, ...]) -> Iterator[Path]:
 
 def rows(path: Path, columns: list[str] | None = None) -> Iterator[dict[str, Any]]:
     """pyarrow为无类型第三方边界，每批转换至多1024行。"""
-    with path.open("rb") as stream:
+    with open_file(path) as stream:
         yield from stream_rows(stream, columns)
 
 
@@ -72,7 +73,7 @@ def episodes(root: Path, info: LeRobotInfo) -> Iterator[dict[str, Any]]:
         for path in files(root, "meta/episodes/chunk-*/file-*.parquet"):
             yield from rows(path)
     else:
-        with safe(root, "meta/episodes.jsonl").open("rb") as stream:
+        with open_file(safe(root, "meta/episodes.jsonl")) as stream:
             while line := stream.readline(MAX_INFO_BYTES + 1):
                 if len(line) > MAX_INFO_BYTES:
                     raise ValueError("episode元数据行超过4MiB")
@@ -92,7 +93,7 @@ def data_path(root: Path, info: LeRobotInfo, episode: dict[str, Any]) -> Path:
 
 def structure(root: Path, expected: str) -> tuple[LeRobotInfo, list[str]]:
     """检查必须文件及data引用；视频引用在视频层给出对应诊断。"""
-    with safe(root, "meta/info.json").open("rb") as stream:
+    with open_file(safe(root, "meta/info.json")) as stream:
         raw = stream.read(MAX_INFO_BYTES + 1)
     if len(raw) > MAX_INFO_BYTES:
         raise ValueError("meta/info.json超过4MiB")
@@ -138,7 +139,7 @@ def counts(root: Path, info: LeRobotInfo) -> list[str]:
     parquet = import_module("pyarrow.parquet")
     pattern = "data/chunk-*/*.parquet"
     for path in files(root, pattern):
-        with path.open("rb") as stream:
+        with open_file(path) as stream:
             total += parquet.ParquetFile(stream).metadata.num_rows
     if count != info.total_episodes or length != info.total_frames or total != info.total_frames:
         raise ValueError(
@@ -147,23 +148,67 @@ def counts(root: Path, info: LeRobotInfo) -> list[str]:
     return []
 
 
-def content(root: Path, info: LeRobotInfo) -> list[str]:
-    """全量逐批检查维度，仅首/中/末episode检查有限值；不读取视频帧。"""
+def _column_length_matches(column: Any, expected: int, pa: Any, pc: Any) -> bool:
+    """使用 Arrow 向量化检查列表列长度，避免百万帧高维向量全部转 Python list。"""
+    if column.null_count:
+        return False
+    col_type = column.type
+    if pa.types.is_fixed_size_list(col_type):
+        return bool(col_type.list_size == expected)
+    if pa.types.is_list(col_type) or pa.types.is_large_list(col_type):
+        lengths = pc.list_value_length(column)
+        return bool(pc.all(pc.equal(lengths, expected)).as_py() is True)
+    return False
+
+
+def _validate_row(
+    row: dict[str, Any], keys: tuple[str, ...], info: LeRobotInfo, selected: set[int]
+) -> None:
+    """逐行校验向量类型、维度及抽样集有限值，保留精确的 episode 错误定位。"""
     import math
 
+    for key in keys:
+        vector = row[key]
+        if not isinstance(vector, list):
+            raise ValueError(f"{key}不是向量，episode={row['episode_index']}")
+        values = cast(list[float], vector)
+        if (len(values),) != info.features[key].shape:
+            raise ValueError(f"{key}维度不一致，episode={row['episode_index']}")
+        if row["episode_index"] in selected and any(not math.isfinite(value) for value in values):
+            raise ValueError(f"{key}包含NaN/Inf，episode={row['episode_index']}")
+
+
+def _validate_batch(
+    batch: Any, keys: tuple[str, ...], info: LeRobotInfo, selected: set[int]
+) -> None:
+    """先用 Arrow 列校验快速放行合规批，仅对异常批或抽样集展开 Python 行。"""
+    pa = import_module("pyarrow")
+    pc = import_module("pyarrow.compute")
+    shape_ok = True
+    for key in keys:
+        shape = info.features[key].shape
+        if len(shape) != 1 or not _column_length_matches(batch.column(key), shape[0], pa, pc):
+            shape_ok = False
+            break
+    if not shape_ok:
+        for row in batch.to_pylist():
+            _validate_row(row, keys, info, selected)
+        return
+    mask = pc.is_in(batch.column("episode_index"), value_set=pa.array(sorted(selected)))
+    if pc.any(mask).as_py() is True:
+        for row in batch.filter(mask).to_pylist():
+            _validate_row(row, keys, info, selected)
+
+
+def content(root: Path, info: LeRobotInfo) -> list[str]:
+    """全量逐批检查维度，仅首/中/末episode检查有限值；不读取视频帧。"""
+    parquet = import_module("pyarrow.parquet")
     keys = ("observation.state", "action")
     selected = {0, info.total_episodes // 2, info.total_episodes - 1}
+    columns = ["episode_index", *keys]
     for path in files(root, "data/chunk-*/*.parquet"):
-        for row in rows(path, ["episode_index", *keys]):
-            for key in keys:
-                vector = row[key]
-                if not isinstance(vector, list):
-                    raise ValueError(f"{key}不是向量，episode={row['episode_index']}")
-                values = cast(list[float], vector)
-                if (len(values),) != info.features[key].shape:
-                    raise ValueError(f"{key}维度不一致，episode={row['episode_index']}")
-                if row["episode_index"] in selected and any(
-                    not math.isfinite(value) for value in values
-                ):
-                    raise ValueError(f"{key}包含NaN/Inf，episode={row['episode_index']}")
+        with open_file(path) as stream:
+            file = parquet.ParquetFile(stream)
+            for batch in file.iter_batches(batch_size=BATCH_ROWS, columns=columns):
+                _validate_batch(batch, keys, info, selected)
     return []

@@ -9,6 +9,7 @@ import logging
 import math
 import shutil
 import subprocess
+import time
 from collections import deque
 from collections.abc import Callable
 from http import HTTPStatus
@@ -35,6 +36,11 @@ VIDEO_CHUNK_BYTES = 64 * 1024
 # stderr只保留最后8块，每块4KiB；持续排空以免工具堵塞，不随输入规模增长。
 _STDERR_BLOCK_BYTES = 4096
 _STDERR_BLOCK_COUNT = 8
+# 编码器探测结果按ffmpeg路径缓存60秒并串行探测：既避免并发视频请求重复争抢CUDA/NVENC驱动初始化超时，
+# 又能在GPU驱动恢复或变化后一分钟内自动重新检测，不把启动期状态锁死到进程结束。
+_ENCODER_CACHE_TTL_S = 60.0
+_ENCODER_LOCK = Lock()
+_ENCODER_CACHE: dict[str, tuple[str, float]] = {}
 
 
 class VideoQuery(BaseModel):
@@ -220,35 +226,44 @@ def probe(descriptor: int, timeout_s: float) -> VideoInfo:
 
 def _encoder(timeout_s: float) -> str:
     """实际试编码一帧，避免仅凭编译列表误判NVENC在无GPU或驱动故障时可用。"""
-    failures: list[str] = []
-    for encoder in ("h264_nvenc", "libx264"):
-        command = [
-            _executable("ffmpeg"),
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=size=16x16:rate=1",
-            "-frames:v",
-            "1",
-            "-c:v",
-            encoder,
-            "-threads",
-            "1",
-            "-f",
-            "null",
-            "-",
-        ]
-        stream = VideoStream(command, (), timeout_s, lambda: None)
-        try:
-            stream.read()
-            return encoder
-        except ExternalError as error:
-            failures.append(error.diagnostics[0].actual)
-        finally:
-            stream.close()
-    raise _failure("编码器均不可用：" + "; ".join(failures))
+    executable = _executable("ffmpeg")
+    with _ENCODER_LOCK:
+        cached = _ENCODER_CACHE.get(executable)
+        now = time.monotonic()
+        if cached is not None and now < cached[1]:
+            return cached[0]
+        deadline = now + timeout_s
+        failures: list[str] = []
+        for encoder in ("h264_nvenc", "libx264"):
+            command = [
+                executable,
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=16x16:rate=1",
+                "-frames:v",
+                "1",
+                "-c:v",
+                encoder,
+                "-threads",
+                "1",
+                "-f",
+                "null",
+                "-",
+            ]
+            remaining_s = max(0.05, deadline - time.monotonic())
+            stream = VideoStream(command, (), remaining_s, lambda: None)
+            try:
+                stream.read()
+                _ENCODER_CACHE[executable] = (encoder, time.monotonic() + _ENCODER_CACHE_TTL_S)
+                return encoder
+            except ExternalError as error:
+                failures.append(error.diagnostics[0].actual)
+            finally:
+                stream.close()
+        raise _failure("编码器均不可用：" + "; ".join(failures))
 
 
 def transcode(descriptor: int, query: VideoQuery, startup_timeout_s: float) -> VideoStream:
