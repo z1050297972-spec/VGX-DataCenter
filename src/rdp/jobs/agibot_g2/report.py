@@ -292,6 +292,7 @@ class TaskResult(Value):
         checks: 原子集相对目录与其结构/计数/视频/内容结论。
         ingest_preview_id: 指向该任务独立入库检查/警告确认的十进制作业号；未检查为空。
         dataset_id: 成功新建的数据集身份；非入库态为空。
+        recheck_job_id: 允许管理员尝试复验的失败或中断作业号；不代表暂存仍在。
         diagnostics: 失败或警告的分级原因。
     """
 
@@ -301,6 +302,7 @@ class TaskResult(Value):
     ingest_preview_id: str | None
     dataset_id: str | None
     diagnostics: tuple[Diagnostic, ...]
+    recheck_job_id: str | None = None
 
 
 class PreviewJob(PreviewOptions):
@@ -332,3 +334,5 @@ class TaskJob(ReportJob):
     task_key: str
     dataset_id: DatasetId
     target_subdir: str | None = None
+    # 只有当前授权作业才可使用；恢复入口填写，不从 HTTP 读取此字段。
+    reuse_staging_from: Annotated[int, Field(gt=0)] | None = None

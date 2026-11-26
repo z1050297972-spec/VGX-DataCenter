@@ -10,7 +10,7 @@ from rdp.infra.diagnostics import ConflictError, DiagnosticCategory, ExternalErr
 from rdp.jobs.agibot_g2 import _freeze, _scope
 from rdp.jobs.agibot_g2._annotations import FrameMap, rebuild
 from rdp.jobs.agibot_g2._inputs import snapshot
-from rdp.jobs.agibot_g2._io import diagnostic, metadata, warm_directory_tree
+from rdp.jobs.agibot_g2._io import STORAGE_READ_RULE, diagnostic, metadata, warm_directory_tree
 from rdp.jobs.agibot_g2._plans import comparison_plan
 from rdp.jobs.agibot_g2._stage import Stage
 from rdp.jobs.agibot_g2.evidence import FrozenEvidence, PreparedSubset, Workspace
@@ -245,6 +245,8 @@ def validate_task_output(
                     },
                 )
             except ExternalError as error:
+                if error.diagnostics[0].rule == STORAGE_READ_RULE:
+                    raise
                 raise InputError((diagnostic(error.diagnostics[0].actual),)) from error
             checks.append((sub.relative_dir, check_output(dst, "v2.1")))
     return tuple(checks)

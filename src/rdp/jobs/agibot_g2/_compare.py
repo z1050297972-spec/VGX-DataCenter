@@ -13,7 +13,7 @@ from typing import Any
 
 # 群晖 NFSv3 冷 LOOKUP 偶发 EACCES/ESTALE 时的短暂退避序列（秒）；沙箱内独立于 rdp 模块。
 _NFS_ERRNOS = frozenset({errno.EACCES, errno.ESTALE})
-_NFS_RETRY_DELAYS = (0.05, 0.2, 0.5, 1.5, 3.0)
+_NFS_RETRY_DELAYS = (0.05, 0.2, 0.5, 1.5, 3.5, 5.0)
 _HASH_WORKERS = 8
 _DECODE_WORKERS = 4
 _DECODE_THREADS_PER_VIDEO = 2
@@ -26,14 +26,45 @@ def _refresh_dir(directory: Path) -> None:
             pass
 
 
-def _retry_nfs[T](action: Callable[[], T], path: Path) -> T:
-    """在沙箱读取遇 NFSv3 EACCES/ESTALE 时先刷新父目录再有界重试。"""
+class StorageReadError(OSError):
+    """重试耗尽的 NAS 读取错误，供独立适配器保留确切文件而非误报坏数据。"""
+
+
+def retry_read[T](action: Callable[[], T], path: Path) -> T:
+    """按独立工具的退避策略重试单次只读操作。
+
+    Args:
+        action: 可安全重复的文件读取操作，不包含清洗、写入或移交。
+        path: 受管沙箱已授权的文件绝对路径，用于刷新父目录和错误诊断。
+
+    Returns:
+        首次成功读取的值；不缓存上一次读取或制造替代值。
+
+    Raises:
+        OSError: 非 EACCES/ESTALE 的 I/O 错误原样传播。
+        StorageReadError: 持续遇到 EACCES 或 ESTALE 时保留 errno 与具体路径。
+        ValueError: 内容不符之类的业务校验错误原样传播，不重试。
+        AssertionError: 内部退避循环未产生读取结果或异常。
+
+    Side Effects:
+        仅在瞬时权限或句柄错误后只读枚举出错文件的直接父目录；不遍历整树、
+        不复制数据、不改权限，也不增加解码并发或读缓冲。
+
+    Time Semantics:
+        正常读取无等待。失败轮次之间分别等待 0.05、0.2、0.5、1.5、3.5、5.0 秒，
+        单次读取共至多七次尝试；阻塞读取和取消仍由既有受管子进程期限控制。
+    """
     for attempt in range(len(_NFS_RETRY_DELAYS) + 1):
         try:
             return action()
         except OSError as error:
-            if error.errno not in _NFS_ERRNOS or attempt >= len(_NFS_RETRY_DELAYS):
+            if error.errno not in _NFS_ERRNOS:
                 raise
+            if attempt == len(_NFS_RETRY_DELAYS):
+                # PyAV/PyArrow 等库不总是保留 filename；这里总能指出出错的已授权路径。
+                raise StorageReadError(
+                    error.errno, error.strerror or str(error), str(path)
+                ) from error
             _refresh_dir(path.parent)
             time.sleep(_NFS_RETRY_DELAYS[attempt])
     raise AssertionError("unreachable")  # pragma: no cover
@@ -41,13 +72,13 @@ def _retry_nfs[T](action: Callable[[], T], path: Path) -> T:
 
 def _read_bytes(path: Path) -> bytes:
     """带 NFSv3 权限刷新重试读取字节内容。"""
-    return _retry_nfs(path.read_bytes, path)
+    return retry_read(path.read_bytes, path)
 
 
 def _read_table(path: Path) -> Any:
     """带 NFSv3 权限刷新重试读取 parquet 表格。"""
     pq = import_module("pyarrow.parquet")
-    return _retry_nfs(lambda: pq.read_table(path), path)
+    return retry_read(lambda: pq.read_table(path), path)
 
 
 def _hash(path: Path) -> bytes:
@@ -57,7 +88,7 @@ def _hash(path: Path) -> bytes:
         with path.open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").digest()
 
-    return _retry_nfs(_digest, path)
+    return retry_read(_digest, path)
 
 
 def _count_frames(path: Path) -> int:
@@ -71,14 +102,14 @@ def _count_frames(path: Path) -> int:
             vstream.thread_count = _DECODE_THREADS_PER_VIDEO
             return sum(1 for _ in actual.decode(vstream))
 
-    return _retry_nfs(_decode, path)
+    return retry_read(_decode, path)
 
 
 def _video(src: Path, dst: Path, kept: list[int], before: int) -> None:
     """未裁视频（含保留深度）核对原字节；有损 RGB 只核对实际可解码帧数。"""
     if len(kept) == before:
-        st_a = _retry_nfs(src.stat, src)
-        st_b = _retry_nfs(dst.stat, dst)
+        st_a = retry_read(src.stat, src)
+        st_b = retry_read(dst.stat, dst)
         if (st_a.st_dev, st_a.st_ino) == (st_b.st_dev, st_b.st_ino):
             return
         if st_a.st_size != st_b.st_size or _hash(src) != _hash(dst):
@@ -159,7 +190,7 @@ def _histogram(path: Path) -> tuple[Any, int, int]:
                 frames += 1
         return hist, pixels, frames
 
-    return _retry_nfs(_run, path)
+    return retry_read(_run, path)
 
 
 def _image_stats(path: Path, fields: dict[str, Any]) -> dict[str, Any]:

@@ -10,6 +10,9 @@ from importlib import import_module
 from pathlib import Path
 from typing import Literal, cast
 
+# 只在单文件 NAS 读取重试耗尽后输出这一行，宿主从有界 stderr 尾部取回路径。
+STORAGE_READ_PREFIX = "G2_STORAGE_READ: "
+
 type Operation = Literal[
     "info", "extract", "depth", "rename", "verify", "clean", "compare", "statistics", "patch"
 ]
@@ -62,9 +65,12 @@ def run_operation(operation: Operation, request_file: Path) -> int:
         # 平台脚本由 -I 启动；仅按同目录的固定文件装载校验代码。
         from runpy import run_path
 
-        run_path(str(Path(__file__).with_name("_compare.py")))["compare"](
-            body, repair=operation == "statistics"
-        )
+        module = run_path(str(Path(__file__).with_name("_compare.py")))
+        try:
+            module["compare"](body, repair=operation == "statistics")
+        except module["StorageReadError"] as error:
+            sys.stderr.write(f"{STORAGE_READ_PREFIX}{error}\n")
+            return 1
         return 0
     if operation == "rename":
         return _rename(body)

@@ -322,7 +322,7 @@ function useReport(ids: Latest) {
         })
       ).data ?? null,
   });
-  const executionId = ids.execution_id ?? execution.data;
+  const executionId = ids.execution_id ?? execution.data ?? null;
   const results = useQuery({
     queryKey: ["g2-results", executionId],
     enabled: !!executionId,
@@ -566,15 +566,61 @@ function WorkflowBody({
       {failures.filter(Boolean).map((f, i) => (
         <DiagnosticCard key={i} failure={toFailureView(f)} />
       ))}
-      {state.results.data?.map((t) => (
-        <Result key={t.task_key} task={t} />
-      ))}
+      <TaskResults
+        key={state.executionId}
+        executionId={state.executionId}
+        tasks={state.results.data ?? []}
+      />
     </Space>
   );
 }
 type ResultData = NonNullable<ReturnType<typeof useReport>["results"]["data"]>[number];
 
-function Result({ task: t }: { task: ResultData }) {
+function TaskResults({
+  executionId,
+  tasks,
+}: {
+  executionId: string | null;
+  tasks: readonly ResultData[];
+}) {
+  const client = useAccountClient();
+  const cache = useQueryClient();
+  const recheck = useMutation({
+    mutationFn: async (jobId: string) =>
+      required(
+        (
+          await client.POST("/api/agibot-workflows/tasks/{job_id}/recheck", {
+            params: { path: { job_id: jobId } },
+            signal: AbortSignal.timeout(JOB_REQUEST_TIMEOUT_MS),
+          })
+        ).data,
+      ),
+    onSuccess: () => cache.invalidateQueries({ queryKey: ["g2-results", executionId] }),
+    retry: false,
+  });
+  return (
+    <>
+      {recheck.error && <DiagnosticCard failure={toFailureView(recheck.error)} />}
+      {recheck.data && <JobLink id={recheck.data.job_id}>查看复验作业</JobLink>}
+      {tasks.map((t) => (
+        <Result key={t.task_key} task={t}>
+          {t.recheck_job_id && (
+            <Button
+              disabled={recheck.isPending || recheck.data?.resubmitted_from === t.recheck_job_id}
+              onClick={() => {
+                if (t.recheck_job_id) recheck.mutate(t.recheck_job_id);
+              }}
+            >
+              复验已有暂存并入库
+            </Button>
+          )}
+        </Result>
+      ))}
+    </>
+  );
+}
+
+function Result({ task: t, children }: { task: ResultData; children: ReactNode }) {
   return (
     <section>
       <h4>
@@ -599,6 +645,7 @@ function Result({ task: t }: { task: ResultData }) {
             </details>
           ),
       )}
+      {children}
       {t.status === "awaiting_warning" && t.ingest_preview_id && (
         <ApproveWarning id={t.ingest_preview_id} />
       )}

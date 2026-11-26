@@ -11,7 +11,7 @@ from typing import cast
 from rdp.infra.config import StorageRootConfig
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError
-from rdp.jobs.conversion._output_storage import record_root
+from rdp.jobs.conversion._output_storage import record_root, staging_job_id
 from rdp.jobs.conversion._pika_receipt import PIKA_CONVERT_TYPE
 from rdp.jobs.conversion._process import run_bounded
 from rdp.jobs.datasets.models import DatasetRow
@@ -61,7 +61,7 @@ def output_name(value: Conversion) -> str:
     """优先使用结果或唯一产物记录；只有清洗前历史作业仅记 stage 时兼容 out。"""
     progress = value.record.progress
     result = progress.conversion if progress is not None else None
-    stage = value.root.path / "暂存/转换" / str(value.record.job_id)
+    stage = value.root.path / "暂存/转换" / str(staging_job_id(value.record))
     if result is None:
         recorded = {
             path.name
@@ -79,6 +79,11 @@ def output_name(value: Conversion) -> str:
     if path not in (stage / "out", stage / "cleaned"):
         raise nav_input_error("CONVERSION_INGEST", "产物路径越出本作业暂存目录")
     return path.name
+
+
+def staging_relative(value: Conversion) -> str:
+    """导出创建预览、移动与回滚共用的固定产物相对路径。"""
+    return f"暂存/转换/{staging_job_id(value.record)}/{output_name(value)}"
 
 
 def inspect(value: Conversion) -> JsonObject:

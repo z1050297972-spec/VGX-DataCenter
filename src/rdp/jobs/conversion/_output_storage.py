@@ -62,6 +62,19 @@ def locate_root(
     )
 
 
+def staging_job_id(record: JobRecord) -> int:
+    """G2 复验沿用原暂存编号；路径定位与产物归属核对使用同一个编号。"""
+    if record.type_name == "agibot_g2_task":
+        owner = record.parameters.get("reuse_staging_from")
+        if owner is not None:
+            if type(owner) is not int or not 0 < owner < record.job_id:
+                raise JobInputError(
+                    invalid_field("reuse_staging_from", "有效的原暂存作业编号").diagnostics
+                )
+            return owner
+    return record.job_id
+
+
 def record_root(
     roots: tuple[StorageRootConfig, ...], record: JobRecord, *, allow_default: bool = False
 ) -> StorageRootConfig:
@@ -74,7 +87,7 @@ def record_root(
         return select_root(roots, None)
     return locate_root(
         roots,
-        record.job_id,
+        staging_job_id(record),
         name,
         record.artifacts,
         result.output_path if result is not None else None,

@@ -42,6 +42,25 @@ def diagnostic(actual: str, category: DiagnosticCategory = DiagnosticCategory.IN
     )
 
 
+STORAGE_READ_RULE = "g2.storage_read"
+
+
+def storage_diagnostic(actual: str) -> Diagnostic:
+    """把存储读失败和源材料不符区分开，不要求用户重跑清洗。"""
+    return Diagnostic(
+        level=DiagnosticLevel.ERROR,
+        category=DiagnosticCategory.EXTERNAL,
+        stage="G2 产物检查",
+        source="平台",
+        objects=(),
+        rule=STORAGE_READ_RULE,
+        actual=f"NAS 读取失败：{actual}",
+        expected="已清洗产物可读",
+        consequence="停止本次入库，保留已有暂存",
+        next_step="核对 NAS 挂载和访问权限后复验暂存",
+    )
+
+
 @contextmanager
 def directory(path: Path) -> Generator[int]:
     """打开已核对归属的目录；扫描的下层仍相对描述符打开。"""

@@ -12,10 +12,22 @@ from sqlalchemy.orm import Session
 
 from rdp.accounts.types import Role
 from rdp.infra.db.connection import session_scope
-from rdp.infra.diagnostics import ConflictError, DefectError, DiagnosticCategory, InputError
+from rdp.infra.diagnostics import (
+    ConflictError,
+    DefectError,
+    DiagnosticCategory,
+    ExternalError,
+    InputError,
+)
 from rdp.jobs.agibot_g2 import _freeze, _runtime, _scope, _store
 from rdp.jobs.agibot_g2._inputs import snapshot
-from rdp.jobs.agibot_g2._io import diagnostic, metadata, reader, warm_directory_tree
+from rdp.jobs.agibot_g2._io import (
+    diagnostic,
+    metadata,
+    reader,
+    storage_diagnostic,
+    warm_directory_tree,
+)
 from rdp.jobs.agibot_g2._plans import comparison_plan
 from rdp.jobs.agibot_g2._stage import Stage, managed
 from rdp.jobs.agibot_g2.evidence import FrozenEvidence, Workspace
@@ -220,18 +232,85 @@ def _run(
     revalidate(frozen, params, deps, work, task_key=params.task_key)
     (task,) = (t for t in frozen.report.tasks if t.task_key == params.task_key and t.executable)
     value = _ingest_read.conversion(nav, ctx.job_id)
-    slot = value.root.path / "暂存/转换" / str(ctx.job_id)
+    output = value.root.path / _ingest_read.staging_relative(value)
+    slot = output.parent
     if slot.resolve() != slot or any(
         slot.is_relative_to(r) or r.is_relative_to(slot) for r in work.readonly_roots
     ):
         raise InputError((diagnostic("执行暂存不独立"),))
-    output = slot / "out"
+    if output.is_symlink():
+        raise InputError((diagnostic("输出暂存不能是软链接"),))
     with managed(ctx):
-        _clean(task, frozen, work, slot)
-        checks = validate_task_output(task, output, frozen, tool_verified=True)
+        if params.reuse_staging_from is None:
+            _clean(task, frozen, work, slot)
+            checks = validate_task_output(task, output, frozen, tool_verified=True)
+        else:
+            previous = _ingest_read.conversion(nav, params.reuse_staging_from)
+            checks = recheck_staged_output(ctx, frozen, task, previous, output)
     ctx.reporter.tool_exit(0)
     ctx.reporter.artifact(str(output))
     _finish(ctx, nav, value, (frozen, task), checks)
+
+
+def recheck_staged_output(
+    context: ExecutionContext,
+    frozen: FrozenEvidence,
+    task: TaskPlan,
+    previous: _ingest_read.Conversion,
+    output: Path,
+) -> tuple[tuple[str, CheckReport], ...]:
+    """复验原作业已清洗的输出，合格后交给新作业原有的入库收尾。
+
+    Args:
+        context: 已通过当前单任务授权与源快照重验的受管 worker 作业上下文。
+        frozen: 服务端冻结的报告及真实源证据。
+        task: 该报告中唯一对应的可执行任务，包含完整的子集、保留帧及深度策略。
+        previous: 从审计关联和服务端作业记录加载的原暂存所有者，同任务、同报告、同存储根。
+        output: 从本作业授权引用解析出的原 out 绝对路径，不是用户传入的路径。
+
+    Returns:
+        现有 v2.1 四层检查对各子集的结论，按任务计划顺序返回，非空；
+        有警告仍走原人工确认，不通过不交付入库。
+
+    Raises:
+        ConflictError: 产物归属不符或原暂存不再存在。
+        InputError: 缺少子集或内容与冻结计划不符。
+        ExternalError: 权限、挂载或其他 I/O 失败导致无法复验，保留原异常与路径。
+
+    Side Effects:
+        只读复验旧产物，逐子集沿用现有比较和四层检查，不假定日志代表完成。
+        不执行 clean、标注重写或统计修复，不增加内容哈希或媒体副本。复验不移动目录；
+        仅现有入库作业在最终发布时移动一次。复验期间不得与暂存清理并发。
+
+    Time Semantics:
+        复验只运行一次，沿用受管取消和期限，不在数据库写事务中读 NAS。
+    """
+    original = previous.record
+    if (
+        original.type_name != _store.TASK
+        or original.parameters.get("digest") != frozen.report.digest
+        or original.parameters.get("task_key") != task.task_key
+        or original.parameters.get("preview_id") != int(frozen.report.preview_id)
+        or output != previous.root.path / "暂存/转换" / str(original.job_id) / "out"
+    ):
+        raise ConflictError(
+            (diagnostic("暂存不属于同一份冻结报告的同一任务", DiagnosticCategory.CONFLICT),)
+        )
+    context.reporter.check_cancelled()
+    try:
+        output.stat()
+        return validate_task_output(task, output, frozen, tool_verified=True)
+    except FileNotFoundError as error:
+        raise ConflictError(
+            (
+                diagnostic(
+                    f"原暂存或其必要文件不存在：{error.filename or output}",
+                    DiagnosticCategory.CONFLICT,
+                ),
+            )
+        ) from error
+    except OSError as error:
+        raise ExternalError((storage_diagnostic(str(error)),)) from error
 
 
 def _finish(
@@ -255,7 +334,7 @@ def _finish(
         target_subdir=target_subdir,
         automatic=True,
     )
-    output = value.root.path / "暂存/转换" / str(ctx.job_id) / "out"
+    output = value.root.path / _ingest_read.staging_relative(value)
     report = _overall(checks)
     facts = _facts(frozen, task, output, report)
     facts["checked_at"] = ctx.clock.now().strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -311,7 +390,7 @@ def prepare_ingest(
     preview: NavPreview,
 ) -> NavPreview:
     """写入前复验内容；同批其他任务先入库时仅重新分配导航编号，所有业务条件仍绑定原计划。"""
-    output = value.root.path / "暂存/转换" / str(value.record.job_id) / "out"
+    output = value.root.path / _ingest_read.staging_relative(value)
     version = preview.parameters.get("output_digest_version", 1)
     if (
         type(version) is not int

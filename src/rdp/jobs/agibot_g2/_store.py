@@ -21,7 +21,9 @@ from rdp.jobs.conversion.ingest_models import APPLY_TYPE
 from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.errors import JobInputError, JobNotFoundError
 from rdp.jobs.models import JobRow
+from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.records import find_job
+from rdp.jobs.types import JobRecord, JobState
 
 PREVIEW = "agibot_g2_preview"
 EDIT = "agibot_g2_edit"
@@ -159,6 +161,22 @@ def blocked(t: TaskPlan) -> TaskResult:
     )
 
 
+def recheckable(job: JobRecord) -> bool:
+    """仅允许重新检查已经启动、失败或中断的 G2 任务，不在 Web 访问存储。"""
+    return (
+        job.type_name == TASK
+        and job.started_at is not None
+        and (
+            job.state is JobState.INTERRUPTED
+            or (
+                job.state is JobState.COMPLETED
+                and job.summary is not None
+                and job.summary.outcome is JobOutcome.FAILED
+            )
+        )
+    )
+
+
 def _result(
     session: Session, item: CleaningPreviewRow, t: TaskPlan, identifier: int
 ) -> TaskResult | None:
@@ -185,8 +203,9 @@ def _result(
     ):
         return base.model_copy(
             update={
+                "recheck_job_id": str(identifier) if recheckable(check) else None,
                 "diagnostics": tuple(d for g in check.diagnostics for d in g.samples)
-                or (diagnostic("任务检查失败"),)
+                or (diagnostic("任务检查失败"),),
             }
         )
     saved = item.report.get("dataset-" + str(identifier))

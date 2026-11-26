@@ -9583,7 +9583,7 @@
       },
       "TaskResult": {
         "additionalProperties": false,
-        "description": "执行状态与每个子集的四层检查证据，不反写已冻结的计划。\n\nAttributes:\n    task_key: 冻结计划中的原任务身份。\n    status: 预览阻断、执行失败、等待入库警告确认或已入库。\n    checks: 原子集相对目录与其结构/计数/视频/内容结论。\n    ingest_preview_id: 指向该任务独立入库检查/警告确认的十进制作业号；未检查为空。\n    dataset_id: 成功新建的数据集身份；非入库态为空。\n    diagnostics: 失败或警告的分级原因。",
+        "description": "执行状态与每个子集的四层检查证据，不反写已冻结的计划。\n\nAttributes:\n    task_key: 冻结计划中的原任务身份。\n    status: 预览阻断、执行失败、等待入库警告确认或已入库。\n    checks: 原子集相对目录与其结构/计数/视频/内容结论。\n    ingest_preview_id: 指向该任务独立入库检查/警告确认的十进制作业号；未检查为空。\n    dataset_id: 成功新建的数据集身份；非入库态为空。\n    recheck_job_id: 允许管理员尝试复验的失败或中断作业号；不代表暂存仍在。\n    diagnostics: 失败或警告的分级原因。",
         "properties": {
           "checks": {
             "items": {
@@ -9630,6 +9630,17 @@
               }
             ],
             "title": "Ingest Preview Id"
+          },
+          "recheck_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recheck Job Id"
           },
           "status": {
             "enum": [
@@ -13824,6 +13835,146 @@
           }
         ],
         "summary": "Read Sheet",
+        "tags": [
+          "agibot-workflows"
+        ]
+      }
+    },
+    "/api/agibot-workflows/tasks/{job_id}/recheck": {
+      "post": {
+        "description": "为单个失败 G2 任务提交原暂存的复验。\n\nArgs:\n    job_id: 失败作业的正整数编号文本，不接受文件路径。\n    context: 管理员身份、审计及作业服务。\n    query: 空查询，不允许覆盖输出、范围或深度。\n\nReturns:\n    新排队作业，关联原作业；返回不表示已入库。\n\nRaises:\n    AuthorizationError: 当前身份无管理员权限。\n    JobNotFoundError: 原作业或冻结报告不存在。\n    ConflictError: 原作业不再是当前失败任务或暂存正等待删除。\n\nSide Effects:\n    在同一事务换发任务授权并入队，不在 Web 中访问存储根。\n\nTime Semantics:\n    作业排队即返回，不等待复验。",
+        "operationId": "submit_task_recheck_api_agibot_workflows_tasks__job_id__recheck_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "maxLength": 19,
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Submit Task Recheck",
         "tags": [
           "agibot-workflows"
         ]

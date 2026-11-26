@@ -66,6 +66,11 @@ def related(session: Session, identifier: int) -> tuple[JobRow, ...]:
         JobRow.type_name == CHECK_TYPE,
         JobRow.parameters["conversion_job_id"].as_integer() == identifier,
     )
+    # 恢复用的还是原目录；恢复和后继入库都应被删除作业视为该目录正在使用。
+    rechecks = select(JobRow.job_id).where(
+        JobRow.type_name == "agibot_g2_task",
+        JobRow.parameters["reuse_staging_from"].as_integer() == identifier,
+    )
     return tuple(
         session.scalars(
             select(JobRow)
@@ -76,8 +81,12 @@ def related(session: Session, identifier: int) -> tuple[JobRow, ...]:
                 )
                 | (
                     (JobRow.type_name == APPLY_TYPE)
-                    & JobRow.parameters["preview_job_id"].as_integer().in_(previews)
+                    & (
+                        JobRow.parameters["preview_job_id"].as_integer().in_(previews)
+                        | JobRow.parameters["preview_job_id"].as_integer().in_(rechecks)
+                    )
                 )
+                | JobRow.job_id.in_(rechecks)
             )
             .order_by(JobRow.job_id)
         )

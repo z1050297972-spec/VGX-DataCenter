@@ -20,12 +20,13 @@ from rdp.infra.diagnostics import (
     InputError,
 )
 from rdp.jobs.agibot_g2._inputs import recheck_group, snapshot
-from rdp.jobs.agibot_g2._io import diagnostic, reader
-from rdp.jobs.agibot_g2.adapter import Operation
+from rdp.jobs.agibot_g2._io import diagnostic, reader, storage_diagnostic
+from rdp.jobs.agibot_g2.adapter import STORAGE_READ_PREFIX, Operation
 from rdp.jobs.agibot_g2.evidence import FileStamp, InputGroup, ToolIdentity, Workspace
 from rdp.jobs.conversion._process import run_bounded
 from rdp.jobs.downloads._ingest_receipt import atomic_json
 from rdp.jobs.execution import ExecutionContext
+from rdp.jobs.policy import PROCESS_STDERR_TAIL_MAX_BYTES
 from rdp.jobs.processes import ToolCommand, run_external_process
 
 _ACTIVE: ContextVar[ExecutionContext | None] = ContextVar("g2_worker_context", default=None)
@@ -62,15 +63,31 @@ class Stage:
             request.write_text(json.dumps(body))
             cmd = self.command(op, request)
             if ctx := _ACTIVE.get():
-                run_external_process(cmd, ctx.reporter, ctx.log, ctx.clock)
+                try:
+                    run_external_process(cmd, ctx.reporter, ctx.log, ctx.clock)
+                except ExternalError as error:
+                    if op in ("compare", "statistics"):
+                        tail = next(
+                            (
+                                o.value
+                                for o in error.diagnostics[0].objects
+                                if o.key == "stderr_tail"
+                            ),
+                            "",
+                        )
+                        if detail := _read_failure(tail):
+                            raise ExternalError((detail,)) from error
+                    raise
                 return
             _, err, rc = run_bounded(cmd.argv, timeout_s=cmd.timeout_s)
             if rc:
+                tail = err[-PROCESS_STDERR_TAIL_MAX_BYTES:].decode(errors="replace")
+                detail = _read_failure(tail) if op in ("compare", "statistics") else None
                 raise ExternalError(
                     (
-                        diagnostic(
-                            f"{op} 退出码 {rc}：{err[-1000:].decode(errors='replace')}",
-                            DiagnosticCategory.EXTERNAL,
+                        detail
+                        or diagnostic(
+                            f"{op} 退出码 {rc}：{tail[-1000:]}", DiagnosticCategory.EXTERNAL
                         ),
                     )
                 )
@@ -90,6 +107,14 @@ class Stage:
             path.is_relative_to(r) for r in (root, *self.work.readonly_roots)
         ):
             raise InputError((diagnostic("输入不在受管边界"),))
+
+
+def _read_failure(tail: str) -> Diagnostic | None:
+    """只识别适配器固定尾行，不将一般的工具校验失败当作存储权限问题。"""
+    last = tail.rstrip().rsplit("\n", 1)[-1]
+    if last.startswith(STORAGE_READ_PREFIX) and (detail := last[len(STORAGE_READ_PREFIX) :]):
+        return storage_diagnostic(detail)
+    return None
 
 
 def _conflict(text: str) -> ConflictError:

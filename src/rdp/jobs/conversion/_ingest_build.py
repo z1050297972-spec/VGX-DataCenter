@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import cast
 
-from rdp.jobs.conversion._ingest_read import Conversion, output_name
+from rdp.jobs.conversion._ingest_read import Conversion, staging_relative
 from rdp.jobs.conversion._output_storage import default_dataset_name
 from rdp.jobs.conversion.check_models import CheckReport
 from rdp.jobs.conversion.ingest_models import ConversionIngestParameters
@@ -125,7 +125,7 @@ def build(
     probe = access(
         "probe",
         value.root,
-        f"暂存/转换/{value.record.job_id}/{output_name(value)}",
+        staging_relative(value),
         target,
         deps.paths.root,
     )
@@ -138,7 +138,7 @@ def build(
         probe = access(
             "probe",
             value.root,
-            f"暂存/转换/{value.record.job_id}/{output_name(value)}",
+            staging_relative(value),
             target,
             deps.paths.root,
         )
@@ -211,7 +211,7 @@ def _creation(
             "check": facts["report"],
             "move": {
                 "storage_root": value.root.name,
-                "stage": f"暂存/转换/{value.record.job_id}/{output_name(value)}",
+                "stage": staging_relative(value),
                 "target": target,
                 "dev": facts["dev"],
                 "ino": facts["ino"],

@@ -15,6 +15,7 @@ from rdp.accounts.types import Role
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError
 from rdp.jobs.conversion import _ingest_build, _ingest_read
+from rdp.jobs.conversion._output_storage import staging_job_id
 from rdp.jobs.conversion.check_models import CheckReport, IngestCheckResult
 from rdp.jobs.conversion.ingest_models import APPLY_TYPE, CHECK_TYPE, ConversionIngestParameters
 from rdp.jobs.datasets.types import JsonObject
@@ -163,7 +164,7 @@ def _apply_plan(
     check_root(value.root, deps.rescan.storage, context.reporter.check_cancelled)
     move = cast(JsonObject, preview.parameters["move"])
     stage, target = str(move["stage"]), str(move["target"])
-    expected_stage = f"暂存/转换/{value.record.job_id}/{_ingest_read.output_name(value)}"
+    expected_stage = _ingest_read.staging_relative(value)
     if move["storage_root"] != value.root.name or stage != expected_stage:
         raise nav_input_error("CONVERSION_INGEST", "预览位置与转换实际存储根不一致，请重新预览")
     facts = access("probe", value.root, stage, target, deps.paths.root)
@@ -226,7 +227,7 @@ def _cleanup_intermediate(deps: NavWriteDependencies, value: _ingest_read.Conver
     if kind not in ("convert_agibot_workflow_task", "agibot_g2_task"):
         # 非 AgiBot 托管转换（如 MCAP 清洗入库）保留原暂存目录，不破坏既有契约。
         return
-    _remove_staging_dir(value.root.path, "暂存/转换", str(value.record.job_id))
+    _remove_staging_dir(value.root.path, "暂存/转换", str(staging_job_id(value.record)))
     if kind == "convert_agibot_workflow_task":
         from rdp.jobs.agibot_workflow import _record
         from rdp.jobs.agibot_workflow.tasks import task_status

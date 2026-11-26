@@ -17,6 +17,7 @@ from rdp.api.database import get_read_session
 from rdp.api.job_schemas import JobResponse
 from rdp.api.jobs import JobContext
 from rdp.jobs.agibot_g2 import _store
+from rdp.jobs.agibot_g2._recovery import submit_recheck
 from rdp.jobs.agibot_g2.report import (
     Confirmation,
     Digest,
@@ -213,6 +214,40 @@ def _submit(context: JobContext, kind: str, params: dict[str, object]) -> JobRes
     account = identity(context.account)
     record = context.service.submit(
         JobRequest(account, context.account.now, context.account.audit), kind, params
+    )
+    return response(record, role=account.account.role)
+
+
+@router.post("/tasks/{job_id}/recheck", status_code=201, dependencies=[Depends(get_admin_context)])
+def submit_task_recheck(
+    job_id: AccountId, context: JobContext, query: Annotated[NoOverrides, Query()]
+) -> JobResponse:
+    """为单个失败 G2 任务提交原暂存的复验。
+
+    Args:
+        job_id: 失败作业的正整数编号文本，不接受文件路径。
+        context: 管理员身份、审计及作业服务。
+        query: 空查询，不允许覆盖输出、范围或深度。
+
+    Returns:
+        新排队作业，关联原作业；返回不表示已入库。
+
+    Raises:
+        AuthorizationError: 当前身份无管理员权限。
+        JobNotFoundError: 原作业或冻结报告不存在。
+        ConflictError: 原作业不再是当前失败任务或暂存正等待删除。
+
+    Side Effects:
+        在同一事务换发任务授权并入队，不在 Web 中访问存储根。
+
+    Time Semantics:
+        作业排队即返回，不等待复验。
+    """
+    account = identity(context.account)
+    record = submit_recheck(
+        context.service,
+        JobRequest(account, context.account.now, context.account.audit),
+        int(job_id),
     )
     return response(record, role=account.account.role)
 

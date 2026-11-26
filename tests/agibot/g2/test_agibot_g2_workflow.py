@@ -1278,7 +1278,7 @@ def _make_compare_fixture(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def test_compare_short_circuits_same_inode_and_retries_eacces(tmp_path: Path) -> None:
-    """验证契约：_compare.compare 在真实工具解释器内对同 inode 跳过哈希，遇 EACCES 刷新目录后恢复。"""
+    """验证同 inode 不读视频，瞬时 EACCES 可恢复；持续拒绝须由适配器报告确切文件。"""
     import subprocess
 
     from rdp.jobs.agibot_g2 import _compare
@@ -1287,7 +1287,7 @@ def test_compare_short_circuits_same_inode_and_retries_eacces(tmp_path: Path) ->
     compare_file = Path(_compare.__file__).resolve()
     script = "\n".join(
         [
-            "import errno, runpy",
+            "import errno, json, os, runpy, time",
             "from pathlib import Path",
             f"mod = runpy.run_path({str(compare_file)!r})",
             "ns = mod['compare'].__globals__",
@@ -1313,6 +1313,20 @@ def test_compare_short_circuits_same_inode_and_retries_eacces(tmp_path: Path) ->
             "'episodes': [{'source_episode': 0, 'before': 2, 'ranges': [[0, 2]]}]}",
             "mod['compare'](body, repair=False)",
             "assert state['refreshed'] is True",
+            f"target = Path({str(dst / 'meta/cleaning_provenance.json')!r})",
+            f"os.chdir({str(tmp_path)!r})",
+            "request = Path.cwd() / 'request.json'",
+            "request.write_text(json.dumps(body))",
+            "delays = []",
+            "time.sleep = delays.append",
+            "def denied(self):",
+            "    if self == target:",
+            "        raise PermissionError(errno.EACCES, '持续拒绝')",
+            "    return real_read(self)",
+            "Path.read_bytes = denied",
+            f"adapter = runpy.run_path({str(compare_file.with_name('adapter.py'))!r})",
+            "assert adapter['run_operation']('compare', request) == 1",
+            "assert delays == [0.05, 0.2, 0.5, 1.5, 3.5, 5.0]",
         ]
     )
     result = subprocess.run(  # noqa: S603 # 理由：仅在已登记工具解释器内运行测试脚本。
@@ -1322,6 +1336,10 @@ def test_compare_short_circuits_same_inode_and_retries_eacces(tmp_path: Path) ->
         check=False,
     )
     assert result.returncode == 0, result.stderr
+    assert (
+        f"G2_STORAGE_READ: [Errno 13] 持续拒绝: {str(dst / 'meta/cleaning_provenance.json')!r}"
+        in (result.stderr)
+    )
 
 
 def test_verify_preserves_shared_sheet_budget_across_parallel_and_scoped_runs(

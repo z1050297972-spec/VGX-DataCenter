@@ -714,6 +714,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agibot-workflows/tasks/{job_id}/recheck": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Task Recheck
+         * @description 为单个失败 G2 任务提交原暂存的复验。
+         *
+         *     Args:
+         *         job_id: 失败作业的正整数编号文本，不接受文件路径。
+         *         context: 管理员身份、审计及作业服务。
+         *         query: 空查询，不允许覆盖输出、范围或深度。
+         *
+         *     Returns:
+         *         新排队作业，关联原作业；返回不表示已入库。
+         *
+         *     Raises:
+         *         AuthorizationError: 当前身份无管理员权限。
+         *         JobNotFoundError: 原作业或冻结报告不存在。
+         *         ConflictError: 原作业不再是当前失败任务或暂存正等待删除。
+         *
+         *     Side Effects:
+         *         在同一事务换发任务授权并入队，不在 Web 中访问存储根。
+         *
+         *     Time Semantics:
+         *         作业排队即返回，不等待复验。
+         */
+        post: operations["submit_task_recheck_api_agibot_workflows_tasks__job_id__recheck_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agibot-workflows/{preview_job_id}/confirm": {
         parameters: {
             query?: never;
@@ -9332,6 +9371,7 @@ export interface components {
          *         checks: 原子集相对目录与其结构/计数/视频/内容结论。
          *         ingest_preview_id: 指向该任务独立入库检查/警告确认的十进制作业号；未检查为空。
          *         dataset_id: 成功新建的数据集身份；非入库态为空。
+         *         recheck_job_id: 允许管理员尝试复验的失败或中断作业号；不代表暂存仍在。
          *         diagnostics: 失败或警告的分级原因。
          */
         TaskResult: {
@@ -9346,6 +9386,8 @@ export interface components {
             diagnostics: components["schemas"]["Diagnostic"][];
             /** Ingest Preview Id */
             ingest_preview_id: string | null;
+            /** Recheck Job Id */
+            recheck_job_id?: string | null;
             /**
              * Status
              * @enum {string}
@@ -11946,6 +11988,118 @@ export interface operations {
                 };
                 content: {
                     "image/png": string;
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    submit_task_recheck_api_agibot_workflows_tasks__job_id__recheck_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
                 };
             };
             /** @description Bad Request */

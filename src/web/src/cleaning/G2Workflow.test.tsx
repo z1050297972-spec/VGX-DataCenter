@@ -102,6 +102,7 @@ function datasetResponse(path: string, mode: Mode) {
   return undefined;
 }
 function workflowResponse(path: string, mode: Mode) {
+  if (path === `${base}/tasks/78/recheck`) return respond({ ...job, job_id: "89" }, 201);
   if (path === "/api/jobs/conversion-ingest") return respond({ ...job, job_id: "88" }, 201);
   if (path.endsWith("/datasets/dataset-14/previews")) return respond({ ...job, job_id: "71" }, 201);
   if (["/api/jobs/71", "/api/jobs/72"].includes(path))
@@ -127,6 +128,7 @@ const taskResults = ["blocked", "failed", "awaiting_warning", "ingested"].map((s
   checks: [],
   diagnostics: [],
   ingest_preview_id: status === "awaiting_warning" ? "79" : null,
+  recheck_job_id: status === "failed" ? "78" : null,
   dataset_id: null,
 }));
 function mount(mode: Mode = "ready", override?: (path: string) => Promise<Response> | undefined) {
@@ -266,6 +268,27 @@ it("G11/G12：确认只发摘要，独立显示任务的四种结果", async () 
     expect(await page.requests.find((r) => r.url.endsWith("/conversion-ingest"))?.json()).toEqual({
       preview_job_id: "79",
     });
+  } finally {
+    page.close();
+  }
+});
+
+it("只复验失败任务的已有暂存，并链接到新作业", async () => {
+  const page = mount();
+  try {
+    await start();
+    await screen.findByText("task_1 → 搬运");
+    fireEvent.click(screen.getByRole("button", { name: "确认整份报告" }));
+    fireEvent.click(await screen.findByRole("button", { name: "复验已有暂存并入库" }));
+    expect(await screen.findByRole("link", { name: "查看复验作业" })).toHaveProperty(
+      "pathname",
+      "/jobs/89",
+    );
+    const calls = page.requests.filter((r) => r.url.endsWith("/recheck"));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[0]?.body).toBeNull();
+    expect(page.requests.some((r) => r.url.endsWith("/conversion-ingest"))).toBe(false);
   } finally {
     page.close();
   }
