@@ -1,4 +1,4 @@
-// 抽屉从数据库记录恢复作业关系，报告始终由服务端按当前预览号与编辑终态重取。
+// 打开抽屉时从数据库恢复批次；执行阶段先显示任务结果，完整冻结报告由用户按需读取。
 import { useState, type ReactElement, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -21,6 +21,8 @@ type Report = components["schemas"]["FrozenReport"];
 type Latest = components["schemas"]["G2Latest"];
 type Edit = components["schemas"]["G2EpisodeIntervalEdit"];
 type Options = components["schemas"]["PreviewOptions"];
+// 已有可操作结果时每五个进度周期刷新一次，提交复验后仍立即失效重取。
+const RESULT_REFRESH_INTERVAL_MS = 5 * JOB_POLL_INTERVAL_MS;
 const empty: Latest = {
   preview_id: null,
   edit_id: null,
@@ -290,27 +292,13 @@ function Review({
   );
 }
 
+// 跟踪作业与轻量结果；已执行批次仅在用户明确查看时加载完整投影。
 function useReport(ids: Latest) {
   const client = useAccountClient();
   const preview = useStatus(ids.preview_id),
     edit = useStatus(ids.edit_id),
     confirm = useStatus(ids.confirmation_id);
   const id = ids.preview_id ?? "";
-  const report = useQuery<Report>({
-    queryKey: ["g2-report", id, ids.edit_id, ended(edit.data)],
-    enabled: succeeded(preview.data),
-    placeholderData: (old) => (old?.preview_id === id ? old : undefined),
-    queryFn: async ({ signal }) =>
-      required(
-        (
-          await client.GET("/api/agibot-workflows/previews/{preview_id}", {
-            params: { path: { preview_id: id } },
-            signal,
-          })
-        ).data,
-      ) as Report,
-    retry: false,
-  });
   const execution = useQuery({
     queryKey: ["g2-execution", ids.confirmation_id],
     enabled: !ids.execution_id && succeeded(confirm.data),
@@ -323,6 +311,24 @@ function useReport(ids: Latest) {
       ).data ?? null,
   });
   const executionId = ids.execution_id ?? execution.data ?? null;
+  const [requestedExecution, setRequestedExecution] = useState<string | null>(null);
+  const loadReport = !executionId || requestedExecution === executionId;
+  const report = useQuery<Report>({
+    queryKey: ["g2-report", id, ids.edit_id, ended(edit.data)],
+    enabled: loadReport && succeeded(preview.data),
+    gcTime: 0,
+    placeholderData: (old) => (old?.preview_id === id ? old : undefined),
+    queryFn: async ({ signal }) =>
+      required(
+        (
+          await client.GET("/api/agibot-workflows/previews/{preview_id}", {
+            params: { path: { preview_id: id } },
+            signal,
+          })
+        ).data,
+      ) as Report,
+    retry: false,
+  });
   const results = useQuery({
     queryKey: ["g2-results", executionId],
     enabled: !!executionId,
@@ -335,9 +341,33 @@ function useReport(ids: Latest) {
           })
         ).data,
       ),
-    refetchInterval: JOB_POLL_INTERVAL_MS,
+    refetchInterval: ({ state }) => {
+      const tasks = state.data;
+      if (!tasks?.length && !state.error) return JOB_POLL_INTERVAL_MS;
+      // 结果接口省略执行中的任务；仅当已知冻结任务总数且全部结束时才能停止。
+      if (
+        tasks &&
+        tasks.length === report.data?.tasks.length &&
+        tasks.every((task) => task.status === "ingested" || task.status === "blocked")
+      )
+        return false;
+      return RESULT_REFRESH_INTERVAL_MS;
+    },
   });
-  return { preview, edit, confirm, report, execution, executionId, results };
+  return {
+    preview,
+    edit,
+    confirm,
+    report,
+    execution,
+    executionId,
+    results,
+    revision: loadReport ? report.data : undefined,
+    taskResults: results.data ?? [],
+    showReport: () => {
+      setRequestedExecution(executionId);
+    },
+  };
 }
 function busyConfirmation(id: string | null, job?: Job) {
   return !!id && (!ended(job) || succeeded(job));
@@ -352,7 +382,7 @@ interface Props {
  * @returns 抽屉入口、范围选择、按原集折叠的报告与逐任务实际状态。
  * @throws 无；读取或提交失败时展示平台诊断。
  * @sideEffects 从 API 恢复当前作业与报告，提交预览或区间编辑，按当前摘要查看六路图和确认。
- * @timeSemantics 按平台作业轮询周期刷新；编辑未保存或正在重新冻结时禁确认。
+ * @timeSemantics 打开时恢复最新批次；等待结果时每秒刷新，已有结果后每五秒刷新，关闭即停止。
  */
 export function G2Workflow(props: Props): ReactElement {
   const dataset = props.detail.entry.dataset_id ?? "";
@@ -362,7 +392,10 @@ export function G2Workflow(props: Props): ReactElement {
   const key = ["g2-latest", dataset];
   const latest = useQuery({
     queryKey: key,
-    enabled: !!dataset,
+    enabled: open && !!dataset,
+    // 每次打开先恢复本批身份；用户编辑区间期间，切换窗口或网络不能卸载表单。
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     queryFn: async ({ signal }) =>
       required(
         (
@@ -382,7 +415,6 @@ export function G2Workflow(props: Props): ReactElement {
       <Button
         onClick={() => {
           setOpen(true);
-          void latest.refetch();
         }}
       >
         World 2026 清洗与转换
@@ -396,7 +428,14 @@ export function G2Workflow(props: Props): ReactElement {
         }}
       >
         {latest.error && <DiagnosticCard failure={toFailureView(latest.error)} />}
-        <WorkflowBody key={dataset} dataset={dataset} ids={latest.data ?? empty} update={update} />
+        {open && !latest.isFetching && (
+          <WorkflowBody
+            key={dataset}
+            dataset={dataset}
+            ids={latest.data ?? empty}
+            update={update}
+          />
+        )}
       </Drawer>
     </>
   );
@@ -411,7 +450,7 @@ function ProgressList({
   state: ReturnType<typeof useReport>;
   editing: boolean;
 }) {
-  const revision = state.report.data;
+  const { revision } = state;
   return (
     <>
       {ids.preview_id && !revision && (
@@ -500,7 +539,7 @@ function WorkflowBody({
       ),
     onSuccess: (job) => update({ edit_id: job.job_id }),
   });
-  const revision = state.report.data;
+  const { revision } = state;
   const editing = edit.isPending || (!!ids.edit_id && !ended(state.edit.data));
   const locked = [
     editing,
@@ -540,6 +579,13 @@ function WorkflowBody({
         busy={preview.isPending || editing}
       />
       <ProgressList state={state} ids={ids} editing={editing} />
+      {state.executionId && (
+        <TaskResults
+          key={state.executionId}
+          executionId={state.executionId}
+          tasks={state.taskResults}
+        />
+      )}
       {revision ? (
         <Review
           key={revision.digest}
@@ -547,7 +593,7 @@ function WorkflowBody({
           locked={locked}
           destinationReady={destination.ready}
           running={!!state.executionId}
-          results={state.results.data ?? []}
+          results={state.taskResults}
           onEdit={(edits) => {
             edit.mutate({ digest: revision.digest, edits });
           }}
@@ -560,17 +606,19 @@ function WorkflowBody({
           }}
         />
       ) : (
-        <Button disabled>确认整份报告</Button>
+        <Space>
+          <Button disabled>确认整份报告</Button>
+          {state.executionId && (
+            <Button onClick={state.showReport} loading={state.report.isFetching}>
+              查看冻结报告
+            </Button>
+          )}
+        </Space>
       )}
       {confirm.error && <Alert type="warning" title="确认未生效，请重新预览" />}
       {failures.filter(Boolean).map((f, i) => (
         <DiagnosticCard key={i} failure={toFailureView(f)} />
       ))}
-      <TaskResults
-        key={state.executionId}
-        executionId={state.executionId}
-        tasks={state.results.data ?? []}
-      />
     </Space>
   );
 }

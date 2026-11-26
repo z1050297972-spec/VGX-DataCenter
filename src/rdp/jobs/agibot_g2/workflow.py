@@ -15,7 +15,7 @@ from rdp.infra.diagnostics import (
     InputError,
 )
 from rdp.jobs._followups import enqueue_followup
-from rdp.jobs.agibot_g2 import _build, _edit, _freeze, _runtime, _store, _task
+from rdp.jobs.agibot_g2 import _build, _edit, _execution, _freeze, _runtime, _store, _task
 from rdp.jobs.agibot_g2._io import diagnostic
 from rdp.jobs.agibot_g2._stage import managed
 from rdp.jobs.agibot_g2.evidence import FrozenEvidence, Workspace
@@ -30,7 +30,7 @@ from rdp.jobs.agibot_g2.report import (
 from rdp.jobs.agibot_g2.validation import revalidate
 from rdp.jobs.conversion._output_storage import select_root
 from rdp.jobs.conversion.job import ConversionDependencies
-from rdp.jobs.errors import JobCancelledError
+from rdp.jobs.errors import JobCancelledError, JobNotFoundError
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.registry import JobDefinition, StorageUse
@@ -110,9 +110,8 @@ def confirm_report(
     """
     params = _report_job(context)
     with session_scope(deps.engine, read_only=True) as session:
-        item = _store.row(session, params.preview_id)
-        _store.validate(item, intent.digest)
-        value = _store.evidence(item)
+        _store.validate(session, params.preview_id, intent.digest)
+        value = _store.evidence(_store.row(session, params.preview_id))
     _recheck(context, value, deps, intent)
     selected = select_root(deps.roots, intent.output_root)
     if deps.storage is not None:
@@ -123,13 +122,12 @@ def confirm_report(
         )
 
     def authorize(session: Session) -> None:
-        item = _store.row(session, params.preview_id)
-        _store.validate(item, intent.digest)
+        _store.validate(session, params.preview_id, intent.digest)
         executable = _definitions(deps, None)[2]
         record = enqueue_followup(
             session, executable, params.model_dump(mode="json"), context.clock.now()
         )
-        item.report = {**item.report, "confirmation": context.job_id, "execution": record.job_id}
+        _execution.create(session, value.report, context.job_id, record.job_id)
 
     context.save_on_success(authorize)
 
@@ -160,16 +158,24 @@ def execute_confirmed(
         开始先全量重验，再逐任务执行；中断保留证据，以任务入库身份防止恢复时重复发布。
     """
     params = _report_job(context)
-    with session_scope(deps.engine, read_only=True) as session:
-        item = _store.row(session, params.preview_id)
-        if (
-            item.report.get("execution") != context.job_id
-            or item.report.get("children") is not None
-        ):
+
+    def authorized_batch(session: Session, *, seed: bool) -> _execution.ExecutionState:
+        """耗时的实物复核结束后，派发事务内须再次核验同一批次尚未派发。"""
+        try:
+            state = _execution.read(session, params.preview_id, context.job_id, seed=seed)
+        except JobNotFoundError as error:
             raise ConflictError(
                 (diagnostic("执行作业没有对应的整份确认", DiagnosticCategory.CONFLICT),)
+            ) from error
+        if state.children is not None or state.digest != params.digest:
+            raise ConflictError(
+                (diagnostic("批次已派发或报告摘要变化", DiagnosticCategory.CONFLICT),)
             )
-        value = _store.evidence(item)
+        return state
+
+    with session_scope(deps.engine, read_only=True) as session:
+        authorized_batch(session, seed=False)
+        value = _store.evidence(_store.row(session, params.preview_id))
     _recheck(context, value, deps, params)
     blocked = tuple(_store.blocked(t) for t in value.report.tasks if not t.executable)
     definition = _task.definition(deps, ingest)
@@ -177,7 +183,7 @@ def execute_confirmed(
     parent = params.target_dir or "转换"
 
     def dispatch(session: Session) -> None:
-        item = _store.row(session, params.preview_id)
+        state = authorized_batch(session, seed=True)
         children = {}
         for task in value.report.tasks:
             if task.executable:
@@ -192,7 +198,7 @@ def execute_confirmed(
                     session, definition, payload.model_dump(mode="json"), context.clock.now()
                 )
                 children[task.task_key] = record.job_id
-        item.report = {**item.report, "children": children}
+        _execution.save(session, state.model_copy(update={"children": children}))
 
     context.save_on_success(dispatch)
     return blocked
@@ -366,8 +372,8 @@ def edit_intervals(context: ExecutionContext, deps: ConversionDependencies) -> F
     if not isinstance(params, EditJob):
         raise DefectError()
     with session_scope(deps.engine, read_only=True) as session:
+        _store.validate(session, params.preview_id, params.digest)
         item = _store.row(session, params.preview_id)
-        _store.validate(item, params.digest)
         value = _store.evidence(item)
     work = _recheck(context, value, deps, params)
     try:
@@ -381,8 +387,8 @@ def edit_intervals(context: ExecutionContext, deps: ConversionDependencies) -> F
 
     def publish(session: Session) -> None:
         # 成功事务使用 BEGIN IMMEDIATE；同一旧摘要上的并发确认、编辑至多一个获准。
+        _store.validate(session, params.preview_id, params.digest)
         item = _store.row(session, params.preview_id)
-        _store.validate(item, params.digest)
         item.report = {
             **item.report,
             "projection": updated.report.model_dump(mode="json"),

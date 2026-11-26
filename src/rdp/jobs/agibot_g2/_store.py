@@ -6,17 +6,16 @@ import json
 from datetime import datetime
 
 from pydantic import TypeAdapter
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from rdp.infra.db.validation import invalid_field
 from rdp.infra.diagnostics import ConflictError, DiagnosticCategory
-from rdp.jobs.agibot_g2 import _freeze, _scope
+from rdp.jobs.agibot_g2 import _execution, _freeze, _scope
 from rdp.jobs.agibot_g2._io import diagnostic
 from rdp.jobs.agibot_g2.evidence import FrozenEvidence, ToolIdentity
 from rdp.jobs.agibot_g2.report import FrozenReport, G2Latest, G2TaskSummary, TaskPlan, TaskResult
 from rdp.jobs.cleaning.records import CleaningPreviewRow
-from rdp.jobs.conversion.check_models import CheckReport
 from rdp.jobs.conversion.ingest_models import APPLY_TYPE
 from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.errors import JobInputError, JobNotFoundError
@@ -25,17 +24,15 @@ from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.records import find_job
 from rdp.jobs.types import JobRecord, JobState
 
-PREVIEW = "agibot_g2_preview"
+PREVIEW = _execution.PREVIEW
 EDIT = "agibot_g2_edit"
 CONFIRM = "agibot_g2_confirm"
-EXECUTE = "agibot_g2_execute"
+EXECUTE = _execution.EXECUTE
 TASK = "agibot_g2_task"
-PROTOCOL = "agibot2026.verify/v1"
+PROTOCOL = _execution.PROTOCOL
 
 
-def missing() -> JobNotFoundError:
-    """不区分未发布、跨报告访问或编号属于其他作业。"""
-    return JobNotFoundError(invalid_field("preview_id", "当前协议已冻结的报告成员").diagnostics)
+missing = _execution.missing
 
 
 def row(session: Session, identifier: int) -> CleaningPreviewRow:
@@ -60,6 +57,27 @@ def report(item: CleaningPreviewRow) -> FrozenReport:
         ) from error
 
 
+def projection(session: Session, preview_id: int) -> FrozenReport:
+    """显式查看或确认报告时只读取公开投影，仍用完整冻结模型严格核验。"""
+    value = session.execute(
+        select(func.json_extract(CleaningPreviewRow.report, "$.projection"))
+        .join(JobRow, JobRow.job_id == CleaningPreviewRow.job_id)
+        .where(
+            CleaningPreviewRow.job_id == preview_id,
+            JobRow.type_name == PREVIEW,
+            func.json_extract(CleaningPreviewRow.report, "$.protocol") == PROTOCOL,
+        )
+    ).one_or_none()
+    if value is None:
+        raise missing()
+    try:
+        return FrozenReport.model_validate_json(value[0])
+    except ValueError as error:
+        raise ConflictError(
+            (diagnostic("报告投影失效，请重新预览", DiagnosticCategory.CONFLICT),)
+        ) from error
+
+
 def evidence(item: CleaningPreviewRow) -> FrozenEvidence:
     """页面投影、服务端执行信封和真实作业编号必须属于同一冻结操作。"""
     try:
@@ -73,32 +91,51 @@ def evidence(item: CleaningPreviewRow) -> FrozenEvidence:
     return value
 
 
-def validate(item: CleaningPreviewRow, digest: str) -> None:
+def validate(session: Session, preview_id: int, digest: str) -> None:
     """整份报告有可执行任务且尚未生效才允许确认。"""
     from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, DiagnosticLevel
 
-    view = report(item)
-    if view.digest != digest or any(
-        item.report.get(k) is not None for k in ("confirmation", "execution")
-    ):
-        raise ConflictError(
-            (
-                Diagnostic(
-                    level=DiagnosticLevel.ERROR,
-                    category=DiagnosticCategory.CONFLICT,
-                    stage="确认 G2 报告",
-                    source="平台",
-                    objects=(),
-                    rule="g2.confirm",
-                    actual="摘要变化或已确认",
-                    expected="尚未确认的原报告",
-                    consequence="拒绝执行",
-                    next_step="重新预览",
-                ),
-            )
+    if session.scalar(select(JobRow.type_name).where(JobRow.job_id == preview_id)) != PREVIEW:
+        raise missing()
+    authorized = _execution.authorized(session, preview_id)
+    if authorized is None:
+        header = session.scalar(
+            select(
+                func.json_extract(
+                    CleaningPreviewRow.report,
+                    "$.protocol",
+                    "$.projection.digest",
+                    "$.confirmation",
+                    "$.execution",
+                )
+            ).where(CleaningPreviewRow.job_id == preview_id)
         )
-    if not any(t.executable for t in view.tasks):
-        raise JobInputError(invalid_field("preview_id", "至少一个可执行任务").diagnostics)
+        if header is None:
+            raise missing()
+        protocol, current, confirmation, execution = json.loads(header)
+        if protocol != PROTOCOL:
+            raise missing()
+        if current == digest and confirmation is None and execution is None:
+            view = projection(session, preview_id)
+            if not any(task.executable for task in view.tasks):
+                raise JobInputError(invalid_field("preview_id", "至少一个可执行任务").diagnostics)
+            return
+    raise ConflictError(
+        (
+            Diagnostic(
+                level=DiagnosticLevel.ERROR,
+                category=DiagnosticCategory.CONFLICT,
+                stage="确认 G2 报告",
+                source="平台",
+                objects=(),
+                rule="g2.confirm",
+                actual="摘要变化或已确认",
+                expected="尚未确认的原报告",
+                consequence="拒绝执行",
+                next_step="重新预览",
+            ),
+        )
+    )
 
 
 def sheet(item: CleaningPreviewRow, digest: str, identifier: str) -> bytes:
@@ -129,27 +166,20 @@ def results(session: Session, job_id: int) -> tuple[TaskResult, ...]:
     job = find_job(session, job_id)
     if job.type_name != EXECUTE:
         raise missing()
-    item = row(session, int(str(job.parameters["preview_id"])))
-    if item.report.get("execution") != job_id:
-        raise missing()
+    state = _execution.read(session, int(str(job.parameters["preview_id"])), job_id)
     tasks: list[TaskResult] = []
-    ids = children(item)
-    for t in report(item).tasks:
-        if not t.executable:
-            tasks.append(blocked(t))
-        elif t.task_key in ids:
-            result = _result(session, item, t, ids[t.task_key])
+    ids = state.children or {}
+    for task in state.tasks:
+        if not task.executable:
+            tasks.append(blocked(task))
+        elif task.task_key in ids:
+            result = _result(session, state, task, ids[task.task_key])
             if result:
                 tasks.append(result)
     return tuple(tasks)
 
 
-def children(item: CleaningPreviewRow) -> dict[str, int]:
-    """授权按任务键及真实数据库作业号精确匹配。"""
-    return TypeAdapter(dict[str, int]).validate_python(item.report.get("children", {}))
-
-
-def blocked(t: TaskPlan) -> TaskResult:
+def blocked(t: TaskPlan | _execution.TaskSummary) -> TaskResult:
     """预阻断任务始终没有执行作业。"""
     return TaskResult(
         task_key=t.task_key,
@@ -178,17 +208,14 @@ def recheckable(job: JobRecord) -> bool:
 
 
 def _result(
-    session: Session, item: CleaningPreviewRow, t: TaskPlan, identifier: int
+    session: Session, state: _execution.ExecutionState, t: _execution.TaskSummary, identifier: int
 ) -> TaskResult | None:
     """从检查和写入的真实终态读取；排队中的自动入库不报成功。"""
     check = find_job(session, identifier)
-    checks = TypeAdapter(tuple[tuple[str, CheckReport], ...]).validate_json(
-        json.dumps(item.report.get(str(identifier), []))
-    )
     base = TaskResult(
         task_key=t.task_key,
         status="failed",
-        checks=checks,
+        checks=state.checks.get(str(identifier), ()),
         ingest_preview_id=str(identifier),
         dataset_id=None,
         diagnostics=(),
@@ -208,7 +235,7 @@ def _result(
                 or (diagnostic("任务检查失败"),),
             }
         )
-    saved = item.report.get("dataset-" + str(identifier))
+    saved = state.datasets.get(str(identifier))
     if isinstance(saved, str):
         return base.model_copy(update={"status": "ingested", "dataset_id": saved})
     apply = session.scalars(
@@ -310,8 +337,7 @@ def latest(session: Session, dataset_id: str) -> G2Latest:
         )
         return str(found) if found is not None else None
 
-    item = session.get(CleaningPreviewRow, preview) if preview is not None else None
-    execution = item.report.get("execution") if item is not None else None
+    execution = _execution.authorized(session, preview) if preview is not None else None
     return G2Latest(
         preview_id=str(preview) if preview is not None else None,
         edit_id=last(EDIT),

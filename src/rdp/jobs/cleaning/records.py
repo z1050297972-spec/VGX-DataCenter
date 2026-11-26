@@ -101,7 +101,7 @@ def read_preview(session: Session, job_id: int) -> CleaningPreview:
     if (
         row is None
         or row.report.get("kind") == "agibot_workflow_preview"
-        or row.report.get("protocol") == "agibot2026.verify/v1"
+        or row.report.get("protocol") in ("agibot2026.verify/v1", "agibot2026.execution/v1")
     ):
         raise JobNotFoundError(invalid_field("job_id", "已有成功清洗预览的作业").diagnostics)
     try:

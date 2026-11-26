@@ -16,7 +16,7 @@ from rdp.api.account_schemas import AccountId
 from rdp.api.database import get_read_session
 from rdp.api.job_schemas import JobResponse
 from rdp.api.jobs import JobContext
-from rdp.jobs.agibot_g2 import _store
+from rdp.jobs.agibot_g2 import _execution, _store
 from rdp.jobs.agibot_g2._recovery import submit_recheck
 from rdp.jobs.agibot_g2.report import (
     Confirmation,
@@ -102,7 +102,7 @@ def get_report(preview_id: AccountId, session: ReportSession) -> FrozenReport:
     Time Semantics:
         读取同一提交快照，不返回可确认的中间结果。
     """
-    return _store.report(_store.row(session, int(preview_id)))
+    return _store.projection(session, int(preview_id))
 
 
 @router.post(
@@ -138,7 +138,7 @@ def submit_confirmation(
     Time Semantics:
         这里仅排队，实际确认与执行前由 worker 各自完整核验最新身份。
     """
-    _store.validate(_store.row(session, int(preview_id)), body.digest)
+    _store.validate(session, int(preview_id), body.digest)
     return _submit(
         context,
         _store.CONFIRM,
@@ -276,8 +276,12 @@ def get_execution(job_id: AccountId, session: ReportSession) -> str | None:
     if job.type_name != _store.CONFIRM:
         problem = _store.missing()
         raise problem
-    item = _store.row(session, int(str(job.parameters["preview_id"])))
-    return str(item.report["execution"]) if item.report.get("confirmation") == job.job_id else None
+    preview_id = int(str(job.parameters["preview_id"]))
+    if find_job(session, preview_id).type_name != _store.PREVIEW:
+        problem = _store.missing()
+        raise problem
+    identifier = _execution.authorized(session, preview_id, job.job_id)
+    return str(identifier) if identifier is not None else None
 
 
 @router.get("/datasets/{dataset_id}/g2-tasks", dependencies=[Depends(get_authenticated_context)])
@@ -361,7 +365,7 @@ def submit_interval_edits(
     Time Semantics:
         同步返回入队编号；版本切换只在 worker 重验和整批保存成功后生效。
     """
-    _store.validate(_store.row(session, int(preview_id)), body.digest)
+    _store.validate(session, int(preview_id), body.digest)
     return _submit(
         context, _store.EDIT, {"preview_id": int(preview_id), **body.model_dump(mode="json")}
     )

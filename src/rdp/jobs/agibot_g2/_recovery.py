@@ -1,7 +1,5 @@
 """恢复失败的 G2 单任务暂存，复用既有作业授权、产物检查和入库流程。"""
 
-from typing import cast
-
 from sqlalchemy import select
 
 from rdp.accounts.service import authorize_job_actor
@@ -9,7 +7,7 @@ from rdp.audit.types import OperationEvent, OperationType
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import ConflictError, DefectError, DiagnosticCategory
 from rdp.jobs import _audit
-from rdp.jobs.agibot_g2 import _store
+from rdp.jobs.agibot_g2 import _execution, _store
 from rdp.jobs.agibot_g2._io import diagnostic
 from rdp.jobs.agibot_g2.report import TaskJob
 from rdp.jobs.conversion.ingest_models import DELETE_TYPE
@@ -56,15 +54,8 @@ def submit_recheck(service: JobService, request: JobRequest, failed_job_id: int)
                 problem = _conflict("仅可复验已开始但失败或中断的 G2 单任务")
                 raise problem
             params = TaskJob.model_validate(failed.parameters)
-            item = _store.row(session, params.preview_id)
-            children = _store.children(item)
-            projection = item.report.get("projection")
-            if (
-                children.get(params.task_key) != failed_job_id
-                or f"dataset-{failed_job_id}" in item.report
-                or not isinstance(projection, dict)
-                or cast(dict[str, object], projection).get("digest") != params.digest
-            ):
+            state = _execution.task_state(session, params, failed_job_id, seed=True)
+            if str(failed_job_id) in state.datasets:
                 problem = _conflict("任务授权已变更或任务已入库")
                 raise problem
             owner = params.reuse_staging_from or failed_job_id
@@ -92,7 +83,8 @@ def submit_recheck(service: JobService, request: JobRequest, failed_job_id: int)
                 ),
             )
             # 换发授权和入队同事务，worker 不会领到半完成的恢复。
-            item.report = {**item.report, "children": {**children, params.task_key: new.job_id}}
+            children = {**(state.children or {}), params.task_key: new.job_id}
+            _execution.save(session, state.model_copy(update={"children": children}))
             _audit.finish(session, attempted, new)
         return new
     except Exception as error:

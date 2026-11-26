@@ -249,17 +249,22 @@ def _cleanup_intermediate(deps: NavWriteDependencies, value: _ingest_read.Conver
             root_path = _preview_root_path(deps, preview_id, value.root.path)
             _remove_staging_dir(root_path, "暂存/工作流", str(preview_id))
     elif kind == "agibot_g2_task":
-        from rdp.jobs.agibot_g2 import _store
+        from rdp.jobs.agibot_g2 import _execution
+        from rdp.jobs.agibot_g2.report import TaskJob
 
         preview_id = int(str(value.record.parameters["preview_id"]))
         with session_scope(deps.rescan.engine, read_only=True) as session:
-            item = _store.row(session, preview_id)
-            frozen = _store.evidence(item)
-            children = _store.children(item)
-            executable = [t.task_key for t in frozen.report.tasks if t.executable]
+            state = _execution.task_state(
+                session,
+                TaskJob.model_validate(value.record.parameters),
+                value.record.job_id,
+                seed=False,
+            )
+            children = state.children or {}
+            executable = [t.task_key for t in state.tasks if t.executable]
             all_done = bool(executable) and all(
                 children.get(key) == value.record.job_id
-                or (key in children and f"dataset-{children[key]}" in item.report)
+                or (key in children and str(children[key]) in state.datasets)
                 for key in executable
             )
         if all_done:

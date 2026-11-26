@@ -159,7 +159,11 @@ async function openDrawer() {
 async function start() {
   if (!screen.queryByRole("dialog")) await openDrawer();
   fireEvent.click(await screen.findByLabelText("去除深度"));
-  fireEvent.click(screen.getByRole("button", { name: "生成整份预览" }));
+  const submit = screen.getByRole("button", { name: "生成整份预览" });
+  await waitFor(() => {
+    expect(submit).toHaveProperty("disabled", false);
+  });
+  fireEvent.click(submit);
 }
 it("G1：必须明确深度，提交只含 keep/remove", async () => {
   const page = mount("running");
@@ -418,6 +422,35 @@ it("抽屉重开时从最新关联恢复确认、执行及逐任务入库结果"
     );
     expect(screen.getByText("区间编辑作业")).toBeTruthy();
     expect(screen.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
+  } finally {
+    page.close();
+  }
+});
+
+it("关闭抽屉时不请求工作流，重开已执行批次先显示复验，再按需查看冻结报告", async () => {
+  const page = mount("restore", (path) =>
+    path.endsWith("/g2-latest")
+      ? respond({ preview_id: "71", confirmation_id: "72", edit_id: null, execution_id: "73" })
+      : undefined,
+  );
+  try {
+    await screen.findByRole("button", { name: "World 2026 清洗与转换" });
+    expect(page.requests).toHaveLength(0);
+    await openDrawer();
+    await screen.findByRole("button", { name: "复验已有暂存并入库" });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /close/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await openDrawer();
+    const retry = await screen.findByRole("button", { name: "复验已有暂存并入库" });
+    const view = screen.getByRole("button", { name: "查看冻结报告" });
+    expect(retry.compareDocumentPosition(view) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
+    expect(page.requests.filter((r) => r.url.endsWith("/previews/71"))).toHaveLength(0);
+    fireEvent.click(view);
+    expect(await screen.findByText("task_1 → 搬运")).toBeTruthy();
+    expect(page.requests.filter((r) => r.url.endsWith("/previews/71"))).toHaveLength(1);
   } finally {
     page.close();
   }

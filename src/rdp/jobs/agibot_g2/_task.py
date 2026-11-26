@@ -19,7 +19,7 @@ from rdp.infra.diagnostics import (
     ExternalError,
     InputError,
 )
-from rdp.jobs.agibot_g2 import _freeze, _runtime, _scope, _store
+from rdp.jobs.agibot_g2 import _execution, _freeze, _runtime, _scope, _store
 from rdp.jobs.agibot_g2._inputs import snapshot
 from rdp.jobs.agibot_g2._io import (
     diagnostic,
@@ -219,12 +219,8 @@ def _run(
     if deps is None or nav is None or not isinstance(params, TaskJob):
         raise DefectError()
     with session_scope(deps.engine, read_only=True) as session:
-        item = _store.row(session, params.preview_id)
-        if _store.children(item).get(params.task_key) != ctx.job_id:
-            raise ConflictError(
-                (diagnostic("单任务作业未经整份报告授权", DiagnosticCategory.CONFLICT),)
-            )
-        frozen = _store.evidence(item)
+        _execution.task_state(session, params, ctx.job_id, seed=False)
+        frozen = _store.evidence(_store.row(session, params.preview_id))
     src = _runtime.sources(frozen.report.dataset_id, deps, frozen.report.selected_task_keys)
     work = _runtime.workspace(
         deps, src, params.preview_id, frozen.report.depth, ctx.reporter.check_cancelled
@@ -323,11 +319,9 @@ def _finish(
     """落盘四层报告，准备同根无覆盖移动；警告只生成人工确认预览。"""
     frozen, task = plan
     job_params = ctx.parameters
-    target_subdir = (
-        job_params.target_subdir
-        if isinstance(job_params, TaskJob) and job_params.target_subdir
-        else f"转换/{task.proposed_dir}"
-    )
+    if not isinstance(job_params, TaskJob):
+        raise DefectError()
+    target_subdir = job_params.target_subdir or f"转换/{task.proposed_dir}"
     params = ConversionIngestParameters(
         conversion_job_id=ctx.job_id,
         dataset_name=task.proposed_dir,
@@ -376,11 +370,10 @@ def _finish(
         )
     )
     with session_scope(nav.rescan.engine) as session:
-        item = _store.row(session, int(frozen.report.preview_id))
-        item.report = {
-            **item.report,
-            str(ctx.job_id): [[k, c.model_dump(mode="json")] for k, c in checks],
-        }
+        state = _execution.task_state(session, job_params, ctx.job_id, seed=True)
+        _execution.save(
+            session, state.model_copy(update={"checks": {**state.checks, str(ctx.job_id): checks}})
+        )
 
 
 def prepare_ingest(
@@ -413,11 +406,10 @@ def prepare_ingest(
         preview = preview.model_copy(update={"plan": built.plan, "report": built.report})
 
     def saved(session: Session) -> None:
-        item = _store.row(session, int(str(value.record.parameters["preview_id"])))
-        item.report = {
-            **item.report,
-            "dataset-" + str(value.record.job_id): preview.plan.dataset_ids[0],
-        }
+        params = TaskJob.model_validate(value.record.parameters)
+        state = _execution.task_state(session, params, value.record.job_id, seed=True)
+        datasets = {**state.datasets, str(value.record.job_id): preview.plan.dataset_ids[0]}
+        _execution.save(session, state.model_copy(update={"datasets": datasets}))
 
     ctx.save_on_success(saved)
     return preview
