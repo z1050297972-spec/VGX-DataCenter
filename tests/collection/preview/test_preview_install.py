@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import logging
 import tarfile
 from contextlib import nullcontext
 from pathlib import Path
@@ -49,21 +50,23 @@ def _archive(path: Path, *, unsafe: bool = False, matches: int = 2) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_install_patches_only_h264_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """M5-10 验收 1：两处 H.264 等待改成 100 毫秒，其余字节（含 H.265）不变。"""
+def test_install_patches_only_h264_wait(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """M5-10/ADR 0012：两处 H.264 等待改成 100 毫秒，不因摘要阻断安装并记录实际 sha256。"""
     inputs = runtime_inputs(tmp_path, migrated=False)
     package = tmp_path / "lichtblick-web.tar.gz"
-    monkeypatch.setattr(lichtblick, "LICHTBLICK_SHA256", _archive(package))
-    assert (
-        run_cli(
-            ["install-lichtblick", str(package)],
-            inputs=inputs,
-            console=Console(io.StringIO(), io.StringIO(), lambda _: ""),
-            web=lambda _: 0,
-            signals=lambda _: nullcontext(),
+    digest = _archive(package)
+    with caplog.at_level(logging.INFO, logger="rdp.ops.lichtblick"):
+        assert (
+            run_cli(
+                ["install-lichtblick", str(package)],
+                inputs=inputs,
+                console=Console(io.StringIO(), io.StringIO(), lambda _: ""),
+                web=lambda _: 0,
+                signals=lambda _: nullcontext(),
+            )
+            == 0
         )
-        == 0
-    )
+    assert any(getattr(record, "fields", {}).get("sha256") == digest for record in caplog.records)
     directory = lichtblick.lichtblick_directory(inputs.home / "state")
     expected_chunks = {
         "chunks/0.js": (
@@ -85,17 +88,11 @@ def test_install_patches_only_h264_wait(tmp_path: Path, monkeypatch: pytest.Monk
             assert (directory / member.name).read_bytes() == expected
 
 
-@pytest.mark.parametrize("failure", ["checksum", "traversal"])
-def test_install_rejects_package_without_writing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
-) -> None:
-    """验收 1：摘要不符或包含 ../ 条目时命令失败，不创建状态目录或越界文件。"""
+def test_install_rejects_traversal_package_without_writing(tmp_path: Path) -> None:
+    """验收 1：包含 ../ 越界条目时命令失败，不创建状态目录或越界文件。"""
     inputs = runtime_inputs(tmp_path, migrated=False)
     package = tmp_path / "lichtblick-web.tar.gz"
-    digest = _archive(package, unsafe=failure == "traversal")
-    monkeypatch.setattr(
-        lichtblick, "LICHTBLICK_SHA256", "0" * 64 if failure == "checksum" else digest
-    )
+    _archive(package, unsafe=True)
     stderr = io.StringIO()
     code = run_cli(
         ["install-lichtblick", str(package)],
@@ -111,13 +108,11 @@ def test_install_rejects_package_without_writing(
 
 
 @pytest.mark.parametrize("matches", [1, 3])
-def test_install_rejects_unexpected_patch_count(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, matches: int
-) -> None:
+def test_install_rejects_unexpected_patch_count(tmp_path: Path, matches: int) -> None:
     """M5-10 验收 2：匹配不是两处时给出诊断，不发布目录或留下临时产物。"""
     inputs = runtime_inputs(tmp_path, migrated=False)
     package = tmp_path / "lichtblick-web.tar.gz"
-    monkeypatch.setattr(lichtblick, "LICHTBLICK_SHA256", _archive(package, matches=matches))
+    _archive(package, matches=matches)
     stderr = io.StringIO()
     assert (
         run_cli(
@@ -143,9 +138,7 @@ def test_install_rejects_unexpected_patch_count(
     assert list((inputs.home / "state" / "lichtblick").iterdir()) == []
 
 
-def test_installed_viewer_is_authenticated_and_served_with_csp(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_installed_viewer_is_authenticated_and_served_with_csp(tmp_path: Path) -> None:
     """M5-04/10：升级仅托管新目录且响应需重验证缓存，保留认证、CSP 和 WASM 类型。"""
     inputs = runtime_inputs(tmp_path / "deploy", migrated=False)
     state = inputs.home / "state"
@@ -153,7 +146,7 @@ def test_installed_viewer_is_authenticated_and_served_with_csp(
     old_directory.mkdir(parents=True)
     (old_directory / "index.html").write_bytes(b"old viewer")
     package = tmp_path / "lichtblick-web.tar.gz"
-    monkeypatch.setattr(lichtblick, "LICHTBLICK_SHA256", _archive(package))
+    _archive(package)
     for _ in range(2):
         assert (
             run_cli(

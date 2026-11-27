@@ -1,7 +1,7 @@
 import "./jobs.css";
 // 作业页面契约（08）：Ant Design 与统一 DiagnosticCard；不直接 fetch、不计算后端结果。
 import { DownloadDetail } from "./DownloadDetail";
-import { IngestConversion, IngestDownload } from "../downloads/Ingest";
+import { IngestDownload } from "../downloads/Ingest";
 import { useState, type ReactElement } from "react";
 import {
   Alert,
@@ -12,13 +12,12 @@ import {
   Flex,
   Row,
   Select,
-  Steps,
   Table,
   Tag,
   Typography,
   Progress,
 } from "antd";
-import { createLink, getRouteApi, Link } from "@tanstack/react-router";
+import { getRouteApi, Link } from "@tanstack/react-router";
 import type { Job, JobSearch } from "../api/jobs";
 import { toFailureView } from "../api/problems";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
@@ -26,7 +25,6 @@ import { useJobs, useJob, useJobLog, useCancelJob, useResubmitJob } from "./quer
 import type { JobTiming } from "./progress";
 import { jobStatusLabel, useJobTiming, isJobTerminal } from "./progress";
 
-const CleaningReportButton = createLink(Button);
 const jobsRoute = getRouteApi("/jobs");
 
 /**
@@ -46,7 +44,6 @@ export function JobsPage(): ReactElement {
           <Typography.Title level={2} className="jobs-title">
             作业列表
           </Typography.Title>
-          <Link to="/conversions">转换暂存</Link>
         </Flex>
       </header>
       <Card>
@@ -122,8 +119,6 @@ export function JobDetailPage(): ReactElement {
           <IngestDownload job={job} />
         </>
       )}
-      <CleaningLinks job={job} />
-      {canIngestConversion(job) && <IngestConversion jobId={job.job_id} />}
       <Card title="作业日志">
         <JobLogPanel job={job} />
       </Card>
@@ -211,15 +206,6 @@ function JobListContent({ search }: { search: JobSearch }): ReactElement {
   );
 }
 
-// M4-07：终态也包含失败和取消，只有成功产物才能检查入库。
-function canIngestConversion(job: Job): boolean {
-  const outcome = job.summary?.outcome;
-  return (
-    job.type_name.startsWith("convert_") &&
-    (outcome === "succeeded" || outcome === "succeeded_with_warnings")
-  );
-}
-
 function JobLogPanel({ job }: { job: Job }): ReactElement {
   const query = useJobLog(job);
   if (query.isError) return <DiagnosticCard failure={toFailureView(query.error)} />;
@@ -286,8 +272,6 @@ function JobProgressView({ job, timing }: { job: Job; timing: JobTiming }): Reac
             percent={progress.total === 0 ? 0 : Math.round((100 * progress.done) / progress.total)}
           />
         ))}
-      <ConversionArtifacts job={job} />
-      <ConversionProgress progress={progress} />
       <Flex gap="large" wrap>
         {progress && (
           <div>
@@ -311,47 +295,6 @@ function JobProgressView({ job, timing }: { job: Job; timing: JobTiming }): Reac
   );
 }
 
-// 逐特征进度与收尾产物一起展示；未知分项保持计数，结果只来自服务端快照。
-function ConversionProgress({ progress }: { progress: Job["progress"] }): ReactElement {
-  return (
-    <>
-      {progress?.parts.map((part) => (
-        <ProgressPartView key={part.name} part={part} />
-      ))}
-      {progress?.conversion && (
-        <div>
-          产物：{progress.conversion.total_episodes} episodes · {progress.conversion.total_frames}{" "}
-          帧 · {progress.conversion.codebase_version}
-          <div>{progress.conversion.output_path}</div>
-        </div>
-      )}
-    </>
-  );
-}
-
-// 分项使用接口生成类型；未知总数保留计数文字，不推算百分比。
-function ProgressPartView({
-  part,
-}: {
-  part: NonNullable<Job["progress"]>["parts"][number];
-}): ReactElement {
-  return (
-    <div>
-      <Flex justify="space-between" gap="small" wrap>
-        <Typography.Text>{part.name}</Typography.Text>
-        <Typography.Text>
-          {part.done}/{part.total ?? "未知"} {part.unit}
-        </Typography.Text>
-      </Flex>
-      <Progress
-        aria-label={`${part.name}进度`}
-        percent={part.total ? Math.round((100 * part.done) / part.total) : 0}
-        showInfo={part.total !== null}
-      />
-    </div>
-  );
-}
-
 // 等待是资源展示原因，独立于后端作业状态与结局。
 function waitLabel(job: Job): string {
   return job.wait_reason === "gpu"
@@ -369,60 +312,5 @@ function submitterLabel(job: Job): string {
     actor.name +
     (actor.name === "系统" ? `（账号 #${actor.account_id}）` : "") +
     (actor.deleted ? "（已删除）" : "")
-  );
-}
-
-// M4.5：预览报告所有登录用户可读；成功含带警告成功，不为失败作业伪造报告入口。
-function CleaningLinks({ job }: { job: Job }): ReactElement | null {
-  const outcome = job.summary?.outcome;
-  if (
-    job.type_name.startsWith("cleaning_preview_") &&
-    (outcome === "succeeded" || outcome === "succeeded_with_warnings")
-  ) {
-    return (
-      <Card>
-        <CleaningReportButton
-          type="primary"
-          to="/cleaning/$jobId"
-          params={{ jobId: job.job_id }}
-          search={{ onlyIssues: false }}
-        >
-          查看清洗报告
-        </CleaningReportButton>
-      </Card>
-    );
-  }
-  if (!job.type_name.startsWith("convert_")) return null;
-  const previewId = job.parameters.cleaning_preview_job_id;
-  return (
-    <Card title="转换阶段">
-      <Steps
-        size="small"
-        current={job.progress ? job.progress.stage_index - 1 : -1}
-        items={["核对工具", "核对输入", "扫描", "转换", "剔除", "收尾"].map((title) => ({ title }))}
-      />
-      {typeof previewId === "number" && Number.isSafeInteger(previewId) && previewId > 0 && (
-        <Link
-          to="/cleaning/$jobId"
-          params={{ jobId: String(previewId) }}
-          search={{ onlyIssues: false }}
-        >
-          清洗报告 #{previewId}
-        </Link>
-      )}
-    </Card>
-  );
-}
-
-// 只展示服务端已记录路径，禁止按当前存储配置重建历史位置。
-function ConversionArtifacts({ job }: { job: Job }): ReactElement | null {
-  if (!job.type_name.startsWith("convert_") || job.artifacts.length === 0) return null;
-  return (
-    <div aria-label="已记录转换路径">
-      <Typography.Text>实际暂存及产物位置（后台已记录）</Typography.Text>
-      {job.artifacts.map((path) => (
-        <div key={path}>{path}</div>
-      ))}
-    </div>
   );
 }

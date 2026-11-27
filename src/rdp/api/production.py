@@ -21,8 +21,7 @@ from rdp.api.lichtblick import configure_lichtblick
 from rdp.api.robot_profiles import configure_robot_profiles
 from rdp.api.shutdown import drain_error_reports
 from rdp.api.storage import configure_storage
-from rdp.api.tools import configure_tools
-from rdp.infra.config import StorageConfig, ToolsConfig, WebConfig
+from rdp.infra.config import StorageConfig, WebConfig
 from rdp.infra.diagnostics import ExternalError, InputError, render_diagnostic
 from rdp.infra.state import StatePaths
 from rdp.infra.storage import MountInspector
@@ -55,7 +54,6 @@ class WebRuntime:
         version: 启动时读取的版本文字，1-128 个码点，无控制字符。
         storage_options: 原文件查看器每次只读操作的秒级总预算，沿用存储配置。
         nav_root: 显式绝对导航根；生产CLI必传，None仅兼容不使用数据集接口的独立装配。
-        tools: 工具库与登记包位置，默认沿用平台安装布局；仅请求时读取。
     """
 
     dist: Path
@@ -69,7 +67,6 @@ class WebRuntime:
     version: str
     nav_root: Path | None = None
     storage_options: StorageConfig = StorageConfig()
-    tools: ToolsConfig = ToolsConfig()
 
 
 class UvicornOptions(TypedDict):
@@ -136,7 +133,6 @@ def start_web(runtime: WebRuntime, *, runner: UvicornRunner) -> int:
     Side Effects:
         create_app(dist, database=engine, clock=clock, platform_version=version) 内登记版本，
         返回后 configure_jobs(..., scheduling=...)、configure_storage(..., inspector=...)、
-        configure_tools(..., settings=runtime.tools)，
         configure_lichtblick 绑定状态目录的网页位置，不要求已经安装；
         configure_robot_profiles 只读部署目录 profiles 并校验，失败则不启动监听，
         导航根非空时configure_datasets，再单进程调用 runner，不二次 configure_version。
@@ -161,7 +157,6 @@ def start_web(runtime: WebRuntime, *, runner: UvicornRunner) -> int:
         )
         configure_jobs(app, runtime.paths, runtime.registry, scheduling=runtime.scheduling)
         configure_storage(app, inspector=runtime.inspector)
-        configure_tools(app, settings=runtime.tools)
         configure_robot_profiles(app)
         configure_lichtblick(app, state_dir=runtime.paths.root)
         if runtime.nav_root is not None:

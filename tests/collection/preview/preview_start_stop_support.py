@@ -1,6 +1,5 @@
 """M5-09 假机器人：本机 bash、临时 HOME、小 wheel/假探针，真实 flock/setsid。"""
 
-import hashlib
 import io
 import os
 import shlex
@@ -19,7 +18,7 @@ from tests.jobs.jobs_process_resources import adopt_orphans, reap_known
 
 
 def prepare(
-    root: Path, monkeypatch: pytest.MonkeyPatch, *, missing: str = ""
+    root: Path, _monkeypatch: pytest.MonkeyPatch, *, missing: str = ""
 ) -> tuple[Path, Path, Path]:
     """建立独立厂商夹具与假转发包，任何文件都只位于测试临时目录。"""
     home = root / "robot-home"
@@ -91,7 +90,6 @@ else:
         f"env=dict(os.environ, HOME={str(home)!r}, USER='tester', PATH={str(probes)!r}+':/usr/bin:/bin')\n"
         "sys.exit(subprocess.run(['/bin/bash','-s'], input=script, text=True, env=env, cwd=env['HOME'], timeout=35, check=False).returncode)\n"
     )
-    monkeypatch.setattr(viz_relay, "WHEEL_SHA256", hashlib.sha256(wheel_bytes()).hexdigest())
     return ssh, profiles, source
 
 

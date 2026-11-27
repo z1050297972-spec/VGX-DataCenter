@@ -4,6 +4,7 @@
 """
 
 import hashlib
+import logging
 import re
 import tarfile
 from pathlib import Path, PurePosixPath
@@ -20,6 +21,8 @@ from rdp.infra.diagnostics import (
 )
 from rdp.infra.state import STATE_DIRECTORY_MODE
 
+logger = logging.getLogger(__name__)
+
 # M5-10：工作站软件解码实测中位 28.7、P90 41.8、最长 54 毫秒；100 毫秒留出余量。
 H264_FRAME_WAIT_MS = 100
 # M5-10 核对的 1.30.0 表达式；只替换 H.264 分支，不依赖压缩变量名或改动其定义。
@@ -29,7 +32,7 @@ _EXPECTED_FRAME_WAIT_MATCHES = 2
 
 
 def install_lichtblick(package: Path, *, state_dir: Path) -> Path:
-    """校验本地发布包、修正 H.264 等待并原子安装 Lichtblick 网页。
+    """检查本地发布包结构、记录 sha256、修正 H.264 等待并原子安装 Lichtblick 网页。
 
     Args:
         package: 本地 lichtblick-web.tar.gz 路径，不接受 URL；相对路径以命令工作目录解析。
@@ -39,13 +42,14 @@ def install_lichtblick(package: Path, *, state_dir: Path) -> Path:
         完整安装目录；同补丁版本已有普通 index.html 时直接返回，不读取包、不覆盖文件。
 
     Raises:
-        InputError: sha256 不匹配、tar 损坏、条目不安全、缺少根 index.html 或目标路径越界。
+        InputError: tar 损坏、条目不安全、缺少根 index.html 或目标路径越界。
             H.264 等待表达式在全包中不是恰好两处时也拒绝安装。
         ExternalError: 本地包或状态目录 I/O 失败。
 
     Side Effects:
-        先只读原始包并校验，成功后在版本父目录的临时子目录解包、丢弃 .map、打补丁，再重命名发布。
-        包校验失败不写磁盘；解包或补丁失败清理临时产物，可能保留空父目录；已有版本不变。
+        只读计算发布包 sha256 并记录日志（不作硬编码准入阻断）；检查结构安全后在临时子目录
+        解包、丢弃 .map、打补丁，再重命名发布。结构校验失败不写磁盘；解包或补丁失败清理临时产物，
+        可能保留空父目录；已有版本不变。
 
     Time Semantics:
         同步本地磁盘操作，不联网、不重试；部署方应串行安装，并保持状态根由平台账号独占。
@@ -57,12 +61,21 @@ def install_lichtblick(package: Path, *, state_dir: Path) -> Path:
         if (destination / "index.html").is_file():
             return destination
         with package.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != lichtblick.LICHTBLICK_SHA256:
-                raise InputError((_diagnostic("checksum", "发布包 sha256 不匹配"),))
+            # ADR 0012：去掉硬编码 sha256 准入锁，只记录实际摘要便于追溯。
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
             stream.seek(0)
             with tarfile.open(fileobj=stream, mode="r:gz") as archive:
                 members = archive.getmembers()
                 _validate_members(members)
+                logger.info(
+                    "安装 Lichtblick 发布包",
+                    extra={
+                        "fields": {
+                            "version": lichtblick.LICHTBLICK_INSTALL_VERSION,
+                            "sha256": digest,
+                        }
+                    },
+                )
                 # 安装可先于数据库初始化，仍沿用状态根仅属主可访问的权限。
                 state_dir.mkdir(parents=True, exist_ok=True, mode=STATE_DIRECTORY_MODE)
                 destination.parent.mkdir(exist_ok=True, mode=STATE_DIRECTORY_MODE)
@@ -123,7 +136,7 @@ def _diagnostic(
     rule: str,
     actual: str,
     *,
-    expected: str = "锁定 sha256 的 lichtblick-web.tar.gz，且只含根内普通文件和目录",
+    expected: str = "结构安全的 lichtblick-web.tar.gz，且只含根内普通文件和目录",
 ) -> Diagnostic:
     """只报告锁定包身份及安全原因，不回显不可信条目内容。"""
     return Diagnostic(

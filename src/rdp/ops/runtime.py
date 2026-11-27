@@ -42,12 +42,6 @@ from rdp.infra.storage import (
 )
 from rdp.infra.version import DeploymentLayout, read_platform_version
 from rdp.jobs._clock import ClockReader
-from rdp.jobs.agibot_g2.workflow import job_definitions as g2_definitions
-from rdp.jobs.agibot_workflow import _jobs as workflow_jobs
-from rdp.jobs.cleaning.job import CleaningDependencies
-from rdp.jobs.cleaning.registration import register_cleaning_jobs
-from rdp.jobs.conversion.job import ConversionDependencies
-from rdp.jobs.conversion.registration import register_conversion_jobs
 from rdp.jobs.datasets.rescan import RescanDependencies
 from rdp.jobs.downloads._context import current as download_context
 from rdp.jobs.downloads.adapters import (
@@ -233,46 +227,17 @@ def _job_registry(
     )
     if rescan is None:
         # Web 不注入存储根访问、进程或散列能力。
-        registry = production_registry()
-        conversion = None
-    else:
-        engine = rescan.engine
-        download = _download_dependencies(config, rescan, engine, paths)
-        registry = production_registry(
-            rescan,
-            navigation,
-            download,
-            connection_dependencies=ConnectionDependencies(
-                engine, paths, load_robot_profiles(profiles)
-            ),
-        )
-        conversion = ConversionDependencies(
-            engine, config.tools, config.storage_roots, storage=rescan.storage
-        )
-    _with_conversions(registry, config, conversion)
-    for definition in g2_definitions(conversion, navigation):
-        registry.register(definition)
-
-    return registry
-
-
-def _with_conversions(
-    registry: JobRegistry,
-    config: PlatformConfig,
-    deps: ConversionDependencies | None,
-) -> None:
-    """两个入口读同一登记包，只有 worker 绑定真实转换执行依赖。"""
-    register_conversion_jobs(registry, config.tools, config.storage_roots, deps)
-    register_cleaning_jobs(
-        registry,
-        config.tools,
-        CleaningDependencies(deps.engine, config.tools, config.storage_roots, deps.storage)
-        if deps is not None and deps.storage is not None
-        else None,
+        return production_registry()
+    engine = rescan.engine
+    download = _download_dependencies(config, rescan, engine, paths)
+    return production_registry(
+        rescan,
+        navigation,
+        download,
+        connection_dependencies=ConnectionDependencies(
+            engine, paths, load_robot_profiles(profiles)
+        ),
     )
-    if (config.tools.registry_dir / "agibot2lerobot/tool.toml").is_file():
-        for definition in workflow_jobs.definitions(deps):
-            registry.register(definition)
 
 
 def _download_dependencies(

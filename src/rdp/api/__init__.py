@@ -24,14 +24,9 @@ from rdp.api._asgi import Send as _Send
 from rdp.api._body_limit import RequestBodyLimit, install_body_limit
 from rdp.api.account_auth import install_account_security
 from rdp.api.accounts import router as accounts_router
-from rdp.api.agibot_g2 import router as agibot_g2_router
-from rdp.api.agibot_workflow import router as agibot_workflow_router
 from rdp.api.audit import router as audit_router
 from rdp.api.classification import router as classification_router
-from rdp.api.cleaning_previews import router as cleaning_previews_router
 from rdp.api.collection import router as collection_router
-from rdp.api.conversion_ingest import router as conversion_ingest_router
-from rdp.api.conversion_ingest import staging_router as conversion_staging_router
 from rdp.api.database import configure_database
 from rdp.api.datasets import router as datasets_router
 from rdp.api.datasets.creation import router as dataset_creation_router
@@ -54,7 +49,6 @@ from rdp.api.navigation_writes import router as navigation_writes_router
 from rdp.api.preview import router as preview_router
 from rdp.api.robot_profiles import router as robot_profiles_router
 from rdp.api.storage import router as storage_router
-from rdp.api.tools import router as tools_router
 from rdp.api.version import configure_version
 from rdp.infra.db.records import ErrorRecord
 from rdp.infra.logging import log_context
@@ -157,19 +151,13 @@ def _unknown_api() -> Response:
 
 
 def _install_job_and_monitoring_routes(app: FastAPI) -> None:
-    """登记作业、工具、说明档与监控入口；只装配路由，不执行读取或采样。"""
+    """登记作业、说明档与监控入口；只装配路由，不执行读取或采样。"""
     app.include_router(jobs_router)
-    app.include_router(cleaning_previews_router)
-    app.include_router(agibot_workflow_router)
-    app.include_router(agibot_g2_router)
     app.include_router(classification_router)
     app.include_router(lineage_router)
     app.include_router(download_ingest_router)
-    app.include_router(conversion_ingest_router)
-    app.include_router(conversion_staging_router)
     app.include_router(download_tokens_router)
     app.include_router(monitoring_router)
-    app.include_router(tools_router)
     app.include_router(robot_profiles_router)
     app.include_router(lichtblick_router)
     app.include_router(preview_router)
@@ -226,7 +214,6 @@ def create_app(
         路径先于 API 兜底和静态挂载，沿用已登录且完成改密的认证边界，不改变健康响应。
         M1 第03张登记 /api/datasets 路由及展示类型；服务由 configure_datasets 显式装配，
         离线导出不读取导航，详情请求的导航只读边界由数据集服务负责。
-        M4 工具列表和详情由 configure_tools 装配登记路径；工厂不读取工具文件。
         M5 说明档与预览布局路由只注册 schema；生产启动调用 configure_robot_profiles 一次加载文件。
         /lichtblick/ 使用已登录账号边界和独立 CSP，未安装时返回带安装命令的 404 诊断；
         configure_lichtblick 由生产入口绑定状态目录，静态资源不回退平台首页。

@@ -66,3 +66,42 @@ def test_noatime_eperm_falls_back(
     assert not any(
         "EPERM" in record.message or "fixture owner" in record.message for record in caplog.records
     )
+
+
+def test_eacces_evicts_parent_cache_before_readdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """绿联 NAS NFSv3 冷 LOOKUP 遇 EACCES 时，先 POSIX_FADV_DONTNEED 驱逐父目录页缓存再触发遍历重试。"""
+    from rdp.jobs.datasets import _readonly
+
+    target = tmp_path / "sample.bin"
+    target.write_bytes(b"ok")
+    events: list[str] = []
+    real_open = os.open
+    real_fadvise = os.posix_fadvise
+    real_iterdir = Path.iterdir
+    fail_once = {"done": False}
+
+    def fake_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if Path(path) == target and not fail_once["done"]:
+            fail_once["done"] = True
+            raise PermissionError(errno.EACCES, "simulated nfsv3 cold lookup 0000")
+        return real_open(path, flags, *args, **kwargs)
+
+    def fake_fadvise(fd: int, offset: int, length: int, advice: int) -> None:
+        if advice == os.POSIX_FADV_DONTNEED:
+            events.append("fadvise")
+        real_fadvise(fd, offset, length, advice)
+
+    def fake_iterdir(self: Path) -> Any:
+        if self == tmp_path:
+            events.append("iterdir")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(os, "open", fake_open)
+    monkeypatch.setattr(os, "posix_fadvise", fake_fadvise)
+    monkeypatch.setattr(Path, "iterdir", fake_iterdir)
+    monkeypatch.setattr(_readonly, "_RETRY_DELAYS", (0.0,))
+    with _readonly.open_file(target) as stream:
+        assert stream.read() == b"ok"
+    assert events == ["fadvise", "iterdir"]

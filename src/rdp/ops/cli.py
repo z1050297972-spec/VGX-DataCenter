@@ -314,8 +314,8 @@ def _parser(console: Console) -> _Parser:
         "reset-password": "重置账号密码并撤销旧会话",
         "status": "只读检查作业、worker 锁或监听端口",
         "rebuild-index": "停止 worker 后清空并重建数据集索引",
-        "install-lichtblick": "从本地 tar.gz 校验并安装 Lichtblick 网页",
-        "install-viz-relay-wheel": "从本地 whl 校验并存放机器人预览依赖",
+        "install-lichtblick": "从本地 tar.gz 安装 Lichtblick 网页并记录 sha256",
+        "install-viz-relay-wheel": "从本地 whl 存放机器人预览依赖并记录 sha256",
     }
     for name, description in descriptions.items():
         child = subcommands.add_parser(

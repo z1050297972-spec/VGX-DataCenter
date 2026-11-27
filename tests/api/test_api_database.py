@@ -124,7 +124,7 @@ def test_configure_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     package = tmp_path / "newer_code"
     shutil.copytree(source, package / "migrations")
     (package / "migrations" / "versions" / "v0023_test.py").write_text(
-        "revision = '0023_test'\ndown_revision = '0022_cleaning_previews'\n"
+        "revision = '0023_test'\ndown_revision = '0021_dataset_lineage'\n"
     )
     for case in ("missing", "unversioned", "behind", "future_or_unknown"):
         paths = state_paths(PlatformConfig(state_dir=tmp_path / case), ())

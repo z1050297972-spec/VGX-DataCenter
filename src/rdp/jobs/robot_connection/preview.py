@@ -3,7 +3,9 @@
 标准库完成打包和传输，远程只执行随平台发布的 bash 脚本；原始 SSH 输出不落日志。
 """
 
+import hashlib
 import subprocess
+from pathlib import Path
 from typing import Literal
 
 from rdp.collection.preview import PREVIEW_CHANNELS
@@ -129,17 +131,8 @@ def _start(
             )
         )
     wheel = dependencies.paths.root / "viz_relay/wheels" / viz_relay.WHEEL_FILENAME
-    if not wheel.is_file():
-        raise ExternalError(
-            (
-                _diagnostic(
-                    robot_id,
-                    "安装",
-                    "工作站没有预览 wheel",
-                    f"rdp install-viz-relay-wheel /本地路径/{viz_relay.WHEEL_FILENAME}",
-                ),
-            )
-        )
+    wheel_bytes, wheel_sha256 = _read_wheel(wheel, robot_id)
+    context.log.write_line(f"工作站预览 wheel sha256：{wheel_sha256}", now=context.clock.now())
     config = build_relay_config(profile, address)
     try:
         package_id, archive = scripts.bundle(dependencies.relay_source, config)
@@ -155,7 +148,7 @@ def _start(
                 ),
             )
         ) from error
-    query = _remote(context, ssh, scripts.query(package_id), QUERY_TIMEOUT_S, "查询")
+    query = _remote(context, ssh, scripts.query(package_id, wheel_sha256), QUERY_TIMEOUT_S, "查询")
     states = query.split()
     if len(states) != 4 or states[0] != "RDP_QUERY" or any(s not in ("0", "1") for s in states[1:]):
         raise ExternalError(
@@ -168,12 +161,7 @@ def _start(
     has_wheel, has_site, has_package = (s == "1" for s in states[1:])
     prefix = "网络：通过；登录：通过；就绪：" + ("有警告" if warnings else "通过")
     _progress(context, prefix + "；安装：进行中", done=3, total=6, warnings=warnings)
-    try:
-        wheel_data = None if has_wheel else wheel.read_bytes()
-    except OSError as error:
-        raise ExternalError(
-            (_diagnostic(robot_id, "安装", "工作站 wheel 读取失败", "检查平台状态目录权限"),)
-        ) from error
+    wheel_data = None if has_wheel else wheel_bytes
     _remote(
         context,
         ssh,
@@ -218,6 +206,28 @@ def _start(
         diagnostics,
         warnings,
     )
+
+
+def _read_wheel(wheel: Path, robot_id: int) -> tuple[bytes, str]:
+    """读取工作站离线 wheel 并计算实际摘要，用于留痕与传输防损校验。"""
+    if not wheel.is_file():
+        raise ExternalError(
+            (
+                _diagnostic(
+                    robot_id,
+                    "安装",
+                    "工作站没有预览 wheel",
+                    f"rdp install-viz-relay-wheel /本地路径/{viz_relay.WHEEL_FILENAME}",
+                ),
+            )
+        )
+    try:
+        data = wheel.read_bytes()
+    except OSError as error:
+        raise ExternalError(
+            (_diagnostic(robot_id, "安装", "工作站 wheel 读取失败", "检查平台状态目录权限"),)
+        ) from error
+    return data, hashlib.sha256(data).hexdigest()
 
 
 def _finish_dataflow(

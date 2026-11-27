@@ -160,7 +160,6 @@ def test_summary_matches_record(tmp_path: Path) -> None:
                 "total_items": 2,
                 "failed_items": 1,
                 "warning_count": 3,
-                "parts": [],
             },
             "total_items": 2,
             "failed_items": 1,
@@ -649,7 +648,7 @@ def test_diagnostic_and_interruption_segments(tmp_path: Path) -> None:
         ]
         data = [json.loads(line) for line in lines]
         assert data[0] == {
-            "progress": PROGRESS | {"parts": []},
+            "progress": PROGRESS,
             "mode": "resume",
             "reason": "按当前登记续跑",
         }
@@ -768,10 +767,7 @@ def _recovery_segment_before_commit(root: Path, mode: str) -> None:
                 content = target.read_text()
                 assert " interruption=" in content
                 interruption = json.loads(content.split("interruption=", 1)[1].splitlines()[0])
-                assert (
-                    interruption["progress"] == PROGRESS | {"parts": []}
-                    and interruption["mode"] == mode
-                )
+                assert interruption["progress"] == PROGRESS and interruption["mode"] == mode
                 observed.append(statement)
 
         event.listen(dependencies.engine, "before_cursor_execute", before_write)
@@ -839,7 +835,7 @@ def test_recovery_cancel_committed_before_resume(tmp_path: Path) -> None:
         ]
         assert [item["mode"] for item in segments] == ["resume", "cancel"]
         assert segments[1]["reason"] == "恢复期间收到取消请求"
-        assert segments[1]["progress"] == PROGRESS | {"parts": []}
+        assert segments[1]["progress"] == PROGRESS
         assert next(
             index for index, line in enumerate(lines) if "恢复期间收到取消请求" in line
         ) < next(index for index, line in enumerate(lines) if "summary=" in line)

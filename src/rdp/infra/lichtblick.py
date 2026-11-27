@@ -2,11 +2,10 @@
 
 from pathlib import Path
 
-# M5-04 批准的官方网页包；版本和摘要同时锁定，更新必须另走依赖评审。
+# M5-04/10：安装目录带平台补丁版本号，不再硬编码发布包 sha256 作为准入锁（见 ADR 0012）。
 LICHTBLICK_VERSION = "1.30.0"
 # M5-10：补丁目录与原始发行版隔离，避免已装的未修补版本被幂等检查跳过。
 LICHTBLICK_INSTALL_VERSION = f"{LICHTBLICK_VERSION}-rdp1"
-LICHTBLICK_SHA256 = "f73b6bd0b4d2857b7311eb780279494334690e203de43440b54bc75994fd16c6"
 
 
 def lichtblick_directory(state_dir: Path) -> Path:

@@ -1,20 +1,15 @@
 """外部进程执行边界（08、规范 6.9）；复用 subprocess/POSIX 进程组，不执行 shell。
 
 stdout/stderr 分别读出线程流式捕获；普通 subprocess.run 无法同时满足实时逐行日志与取消升级，
-因此用 Popen。M4-02 的伪终端仅替换 stderr 读出，取消、超时与进程组回收共用同一实现。
-worker被SIGKILL时Python finally不会运行，生产依赖第11张systemd KillMode=control-group清理孤儿工具，
+因此用 Popen。worker被SIGKILL时Python finally不会运行，生产依赖第11张systemd KillMode=control-group清理孤儿工具，
 TimeoutStopSec不得小于WORKER_STOP_TIMEOUT_S（30秒）；测试由夹具独立清理。
 """
 
-import fcntl
 import math
 import os
-import pty
 import signal
-import struct
 import subprocess
 import tempfile
-import termios
 import time
 import unicodedata
 from contextlib import ExitStack
@@ -35,7 +30,6 @@ from rdp.infra.diagnostics import (
 from rdp.jobs._clock import ClockReader
 from rdp.jobs._inherited_fds import INHERITED_FDS
 from rdp.jobs._process_io import OutputReader
-from rdp.jobs._terminal_io import TerminalReader
 from rdp.jobs.logs import JobLog
 from rdp.jobs.policy import (
     OUTPUT_JOIN_TIMEOUT_S,
@@ -45,11 +39,7 @@ from rdp.jobs.policy import (
     PROCESS_TERM_GRACE_S,
 )
 from rdp.jobs.progress import ProgressReporter
-from rdp.jobs.terminal.types import TerminalParser
 from rdp.jobs.types import JobClock
-
-# M4-03：verify只写stdout，诊断要求保留最后30行，仍受已有字节上限约束。
-VERIFY_STDOUT_TAIL_LINES = 30
 
 
 @dataclass(frozen=True)
@@ -61,14 +51,12 @@ class ToolCommand:
         argv: 非空参数元组；argv[0] 为绝对可执行文件路径，所有项无 NUL、无秘密。
         cwd: 显式绝对工作目录；测试仅 tmp_path，不从请求直接接收。
         timeout_s: 有限正秒数，整个执行的单调期限；不能为 None，无隐式无限等待。
-        failure_stdout: verify只写stdout时为True，诊断改留stdout最后30行；默认保留stderr规则。
     """
 
     tool_name: str
     argv: tuple[str, ...]
     cwd: Path
     timeout_s: float
-    failure_stdout: bool = False
 
 
 def run_external_process(
@@ -97,7 +85,6 @@ def run_external_process(
         ExternalError: 启动失败、非零退出、信号结束、超过 timeout_s、输出读取/日志写入或清理失败。
             诊断包含工具名、argv、退出码或信号、stderr 最后 PROCESS_STDERR_TAIL_LINES 行、
             最后进度、后果和下一步；stderr摘要另限PROCESS_STDERR_TAIL_MAX_BYTES，截断须标记。
-            command.failure_stdout为True时改用stdout最后30行，同样受字节上限约束。
             SIGKILL后PROCESS_REAP_TIMEOUT_S仍收不回（例如D状态），或读线程join超时也抛ExternalError，
             不伪造退出码；诊断注明资源未回收，即使已有取消也报告此清理失败，执行器仍按数据库取消态决定结局。
         DefectError: 参数、依赖或时钟非法；未通过校验不启动任何进程。
@@ -127,52 +114,6 @@ def run_external_process(
         直接子进程退出但后代仍持管道时也终止组，不能无限等 EOF；所有期限用 monotonic。
     """
     return _prepare_run(command, reporter, log, clock, gpu_index).run()
-
-
-def run_terminal_process(  # noqa: PLR0913  # 理由：M4-02指定此六参数公开契约，与普通执行入口一致并增加parser。
-    command: ToolCommand,
-    reporter: ProgressReporter,
-    log: JobLog,
-    clock: JobClock,
-    *,
-    gpu_index: int | None = None,
-    parser: TerminalParser,
-) -> int:
-    """以200列、50行伪终端捕获工具进度，复用普通外部命令的生命周期。
-
-    Args:
-        command: 可信登记代码提供的无秘密命令，绝对程序/工作目录，timeout_s为有限正秒数。
-        reporter: 当前作业的进度、取消和输出线程登记对象。
-        log: 当前作业的线程安全日志，不另外建立输出文件。
-        clock: UTC墙钟和单调秒时钟，应与reporter来自同一作业。
-        gpu_index: 已分配的非负物理卡号；None沿用环境，不改变父进程环境。
-        parser: 本次执行独占的流式解析器；不以解析结果判断成败。
-
-    Returns:
-        正常退出且进程组和读线程回收后的零退出码。
-
-    Raises:
-        JobCancelledError: 取消请求经进程组清理后传播。
-        WorkerStoppingError: worker停止经清理后传播，不落作业终态。
-        ExternalError: 启动、非零退出、超时、读出或资源清理失败；包含stderr文本尾和最后进度。
-            bwrap缺失或启动失败同样报告，不回退到无沙箱执行。
-        DefectError: 命令、GPU编号或时钟不合法。
-
-    Side Effects:
-        stdin接/dev/null，stdout原样逐行记日志；stderr经伪终端解析，仅文本加工具名前缀入日志。
-        复制继承环境并与GPU设置合并，强制设置子进程TERM=xterm-256color，不修改父进程环境。
-        每30秒另写一条进度快照；连续30秒无可解析进度只警告一次，之后只报阶段级进度。
-        GPU环境、独立进程组、退出码保存和TERM/KILL/读线程登记清理与run_external_process共用。
-        工具失败的产物保留，伪终端原始重画字节不落日志。
-
-    Time Semantics:
-        进度常规上报间隔至少0.5秒，终端结束强制最后一次；落库仍按reporter一秒预算。
-        执行期限为command.timeout_s；TERM宽限10秒、KILL回收及每轮读线程join各最多2秒。
-        每PROCESS_POLL_INTERVAL_S检查取消，无输出也检查降级期限；所有期限使用单调时钟。
-    """
-    run = _prepare_run(command, reporter, log, clock, gpu_index)
-    run.parser = parser
-    return run.run()
 
 
 def _prepare_run(
@@ -353,8 +294,6 @@ class _ProcessRun:
         self.process: subprocess.Popen[bytes] | None = None
         self.readers: list[OutputReader] = []
         self.threads: list[Thread] = []
-        self.parser: TerminalParser | None = None
-        self.terminal_stream: BinaryIO | None = None
 
     def run(self) -> int:
         """任何路径都进入有限清理；清理失败优先报告，不能伪称取消已完成。"""
@@ -388,37 +327,19 @@ class _ProcessRun:
                 + self.environment["CUDA_DEVICE_ORDER"],
                 now=self.clock.clock.now(),
             )
-        with ExitStack() as stack:
-            stderr: int = subprocess.PIPE
-            if self.parser is not None:
-                master, stderr = pty.openpty()
-                stack.callback(os.close, stderr)
-                self.terminal_stream = cast(BinaryIO, os.fdopen(master, "rb", buffering=0))
-                # M4真实样本以此窗口录制；保持宽度使字段不被终端截断。
-                fcntl.ioctl(stderr, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 200, 0, 0))
-            self._spawn(stderr)
+        self._spawn()
         if self.process is None:
             raise DefectError()
-        streams = (
-            ("stdout", self.process.stdout),
-            ("stderr", self.terminal_stream if self.parser is not None else self.process.stderr),
-        )
+        streams = (("stdout", self.process.stdout), ("stderr", self.process.stderr))
         for name, stream in streams:
             if stream is None:
                 raise DefectError()
-            binary = cast(BinaryIO, stream)
-            reader = (
-                TerminalReader(binary, self.command.tool_name, self.log, self.reporter, self.parser)
-                if name == "stderr" and self.parser is not None
-                else OutputReader(
-                    binary,
-                    f"{name} {self.command.tool_name}│",
-                    self.log,
-                    self.clock.clock,
-                    VERIFY_STDOUT_TAIL_LINES
-                    if name == "stdout" and self.command.failure_stdout
-                    else PROCESS_STDERR_TAIL_LINES,
-                )
+            reader = OutputReader(
+                cast(BinaryIO, stream),
+                f"{name} {self.command.tool_name}│",
+                self.log,
+                self.clock.clock,
+                PROCESS_STDERR_TAIL_LINES,
             )
             context = copy_context()
             thread = Thread(target=context.run, args=(reader.run,), daemon=True)
@@ -427,21 +348,16 @@ class _ProcessRun:
             self.threads.append(thread)
             thread.start()
 
-    def _spawn(self, stderr: int) -> None:
-        """合并伪终端环境并启动进程；session、继承边界和GPU设置仍来自同一处。"""
-        environment = self.environment
-        if self.parser is not None:
-            environment = dict(os.environ if environment is None else environment)
-            # M4录制样本使用此终端类型；平台开的伪终端不能沿用worker缺失或dumb的TERM。
-            environment["TERM"] = "xterm-256color"
+    def _spawn(self) -> None:
+        """启动受管外部进程；session、继承边界和GPU设置统一收口。"""
         try:
             self.process = subprocess.Popen(  # noqa: S603  # 理由：登记代码提供已校验绝对程序及参数，禁止shell。
                 self.command.argv,
                 cwd=self.command.cwd,
-                env=environment,
-                stdin=subprocess.DEVNULL if self.parser is not None else self.stdin,
+                env=self.environment,
+                stdin=self.stdin,
                 stdout=subprocess.PIPE,
-                stderr=stderr,
+                stderr=subprocess.PIPE,
                 start_new_session=True,
                 close_fds=True,
                 pass_fds=INHERITED_FDS.get(),
@@ -468,7 +384,6 @@ class _ProcessRun:
     def cleanup(self, *, terminate: bool) -> None:
         """TERM有宽限，KILL后仍有独立回收上限；存活daemon读线程交monitor保留。"""
         process = self.process
-        self._close_idle_terminal()
         if process is None:
             return
         if terminate or process.poll() is None:
@@ -484,14 +399,6 @@ class _ProcessRun:
             raise failure from error
         self.reporter.tool_exit(process.returncode)
         self._join_output()
-
-    def _close_idle_terminal(self) -> None:
-        """启动失败时也回收尚未交给读线程的主端；不关闭存活线程正在读取的流。"""
-        if self.terminal_stream is not None and not any(
-            reader.stream is self.terminal_stream and thread.is_alive()
-            for reader, thread in zip(self.readers, self.threads, strict=True)
-        ):
-            self.terminal_stream.close()
 
     def _join_output(self) -> None:
         """终止仍持有输出描述符的后代并有界排空两个输出流。"""
@@ -527,9 +434,7 @@ class _ProcessRun:
     def _failure(self, actual: str) -> ExternalError:
         """诊断只保留命令声明的有界输出尾和当前进度，完整流留在文件。"""
         code = None if self.process is None else self.process.returncode
-        stream = "stdout" if self.command.failure_stdout else "stderr"
-        index = 0 if self.command.failure_stdout else -1
-        tail = self.readers[index].tail_text() if len(self.readers) == 2 else f"（无{stream}）"
+        tail = self.readers[-1].tail_text() if len(self.readers) == 2 else "（无stderr）"
         progress = self.reporter.snapshot().progress
         return ExternalError(
             (
@@ -541,7 +446,7 @@ class _ProcessRun:
                     objects=(
                         DiagnosticObject(key="command", value=repr(self.command.argv)),
                         DiagnosticObject(key="returncode", value=str(code)),
-                        DiagnosticObject(key=f"{stream}_tail", value=tail),
+                        DiagnosticObject(key="stderr_tail", value=tail),
                         DiagnosticObject(
                             key="progress",
                             value="尚未上报" if progress is None else progress.model_dump_json(),

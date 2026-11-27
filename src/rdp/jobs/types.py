@@ -14,7 +14,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from rdp.infra.actors import ActorRef
 from rdp.infra.diagnostics import DiagnosticGroup
-from rdp.jobs.conversion.check_models import IngestCheckResult
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.policy import JOB_PAGE_LIMIT, JOB_TEXT_MAX_CHARS
 
@@ -53,54 +52,6 @@ class ExecutionMode(StrEnum):
     RESTART = "restart"
 
 
-class ProgressPart(BaseModel):
-    """工具一个特征的独立完成计数（M4-02），不参与作业条目成败计算。
-
-    Attributes:
-        model_config: 不可变且禁止额外字段，不回显非法值。
-        name: 分项名，1-40 码点且非空白。
-        done: 已完成数，严格非负整数，单位见 unit。
-        total: 总数，不小于 done；未知为 None。
-        unit: 非空白计数单位。
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
-    name: str = Field(strict=True, min_length=1, max_length=40)
-    done: int = Field(strict=True, ge=0)
-    total: int | None = Field(strict=True, ge=0)
-    unit: str = Field(strict=True, min_length=1)
-
-    @model_validator(mode="after")
-    def _validate_relations(self) -> Self:
-        """分项沿用总进度的计数关系，拒绝无显示意义的空白文本。"""
-        if not self.name.strip() or not self.unit.strip():
-            raise ValueError("分项名称和单位不能只有空白")
-        if self.total is not None and self.done > self.total:
-            raise ValueError("分项已完成数不能超过总数")
-        return self
-
-
-class ConversionResult(BaseModel):
-    """转换收尾的产物事实；由meta/info.json取得，不从终端进度推算。
-
-    Attributes:
-        total_episodes: 产物episode数，非负整数。
-        total_frames: 产物帧数，非负整数。
-        codebase_version: 产物格式版本，非空。
-        output_path: 本作业暂存产物绝对位置。
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    total_episodes: int = Field(strict=True, ge=0)
-    total_frames: int = Field(strict=True, ge=0)
-    codebase_version: str = Field(min_length=1)
-    output_path: str = Field(min_length=1)
-    # 只对验证过全产物的工作流保存回执摘要，旧作业不补造身份。
-    receipt_sha256: str | None = Field(
-        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda value: value is None
-    )
-
-
 class JobProgress(BaseModel):
     """执行线程最近一次完整上报，所有计数为严格非负整数，不从诊断样例反推。
 
@@ -115,9 +66,6 @@ class JobProgress(BaseModel):
         warning_count: 作业累计警告条数，非负；和失败条目数独立。
         failed_items: 作业累计失败条目数，非负且不大于 total_items。
         total_items: 作业累计已处理条目数，非负；示例每步为一个条目。
-        parts: 按工具显示顺序排列的分项，最多16项；旧记录或无分项时为空元组。
-        conversion: 转换收尾结果；其他作业或尚未收尾为None。
-        ingest_check: 入库四层检查快照，其他类型省略。
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
@@ -130,15 +78,6 @@ class JobProgress(BaseModel):
     warning_count: int = Field(strict=True, ge=0)
     failed_items: int = Field(strict=True, ge=0)
     total_items: int = Field(strict=True, ge=0)
-    parts: tuple[ProgressPart, ...] = Field(default=(), max_length=16)
-    # 非转换作业保持既有JSON形状；仅收尾成功后序列化新增结果。
-    conversion: ConversionResult | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-
-    ingest_check: IngestCheckResult | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
 
     @model_validator(mode="after")
     def _validate_relations(self) -> Self:

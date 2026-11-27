@@ -176,44 +176,6 @@ it("验收5：total为null只显示已处理量，不显示百分比或剩余时
   }
 });
 
-it("M4验收6：详情总进度下显示每项帧数和进度条，无分项时保持原样", async () => {
-  const progress = job.progress;
-  if (!progress) throw new Error("测试样本缺进度");
-  const parts = [
-    { name: "head_left", done: 42, total: 100, unit: "帧" },
-    { name: "state", done: 60, total: 100, unit: "帧" },
-  ];
-  for (const includeParts of [true, false]) {
-    const record: Job = {
-      ...completedJob,
-      progress: { ...progress, parts: includeParts ? parts : [] },
-    };
-    const view = mountPage(
-      `/jobs/${job.job_id}`,
-      detailFetch(() => record),
-    );
-    try {
-      await screen.findByText("阶段 2/4 · 处理");
-      if (includeParts) {
-        expect(screen.getByText("head_left")).toBeTruthy();
-        expect(screen.getByText("42/100 帧")).toBeTruthy();
-        expect(screen.getByText("60/100 帧")).toBeTruthy();
-        expect(
-          screen.getByRole("progressbar", { name: "head_left进度" }).getAttribute("aria-valuenow"),
-        ).toBe("42");
-        expect(
-          screen.getByRole("progressbar", { name: "state进度" }).getAttribute("aria-valuenow"),
-        ).toBe("60");
-      } else {
-        expect(screen.queryByText("head_left")).toBeNull();
-        expect(screen.getAllByRole("progressbar")).toHaveLength(1);
-      }
-    } finally {
-      view.close();
-    }
-  }
-});
-
 it("验收5：最近10秒样本计算速度，少于两份/无时间差/无进展不显示；阶段切换或重跑清空样本", () => {
   const first = { receivedAtMs: 1000, job };
   const later: Job = {
@@ -990,45 +952,5 @@ it("下载详情展示速度与计数，并提交并发和限速后等待实际�
     ).toBeTruthy();
   } finally {
     view.close();
-  }
-});
-
-// M4-07：已完成但失败的转换不能提供入库入口，避免把半成品送入检查。
-it("失败的转换作业详情不显示检查并入库", async () => {
-  if (!completedJob.summary) throw new Error("测试样本缺摘要");
-  const failed: Job = {
-    ...completedJob,
-    type_name: "convert_mcap2lerobot",
-    display_name: "失败的转换",
-    summary: { ...completedJob.summary, outcome: "failed", aborted: true },
-  };
-  const view = mountPage(
-    `/jobs/${job.job_id}`,
-    detailFetch(() => failed),
-  );
-  try {
-    expect(await screen.findByRole("heading", { name: /失败的转换/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "检查并入库" })).toBeNull();
-  } finally {
-    view.close();
-  }
-});
-
-it("转换运行中立即展示后台记录的暂存路径", async () => {
-  // 当前配置不参与旧路径显示，尚无 conversion 成功结果时也能看到真实位置。
-  const current: Job = {
-    ...job,
-    type_name: "convert_mcap2lerobot",
-    artifacts: ["/tmp/old-b/暂存/转换/60"],
-  };
-  const page = mountPage(
-    `/jobs/${job.job_id}`,
-    detailFetch(() => current),
-  );
-  try {
-    expect(await screen.findByText("/tmp/old-b/暂存/转换/60")).toBeTruthy();
-    expect(screen.getByText("实际暂存及产物位置（后台已记录）")).toBeTruthy();
-  } finally {
-    page.close();
   }
 });

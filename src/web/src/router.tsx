@@ -33,10 +33,6 @@ const SchedulingPage = lazyRouteComponent(() => import("./scheduling/Pages"), "S
 import { validateDownloadSearch } from "./downloads/search";
 const DownloadPage = lazyRouteComponent(() => import("./downloads/Pages"), "DownloadPage");
 const MonitoringPage = lazyRouteComponent(() => import("./monitoring/Pages"), "MonitoringPage");
-const ConversionStagingPage = lazyRouteComponent(
-  () => import("./conversions/Pages"),
-  "ConversionStagingPage",
-);
 const JobsPage = lazyRouteComponent(() => import("./jobs/Pages"), "JobsPage");
 const JobDetailPage = lazyRouteComponent(() => import("./jobs/Pages"), "JobDetailPage");
 import type { JobSearch } from "./api/jobs";
@@ -59,11 +55,6 @@ const VocabularyPage = lazyRouteComponent(
   "VocabularyPage",
 );
 const StorageRootsPage = lazyRouteComponent(() => import("./storage/Pages"), "StorageRootsPage");
-const CleaningReportPage = lazyRouteComponent(
-  () => import("./cleaning/Pages"),
-  "CleaningReportPage",
-);
-const ToolsPage = lazyRouteComponent(() => import("./tools/Pages"), "ToolsPage");
 const NavigationRecoveryPage = lazyRouteComponent(
   () => import("./navigation/Pages"),
   "NavigationRecoveryPage",
@@ -162,18 +153,6 @@ export function createAppRouter(options: AppRouterOptions) {
     validateSearch: validateDownloadSearch,
     component: DownloadPage,
   });
-  const conversions = createRoute({
-    getParentRoute: () => root,
-    path: "/conversions",
-    component: ConversionStagingPage,
-    validateSearch: (search): { before?: string } => {
-      const before =
-        typeof search.before === "string" || typeof search.before === "number"
-          ? String(search.before)
-          : "";
-      return /^[1-9][0-9]*$/u.test(before) ? { before } : {};
-    },
-  });
   const monitoring = createRoute({
     getParentRoute: () => root,
     path: "/monitoring",
@@ -194,17 +173,6 @@ export function createAppRouter(options: AppRouterOptions) {
     },
     component: JobDetailPage,
   });
-  const cleaningReport = createRoute({
-    getParentRoute: () => root,
-    path: "/cleaning/$jobId",
-    beforeLoad: ({ params }) => {
-      if (!/^[1-9][0-9]*$/u.test(params.jobId)) notFound({ throw: true });
-    },
-    validateSearch: (search: Record<string, unknown>): { onlyIssues: boolean } => ({
-      onlyIssues: search.onlyIssues === true,
-    }),
-    component: CleaningReportPage,
-  });
   const scheduling = createRoute({
     getParentRoute: () => root,
     path: "/scheduling",
@@ -214,11 +182,6 @@ export function createAppRouter(options: AppRouterOptions) {
     getParentRoute: () => root,
     path: "/storage-roots",
     component: StorageRootsPage,
-  });
-  const tools = createRoute({
-    getParentRoute: () => root,
-    path: "/tools",
-    component: ToolsPage,
   });
   const navigationRecovery = createRoute({
     getParentRoute: () => root,
@@ -274,13 +237,10 @@ export function createAppRouter(options: AppRouterOptions) {
       loginLogs,
       jobs,
       downloads,
-      conversions,
       monitoring,
       jobDetail,
-      cleaningReport,
       scheduling,
       storageRoots,
-      tools,
       datasets,
       robots,
       preview,

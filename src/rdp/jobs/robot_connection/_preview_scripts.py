@@ -38,10 +38,10 @@ def bundle(source: Path, config: dict[str, JsonValue]) -> tuple[str, bytes]:
     return digest.hexdigest()[:16], output.getvalue()
 
 
-def query(package_id: str) -> str:
+def query(package_id: str, wheel_sha256: str) -> str:
     """只读查询 wheel、site SDK 和包目录是否齐全，stdout 只含三个布尔结果。"""
     return (
-        _variables(package_id)
+        _variables(package_id, wheel_sha256=wheel_sha256)
         + r"""
 # Python 版本是安装前提，不能借安装修改系统 Python。
 PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1 || { echo 'RDP_CONTROL_ERROR python_version'; exit 1; }
@@ -63,7 +63,8 @@ def install(
     profile: RobotProfile,
 ) -> str:
     """补齐缺失内容后生成 XML 副本、带 ROS 环境运行自检，不启动服务器。"""
-    script = _common() + _variables(package_id)
+    wheel_sha256 = "" if wheel is None else hashlib.sha256(wheel).hexdigest()
+    script = _common() + _variables(package_id, wheel_sha256=wheel_sha256)
     if wheel is not None:
         script += '\nmkdir -p "$root/wheels"\n' + _upload('"$wheel.part"', wheel)
         script += r"""
@@ -217,15 +218,15 @@ def _upload(destination: str, data: bytes) -> str:
     )
 
 
-def _variables(package_id: str) -> str:
-    """静态目录结构只拼接经引用的包编号和锁定文件名。"""
+def _variables(package_id: str, *, wheel_sha256: str = "") -> str:
+    """静态目录结构只拼接经引用的包编号、文件名与本次传输摘要。"""
     return "\n".join(
         (
             "set -e -o pipefail",
             'root="$HOME/rdp_viz"',
             "package_id=" + shlex.quote(package_id),
             "wheel_name=" + shlex.quote(viz_relay.WHEEL_FILENAME),
-            "digest=" + shlex.quote(viz_relay.WHEEL_SHA256),
+            "digest=" + shlex.quote(wheel_sha256),
             "sdk_version=" + shlex.quote(viz_relay.SDK_VERSION),
             'wheel="$root/wheels/$wheel_name"',
             'package="$root/relay/$package_id"',
