@@ -248,7 +248,7 @@ def validate_task_output(
                 if error.diagnostics[0].rule == STORAGE_READ_RULE:
                     raise
                 raise InputError((diagnostic(error.diagnostics[0].actual),)) from error
-            checks.append((sub.relative_dir, check_output(dst, "v2.1")))
+            checks.append((sub.relative_dir, check_output(dst, "v2.1", source_root=src.root)))
     return tuple(checks)
 
 

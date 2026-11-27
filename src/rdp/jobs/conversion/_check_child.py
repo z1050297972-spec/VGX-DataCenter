@@ -32,7 +32,13 @@ def diagnostic(
     )
 
 
-def check(root: Path, expected: str, scratch: Path) -> CheckReport:
+def check(
+    root: Path,
+    expected: str,
+    scratch: Path,
+    *,
+    source_root: Path | None = None,
+) -> CheckReport:
     """前置层失败后明确停止，避免用不可信元信息继续解释数据。"""
     layers: list[CheckLayer] = []
     layer = "结构"
@@ -49,7 +55,7 @@ def check(root: Path, expected: str, scratch: Path) -> CheckReport:
         data.counts(root, info)
         layers.append(CheckLayer(name="计数", result="通过"))
         layer = "视频"
-        warnings = videos(root, info, scratch)
+        warnings = videos(root, info, scratch, source_root=source_root)
         layers.append(
             CheckLayer(
                 name="视频",
@@ -83,4 +89,9 @@ def check(root: Path, expected: str, scratch: Path) -> CheckReport:
 
 
 if __name__ == "__main__":
-    sys.stdout.write(check(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])).model_dump_json())
+    source = Path(sys.argv[4]) if len(sys.argv) > 4 else None
+    sys.stdout.write(
+        check(
+            Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), source_root=source
+        ).model_dump_json()
+    )

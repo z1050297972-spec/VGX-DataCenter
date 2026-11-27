@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from rdp.jobs.conversion._check_child import check
+from rdp.jobs.conversion.check import check_output
 from rdp.jobs.conversion.check_models import FeatureInfo
 
 
@@ -341,3 +342,193 @@ def test_g2_cleaned_trimmed_episode_allows_h264_while_untrimmed_stays_strict(
     codecs_by_name["episode_000001.mp4"] = "h264"
     rejected = check(root, "v2.1", scratch_fail)
     assert [layer.result for layer in rejected.layers] == ["通过", "通过", "不通过", "未检查"]
+
+
+def _v21_source_subset(root: Path, declared_codec: str, episode_indices: tuple[int, ...]) -> Path:
+    """构造最小冻结源 v2.1 子集，验证未裁视频按源集号映射核对上游固有编码。"""
+    (root / "meta").mkdir(parents=True)
+    vdir = root / "videos/chunk-000/observation.images.top_head"
+    vdir.mkdir(parents=True)
+    for idx in episode_indices:
+        (vdir / f"episode_{idx:06d}.mp4").write_bytes(b"source-mp4-fixture")
+    (root / "meta/info.json").write_text(
+        json.dumps(
+            {
+                "codebase_version": "v2.1",
+                "robot_type": "g2a",
+                "fps": 2,
+                "chunks_size": 1000,
+                "total_episodes": len(episode_indices),
+                "total_frames": len(episode_indices) * 2,
+                "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
+                "video_path": (
+                    "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
+                ),
+                "features": {
+                    "observation.state": {"dtype": "float32", "shape": [1]},
+                    "action": {"dtype": "float32", "shape": [1]},
+                    "observation.images.top_head": {
+                        "dtype": "video",
+                        "shape": [16, 32, 3],
+                        "video_info": {
+                            "video.codec": declared_codec,
+                            "video.is_depth_map": False,
+                            "video.fps": 2.0,
+                        },
+                    },
+                },
+            }
+        )
+    )
+    return root
+
+
+def test_g2_untrimmed_episode_matching_frozen_source_codec_warns_and_passes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证契约：G2 上游子集固有混编（如 libdav1d 声明下未裁原集为 hevc）经冻结源证实后警告放行。"""
+    out = _v21_cleaned_product(tmp_path / "out", "libdav1d")
+    # 故意让未裁集源集号 5 != 输出集号 1，验证按 cleaning_provenance.json 映射源视频而非复用输出编号。
+    (out / "meta/cleaning_provenance.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "episodes": [
+                    {
+                        "source_episode_index": 2,
+                        "output_episode_index": 0,
+                        "delete_ranges": [[0, 9]],
+                    },
+                    {
+                        "source_episode_index": 5,
+                        "output_episode_index": 1,
+                        "delete_ranges": [],
+                    },
+                ],
+            }
+        )
+    )
+    src = _v21_source_subset(tmp_path / "src", "libdav1d", (2, 5))
+    codecs_by_path = {
+        str(out / "videos/chunk-000/observation.images.top_head/episode_000000.mp4"): "h264",
+        str(out / "videos/chunk-000/observation.images.top_head/episode_000001.mp4"): "hevc",
+        str(src / "videos/chunk-000/observation.images.top_head/episode_000005.mp4"): "hevc",
+    }
+
+    def run(argv: tuple[str, ...], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        target = argv[-1]
+        payload = {
+            "streams": [
+                {"codec_name": codecs_by_path[target], "width": 32, "height": 16, "duration": "1.0"}
+            ],
+            "format": {"duration": "1.0"},
+        }
+        return subprocess.CompletedProcess(argv, 0, json.dumps(payload).encode(), b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    scratch_warn = tmp_path / "scratch_warn"
+    scratch_warn.mkdir()
+    report = check(out, "v2.1", scratch_warn, source_root=src)
+    assert report.result == "有警告"
+    assert [layer.result for layer in report.layers] == ["通过", "通过", "有警告", "通过"]
+    assert "冻结源一致" in report.layers[2].diagnostics[0].actual
+    assert "episode_000001.mp4" in report.layers[2].diagnostics[0].actual
+    assert "hevc" in report.layers[2].diagnostics[0].actual
+
+    # 若冻结源原本为 av1，但未裁输出被改写为 hevc，仍必须严格拒绝。
+    codecs_by_path[str(src / "videos/chunk-000/observation.images.top_head/episode_000005.mp4")] = (
+        "av1"
+    )
+    scratch_reject = tmp_path / "scratch_reject"
+    scratch_reject.mkdir()
+    rejected = check(out, "v2.1", scratch_reject, source_root=src)
+    assert [layer.result for layer in rejected.layers] == ["通过", "通过", "不通过", "未检查"]
+
+
+@pytest.mark.parametrize("width, duration", [(64, 1.0), (32, 2.0)])
+def test_g2_untrimmed_source_matched_codec_still_enforces_size_and_duration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    width: int,
+    duration: float,
+) -> None:
+    """验证契约：即使未裁视频编码与冻结源一致，分辨率或时长超差仍必须在视频层拒绝。"""
+    out = _v21_cleaned_product(tmp_path / f"out_{width}_{duration}", "libdav1d")
+    src = _v21_source_subset(tmp_path / f"src_{width}_{duration}", "libdav1d", (0, 1))
+    codecs_by_path = {
+        str(out / "videos/chunk-000/observation.images.top_head/episode_000000.mp4"): (
+            "h264",
+            32,
+            1.0,
+        ),
+        str(out / "videos/chunk-000/observation.images.top_head/episode_000001.mp4"): (
+            "hevc",
+            width,
+            duration,
+        ),
+        str(src / "videos/chunk-000/observation.images.top_head/episode_000001.mp4"): (
+            "hevc",
+            32,
+            1.0,
+        ),
+    }
+
+    def run(argv: tuple[str, ...], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        codec, w, dur = codecs_by_path[argv[-1]]
+        payload = {
+            "streams": [{"codec_name": codec, "width": w, "height": 16, "duration": str(dur)}],
+            "format": {"duration": str(dur)},
+        }
+        return subprocess.CompletedProcess(argv, 0, json.dumps(payload).encode(), b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    scratch = tmp_path / f"scratch_{width}_{duration}"
+    scratch.mkdir()
+    rejected = check(out, "v2.1", scratch, source_root=src)
+    assert [layer.result for layer in rejected.layers] == ["通过", "通过", "不通过", "未检查"]
+
+
+def test_check_output_subprocess_forwards_source_root_for_real_mp4(tmp_path: Path) -> None:
+    """验证契约：check_output 子进程 CLI 正确透传 source_root，并在真实 ffprobe 上完成核对。"""
+    from tests.conversion.conversion_ingest_support import product, version_two
+
+    out = product(tmp_path / "out")
+    version_two(out)
+    # 真实夹具 MP4 为 h264；将 info.json 改为声明 libdav1d，模拟上游混编未裁集。
+    info_path = out / "meta/info.json"
+    info = json.loads(info_path.read_text())
+    info["robot_type"] = "g2a"
+    for feat in info["features"].values():
+        if feat["dtype"] == "video":
+            feat["info"]["video.codec"] = "libdav1d"
+    info_path.write_text(json.dumps(info))
+    episodes: list[dict[str, object]] = [
+        {
+            "source_episode_index": idx,
+            "output_episode_index": idx,
+            "delete_ranges": [],
+        }
+        for idx in range(info["total_episodes"])
+    ]
+    (out / "meta/cleaning_provenance.json").write_text(
+        json.dumps({"schema_version": 1, "episodes": episodes})
+    )
+
+    # 未提供 source_root 时必须严格拒绝。
+    without_source = check_output(out, "v2.1")
+    assert [layer.result for layer in without_source.layers] == ["通过", "通过", "不通过", "未检查"]
+
+    # 构造同编码的冻结源后，子进程透传 source_root 应产生视频层警告并通过四层检查。
+    src = tmp_path / "src"
+    (src / "meta").mkdir(parents=True)
+    (src / "meta/info.json").write_text(info_path.read_text())
+    for mp4 in out.glob("videos/chunk-*/*/*.mp4"):
+        dest = src / mp4.relative_to(out)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(mp4.read_bytes())
+
+    with_source = check_output(out, "v2.1", source_root=src)
+    assert with_source.result == "有警告"
+    assert [layer.result for layer in with_source.layers] == ["通过", "通过", "有警告", "通过"]
+    assert "冻结源一致" in with_source.layers[2].diagnostics[0].actual
