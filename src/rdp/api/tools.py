@@ -255,7 +255,9 @@ def _summary(item: RegisteredTool) -> ToolSummaryResponse:
         cleaning_models=manifest.preview_models if manifest else (),
         preview_by_tool=manifest.command.preview is not None if manifest else False,
         default_space_ratio_percent=manifest.runtime.space_ratio_percent if manifest else 25,
-        source_tree_sha256=manifest.program.tree_sha256 if manifest else None,
+        source_tree_sha256=(
+            item.actual_tree_sha256 or (manifest.program.tree_sha256 if manifest else None)
+        ),
         needs_gpu=manifest.runtime.needs_gpu if manifest else None,
         readme_available=item.readme_available,
         status=item.status,

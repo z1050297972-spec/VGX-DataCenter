@@ -180,6 +180,7 @@ it("G1：必须明确深度，提交只含 keep/remove", async () => {
     });
     expect(await page.requests.find((r) => r.method === "POST")?.json()).toEqual({
       depth: "remove",
+      auto_confirm: false,
       output_root: "nas_platform",
     });
   } finally {
@@ -314,6 +315,7 @@ it("指定任务时必须选择登记任务，提交包含 task_keys", async () 
     });
     expect(await page.requests.find((r) => r.method === "POST")?.json()).toEqual({
       depth: "remove",
+      auto_confirm: false,
       task_keys: ["task_1"],
       output_root: "nas_platform",
     });
@@ -518,6 +520,115 @@ it("同批两个未完成任务可独立重跑，结果刷新后仍可查看各�
       ["POST", `${base}/tasks/78/retry`, null],
       ["POST", `${base}/tasks/80/retry`, null],
     ]);
+  } finally {
+    page.close();
+  }
+});
+
+it("勾选自动确认时预览请求附带 auto_confirm 与目标目录", async () => {
+  const page = mount("running");
+  try {
+    await openDrawer();
+    fireEvent.click(await screen.findByLabelText("去除深度"));
+    fireEvent.click(screen.getByLabelText("预览完成后自动确认并执行入库"));
+    const submit = screen.getByRole("button", { name: "生成整份预览" });
+    await waitFor(() => {
+      expect(submit).toHaveProperty("disabled", false);
+    });
+    fireEvent.click(submit);
+    await waitFor(() => {
+      expect(page.requests.filter((r) => r.method === "POST").length).toBe(1);
+    });
+    expect(await page.requests.find((r) => r.method === "POST")?.json()).toEqual({
+      depth: "remove",
+      output_root: "nas_platform",
+      auto_confirm: true,
+      target_dir: "agibot_world_2026",
+    });
+  } finally {
+    page.close();
+  }
+});
+
+it("支持一键确认全部待入库和一键重试全部失败任务", async () => {
+  let confirmSeq = 0;
+  const recovered: string[] = [];
+  const page = mount("restore", (path) => {
+    if (path.endsWith("/g2-latest"))
+      return respond({
+        preview_id: "71",
+        confirmation_id: "72",
+        edit_id: null,
+        execution_id: "73",
+      });
+    if (path.endsWith("/executions/73/tasks"))
+      return respond([
+        {
+          task_key: "警告A",
+          status: "awaiting_warning",
+          checks: [],
+          diagnostics: [],
+          dataset_id: null,
+          ingest_preview_id: "79",
+          recheck_job_id: null,
+          retry_job_id: null,
+        },
+        {
+          task_key: "警告B",
+          status: "awaiting_warning",
+          checks: [],
+          diagnostics: [],
+          dataset_id: null,
+          ingest_preview_id: "80",
+          recheck_job_id: null,
+          retry_job_id: null,
+        },
+        {
+          task_key: "失败A",
+          status: "failed",
+          checks: [],
+          diagnostics: [],
+          dataset_id: null,
+          ingest_preview_id: "81",
+          recheck_job_id: "81",
+          retry_job_id: "81",
+        },
+        {
+          task_key: "失败B",
+          status: "failed",
+          checks: [],
+          diagnostics: [],
+          dataset_id: null,
+          ingest_preview_id: "82",
+          recheck_job_id: null,
+          retry_job_id: "82",
+        },
+      ]);
+    if (path === "/api/jobs/conversion-ingest") {
+      confirmSeq += 1;
+      return respond({ ...job, job_id: `10${String(confirmSeq)}` }, 201);
+    }
+    if (path === `${base}/tasks/81/recheck` || path === `${base}/tasks/82/retry`) {
+      recovered.push(path);
+      return respond({ ...job, job_id: `20${String(recovered.length)}` }, 201);
+    }
+    return undefined;
+  });
+  try {
+    await openDrawer();
+    fireEvent.click(await screen.findByRole("button", { name: "一键确认全部待入库（2）" }));
+    expect(await screen.findByText("已批量提交 2 个入库作业")).toBeTruthy();
+    const confirmCalls = page.requests.filter(
+      (r) => new URL(r.url).pathname === "/api/jobs/conversion-ingest" && r.method === "POST",
+    );
+    expect(await Promise.all(confirmCalls.map((r) => r.json()))).toEqual([
+      { preview_job_id: "79" },
+      { preview_job_id: "80" },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "一键重试全部失败任务（2）" }));
+    await waitFor(() => {
+      expect(recovered).toEqual([`${base}/tasks/81/recheck`, `${base}/tasks/82/retry`]);
+    });
   } finally {
     page.close();
   }

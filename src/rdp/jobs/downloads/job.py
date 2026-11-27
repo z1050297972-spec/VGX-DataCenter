@@ -80,6 +80,7 @@ class DownloadParameters(BaseModel):
         retry_wait_s: 重试间隔，0-600 秒，默认 10 秒。
         space_ratio_percent: 待下载量的空间估算百分比，整数0至1000，默认100。
         space_reserve_gib: 空间预留偏置，0至1024 GiB，默认1。
+        auto_ingest: 数据集下载完成后若默认入库路径无冲突，是否自动入库建档，默认 False。
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
@@ -102,6 +103,7 @@ class DownloadParameters(BaseModel):
     # M4-07：默认100%加1 GiB保持旧作业的容量策略，用户可填写估算比例与偏置。
     space_ratio_percent: int = Field(default=100, strict=True, ge=0, le=1000)
     space_reserve_gib: float = Field(default=1, ge=0, le=1024)
+    auto_ingest: bool | None = None
 
 
 class DownloadAdjustment(BaseModel):

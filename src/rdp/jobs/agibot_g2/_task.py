@@ -51,6 +51,7 @@ from rdp.jobs.navwrite.models import NavPreview
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import JobProgress, RecoveryMode
+from rdp.tools.registry import source_tree_sha256
 
 
 def definition(
@@ -67,14 +68,47 @@ def definition(
     )
 
 
-def tree_digest(root: Path, *, version: int = 3) -> str:
-    """按入库预览版本绑定产物；新预览只读取文件元数据。"""
-    if version not in (1, 2, 3):
+def _tree_digest_v4(root: Path) -> str:
+    """v4 快速产物指纹：核对目录身份、检查报告与所有子集 meta/info.json，跳过海量媒体目录。"""
+    digest = hashlib.sha256()
+    st = root.stat()
+    digest.update(f"v4:{st.st_dev}:{st.st_ino}\0".encode())
+    check_file = root.parent / "入库检查.json"
+    if check_file.is_file():
+        with reader(check_file) as stream:
+            digest.update(stream.read(4 * 1024 * 1024))
+    skip_dirs = frozenset({"data", "videos", "annotations", "images"})
+    stack = [root]
+    metas: list[tuple[str, int, int]] = []
+    while stack:
+        current = stack.pop()
+        for entry in sorted(current.iterdir(), key=lambda p: p.name):
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if entry.name == "meta":
+                info_path = entry / "info.json"
+                if info_path.is_file() and not info_path.is_symlink():
+                    ist = info_path.stat()
+                    metas.append(
+                        (info_path.relative_to(root).as_posix(), ist.st_size, ist.st_mtime_ns)
+                    )
+            elif entry.name not in skip_dirs and not entry.name.startswith("chunk-"):
+                stack.append(entry)
+    for rel, size_b, mtime_ns in sorted(metas):
+        digest.update(f"{rel}:{size_b}:{mtime_ns}\0".encode())
+    return digest.hexdigest()
+
+
+def tree_digest(root: Path, *, version: int = 4) -> str:
+    """按入库预览版本绑定产物；v4 仅核对目录身份、检查报告与子集 meta/info.json，避免扫万级视频文件。"""
+    if version not in (1, 2, 3, 4):
         raise ValueError("不支持的产物清单版本")
+    if version == 4:
+        return _tree_digest_v4(root)
     digest = hashlib.sha256()
     for stamp in snapshot(root):
         digest.update(stamp.relative.encode() + b"\0")
-        # v1/v2 必须重现已冻结的摘要；新版本不因小文件而重复读产物。
+        # v1/v2 必须重现已冻结的摘要；v3 只读全部文件元数据，兼容已保存的旧预览。
         if version == 3 or (version == 2 and stamp.size_bytes > 1024 * 1024):
             digest.update(f"{stamp.size_bytes}:{stamp.mtime_ns}\0".encode())
             continue
@@ -106,10 +140,11 @@ def _clean(task: TaskPlan, frozen: FrozenEvidence, work: Workspace, slot: Path) 
         dest = slot / "out" / out_dirs[sub.relative_dir]
         dest.parent.mkdir(parents=True, exist_ok=True)
         report = _freeze.verify_file(archive, source)
+        # _run 启动前已通过 revalidate 复核该任务子集文件集合，这里只再核对报告字节和目录存在，不重复全目录扫描。
         if (
-            hashlib.sha256(_runtime.raw(report, 64 * 1024 * 1024)).hexdigest()
+            not source.root.is_dir()
+            or hashlib.sha256(_runtime.raw(report, 64 * 1024 * 1024)).hexdigest()
             != source.verify_sha256
-            or snapshot(source.root) != source.files
         ):
             raise ConflictError(
                 (diagnostic("clean 前原始报告或子集变化", DiagnosticCategory.CONFLICT),)
@@ -157,12 +192,16 @@ def _facts(frozen: FrozenEvidence, task: TaskPlan, output: Path, report: CheckRe
     for k in ("total_frames", "total_episodes"):
         meta[k] = sum(int(str(m[k])) for m in metas)
     size = sum(f.size_bytes for f in snapshot(output))
+    try:
+        live_tree_sha = source_tree_sha256(tool.library_root, "agibot2026")
+    except (OSError, ValueError):
+        live_tree_sha = tool.tree_sha256
     recipe = {
         "name": _runtime.TOOL_NAME,
         "version": tool.version,
         "binary_sha256": tool.launcher_sha256,
         "launcher_sha256": tool.launcher_sha256,
-        "source_tree_sha256": tool.tree_sha256,
+        "source_tree_sha256": live_tree_sha,
     }
     inputs = [
         {
@@ -334,8 +373,9 @@ def _finish(
     facts["checked_at"] = ctx.clock.now().strftime("%Y-%m-%dT%H:%M:%SZ")
     atomic_json(output.parent / "转换回执.json", json.dumps(facts["receipt"], ensure_ascii=False))
     atomic_json(output.parent / "入库检查.json", report.model_dump_json())
+    saved_preview: NavPreview | None = None
     if report.result != "不通过":
-        digest = tree_digest(output)
+        digest = tree_digest(output, version=4)
 
         def build(checkpoint: Callable[[], None]) -> PreviewBuild:
             result = _ingest_build.build(nav, params, value, facts, checkpoint)
@@ -344,12 +384,19 @@ def _finish(
                 parameters={
                     **result.parameters,
                     "output_digest": digest,
-                    "output_digest_version": 3,
+                    "output_digest_version": 4,
                     "g2_facts": facts,
                 },
             )
 
-        run_preview(ctx, nav, build)
+        saved_preview = run_preview(ctx, nav, build)
+    # 简化流程：G2 四层检查无硬错误（通过或仅有非阻断警告）且目标位置空闲时默认自动入库，
+    # 警告明细仍完整保存在入库检查报告和来源血缘中；硬错误（不通过）继续停留在暂存区。
+    auto_ready = (
+        report.result != "不通过"
+        and saved_preview is not None
+        and not bool(saved_preview.parameters.get("default_occupied", False))
+    )
     ctx.reporter.report(
         JobProgress(
             stage_index=1,
@@ -365,7 +412,7 @@ def _finish(
                 conversion_job_id=ctx.job_id,
                 report=report,
                 size_bytes=int(str(facts["size_bytes"])),
-                automatic_ready=report.result == "通过",
+                automatic_ready=auto_ready,
             ),
         )
     )
@@ -387,7 +434,7 @@ def prepare_ingest(
     version = preview.parameters.get("output_digest_version", 1)
     if (
         type(version) is not int
-        or version not in (1, 2, 3)
+        or version not in (1, 2, 3, 4)
         or tree_digest(output, version=version) != preview.parameters.get("output_digest")
     ):
         raise InputError((diagnostic("任务产物与检查时不同，请重新预览"),))

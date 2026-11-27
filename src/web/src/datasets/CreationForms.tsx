@@ -1,6 +1,6 @@
 import "./creation.css";
 // M1-08 创建表单组件；负责受控输入与交互，不读文件、不自行生成计划。
-import { Button, Card, Input, Select } from "antd";
+import { Button, Card, Checkbox, Input, Select } from "antd";
 import { CollectionInput } from "./CollectionInput";
 import { InformationFields } from "./InformationFields";
 import { LinkFields } from "./CreationFields";
@@ -119,6 +119,18 @@ export function CreateLinkForm(props: CreateLinkFormProps): ReactElement {
           }}
         />
       )}
+      <Checkbox
+        checked={Boolean(props.value.auto_apply)}
+        disabled={props.pending}
+        onChange={(event) => {
+          props.onChange({
+            ...props.value,
+            ...(event.target.checked ? { auto_apply: true } : { auto_apply: undefined }),
+          });
+        }}
+      >
+        预览无冲突时自动生效
+      </Checkbox>
       <Button
         type="primary"
         htmlType="submit"
@@ -235,6 +247,18 @@ export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
           props.onChange({ ...props.value, information });
         }}
       />
+      <Checkbox
+        checked={Boolean(props.value.auto_apply)}
+        disabled={props.pending}
+        onChange={(event) => {
+          props.onChange({
+            ...props.value,
+            ...(event.target.checked ? { auto_apply: true } : { auto_apply: undefined }),
+          });
+        }}
+      >
+        预览无冲突时自动生效
+      </Checkbox>
       <Button
         type="primary"
         htmlType="submit"

@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 DATABASE_FILENAME = "rdp.sqlite3"
 # ADR 0005 要求 worker 与运维命令共用单实例锁；basename 在本票统一，取锁属于第 08 张。
 WORKER_LOCK_FILENAME = "worker.lock"
+# 排空标记文件：存在时 worker 完成当前运行中作业后不再领取新作业并以正常码退出。
+WORKER_DRAIN_FILENAME = "worker.drain"
 # 工单 03：数据库以后含密码哈希，新建目录只向属主开放，单位为 POSIX 权限位。
 STATE_DIRECTORY_MODE = 0o700
 
@@ -35,6 +37,7 @@ class StatePaths:
         job_logs: (作业类型, logs/作业类型的绝对 Path) 元组序列，无单位；
             保持输入顺序、类型不重复，允许为空；必填，无默认值，不使用可变 dict。
         worker_lock: root/worker.lock 的绝对 Path，无单位；必填，无默认值。
+        worker_drain: root/worker.drain 的绝对 Path，无单位；由 root 派生，只计算、不创建。
         navigation_example: 由 root 派生的示例文件绝对路径，只有示例写锁作业可追加。
         nav_journal: 由 root 派生的写入日志目录（M1-07，ADR 0009 L13）。
         nav_changes: 由 root 派生的变更记录目录（M1-07，ADR 0009 L16）。
@@ -46,6 +49,11 @@ class StatePaths:
     logs: Path
     job_logs: tuple[tuple[str, Path], ...]
     worker_lock: Path
+
+    @property
+    def worker_drain(self) -> Path:
+        """排空标记文件 root/worker.drain 的绝对路径，只计算、不创建。"""
+        return self.root / WORKER_DRAIN_FILENAME
 
     @property
     def navigation_example(self) -> Path:

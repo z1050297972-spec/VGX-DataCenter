@@ -460,6 +460,74 @@
         "title": "AuditValues",
         "type": "object"
       },
+      "BatchCancelRequest": {
+        "additionalProperties": false,
+        "description": "批量取消作业请求，只接受去重后的正整数作业编号列表。\n\nAttributes:\n    job_ids: 1 至 200 个规范十进制作业编号文本。",
+        "properties": {
+          "job_ids": {
+            "items": {
+              "maxLength": 19,
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Job Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "job_ids"
+        ],
+        "title": "BatchCancelRequest",
+        "type": "object"
+      },
+      "BatchCancelResponse": {
+        "additionalProperties": false,
+        "description": "批量取消结果：逐条保留实际已转取消与跳过明细，不因单条终态中断整批。\n\nAttributes:\n    cancelled: 本次成功转为取消或正在取消的作业响应列表。\n    skipped: 无需取消或不可取消的作业编号及原因。",
+        "properties": {
+          "cancelled": {
+            "items": {
+              "$ref": "#/components/schemas/JobResponse"
+            },
+            "title": "Cancelled",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/BatchCancelSkipped"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "cancelled",
+          "skipped"
+        ],
+        "title": "BatchCancelResponse",
+        "type": "object"
+      },
+      "BatchCancelSkipped": {
+        "additionalProperties": false,
+        "description": "批量取消时因已终态、不存在或状态冲突而跳过的单条作业说明。\n\nAttributes:\n    job_id: 跳过的作业编号文本。\n    reason: 面向用户的中文跳过原因。",
+        "properties": {
+          "job_id": {
+            "title": "Job Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "reason"
+        ],
+        "title": "BatchCancelSkipped",
+        "type": "object"
+      },
       "Capacity": {
         "additionalProperties": false,
         "description": "本次只读容量观察，所有大小单位均为字节。\n\nAttributes:\n    selected_bytes: 筛选后文件总大小。\n    complete_bytes: 已完整文件大小之和。\n    remaining_bytes: 筛选总量减已完整量。\n    available_bytes: 存储根当时的可用空间。\n    reserve_bytes: 留出的空间余量。",
@@ -633,8 +701,19 @@
       },
       "ClassificationRemoveParameters": {
         "additionalProperties": false,
-        "description": "删除所有规范副本中指定的一个分类值。\n\nAttributes:\n    model_config: 冻结且拒绝额外字段，错误不回显原输入。\n    kind: scene 或 tasks，只允许这两个顶层字段。\n    value: 非空分类文本；使用现有候选原值，不接受未标注占位符。",
+        "description": "删除所有规范副本中指定的一个分类值。\n\nAttributes:\n    model_config: 冻结且拒绝额外字段，错误不回显原输入。\n    kind: scene 或 tasks，只允许这两个顶层字段。\n    value: 非空分类文本；使用现有候选原值，不接受未标注占位符。\n    auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。",
         "properties": {
+          "auto_apply": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Apply"
+          },
           "kind": {
             "enum": [
               "scene",
@@ -747,12 +826,46 @@
       },
       "CleaningPreviewParameters": {
         "additionalProperties": false,
-        "description": "清洗选择，型号还须通过工具专属模型的 cleaning 登记校验。",
+        "description": "清洗选择，型号还须通过工具专属模型的 cleaning 登记校验。\n\nAttributes:\n    auto_convert: 预览完成后是否按默认保留集自动提交转换并入库，默认 False。\n    output_root: 自动转换时的目标可写存储根名称；省略时使用首个登记可写根。\n    output_format: 自动转换时的输出版本；省略时使用工具清单首项。",
         "properties": {
+          "auto_convert": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Convert"
+          },
           "dataset_id": {
             "minLength": 1,
             "title": "Dataset Id",
             "type": "string"
+          },
+          "output_format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Format"
+          },
+          "output_root": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Root"
           },
           "robot_model": {
             "minLength": 1,
@@ -1474,6 +1587,17 @@
         "additionalProperties": false,
         "description": "检查与预览参数；automatic 仅由 worker 的成功收尾触发器填写。",
         "properties": {
+          "auto_apply": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Apply"
+          },
           "automatic": {
             "default": false,
             "title": "Automatic",
@@ -2805,6 +2929,17 @@
         "additionalProperties": false,
         "description": "新增数据集的预览参数；编号与入口路径只能由平台分配。\n\nAttributes:\n    information: 可选文字与分类；None保持原有空骨架，不推测正文。\n    dataset_name: 安全单层数据集名；不能与按任务下任何已有对象重名，包括断链。\n    data_origin: DATA_ORIGINS 中的必填中文值。\n    link: 第一条链接，默认 None；仅计划中的采集任务可省略，此时第 2 项地址必填。\n    collection: 采集信息，默认 None；编号存在性和启停状态由 worker 复用字段编辑规则校验。\n    format_entries: 零到多个去重格式位置；有链接时加入第一条链接，否则生成空格式入口。",
         "properties": {
+          "auto_apply": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Apply"
+          },
           "collection": {
             "anyOf": [
               {
@@ -3484,8 +3619,19 @@
       },
       "DownloadParameters": {
         "additionalProperties": false,
-        "description": "可持久化的下载请求与 aria2 参数；凭据不属于请求，也不能通过额外字段注入。\n\nAttributes:\n    repo_type: dataset 或 model。\n    repo_id: 命名空间/仓库名。\n    revision: 非空版本，具体合法性由下载计划检查。\n    storage_root: 已登记可写存储根名称。\n    include: 包含模式，空表示全部。\n    exclude: 排除模式，优先于 include。\n    exclude_video: 排除全部视频。\n    exclude_cameras: 排除的视频相机键。\n    target_subdir: 模型目标相对路径；数据集必须为 None，由计划校验。\n    max_concurrent_downloads: 同时下载文件数，1-16，默认 4。\n    max_connection_per_server: 每服务器连接数，1-16，默认 4。\n    split: 每文件分段数，1-16，默认 4。\n    min_split_size_bytes: 最小分段大小，1 MiB-1 GiB，默认 20 MiB。\n    max_overall_download_limit_bytes_per_s: 总速率，0 不限或 1024 至 10 GiB/s。\n    max_tries: 最大尝试次数，1-20，默认 5。\n    retry_wait_s: 重试间隔，0-600 秒，默认 10 秒。\n    space_ratio_percent: 待下载量的空间估算百分比，整数0至1000，默认100。\n    space_reserve_gib: 空间预留偏置，0至1024 GiB，默认1。",
+        "description": "可持久化的下载请求与 aria2 参数；凭据不属于请求，也不能通过额外字段注入。\n\nAttributes:\n    repo_type: dataset 或 model。\n    repo_id: 命名空间/仓库名。\n    revision: 非空版本，具体合法性由下载计划检查。\n    storage_root: 已登记可写存储根名称。\n    include: 包含模式，空表示全部。\n    exclude: 排除模式，优先于 include。\n    exclude_video: 排除全部视频。\n    exclude_cameras: 排除的视频相机键。\n    target_subdir: 模型目标相对路径；数据集必须为 None，由计划校验。\n    max_concurrent_downloads: 同时下载文件数，1-16，默认 4。\n    max_connection_per_server: 每服务器连接数，1-16，默认 4。\n    split: 每文件分段数，1-16，默认 4。\n    min_split_size_bytes: 最小分段大小，1 MiB-1 GiB，默认 20 MiB。\n    max_overall_download_limit_bytes_per_s: 总速率，0 不限或 1024 至 10 GiB/s。\n    max_tries: 最大尝试次数，1-20，默认 5。\n    retry_wait_s: 重试间隔，0-600 秒，默认 10 秒。\n    space_ratio_percent: 待下载量的空间估算百分比，整数0至1000，默认100。\n    space_reserve_gib: 空间预留偏置，0至1024 GiB，默认1。\n    auto_ingest: 数据集下载完成后若默认入库路径无冲突，是否自动入库建档，默认 False。",
         "properties": {
+          "auto_ingest": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Ingest"
+          },
           "exclude": {
             "default": [],
             "items": {
@@ -4160,8 +4306,19 @@
       },
       "FieldEditParameters": {
         "additionalProperties": false,
-        "description": "一个数据集的一批编辑，沿用通用预览和确认流水线。\n\nAttributes:\n    dataset_id: 已分配的永久数据集编号。\n    changes: 1 至 MAX_FIELD_CHANGES 项；只发送改动项，不发送完整文档。",
+        "description": "一个数据集的一批编辑，沿用通用预览和确认流水线。\n\nAttributes:\n    dataset_id: 已分配的永久数据集编号。\n    changes: 1 至 MAX_FIELD_CHANGES 项；只发送改动项，不发送完整文档。\n    auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。",
         "properties": {
+          "auto_apply": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Apply"
+          },
           "changes": {
             "items": {
               "$ref": "#/components/schemas/FieldEdit"
@@ -5152,8 +5309,19 @@
       },
       "IngestOptions": {
         "additionalProperties": false,
-        "description": "手动入库的预览输入，路径和名字的默认值由固定下载回执推导。\n\nAttributes:\n    dataset_name: M1 安全单层数据集名；None 使用仓库名。\n    target_subdir: 同一个可写根内的相对路径；None 使用 下载/命名空间/仓库@短提交。\n    format_entries: 勾选的 M1 格式入口；None 默认 lerobot/数据版本，空元组表示不建格式入口。",
+        "description": "手动入库的预览输入，路径和名字的默认值由固定下载回执推导。\n\nAttributes:\n    dataset_name: M1 安全单层数据集名；None 使用仓库名。\n    target_subdir: 同一个可写根内的相对路径；None 使用 下载/命名空间/仓库@短提交。\n    format_entries: 勾选的 M1 格式入口；None 默认 lerobot/数据版本，空元组表示不建格式入口。\n    auto_apply: 预览无冲突时是否自动提交入库写作业，默认 False。",
         "properties": {
+          "auto_apply": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Apply"
+          },
           "dataset_name": {
             "anyOf": [
               {
@@ -5200,6 +5368,17 @@
         "additionalProperties": false,
         "description": "worker 保存的入库请求，来源编号由 HTTP 路径解析。\n\nAttributes:\n    download_job_id: 成功的数据集下载编号，严格正整数。",
         "properties": {
+          "auto_apply": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Apply"
+          },
           "dataset_name": {
             "anyOf": [
               {
@@ -6282,7 +6461,7 @@
       },
       "LineageParameters": {
         "additionalProperties": false,
-        "description": "登记或删除一整条人工血缘记录。\n\nAttributes:\n    dataset_id: 产物数据集永久编号。\n    action: add 追加，remove 按记录编号删除。\n    input_dataset_ids: add 必须提供 1 至 8 个不重复且不含自身的编号。\n    note: add 的说明，0 至 500 字符；空字符串写成 null。\n    record_id: remove 必填的正整数编号；不允许布尔值。",
+        "description": "登记或删除一整条人工血缘记录。\n\nAttributes:\n    dataset_id: 产物数据集永久编号。\n    action: add 追加，remove 按记录编号删除。\n    input_dataset_ids: add 必须提供 1 至 8 个不重复且不含自身的编号。\n    note: add 的说明，0 至 500 字符；空字符串写成 null。\n    record_id: remove 必填的正整数编号；不允许布尔值。\n    auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。",
         "properties": {
           "action": {
             "enum": [
@@ -6291,6 +6470,17 @@
             ],
             "title": "Action",
             "type": "string"
+          },
+          "auto_apply": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Apply"
           },
           "dataset_id": {
             "maxLength": 256,
@@ -6428,6 +6618,17 @@
         "additionalProperties": false,
         "description": "给现有数据集建链的预览参数，规范入口由永久编号查找。\n\nAttributes:\n    dataset_id: 已存在数据集的永久编号；不接受按格式入口路径冒充规范副本。\n    link: 本次要追加的单条链接。\n    format_entries: 勾选的零到多个格式/版本位置，不能重复；每个位置放入本条链接。\n        未勾选的已有按格式入口仍由规范副本重生成，保留它们自己的 links[]（L8）。",
         "properties": {
+          "auto_apply": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Apply"
+          },
           "dataset_id": {
             "maxLength": 256,
             "minLength": 1,
@@ -7532,8 +7733,19 @@
       },
       "PreviewBody": {
         "additionalProperties": false,
-        "description": "预览登记的全部任务或指定任务，并显式选择深度策略。\n\nAttributes:\n    model_config: 严格校验，禁用额外字段和原地修改。\n    task_ids: 省略或 null 表示全量，否则为非空且无重复的十进制任务号数组。\n    depth: 必填 keep 或 remove；未选、null 或其他字符串均拒绝。\n    output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。",
+        "description": "预览登记的全部任务或指定任务，并显式选择深度策略。\n\nAttributes:\n    model_config: 严格校验，禁用额外字段和原地修改。\n    task_ids: 省略或 null 表示全量，否则为非空且无重复的十进制任务号数组。\n    depth: 必填 keep 或 remove；未选、null 或其他字符串均拒绝。\n    output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。\n    auto_confirm: 预览完成且存在可执行任务时是否自动提交整份确认，默认 False。\n    target_dir: 自动确认时的同根相对目标目录；省略时默认「转换」。",
         "properties": {
+          "auto_confirm": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Confirm"
+          },
           "depth": {
             "$ref": "#/components/schemas/DepthPolicy"
           },
@@ -7548,6 +7760,16 @@
               }
             ],
             "title": "Output Root"
+          },
+          "target_dir": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetDir"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "task_ids": {
             "anyOf": [
@@ -7608,8 +7830,19 @@
       },
       "PreviewOptions": {
         "additionalProperties": false,
-        "description": "预览选择；省略任务范围时处理全部登记源。\n\nAttributes:\n    depth: 必填的保留或去除策略。\n    task_keys: 非空且无重复的登记任务相对路径；None 表示全量。\n    output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。",
+        "description": "预览选择；省略任务范围时处理全部登记源。\n\nAttributes:\n    depth: 必填的保留或去除策略。\n    task_keys: 非空且无重复的登记任务相对路径；None 表示全量。\n    output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。\n    auto_confirm: 预览完成且存在可执行任务时是否自动提交确认与执行，默认 False。\n    target_dir: 自动确认时的同根相对目标目录；None 时默认「转换」。",
         "properties": {
+          "auto_confirm": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Confirm"
+          },
           "depth": {
             "$ref": "#/components/schemas/Depth"
           },
@@ -7624,6 +7857,16 @@
               }
             ],
             "title": "Output Root"
+          },
+          "target_dir": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetDir"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "task_keys": {
             "anyOf": [
@@ -8187,8 +8430,19 @@
       },
       "RepointParameters": {
         "additionalProperties": false,
-        "description": "一次一个数据集的前缀替换输入。\n\nAttributes:\n    dataset_id: 索引中的永久数据集编号。\n    old_prefix: 不带结尾斜杠的绝对旧前缀，无 NUL 或父目录跳转。\n    new_prefix: 同样约束的新前缀；worker 核对本地登记根及路径存在性。",
+        "description": "一次一个数据集的前缀替换输入。\n\nAttributes:\n    dataset_id: 索引中的永久数据集编号。\n    old_prefix: 不带结尾斜杠的绝对旧前缀，无 NUL 或父目录跳转。\n    new_prefix: 同样约束的新前缀；worker 核对本地登记根及路径存在性。\n    auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。",
         "properties": {
+          "auto_apply": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Apply"
+          },
           "dataset_id": {
             "maxLength": 256,
             "minLength": 1,
@@ -23063,6 +23317,143 @@
           }
         ],
         "summary": "Submit Job",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/jobs/batch-cancel": {
+      "post": {
+        "description": "按编号列表批量取消排队中或运行中作业；单条已终态或不存在只记跳过，不阻断其余作业。\n\nArgs:\n    context: 同源 Origin 已检查的登录账号上下文。\n    body: 1 至 200 个规范正整数作业编号文本，重复编号自动去重保序。\n\nReturns:\n    HTTP 200，返回成功取消的作业记录与跳过明细。\n\nRaises:\n    JobInputError: 编号列表为空、超限或含非法编号，422。\n    AuthenticationError: 会话失效，401。\n    PasswordChangeRequiredError: 必须改密，403。\n    ExternalError: 数据库事务或审计持久化失败，502。\n\nSide Effects:\n    逐条调用既有 cancel 事务更新状态并记录操作日志；不发送 OS 信号或删除产物。\n\nTime Semantics:\n    按提交顺序逐条写入，每条沿用单作业锁等待预算，不重试。",
+        "operationId": "batch_cancel_jobs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchCancelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchCancelResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Batch Cancel Jobs",
         "tags": [
           "jobs"
         ]

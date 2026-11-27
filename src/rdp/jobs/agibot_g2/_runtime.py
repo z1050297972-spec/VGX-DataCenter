@@ -84,7 +84,7 @@ def recipe(deps: ConversionDependencies) -> tuple[str, ToolIdentity]:
         or not (launcher := matches[0].program_path)
     ):
         raise ValueError("缺少唯一可用的 World 2026 登记")
-    tree = manifest.program.tree_sha256
+    tree = matches[0].actual_tree_sha256 or manifest.program.tree_sha256
     if (
         not tree
         or manifest.program.tree != "agibot2026"

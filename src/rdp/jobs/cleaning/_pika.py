@@ -44,7 +44,7 @@ def load_tool(registered: RegisteredTool, settings: ToolsConfig, model: str) -> 
         launcher,
         config,
         program.sha256,
-        program.tree_sha256,
+        registered.actual_tree_sha256 or program.tree_sha256,
         converter_sha256,
         configuration.sha256,
         templates.preview,

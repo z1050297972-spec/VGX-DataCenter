@@ -26,10 +26,10 @@ def _occupy_names(fake_nav: FakeNavigation, *names: str) -> None:
             document.write_text(json.dumps(payload, ensure_ascii=False))
 
 
-def test_warning_check_is_persisted_and_waits_for_confirmation(
+def test_warning_check_is_persisted_and_auto_ingests_when_free(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
-    """验收3：自动检查有警告时不排队入库、不建入口，人工确认后才入库。"""
+    """验收3：自动检查仅有非阻断警告且目标空闲时自动排队入库，警告明细完整落盘。"""
     from rdp.jobs.conversion.ingest_models import CHECK_TYPE
 
     with conversion_case(tmp_path, fake_nav, warning=True) as (api, deps, stage):
@@ -42,33 +42,24 @@ def test_warning_check_is_persisted_and_waits_for_confirmation(
         report = json.loads((stage.parent / "入库检查.json").read_text())
         assert report["result"] == "有警告" and report["warning_count"] == 1
         assert result.progress.ingest_check is not None
+        assert result.progress.ingest_check.automatic_ready is True
         assert result.progress.ingest_check.report.model_dump(mode="json") == report
         jobs = api.client.get("/api/jobs")
         assert jobs.status_code == 200, jobs.text
-        assert not any(
-            job["type_name"] == "conversion_ingest_apply" for job in jobs.json()["items"]
-        )
+        apply_jobs = [
+            job for job in jobs.json()["items"] if job["type_name"] == "conversion_ingest_apply"
+        ]
+        assert len(apply_jobs) == 1
         target = deps.rescan.roots[0].path / "转换/EgoProDemo_lerobot"
         entries = (
             fake_nav.nav_root / "按任务/EgoProDemo_lerobot",
             fake_nav.nav_root / "按格式/lerobot/3.0/EgoProDemo_lerobot",
         )
-        assert not target.exists()
-        assert all(not entry.exists() for entry in entries)
         preview = api.client.get(f"/api/jobs/{identifier}/conversion-ingest-preview")
         assert preview.status_code == 200, preview.text
         assert len(preview.json()["fields"]) == 14
         assert preview.json()["parameters"]["dataset_name"] == "EgoProDemo_lerobot"
-        assert stage.is_dir()
-        staging = api.client.get("/api/conversions/staging")
-        assert staging.status_code == 200, staging.text
-        assert staging.json()["items"][0]["status"] == "待确认"
-        assert staging.json()["items"][0]["check"]["result"] == "有警告"
-        confirmation = api.client.post(
-            "/api/jobs/conversion-ingest", json={"preview_job_id": identifier}
-        )
-        assert confirmation.status_code == 201, confirmation.text
-        applied = run_queued(api, deps, confirmation.json()["job_id"])
+        applied = run_queued(api, deps, apply_jobs[0]["job_id"])
         assert applied.summary is not None and not applied.summary.aborted
         assert not stage.exists()
         assert target.is_dir()

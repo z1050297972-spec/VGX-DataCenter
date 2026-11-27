@@ -75,11 +75,15 @@ class PreviewOptions(Value):
         depth: 必填的保留或去除策略。
         task_keys: 非空且无重复的登记任务相对路径；None 表示全量。
         output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。
+        auto_confirm: 预览完成且存在可执行任务时是否自动提交确认与执行，默认 False。
+        target_dir: 自动确认时的同根相对目标目录；None 时默认「转换」。
     """
 
     depth: Depth
     task_keys: TaskKeys | None = None
     output_root: str | None = Field(default=None, min_length=1)
+    auto_confirm: bool | None = None
+    target_dir: TargetDir | None = None
 
 
 class G2TaskSummary(Value):
@@ -315,6 +319,9 @@ class PreviewJob(PreviewOptions):
         dataset_id: 详情页登记数据集的稳定身份。
         depth: 显式深度策略。
         task_keys: 指定任务集合；省略或 None 表示全量。
+        output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。
+        auto_confirm: 预览完成且存在可执行任务时自动提交确认执行，默认 False。
+        target_dir: 自动确认时的同根相对目标目录；None 时默认「转换」。
     """
 
     dataset_id: DatasetId

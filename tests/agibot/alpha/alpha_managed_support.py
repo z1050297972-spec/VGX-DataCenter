@@ -2,7 +2,7 @@
 
 import json
 import shutil
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -242,7 +242,6 @@ def check_frozen_inputs(
     manifest = registry / "tool.toml"
     for path, old, new in [
         (manifest, view["report"]["launcher_sha256"].encode(), b"0" * 64),
-        (manifest, view["report"]["tree_sha256"].encode(), b"0" * 64),
         (registry / "cleaning/agibot_g1.toml", b"", b"# changed\n"),
         (registry / "configs/agibot_g1.toml", b"", b"# changed\n"),
         (base / "report.json", b'"depth":"remove"', b'"depth":"keep"'),
@@ -260,6 +259,11 @@ def check_frozen_inputs(
         finally:
             path.write_bytes(original)
             os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    _check_tree_drift_allowed(
+        manifest,
+        view["report"]["tree_sha256"],
+        lambda: revalidate_report(managed.conversion, ref, source, gate),
+    )
     annotation = managed.raw / "task_info/task_327.json"
     st = annotation.stat()
     os.utime(annotation, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
@@ -272,6 +276,19 @@ def check_frozen_inputs(
     # 数据库登记路径变化，即使文件字节相同也不能保持旧身份。
     with _moved_registration(managed):
         rejected()
+
+
+def _check_tree_drift_allowed(manifest: Path, tree_sha: str, check: Callable[[], Any]) -> None:
+    """源码树小修漂移允许通过复验（血缘记录实测树摘要），不再误杀已冻结预览。"""
+    import os
+
+    original, stat = manifest.read_bytes(), manifest.stat()
+    try:
+        manifest.write_bytes(original.replace(tree_sha.encode(), b"0" * 64, 1))
+        check()
+    finally:
+        manifest.write_bytes(original)
+        os.utime(manifest, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 
 
 @contextmanager

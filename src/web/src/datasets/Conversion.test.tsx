@@ -252,3 +252,67 @@ it("G2 按 direct_path 筛归档候选，同任务多选提交，跨任务阻止
     page.close();
   }
 });
+
+it("开启自动转换开关时清洗预览提交附带 auto_convert: true", async () => {
+  const requests: Request[] = [];
+  const fallback = datasetFetch(requests);
+  const page = mountPage(
+    `/datasets?selected=${encodeURIComponent(taskEntry.entry_path)}`,
+    (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/auth/me") return Promise.resolve(Response.json(account));
+      if (path === "/api/tools") return Promise.resolve(Response.json(cleaningTools));
+      if (path === "/api/datasets/detail")
+        return Promise.resolve(
+          Response.json({
+            ...detail,
+            sources: [
+              {
+                ordinal: 0,
+                source_id: "rec-1",
+                original_path: "/tmp/rec-1",
+                direct_path: "/tmp/rec-1",
+                derived_entry_path: "/tmp/rec-1",
+                format: "mcap",
+                version: null,
+                validation_status: null,
+                validation_status_label: "未知",
+              },
+            ],
+          }),
+        );
+      if (path === "/api/jobs/cleaning-preview/mcap2lerobot") {
+        requests.push(request.clone());
+        return Promise.resolve(Response.json(job, { status: 201 }));
+      }
+      return fallback(request);
+    },
+  );
+  try {
+    const button = await screen.findByRole("button", { name: "清洗预览" });
+    await waitFor(() => {
+      expect(button.hasAttribute("disabled")).toBe(false);
+    });
+    fireEvent.click(button);
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("switch", { name: "预览完成后按默认保留集自动转换并入库" }),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "提交清洗预览" }));
+    await waitFor(() => {
+      expect(
+        requests.some((r) => new URL(r.url).pathname === "/api/jobs/cleaning-preview/mcap2lerobot"),
+      ).toBe(true);
+    });
+    const req = requests.find(
+      (r) => new URL(r.url).pathname === "/api/jobs/cleaning-preview/mcap2lerobot",
+    );
+    expect(await req?.json()).toMatchObject({
+      dataset_id: "dataset-14",
+      source_ids: ["rec-1"],
+      auto_convert: true,
+    });
+  } finally {
+    page.close();
+  }
+});

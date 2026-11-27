@@ -21,6 +21,7 @@ class LineageParameters(BaseModel):
         input_dataset_ids: add 必须提供 1 至 8 个不重复且不含自身的编号。
         note: add 的说明，0 至 500 字符；空字符串写成 null。
         record_id: remove 必填的正整数编号；不允许布尔值。
+        auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
@@ -29,6 +30,7 @@ class LineageParameters(BaseModel):
     input_dataset_ids: tuple[DatasetId, ...] = Field(default=(), max_length=MAX_LINEAGE_INPUTS)
     note: str | None = Field(default=None, strict=True, max_length=MAX_LINEAGE_NOTE_CHARS)
     record_id: int | None = Field(default=None, strict=True, ge=1)
+    auto_apply: bool | None = None
 
     @model_validator(mode="after")
     def _action_fields(self) -> Self:

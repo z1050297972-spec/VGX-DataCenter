@@ -1,7 +1,7 @@
 // Alpha 详情只传登记编号、原帧区间和冻结摘要；所有转换及重冻结均由 worker 完成。
 import { useState, type ReactElement } from "react";
 import { Alert, Button, InputNumber, Progress, Radio, Select, Space, Switch, Tag } from "antd";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useAccountClient } from "../accounts/runtime";
 import { confirmIngest } from "../api/conversionIngest";
@@ -76,6 +76,7 @@ function Detail({ datasetId }: WorkflowDetailProps): ReactElement {
   const [depth, setDepth] = useState<DepthPolicy>();
   const [subset, setSubset] = useState(false);
   const [ids, setIds] = useState<string[]>([]);
+  const [autoConfirm, setAutoConfirm] = useState(false);
   const [restore, setRestore] = useState(true);
   const destination = useWorkflowDestination("agibot_world_alpha");
   const params = { path: { dataset_id: datasetId } };
@@ -133,7 +134,16 @@ function Detail({ datasetId }: WorkflowDetailProps): ReactElement {
   const id = submission.data?.job_id ?? restored?.preview_job_id;
   const canPreview = canStartPreview(depth, submission.isPending, subset, ids, destination.ready);
   const submitPreview = () => {
-    if (depth) submission.mutate(buildPreviewPayload(depth, subset, ids, destination.outputRoot));
+    if (!depth) return;
+    submission.mutate({
+      ...buildPreviewPayload(depth, subset, ids, destination.outputRoot),
+      ...(autoConfirm
+        ? {
+            auto_confirm: true,
+            ...(destination.targetDir ? { target_dir: destination.targetDir } : {}),
+          }
+        : {}),
+    });
   };
   return (
     <Space orientation="vertical">
@@ -167,6 +177,17 @@ function Detail({ datasetId }: WorkflowDetailProps): ReactElement {
         disabled={submission.isPending}
         sampleSuffix="<任务名称>/{data, meta, videos}"
       />
+      <Space>
+        <Switch
+          aria-label="预览完成后自动确认并执行入库"
+          checked={autoConfirm}
+          disabled={submission.isPending}
+          onChange={(checked) => {
+            setAutoConfirm(checked);
+          }}
+        />
+        <span>预览完成后自动确认并执行入库</span>
+      </Space>
       <Button aria-label="预览" disabled={!canPreview} onClick={submitPreview}>
         预览
       </Button>
@@ -689,10 +710,14 @@ function Execution({ preview, confirm }: { preview: string; confirm: string }): 
       ),
   });
   const error = job.error ?? tasks.error;
+  const warningIds = (tasks.data ?? [])
+    .filter((t) => t.status === "awaiting_warning" && Boolean(t.check_job_id))
+    .map((t) => t.check_job_id as string);
   return (
     <>
       {error && <DiagnosticCard failure={toFailureView(error)} />}
       {job.data && <JobResult job={job.data} />}
+      <BatchWarningConfirm preview={preview} checkIds={warningIds} />
       {tasks.data?.map((t) => (
         <section key={t.task_id}>
           任务 {t.task_id} · {labels[t.status]} {t.diagnostics.map((d) => d.actual).join("；")}
@@ -709,6 +734,49 @@ function Execution({ preview, confirm }: { preview: string; confirm: string }): 
         </section>
       ))}
     </>
+  );
+}
+
+function BatchWarningConfirm({
+  preview,
+  checkIds,
+}: {
+  preview: string;
+  checkIds: readonly string[];
+}): ReactElement | null {
+  const client = useAccountClient();
+  const cache = useQueryClient();
+  const confirmAll = useMutation({
+    mutationFn: async (ids: readonly string[]) => {
+      const created: string[] = [];
+      for (const id of ids) {
+        const job = await confirmIngest(client, id, AbortSignal.timeout(JOB_REQUEST_TIMEOUT_MS));
+        created.push(job.job_id);
+      }
+      return created;
+    },
+    onSuccess: () => cache.invalidateQueries({ queryKey: ["agibot", preview, "tasks"] }),
+    retry: false,
+  });
+  if (!checkIds.length && !confirmAll.data?.length) return null;
+  return (
+    <Space orientation="vertical">
+      {checkIds.length > 0 && (
+        <Button
+          type="primary"
+          disabled={confirmAll.isPending}
+          onClick={() => {
+            confirmAll.mutate(checkIds);
+          }}
+        >
+          一键确认全部待入库（{checkIds.length}）
+        </Button>
+      )}
+      {confirmAll.data && confirmAll.data.length > 0 && (
+        <Alert type="success" title={`已批量提交 ${String(confirmAll.data.length)} 个入库作业`} />
+      )}
+      {confirmAll.error && <DiagnosticCard failure={toFailureView(confirmAll.error)} />}
+    </Space>
   );
 }
 

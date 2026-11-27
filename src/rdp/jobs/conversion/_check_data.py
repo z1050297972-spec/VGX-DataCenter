@@ -122,7 +122,19 @@ def structure(root: Path, expected: str) -> tuple[LeRobotInfo, list[str]]:
     if not found:
         raise ValueError("没有episode元数据")
     known: set[str] = (
-        {"key_frame", "instruction_segments", "take_over"}
+        {
+            "key_frame",
+            "instruction_segments",
+            "take_over",
+            # AgiBot World 2026 官方真机/仿真 v2.1 meta/info.json 固定附加字段，不作为异常警告阻塞自动入库。
+            "camera_parameters",
+            "data_version",
+            "h5_path",
+            "aid_info",
+            "episode_ids",
+            "high_level_instruction",
+            "intervention_info",
+        }
         if info.robot_type == "g2a" and per_episode
         else set()
     )

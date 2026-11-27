@@ -308,7 +308,7 @@ def _base_receipt(
             "name": tool.name,
             "version": manifest.tool.version,
             "binary_sha256": tool.fingerprint,
-            "source_tree_sha256": manifest.program.tree_sha256,
+            "source_tree_sha256": tool.actual_tree_sha256 or manifest.program.tree_sha256,
             "launcher_sha256": manifest.program.sha256,
             "source_commit": manifest.tool.source_commit,
             "source_note": manifest.tool.source_note,

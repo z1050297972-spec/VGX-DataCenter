@@ -141,6 +141,7 @@ def run_worker(
         return _worker_exit(
             WorkerExit(WORKER_EXIT_FAILURE, "worker实例锁无法取得", False), instance_id
         )
+    _clear_stale_drain(dependencies.paths.worker_drain)
     now = dependencies.clock.now()
     heartbeat = WorkerHeartbeat(instance_id, os.getpid(), now, now)
     try:
@@ -161,6 +162,14 @@ def run_worker(
     retained = lock.finish(result.unreaped_threads)
     message = "worker已停止" if result.code == WORKER_EXIT_OK else "worker失败退出，需要重启"
     return _worker_exit(WorkerExit(result.code, message, retained), instance_id)
+
+
+def _clear_stale_drain(drain_file: Path) -> None:
+    """清理上次排空退出残留的标记，避免新启动的 worker 立刻再次进入排空状态。"""
+    try:
+        drain_file.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("清理陈旧 worker.drain 失败，继续启动", exc_info=True)
 
 
 def _run_monitored_loop(

@@ -71,7 +71,9 @@ def preview_selection(
         and configuration is not None
         and manifest.program.tree_sha256 is not None
     ):
-        rules_sha = rules_sha256(manifest.program.tree_sha256, configuration.sha256)
+        rules_sha = rules_sha256(
+            tool.actual_tree_sha256 or manifest.program.tree_sha256, configuration.sha256
+        )
     else:
         try:
             package = settings.registry_dir / tool.name

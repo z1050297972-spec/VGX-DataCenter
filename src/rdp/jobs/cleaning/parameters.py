@@ -3,14 +3,24 @@
 import re
 from typing import ClassVar, Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from rdp.jobs.conversion.parameters import InputSelection
 from rdp.tools.manifest import ToolManifest
 
 
 class CleaningPreviewParameters(InputSelection):
-    """清洗选择，型号还须通过工具专属模型的 cleaning 登记校验。"""
+    """清洗选择，型号还须通过工具专属模型的 cleaning 登记校验。
+
+    Attributes:
+        auto_convert: 预览完成后是否按默认保留集自动提交转换并入库，默认 False。
+        output_root: 自动转换时的目标可写存储根名称；省略时使用首个登记可写根。
+        output_format: 自动转换时的输出版本；省略时使用工具清单首项。
+    """
+
+    auto_convert: bool | None = None
+    output_root: str | None = Field(default=None, min_length=1)
+    output_format: str | None = None
 
 
 def cleaning_preview_type_name(tool_name: str) -> str:

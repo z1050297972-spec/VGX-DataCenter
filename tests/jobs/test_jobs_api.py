@@ -314,3 +314,22 @@ def test_claim_before_cancel_returns_cancelling(tmp_path: Path) -> None:
                 audit is not None
                 and OperationDetails.model_validate(audit.details).before.job_state == "running"
             )
+
+
+def test_batch_cancel_jobs_cancels_active_and_skips_terminal(tmp_path: Path) -> None:
+    """验证契约：批量取消接口取消排队与运行中作业，跳过已终态或不存在编号且不中断整批。"""
+    with job_api_case(tmp_path) as fixture:
+        fixture.login()
+        j1 = fixture.client.post("/api/jobs/example", json={"steps": 3, "interval_ms": 0}).json()
+        j2 = fixture.client.post("/api/jobs/example", json={"steps": 3, "interval_ms": 0}).json()
+        j3 = fixture.client.post("/api/jobs/example", json={"steps": 3, "interval_ms": 0}).json()
+        assert fixture.client.post(f"/api/jobs/{j3['job_id']}/cancel").status_code == 200
+        response = fixture.client.post(
+            "/api/jobs/batch-cancel",
+            json={"job_ids": [j1["job_id"], j2["job_id"], j1["job_id"], j3["job_id"], "99999"]},
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert [item["job_id"] for item in payload["cancelled"]] == [j1["job_id"], j2["job_id"]]
+        assert all(item["state"] == "cancelled" for item in payload["cancelled"])
+        assert [item["job_id"] for item in payload["skipped"]] == [j3["job_id"], "99999"]

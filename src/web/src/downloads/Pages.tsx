@@ -47,6 +47,7 @@ interface Values {
   retry_wait_s: number;
   space_ratio_percent: number;
   space_reserve_gib: number;
+  auto_ingest: boolean;
 }
 const defaults: Values = {
   repo_type: "dataset",
@@ -68,6 +69,7 @@ const defaults: Values = {
   // M4-07：下载默认预留完整待下载量，再加 1 GiB 偏置。
   space_ratio_percent: 100,
   space_reserve_gib: 1,
+  auto_ingest: false,
 };
 
 // glob 模式按行录入，空行不成为匹配规则；空数组保持服务端全部语义。
@@ -97,6 +99,7 @@ function payload(values: Values): DownloadInput {
     retry_wait_s: values.retry_wait_s,
     space_ratio_percent: values.space_ratio_percent,
     space_reserve_gib: values.space_reserve_gib,
+    ...(values.repo_type === "dataset" && values.auto_ingest ? { auto_ingest: true } : {}),
   };
 }
 
@@ -224,6 +227,13 @@ function DownloadForm({ previewId }: { previewId: string | undefined }): ReactEl
                 <Checkbox>不要视频</Checkbox>
               </Form.Item>
             </Col>
+            {repoType === "dataset" && (
+              <Col xs={24} md={12}>
+                <Form.Item name="auto_ingest" valuePropName="checked">
+                  <Checkbox>下载完成后自动入库（无路径冲突时）</Checkbox>
+                </Form.Item>
+              </Col>
+            )}
             <Form.Item name="exclude_cameras" hidden>
               <Input />
             </Form.Item>

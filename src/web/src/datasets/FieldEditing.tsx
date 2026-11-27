@@ -25,12 +25,12 @@ interface SessionProps {
  */
 export function InlineEditSession(props: SessionProps): ReactElement {
   const state = useFieldEditing(props.datasetId);
+  const completionJobId =
+    state.confirm.data?.job_id ?? (state.autoApplied ? state.preview.data?.job_id : undefined);
   return (
     <>
       {props.children(state)}
-      {state.confirm.data && (
-        <WriteCompletion jobId={state.confirm.data.job_id} onFinish={props.onFinish} />
-      )}
+      {completionJobId && <WriteCompletion jobId={completionJobId} onFinish={props.onFinish} />}
     </>
   );
 }
@@ -72,27 +72,32 @@ export function InlineEditActions({
 }): ReactElement {
   const vocabulary = useDatasetFilterOptions();
   const count = Object.keys(state.changes).length;
+  const disabled = !state.allowed || state.busy || state.stale || count === 0;
+  const errors = [
+    state.information.error,
+    state.preview.error,
+    state.confirm.error,
+    state.block.error,
+    vocabulary.error,
+  ].filter(Boolean);
   return (
     <div className="browser-detail-section">
       <RecoveryStatus state={state} />
-      {[
-        state.information.error,
-        state.preview.error,
-        state.confirm.error,
-        state.block.error,
-        vocabulary.error,
-      ].map((error, i) =>
-        error ? <DiagnosticCard key={i} failure={toFailureView(error)} /> : null,
-      )}
+      {errors.map((error, i) => (
+        <DiagnosticCard key={i} failure={toFailureView(error)} />
+      ))}
       {state.stale && <Alert type="error" title="文件已变化，请取消编辑后重新加载" />}
       <p>已修改 {count} 项；场景和任务可多选。</p>
-      <Flex gap="small">
+      <Flex gap="small" wrap>
         <Button
           type="primary"
           loading={state.preview.isPending}
-          disabled={!state.allowed || state.busy || state.stale || count === 0}
-          onClick={state.submitPreview}
+          disabled={disabled}
+          onClick={state.submitDirect}
         >
+          保存并立即生效
+        </Button>
+        <Button loading={state.preview.isPending} disabled={disabled} onClick={state.submitPreview}>
           预览改动
         </Button>
         <Button
@@ -103,18 +108,26 @@ export function InlineEditActions({
           取消
         </Button>
       </Flex>
-      {state.preview.data && (
-        <FieldReview
-          key={state.preview.data.job_id}
-          jobId={state.preview.data.job_id}
-          allowed={
-            state.allowed && !state.confirm.isError && !state.confirm.isSuccess && !state.stale
-          }
-          pending={state.confirm.isPending}
-          onConfirm={state.submitWrite}
-        />
-      )}
+      <EditPreviewSection state={state} />
     </div>
+  );
+}
+
+function EditPreviewSection({ state }: { state: FieldEditingState }): ReactElement | null {
+  if (!state.preview.data) return null;
+  if (state.autoApplied) {
+    return <Alert type="info" title="已提交修改，预览通过后将自动写入生效" />;
+  }
+  const canConfirm =
+    state.allowed && !state.confirm.isError && !state.confirm.isSuccess && !state.stale;
+  return (
+    <FieldReview
+      key={state.preview.data.job_id}
+      jobId={state.preview.data.job_id}
+      allowed={canConfirm}
+      pending={state.confirm.isPending}
+      onConfirm={state.submitWrite}
+    />
   );
 }
 

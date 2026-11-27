@@ -1,7 +1,6 @@
 """G2 真实报告和独立任务调度契约；沿用现有作业、检查、警告确认与 worker 入库能力。"""
 
 import shutil
-from functools import partial
 
 from sqlalchemy.orm import Session
 
@@ -67,20 +66,30 @@ def preview(context: ExecutionContext, deps: ConversionDependencies) -> FrozenEv
     """
     if not isinstance(context.parameters, PreviewJob):
         raise InputError((diagnostic("不是受管预览参数"),))
+    params = context.parameters
     try:
-        frozen, images, tool = _build.build(context, deps, context.parameters)
+        frozen, images, tool = _build.build(context, deps, params)
     except JobCancelledError:
-        _cleanup_cancelled_preview(deps, context.job_id, context.parameters.output_root)
+        _cleanup_cancelled_preview(deps, context.job_id, params.output_root)
         raise
     except (OSError, ValueError, KeyError) as error:
         raise InputError((diagnostic(f"无法生成预览：{error}"),)) from error
-    write = partial(
-        _store.save,
-        frozen=frozen,
-        tool=tool,
-        images=images,
-        now=context.clock.now(),
-    )
+
+    def write(session: Session) -> None:
+        _store.save(session, frozen=frozen, tool=tool, images=images, now=context.clock.now())
+        # 一键模式：预览完成且存在可执行任务时直接入队确认，免去预览后人工再点确认。
+        if params.auto_confirm and any(t.executable for t in frozen.report.tasks):
+            confirm_def = _definitions(deps, None)[1]
+            confirm_payload = ReportJob(
+                preview_id=context.job_id,
+                digest=frozen.report.digest,
+                output_root=params.output_root,
+                target_dir=params.target_dir,
+            )
+            enqueue_followup(
+                session, confirm_def, confirm_payload.model_dump(mode="json"), context.clock.now()
+            )
+
     context.save_on_success(write)
     return frozen
 
@@ -176,7 +185,9 @@ def execute_confirmed(
     with session_scope(deps.engine, read_only=True) as session:
         authorized_batch(session, seed=False)
         value = _store.evidence(_store.row(session, params.preview_id))
-    _recheck(context, value, deps, params)
+    # 确认关口已做完整磁盘复验，各单任务执行前也会各自复验所属子集；
+    # 派发阶段只做轻量信封摘要、登记源与工具配方核验，避免重复全盘扫 300+ 子集和复核图。
+    _verify_dispatch(value, deps, params)
     blocked = tuple(_store.blocked(t) for t in value.report.tasks if not t.executable)
     definition = _task.definition(deps, ingest)
     root = select_root(deps.roots, params.output_root).name
@@ -326,7 +337,7 @@ def _recheck(
     deps: ConversionDependencies,
     intent: Confirmation,
 ) -> Workspace:
-    """在确认和执行两个时间点以相同规则重新验证存储和材料。"""
+    """在确认时间点以完整规则重新验证存储和材料。"""
     try:
         src = _runtime.sources(value.report.dataset_id, deps, value.report.selected_task_keys)
         work = _runtime.workspace(
@@ -342,6 +353,27 @@ def _recheck(
         ) from error
     revalidate(value, intent, deps, work)
     return work
+
+
+def _verify_dispatch(
+    value: FrozenEvidence,
+    deps: ConversionDependencies,
+    intent: Confirmation,
+) -> None:
+    """派发子任务前的轻量复核：核对信封摘要、登记源、工具配方与可执行性，不重复全盘扫子集。"""
+    try:
+        if intent.digest != value.report.digest or _freeze.fingerprint(value) != intent.digest:
+            raise ConflictError((diagnostic("冻结报告摘要不符", DiagnosticCategory.CONFLICT),))
+        src = _runtime.sources(value.report.dataset_id, deps, value.report.selected_task_keys)
+        _freeze.verify_lightweight(value, src, deps)
+    except ConflictError:
+        raise
+    except (ValueError, KeyError, OSError, TypeError) as error:
+        raise ConflictError(
+            (diagnostic(f"需重新预览：{error}", DiagnosticCategory.CONFLICT),)
+        ) from error
+    if not any(t.executable for t in value.report.tasks):
+        raise InputError((diagnostic("没有可执行任务"),))
 
 
 def edit_intervals(context: ExecutionContext, deps: ConversionDependencies) -> FrozenEvidence:

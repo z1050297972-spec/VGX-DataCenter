@@ -63,11 +63,8 @@ def _execute_check(deps: NavWriteDependencies | None, context: ExecutionContext)
                 deps,
                 lambda checkpoint: _ingest_build.build(deps, parameters, value, facts, checkpoint),
             )
-            ready = (
-                parameters.automatic
-                and report.result == "通过"
-                and not preview.parameters["default_occupied"]
-            )
+            # 四层检查无硬错误（通过或仅有非阻断警告）且目标空闲时默认自动入库，警告仍完整落盘；硬错误继续拦截。
+            ready = parameters.automatic and not preview.parameters["default_occupied"]
         _report(context, facts, report, ready=ready)
 
 

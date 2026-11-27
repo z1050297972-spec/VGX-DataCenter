@@ -126,10 +126,10 @@ def test_recheck_incomplete_output_is_not_published(
                 recovery = _submit(case, recovery)
 
 
-def test_recheck_keeps_the_existing_warning_gate(
+def test_recheck_auto_ingests_warning_and_preserves_diagnostics(
     tmp_path: Path, source: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """复验的四层检查有警告时不自动入库，仍由普通入库确认入口放行。"""
+    """复验的四层检查仅有非阻断警告且目标空闲时自动入库，警告明细仍完整保留。"""
     with _failed_after_clean(tmp_path, source, monkeypatch, warning=True) as (
         case,
         execution,
@@ -138,13 +138,10 @@ def test_recheck_keeps_the_existing_warning_gate(
     ):
         recovery = _submit(case, failed)
         case.run(recovery)
-        (task,) = case.api.client.get(f"/api/agibot-workflows/executions/{execution}/tasks").json()
-        assert task["status"] == "awaiting_warning"
-        assert old.is_dir() and not case.pending("conversion_ingest_apply")
-        applied = case.api.client.post(
-            "/api/jobs/conversion-ingest", json={"preview_job_id": recovery}
-        )
-        assert applied.status_code == 201, applied.text
-        result = case.run(applied.json()["job_id"])
+        (ingest,) = case.pending("conversion_ingest_apply")
+        result = case.run(ingest)
         assert result.summary and not result.summary.aborted, result.diagnostics
+        (task,) = case.api.client.get(f"/api/agibot-workflows/executions/{execution}/tasks").json()
+        assert task["status"] == "ingested"
+        assert task["checks"][0][1]["warning_count"] == 1
         assert not old.exists()

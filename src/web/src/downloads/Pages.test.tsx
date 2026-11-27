@@ -511,3 +511,46 @@ it("转换暂存显示检查结果，检查并入库可修改名字和同根位�
     page.close();
   }
 });
+
+it("数据集下载勾选自动入库时提交 auto_ingest: true", async () => {
+  let downloadBody: unknown = null;
+  const page = mount("/downloads", async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/jobs/download-preview" && request.method === "POST") {
+      return Response.json(
+        { ...completedJob, job_id: "42", type_name: "download_preview" },
+        { status: 201 },
+      );
+    }
+    if (path === "/api/jobs/download" && request.method === "POST") {
+      downloadBody = await request.json();
+      return Response.json(
+        { ...completedJob, job_id: "90", type_name: "download" },
+        { status: 201 },
+      );
+    }
+    return transport(request);
+  });
+  try {
+    fireEvent.change(await screen.findByLabelText("仓库编号"), { target: { value: "org/repo" } });
+    fireEvent.mouseDown(screen.getByLabelText("目标存储根"));
+    fireEvent.click(await screen.findByTitle("write"));
+    fireEvent.click(screen.getByLabelText("下载完成后自动入库（无路径冲突时）"));
+    fireEvent.click(screen.getByRole("button", { name: "预览" }));
+    const confirmBtn = screen.getByRole("button", { name: "确认下载" });
+    await waitFor(() => {
+      expect(confirmBtn).toHaveProperty("disabled", false);
+    });
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(downloadBody).not.toBeNull();
+    });
+    expect(downloadBody).toMatchObject({
+      repo_type: "dataset",
+      repo_id: "org/repo",
+      auto_ingest: true,
+    });
+  } finally {
+    page.close();
+  }
+});

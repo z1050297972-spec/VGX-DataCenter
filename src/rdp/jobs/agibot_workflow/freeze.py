@@ -203,6 +203,105 @@ def revalidate_report(
         raise problem from error
 
 
+def verify_child(
+    deps: ConversionDependencies,
+    ref: ReportRef,
+    source: SourceScope,
+    task_id: str,
+) -> WorkflowReport:
+    """单子任务启动前的轻量身份复核：校验已确认报告、工具启动器/配方和本任务计划，不重复全盘枚举源。
+
+    Args:
+        deps: worker 的登记、数据库与存储依赖。
+        ref: 已确认的整份报告引用。
+        source: 预览记录中的授权源范围。
+        task_id: 本子作业对应的任务编号。
+
+    Returns:
+        已校验的服务端冻结报告。
+
+    Raises:
+        ConflictError: 确认缺失、报告/计划/工具启动器或登记配置规则变化。
+
+    Side Effects:
+        只读数据库、登记包与本任务的冻结计划文件；若有未收尾确认标记则补齐。
+
+    Time Semantics:
+        子任务启动时执行一次；全盘源快照已在确认关口校验。
+    """
+    try:
+        return _verify_child_locked(deps, ref, source, task_id)
+    except (OSError, ValueError, KeyError, StopIteration) as error:
+        problem = nav_conflict_error("ALPHA_EXPIRED", f"{error}，请重新预览")
+        raise problem from error
+
+
+def _verify_child_locked(
+    deps: ConversionDependencies,
+    ref: ReportRef,
+    source: SourceScope,
+    task_id: str,
+) -> WorkflowReport:
+    """读取数据库确认与本任务冻结计划并校验工具启动器与配方，不枚举全盘源。"""
+    base = _identity.base(deps, ref.preview_job_id)
+    with _publication.locked(base):
+        with session_scope(deps.engine, read_only=True) as session:
+            report, digest = _record.read(session, ref.preview_job_id)
+            current = _identity.scope(session, source.dataset_id, deps, report.selected_task_ids)
+            confirmed = _record.confirmed(session, ref.preview_job_id)
+        if not confirmed:
+            raise ValueError("缺少数据库确认")
+        _publication.recover(base, digest)
+        _publication.finish_confirmation(base, digest)
+    if (
+        task_id not in report.executable_ids
+        or source != current
+        or report.source != source
+        or ref.report_sha256 != digest
+        or _identity.file_digest(base / "report.json") != digest
+    ):
+        raise ValueError("范围、任务或报告身份不符")
+    tool = _identity.tool(deps)
+    if tool.manifest is None or tool.manifest.program.sha256 != report.launcher_sha256:
+        raise ValueError("工具启动器指纹变化")
+    for name, data in _identity.recipes(deps, tool).items():
+        if data != _identity.read_bytes_retry(base / "recipes" / name):
+            raise ValueError("登记配置或规则变化")
+    task = next(t for t in report.tasks if t.task_id == task_id)
+    if (
+        not task.native_plan_sha256
+        or _identity.file_digest(base / "plans" / f"{task.task_id}.json") != task.native_plan_sha256
+    ):
+        raise ValueError("封存计划与投影不符")
+    _verify_child_manifest_entries(deps, report, base, task_id)
+    return report
+
+
+def _verify_child_manifest_entries(
+    deps: ConversionDependencies, report: WorkflowReport, base: Path, task_id: str
+) -> None:
+    """只核对清单中属于当前任务的标注和准备完成标记的元数据，避免重扫整批全部源。"""
+    import json
+
+    roots = snapshot_roots(deps, report)
+    manifest_path = base / "manifest.jsonl"
+    if _identity.file_digest(manifest_path) != report.input_sha256:
+        raise ValueError("封存文件清单摘要变化")
+    wanted = {f"task_{task_id}.json", f"complete-{task_id}.json"}
+    for line in manifest_path.read_bytes().splitlines():
+        if not line:
+            continue
+        label, _logical, rel, size, mtime_ns, _ident = json.loads(line)
+        if Path(rel).name not in wanted:
+            continue
+        root = roots.get(label)
+        if root is None:
+            raise ValueError("任务清单根映射缺失")
+        st = (root / rel).stat()
+        if (st.st_size, st.st_mtime_ns) != (size, mtime_ns):
+            raise ValueError("当前任务标注或准备标记变化")
+
+
 def snapshot_roots(deps: ConversionDependencies, report: WorkflowReport) -> dict[str, Path]:
     """重建覆盖全部输入与准备件的具名清单范围。
 
@@ -265,11 +364,9 @@ def _check_frozen_artifacts(
         raise ValueError("源、暂存、配置或计划身份变化")
     tool = _identity.tool(deps)
     manifest = tool.manifest
-    if manifest is None or (manifest.program.sha256, manifest.program.tree_sha256) != (
-        report.launcher_sha256,
-        report.tree_sha256,
-    ):
-        raise ValueError("工具双指纹变化")
+    # 允许 Python 源码树小修漂移（运行时实测指纹写入血缘），启动器/配置/规则仍严格一致。
+    if manifest is None or manifest.program.sha256 != report.launcher_sha256:
+        raise ValueError("工具启动器指纹变化")
     for name, data in _identity.recipes(deps, tool).items():
         if data != _identity.read_bytes_retry(base / "recipes" / name):
             raise ValueError("登记配置或规则变化")

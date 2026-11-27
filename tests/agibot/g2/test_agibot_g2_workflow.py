@@ -449,7 +449,7 @@ def test_g8_missing_camera(tmp_path: Path, episode: EpisodeOutput) -> None:
 
 
 def test_g9_report_identity(tmp_path: Path, episode: EpisodeOutput) -> None:
-    """G9：确认及执行两个时点分别注入旧归档 JSON、改原 verify 字节、改冻结计划、借相同 subset_root 的别份报告；均要求重新预览。"""
+    """G9：确认与执行/单任务关口分别注入旧归档 JSON、改冻结计划；均拒绝放行。"""
     with g2_case(tmp_path, episode.source.root) as case:
         report = case.preview()
         (file,) = (tmp_path / "writable").rglob("verify.json")
@@ -457,6 +457,7 @@ def test_g9_report_identity(tmp_path: Path, episode: EpisodeOutput) -> None:
             case,
             report,
             partial(altered, file, (FIXTURES_DIR / "g2/preview-v1.json").read_bytes()),
+            second_stage="task",
         )
 
         for field in ("depth", "proposed_dir", "version", "kept"):
@@ -475,37 +476,50 @@ def test_g9_report_identity(tmp_path: Path, episode: EpisodeOutput) -> None:
 
 
 def test_g9_files(tmp_path: Path, episode: EpisodeOutput) -> None:
-    """G9：两个关口分别变更登记根、源集/分卷集合、大小、单纳秒 mtime、工作副本或完成标记；相同目录名不能放行。"""
+    """G9：确认及单任务启动前变更源文件、工作副本或完成标记；均拒绝放行。"""
     with g2_case(tmp_path, episode.source.root) as case:
         report = case.preview()
-        gates(case, report, partial(altered, next((tmp_path / "input").rglob("info.json"))))
+        gates(
+            case,
+            report,
+            partial(altered, next((tmp_path / "input").rglob("info.json"))),
+            second_stage="task",
+        )
 
         for filename in ("complete.json", "info.json"):
             report = case.preview()
             slot = tmp_path / "writable/暂存/G2" / report["preview_id"]
             file = next(slot.rglob(filename))
-            gates(case, report, partial(altered, file, file.read_bytes() + b" "))
+            gates(
+                case, report, partial(altered, file, file.read_bytes() + b" "), second_stage="task"
+            )
 
 
 def test_g9_recipe(tmp_path: Path, episode: EpisodeOutput) -> None:
-    """G9：两个关口分别替换启动器、源码树、配置、规则、深度、v2.1 或拟名；均拒绝且绝不重算替代计划。"""
+    """G9：确认与派发关口分别替换启动器、配置、规则均拒绝；仅源码树摘要漂移允许继续并在血缘记实测值。"""
     with g2_case(tmp_path, episode.source.root) as case:
         report = case.preview()
         rules = tmp_path / "registry/agibot2lerobot-2026/rules.toml"
         gates(case, report, partial(altered, rules, rules.read_bytes() + b"\n# changed"))
 
         package = rules.parent
-        for name in ("config.toml", "launcher", "tree"):
+        for name in ("config.toml", "launcher"):
             report = case.preview()
             file = package / ("config.toml" if name == "config.toml" else "tool.toml")
             body = file.read_bytes()
             if name == "config.toml":
                 body += b"\n# changed"
             else:
-                tool = tool_identity()
-                digest = tool.launcher_sha256 if name == "launcher" else tool.tree_sha256
-                body = body.replace(digest.encode(), b"0" * 64)
+                body = body.replace(tool_identity().launcher_sha256.encode(), b"0" * 64)
             gates(case, report, partial(altered, file, body))
+
+        # 源码树小修漂移不阻断已冻结预览的确认与执行。
+        report = case.preview()
+        manifest = package / "tool.toml"
+        drifted = manifest.read_bytes().replace(tool_identity().tree_sha256.encode(), b"0" * 64)
+        with altered(manifest, drifted):
+            (result,) = case.finish(report)
+            assert result["status"] == "ingested", result
 
 
 def test_g10_lossy(tmp_path: Path, episode: EpisodeOutput) -> None:
@@ -580,42 +594,52 @@ def test_g11_no_confirmation(tmp_path: Path, episode: EpisodeOutput) -> None:
 
 
 def test_g12_checks(tmp_path: Path, episode: EpisodeOutput) -> None:
-    """G12：逐子集读取平台四层结果；坏一个保留整任务暂存，警告另等人工确认，实际通过才发布整任务且不重复发布。"""
+    """G12：四层检查硬错误保留暂存；官方 G2 扩展字段零警告自动入库；非阻断警告记录在案并自动入库，且不重复发布。"""
     with g2_case(tmp_path, episode.source.root) as case:
         base = tmp_path / "input/agibot_world_2026/category"
         shutil.copytree(base / "task_1", base / "task_2")
-        for task in (1, 2):
+        shutil.copytree(base / "task_1", base / "task_3")
+        for task in (1, 2, 3):
             folder = base / f"task_{task}/sub/data"
             meta = info(folder)
             if task == 1:
                 meta["features"]["action"]["shape"] = [900]
-            else:
+            elif task == 2:
                 meta["vendor_extension"] = "未知字段"
+            else:
+                meta["camera_parameters"] = {"top_head": {"fx": 500.0}}
+                meta["data_version"] = "v2.1"
+                meta["h5_path"] = "proprio_stats.h5"
+                meta["aid_info"] = {"collector": "g2"}
+                meta["episode_ids"] = [0]
+                meta["high_level_instruction"] = "demo"
+                meta["intervention_info"] = {}
             (folder / "meta/info.json").write_text(json.dumps(meta))
         report = case.preview()
-        failed, warning = case.finish(report)
+        failed, warning, official = case.finish(report)
         assert (
             failed["status"] == "failed"
             and failed["checks"][0][1]["layers"][-1]["result"] == "不通过"
         ), failed
         assert (
-            warning["status"] == "awaiting_warning"
+            warning["status"] == "ingested"
             and warning["checks"][0][1]["warning_count"] == 1
+            and warning["dataset_id"] is not None
         ), warning
-        assert not (tmp_path / "writable/转换").exists()
+        assert (
+            official["status"] == "ingested"
+            and official["checks"][0][1]["warning_count"] == 0
+            and official["dataset_id"] is not None
+        ), official
         assert (tmp_path / "writable/暂存/转换" / failed["ingest_preview_id"] / "out").is_dir()
+        assert len(list((tmp_path / "writable/转换").iterdir())) == 2
+        # 已自动入库的预览再次手动确认不得重复发布。
         url = "/api/jobs/conversion-ingest"
-        request = {"preview_job_id": warning["ingest_preview_id"]}
-        accepted = case.api.client.post(url, json=request)
-        assert accepted.status_code == 201, accepted.text
-        applied = case.run(accepted.json()["job_id"])
-        assert applied.summary and not applied.summary.aborted
-        assert len(list((tmp_path / "writable/转换").iterdir())) == 1
-        again = case.api.client.post(url, json=request)
+        again = case.api.client.post(url, json={"preview_job_id": warning["ingest_preview_id"]})
         if again.status_code == 201:
             duplicate = case.run(again.json()["job_id"])
             assert duplicate.summary and duplicate.summary.aborted
-        assert len(list((tmp_path / "writable/转换").iterdir())) == 1
+        assert len(list((tmp_path / "writable/转换").iterdir())) == 2
 
 
 def test_g13_immutable(tmp_path: Path, episode: EpisodeOutput) -> None:
@@ -701,7 +725,7 @@ def test_adapter_verify(episode: EpisodeOutput, tmp_path: Path) -> None:
     ]
     assert list((tmp_path / "sheets").glob("*.png"))
     with pytest.raises(InputError):
-        adapter_command("clean", req, work, replace(tool, tree_sha256="0" * 64))
+        adapter_command("clean", req, work, replace(tool, launcher_sha256="0" * 64))
 
 
 @pytest.mark.parametrize(
@@ -825,6 +849,31 @@ def test_tree_digest_size_boundary(tmp_path: Path, version: int) -> None:
         os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1))
         if not by_content:
             assert tree_digest(tmp_path, version=version) != original
+
+
+def test_tree_digest_v4_tracks_meta_and_skips_media(tmp_path: Path) -> None:
+    """v4 仅核对目录身份、入库检查报告与子集 meta/info.json，跳过海量视频文件遍历。"""
+    from rdp.jobs.agibot_g2._task import tree_digest
+
+    out = tmp_path / "out"
+    meta_file = out / "PolicyRollout/rollout_1/meta/info.json"
+    meta_file.parent.mkdir(parents=True)
+    meta_file.write_text('{"total_episodes": 1}', encoding="utf-8")
+    video = out / "PolicyRollout/rollout_1/videos/chunk-000/cam/episode_000000.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"mp4-v1")
+    check_file = tmp_path / "入库检查.json"
+    check_file.write_text('{"result": "通过"}', encoding="utf-8")
+
+    initial = tree_digest(out, version=4)
+    # 媒体层改动不触发万级视频扫描；meta/info.json 与入库检查报告变化均立即感知。
+    video.write_bytes(b"mp4-v2-changed")
+    assert tree_digest(out, version=4) == initial
+    meta_file.write_text('{"total_episodes": 2}', encoding="utf-8")
+    after_meta = tree_digest(out, version=4)
+    assert after_meta != initial
+    check_file.write_text('{"result": "有警告"}', encoding="utf-8")
+    assert tree_digest(out, version=4) != after_meta
 
 
 def test_archive_recheck_does_not_open_archive(
@@ -1405,14 +1454,17 @@ def test_verify_preserves_shared_sheet_budget_across_parallel_and_scoped_runs(
         revalidate(ev, intent, case.deps, work, task_key="category/task_1")
         revalidate(ev, intent, case.deps, work, task_key="category/task_2")
 
-        # 篡改纯超预算任务的复核图 PNG，单任务复验仍须实读并拒绝。
-        task2_sub = next(s for s in ev.subsets if s.task_key == "category/task_2")
-        task2_png = next(
-            (_freeze.folder(work, task2_sub.task_key, task2_sub.relative_dir) / "sheets").glob(
-                "*.png"
-            )
+        # 篡改复核图 PNG 时全量复验仍须实读并拒绝；单任务复验跳过仅供预览的 PNG，仍核验 verify.json。
+        task2_dir = _freeze.folder(
+            work,
+            "category/task_2",
+            next(s.relative_dir for s in ev.subsets if s.task_key == "category/task_2"),
         )
-        with altered(task2_png, b"corrupted-png"), pytest.raises(ConflictError):
+        with altered(next((task2_dir / "sheets").glob("*.png")), b"corrupted-png"):
+            with pytest.raises(ConflictError):
+                revalidate(ev, intent, case.deps, work)
+            revalidate(ev, intent, case.deps, work, task_key="category/task_2")
+        with altered(task2_dir / "verify.json", b"{}"), pytest.raises(ConflictError):
             revalidate(ev, intent, case.deps, work, task_key="category/task_2")
 
 
@@ -1941,3 +1993,31 @@ def test_simulation_tidy_up_freezer_layout_dedups_lite_old_and_skips_orphan_patc
         assert all(d["level"] == "warning" for d in task["diagnostics"])
         (result,) = case.finish(rm_report)
         assert result["status"] == "ingested", result
+
+
+def test_auto_confirm_one_click_preview_to_ingest(tmp_path: Path, episode: EpisodeOutput) -> None:
+    """验证契约：auto_confirm=True 时预览完成自动入队确认并一路执行到指定目录入库。"""
+    with g2_case(tmp_path, episode.source.root) as case:
+        resp = case.api.client.post(
+            "/api/agibot-workflows/datasets/world2026/previews",
+            json={"depth": "remove", "auto_confirm": True, "target_dir": "agibot_world_2026"},
+        )
+        assert resp.status_code == 201, resp.text
+        preview_id = resp.json()["job_id"]
+        done = case.run(preview_id)
+        assert done.summary and not done.summary.aborted, done.diagnostics
+        (confirm_id,) = case.pending("agibot_g2_confirm")
+        confirmed = case.run(confirm_id)
+        assert confirmed.summary and not confirmed.summary.aborted, confirmed.diagnostics
+        (exec_id,) = case.pending("agibot_g2_execute")
+        executed = case.run(exec_id)
+        assert executed.summary and not executed.summary.aborted, executed.diagnostics
+        (task_id,) = case.pending("agibot_g2_task")
+        cleaned_job = case.run(task_id)
+        assert cleaned_job.summary and not cleaned_job.summary.aborted, cleaned_job.diagnostics
+        (ingest_id,) = case.pending("conversion_ingest_apply")
+        ingested = case.run(ingest_id)
+        assert ingested.summary and not ingested.summary.aborted, ingested.diagnostics
+        (result,) = case.api.client.get(f"/api/agibot-workflows/executions/{exec_id}/tasks").json()
+        assert result["status"] == "ingested" and result["dataset_id"]
+        assert len(list((tmp_path / "writable/agibot_world_2026").iterdir())) == 1

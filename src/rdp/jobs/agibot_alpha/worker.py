@@ -176,7 +176,7 @@ def preview_alpha(
         source,
         tool.name,
         tool.manifest.program.sha256,
-        tool.manifest.program.tree_sha256,
+        tool.actual_tree_sha256 or tool.manifest.program.tree_sha256,
         after.sha256,
         depth,
         "v2.1",

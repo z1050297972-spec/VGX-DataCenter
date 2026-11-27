@@ -229,7 +229,7 @@ def task_status(session: Session, report: WorkflowReport, task_id: str, job_id: 
             if result:
                 check_id = str(row.job_id)
                 check = result.report
-                if check.result == "有警告":
+                if not result.automatic_ready and check.result != "不通过":
                     status = "awaiting_warning"
         if row.type_name == APPLY_TYPE:
             ingest_id = row.job_id

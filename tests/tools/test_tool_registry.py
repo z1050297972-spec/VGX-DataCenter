@@ -113,12 +113,16 @@ def test_source_tree_fingerprint_tracks_python_sources(tmp_path: Path) -> None:
     assert load_tool_registry(files.registry, files.library).items[0].status == "可用"
     first.write_bytes(b"changed = 3\n")
     item = load_tool_registry(files.registry, files.library).items[0]
-    assert item.status == "指纹不符"
+    assert item.status == "可用"
+    assert item.actual_tree_sha256 is not None and item.actual_tree_sha256 != expected
+    assert item.diagnostics[0].level.value == "warning"
     assert "源码目录" in item.diagnostics[0].actual
     assert expected[:12] in (item.diagnostics[0].expected or "")
     first.write_bytes(b"first = 2\n")
     (tree / "new.py").write_bytes(b"new = 4\n")
-    assert load_tool_registry(files.registry, files.library).items[0].status == "指纹不符"
+    added = load_tool_registry(files.registry, files.library).items[0]
+    assert added.status == "可用" and added.actual_tree_sha256 != expected
+    assert added.diagnostics[0].level.value == "warning"
     shutil.rmtree(tree)
     assert load_tool_registry(files.registry, files.library).items[0].status == "程序找不到"
 

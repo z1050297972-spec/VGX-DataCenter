@@ -2,7 +2,7 @@
 import { useState, type ReactElement, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Alert, Button, Card, Drawer, Progress, Radio, Select, Space, Tag } from "antd";
+import { Alert, Button, Card, Checkbox, Drawer, Progress, Radio, Select, Space, Tag } from "antd";
 import { useAccountClient } from "../accounts/runtime";
 import { confirmIngest } from "../api/conversionIngest";
 import type { DatasetDetail } from "../api/datasets";
@@ -106,6 +106,7 @@ function PreviewForm({
   const [depth, setDepth] = useState<Report["depth"]>();
   const [partial, setPartial] = useState(false);
   const [keys, setKeys] = useState<string[]>([]);
+  const [autoConfirm, setAutoConfirm] = useState(false);
   const tasks = useQuery({
     queryKey: ["g2-scope", dataset],
     queryFn: async ({ signal }) =>
@@ -171,6 +172,14 @@ function PreviewForm({
             }))}
           />
         )}
+        <Checkbox
+          checked={autoConfirm}
+          onChange={(event) => {
+            setAutoConfirm(event.target.checked);
+          }}
+        >
+          预览完成后自动确认并执行入库
+        </Checkbox>
         <Button
           type="primary"
           disabled={!depth || busy || (partial && !keys.length) || !destination.ready}
@@ -178,8 +187,12 @@ function PreviewForm({
             if (!depth) return;
             const body: Options = {
               depth,
+              auto_confirm: autoConfirm,
               ...(partial ? { task_keys: keys } : {}),
               ...(destination.outputRoot ? { output_root: destination.outputRoot } : {}),
+              ...(autoConfirm && destination.targetDir
+                ? { target_dir: destination.targetDir }
+                : {}),
             };
             submit(body);
           }}
@@ -643,6 +656,7 @@ function TaskResults({
   }
   return (
     <>
+      <BatchTaskActions executionId={executionId} tasks={tasks} onSubmitted={onSubmitted} />
       {submitted.map(({ jobId, taskKey, action }) => (
         <Space key={jobId}>
           {taskKey}
@@ -661,6 +675,124 @@ function TaskResults({
         </Result>
       ))}
     </>
+  );
+}
+
+function BatchConfirmAction({
+  executionId,
+  warningIds,
+}: {
+  executionId: string;
+  warningIds: readonly string[];
+}) {
+  const client = useAccountClient();
+  const cache = useQueryClient();
+  const confirmAll = useMutation({
+    mutationFn: async (ids: readonly string[]) => {
+      const created: string[] = [];
+      for (const id of ids) {
+        const job = await confirmIngest(client, id, AbortSignal.timeout(JOB_REQUEST_TIMEOUT_MS));
+        created.push(job.job_id);
+      }
+      return created;
+    },
+    onSuccess: () => cache.invalidateQueries({ queryKey: ["g2-results", executionId] }),
+    retry: false,
+  });
+  if (!warningIds.length && !confirmAll.data?.length) return null;
+  return (
+    <Space orientation="vertical">
+      {warningIds.length > 0 && (
+        <Button
+          type="primary"
+          disabled={confirmAll.isPending}
+          onClick={() => {
+            confirmAll.mutate(warningIds);
+          }}
+        >
+          一键确认全部待入库（{warningIds.length}）
+        </Button>
+      )}
+      {confirmAll.data && confirmAll.data.length > 0 && (
+        <Alert type="success" title={`已批量提交 ${String(confirmAll.data.length)} 个入库作业`} />
+      )}
+      {confirmAll.error && <DiagnosticCard failure={toFailureView(confirmAll.error)} />}
+    </Space>
+  );
+}
+
+function BatchRetryAction({
+  recoverable,
+  onSubmitted,
+}: {
+  recoverable: readonly { taskKey: string; action: RecoveryAction; sourceId: string }[];
+  onSubmitted: (job: RecoveryJob) => Promise<void>;
+}) {
+  const client = useAccountClient();
+  const retryAll = useMutation({
+    mutationFn: async (
+      items: readonly { taskKey: string; action: RecoveryAction; sourceId: string }[],
+    ) => {
+      for (const item of items) {
+        const job = required(
+          (
+            await client.POST(`/api/agibot-workflows/tasks/{job_id}/${item.action}`, {
+              params: { path: { job_id: item.sourceId } },
+              signal: AbortSignal.timeout(JOB_REQUEST_TIMEOUT_MS),
+            })
+          ).data,
+        );
+        await onSubmitted({ taskKey: item.taskKey, jobId: job.job_id, action: item.action });
+      }
+    },
+    retry: false,
+  });
+  if (!recoverable.length) return null;
+  return (
+    <Space orientation="vertical">
+      <Button
+        disabled={retryAll.isPending}
+        onClick={() => {
+          retryAll.mutate(recoverable);
+        }}
+      >
+        一键重试全部失败任务（{recoverable.length}）
+      </Button>
+      {retryAll.error && <DiagnosticCard failure={toFailureView(retryAll.error)} />}
+    </Space>
+  );
+}
+
+function BatchTaskActions({
+  executionId,
+  tasks,
+  onSubmitted,
+}: {
+  executionId: string;
+  tasks: readonly ResultData[];
+  onSubmitted: (job: RecoveryJob) => Promise<void>;
+}) {
+  const warningIds = tasks
+    .filter((t) => t.status === "awaiting_warning" && Boolean(t.ingest_preview_id))
+    .map((t) => t.ingest_preview_id as string);
+  const recoverable = tasks.flatMap<{
+    taskKey: string;
+    action: RecoveryAction;
+    sourceId: string;
+  }>((t) => {
+    if (t.recheck_job_id) {
+      return [{ taskKey: t.task_key, action: "recheck", sourceId: t.recheck_job_id }];
+    }
+    if (t.retry_job_id) {
+      return [{ taskKey: t.task_key, action: "retry", sourceId: t.retry_job_id }];
+    }
+    return [];
+  });
+  return (
+    <Space orientation="vertical">
+      <BatchConfirmAction executionId={executionId} warningIds={warningIds} />
+      <BatchRetryAction recoverable={recoverable} onSubmitted={onSubmitted} />
+    </Space>
   );
 }
 

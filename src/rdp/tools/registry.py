@@ -79,10 +79,11 @@ class RegisteredTool:
         name: 登记包目录名。
         manifest: 已校验清单；清单无效时为 None。
         status: 可用、程序找不到、指纹不符、清单无效之一。
-        diagnostics: 按发现顺序的五段诊断元组；可用时为空。
+        diagnostics: 按发现顺序的五段诊断元组；可用且源码指纹一致时为空，源码小修漂移时含警告诊断。
         program_path: 工具程序绝对路径；清单无效时为 None。
         configurations: 型号配置快照，按清单顺序；清单无效时为空。
         readme_available: 工具目录内是否存在普通 README 文件；清单无效或路径越界时为 False。
+        actual_tree_sha256: 实测 Python 源码目录 SHA-256；未声明源码目录或读取失败时为 None。
     """
 
     name: str
@@ -92,6 +93,7 @@ class RegisteredTool:
     program_path: Path | None
     configurations: tuple[ToolConfiguration, ...]
     readme_available: bool = False
+    actual_tree_sha256: str | None = None
 
     @property
     def fingerprint(self) -> str | None:
@@ -101,7 +103,7 @@ class RegisteredTool:
             无。
 
         Returns:
-            启动器与源码目录组合、无源码时程序的 64 位小写 SHA-256；清单无效时为 None。
+            启动器与实测（或登记）源码目录组合、无源码时程序的 64 位小写 SHA-256；清单无效时为 None。
 
         Raises:
             无。
@@ -115,10 +117,11 @@ class RegisteredTool:
         if self.manifest is None:
             return None
         program = self.manifest.program
-        if program.tree_sha256 is None:
+        tree_digest = self.actual_tree_sha256 or program.tree_sha256
+        if tree_digest is None:
             return program.sha256
         # 分隔符及版本前缀固定组合身份，更新并重新登记启动器仍使旧预览失效。
-        identity = f"launcher+tree-v1\0{program.path}\0{program.size}\0{program.sha256}\0{program.tree}\0{program.tree_sha256}"
+        identity = f"launcher+tree-v1\0{program.path}\0{program.size}\0{program.sha256}\0{program.tree}\0{tree_digest}"
         return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
@@ -289,8 +292,9 @@ def _load_valid_tool(package: Path, registry_dir: Path, library_root: Path) -> R
     status, diagnostics = _program_status(manifest, program)
     # 启动器先通过再读源码，避免给损坏程序继续做无意义的目录遍历。
     tree, tree_sha256 = manifest.program.tree, manifest.program.tree_sha256
+    actual_tree_sha256: str | None = None
     if status == "可用" and tree is not None and tree_sha256 is not None:
-        status, diagnostics = _tree_status(
+        status, diagnostics, actual_tree_sha256 = _tree_status(
             manifest.tool.name, directory, tree, tree_sha256, deadline
         )
     return RegisteredTool(
@@ -301,6 +305,7 @@ def _load_valid_tool(package: Path, registry_dir: Path, library_root: Path) -> R
         program,
         configurations,
         readme_available=_readme_available(directory),
+        actual_tree_sha256=actual_tree_sha256,
     )
 
 
@@ -371,21 +376,47 @@ def _file_identity(metadata: os.stat_result) -> tuple[int, int, int, int]:
 
 def _tree_status(
     name: str, directory: Path, tree: str, expected_digest: str, deadline: float
-) -> tuple[ToolStatus, tuple[Diagnostic, ...]]:
-    """源码读取失败与摘要不符分别报告，诊断标明目录身份及期望、实际指纹。"""
+) -> tuple[ToolStatus, tuple[Diagnostic, ...], str | None]:
+    """源码缺失仍阻断；源码小修漂移时保留可用状态并记警告，由血缘忠实记录实测指纹。"""
     expected = f"源码目录 sha256 {expected_digest[:12]}"
     try:
         digest = _tree_fingerprint(directory, tree, deadline)
     except OSError as error:
-        status: ToolStatus = "程序找不到"
-        actual = f"源码目录不存在或无法读取（{error}）"
-    else:
-        if digest == expected_digest:
-            return "可用", ()
-        status = "指纹不符"
-        actual = f"源码目录 sha256 {digest[:12]}"
-    return status, (
-        _diagnostic(name, directory / tree, actual=actual, expected=expected, status=status),
+        return (
+            "程序找不到",
+            (
+                _diagnostic(
+                    name,
+                    directory / tree,
+                    actual=f"源码目录不存在或无法读取（{error}）",
+                    expected=expected,
+                    status="程序找不到",
+                ),
+            ),
+            None,
+        )
+    if digest == expected_digest:
+        return "可用", (), digest
+    return (
+        "可用",
+        (
+            Diagnostic(
+                level=DiagnosticLevel.WARNING,
+                category=DiagnosticCategory.INPUT,
+                stage="工具登记",
+                source="平台",
+                objects=(
+                    DiagnosticObject(key="tool", value=name),
+                    DiagnosticObject(key="program", value=str(directory / tree)),
+                ),
+                rule="tools.fingerprint",
+                actual=f"源码目录 sha256 {digest[:12]}",
+                expected=expected,
+                consequence="工具仍可运行，血缘按实际源码指纹记录",
+                next_step="如为正式发版改动，可择机同步更新 tool.toml 中的 tree_sha256",
+            ),
+        ),
+        digest,
     )
 
 

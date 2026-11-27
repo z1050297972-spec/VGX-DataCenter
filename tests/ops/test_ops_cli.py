@@ -527,3 +527,72 @@ def test_command_help_descriptions() -> None:
         "2：参数错误",
     ):
         assert fragment in status
+
+
+def test_drain_cli_parse_and_execution(tmp_path: Path) -> None:
+    """验证契约：rdp drain 写/清 worker.drain；--wait 锁空闲返回 0、持锁超时返回 3；非法参数返回 2。"""
+    from rdp.infra.config import load_config
+    from rdp.infra.state import state_paths
+    from rdp.jobs.worker import worker_lock
+
+    for bad in (
+        ["drain", "--clear", "--wait"],
+        ["drain", "--timeout", "1"],
+        ["drain", "--wait", "--timeout", "0"],
+    ):
+        with pytest.raises(SystemExit) as caught:
+            parse_command(bad, console=_console())
+        assert caught.value.code == 2
+
+    inputs = runtime_inputs(tmp_path)
+    config = load_config(environ=inputs.environ, home=inputs.home).config
+    paths = state_paths(config, ())
+    console = _console()
+    assert (
+        run_cli(
+            ["drain"], inputs=inputs, console=console, web=Mock(), signals=lambda _: nullcontext()
+        )
+        == 0
+    )
+    assert paths.worker_drain.is_file()
+
+    assert (
+        run_cli(
+            ["drain", "--clear"],
+            inputs=inputs,
+            console=_console(),
+            web=Mock(),
+            signals=lambda _: nullcontext(),
+        )
+        == 0
+    )
+    assert not paths.worker_drain.exists()
+
+    # worker 未运行（锁空闲）且无活跃作业时，drain --wait 立即返回 0。
+    assert (
+        run_cli(
+            ["drain", "--wait", "--timeout", "1"],
+            inputs=inputs,
+            console=_console(),
+            web=Mock(),
+            signals=lambda _: nullcontext(),
+        )
+        == 0
+    )
+    assert paths.worker_drain.is_file()
+
+    # worker 持续持锁时，drain --wait 超时返回 3。
+    lock = worker_lock(paths)
+    try:
+        err_console = _console()
+        code = run_cli(
+            ["drain", "--wait", "--timeout", "0.05"],
+            inputs=inputs,
+            console=err_console,
+            web=Mock(),
+            signals=lambda _: nullcontext(),
+        )
+        assert code == 3
+        assert "超时" in cast(io.StringIO, err_console.stderr).getvalue()
+    finally:
+        lock.finish(())

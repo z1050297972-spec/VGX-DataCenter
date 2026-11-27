@@ -3051,6 +3051,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/batch-cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Batch Cancel Jobs
+         * @description 按编号列表批量取消排队中或运行中作业；单条已终态或不存在只记跳过，不阻断其余作业。
+         *
+         *     Args:
+         *         context: 同源 Origin 已检查的登录账号上下文。
+         *         body: 1 至 200 个规范正整数作业编号文本，重复编号自动去重保序。
+         *
+         *     Returns:
+         *         HTTP 200，返回成功取消的作业记录与跳过明细。
+         *
+         *     Raises:
+         *         JobInputError: 编号列表为空、超限或含非法编号，422。
+         *         AuthenticationError: 会话失效，401。
+         *         PasswordChangeRequiredError: 必须改密，403。
+         *         ExternalError: 数据库事务或审计持久化失败，502。
+         *
+         *     Side Effects:
+         *         逐条调用既有 cancel 事务更新状态并记录操作日志；不发送 OS 信号或删除产物。
+         *
+         *     Time Semantics:
+         *         按提交顺序逐条写入，每条沿用单作业锁等待预算，不重试。
+         */
+        post: operations["batch_cancel_jobs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/cleaning-preview/{tool_name}": {
         parameters: {
             query?: never;
@@ -5232,6 +5271,45 @@ export interface components {
             status?: ("enabled" | "disabled") | null;
         };
         /**
+         * BatchCancelRequest
+         * @description 批量取消作业请求，只接受去重后的正整数作业编号列表。
+         *
+         *     Attributes:
+         *         job_ids: 1 至 200 个规范十进制作业编号文本。
+         */
+        BatchCancelRequest: {
+            /** Job Ids */
+            job_ids: string[];
+        };
+        /**
+         * BatchCancelResponse
+         * @description 批量取消结果：逐条保留实际已转取消与跳过明细，不因单条终态中断整批。
+         *
+         *     Attributes:
+         *         cancelled: 本次成功转为取消或正在取消的作业响应列表。
+         *         skipped: 无需取消或不可取消的作业编号及原因。
+         */
+        BatchCancelResponse: {
+            /** Cancelled */
+            cancelled: components["schemas"]["JobResponse"][];
+            /** Skipped */
+            skipped: components["schemas"]["BatchCancelSkipped"][];
+        };
+        /**
+         * BatchCancelSkipped
+         * @description 批量取消时因已终态、不存在或状态冲突而跳过的单条作业说明。
+         *
+         *     Attributes:
+         *         job_id: 跳过的作业编号文本。
+         *         reason: 面向用户的中文跳过原因。
+         */
+        BatchCancelSkipped: {
+            /** Job Id */
+            job_id: string;
+            /** Reason */
+            reason: string;
+        };
+        /**
          * Capacity
          * @description 本次只读容量观察，所有大小单位均为字节。
          *
@@ -5347,8 +5425,11 @@ export interface components {
          *         model_config: 冻结且拒绝额外字段，错误不回显原输入。
          *         kind: scene 或 tasks，只允许这两个顶层字段。
          *         value: 非空分类文本；使用现有候选原值，不接受未标注占位符。
+         *         auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。
          */
         ClassificationRemoveParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /**
              * Kind
              * @enum {string}
@@ -5395,10 +5476,21 @@ export interface components {
         /**
          * CleaningPreviewParameters
          * @description 清洗选择，型号还须通过工具专属模型的 cleaning 登记校验。
+         *
+         *     Attributes:
+         *         auto_convert: 预览完成后是否按默认保留集自动提交转换并入库，默认 False。
+         *         output_root: 自动转换时的目标可写存储根名称；省略时使用首个登记可写根。
+         *         output_format: 自动转换时的输出版本；省略时使用工具清单首项。
          */
         CleaningPreviewParameters: {
+            /** Auto Convert */
+            auto_convert?: boolean | null;
             /** Dataset Id */
             dataset_id: string;
+            /** Output Format */
+            output_format?: string | null;
+            /** Output Root */
+            output_root?: string | null;
             /** Robot Model */
             robot_model: string;
             /** Source Ids */
@@ -5692,6 +5784,8 @@ export interface components {
          * @description 检查与预览参数；automatic 仅由 worker 的成功收尾触发器填写。
          */
         ConversionIngestParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /**
              * Automatic
              * @default false
@@ -6255,6 +6349,8 @@ export interface components {
          *         format_entries: 零到多个去重格式位置；有链接时加入第一条链接，否则生成空格式入口。
          */
         DatasetPreviewParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             collection?: components["schemas"]["CollectionInformation"] | null;
             /** Data Origin */
             data_origin: string;
@@ -6568,8 +6664,11 @@ export interface components {
          *         retry_wait_s: 重试间隔，0-600 秒，默认 10 秒。
          *         space_ratio_percent: 待下载量的空间估算百分比，整数0至1000，默认100。
          *         space_reserve_gib: 空间预留偏置，0至1024 GiB，默认1。
+         *         auto_ingest: 数据集下载完成后若默认入库路径无冲突，是否自动入库建档，默认 False。
          */
         DownloadParameters: {
+            /** Auto Ingest */
+            auto_ingest?: boolean | null;
             /**
              * Exclude
              * @default []
@@ -6932,8 +7031,11 @@ export interface components {
          *     Attributes:
          *         dataset_id: 已分配的永久数据集编号。
          *         changes: 1 至 MAX_FIELD_CHANGES 项；只发送改动项，不发送完整文档。
+         *         auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。
          */
         FieldEditParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Changes */
             changes: components["schemas"]["FieldEdit"][];
             /** Dataset Id */
@@ -7365,8 +7467,11 @@ export interface components {
          *         dataset_name: M1 安全单层数据集名；None 使用仓库名。
          *         target_subdir: 同一个可写根内的相对路径；None 使用 下载/命名空间/仓库@短提交。
          *         format_entries: 勾选的 M1 格式入口；None 默认 lerobot/数据版本，空元组表示不建格式入口。
+         *         auto_apply: 预览无冲突时是否自动提交入库写作业，默认 False。
          */
         IngestOptions: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Dataset Name */
             dataset_name?: string | null;
             /** Format Entries */
@@ -7382,6 +7487,8 @@ export interface components {
          *         download_job_id: 成功的数据集下载编号，严格正整数。
          */
         IngestParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Dataset Name */
             dataset_name?: string | null;
             /** Download Job Id */
@@ -7822,6 +7929,7 @@ export interface components {
          *         input_dataset_ids: add 必须提供 1 至 8 个不重复且不含自身的编号。
          *         note: add 的说明，0 至 500 字符；空字符串写成 null。
          *         record_id: remove 必填的正整数编号；不允许布尔值。
+         *         auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。
          */
         LineageParameters: {
             /**
@@ -7829,6 +7937,8 @@ export interface components {
              * @enum {string}
              */
             action: "add" | "remove";
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Dataset Id */
             dataset_id: string;
             /**
@@ -7884,6 +7994,8 @@ export interface components {
          *             未勾选的已有按格式入口仍由规范副本重生成，保留它们自己的 links[]（L8）。
          */
         LinkPreviewParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Dataset Id */
             dataset_id: string;
             /**
@@ -8439,11 +8551,16 @@ export interface components {
          *         task_ids: 省略或 null 表示全量，否则为非空且无重复的十进制任务号数组。
          *         depth: 必填 keep 或 remove；未选、null 或其他字符串均拒绝。
          *         output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。
+         *         auto_confirm: 预览完成且存在可执行任务时是否自动提交整份确认，默认 False。
+         *         target_dir: 自动确认时的同根相对目标目录；省略时默认「转换」。
          */
         PreviewBody: {
+            /** Auto Confirm */
+            auto_confirm?: boolean | null;
             depth: components["schemas"]["DepthPolicy"];
             /** Output Root */
             output_root?: string | null;
+            target_dir?: components["schemas"]["TargetDir"] | null;
             task_ids?: components["schemas"]["TaskSelection"] | null;
         };
         /**
@@ -8475,11 +8592,16 @@ export interface components {
          *         depth: 必填的保留或去除策略。
          *         task_keys: 非空且无重复的登记任务相对路径；None 表示全量。
          *         output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。
+         *         auto_confirm: 预览完成且存在可执行任务时是否自动提交确认与执行，默认 False。
+         *         target_dir: 自动确认时的同根相对目标目录；None 时默认「转换」。
          */
         PreviewOptions: {
+            /** Auto Confirm */
+            auto_confirm?: boolean | null;
             depth: components["schemas"]["Depth"];
             /** Output Root */
             output_root?: string | null;
+            target_dir?: components["schemas"]["TargetDir"] | null;
             task_keys?: components["schemas"]["TaskKeys"] | null;
         };
         /**
@@ -8739,8 +8861,11 @@ export interface components {
          *         dataset_id: 索引中的永久数据集编号。
          *         old_prefix: 不带结尾斜杠的绝对旧前缀，无 NUL 或父目录跳转。
          *         new_prefix: 同样约束的新前缀；worker 核对本地登记根及路径存在性。
+         *         auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。
          */
         RepointParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Dataset Id */
             dataset_id: string;
             /** New Prefix */
@@ -18776,6 +18901,120 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    batch_cancel_jobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchCancelRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchCancelResponse"];
                 };
             };
             /** @description Bad Request */

@@ -265,7 +265,7 @@ def _result(
         return base.model_copy(
             update={"diagnostics": (diagnostic("入库写入失败，请查看作业记录"),)}
         )
-    if check.progress.ingest_check.report.result == "有警告":
+    if apply is None and not check.progress.ingest_check.automatic_ready:
         return base.model_copy(update={"status": "awaiting_warning"})
     return None
 

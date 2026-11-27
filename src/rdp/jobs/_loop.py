@@ -69,6 +69,42 @@ class Loop:
         self.execution_failed = Event()
         self.scheduler: Scheduler | None = None
         self._unstarted: ExecutionWork | None = None
+        self._drain_logged = False
+
+    def _draining(self) -> bool:
+        """检查状态目录是否存在排空标记文件；存在时停止领取新作业，等待运行中作业结束后退出。"""
+        return self.dependencies.paths.worker_drain.exists()
+
+    def _handle_drain(self) -> str:
+        """处理排空状态；返回 continue 表示等待运行中作业、break 表示排空完成退出、normal 表示照常调度。"""
+        if self._draining():
+            if not self._drain_logged:
+                self._drain_logged = True
+                logger.info(
+                    "检测到 worker.drain，进入排空模式：不再领取新作业，等待 %d 个运行中作业结束",
+                    len(self.running),
+                )
+            if not self.running:
+                logger.info("worker 排空完成，无运行中作业，正常退出")
+                return "break"
+            return "continue"
+        if self._drain_logged:
+            self._drain_logged = False
+            logger.info("已清除 worker.drain，恢复定时任务与作业领取")
+        return "normal"
+
+    def _tick_schedule(self) -> bool:
+        """正常调度一轮：处理定时任务、外部自动提交与作业领取；返回 False 表示应退出主循环。"""
+        if self.scheduler is None:
+            raise DefectError()
+        self.scheduler.tick_schedules()
+        if self.stop.is_set():
+            return False
+        if self.dependencies.poll_submissions is not None:
+            # 恢复准备已经完成；资源不足也不能阻止自动提交，执行仍由原调度器领取。
+            self.dependencies.poll_submissions()
+        self._fill()
+        return True
 
     def run(self) -> WorkerLoopResult:
         """先完成全部恢复准备，再循环观察、定时检查和按类型领取。"""
@@ -83,15 +119,11 @@ class Loop:
                     self._observe(running)
                 if self.failed:
                     break
-                if self.scheduler is None:
-                    raise DefectError()
-                self.scheduler.tick_schedules()
-                if self.stop.is_set():
+                drain_action = self._handle_drain()
+                if drain_action == "break":
                     break
-                if self.dependencies.poll_submissions is not None:
-                    # 恢复准备已经完成；资源不足也不能阻止自动提交，执行仍由原调度器领取。
-                    self.dependencies.poll_submissions()
-                self._fill()
+                if drain_action == "normal" and not self._tick_schedule():
+                    break
                 self.stop.wait(policy.WORKER_POLL_INTERVAL_S)
         except Exception:
             self.failed = True
@@ -135,13 +167,13 @@ class Loop:
             + 1
         )
         for _ in range(max(0, capacity - len(self.running))):
-            if self.stop.is_set() or self.execution_failed.is_set():
+            if self.stop.is_set() or self.execution_failed.is_set() or self._draining():
                 return
             work = self.scheduler.claim_next()
             if work is None:
                 return
             self._unstarted = work
-            if self.stop.is_set() or self.execution_failed.is_set():
+            if self.stop.is_set() or self.execution_failed.is_set() or self._draining():
                 self._return_unstarted(work)
                 return
             self._start(work)

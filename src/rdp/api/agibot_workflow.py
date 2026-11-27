@@ -44,12 +44,16 @@ class PreviewBody(BaseModel):
         task_ids: 省略或 null 表示全量，否则为非空且无重复的十进制任务号数组。
         depth: 必填 keep 或 remove；未选、null 或其他字符串均拒绝。
         output_root: 可选目标可写存储根名称；省略时使用首个登记可写根。
+        auto_confirm: 预览完成且存在可执行任务时是否自动提交整份确认，默认 False。
+        target_dir: 自动确认时的同根相对目标目录；省略时默认「转换」。
     """
 
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
     depth: DepthPolicy
     task_ids: TaskSelection | None = None
     output_root: str | None = Field(default=None, min_length=1)
+    auto_confirm: bool | None = None
+    target_dir: TargetDir | None = None
 
 
 class ConfirmBody(BaseModel):

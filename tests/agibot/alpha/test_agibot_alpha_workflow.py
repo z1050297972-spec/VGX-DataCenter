@@ -415,16 +415,14 @@ def test_a11_ingest_warning_requires_separate_confirmation(managed: Managed) -> 
     tasks = managed.statuses(identifier)
     for item in tasks.values():
         managed.run(item["conversion_job_id"])
-    # 一帧偏差入库前须另行确认，两帧偏差在视频层拒绝。
+    # 一帧偏差属于非阻断警告，目标空闲时自动排队入库；两帧偏差在视频层硬拒绝并保留暂存。
     stage = managed.output / "暂存/转换" / str(tasks["475"]["conversion_job_id"]) / "out"
     warning_job, rejected_job = managed.queued(CHECK_TYPE)
     managed.run(warning_job)
     managed.run(rejected_job, success=False)
     tasks = managed.statuses(identifier)
-    assert tasks["327"]["status"] == "awaiting_warning" and tasks["475"]["status"] == "failed", (
-        tasks
-    )
-    assert managed.queued(APPLY_TYPE) == [] and not (managed.output / "转换").exists()
+    assert tasks["327"]["status"] == "ingest_pending" and tasks["475"]["status"] == "failed", tasks
+    (auto_apply,) = managed.queued(APPLY_TYPE)
     assert [layer["result"] for layer in tasks["475"]["check"]["layers"]] == [
         "通过",
         "通过",
@@ -433,8 +431,7 @@ def test_a11_ingest_warning_requires_separate_confirmation(managed: Managed) -> 
     ]
     assert tasks["327"]["check_job_id"] == str(warning_job)
     assert stage.exists()
-    apply = managed.post("/api/jobs/conversion-ingest", {"preview_job_id": str(warning_job)})
-    managed.run(apply)
+    managed.run(auto_apply)
     assert managed.statuses(identifier)["327"]["status"] == "ingested"
 
 

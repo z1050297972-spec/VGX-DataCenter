@@ -25,7 +25,7 @@ from rdp.jobs.agibot_workflow.edits import (
     TaskSelection,
     refreeze_intervals,
 )
-from rdp.jobs.agibot_workflow.freeze import ReportRef, revalidate_report
+from rdp.jobs.agibot_workflow.freeze import ReportRef, verify_child
 from rdp.jobs.agibot_workflow.report import DepthPolicy, TaskPlan, WorkflowReport
 from rdp.jobs.cleaning.records import CleaningPreviewRow
 from rdp.jobs.conversion._output_storage import select_root
@@ -51,6 +51,8 @@ class Preview(_Parameters):
     depth: DepthPolicy
     task_ids: TaskSelection | None = None
     output_root: str | None = Field(default=None, min_length=1)
+    auto_confirm: bool | None = None
+    target_dir: TargetDir | None = None
 
 
 class Confirm(_Parameters):
@@ -208,7 +210,8 @@ def _child(deps: ConversionDependencies, ctx: ExecutionContext, p: Child) -> Non
     base = _identity.base(deps, ref.preview_job_id)
     run = _host.Run(deps, ctx, report.source, report.depth, base)
     _host.check_storage(run)
-    report = revalidate_report(deps, ref, report.source, "execute")
+    # 确认关口已完成全盘源清单复验；单子任务启动只做本任务级冻结身份、工具启动器/配方及计划校验，避免重复全盘扫源。
+    report = verify_child(deps, ref, report.source, p.task_id)
     task = next(t for t in report.tasks if t.task_id == p.task_id)
     root = select_root(deps.roots, p.output_root)
     if deps.storage is not None:
@@ -274,7 +277,7 @@ def _finish(
             "version": tool.manifest.tool.version,
             "binary_sha256": tool.fingerprint,
             "launcher_sha256": tool.manifest.program.sha256,
-            "source_tree_sha256": tool.manifest.program.tree_sha256,
+            "source_tree_sha256": tool.actual_tree_sha256 or tool.manifest.program.tree_sha256,
         },
         "configuration": {
             "filename": task.robot_model + ".toml",

@@ -104,6 +104,7 @@ main() {
     commit_ref=main
     no_systemd=false
     assume_yes=false
+    drain_worker=false
     _parse_arguments "$@"
     _initialize
     validate_inputs
@@ -139,6 +140,7 @@ _initialize() {
     unit_temp=''
     worktree_temp=''
     cleanup_services=false
+    drain_active=false
     trap '_finish "$?"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -171,6 +173,10 @@ _finish() {
             for service in rdp-web.service rdp-worker.service; do
                 systemctl --user stop "$service" || printf '清理服务失败：%s，请人工停止\n' "$service" >&2
             done
+        fi
+        if $drain_active && [[ -x $deploy_dir/.venv/bin/rdp ]]; then
+            # 排空升级中断时清除排空标记，避免旧 worker 无法恢复领取新作业。
+            "$deploy_dir/.venv/bin/rdp" drain --clear >/dev/null 2>&1 || true
         fi
         printf '失败阶段：%s；部署：%s；旧提交：%s；目标：%s。保留现场与备份，修正原因后重试，不自动回滚。\n' "$stage" "$deploy_dir" "$old_commit" "$target_commit" >&2
     fi
@@ -237,6 +243,10 @@ _parse_arguments() {
             --yes)
                 if [[ $operation != upgrade ]]; then printf '安装不接受 --yes\n' >&2; exit 2; fi
                 assume_yes=true; shift
+                ;;
+            --drain)
+                if [[ $operation != upgrade ]]; then printf '安装不接受 --drain\n' >&2; exit 2; fi
+                drain_worker=true; shift
                 ;;
             *) printf '未知参数：%s\n' "$1" >&2; exit 2 ;;
         esac

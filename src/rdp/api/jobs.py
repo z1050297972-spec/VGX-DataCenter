@@ -21,6 +21,9 @@ from rdp.api._job_views import response as _raw_response
 from rdp.api._redaction import member_log_tail
 from rdp.api.account_auth import AccountRequestContext, get_admin_context, get_authenticated_context
 from rdp.api.job_schemas import (
+    BatchCancelRequest,
+    BatchCancelResponse,
+    BatchCancelSkipped,
     JobFilters,
     JobListResponse,
     JobLogResponse,
@@ -727,6 +730,44 @@ def get_job(context: JobContext, job_id: str) -> JobResponse:
         context,
         context.service.get(_request(context), _identifier(job_id)),
     )
+
+
+@router.post("/batch-cancel", response_model=BatchCancelResponse, operation_id="batch_cancel_jobs")
+def batch_cancel_jobs(context: JobContext, body: BatchCancelRequest) -> BatchCancelResponse:
+    """按编号列表批量取消排队中或运行中作业；单条已终态或不存在只记跳过，不阻断其余作业。
+
+    Args:
+        context: 同源 Origin 已检查的登录账号上下文。
+        body: 1 至 200 个规范正整数作业编号文本，重复编号自动去重保序。
+
+    Returns:
+        HTTP 200，返回成功取消的作业记录与跳过明细。
+
+    Raises:
+        JobInputError: 编号列表为空、超限或含非法编号，422。
+        AuthenticationError: 会话失效，401。
+        PasswordChangeRequiredError: 必须改密，403。
+        ExternalError: 数据库事务或审计持久化失败，502。
+
+    Side Effects:
+        逐条调用既有 cancel 事务更新状态并记录操作日志；不发送 OS 信号或删除产物。
+
+    Time Semantics:
+        按提交顺序逐条写入，每条沿用单作业锁等待预算，不重试。
+    """
+    from rdp.infra.diagnostics import ConflictError
+    from rdp.jobs.errors import JobNotFoundError
+
+    request = _request(context)
+    cancelled: list[JobResponse] = []
+    skipped: list[BatchCancelSkipped] = []
+    for raw_id in dict.fromkeys(body.job_ids):
+        try:
+            cancelled.append(_response(context, context.service.cancel(request, int(raw_id))))
+        except (ConflictError, JobNotFoundError) as error:
+            reason = error.diagnostics[0].actual if error.diagnostics else "作业不可取消"
+            skipped.append(BatchCancelSkipped(job_id=raw_id, reason=reason))
+    return BatchCancelResponse(cancelled=tuple(cancelled), skipped=tuple(skipped))
 
 
 @router.post("/{job_id}/cancel", response_model=JobResponse, operation_id="cancel_job")

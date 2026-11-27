@@ -1324,3 +1324,35 @@ def _feed_whitespace_stderr(process: BlockedTool) -> None:
     """关闭stderr写端提供EOF握手，避免日志已刷新而内存尾部还在更新的调度竞争。"""
     with os.fdopen(process.writers.pop(), "wb", buffering=0) as stream:
         stream.write(b"\n  \n")
+
+
+def test_worker_drain_finishes_running_without_claiming_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：运行中出现 worker.drain 时完成当前作业，不领取后续排队作业，并以正常码 0 退出。"""
+    monkeypatch.setattr(policy, "WORKER_POLL_INTERVAL_S", 0.01)
+    executed: list[int] = []
+
+    def execute(context: ExecutionContext) -> None:
+        executed.append(context.job_id)
+        # 在作业 72 运行中写入排空标记，验证主循环等待 72 正常结束且不领取 73。
+        dependencies.paths.worker_drain.write_text("drain\n", encoding="utf-8")
+        context.reporter.wait(0.05)
+
+    with execution_case(tmp_path, {"steps": 3, "interval_ms": 0}, execute) as (_, dependencies, _):
+        with session_scope(dependencies.engine) as session:
+            for job_id in (72, 73):
+                session.add(job_row(JobState.QUEUED, job_id=job_id))
+        stop = Event()
+        result = run_loop(
+            fresh_dependencies(dependencies),
+            stop,
+            WorkerHeartbeat("00000000000040008000000000000001", 123, NOW, NOW),
+        )
+        assert result.code == policy.WORKER_EXIT_OK and result.unreaped_threads == ()
+        assert executed == [72]
+        with session_scope(dependencies.engine, read_only=True) as session:
+            first = session.get(JobRow, 72)
+            second = session.get(JobRow, 73)
+            assert first is not None and first.state == "completed"
+            assert second is not None and second.state == "queued"

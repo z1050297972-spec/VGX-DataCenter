@@ -1032,3 +1032,37 @@ it("转换运行中立即展示后台记录的暂存路径", async () => {
     page.close();
   }
 });
+
+it("作业列表支持一键批量取消本页排队作业", async () => {
+  const cancelledBatches: unknown[] = [];
+  const queued1: Job = { ...job, job_id: "201", state: "queued" };
+  const queued2: Job = { ...job, job_id: "202", state: "queued" };
+  const transport: FetchImplementation = async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/auth/me") return Response.json(account);
+    if (path === "/api/worker/status") return Response.json(onlineWorker);
+    if (path === "/api/jobs" && request.method === "GET") {
+      return Response.json({ items: [queued1, queued2, completedJob], next_cursor: null });
+    }
+    if (path === "/api/jobs/batch-cancel" && request.method === "POST") {
+      cancelledBatches.push(await request.json());
+      return Response.json({
+        cancelled: [
+          { ...queued1, state: "cancelled" },
+          { ...queued2, state: "cancelled" },
+        ],
+        skipped: [],
+      });
+    }
+    return Response.json({}, { status: 404 });
+  };
+  const page = mountPage("/jobs", transport);
+  try {
+    const btn = await screen.findByRole("button", { name: "一键取消本页排队作业（2）" });
+    fireEvent.click(btn);
+    expect(await screen.findByText("已批量取消 2 个作业")).toBeTruthy();
+    expect(cancelledBatches).toEqual([{ job_ids: ["201", "202"] }]);
+  } finally {
+    page.close();
+  }
+});

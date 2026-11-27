@@ -7,10 +7,11 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/install.sh"
 # 帮助输出是手册的参数与失败处理依据，只维护这一份文字。
 usage() {
     cat <<'HELP'
-用法：bash scripts/upgrade.sh [--deploy-dir DIR] [--commit REF] [--no-systemd] [--yes] [--help]
+用法：bash scripts/upgrade.sh [--deploy-dir DIR] [--commit REF] [--no-systemd] [--drain] [--yes] [--help]
 --deploy-dir：默认 $HOME/.local/opt/rdp；必须是安装脚本创建的独立、干净 worktree。
 --help：显示帮助后退出，不修改部署或服务。
 --commit：默认本地 main；解析完整提交号，不联网更新仓库。
+--drain：通知 worker 排空（完成当前运行中作业后停止领取新作业并退出），等待空闲后升级。
 --yes：跳过有明确旧/新提交摘要的终端确认；不跳过运行中作业或服务停止检查。
 --no-systemd：操作者须先在前台终端停止 Web 和 worker；脚本不复制单元、不调用 systemctl，
 通过 worker.lock 与配置端口双重检查拒绝仍在运行的实例，不按进程名杀进程。
@@ -48,9 +49,18 @@ check_active_jobs() {
     local code
     if "$deploy_dir/.venv/bin/rdp" status --active-jobs; then return; else code=$?; fi
     if ((code == 3)); then
-        _die '仍有运行中或正在取消的作业；保持当前服务状态，用旧版本恢复并处理至空闲后重试'
+        _die '仍有运行中或正在取消的作业；保持当前服务状态，用旧版本恢复并处理至空闲后重试，或使用 --drain 等待当前作业完成'
     fi
     _die "活跃作业检查失败（退出码 $code），无法确认空闲，拒绝升级"
+}
+
+# 排空模式：写入 worker.drain 并等待当前运行中作业结束且 worker 释放锁，不抢领队列中的新作业。
+drain_worker_before_stop() {
+    stage='排空等待 worker 完成当前作业'
+    drain_active=true
+    local code
+    if "$deploy_dir/.venv/bin/rdp" drain --wait; then return; else code=$?; fi
+    _die "等待 worker 排空失败（退出码 $code），保持当前部署"
 }
 
 # 展示旧/新提交、部署目录和停机影响；交互确认或 --yes 授权后才继续，拒绝/EOF 返回非零。
@@ -119,23 +129,31 @@ start_services() {
     _service_state rdp-web.service active
 }
 
-# 顺序：校验 → 查活跃作业 → 确认 → 停两个服务 → 二次查作业 → 更新/构建/版本/迁移 → 启动。
+# 顺序：校验 → 查活跃作业/排空 → 确认 → 停两个服务 → 二次查作业 → 更新/构建/版本/迁移 → 启动。
 main() {
     operation=upgrade
     deploy_dir=${HOME}/.local/opt/rdp
     commit_ref=main
     no_systemd=false
     assume_yes=false
+    drain_worker=false
     _parse_arguments "$@"
     _initialize
     validate_inputs
-    stage='停机前检查活跃作业'
-    check_active_jobs
-    stage='确认升级'
-    confirm_upgrade
+    if $drain_worker; then
+        stage='确认升级'
+        confirm_upgrade
+        drain_worker_before_stop
+    else
+        stage='停机前检查活跃作业'
+        check_active_jobs
+        stage='确认升级'
+        confirm_upgrade
+    fi
     stop_and_recheck
     update_and_migrate
     start_services
+    drain_active=false
     stage='核对升级版本'
     "$deploy_dir/.venv/bin/rdp" --version
     printf '升级完成：%s\n' "$deploy_dir"

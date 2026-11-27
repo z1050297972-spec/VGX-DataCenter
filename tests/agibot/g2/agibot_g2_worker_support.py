@@ -7,7 +7,7 @@ from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from rdp.infra.config import PlatformConfig, StorageRootConfig, ToolsConfig
 from rdp.infra.db.connection import session_scope
@@ -261,9 +261,13 @@ def evidence(case: Case, report: dict[str, Any]) -> FrozenEvidence:
 
 
 def gates(
-    case: Case, report: dict[str, Any], mutation: Callable[[], AbstractContextManager[None]]
+    case: Case,
+    report: dict[str, Any],
+    mutation: Callable[[], AbstractContextManager[None]],
+    *,
+    second_stage: Literal["execute", "task"] = "execute",
 ) -> None:
-    """同一实物变更分别置于确认/执行前；恢复字节后才允许新确认。"""
+    """同一实物变更分别置于确认与执行/单任务前；恢复字节后才允许新确认。"""
     url = f"/api/agibot-workflows/previews/{report['preview_id']}/confirm"
     resp = case.api.client.post(url, json={"digest": report["digest"]})
     assert resp.status_code == 201, resp.text
@@ -273,9 +277,16 @@ def gates(
         assert not case.pending("agibot_g2_execute")
     job = case.authorize(report)
     with mutation():
-        second = case.run(job)
-        assert second.summary and second.summary.aborted
-        assert not case.pending("agibot_g2_task")
+        if second_stage == "execute":
+            second = case.run(job)
+            assert second.summary and second.summary.aborted
+            assert not case.pending("agibot_g2_task")
+        else:
+            case.run(job)
+            (task_job,) = case.pending("agibot_g2_task")
+            second = case.run(task_job)
+            assert second.summary and second.summary.aborted
+            assert not case.pending("conversion_ingest_apply")
 
 
 @contextmanager

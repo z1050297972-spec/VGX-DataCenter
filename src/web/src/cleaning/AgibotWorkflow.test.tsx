@@ -432,3 +432,74 @@ it("自动剔除缺失集时展示保留/剔除汇总且仍允许确认可执行
     page.close();
   }
 });
+
+it("Alpha 执行结果支持一键确认全部待入库警告", async () => {
+  const confirmed: string[] = [];
+  const page = openAlpha((request, path) => {
+    if (path === dataset + "/alpha-latest")
+      return Response.json({
+        preview_job_id: "81",
+        edit_job_id: null,
+        confirm_job_id: "82",
+      });
+    if (["/api/jobs/81", "/api/jobs/82"].includes(path))
+      return Response.json({ ...completedJob, job_id: path.split("/").at(-1) });
+    if (path === workflow + "/81/report") return editedReport(false, true);
+    if (path === workflow + "/81/tasks")
+      return Response.json([
+        { task_id: "101", status: "awaiting_warning", check_job_id: "95", diagnostics: [] },
+        { task_id: "102", status: "awaiting_warning", check_job_id: "96", diagnostics: [] },
+      ]);
+    if (path === "/api/jobs/conversion-ingest" && request.method === "POST") {
+      return request.json().then((body: { preview_job_id: string }) => {
+        confirmed.push(body.preview_job_id);
+        return Response.json({ job_id: `30${String(confirmed.length)}` }, { status: 201 });
+      });
+    }
+    return undefined;
+  });
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "AgiBot 清洗与转换" }));
+    const panel = within(await screen.findByRole("dialog"));
+    fireEvent.click(await panel.findByRole("button", { name: "一键确认全部待入库（2）" }));
+    expect(await panel.findByText("已批量提交 2 个入库作业")).toBeTruthy();
+    expect(confirmed).toEqual(["95", "96"]);
+  } finally {
+    page.close();
+  }
+});
+
+it("Alpha 勾选自动确认时预览请求附带 auto_confirm 与目标目录", async () => {
+  const bodies: unknown[] = [];
+  const page = openAlpha((request, path) => {
+    if (path === dataset + "/preview" && request.method === "POST") {
+      return request.json().then((body) => {
+        bodies.push(body);
+        return Response.json({ ...job, job_id: "88" }, { status: 201 });
+      });
+    }
+    return undefined;
+  });
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "AgiBot 清洗与转换" }));
+    const panel = within(await screen.findByRole("dialog"));
+    fireEvent.click(await panel.findByLabelText("去除深度"));
+    fireEvent.click(panel.getByRole("switch", { name: "预览完成后自动确认并执行入库" }));
+    const previewBtn = panel.getByRole("button", { name: "预览" });
+    await waitFor(() => {
+      expect(previewBtn).toHaveProperty("disabled", false);
+    });
+    fireEvent.click(previewBtn);
+    await waitFor(() => {
+      expect(bodies).toHaveLength(1);
+    });
+    expect(bodies[0]).toEqual({
+      depth: "remove",
+      output_root: "nas_platform",
+      auto_confirm: true,
+      target_dir: "agibot_world_alpha",
+    });
+  } finally {
+    page.close();
+  }
+});

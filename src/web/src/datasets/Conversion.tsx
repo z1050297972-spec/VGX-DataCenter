@@ -1,6 +1,17 @@
 // 清洗预览入口（M4.5-04）；只选择有规则的工具、型号与数据块，后台检查由作业系统负责。
 import { useState, type ReactElement } from "react";
-import { Alert, Button, Checkbox, Drawer, Form, Radio, Select, Space, Typography } from "antd";
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Drawer,
+  Form,
+  Radio,
+  Select,
+  Space,
+  Switch,
+  Typography,
+} from "antd";
 import type { DatasetDetail } from "../api/datasets";
 import type { CleaningPreviewInput, CleaningPreviewSubmission } from "../api/cleaning";
 import type { ToolSummary } from "../api/tools";
@@ -180,11 +191,17 @@ function ConversionForm({
         source_ids: tool.input_format === "mcap" ? sourceIds : sourceIds.slice(0, 1),
       }}
       onFinish={(values) => {
-        if (detail.entry.dataset_id)
+        if (detail.entry.dataset_id) {
+          const { auto_convert, ...rest } = values;
           submit.mutate({
             tool: tool.name,
-            parameters: { ...values, dataset_id: detail.entry.dataset_id },
+            parameters: {
+              ...rest,
+              dataset_id: detail.entry.dataset_id,
+              ...(auto_convert ? { auto_convert: true } : {}),
+            },
           });
+        }
       }}
     >
       <PreviewScope pika={pika} />
@@ -289,6 +306,13 @@ function ConversionForm({
           </Checkbox.Group>
         </Form.Item>
       )}
+      <Form.Item
+        name="auto_convert"
+        label="预览完成后按默认保留集自动转换并入库"
+        valuePropName="checked"
+      >
+        <Switch />
+      </Form.Item>
       {submit.error && <DiagnosticCard failure={toFailureView(submit.error)} />}
       <Button
         type="primary"
