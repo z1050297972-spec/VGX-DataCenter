@@ -1,10 +1,10 @@
-# 样例清单：agibot2lerobot（放到 /mnt/datasets/工具/agibot2lerobot/rdp-tool.toml）
+# 样例清单：agibot2lerobot（放到 /mnt/datasets/工具/_manifests/agibot2lerobot.toml，不改动原工具目录）
 schema_version = 1
 id = "agibot2lerobot"
 name = "AgiBot World Alpha (agibot2lerobot)"
 version = "0.4.0"
 description = "AgiBot World Alpha 原生归档逐集流式转换与三层静止帧清洗（支持断点续跑）"
-tool_dir = "."
+tool_dir = "../agibot2lerobot"
 executable = "bin/agibot2lerobot"
 requires_gpu = false
 allow_network = false

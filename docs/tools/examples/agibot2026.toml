@@ -1,10 +1,10 @@
-# 样例清单：agibot2026（放到 /mnt/datasets/工具/agibot2026/rdp-tool.toml）
+# 样例清单：agibot2026（放到 /mnt/datasets/工具/_manifests/agibot2026.toml，不改动原工具目录）
 schema_version = 1
 id = "agibot2026"
 name = "AgiBot World 2026 (agibot2026)"
 version = "0.1.0"
 description = "AgiBot World 2026 (G2) 解压、去深度、重命名与三层漏斗清洗流水线"
-tool_dir = "."
+tool_dir = "../agibot2026"
 executable = "bin/agibot2026"
 requires_gpu = true
 allow_network = false

@@ -1,10 +1,10 @@
-# 样例清单：pika2lerobot（放到 /mnt/datasets/工具/pika2lerobot/rdp-tool.toml）
+# 样例清单：pika2lerobot（放到 /mnt/datasets/工具/_manifests/pika2lerobot.toml，不改动原工具目录）
 schema_version = 1
 id = "pika2lerobot"
 name = "松灵 Pika (pika2lerobot)"
 version = "1.0.0"
 description = "将松灵双夹爪 Pika 原生 HDF5 与相机图片转换为 LeRobot v3.0"
-tool_dir = "."
+tool_dir = "../pika2lerobot"
 executable = "bin/pika2lerobot"
 requires_gpu = false
 allow_network = false
