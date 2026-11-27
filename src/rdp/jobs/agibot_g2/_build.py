@@ -7,7 +7,13 @@ from functools import partial
 from hashlib import sha256
 from pathlib import Path
 
-from rdp.infra.diagnostics import ConflictError, Diagnostic, ExternalError, InputError
+from rdp.infra.diagnostics import (
+    ConflictError,
+    Diagnostic,
+    DiagnosticLevel,
+    ExternalError,
+    InputError,
+)
 from rdp.jobs.agibot_g2 import _freeze, _patch, _runtime
 from rdp.jobs.agibot_g2._inputs import snapshot
 from rdp.jobs.agibot_g2._io import diagnostic, metadata
@@ -65,19 +71,23 @@ class Batch:
         images: 已验证的报告 PNG。
         materials: 逐子集私有身份。
         plans: 任务键对应所有子集计划。
-        errors: 按任务归属的阻断原因。
+        errors: 按任务归属的阻断原因或跳过警告。
         pending: 待配对的 lite 输入或深度补包。
+        occupied: 索引中已被占用的数据集名称集合，用于撞名消歧。
+        skipped_depth_patches: remove 深度策略下跳过的 lite_depth_patch 补包父目录。
     """
 
     stage: Stage
     roots: dict[str, Path]
     model: str
+    occupied: frozenset[str] = field(default_factory=frozenset)
     images: dict[str, bytes] = field(default_factory=dict)
     materials: list[PreparedSubset] = field(default_factory=list)
     plans: dict[str, list[SubsetPlan]] = field(default_factory=lambda: defaultdict(list))
     errors: dict[str, list[Diagnostic]] = field(default_factory=lambda: defaultdict(list))
 
     pending: dict[Path, _patch.Part] = field(default_factory=dict)
+    skipped_depth_patches: dict[Path, InputGroup] = field(default_factory=dict)
 
     def subset(self, groups: tuple[InputGroup, ...], root: Path, logical: Path) -> None:
         """只读 verify 复用子集快照；登记源在整批结束时独立重验。"""
@@ -141,6 +151,10 @@ class Batch:
     def group(self, group: InputGroup) -> None:
         """从 extract 的真实输出布局恢复原层级，不把准备槽名写入血缘。"""
         relative = self.logical_base(group.source)
+        # remove 策略不需要独立深度补包内的深度视频，直接登记后跳过数百 GB 的无效流式解压。
+        if self.stage.work.depth == "remove" and relative.name == "lite_depth_patch":
+            self.skipped_depth_patches[relative.parent] = group
+            return
         key = ""
         # 归档本身可在任务之上，解压后才有 task_<ID>。
         with suppress(ValueError):
@@ -170,8 +184,15 @@ class Batch:
             )
             self.errors[key or group.source.source_id].append(diagnostic(message))
 
+    def _has_sibling_subset(self, key: str, parent: Path) -> bool:
+        """判断同级父目录下是否已有其他有效的已准备 v2.1 子集（如 lite_old）。"""
+        return any(
+            s.task_key == key and (Path(key) / s.relative_dir).parent == parent
+            for s in self.materials
+        )
+
     def paired(self) -> None:
-        """所有源枚举完后按实际同级目录配对，孤立补包阻断所属任务。"""
+        """所有源枚举完后按实际同级目录配对，孤立补包在无可用同级底座时阻断所属任务。"""
         for parent in sorted({path.parent for path in self.pending}):
             logical = parent / "lite"
             key, _ = _task(logical)
@@ -185,7 +206,41 @@ class Batch:
                 else:
                     self.subset((base[0],), base[1], logical)
             except (KeyError, OSError, ValueError, ExternalError, InputError) as error:
+                if (
+                    self.stage.work.depth == "remove"
+                    and logical not in self.pending
+                    and self._has_sibling_subset(key, parent)
+                ):
+                    self.errors[key].append(
+                        diagnostic(
+                            f"remove 深度策略下跳过孤立的深度补包：{parent / 'lite_depth_patch'}"
+                        ).model_copy(
+                            update={
+                                "level": DiagnosticLevel.WARNING,
+                                "consequence": "已跳过孤立深度补包，继续使用同级有效 RGB 子集",
+                            }
+                        )
+                    )
+                    continue
                 self.errors[key].append(diagnostic(f"lite 深度补包无法配对：{error}"))
+        for parent in sorted(self.skipped_depth_patches):
+            logical = parent / "lite"
+            if logical in self.pending:
+                continue
+            key, _ = _task(logical)
+            if self._has_sibling_subset(key, parent):
+                self.errors[key].append(
+                    diagnostic(
+                        f"remove 深度策略下跳过孤立的深度补包：{parent / 'lite_depth_patch'}"
+                    ).model_copy(
+                        update={
+                            "level": DiagnosticLevel.WARNING,
+                            "consequence": "已跳过孤立深度补包，继续使用同级有效 RGB 子集",
+                        }
+                    )
+                )
+            else:
+                self.errors[key].append(diagnostic(f"lite 深度补包无法配对：{logical}"))
 
     def blocked_inputs(
         self, src: tuple[RegisteredSource, ...], errors: tuple[Diagnostic, ...]
@@ -206,28 +261,42 @@ class Batch:
             for key in keys:
                 self.errors[key].append(problem)
 
+    def _task_name(self, key: str) -> str:
+        """优先全子集精确交集；含 PolicyRollout 子集导致交集为空时，对齐原生工具按主子集拟名。"""
+        mats = [s for s in self.materials if s.task_key == key]
+        try:
+            return candidate(tuple(s.root for s in mats), self.stage)
+        except ValueError:
+            primary = tuple(
+                s.root for s in mats if "PolicyRollout" not in Path(s.relative_dir).parts
+            )
+            if primary and len(primary) < len(mats):
+                return candidate(primary, self.stage)
+            raise
+
     def tasks(self) -> tuple[TaskPlan, ...]:
-        """只有任务下全部子集准备成功且命名无冲突时才可执行。"""
+        """存在完整可用子集、命名无冲突且无阻断错误时可执行；未完成 .aria2 与非 v2.1 旁路记为警告。"""
         proposed: list[tuple[Path, str | Diagnostic]] = []
         for key in sorted(self.plans.keys() | self.errors.keys()):
             try:
-                name = candidate(
-                    tuple(s.root for s in self.materials if s.task_key == key), self.stage
-                )
-                proposed.append((Path(key), name))
+                proposed.append((Path(key), self._task_name(key)))
             except (KeyError, OSError, ValueError, ExternalError) as error:
                 proposed.append((Path(key), diagnostic(f"命名失败：{error}")))
         result: list[TaskPlan] = []
-        for path, value in disambiguate(proposed):
+        for path, value in disambiguate(proposed, occupied=self.occupied):
             key = path.as_posix()
-            problems = self.errors[key]
+            has_subsets = bool(self.plans[key])
+            problems = [
+                _downgrade_skippable(item) if has_subsets else item for item in self.errors[key]
+            ]
             if not isinstance(value, str):
                 problems.append(value)
+            blocking = any(item.level == DiagnosticLevel.ERROR for item in problems)
             result.append(
                 TaskPlan(
                     task_key=key,
                     proposed_dir=value if isinstance(value, str) else None,
-                    executable=not problems,
+                    executable=has_subsets and not blocking,
                     depth=self.stage.work.depth,
                     depth_action="保留深度"
                     if self.stage.work.depth == "keep"
@@ -239,6 +308,27 @@ class Batch:
                 )
             )
         return tuple(result)
+
+
+def _downgrade_skippable(item: Diagnostic) -> Diagnostic:
+    """同任务已有完整 v2.1 子集时，把未完成下载 .aria2 或旁路非 v2.1 子集降级为跳过警告。"""
+    if item.level != DiagnosticLevel.ERROR:
+        return item
+    if ".aria2" in item.actual or item.actual.endswith("：下载未完成"):
+        return item.model_copy(
+            update={
+                "level": DiagnosticLevel.WARNING,
+                "consequence": "已跳过未完成下载归档，仅对其余完整子集的完整 episode 执行转换",
+            }
+        )
+    if item.actual.endswith("：不是 v2.1 子集"):
+        return item.model_copy(
+            update={
+                "level": DiagnosticLevel.WARNING,
+                "consequence": "已跳过非 v2.1 子集，仅转换同任务下有效的 v2.1 子集",
+            }
+        )
+    return item
 
 
 def progress(
@@ -286,7 +376,9 @@ def build(
     model, tool = _runtime.recipe(deps)
     work.private_root.mkdir(mode=0o700, parents=True, exist_ok=False)
     stage = Stage(work, tool, partial(registered_adapter_command, workspace=work, tool=tool))
-    batch = Batch(stage, {r.name: r.path for r in deps.roots}, model)
+    batch = Batch(
+        stage, {r.name: r.path for r in deps.roots}, model, occupied=_runtime.occupied_names(deps)
+    )
     before = tuple((s, snapshot(s.resolved_path)) for s in src)
     discovery = discover_inputs(src, work)
     progress(context, "准备 G2 输入", 0, len(discovery.inputs))

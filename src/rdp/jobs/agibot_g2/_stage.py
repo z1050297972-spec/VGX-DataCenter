@@ -393,15 +393,25 @@ def names(tasks: tuple[Path, ...], stage: Stage) -> tuple[tuple[Path, str | Diag
 
 def disambiguate(
     planned: list[tuple[Path, str | Diagnostic]],
+    *,
+    occupied: frozenset[str] = frozenset(),
 ) -> tuple[tuple[Path, str | Diagnostic], ...]:
-    """全批次最终名字必须唯一，按 task_ID 加后缀后再验证一次。"""
+    """全批次最终名字必须唯一且不占用已有数据集名；撞名按 task_ID 加后缀后再验证一次。"""
     counts = Counter(n for _, n in planned if isinstance(n, str))
     resolved = [
-        (task, f"{n} ({task.name})" if isinstance(n, str) and counts[n] > 1 else n)
+        (
+            task,
+            f"{n} ({task.name})" if isinstance(n, str) and (counts[n] > 1 or n in occupied) else n,
+        )
         for task, n in planned
     ]
     final = Counter(n for _, n in resolved if isinstance(n, str))
     return tuple(
-        (task, diagnostic("按任务 ID 消歧后仍撞名") if isinstance(n, str) and final[n] > 1 else n)
+        (
+            task,
+            diagnostic("按任务 ID 消歧后仍撞名")
+            if isinstance(n, str) and (final[n] > 1 or n in occupied)
+            else n,
+        )
         for task, n in resolved
     )

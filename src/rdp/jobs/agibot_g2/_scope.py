@@ -61,6 +61,11 @@ def key(relative: PurePosixPath | None) -> str | None:
     return None
 
 
+def dataset_names(session: Session) -> frozenset[str]:
+    """读取索引中已登记的全部数据集名称，用于 G2 拟名防撞名消歧。"""
+    return frozenset(session.scalars(select(DatasetRow.name)))
+
+
 def output_subset_dir(relative_dir: str) -> str:
     """去掉归档解压多出的尾部 /data 目录层，让子集直接存放 data/meta/videos。"""
     path = PurePosixPath(relative_dir)

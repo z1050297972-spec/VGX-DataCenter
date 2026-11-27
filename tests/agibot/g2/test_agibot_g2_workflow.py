@@ -1735,3 +1735,209 @@ def test_check_video_evicts_dir_pagecache_before_probing(
         ("scandir", vdir.stat().st_ino),
         ("lstat", "episode_000000.mp4"),
     ]
+
+
+def test_policy_rollout_naming_uses_primary_subsets_and_ingests_both(
+    tmp_path: Path, episode: EpisodeOutput
+) -> None:
+    """验证契约：含 PolicyRollout 子集且任务文本不同时，对齐原生工具按主子集拟名并保留全部子集入库。"""
+    with g2_case(tmp_path, episode.source.root) as case:
+        task_root = tmp_path / "input/agibot_world_2026/category/task_1"
+        main_sub = task_root / "sub/data"
+        rollout_sub = task_root / "PolicyRollout/rollout_1/data"
+        shutil.copytree(main_sub, rollout_sub)
+        (main_sub / "meta/tasks.jsonl").write_text(
+            json.dumps({"task_index": 0, "task": "Logistics package applying logistics code_"})
+            + "\n",
+            encoding="utf-8",
+        )
+        (rollout_sub / "meta/tasks.jsonl").write_text(
+            json.dumps(
+                {"task_index": 0, "task": "Logistics package applying logistics code dagger"}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        report = case.preview("remove")
+        (task,) = report["tasks"]
+        assert task["executable"] is True, task
+        assert task["proposed_dir"] == "Logistics package applying logistics code"
+        assert {sub["relative_dir"] for sub in task["subsets"]} == {
+            "sub/data",
+            "PolicyRollout/rollout_1/data",
+        }
+        (result,) = case.finish(report)
+        assert result["status"] == "ingested", result
+
+
+def test_occupied_dataset_name_disambiguates_with_task_id(
+    tmp_path: Path, episode: EpisodeOutput
+) -> None:
+    """验证契约：按任务视图已有同名数据集时，新预览自动追加 (task_<ID>) 后缀避免入库撞名。"""
+    with g2_case(tmp_path, episode.source.root) as case:
+        first_report = case.preview("remove")
+        first_name = first_report["tasks"][0]["proposed_dir"]
+        assert isinstance(first_name, str) and not first_name.endswith("(task_1)")
+        (first_result,) = case.finish(first_report)
+        assert first_result["status"] == "ingested", first_result
+
+        second_report = case.preview("remove")
+        (second_task,) = second_report["tasks"]
+        assert second_task["executable"] is True, second_task
+        assert second_task["proposed_dir"] == f"{first_name} (task_1)"
+        (second_result,) = case.finish(second_report)
+        assert second_result["status"] == "ingested", second_result
+
+
+def test_aria2_incomplete_archive_skipped_when_task_has_complete_subsets(
+    tmp_path: Path, episode: EpisodeOutput
+) -> None:
+    """验证契约：同任务既有完整归档又有 .aria2 未完成归档时，仅跳过未完成归档（记警告）并转换完整子集。"""
+    from rdp.infra.db.connection import session_scope
+    from rdp.jobs.datasets.models import SourceRow
+
+    with g2_case(tmp_path, episode.source.root) as case:
+        root = tmp_path / "input/agibot_world_2026"
+        mission = root / "ReinforcementLearning/Industry/task_6767"
+        mission.mkdir(parents=True)
+        complete_tar = mission / "1316302_1648426.tar.gz"
+        with tarfile.open(complete_tar, "w:gz") as archive:
+            archive.add(episode.source.root, arcname="data")
+        partial_tar = mission / "1648454_1698836.tar.gz"
+        partial_aria2 = mission / "1648454_1698836.tar.gz.aria2"
+        partial_tar.write_bytes(archive_bytes())
+        partial_aria2.write_bytes(b"aria2-control")
+
+        with session_scope(case.api.engine) as session:
+            entry = "按任务/EgoProDemo"
+            for ordinal, (sid, path) in enumerate(
+                (
+                    ("ok-arc", complete_tar),
+                    ("part-arc", partial_tar),
+                    ("part-aria2", partial_aria2),
+                ),
+                start=10,
+            ):
+                session.add(
+                    SourceRow(
+                        entry_path=entry,
+                        ordinal=ordinal,
+                        source_id=sid,
+                        original_path=str(path),
+                        direct_path=str(path),
+                        derived_entry_path=str(Path(entry) / path.relative_to(root)),
+                        format="archives",
+                        storage_root_name="input",
+                        status="unchecked",
+                    )
+                )
+
+        url = "/api/agibot-workflows/datasets/world2026/previews"
+        resp = case.api.client.post(
+            url,
+            json={"depth": "remove", "task_keys": ["ReinforcementLearning/Industry/task_6767"]},
+        )
+        assert resp.status_code == 201, resp.text
+        job_id = resp.json()["job_id"]
+        case.run(job_id)
+        report = case.api.client.get(f"/api/agibot-workflows/previews/{job_id}").json()
+        (task,) = report["tasks"]
+        assert task["executable"] is True, task
+        assert [sub["relative_dir"] for sub in task["subsets"]] == ["1316302_1648426/data"]
+        assert any(d["level"] == "warning" and ".aria2" in d["actual"] for d in task["diagnostics"])
+        (result,) = case.finish(report)
+        assert result["status"] == "ingested", result
+
+
+def _register_tidy_freezer_fixture(case: Case, tmp_path: Path, src: Path) -> None:
+    """构造与真实 tidy_up_food_in_freezer 一致的混合目录（v3.0 lite + 孤立补包 + 重叠 lite_old）。"""
+    import io
+
+    from rdp.infra.db.connection import session_scope
+    from rdp.jobs.datasets.models import SourceRow
+
+    root = tmp_path / "input/agibot_world_2026"
+    base = root / "simulation/tidy_up_food_in_freezer/g2_swift_picker"
+    lite_v3 = base / "lite"
+    (lite_v3 / "meta").mkdir(parents=True)
+    (lite_v3 / "meta/info.json").write_text('{"codebase_version":"v3.0"}', encoding="utf-8")
+
+    lite_old = base / "lite_old"
+    shutil.copytree(src, lite_old)
+    native(tmp_path, "-m", "agibot2026", "remove-depth", str(lite_old), "--apply")
+    for member in ("data", "meta", "videos"):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as out:
+            out.add(lite_old / member, arcname=member)
+        (lite_old / f"{member}.tar.gz.000").write_bytes(buf.getvalue())
+
+    patch = base / "lite_depth_patch"
+    patch.mkdir(parents=True)
+    depth_video = "videos/chunk-000/observation.images.head_depth"
+    for member in ("meta", depth_video):
+        name = member.partition("/")[0]
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as out:
+            out.add(src / member, arcname=member)
+        (patch / f"{name}.tar.gz.000").write_bytes(buf.getvalue())
+
+    entries = [
+        ("freezer-v3", lite_v3),
+        ("freezer-old-dir", lite_old),
+        ("freezer-old-data", lite_old / "data.tar.gz.000"),
+        ("freezer-old-meta", lite_old / "meta.tar.gz.000"),
+        ("freezer-old-videos", lite_old / "videos.tar.gz.000"),
+        ("freezer-patch-meta", patch / "meta.tar.gz.000"),
+        ("freezer-patch-videos", patch / "videos.tar.gz.000"),
+    ]
+    with session_scope(case.api.engine) as session:
+        entry = "按任务/EgoProDemo"
+        for ordinal, (sid, path) in enumerate(entries, start=20):
+            session.add(
+                SourceRow(
+                    entry_path=entry,
+                    ordinal=ordinal,
+                    source_id=sid,
+                    original_path=str(path),
+                    direct_path=str(path),
+                    derived_entry_path=str(Path(entry) / path.relative_to(root)),
+                    format="archives",
+                    storage_root_name="input",
+                    status="unchecked",
+                )
+            )
+
+
+def test_simulation_tidy_up_freezer_layout_dedups_lite_old_and_skips_orphan_patch(
+    tmp_path: Path,
+) -> None:
+    """验证契约：remove 策略去重 lite_old 冗余归档并跳过 v3.0 lite 与孤立补包；keep 策略仍阻断孤立补包。"""
+    src = moving(tmp_path)
+    with g2_case(tmp_path, src) as case:
+        _register_tidy_freezer_fixture(case, tmp_path, src)
+        url = "/api/agibot-workflows/datasets/world2026/previews"
+        task_key = "simulation/tidy_up_food_in_freezer"
+
+        # keep 策略需要深度补包配对，缺 v2.1 lite 底座时必须继续阻断。
+        resp_keep = case.api.client.post(url, json={"depth": "keep", "task_keys": [task_key]})
+        assert resp_keep.status_code == 201, resp_keep.text
+        keep_id = resp_keep.json()["job_id"]
+        case.run(keep_id)
+        keep_report = case.api.client.get(f"/api/agibot-workflows/previews/{keep_id}").json()
+        assert keep_report["tasks"][0]["executable"] is False
+        assert any(
+            "lite 深度补包无法配对" in d["actual"] for d in keep_report["tasks"][0]["diagnostics"]
+        )
+
+        # remove 策略直接去重 lite_old、跳过 v3.0 与孤立补包（均记警告），并顺利清洗入库。
+        resp_rm = case.api.client.post(url, json={"depth": "remove", "task_keys": [task_key]})
+        assert resp_rm.status_code == 201, resp_rm.text
+        rm_id = resp_rm.json()["job_id"]
+        case.run(rm_id)
+        rm_report = case.api.client.get(f"/api/agibot-workflows/previews/{rm_id}").json()
+        (task,) = rm_report["tasks"]
+        assert task["executable"] is True, task
+        assert [sub["relative_dir"] for sub in task["subsets"]] == ["g2_swift_picker/lite_old"]
+        assert all(d["level"] == "warning" for d in task["diagnostics"])
+        (result,) = case.finish(rm_report)
+        assert result["status"] == "ingested", result

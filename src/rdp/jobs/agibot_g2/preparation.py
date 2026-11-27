@@ -8,8 +8,20 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, ExternalError, InputError
-from rdp.jobs.agibot_g2._inputs import inventory, issue, registered_files
+from rdp.infra.diagnostics import (
+    Diagnostic,
+    DiagnosticCategory,
+    DiagnosticLevel,
+    ExternalError,
+    InputError,
+)
+from rdp.jobs.agibot_g2._inputs import (
+    inventory,
+    is_extracted_v21_dir,
+    is_redundant_sibling_archive,
+    issue,
+    registered_files,
+)
 from rdp.jobs.agibot_g2._io import diagnostic, reader
 from rdp.jobs.agibot_g2._stage import Stage, names, prepare
 from rdp.jobs.agibot_g2.adapter import Operation
@@ -59,11 +71,13 @@ def discover_inputs(sources: tuple[RegisteredSource, ...], workspace: Workspace)
     ordered = tuple(sorted(sources, key=lambda entry: entry.source_id))
     for source in ordered:
         _check_source_boundary(source, workspace)
-    overlapping = _overlapping_sources(ordered)
+    deduped, dedup_warnings = _deduped_archive_children(ordered)
+    active = tuple(source for source in ordered if source.source_id not in deduped)
+    overlapping = _overlapping_sources(active)
     inputs: list[InputGroup] = []
-    blocked: list[Diagnostic] = []
+    blocked: list[Diagnostic] = list(dedup_warnings)
     file_parents: dict[Path, list[RegisteredSource]] = defaultdict(list)
-    for source in ordered:
+    for source in active:
         _collect_source(source, overlapping, inputs, blocked, file_parents)
     for members in file_parents.values():
         groups, errors = registered_files(tuple(members))
@@ -122,6 +136,43 @@ def _overlapping_sources(sources: tuple[RegisteredSource, ...]) -> set[str]:
                 overlapping.add(first.source_id)
                 overlapping.add(second.source_id)
     return overlapping
+
+
+def _deduped_archive_children(
+    sources: tuple[RegisteredSource, ...],
+) -> tuple[set[str], list[Diagnostic]]:
+    """已解压 v2.1 父目录与同级完整归档同时登记时，去重保留已解压子集而不误伤真重叠。"""
+    deduped: set[str] = set()
+    warnings: list[Diagnostic] = []
+    for parent in sources:
+        parent_root = parent.resolved_path
+        if not is_extracted_v21_dir(parent_root):
+            continue
+        related = [
+            other
+            for other in sources
+            if other.source_id != parent.source_id
+            and (
+                other.resolved_path.is_relative_to(parent_root)
+                or parent_root.is_relative_to(other.resolved_path)
+            )
+        ]
+        if not related or not all(
+            other.resolved_path.is_file()
+            and is_redundant_sibling_archive(other.resolved_path, parent_root)
+            for other in related
+        ):
+            continue
+        for child in related:
+            deduped.add(child.source_id)
+            warnings.append(
+                issue(
+                    child,
+                    child.resolved_path.name,
+                    "与同目录已解压 v2.1 登记源重复，已去重跳过冗余归档",
+                ).model_copy(update={"level": DiagnosticLevel.WARNING})
+            )
+    return deduped, warnings
 
 
 def prepare_input(

@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from rdp.infra.diagnostics import Diagnostic, DiagnosticObject
+from rdp.infra.diagnostics import Diagnostic, DiagnosticLevel, DiagnosticObject
 from rdp.jobs.agibot_g2._io import diagnostic, directory, metadata, reader
 from rdp.jobs.agibot_g2.evidence import FileStamp, InputGroup, RegisteredSource
 from rdp.jobs.datasets._readonly import open_fd
@@ -26,6 +26,28 @@ _ENTRY_LIMIT = 8_000_000
 _FULL_STREAM_CHECK_LIMIT = 1024 * 1024
 _BLOCK = 1024 * 1024
 _ARCHIVE = re.compile(r"(.+\.tar\.gz)(?:\.(\d{3}))?(\.aria2)?\Z")
+
+
+def is_redundant_sibling_archive(path: Path, subset_root: Path) -> bool:
+    """识别与已解压 v2.1 子集并存于同一根目录、且不含 .aria2 的冗余归档文件。"""
+    return (
+        path.parent == subset_root
+        and not path.name.endswith(".aria2")
+        and _ARCHIVE.fullmatch(path.name) is not None
+    )
+
+
+def is_extracted_v21_dir(root: Path) -> bool:
+    """判断目录自身是否为已展开的完整 v2.1 子集目录（含 meta/info.json、data、videos）。"""
+    try:
+        return (
+            root.is_dir()
+            and (root / "data").is_dir()
+            and (root / "videos").is_dir()
+            and metadata(root / "meta/info.json").get("codebase_version") == "v2.1"
+        )
+    except (OSError, ValueError):
+        return False
 
 
 def _walk(fd: int, relative: Path, budget: list[int]) -> Iterator[FileStamp]:
@@ -172,6 +194,10 @@ def _subsets(
         except (ValueError, OSError) as error:
             blocked.append(issue(source, str(path), str(error)))
             continue
+        if is_extracted_v21_dir(root / path):
+            members = [
+                f for f in members if not is_redundant_sibling_archive(Path(f.relative), path)
+            ]
         yield InputGroup(source, "extracted", path.as_posix(), tuple(members))
 
 
@@ -189,7 +215,17 @@ def inventory(source: RegisteredSource) -> tuple[list[InputGroup], list[Diagnost
         elif file.relative.endswith(".aria2"):
             blocked.append(issue(source, file.relative, "下载未完成"))
     groups = list(_subsets(source, base, files, blocked))
+    extracted_roots = {Path(g.relative) for g in groups if is_extracted_v21_dir(base / g.relative)}
     for name, members in archives.items():
+        if Path(name).parent in extracted_roots and not any(
+            f.relative.endswith(".aria2") for f in members
+        ):
+            blocked.append(
+                issue(source, name, "同目录已有已解压的 v2.1 子集，已跳过冗余归档").model_copy(
+                    update={"level": DiagnosticLevel.WARNING}
+                )
+            )
+            continue
         try:
             groups.append(_archive_group(source, base, name, members))
         except (ValueError, EOFError, gzip.BadGzipFile, zlib.error, tarfile.TarError) as error:
@@ -259,9 +295,12 @@ def recheck_group(group: InputGroup) -> None:
     """复核本组登记成员的路径、大小和时间；不重新读取已发现的归档流。"""
     root = group.source.resolved_path
     if group.kind == "extracted":
+        base_dir = root / group.relative
+        skip_archives = is_extracted_v21_dir(base_dir)
         current = tuple(
             replace(f, relative=str(Path(group.relative) / f.relative))
-            for f in snapshot(root / group.relative)
+            for f in snapshot(base_dir)
+            if not (skip_archives and is_redundant_sibling_archive(Path(f.relative), Path()))
         )
     else:
         base = root if root.is_dir() else root.parent

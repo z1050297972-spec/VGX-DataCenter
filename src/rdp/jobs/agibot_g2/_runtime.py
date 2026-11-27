@@ -67,6 +67,12 @@ def sources(
     return tuple(result)
 
 
+def occupied_names(deps: ConversionDependencies) -> frozenset[str]:
+    """从只读索引读取已被占用的数据集名称，避免新任务拟名在入库时撞名。"""
+    with session_scope(deps.engine, read_only=True) as session:
+        return _scope.dataset_names(session)
+
+
 def recipe(deps: ConversionDependencies) -> tuple[str, ToolIdentity]:
     """读取新版登记本体，决不退回旧归档工具或未登记清洗参数。"""
     cfg = deps.tools
