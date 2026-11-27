@@ -15,16 +15,18 @@ from rdp.jobs.datasets.types import JsonObject, JsonValue
 
 
 def warm_directory_tree(root: Path) -> None:
-    """先驱逐各目录内核页缓存再递归只读遍历，强制触发 NFSv3 READDIRPLUS 预热群晖 ACL 权限缓存。"""
+    """先驱逐各目录内核页缓存再递归 scandir+lstat，强制全页 NFSv3 READDIRPLUS 预热绿联 NAS 权限缓存。"""
     stack = [root]
     while stack:
         current = stack.pop()
         evict_directory_cache(current)
-        with suppress(OSError):
-            for entry in current.iterdir():
+        with suppress(OSError), os.scandir(current) as entries:
+            for entry in entries:
                 with suppress(OSError):
-                    if entry.is_dir() and not entry.is_symlink():
-                        stack.append(entry)
+                    # 交替 scandir 与 lstat（同 ls -l），防止大目录（>~340 项）在 Linux NFSv3 下退化为普通 READDIR；
+                    # lstat 不跟随符号链接，保证只递归真实子目录。
+                    if stat.S_ISDIR(entry.stat(follow_symlinks=False).st_mode):
+                        stack.append(Path(entry.path))
 
 
 def diagnostic(actual: str, category: DiagnosticCategory = DiagnosticCategory.INPUT) -> Diagnostic:

@@ -24,13 +24,13 @@ DURATION_ROUNDING_S = 0.000001
 _CODEC_ALIASES = {"libdav1d": "av1"}
 # 并发探测线程上限：大子集（如 425 集 * 6 路 = 2550 个 MP4）避免串行 fork ffprobe 超过 300s 预算。
 _PROBE_WORKERS = 8
-# 群晖 NFSv3 冷 LOOKUP 偶发 EACCES/ESTALE 时的短暂退避序列（秒）。
+# 绿联 NAS NFSv3 冷 LOOKUP 偶发 EACCES/ESTALE 时的短暂退避序列（秒）。
 _NFS_RETRY_DELAYS = (0.05, 0.2, 0.5)
 _PROVENANCE_MAX_BYTES = 16 * 1024 * 1024
 
 
 def _refresh_dir(directory: Path) -> None:
-    """驱逐目录页缓存后再只读遍历，强制触发 NFSv3 READDIRPLUS 刷新群晖缓存的权限位。"""
+    """驱逐目录页缓存后再 scandir+lstat，强制全页 NFSv3 READDIRPLUS 刷新绿联 NAS 缓存的权限位。"""
     refresh_directory_cache(directory)
 
 
@@ -80,13 +80,13 @@ def _reference(root: Path, info: LeRobotInfo, key: str, row: dict[str, Any]) -> 
 
 
 def _is_nfs_perm_error(stderr: bytes | str | None) -> bool:
-    """识别 ffprobe 在群晖 NFSv3 冷 LOOKUP 下因权限/句柄缓存报出的瞬时失败。"""
+    """识别 ffprobe 在绿联 NAS NFSv3 冷 LOOKUP 下因权限/句柄缓存报出的瞬时失败。"""
     text = stderr.decode(errors="replace") if isinstance(stderr, bytes) else (stderr or "")
     return "Permission denied" in text or "Stale file handle" in text
 
 
 def _run_ffprobe(path: Path) -> bytes:
-    """执行只读 ffprobe，遇群晖 NFSv3 瞬时权限错误先刷新父目录再有界重试。"""
+    """执行只读 ffprobe，遇绿联 NAS NFSv3 瞬时权限错误先刷新父目录再有界重试。"""
     command = (
         shutil.which("ffprobe") or "/usr/bin/ffprobe",
         "-v",

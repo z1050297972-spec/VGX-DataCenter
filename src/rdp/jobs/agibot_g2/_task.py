@@ -114,7 +114,7 @@ def _clean(task: TaskPlan, frozen: FrozenEvidence, work: Workspace, slot: Path) 
             raise ConflictError(
                 (diagnostic("clean 前原始报告或子集变化", DiagnosticCategory.CONFLICT),)
             )
-        # 沙箱内 agibot2026 clean 直接读取源子集与报告目录；启动前预热 READDIRPLUS 防群晖 0o000。
+        # 沙箱内 agibot2026 clean 直接读取源子集与报告目录；启动前预热全页 READDIRPLUS 防绿联 NAS 0o000。
         warm_directory_tree(archive)
         warm_directory_tree(source.root)
         stage.invoke(

@@ -1067,10 +1067,10 @@ def test_g2_readonly_noatime_eperm_fallback(
         snapshot(tmp_path)
 
 
-def test_readonly_open_fd_refreshes_parent_dir_on_synology_cold_lookup_eacces(
+def test_readonly_open_fd_refreshes_parent_dir_on_cold_lookup_eacces(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """验证契约：open_fd 遇 NFSv3 冷 LOOKUP 导致的 EACCES 时先 listdir 父目录刷新缓存再重试成功。"""
+    """验证契约：open_fd 遇 NFSv3 冷 LOOKUP 导致的 EACCES 时先 scandir+lstat 父目录刷新缓存再重试成功。"""
     import errno
     import os
 
@@ -1082,15 +1082,8 @@ def test_readonly_open_fd_refreshes_parent_dir_on_synology_cold_lookup_eacces(
     sample.parent.mkdir()
     sample.write_bytes(b'{"ok":true}\n')
 
-    refreshed = False
+    events = _spy_pagecache_eviction(monkeypatch, sample.parent)
     real_open = os.open
-    real_listdir = os.listdir
-
-    def spy_listdir(path: object) -> list[str]:
-        nonlocal refreshed
-        if Path(str(path)) == sample.parent:
-            refreshed = True
-        return real_listdir(str(path))
 
     def cold_lookup_open(
         path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
@@ -1099,15 +1092,19 @@ def test_readonly_open_fd_refreshes_parent_dir_on_synology_cold_lookup_eacces(
         *,
         dir_fd: int | None = None,
     ) -> int:
-        if dir_fd is None and Path(os.fsdecode(path)) == sample and not refreshed:
-            raise PermissionError(errno.EACCES, "simulated Synology cold LOOKUP 0o000")
+        if (
+            dir_fd is None
+            and Path(os.fsdecode(path)) == sample
+            and ("lstat", sample.name) not in events
+        ):
+            raise PermissionError(errno.EACCES, "simulated UGREEN NAS cold LOOKUP 0o000")
         return real_open(path, flags, mode, dir_fd=dir_fd)
 
-    monkeypatch.setattr(os, "listdir", spy_listdir)
     monkeypatch.setattr(os, "open", cold_lookup_open)
     with reader(sample) as stream:
         assert stream.read() == b'{"ok":true}\n'
-    assert refreshed is True
+    dir_ino = sample.parent.stat().st_ino
+    assert events == [("fadvise", dir_ino), ("scandir", dir_ino), ("lstat", sample.name)]
 
 
 def test_discover_inputs_isolates_overlapping_sources(tmp_path: Path) -> None:
@@ -1293,20 +1290,28 @@ def test_compare_short_circuits_same_inode_and_retries_eacces(tmp_path: Path) ->
             "ns = mod['compare'].__globals__",
             "ns['_NFS_RETRY_DELAYS'] = (0.0, 0.0)",
             f"target = Path({str(src / 'meta/info.json')!r})",
-            "real_iter, real_read = Path.iterdir, Path.read_bytes",
+            "real_scandir, real_read = os.scandir, Path.read_bytes",
             "state = {'flaky': True, 'refreshed': False}",
-            "def spy_iter(self):",
-            "    if self == target.parent and not state['flaky']:",
-            "        state['refreshed'] = True",
-            "    return real_iter(self)",
+            "class SpyEntry:",
+            "    def __init__(self, inner): self._inner = inner",
+            "    def stat(self, *, follow_symlinks=True):",
+            "        if not follow_symlinks and self._inner.name == target.name and not state['flaky']:",
+            "            state['refreshed'] = True",
+            "        return self._inner.stat(follow_symlinks=follow_symlinks)",
+            "class SpyScandir:",
+            "    def __init__(self, p): self._p, self._inner = Path(p), real_scandir(p)",
+            "    def __enter__(self): self._it = self._inner.__enter__(); return self",
+            "    def __exit__(self, *exc): return self._inner.__exit__(*exc)",
+            "    def __iter__(self):",
+            "        for e in self._it: yield SpyEntry(e) if self._p == target.parent else e",
             "def flaky_read(self):",
             "    if self == target and state['flaky']:",
             "        state['flaky'] = False",
-            "        raise PermissionError(errno.EACCES, 'simulated Synology cold LOOKUP')",
+            "        raise PermissionError(errno.EACCES, 'simulated UGREEN NAS cold LOOKUP')",
             "    return real_read(self)",
             "def forbid_hash(_p):",
             "    raise AssertionError('same inode must skip sha256')",
-            "Path.iterdir = spy_iter",
+            "os.scandir = SpyScandir",
             "Path.read_bytes = flaky_read",
             "ns['_hash'] = forbid_hash",
             f"body = {{'source': {str(src)!r}, 'output': {str(dst)!r}, "
@@ -1539,35 +1544,82 @@ def test_edit_intervals_and_ingest_support_half_open_tail_annotations(
         ]
 
 
+class _SpyDirEntry:
+    """记录 scandir 条目上的 lstat 调用，验证全页 READDIRPLUS 预热。"""
+
+    def __init__(self, inner: Any, events: list[tuple[str, int | str]], record: bool) -> None:
+        self._inner = inner
+        self._events = events
+        self._record = record
+        self.name: str = inner.name
+        self.path: str = inner.path
+
+    def stat(self, *, follow_symlinks: bool = True) -> Any:
+        if self._record and not follow_symlinks:
+            self._events.append(("lstat", self.name))
+        return self._inner.stat(follow_symlinks=follow_symlinks)
+
+
+class _SpyScandir:
+    """包装 os.scandir，记录目标目录的扫描与逐项 lstat 事件。"""
+
+    def __init__(
+        self,
+        path: Any,
+        *,
+        watched: Path,
+        events: list[tuple[str, int | str]],
+        real_scandir: Any,
+    ) -> None:
+        import os
+
+        self._target = Path(os.fsdecode(path))
+        self._watched = watched
+        self._events = events
+        self._inner = real_scandir(path)
+
+    def __enter__(self) -> "_SpyScandir":
+        if self._target == self._watched:
+            self._events.append(("scandir", self._target.stat().st_ino))
+        self._inner.__enter__()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._inner.__exit__(None, None, None)
+
+    def __iter__(self) -> Any:
+        record = self._target == self._watched
+        for entry in self._inner:
+            yield _SpyDirEntry(entry, self._events, record)
+
+
 def _spy_pagecache_eviction(
     monkeypatch: pytest.MonkeyPatch, watched: Path
-) -> list[tuple[str, int]]:
-    """记录 POSIX_FADV_DONTNEED 驱逐与 iterdir 的先后顺序，用于验证 NFS READDIRPLUS 刷新顺序。"""
+) -> list[tuple[str, int | str]]:
+    """记录 POSIX_FADV_DONTNEED 驱逐与 scandir+lstat 的先后顺序，用于验证全页 READDIRPLUS 刷新。"""
     import os
 
-    events: list[tuple[str, int]] = []
+    events: list[tuple[str, int | str]] = []
     real_fadvise = os.posix_fadvise
-    real_iterdir = Path.iterdir
+    real_scandir = os.scandir
 
     def spy_fadvise(fd: int, offset: int, length: int, advice: int) -> None:
         if offset == 0 and length == 0 and advice == os.POSIX_FADV_DONTNEED:
             events.append(("fadvise", os.fstat(fd).st_ino))
         real_fadvise(fd, offset, length, advice)
 
-    def spy_iterdir(self: Path) -> Any:
-        if self == watched:
-            events.append(("iterdir", self.stat().st_ino))
-        return real_iterdir(self)
+    def spy_scandir(path: str | os.PathLike[str] = ".") -> _SpyScandir:
+        return _SpyScandir(path, watched=watched, events=events, real_scandir=real_scandir)
 
     monkeypatch.setattr(os, "posix_fadvise", spy_fadvise)
-    monkeypatch.setattr(Path, "iterdir", spy_iterdir)
+    monkeypatch.setattr(os, "scandir", spy_scandir)
     return events
 
 
-def test_nfs_dir_refresh_evicts_pagecache_before_iterdir(
+def test_nfs_dir_refresh_evicts_pagecache_before_scandir_stat(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """验证缺陷修复：NFS 刷新目录前先 POSIX_FADV_DONTNEED 驱逐页缓存，防止群晖缓存 0o000 长期不触发 READDIRPLUS。"""
+    """验证缺陷修复：NFS 刷新目录先驱逐页缓存再交替 scandir+lstat，避免大目录退化为普通 READDIR。"""
     import errno
     import os
     import runpy
@@ -1579,6 +1631,12 @@ def test_nfs_dir_refresh_evicts_pagecache_before_iterdir(
     target_dir.mkdir()
     sample = target_dir / "cleaning_provenance.json"
     sample.write_text("{}\n")
+    # 建一个外部目录的符号链接，验证 warm_directory_tree 用 lstat 既刷属性又不跟随符号链接递归。
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "secret.txt").write_text("x\n")
+    link = target_dir / "linked_dir"
+    link.symlink_to(external)
     dir_ino = target_dir.stat().st_ino
     events = _spy_pagecache_eviction(monkeypatch, target_dir)
     monkeypatch.setattr(_readonly, "_RETRY_DELAYS", (0.0,))
@@ -1591,7 +1649,12 @@ def test_nfs_dir_refresh_evicts_pagecache_before_iterdir(
     ):
         events.clear()
         action()
-        assert events == [("fadvise", dir_ino), ("iterdir", dir_ino)], f"{label}: {events}"
+        assert events[:2] == [("fadvise", dir_ino), ("scandir", dir_ino)], f"{label}: {events}"
+        assert {item for item in events[2:]} == {
+            ("lstat", "cleaning_provenance.json"),
+            ("lstat", "linked_dir"),
+        }, f"{label}: {events}"
+        assert ("fadvise", external.stat().st_ino) not in events, f"{label} 不应跟随目录软链"
 
     events.clear()
     real_open = os.open
@@ -1607,20 +1670,21 @@ def test_nfs_dir_refresh_evicts_pagecache_before_iterdir(
         nonlocal failed_once
         if dir_fd is None and Path(os.fsdecode(path)) == sample and not failed_once:
             failed_once = True
-            raise PermissionError(errno.EACCES, "simulated Synology cached 0o000")
+            raise PermissionError(errno.EACCES, "simulated UGREEN NAS cached 0o000")
         return real_open(path, flags, mode, dir_fd=dir_fd)
 
     monkeypatch.setattr(os, "open", flaky_open)
     fd = _readonly.open_fd(sample)
     os.close(fd)
     monkeypatch.setattr(os, "open", real_open)
-    assert events == [("fadvise", dir_ino), ("iterdir", dir_ino)]
+    assert events[:2] == [("fadvise", dir_ino), ("scandir", dir_ino)]
+    assert ("lstat", "cleaning_provenance.json") in events[2:]
 
 
 def test_check_video_evicts_dir_pagecache_before_probing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """验证缺陷修复：四层视频检查预热相机目录前先驱逐内核页缓存，确保触发 READDIRPLUS。"""
+    """验证缺陷修复：四层视频检查预热相机目录先驱逐内核页缓存再 scandir+lstat，确保大目录全页 READDIRPLUS。"""
     import subprocess
 
     from rdp.jobs.conversion import _check_video
@@ -1666,4 +1730,8 @@ def test_check_video_evicts_dir_pagecache_before_probing(
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     assert _check_video.videos(ds, ds_info, scratch) == []
-    assert events == [("fadvise", vdir.stat().st_ino), ("iterdir", vdir.stat().st_ino)]
+    assert events == [
+        ("fadvise", vdir.stat().st_ino),
+        ("scandir", vdir.stat().st_ino),
+        ("lstat", "episode_000000.mp4"),
+    ]

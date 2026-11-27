@@ -12,7 +12,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-# 群晖 NFSv3 冷 LOOKUP 偶发 EACCES/ESTALE 时的短暂退避序列（秒）；沙箱内独立于 rdp 模块。
+# 绿联 NAS NFSv3 冷 LOOKUP 偶发 EACCES/ESTALE 时的短暂退避序列（秒）；沙箱内独立于 rdp 模块。
 _NFS_ERRNOS = frozenset({errno.EACCES, errno.ESTALE})
 _NFS_RETRY_DELAYS = (0.05, 0.2, 0.5, 1.5, 3.5, 5.0)
 _HASH_WORKERS = 8
@@ -21,17 +21,19 @@ _DECODE_THREADS_PER_VIDEO = 2
 
 
 def _refresh_dir(directory: Path) -> None:
-    """先驱逐目录页缓存再只读遍历，强制触发 NFSv3 READDIRPLUS 修正群晖 0o000 权限位。"""
-    # 沙箱内独立运行不导入 rdp；先调用 POSIX_FADV_DONTNEED 避免目录 mtime 未变时跳过 READDIRPLUS。
+    """先驱逐目录页缓存再 scandir+lstat，强制全页 NFSv3 READDIRPLUS 修正绿联 NAS 0o000 权限位。"""
+    # 沙箱内独立运行不导入 rdp；先调用 POSIX_FADV_DONTNEED 避免目录 mtime 未变跳过 READDIRPLUS，
+    # 再交替 scandir+lstat 避免大目录（>~340 项）后续分页在 Linux NFSv3 下退化为普通 READDIR。
     with suppress(OSError):
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
             os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
         finally:
             os.close(fd)
-    with suppress(OSError):
-        for _ in directory.iterdir():
-            pass
+    with suppress(OSError), os.scandir(directory) as entries:
+        for entry in entries:
+            with suppress(OSError):
+                entry.stat(follow_symlinks=False)
 
 
 class StorageReadError(OSError):
