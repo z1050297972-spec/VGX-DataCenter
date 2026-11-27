@@ -1,0 +1,52 @@
+# 样例清单：agibot2026（放到 /mnt/datasets/工具/agibot2026/rdp-tool.toml）
+schema_version = 1
+id = "agibot2026"
+name = "AgiBot World 2026 (agibot2026)"
+version = "0.1.0"
+description = "AgiBot World 2026 (G2) 解压、去深度、重命名与三层漏斗清洗流水线"
+tool_dir = "."
+executable = "bin/agibot2026"
+requires_gpu = true
+allow_network = false
+timeout_s = 259200
+formats = ["archives", "lerobot"]
+robot_models = ["AgiBot G2"]
+output_format = "lerobot"
+output_layout = "multi_subdir"
+
+[preflight]
+args = ["pipeline", "--src", "{input_path}", "--dst", "{scratch_dir}"]
+timeout_s = 3600
+
+[run]
+args = [
+  "pipeline",
+  "--src", "{input_path}",
+  "--dst", "{output_dir}",
+  "--apply",
+]
+
+[[params]]
+key = "skip_depth"
+label = "跳过深度剔除"
+kind = "bool"
+flag = "--skip-depth"
+default = false
+required = false
+
+[[params]]
+key = "with_verify"
+label = "完成后运行三层清洗检测"
+kind = "bool"
+flag = "--with-verify"
+default = true
+required = false
+
+[[params]]
+key = "trim_scope"
+label = "静止帧裁剪范围"
+kind = "select"
+flag = "--trim-scope"
+default = "head-tail"
+options = ["head-tail", "all"]
+required = false

@@ -78,6 +78,27 @@ class LogTail:
     truncated: bool
 
 
+@dataclass(frozen=True)
+class LogChunk:
+    """按字节偏移增量读取的日志分片，供前端实时流式展示工具输出（ADR 0013）。
+
+    Attributes:
+        status: available、not_started、cleared；分别为已读取、未开始、日志已清除。
+        offset: 本次实际读取起始字节偏移，非负整数。
+        next_offset: 本次完整行之后的下一字节偏移，供下一次增量请求传入。
+        total_bytes: 当前日志文件总字节数，非负整数。
+        lines: 本分片内的完整输出行，时间顺序；非 available 为空。
+        has_more: 是否仍有未读的后续字节（next_offset < total_bytes）。
+    """
+
+    status: Literal["available", "not_started", "cleared"]
+    offset: int
+    next_offset: int
+    total_bytes: int
+    lines: tuple[str, ...]
+    has_more: bool
+
+
 class JobLog:
     """一个作业的串行追加文件；由 open_job_log 创建，执行器最终关闭，不跨进程共享句柄。"""
 
@@ -473,6 +494,70 @@ def read_log_tail(paths: StatePaths, relative_path: str | None) -> LogTail:
         tuple(lines[-JOB_LOG_TAIL_LINES:]),
         truncated or len(lines) > JOB_LOG_TAIL_LINES,
     )
+
+
+def read_log_chunk(
+    paths: StatePaths,
+    relative_path: str | None,
+    *,
+    offset: int = 0,
+    limit_bytes: int = JOB_LOG_TAIL_MAX_BYTES,
+) -> LogChunk:
+    """按字节偏移增量读取完整日志行，供工具流式输出实时展示（ADR 0013）。
+
+    Args:
+        paths: 显式状态布局，只访问 logs 子树。
+        relative_path: 数据库记录的相对日志路径；None 表示尚未创建日志文件。
+        offset: 起始字节偏移，非负整数；超过文件当前长度时钳位到文件末尾。
+        limit_bytes: 单次最多读取字节数，严格整数 1 至 JOB_LOG_TAIL_MAX_BYTES。
+
+    Returns:
+        LogChunk；仅返回已以换行收尾的完整行（单行超 limit_bytes 时强制推进偏移避免死循环）。
+
+    Raises:
+        DefectError: offset/limit_bytes 非法，或 relative_path 越界/为软链接/非普通文件。
+        ExternalError: 非 FileNotFoundError 的文件读取故障。
+
+    Side Effects:
+        无（只读有限字节区间，不加载整份日志，不加写锁）。
+
+    Time Semantics:
+        同步本地读取当前落盘字节；由前端按短间隔轮询传入上一次 next_offset。
+    """
+    if (
+        type(offset) is not int
+        or offset < 0
+        or type(limit_bytes) is not int
+        or not 1 <= limit_bytes <= JOB_LOG_TAIL_MAX_BYTES
+    ):
+        raise DefectError()
+    if relative_path is None:
+        return LogChunk("not_started", 0, 0, 0, (), False)
+    path = _safe_path(paths, relative_path)
+    try:
+        with path.open("rb") as stream:
+            total = stream.seek(0, os.SEEK_END)
+            start = min(offset, total)
+            stream.seek(start)
+            raw = stream.read(limit_bytes)
+    except FileNotFoundError:
+        return LogChunk("cleared", 0, 0, 0, (), False)
+    except OSError as error:
+        failure = _io_error(path, "增量读取")
+        raise failure from error
+    if not raw:
+        return LogChunk("available", start, start, total, (), False)
+    newline = raw.rfind(b"\n")
+    if newline >= 0:
+        complete = raw[: newline + 1]
+    elif len(raw) >= limit_bytes:
+        # 极端超长单行仍须推进偏移，防止前端在同一 offset 上反复读取死循环。
+        complete = raw
+    else:
+        return LogChunk("available", start, start, total, (), False)
+    next_offset = start + len(complete)
+    lines = tuple(complete.decode("utf-8", errors="replace").splitlines())
+    return LogChunk("available", start, next_offset, total, lines, next_offset < total)
 
 
 def _safe_path(paths: StatePaths, relative: str) -> Path:

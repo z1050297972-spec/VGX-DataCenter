@@ -2834,6 +2834,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{job_id}/log-chunk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Job Log Chunk
+         * @description 按字节偏移增量读取作业日志分片，供页面实时流式展示工具输出（ADR 0013）。
+         *
+         *     Args:
+         *         context: 已认证作业上下文与可信状态目录。
+         *         job_id: 规范正整数作业编号文本。
+         *         offset: 上次读取返回的 next_offset，首次传 0。
+         *         limit_bytes: 单次最多读取字节数，1 至 JOB_LOG_TAIL_MAX_BYTES。
+         *
+         *     Returns:
+         *         HTTP 200，包含新增完整行、最新 next_offset 与 has_more；工具类作业完整返回 stdout/stderr。
+         *
+         *     Raises:
+         *         JobInputError: 编号非法（422）。
+         *         JobNotFoundError: 作业不存在（404）。
+         *         ExternalError: 日志文件读取故障（502）。
+         *
+         *     Side Effects:
+         *         无（只读状态目录日志文件有限字节段）。
+         *
+         *     Time Semantics:
+         *         单次同步本地读取；运行中前端按短间隔携带 next_offset 增量轮询。
+         */
+        get: operations["get_job_log_chunk"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{job_id}/resubmit": {
         parameters: {
             query?: never;
@@ -3796,6 +3836,272 @@ export interface paths {
         get: operations["list_storage_roots"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Tools
+         * @description 动态只读扫描工具库清单，新增或修改 rdp-tool.toml 立即生效。
+         *
+         *     Args:
+         *         request: 当前 HTTP 请求。
+         *         _account: 已认证账号上下文。
+         *
+         *     Returns:
+         *         工具库目录路径及按 tool_id 升序排列的工具摘要列表。
+         *
+         *     Raises:
+         *         ExternalError: 工具服务尚未装配 nav_root（502）。
+         *
+         *     Side Effects:
+         *         无（只读扫描 `<nav_root>/工具/` 下的小 TOML 清单，不访问存储根）。
+         *
+         *     Time Semantics:
+         *         每次请求现场扫描，无重启缓存。
+         */
+        get: operations["list_tools"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tools/runs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Tool Run
+         * @description 读取工具运行作业的轻量状态（执行命令、溯源信息、发现的暂存与已入库产物）。
+         *
+         *     Args:
+         *         context: 已认证作业上下文。
+         *         job_id: 正整数作业编号文本。
+         *
+         *     Returns:
+         *         ToolRunDetailResponse，作业尚未开始时 state 为 None。
+         *
+         *     Raises:
+         *         JobInputError: 编号非法（422）。
+         *         JobNotFoundError: 作业不存在（404）。
+         *         ExternalError: 状态文件读取损坏（502）。
+         *
+         *     Side Effects:
+         *         无（只读数据库作业记录和状态目录小 JSON 文件，绝不访问存储根）。
+         *
+         *     Time Semantics:
+         *         同步本地读取。
+         */
+        get: operations["get_tool_run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tools/runs/{job_id}/cleanup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cleanup Tool Run
+         * @description 提交清理某次工具运行残留暂存与本机临时目录的作业。
+         *
+         *     Args:
+         *         context: 已认证作业上下文。
+         *         job_id: 对应工具运行作业编号文本。
+         *
+         *     Returns:
+         *         HTTP 201，新建的 tool_cleanup 作业记录。
+         *
+         *     Raises:
+         *         JobInputError: 编号非法或作业类型不符（422）。
+         *         ConflictError: 原作业未结束或暂存已清理（409）。
+         *
+         *     Side Effects:
+         *         提交 tool_cleanup 作业与操作日志。
+         *
+         *     Time Semantics:
+         *         异步由 worker 安全删除暂存目录。
+         */
+        post: operations["cleanup_tool_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tools/runs/{job_id}/ingest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ingest Tool Run
+         * @description 提交将工具暂存产物（全部或选中项、可改名解决冲突）入库的作业。
+         *
+         *     Args:
+         *         context: 已认证作业上下文。
+         *         job_id: 对应工具运行作业编号文本。
+         *         body: 待入库项及可选目标目录覆盖。
+         *
+         *     Returns:
+         *         HTTP 201，新建的 tool_ingest 作业记录。
+         *
+         *     Raises:
+         *         JobInputError: 编号非法或作业类型不符（422）。
+         *         ConflictError: 原作业仍在运行或暂存已清理（409）。
+         *
+         *     Side Effects:
+         *         提交 tool_ingest 作业与操作日志。
+         *
+         *     Time Semantics:
+         *         异步由 worker 持导航写锁完成改名与入库。
+         */
+        post: operations["ingest_tool_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tools/runs/{job_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Tool Run
+         * @description 基于已结束/失败/取消的工具运行作业原地续跑，复用原暂存与临时目录。
+         *
+         *     Args:
+         *         context: 已认证作业上下文。
+         *         job_id: 原工具运行作业编号文本。
+         *
+         *     Returns:
+         *         HTTP 201，新建的续跑作业记录。
+         *
+         *     Raises:
+         *         JobInputError: 编号非法或原作业不是工具运行作业（422）。
+         *         ConflictError: 原作业尚未进入终态，或暂存目录已被清理（409）。
+         *
+         *     Side Effects:
+         *         提交新作业与操作日志，不修改原作业记录。
+         *
+         *     Time Semantics:
+         *         提交后立即返回，由 worker 复用原暂存目录执行。
+         */
+        post: operations["resume_tool_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tools/{tool_id}/preflight": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Tool Preflight
+         * @description 校验参数并提交一个只读工具预检作业，实时流式查看工具输出。
+         *
+         *     Args:
+         *         request: 当前 HTTP 请求。
+         *         context: 已认证作业上下文。
+         *         tool_id: 目标工具标识。
+         *         body: 输入数据集或路径及参数值。
+         *
+         *     Returns:
+         *         HTTP 201，新建的 tool_preflight 排队作业记录。
+         *
+         *     Raises:
+         *         InputError: 工具不存在、未配置预检或参数不合法。
+         *         ExternalError: 工具或作业服务未装配。
+         *         DefectError: 工具清单状态异常。
+         *
+         *     Side Effects:
+         *         写入作业队列与操作日志；不在 Web 进程启动外部工具。
+         *
+         *     Time Semantics:
+         *         提交后立即返回，由 worker 异步执行并流式写日志。
+         */
+        post: operations["submit_tool_preflight"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tools/{tool_id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Tool Run
+         * @description 校验参数并提交独立工具运行作业（按清单 requires_gpu 自动选队列）。
+         *
+         *     Args:
+         *         request: 当前 HTTP 请求。
+         *         context: 已认证作业上下文。
+         *         tool_id: 目标工具标识。
+         *         body: 输入来源、参数、输出存储根与目标相对路径。
+         *
+         *     Returns:
+         *         HTTP 201，新建的 tool_run 或 tool_run_gpu 排队作业记录。
+         *
+         *     Raises:
+         *         InputError: 工具不存在、不可用或参数不合法。
+         *         ExternalError: 工具或作业服务未装配。
+         *         DefectError: 工具清单状态异常。
+         *
+         *     Side Effects:
+         *         写入作业队列与操作日志；实际子进程与暂存操作在 worker 执行。
+         *
+         *     Time Semantics:
+         *         提交后立即返回，前端跳至 `/jobs/{id}` 观看实时流式输出。
+         */
+        post: operations["submit_tool_run"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5612,6 +5918,13 @@ export interface components {
             next_cursor: string | null;
         };
         /**
+         * JobLogChunkResponse
+         * @description 按字节偏移增量读取的流式日志分片响应（ADR 0013）。
+         */
+        JobLogChunkResponse: {
+            chunk: components["schemas"]["LogChunk"];
+        };
+        /**
          * JobLogResponse
          * @description 日志尾部状态；cleared 明确提示已清除，未开始不是服务端错误。
          */
@@ -5982,6 +6295,35 @@ export interface components {
             file: string;
             /** Json Path */
             json_path: string;
+        };
+        /**
+         * LogChunk
+         * @description 按字节偏移增量读取的日志分片，供前端实时流式展示工具输出（ADR 0013）。
+         *
+         *     Attributes:
+         *         status: available、not_started、cleared；分别为已读取、未开始、日志已清除。
+         *         offset: 本次实际读取起始字节偏移，非负整数。
+         *         next_offset: 本次完整行之后的下一字节偏移，供下一次增量请求传入。
+         *         total_bytes: 当前日志文件总字节数，非负整数。
+         *         lines: 本分片内的完整输出行，时间顺序；非 available 为空。
+         *         has_more: 是否仍有未读的后续字节（next_offset < total_bytes）。
+         */
+        LogChunk: {
+            /** Has More */
+            has_more: boolean;
+            /** Lines */
+            lines: string[];
+            /** Next Offset */
+            next_offset: number;
+            /** Offset */
+            offset: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "available" | "not_started" | "cleared";
+            /** Total Bytes */
+            total_bytes: number;
         };
         /**
          * LogTail
@@ -6414,6 +6756,9 @@ export interface components {
          * @enum {string}
          */
         PanelSeverity: "action_required" | "notice";
+        /** @enum {string} */
+        ParamKind: "string" | "text" | "select" | "int" | "float" | "bool" | "tokens";
+        ParamValue: string | number | boolean;
         /**
          * ParquetCell
          * @description 有界显示文本；truncated明确表示原值尚有未展示内容。
@@ -7147,6 +7492,39 @@ export interface components {
             public_key: string | null;
         };
         /**
+         * StagedItem
+         * @description 暂存输出目录中发现的一个待入库或已入库产物。
+         *
+         *     Attributes:
+         *         relative_name: 相对暂存输出目录的名字（单数据集为 `.`，多子目录为子目录名）。
+         *         suggested_name: 默认入库数据集名。
+         *         status: pending（待入库）、ingested（已入库）、conflict（重名冲突）、failed（入库失败）。
+         *         dataset_id: 已入库后的永久数据集编号，未入库为 None。
+         *         entry_path: 已入库后的按任务入口相对路径（如 `按任务/xxx`），未入库为 None。
+         *         target_path: 移入正式区后的绝对路径，未入库为 None。
+         *         error: conflict 或 failed 时的中文原因说明。
+         */
+        StagedItem: {
+            /** Dataset Id */
+            dataset_id?: string | null;
+            /** Entry Path */
+            entry_path?: string | null;
+            /** Error */
+            error?: string | null;
+            /** Relative Name */
+            relative_name: string;
+            /**
+             * Status
+             * @default pending
+             * @enum {string}
+             */
+            status: "pending" | "ingested" | "conflict" | "failed";
+            /** Suggested Name */
+            suggested_name: string;
+            /** Target Path */
+            target_path?: string | null;
+        };
+        /**
          * StagingEntry
          * @description 一个不含绝对路径的暂存目录观察。
          */
@@ -7269,6 +7647,85 @@ export interface components {
             type_name: string;
         };
         /**
+         * SubmitToolIngestPayload
+         * @description 手动触发工具暂存产物入库的请求体。
+         *
+         *     Attributes:
+         *         items: 指定要入库（并可改名）的条目元组；留空表示全部未入库条目。
+         *         target_dir: 可选覆盖正式入库相对目录。
+         */
+        SubmitToolIngestPayload: {
+            /**
+             * Items
+             * @default []
+             */
+            items: components["schemas"]["ToolIngestItem"][];
+            /** Target Dir */
+            target_dir?: string | null;
+        };
+        /**
+         * SubmitToolPreflightPayload
+         * @description 提交只读工具预检作业的请求体。
+         *
+         *     Attributes:
+         *         dataset_id: 可选输入数据集编号，与 input_path 二选一。
+         *         link_name: 可选数据集内链接名。
+         *         input_path: 可选存储根内绝对路径，与 dataset_id 二选一。
+         *         params: 工具参数键值映射。
+         */
+        SubmitToolPreflightPayload: {
+            /** Dataset Id */
+            dataset_id?: string | null;
+            /** Input Path */
+            input_path?: string | null;
+            /** Link Name */
+            link_name?: string | null;
+            /** Params */
+            params?: {
+                [key: string]: components["schemas"]["ParamValue"];
+            };
+        };
+        /**
+         * SubmitToolRunPayload
+         * @description 提交工具运行作业的请求体。
+         *
+         *     Attributes:
+         *         dataset_id: 可选输入数据集编号，与 input_path 二选一。
+         *         link_name: 可选数据集内链接名。
+         *         input_path: 可选存储根内绝对路径，与 dataset_id 二选一。
+         *         params: 工具参数键值映射。
+         *         output_root: 已登记可写存储根名称。
+         *         target_dir: 正式入库相对目录，默认 `转换`。
+         *         dataset_name: 单数据集工具可选指定数据集名。
+         *         auto_ingest: 退出码为 0 时是否自动提交入库作业，默认 True。
+         */
+        SubmitToolRunPayload: {
+            /**
+             * Auto Ingest
+             * @default true
+             */
+            auto_ingest: boolean;
+            /** Dataset Id */
+            dataset_id?: string | null;
+            /** Dataset Name */
+            dataset_name?: string | null;
+            /** Input Path */
+            input_path?: string | null;
+            /** Link Name */
+            link_name?: string | null;
+            /** Output Root */
+            output_root: string;
+            /** Params */
+            params?: {
+                [key: string]: components["schemas"]["ParamValue"];
+            };
+            /**
+             * Target Dir
+             * @default 转换
+             */
+            target_dir: string;
+        };
+        /**
          * TokenInput
          * @description 密钥仅存在于请求内存，不进入作业参数或模型 repr。
          */
@@ -7286,6 +7743,266 @@ export interface components {
         TokenState: {
             /** Configured */
             configured: boolean;
+        };
+        /**
+         * ToolIngestItem
+         * @description 手动/部分入库时选中并可选改名的一项暂存产物。
+         *
+         *     Attributes:
+         *         relative_name: 暂存输出目录中的条目名（单数据集固定 `.`，多子目录为子目录名）。
+         *         dataset_name: 可选目标数据集名覆盖（用于解决重名冲突）；None 使用建议名。
+         */
+        ToolIngestItem: {
+            /** Dataset Name */
+            dataset_name?: string | null;
+            /** Relative Name */
+            relative_name: string;
+        };
+        /**
+         * ToolListResponse
+         * @description 工具库动态扫描响应。
+         *
+         *     Attributes:
+         *         tools_dir: 扫描的导航层工具库目录绝对路径。
+         *         items: 按 tool_id 升序排列的工具摘要元组。
+         */
+        ToolListResponse: {
+            /** Items */
+            items: components["schemas"]["ToolSummaryResponse"][];
+            /** Tools Dir */
+            tools_dir: string;
+        };
+        /**
+         * ToolParamResponse
+         * @description 前端动态表单使用的单条工具参数定义。
+         *
+         *     Attributes:
+         *         key: 参数稳定键。
+         *         label: 中文展示名。
+         *         kind: 参数控件类型。
+         *         default: 默认值，可为 None。
+         *         options: select 候选列表。
+         *         flag: CLI 标志名（说明用途）。
+         *         required: 是否必填。
+         *         help: 参数帮助说明。
+         */
+        ToolParamResponse: {
+            default?: components["schemas"]["ParamValue"] | null;
+            /** Flag */
+            flag?: string | null;
+            /** Help */
+            help?: string | null;
+            /** Key */
+            key: string;
+            kind: components["schemas"]["ParamKind"];
+            /** Label */
+            label: string;
+            /**
+             * Options
+             * @default []
+             */
+            options: string[];
+            /**
+             * Required
+             * @default false
+             */
+            required: boolean;
+        };
+        /**
+         * ToolRunDetailResponse
+         * @description 工具运行作业的轻量产物与控制状态响应。
+         *
+         *     Attributes:
+         *         job_id: 作业编号文本。
+         *         state: 轻量元数据快照；作业尚未开始执行时为 None。
+         */
+        ToolRunDetailResponse: {
+            /** Job Id */
+            job_id: string;
+            state?: components["schemas"]["ToolRunState"] | null;
+        };
+        /**
+         * ToolRunState
+         * @description 一次工具运行作业的轻量持久化状态，供 /jobs/{id} 展示命令、入库与续跑入口。
+         *
+         *     Attributes:
+         *         job_id: 本次工具运行作业编号。
+         *         run_dir_id: 暂存与本机临时目录的稳定目录编号（续跑时沿用首次运行的编号）。
+         *         tool: 运行时自动记录的工具溯源信息。
+         *         argv: 实际传给子进程的完整参数数组。
+         *         command_line: 可直接复制到终端复现的 shell 安全命令字符串。
+         *         input_dataset_id: 输入数据集编号（来自路径输入时为 None）。
+         *         input_source_id: 输入数据块编号（可定位时记录，否则 None）。
+         *         input_path: 实际传给工具的输入绝对路径。
+         *         output_root: 可写存储根名称。
+         *         target_dir: 正式入库相对目录。
+         *         output_format: 登记的产物格式键。
+         *         output_layout: single 或 multi_subdir。
+         *         staging_dir: 暂存根目录绝对路径（其下 `out/` 传给工具）。
+         *         scratch_dir: 本机高速临时目录绝对路径。
+         *         staging_cleaned: 暂存与临时目录是否已被清理。
+         *         items: 发现的暂存/已入库产物列表。
+         *         updated_at: 最近一次写入状态的 UTC ISO 时刻文本。
+         */
+        ToolRunState: {
+            /** Argv */
+            argv: string[];
+            /** Command Line */
+            command_line: string;
+            /** Input Dataset Id */
+            input_dataset_id?: string | null;
+            /** Input Path */
+            input_path: string;
+            /** Input Source Id */
+            input_source_id?: string | null;
+            /**
+             * Items
+             * @default []
+             */
+            items: components["schemas"]["StagedItem"][];
+            /** Job Id */
+            job_id: number;
+            /** Output Format */
+            output_format: string;
+            /**
+             * Output Layout
+             * @enum {string}
+             */
+            output_layout: "single" | "multi_subdir";
+            /** Output Root */
+            output_root: string;
+            /** Run Dir Id */
+            run_dir_id: string;
+            /** Scratch Dir */
+            scratch_dir: string;
+            /**
+             * Staging Cleaned
+             * @default false
+             */
+            staging_cleaned: boolean;
+            /** Staging Dir */
+            staging_dir: string;
+            /** Target Dir */
+            target_dir: string;
+            tool: components["schemas"]["ToolTrace"];
+            /** Updated At */
+            updated_at: string;
+        };
+        /**
+         * ToolSummaryResponse
+         * @description 动态扫描得到的一条工具清单摘要。
+         *
+         *     Attributes:
+         *         tool_id: 稳定工具标识。
+         *         name: 展示名。
+         *         version: 说明性版本（只记录不阻断）。
+         *         description: 简短说明。
+         *         status: ready / missing_executable / invalid。
+         *         error: 非 ready 时的中文原因。
+         *         manifest_path: 清单文件路径。
+         *         executable_path: 可执行文件路径（无效清单为 None）。
+         *         requires_gpu: 是否需要分配 GPU。
+         *         allow_network: 是否允许联网。
+         *         timeout_s: 超时秒数。
+         *         formats: 适用输入格式提示。
+         *         robot_models: 适用机器人型号提示。
+         *         output_format: 产物登记格式。
+         *         output_layout: single 或 multi_subdir。
+         *         has_preflight: 是否声明了只读预检命令。
+         *         params: 参数表单定义元组。
+         */
+        ToolSummaryResponse: {
+            /**
+             * Allow Network
+             * @default false
+             */
+            allow_network: boolean;
+            /** Description */
+            description: string;
+            /** Error */
+            error?: string | null;
+            /** Executable Path */
+            executable_path?: string | null;
+            /**
+             * Formats
+             * @default []
+             */
+            formats: string[];
+            /**
+             * Has Preflight
+             * @default false
+             */
+            has_preflight: boolean;
+            /** Manifest Path */
+            manifest_path: string;
+            /** Name */
+            name: string;
+            /**
+             * Output Format
+             * @default lerobot
+             */
+            output_format: string;
+            /**
+             * Output Layout
+             * @default single
+             * @enum {string}
+             */
+            output_layout: "single" | "multi_subdir";
+            /**
+             * Params
+             * @default []
+             */
+            params: components["schemas"]["ToolParamResponse"][];
+            /**
+             * Requires Gpu
+             * @default false
+             */
+            requires_gpu: boolean;
+            /**
+             * Robot Models
+             * @default []
+             */
+            robot_models: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "missing_executable" | "invalid";
+            /**
+             * Timeout S
+             * @default 86400
+             */
+            timeout_s: number;
+            /** Tool Id */
+            tool_id: string;
+            /** Version */
+            version: string;
+        };
+        /**
+         * ToolTrace
+         * @description 作业启动时自动采集的工具溯源记录（只记录、不阻断，ADR 0012）。
+         *
+         *     Attributes:
+         *         tool_id: 清单工具标识。
+         *         name: 工具展示名。
+         *         version: 清单声明的版本文字。
+         *         executable: 实际执行的可执行文件绝对路径。
+         *         git_commit: 若工具目录是 Git 仓库则记录 HEAD 提交号，否则为 None。
+         *         executable_sha256: 可执行文件的实际 SHA-256（小写十六进制），读取失败为 None。
+         */
+        ToolTrace: {
+            /** Executable */
+            executable: string;
+            /** Executable Sha256 */
+            executable_sha256?: string | null;
+            /** Git Commit */
+            git_commit?: string | null;
+            /** Name */
+            name: string;
+            /** Tool Id */
+            tool_id: string;
+            /** Version */
+            version: string;
         };
         /**
          * TreeSize
@@ -15613,6 +16330,121 @@ export interface operations {
             };
         };
     };
+    get_job_log_chunk: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit_bytes?: number;
+            };
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobLogChunkResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
     resubmit_job: {
         parameters: {
             query?: never;
@@ -18370,6 +19202,800 @@ export interface operations {
                 };
             };
             /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    list_tools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolListResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_tool_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolRunDetailResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    cleanup_tool_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    ingest_tool_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitToolIngestPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    resume_tool_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    submit_tool_preflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tool_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitToolPreflightPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    submit_tool_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tool_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitToolRunPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;

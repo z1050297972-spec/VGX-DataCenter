@@ -1,0 +1,363 @@
+"""极简工具作业端到端执行契约测试：流式日志、零校验自动入库、部分失败续跑与清理（ADR 0013）。"""
+
+import stat
+import sys
+import time
+from pathlib import Path
+from threading import Event, Lock
+
+from rdp.infra.config import PlatformConfig, StorageRootConfig
+from rdp.infra.db.connection import create_database_engine, session_scope
+from rdp.infra.db.migration import migrate
+from rdp.infra.state import StatePaths, initialize_state, state_paths
+from rdp.jobs.datasets.rescan import RescanDependencies
+from rdp.jobs.execution import ExecutionWork, ExecutorDependencies, execute_job
+from rdp.jobs.logs import read_log_chunk
+from rdp.jobs.navwrite.provenance import read_provenance
+from rdp.jobs.navwrite.wiring import build_nav_write_dependencies
+from rdp.jobs.outcome import JobOutcome
+from rdp.jobs.progress import ExecutionMonitor, ExecutionSignals
+from rdp.jobs.records import claim_job, find_job
+from rdp.jobs.registry import JobRegistry, production_registry
+from rdp.jobs.service import JobService
+from rdp.jobs.tool_runner import (
+    TOOL_CLEANUP_TYPE,
+    TOOL_INGEST_TYPE,
+    TOOL_PREFLIGHT_TYPE,
+    TOOL_RUN_TYPE,
+    read_run_state,
+)
+from rdp.jobs.types import ExecutionMode, JobClock, JobRecord, JobState
+from tests.jobs.jobs_storage_support import NOW
+from tests.jobs.scheduling.jobs_scheduling_support import claim_fixture, resources_fixture
+from tests.support.nav_manifest import FakeNavigation
+
+
+class _RunnerHarness:
+    """在临时目录中装配真实 production_registry 与 worker 执行器的测试夹具。"""
+
+    def __init__(self, tmp_path: Path, fake_nav: FakeNavigation) -> None:
+        self.writable_root = tmp_path / "nas_writable"
+        self.writable_root.mkdir(parents=True, exist_ok=True)
+        roots = (
+            *fake_nav.storage_roots,
+            StorageRootConfig(
+                name="platform_nas",
+                path=self.writable_root,
+                nfs_export="10.0.0.1:/platform",
+                writable=True,
+            ),
+        )
+        self.nav_root = fake_nav.nav_root
+        self.state_dir = tmp_path / "state"
+        temp_registry = production_registry()
+        self.paths: StatePaths = state_paths(
+            PlatformConfig(state_dir=self.state_dir, nav_root=self.nav_root, storage_roots=roots),
+            tuple(item.display_name for item in temp_registry.definitions()),
+        )
+        initialize_state(self.paths)
+        migrate(self.paths, now=NOW)
+        self.engine = create_database_engine(self.paths.database)
+        self.rescan = RescanDependencies(self.engine, self.nav_root, roots, None)
+        self.nav_write = build_nav_write_dependencies(self.rescan, self.paths)
+        self.registry: JobRegistry = production_registry(self.rescan, self.nav_write)
+        self.service = JobService(self.engine, self.registry)
+
+    def close(self) -> None:
+        self.engine.dispose()
+
+    def run_job(self, type_name: str, parameters: dict[str, object]) -> JobRecord:
+        """通过真实 JobService 提交并执行一个指定类型的作业，返回终态记录。"""
+        submitted = self.service.submit_system(type_name, parameters, now=NOW)
+        return self.execute_existing(submitted.job_id)
+
+    def execute_existing(self, job_id: int) -> JobRecord:
+        """领取并执行队列中已有编号的作业（例如自动提交的 tool_ingest）。"""
+        with session_scope(self.engine) as session:
+            record = claim_job(session, job_id, now=NOW, paths=self.paths, gpu_index=None)
+        deps = ExecutorDependencies(
+            self.engine,
+            self.registry,
+            self.paths,
+            JobClock(lambda: NOW, time.monotonic),
+            resources=resources_fixture(self.registry),
+            storage=None,
+        )
+        work = ExecutionWork(record, ExecutionMode.FRESH, None, claim=claim_fixture(record, deps))
+        finished = execute_job(
+            work,
+            deps,
+            ExecutionSignals(Event(), Event(), ExecutionMonitor([], None, Lock())),
+        )
+        assert finished is not None
+        return finished
+
+    def queued_jobs_of(self, type_name: str) -> list[int]:
+        """查找数据库里指定类型的全部排队作业编号。"""
+        from sqlalchemy import select
+
+        from rdp.jobs.models import JobRow
+
+        with session_scope(self.engine, read_only=True) as session:
+            rows = session.scalars(
+                select(JobRow.job_id)
+                .where(JobRow.type_name == type_name, JobRow.state == JobState.QUEUED.value)
+                .order_by(JobRow.job_id)
+            ).all()
+            return list(rows)
+
+
+def _install_fake_tool(nav_root: Path, tool_id: str, script_body: str, manifest_toml: str) -> Path:
+    """在假导航层的 工具/ 目录下写入测试用独立脚本与 rdp-tool.toml。"""
+    tool_dir = nav_root / "工具" / tool_id
+    script = tool_dir / "run.py"
+    tool_dir.mkdir(parents=True, exist_ok=True)
+    script.write_text(f"#!{sys.executable}\n{script_body}\n", encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    (tool_dir / "rdp-tool.toml").write_text(manifest_toml, encoding="utf-8")
+    return script
+
+
+def _collect_all_log_lines(paths: StatePaths, log_path: str | None) -> list[str]:
+    """按小分片增量拉取完整作业日志，验证字节偏移流式续读不漏行。"""
+    chunk = read_log_chunk(paths, log_path, offset=0, limit_bytes=120)
+    assert chunk.status == "available" and chunk.next_offset > 0
+    lines = list(chunk.lines)
+    cursor = chunk.next_offset
+    while True:
+        nxt = read_log_chunk(paths, log_path, offset=cursor, limit_bytes=256)
+        lines.extend(nxt.lines)
+        if not nxt.has_more:
+            return lines
+        cursor = nxt.next_offset
+
+
+def _assert_single_ingested(harness: _RunnerHarness, run_job_id: int) -> None:
+    """断言单数据集产物已入正式区、建双视图入口、记血缘并自动清理暂存。"""
+    assert (
+        harness.writable_root / "converted" / "demo_out_v30" / "data.bin"
+    ).read_bytes() == b"payload"
+    entry_dir = harness.nav_root / "按任务" / "demo_out_v30"
+    assert entry_dir.is_dir()
+    assert (harness.nav_root / "按格式" / "lerobot" / "3.0" / "demo_out_v30").is_dir()
+    provenance = read_provenance(entry_dir)
+    assert provenance.document is not None and len(provenance.document.lineage) == 1
+    rec = provenance.document.lineage[0]
+    assert rec.kind == "转换" and rec.tool is not None
+    assert rec.tool["version"] == "1.2.3" and rec.tool["executable_sha256"] is not None
+    state = read_run_state(harness.paths, run_job_id)
+    assert state is not None and state.staging_cleaned is True
+    assert state.items[0].status == "ingested"
+    assert state.items[0].entry_path == "按任务/demo_out_v30"
+    assert not Path(state.staging_dir).exists() and not Path(state.scratch_dir).exists()
+
+
+def test_preflight_streaming_and_single_auto_ingest(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """验证契约：预检流式日志可按字节偏移增量读取；单数据集运行退出码 0 后自动改名入库写血缘并清暂存。"""
+    script_body = """
+import json, os, sys
+from pathlib import Path
+mode = sys.argv[1]
+if mode == "check":
+    print("preflight line 1", flush=True)
+    print("preflight warn", file=sys.stderr, flush=True)
+    raise SystemExit(0)
+out_dir = Path(sys.argv[2])
+(out_dir / "meta").mkdir(parents=True, exist_ok=True)
+(out_dir / "meta" / "info.json").write_text(json.dumps({
+    "codebase_version": "v3.0",
+    "robot_type": "r1_lite",
+    "fps": 30,
+    "total_episodes": 2,
+    "total_frames": 120,
+    "camera_parameters": {"extra": "allowed_without_blocking"},
+}), encoding="utf-8")
+(out_dir / "data.bin").write_bytes(b"payload")
+print(f"env_offline={os.environ.get('HF_HUB_OFFLINE')}", flush=True)
+print("convert finished", flush=True)
+"""
+    manifest = """
+schema_version = 1
+id = "single_demo"
+name = "单产物演示工具"
+version = "1.2.3"
+executable = "run.py"
+output_format = "lerobot"
+output_layout = "single"
+
+[preflight]
+args = ["check", "{input_path}"]
+
+[run]
+args = ["convert", "{output_dir}", "{input_path}"]
+"""
+    _install_fake_tool(fake_nav.nav_root, "single_demo", script_body, manifest)
+    harness = _RunnerHarness(tmp_path, fake_nav)
+    try:
+        raw_input = fake_nav.storage_roots[0].path / "raw_sample"
+        raw_input.mkdir(parents=True, exist_ok=True)
+        preflight = harness.run_job(
+            TOOL_PREFLIGHT_TYPE,
+            {"tool_id": "single_demo", "input_path": str(raw_input), "params": {}},
+        )
+        assert preflight.summary is not None and preflight.summary.outcome is JobOutcome.SUCCEEDED
+        joined = "\n".join(_collect_all_log_lines(harness.paths, preflight.log_path))
+        assert "preflight line 1" in joined and "stderr single_demo│preflight warn" in joined
+
+        run_rec = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "single_demo",
+                "input_path": str(raw_input),
+                "params": {},
+                "output_root": "platform_nas",
+                "target_dir": "converted",
+                "dataset_name": "demo_out_v30",
+                "auto_ingest": True,
+            },
+        )
+        assert run_rec.summary is not None and run_rec.summary.outcome is JobOutcome.SUCCEEDED
+        log_chunk = read_log_chunk(harness.paths, run_rec.log_path, offset=0)
+        assert any("env_offline=1" in line for line in log_chunk.lines)
+        assert any("执行命令：" in line for line in log_chunk.lines)
+
+        ingest_ids = harness.queued_jobs_of(TOOL_INGEST_TYPE)
+        assert len(ingest_ids) == 1
+        ingest_rec = harness.execute_existing(ingest_ids[0])
+        assert ingest_rec.summary is not None and ingest_rec.summary.outcome is JobOutcome.SUCCEEDED
+        _assert_single_ingested(harness, run_rec.job_id)
+    finally:
+        harness.close()
+
+
+def _assert_conflict_rename_and_cleanup(harness: _RunnerHarness, resumed_job_id: int) -> None:
+    """断言同名冲突保留暂存并标 conflict，改名入库后自动清理，且手动清理幂等。"""
+    conflict_job = harness.run_job(
+        TOOL_INGEST_TYPE,
+        {
+            "run_job_id": resumed_job_id,
+            "items": [{"relative_name": "task_b", "dataset_name": "task_a"}],
+            "target_dir": None,
+        },
+    )
+    assert conflict_job.summary is not None
+    assert conflict_job.summary.outcome is JobOutcome.SUCCEEDED_WITH_WARNINGS
+    after_conflict = read_run_state(harness.paths, resumed_job_id)
+    assert after_conflict is not None
+    assert any(item.status == "conflict" for item in after_conflict.items)
+
+    renamed_job = harness.run_job(
+        TOOL_INGEST_TYPE,
+        {
+            "run_job_id": resumed_job_id,
+            "items": [{"relative_name": "task_b", "dataset_name": "task_b_renamed"}],
+            "target_dir": None,
+        },
+    )
+    assert renamed_job.summary is not None and renamed_job.summary.outcome is JobOutcome.SUCCEEDED
+    assert (harness.nav_root / "按任务" / "task_b_renamed").is_dir()
+    after_renamed = read_run_state(harness.paths, resumed_job_id)
+    assert after_renamed is not None and after_renamed.staging_cleaned is True
+    assert not Path(after_renamed.staging_dir).exists()
+    assert not Path(after_renamed.scratch_dir).exists()
+
+    cleanup_job = harness.run_job(TOOL_CLEANUP_TYPE, {"run_job_id": resumed_job_id})
+    with session_scope(harness.engine, read_only=True) as session:
+        final_cleanup = find_job(session, cleanup_job.job_id)
+    assert final_cleanup.summary is not None
+    assert final_cleanup.summary.outcome is JobOutcome.SUCCEEDED
+
+
+def test_multi_subdir_partial_failure_resume_conflict_and_cleanup(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """验证契约：多子目录中途失败保留暂存、可部分入库、原地续跑复用目录、冲突改名入库及清理暂存。"""
+    script_body = """
+import sys
+from pathlib import Path
+out_dir = Path(sys.argv[1])
+scratch = Path(sys.argv[2])
+marker = scratch / "resumed.flag"
+if not marker.exists():
+    (out_dir / "task_a").mkdir(parents=True, exist_ok=True)
+    (out_dir / "task_a" / "ok.txt").write_text("a", encoding="utf-8")
+    marker.write_text("seen", encoding="utf-8")
+    print("task_a done, simulating failure", file=sys.stderr, flush=True)
+    raise SystemExit(2)
+(out_dir / "task_b").mkdir(parents=True, exist_ok=True)
+(out_dir / "task_b" / "ok.txt").write_text("b", encoding="utf-8")
+print("resumed and wrote task_b", flush=True)
+"""
+    manifest = """
+schema_version = 1
+id = "multi_demo"
+name = "多产物断点工具"
+version = "0.2.0"
+executable = "run.py"
+output_format = "lerobot"
+output_layout = "multi_subdir"
+
+[run]
+args = ["{output_dir}", "{scratch_dir}"]
+"""
+    _install_fake_tool(fake_nav.nav_root, "multi_demo", script_body, manifest)
+    harness = _RunnerHarness(tmp_path, fake_nav)
+    try:
+        raw_input = fake_nav.storage_roots[0].path / "multi_raw"
+        raw_input.mkdir(parents=True, exist_ok=True)
+        failed_run = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "multi_demo",
+                "input_path": str(raw_input),
+                "params": {},
+                "output_root": "platform_nas",
+                "target_dir": "batch",
+                "auto_ingest": False,
+            },
+        )
+        assert failed_run.summary is not None and failed_run.summary.outcome is JobOutcome.FAILED
+        state1 = read_run_state(harness.paths, failed_run.job_id)
+        assert state1 is not None and not state1.staging_cleaned
+        assert [item.relative_name for item in state1.items] == ["task_a"]
+
+        # 先把已完成的 task_a 入库；父运行失败时必须保留本机 scratch 断点目录供原地续跑。
+        ingest_a = harness.run_job(
+            TOOL_INGEST_TYPE,
+            {
+                "run_job_id": failed_run.job_id,
+                "items": [{"relative_name": "task_a", "dataset_name": None}],
+                "target_dir": None,
+            },
+        )
+        assert ingest_a.summary is not None and ingest_a.summary.outcome is JobOutcome.SUCCEEDED
+        assert (harness.writable_root / "batch" / "task_a" / "ok.txt").read_text() == "a"
+        state1_after = read_run_state(harness.paths, failed_run.job_id)
+        assert state1_after is not None and not state1_after.staging_cleaned
+        assert (Path(state1_after.scratch_dir) / "resumed.flag").is_file()
+
+        # 原地续跑复用同一 run_dir_id 与 scratch 断点，产出 task_b 后测试冲突、改名与清理。
+        resumed = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "multi_demo",
+                "input_path": str(raw_input),
+                "params": {},
+                "output_root": "platform_nas",
+                "target_dir": "batch",
+                "auto_ingest": False,
+                "resume_from_job_id": failed_run.job_id,
+            },
+        )
+        assert resumed.summary is not None and resumed.summary.outcome is JobOutcome.SUCCEEDED
+        resumed_state = read_run_state(harness.paths, resumed.job_id)
+        assert resumed_state is not None and resumed_state.run_dir_id == state1.run_dir_id
+        assert any(
+            item.relative_name == "task_b" and item.status == "pending"
+            for item in resumed_state.items
+        )
+        _assert_conflict_rename_and_cleanup(harness, resumed.job_id)
+    finally:
+        harness.close()

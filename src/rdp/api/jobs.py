@@ -23,6 +23,7 @@ from rdp.api.account_auth import AccountRequestContext, get_admin_context, get_a
 from rdp.api.job_schemas import (
     JobFilters,
     JobListResponse,
+    JobLogChunkResponse,
     JobLogResponse,
     JobResponse,
     SubmitJobPayload,
@@ -51,13 +52,15 @@ from rdp.jobs.downloads.preview import PreviewResult, read_download_preview
 from rdp.jobs.downloads.staging import ScanParameters, StagingSnapshot, read_staging_snapshot
 from rdp.jobs.errors import JobInputError
 from rdp.jobs.example import CountParameters
-from rdp.jobs.logs import read_log_tail
+from rdp.jobs.logs import LogChunk, LogTail, read_log_chunk, read_log_tail
 from rdp.jobs.outcome import JobOutcome
+from rdp.jobs.policy import JOB_LOG_TAIL_MAX_BYTES
 from rdp.jobs.registry import EXAMPLE_GPU_TYPE, EXAMPLE_NAVIGATION_TYPE, JobRegistry
 from rdp.jobs.resource_examples import GpuExampleParameters, NavigationExampleParameters
 from rdp.jobs.scheduling_service import SchedulingService
 from rdp.jobs.scheduling_types import SchedulingCatalog
 from rdp.jobs.service import JobRequest, JobService
+from rdp.jobs.tool_runner.parameters import TOOL_STREAM_JOB_TYPES
 from rdp.jobs.types import JobQuery, JobRecord, JobState
 from rdp.jobs.worker import heartbeat_online
 
@@ -783,6 +786,58 @@ def get_job_log(context: JobContext, job_id: str) -> JobLogResponse:
     if identity(context.account).account.role is Role.MEMBER:
         tail = member_log_tail(tail)
     return JobLogResponse(tail=tail)
+
+
+@router.get(
+    "/{job_id}/log-chunk",
+    response_model=JobLogChunkResponse,
+    operation_id="get_job_log_chunk",
+)
+def get_job_log_chunk(
+    context: JobContext,
+    job_id: str,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit_bytes: Annotated[int, Query(ge=1, le=JOB_LOG_TAIL_MAX_BYTES)] = JOB_LOG_TAIL_MAX_BYTES,
+) -> JobLogChunkResponse:
+    """按字节偏移增量读取作业日志分片，供页面实时流式展示工具输出（ADR 0013）。
+
+    Args:
+        context: 已认证作业上下文与可信状态目录。
+        job_id: 规范正整数作业编号文本。
+        offset: 上次读取返回的 next_offset，首次传 0。
+        limit_bytes: 单次最多读取字节数，1 至 JOB_LOG_TAIL_MAX_BYTES。
+
+    Returns:
+        HTTP 200，包含新增完整行、最新 next_offset 与 has_more；工具类作业完整返回 stdout/stderr。
+
+    Raises:
+        JobInputError: 编号非法（422）。
+        JobNotFoundError: 作业不存在（404）。
+        ExternalError: 日志文件读取故障（502）。
+
+    Side Effects:
+        无（只读状态目录日志文件有限字节段）。
+
+    Time Semantics:
+        单次同步本地读取；运行中前端按短间隔携带 next_offset 增量轮询。
+    """
+    record = context.service.get(_request(context), _identifier(job_id))
+    chunk = read_log_chunk(context.paths, record.log_path, offset=offset, limit_bytes=limit_bytes)
+    if (
+        identity(context.account).account.role is Role.MEMBER
+        and record.type_name not in TOOL_STREAM_JOB_TYPES
+        and chunk.status == "available"
+    ):
+        redacted = member_log_tail(LogTail("available", chunk.lines, False))
+        chunk = LogChunk(
+            chunk.status,
+            chunk.offset,
+            chunk.next_offset,
+            chunk.total_bytes,
+            redacted.lines,
+            chunk.has_more,
+        )
+    return JobLogChunkResponse(chunk=chunk)
 
 
 @worker_router.get("/status", response_model=WorkerStatusResponse, operation_id="get_worker_status")

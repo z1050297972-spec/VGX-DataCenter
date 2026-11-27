@@ -1,0 +1,119 @@
+/* 极简工具库与流式输出面板样式（ADR 0013），严格复用 --rdp-* 主题变量。 */
+.tools-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-5);
+  min-width: 0;
+}
+
+.tools-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-1);
+  min-width: 0;
+}
+
+.tools-title {
+  margin: 0;
+}
+
+.tools-layout {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  gap: var(--rdp-space-5);
+  align-items: start;
+  min-width: 0;
+}
+
+.tools-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.tools-item-btn {
+  display: grid;
+  gap: var(--rdp-space-2);
+  width: 100%;
+  text-align: left;
+  padding: var(--rdp-space-3) var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+  color: var(--rdp-text);
+  cursor: pointer;
+  transition:
+    border-color var(--rdp-transition),
+    background var(--rdp-transition);
+}
+
+.tools-item-btn:hover {
+  border-color: var(--rdp-accent-border-hover);
+  background: var(--rdp-hover);
+}
+
+.tools-item-active {
+  border-color: var(--rdp-accent);
+  background: var(--rdp-accent-soft);
+}
+
+.tools-item-meta {
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+}
+
+.tools-command-box {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-code);
+  line-height: var(--rdp-code-line-height);
+  background: var(--rdp-subtle);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  padding: var(--rdp-space-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+
+.tools-stream-panel {
+  display: grid;
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.tools-stream-log {
+  margin: 0;
+  padding: var(--rdp-space-4);
+  max-height: 540px;
+  min-height: 220px;
+  overflow: auto;
+  border-radius: var(--rdp-radius-control);
+  border: var(--rdp-line) solid var(--rdp-border);
+  background: var(--rdp-subtle);
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-code);
+  line-height: var(--rdp-code-line-height);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tools-log-stderr {
+  color: var(--rdp-accent);
+}
+
+.tools-run-section {
+  display: grid;
+  gap: var(--rdp-space-4);
+  min-width: 0;
+}
+
+.tools-name-input {
+  width: var(--rdp-width-origin-select);
+}
+
+@media (max-width: 860px) {
+  .tools-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

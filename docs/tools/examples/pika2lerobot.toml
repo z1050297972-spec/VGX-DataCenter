@@ -1,0 +1,65 @@
+# 样例清单：pika2lerobot（放到 /mnt/datasets/工具/pika2lerobot/rdp-tool.toml）
+schema_version = 1
+id = "pika2lerobot"
+name = "松灵 Pika (pika2lerobot)"
+version = "1.0.0"
+description = "将松灵双夹爪 Pika 原生 HDF5 与相机图片转换为 LeRobot v3.0"
+tool_dir = "."
+executable = "bin/pika2lerobot"
+requires_gpu = false
+allow_network = false
+timeout_s = 86400
+formats = ["pika_native"]
+robot_models = ["multi_pika"]
+output_format = "lerobot"
+output_layout = "single"
+
+[run]
+args = [
+  "--datasetDir", "{input_path}",
+  "--targetDir", "{output_dir}",
+  "--type", "multi_pika",
+  "--robotType", "multi_pika",
+  "--fps", "{param.fps}",
+  "--gripperField", "{param.gripper_field}",
+  "--actionMode", "{param.action_mode}",
+]
+
+[[params]]
+key = "fps"
+label = "帧率 (FPS)"
+kind = "int"
+default = 30
+required = true
+
+[[params]]
+key = "gripper_field"
+label = "夹爪字段"
+kind = "select"
+default = "encoderAngle"
+options = ["encoderAngle", "encoderDistance"]
+required = true
+
+[[params]]
+key = "action_mode"
+label = "动作模式"
+kind = "select"
+default = "same_step"
+options = ["same_step", "next_step"]
+required = true
+
+[[params]]
+key = "episodes"
+label = "指定集号（可选）"
+kind = "string"
+flag = "--episodes"
+required = false
+help = "逗号分隔的集号，如 0,7,14；留空表示全部"
+
+[[params]]
+key = "default_task"
+label = "默认任务描述"
+kind = "string"
+flag = "--defaultTask"
+required = false
+help = "留空使用工具默认值"

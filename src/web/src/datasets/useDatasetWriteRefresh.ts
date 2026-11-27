@@ -18,7 +18,9 @@ export function useDatasetWriteRefresh(job: Job | undefined): void {
   useEffect(() => {
     if (
       !job ||
-      !["nav_write_apply", "dataset_rescan", "dataset_sizing"].includes(job.type_name) ||
+      !["nav_write_apply", "dataset_rescan", "dataset_sizing", "tool_ingest"].includes(
+        job.type_name,
+      ) ||
       !isJobTerminal(job) ||
       refreshed.current === job.job_id
     )

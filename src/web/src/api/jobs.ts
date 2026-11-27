@@ -15,6 +15,8 @@ export type JobList = components["schemas"]["JobListResponse"];
 export type CountInput = components["schemas"]["CountParameters"];
 /** 日志尾部，明确区分 available/not_started/cleared。 */
 export type JobLog = components["schemas"]["JobLogResponse"];
+/** 按字节偏移增量读取的日志分片（ADR 0013）。 */
+export type JobLogChunk = components["schemas"]["JobLogChunkResponse"];
 /** 最近心跳及服务端在线判定。 */
 export type WorkerStatus = components["schemas"]["WorkerStatusResponse"];
 /** 单个作业请求，不接受客户端文件路径。 */
@@ -25,6 +27,8 @@ export interface JobCall extends AccountCall {
 
 /** 工单约 1 秒刷新，与后端写入节奏一致；单位毫秒。 */
 export const JOB_POLL_INTERVAL_MS = 1000;
+/** 工具流式日志的增量轮询间隔，单位毫秒（ADR 0013）。 */
+export const JOB_STREAM_POLL_INTERVAL_MS = 500;
 /** 请求上限 10 秒，沿用账号页面预算；超时不能证明服务器已回滚。 */
 export const JOB_REQUEST_TIMEOUT_MS = 10000;
 /** 离页即释放作业缓存，不在账号切换后复用旧身份内容；单位毫秒。 */
@@ -138,6 +142,29 @@ export function getJobLog(_input: JobCall): Promise<JobLog> {
   return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
     const response = await _input.client.GET("/api/jobs/{job_id}/log", {
       params: { path: { job_id: _input.jobId } },
+      signal,
+    });
+    return required(response.data);
+  });
+}
+
+/**
+ * 按字节偏移增量读取工具作业的流式输出分片。
+ * @param input - 账号客户端、作业编号、起始偏移及取消信号。
+ * @returns GET /api/jobs/{job_id}/log-chunk 的分片响应，含新增完整行与下一次 next_offset。
+ * @throws Error 权限、404、读取故障或取消交统一诊断。
+ * @sideEffects 一次只读 GET 请求，不加载整份日志文件。
+ * @timeSemantics 最多 JOB_REQUEST_TIMEOUT_MS，无自动重试。
+ */
+export function getJobLogChunk(
+  input: AccountCall<{ jobId: Job["job_id"]; offset: number }>,
+): Promise<JobLogChunk> {
+  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
+    const response = await input.client.GET("/api/jobs/{job_id}/log-chunk", {
+      params: {
+        path: { job_id: input.payload.jobId },
+        query: { offset: input.payload.offset },
+      },
       signal,
     });
     return required(response.data);

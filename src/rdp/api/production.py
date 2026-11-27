@@ -21,6 +21,7 @@ from rdp.api.lichtblick import configure_lichtblick
 from rdp.api.robot_profiles import configure_robot_profiles
 from rdp.api.shutdown import drain_error_reports
 from rdp.api.storage import configure_storage
+from rdp.api.tools import configure_tools
 from rdp.infra.config import StorageConfig, WebConfig
 from rdp.infra.diagnostics import ExternalError, InputError, render_diagnostic
 from rdp.infra.state import StatePaths
@@ -160,6 +161,7 @@ def start_web(runtime: WebRuntime, *, runner: UvicornRunner) -> int:
         configure_robot_profiles(app)
         configure_lichtblick(app, state_dir=runtime.paths.root)
         if runtime.nav_root is not None:
+            configure_tools(app, nav_root=runtime.nav_root)
             configure_datasets(
                 app,
                 DatasetBrowserService(

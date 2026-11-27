@@ -300,6 +300,7 @@ def production_registry(
     )
     from rdp.jobs.robot_connection.job import build_connection_definition
     from rdp.jobs.robot_connection.preview import build_preview_definitions
+    from rdp.jobs.tool_runner.jobs import ToolRunnerDependencies, build_tool_definitions
 
     registry = JobRegistry()
     registry.register(build_connection_definition(connection_dependencies))
@@ -404,6 +405,13 @@ def production_registry(
     registry.register(build_classification_remove_definition(nav_write_dependencies))
     registry.register(build_lineage_definition(nav_write_dependencies))
     registry.register(build_size_sync_definition(nav_write_dependencies))
+    tool_deps = (
+        ToolRunnerDependencies(nav_write_dependencies)
+        if nav_write_dependencies is not None
+        else None
+    )
+    for definition in build_tool_definitions(tool_deps):
+        registry.register(definition)
     return registry
 
 

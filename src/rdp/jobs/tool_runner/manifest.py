@@ -1,0 +1,660 @@
+"""工具自描述清单 `rdp-tool.toml` 的动态发现与命令组装（领域层，ADR 0012 / ADR 0013）。
+
+只读扫描 `<nav_root>/工具/<工具名>/rdp-tool.toml` 及外置目录 `<nav_root>/工具/_manifests/*.toml`，
+不修改任何工具文件、不校验硬编码指纹；TOML 解析直接使用标准库 tomllib，校验使用 Pydantic。
+"""
+
+import os
+import re
+import shlex
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, Self, cast
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from rdp.infra.diagnostics import (
+    Diagnostic,
+    DiagnosticCategory,
+    DiagnosticLevel,
+    DiagnosticObject,
+    InputError,
+)
+from rdp.jobs.datasets.catalog import FORMAT_DIRECTORIES
+from rdp.jobs.errors import JobInputError, JobNotFoundError
+
+# 导航层工具库目录名及清单约定，均位于非数据集目录 `工具/` 下（GLOSSARY.md、ADR 0013）。
+TOOLS_SUBDIR = "工具"
+EXTERNAL_MANIFESTS_DIR = "_manifests"
+MANIFEST_FILENAME = "rdp-tool.toml"
+# 单份清单上限 256 KiB，防止误读超大文件拖慢请求。
+MAX_MANIFEST_BYTES = 256 * 1024
+# 默认超时 24 小时，上限 7 天，覆盖大规模数据集（如 36 任务流式转换）。
+DEFAULT_TOOL_TIMEOUT_S = 86_400
+MAX_TOOL_TIMEOUT_S = 7 * 86_400
+
+TOOL_ID_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
+PARAM_KEY_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
+_PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
+_VALID_FORMATS = frozenset(item.format for item in FORMAT_DIRECTORIES)
+_FROZEN = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+type ParamValue = str | int | float | bool
+type ParamKind = Literal["string", "text", "select", "int", "float", "bool", "tokens"]
+
+
+class ToolParamSpec(BaseModel):
+    """清单中声明的一个用户可填参数，供前端动态渲染表单和后端校验。
+
+    Attributes:
+        key: 参数英文键，匹配 `[a-z][a-z0-9_]{0,63}`。
+        label: 前端展示的中文名称，1-64 字符。
+        kind: 参数类型：string/text/select/int/float/bool/tokens。
+        default: 默认值，类型需与 kind 相符；None 表示无默认值。
+        options: kind 为 select 时的候选字符串元组。
+        flag: 可选 CLI 选项名（如 `--episodes`、`--skip-depth`）；设值时由平台自动追加。
+        required: True 表示运行前必须提供非空值。
+        help: 可选参数说明文字。
+    """
+
+    model_config = _FROZEN
+    key: str = Field(pattern=PARAM_KEY_PATTERN)
+    label: str = Field(min_length=1, max_length=64)
+    kind: ParamKind = "string"
+    default: ParamValue | None = None
+    options: tuple[str, ...] = ()
+    flag: str | None = Field(default=None, min_length=1, max_length=64)
+    required: bool = False
+    help: str | None = Field(default=None, max_length=256)
+
+    @model_validator(mode="after")
+    def validate_spec(self) -> Self:
+        """核对 select 候选与 flag 合法性。
+
+        Args:
+            无。
+
+        Returns:
+            校验通过的参数定义。
+
+        Raises:
+            ValueError: select 缺候选、flag 含空白/NUL，或 default 与 kind 冲突。
+
+        Side Effects:
+            无。
+
+        Time Semantics:
+            清单解析期同步校验。
+        """
+        if self.kind == "select" and not self.options:
+            raise ValueError("select 参数必须提供非空 options")
+        if self.flag is not None and (any(ch.isspace() for ch in self.flag) or "\0" in self.flag):
+            raise ValueError("flag 不得包含空白或 NUL 字符")
+        if self.default is not None:
+            _validate_param_value(self, self.default)
+        return self
+
+
+class ToolCommandSpec(BaseModel):
+    """一条非 shell 的工具命令模板，由参数数组与可选超时组成。
+
+    Attributes:
+        args: 传给可执行文件的参数模板元组，不含可执行文件本身，至少 1 项。
+        timeout_s: 可选超时覆盖秒数，1 至 MAX_TOOL_TIMEOUT_S；None 沿用清单默认值。
+    """
+
+    model_config = _FROZEN
+    args: tuple[str, ...] = Field(min_length=1)
+    timeout_s: int | None = Field(default=None, ge=1, le=MAX_TOOL_TIMEOUT_S)
+
+
+class ToolManifest(BaseModel):
+    """单个工具的自描述清单（schema_version = 1，ADR 0013）。
+
+    Attributes:
+        schema_version: 固定为 1。
+        id: 稳定英文标识，匹配 TOOL_ID_PATTERN。
+        name: 前端展示名称，1-64 字符。
+        version: 说明性版本文字，只记录不阻断（ADR 0012）。
+        description: 一句话用途说明，最多 256 字符。
+        tool_dir: 工具目录（相对清单所在目录或绝对路径），默认 `.`。
+        executable: 可执行文件路径（相对 tool_dir 或绝对路径）。
+        requires_gpu: True 时自动从 worker 资源池申请 GPU 并注入 CUDA_VISIBLE_DEVICES。
+        allow_network: False（默认）时向子进程注入 HF_HUB_OFFLINE=1 等离线变量。
+        timeout_s: 运行超时秒数，默认 DEFAULT_TOOL_TIMEOUT_S。
+        formats: 适用输入格式提示元组（空表示不限）。
+        robot_models: 适用机器人型号提示元组（空表示不限）。
+        output_format: 产出数据集入库时使用的已登记格式键，默认 lerobot。
+        output_layout: 产物扫描布局：single（输出目录本身）或 multi_subdir（其下各子目录）。
+        preflight: 可选只读预检命令；省略时前端不显示预检按钮。
+        run: 必填执行命令模板。
+        resume: 可选原地续跑命令模板；省略时直接复用 run。
+        params: 参数表单与选项定义元组，键不可重复。
+    """
+
+    model_config = _FROZEN
+    schema_version: Literal[1] = 1
+    id: str = Field(pattern=TOOL_ID_PATTERN)
+    name: str = Field(min_length=1, max_length=64)
+    version: str = Field(default="unknown", min_length=1, max_length=64)
+    description: str = Field(default="", max_length=256)
+    tool_dir: str = Field(default=".", min_length=1, max_length=512)
+    executable: str = Field(min_length=1, max_length=512)
+    requires_gpu: bool = False
+    allow_network: bool = False
+    timeout_s: int = Field(default=DEFAULT_TOOL_TIMEOUT_S, ge=1, le=MAX_TOOL_TIMEOUT_S)
+    formats: tuple[str, ...] = ()
+    robot_models: tuple[str, ...] = ()
+    output_format: str = "lerobot"
+    output_layout: Literal["single", "multi_subdir"] = "single"
+    preflight: ToolCommandSpec | None = None
+    run: ToolCommandSpec
+    resume: ToolCommandSpec | None = None
+    params: tuple[ToolParamSpec, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_manifest(self) -> Self:
+        """核对参数键唯一性与输出格式已登记。
+
+        Args:
+            无。
+
+        Returns:
+            校验通过的不可变清单。
+
+        Raises:
+            ValueError: 参数键重复或 output_format 不在 FORMAT_DIRECTORIES 中。
+
+        Side Effects:
+            无。
+
+        Time Semantics:
+            清单解析期同步校验。
+        """
+        keys = [item.key for item in self.params]
+        if len(keys) != len(set(keys)):
+            raise ValueError("params 中存在重复的参数 key")
+        if self.output_format not in _VALID_FORMATS:
+            raise ValueError(f"output_format={self.output_format!r} 未在导航格式表中登记")
+        return self
+
+
+@dataclass(frozen=True)
+class DiscoveredTool:
+    """扫描到的一条工具清单快照，坏清单隔离报告而不阻断其他工具。
+
+    Attributes:
+        tool_id: 工具标识；无效清单时回退目录或文件名。
+        manifest_path: 清单文件绝对路径。
+        tool_dir: 解析后的工具目录绝对路径；清单无效时为 None。
+        executable_path: 解析后的可执行文件绝对路径；清单无效时为 None。
+        status: ready（可执行）、missing_executable（程序缺失/不可执行）、invalid（清单无效）。
+        error: 非 ready 时的中文原因说明；ready 时为 None。
+        manifest: 校验通过的 ToolManifest；invalid 时为 None。
+    """
+
+    tool_id: str
+    manifest_path: Path
+    tool_dir: Path | None
+    executable_path: Path | None
+    status: Literal["ready", "missing_executable", "invalid"]
+    error: str | None
+    manifest: ToolManifest | None
+
+
+@dataclass(frozen=True)
+class ToolContext:
+    """组装一次工具命令行 argv 所需的全部显式路径和参数值。
+
+    Attributes:
+        tool: 已就绪的 DiscoveredTool，manifest 与 executable_path 非空。
+        input_path: 原始数据目录或文件的绝对路径。
+        output_dir: 暂存输出目录绝对路径（预检时可传本机临时目录）。
+        scratch_dir: 本机高速临时目录绝对路径。
+        params: 经 normalize_params 校验过的参数值映射。
+    """
+
+    tool: DiscoveredTool
+    input_path: Path
+    output_dir: Path
+    scratch_dir: Path
+    params: Mapping[str, ParamValue]
+
+
+def tools_library_root(nav_root: Path) -> Path:
+    """返回导航层工具库目录 `<nav_root>/工具` 的绝对路径。
+
+    Args:
+        nav_root: 导航层根目录绝对路径。
+
+    Returns:
+        工具库目录绝对路径，不要求已存在。
+
+    Raises:
+        无。
+
+    Side Effects:
+        无（纯路径拼接）。
+
+    Time Semantics:
+        无。
+    """
+    return nav_root / TOOLS_SUBDIR
+
+
+def discover_tools(nav_root: Path) -> tuple[DiscoveredTool, ...]:
+    """动态只读扫描导航层工具库下的全部自描述清单。
+
+    Args:
+        nav_root: 导航层根目录绝对路径；`<nav_root>/工具` 不存在时返回空元组。
+
+    Returns:
+        按 tool_id 升序排列的 DiscoveredTool 元组；先扫 `<工具>/<名>/rdp-tool.toml`，
+        再扫 `<工具>/_manifests/*.toml`（若与目录内清单同 id，以目录内清单为准）。
+
+    Raises:
+        无（单份清单损坏只在该项标记 status="invalid"，不阻断其他工具）。
+
+    Side Effects:
+        无（只读目录与不超过 MAX_MANIFEST_BYTES 的清单文件，不修改工具目录，不校验指纹）。
+
+    Time Semantics:
+        每次调用现场扫描文件系统，新增或修改清单立即生效，无需重启服务。
+    """
+    library = tools_library_root(nav_root)
+    if not library.is_dir():
+        return ()
+    candidates = _collect_manifest_paths(library)
+    discovered: dict[str, DiscoveredTool] = {}
+    for manifest_path, fallback_id in candidates:
+        item = _load_one(manifest_path, fallback_id)
+        if item.tool_id not in discovered:
+            discovered[item.tool_id] = item
+    return tuple(discovered[key] for key in sorted(discovered))
+
+
+def find_tool(nav_root: Path, tool_id: str) -> DiscoveredTool:
+    """按 tool_id 动态查找一个已就绪的工具，不存在或不可用时抛出统一 InputError。
+
+    Args:
+        nav_root: 导航层根目录绝对路径。
+        tool_id: 目标工具标识字符串。
+
+    Returns:
+        status 为 ready 的 DiscoveredTool。
+
+    Raises:
+        InputError: 未找到该 tool_id、清单无效或可执行文件不可执行（404/400）。
+
+    Side Effects:
+        无（只读扫描工具库）。
+
+    Time Semantics:
+        现场读取磁盘清单，不依赖启动期缓存。
+    """
+    matched = next((item for item in discover_tools(nav_root) if item.tool_id == tool_id), None)
+    if matched is None:
+        failure = _tool_input_error(
+            "TOOL_NOT_FOUND",
+            f"工具库中未找到工具 {tool_id}",
+            expected="在 <导航层>/工具/<工具名>/rdp-tool.toml 或 _manifests/ 中提供清单",
+            tool_id=tool_id,
+            status_code=404,
+        )
+        raise failure
+    if matched.status != "ready" or matched.manifest is None or matched.executable_path is None:
+        failure = _tool_input_error(
+            "TOOL_UNAVAILABLE",
+            matched.error or "工具当前不可用",
+            expected="清单格式合法且可执行文件存在并具备执行权限",
+            tool_id=tool_id,
+            status_code=400,
+        )
+        raise failure
+    return matched
+
+
+def normalize_params(
+    manifest: ToolManifest, raw_params: Mapping[str, object]
+) -> dict[str, ParamValue]:
+    """依据清单 `[[params]]` 校验并补齐默认值，返回干净的参数映射。
+
+    Args:
+        manifest: 已校验的工具清单。
+        raw_params: 客户端提交的参数键值映射。
+
+    Returns:
+        仅含已声明参数键、类型严格的字典（省略未填且无默认值的可选参数）。
+
+    Raises:
+        InputError: 传入未知参数键、缺少必填项、值类型不符、不在候选内或含 NUL 字节。
+
+    Side Effects:
+        无（纯校验）。
+
+    Time Semantics:
+        同步纯函数。
+    """
+    specs = {spec.key: spec for spec in manifest.params}
+    unknown = sorted(set(raw_params) - set(specs))
+    if unknown:
+        failure = _tool_input_error(
+            "TOOL_PARAM_UNKNOWN",
+            f"存在未声明的工具参数：{', '.join(unknown)}",
+            expected="仅提交工具清单 params 中声明的参数键",
+            tool_id=manifest.id,
+            status_code=422,
+        )
+        raise failure
+    normalized: dict[str, ParamValue] = {}
+    for spec in manifest.params:
+        value = raw_params.get(spec.key, spec.default)
+        if value is None or (isinstance(value, str) and value == "" and not spec.required):
+            if spec.required:
+                failure = _tool_input_error(
+                    "TOOL_PARAM_REQUIRED",
+                    f"缺少必填参数：{spec.label}（{spec.key}）",
+                    expected="填写非空参数值",
+                    tool_id=manifest.id,
+                    status_code=422,
+                )
+                raise failure
+            continue
+        try:
+            normalized[spec.key] = _validate_param_value(spec, value)
+        except ValueError as error:
+            failure = _tool_input_error(
+                "TOOL_PARAM_INVALID",
+                f"参数 {spec.label}（{spec.key}）不合法：{error}",
+                expected="按清单声明的类型和候选范围填写",
+                tool_id=manifest.id,
+                status_code=422,
+            )
+            raise failure from error
+    return normalized
+
+
+def build_command_argv(
+    context: ToolContext, *, mode: Literal["preflight", "run", "resume"]
+) -> tuple[str, ...]:
+    """把清单命令模板与显式路径/参数组装为非 shell 的绝对 argv 元组。
+
+    Args:
+        context: 包含就绪工具、输入路径、暂存输出目录、临时目录及已校验参数的上下文。
+        mode: preflight（只读预检）、run（首次运行）或 resume（原地续跑，无专用段时复用 run）。
+
+    Returns:
+        以可执行文件绝对路径开头的非空 argv 字符串元组；所有项不含 NUL 字节。
+
+    Raises:
+        InputError: 请求 preflight 但清单未配置、引用未提供参数或占位符非法。
+
+    Side Effects:
+        无（纯函数，不访问文件系统或执行子进程）。
+
+    Time Semantics:
+        同步纯函数。
+    """
+    manifest = context.tool.manifest
+    executable = context.tool.executable_path
+    tool_dir = context.tool.tool_dir
+    if manifest is None or executable is None or tool_dir is None:
+        failure = _tool_input_error(
+            "TOOL_UNAVAILABLE",
+            "工具未处于可用状态",
+            expected="status 为 ready 的工具清单",
+            tool_id=context.tool.tool_id,
+            status_code=400,
+        )
+        raise failure
+    spec = _select_command_spec(manifest, mode)
+    variables = _template_variables(context, tool_dir)
+    used_params: set[str] = set()
+    argv: list[str] = [str(executable)]
+    for token in spec.args:
+        argv.extend(_expand_token(token, variables, manifest, used_params))
+    if mode != "preflight":
+        _append_flag_params(argv, manifest, context.params, used_params)
+    return tuple(argv)
+
+
+def _collect_manifest_paths(library: Path) -> list[tuple[Path, str]]:
+    """枚举工具目录内置清单与 _manifests 外置清单，跳过软链接与隐藏项。"""
+    results: list[tuple[Path, str]] = []
+    try:
+        entries = sorted(library.iterdir(), key=lambda item: item.name)
+    except OSError:
+        return results
+    for entry in entries:
+        if entry.name.startswith(".") or entry.name == EXTERNAL_MANIFESTS_DIR:
+            continue
+        if entry.is_dir():
+            candidate = entry / MANIFEST_FILENAME
+            if candidate.is_file():
+                results.append((candidate, entry.name))
+    external_dir = library / EXTERNAL_MANIFESTS_DIR
+    if external_dir.is_dir():
+        try:
+            ext_entries = sorted(external_dir.iterdir(), key=lambda item: item.name)
+        except OSError:
+            ext_entries = []
+        for entry in ext_entries:
+            if entry.suffix == ".toml" and entry.is_file():
+                results.append((entry, entry.stem))
+    return results
+
+
+def _load_one(manifest_path: Path, fallback_id: str) -> DiscoveredTool:
+    """只读解析单份清单并探测可执行文件是否存在且可执行。"""
+    try:
+        raw = manifest_path.read_bytes()
+        if len(raw) > MAX_MANIFEST_BYTES:
+            return _invalid_tool(fallback_id, manifest_path, "清单文件超过 256 KiB 大小上限")
+        loaded = tomllib.loads(raw.decode("utf-8"))
+        manifest = ToolManifest.model_validate(loaded)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValidationError) as error:
+        return _invalid_tool(fallback_id, manifest_path, f"清单解析失败：{error}")
+    base_dir = manifest_path.parent
+    raw_dir = Path(manifest.tool_dir)
+    tool_dir = raw_dir if raw_dir.is_absolute() else (base_dir / raw_dir).resolve()
+    raw_exec = Path(manifest.executable)
+    exec_path = raw_exec if raw_exec.is_absolute() else (tool_dir / raw_exec).resolve()
+    if not tool_dir.is_dir():
+        return DiscoveredTool(
+            manifest.id,
+            manifest_path,
+            tool_dir,
+            exec_path,
+            "missing_executable",
+            f"工具目录不存在：{tool_dir}",
+            manifest,
+        )
+    if not exec_path.is_file() or not os.access(exec_path, os.X_OK):
+        return DiscoveredTool(
+            manifest.id,
+            manifest_path,
+            tool_dir,
+            exec_path,
+            "missing_executable",
+            f"可执行文件不存在或无执行权限：{exec_path}",
+            manifest,
+        )
+    return DiscoveredTool(manifest.id, manifest_path, tool_dir, exec_path, "ready", None, manifest)
+
+
+def _invalid_tool(tool_id: str, manifest_path: Path, reason: str) -> DiscoveredTool:
+    """构造单份坏清单的隔离结果。"""
+    return DiscoveredTool(tool_id, manifest_path, None, None, "invalid", reason, None)
+
+
+def _validate_param_value(spec: ToolParamSpec, value: object) -> ParamValue:
+    """严格校验单个参数值，拒绝 bool 混充 int/float 及 NUL 字节。"""
+    if spec.kind in {"bool", "int", "float"}:
+        return _validate_scalar_param(spec.kind, value)
+    return _validate_text_param(spec, value)
+
+
+def _validate_scalar_param(kind: ParamKind, value: object) -> bool | int | float:
+    """校验布尔与数值类参数。"""
+    if kind == "bool":
+        if type(value) is not bool:
+            raise ValueError("须为布尔值")
+        return value
+    if kind == "int":
+        if type(value) is not int:
+            raise ValueError("须为整数")
+        return value
+    if type(value) is bool or not isinstance(value, (int, float)):
+        raise ValueError("须为数值")
+    return float(value)
+
+
+def _validate_text_param(spec: ToolParamSpec, value: object) -> str:
+    """校验文本、候选与 tokens 类参数。"""
+    if not isinstance(value, str) or "\0" in value:
+        raise ValueError("须为不含 NUL 字符的文本")
+    if spec.required and not value.strip():
+        raise ValueError("不能为空白")
+    if spec.kind == "select" and value not in spec.options:
+        raise ValueError(f"须为以下候选之一：{', '.join(spec.options)}")
+    if spec.kind == "tokens" and spec.required and not shlex.split(value):
+        raise ValueError("至少需要填写一个条目")
+    return value
+
+
+def _select_command_spec(
+    manifest: ToolManifest, mode: Literal["preflight", "run", "resume"]
+) -> ToolCommandSpec:
+    """根据运行模式选取对应命令段，resume 缺省时直接复用 run。"""
+    if mode == "preflight":
+        if manifest.preflight is None:
+            raise _tool_input_error(
+                "TOOL_PREFLIGHT_UNSUPPORTED",
+                "该工具未声明只读预检命令",
+                expected="在 rdp-tool.toml 中配置 [preflight] 段，或直接执行运行",
+                tool_id=manifest.id,
+                status_code=400,
+            )
+        return manifest.preflight
+    if mode == "resume" and manifest.resume is not None:
+        return manifest.resume
+    return manifest.run
+
+
+def _template_variables(context: ToolContext, tool_dir: Path) -> dict[str, str]:
+    """构造命令模板可用的固定变量映射。"""
+    values: dict[str, str] = {
+        "tool_dir": str(tool_dir),
+        "input_path": str(context.input_path),
+        "output_dir": str(context.output_dir),
+        "scratch_dir": str(context.scratch_dir),
+    }
+    for key, val in context.params.items():
+        values[f"param.{key}"] = str(val)
+    return values
+
+
+def _expand_token(
+    token: str,
+    variables: Mapping[str, str],
+    manifest: ToolManifest,
+    used_params: set[str],
+) -> list[str]:
+    """展开单个模板参数；若整项指向 tokens 类型参数则拆分为多个独立 argv 项。"""
+    specs = {item.key: item for item in manifest.params}
+    exact = _PLACEHOLDER_RE.fullmatch(token)
+    if exact and exact.group(1).startswith("param."):
+        key = exact.group(1).removeprefix("param.")
+        if key in specs and specs[key].kind == "tokens":
+            raw = variables.get(f"param.{key}")
+            if raw is None:
+                raise _missing_placeholder(manifest.id, exact.group(1))
+            used_params.add(key)
+            return shlex.split(raw)
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name not in variables:
+            raise _missing_placeholder(manifest.id, name)
+        if name.startswith("param."):
+            used_params.add(name.removeprefix("param."))
+        return variables[name]
+
+    rendered = _PLACEHOLDER_RE.sub(replace, token)
+    if "\0" in rendered:
+        raise _tool_input_error(
+            "TOOL_ARGV_INVALID",
+            "展开后的命令行包含非法 NUL 字节",
+            expected="参数不含控制字符",
+            tool_id=manifest.id,
+            status_code=422,
+        )
+    return [rendered]
+
+
+def _append_flag_params(
+    argv: list[str],
+    manifest: ToolManifest,
+    params: Mapping[str, ParamValue],
+    used_params: set[str],
+) -> None:
+    """把带有 flag 且未在模板位置显式引用的已填参数追加到 argv 尾部。"""
+    for spec in manifest.params:
+        if spec.flag is None or spec.key in used_params or spec.key not in params:
+            continue
+        value = params[spec.key]
+        if spec.kind == "bool":
+            if value is True:
+                argv.append(spec.flag)
+            continue
+        if spec.kind == "tokens":
+            tokens = shlex.split(cast(str, value))
+            if tokens:
+                argv.append(spec.flag)
+                argv.extend(tokens)
+            continue
+        text = str(value)
+        if text:
+            argv.extend((spec.flag, text))
+
+
+def _missing_placeholder(tool_id: str, placeholder: str) -> InputError:
+    """构造占位符缺失诊断。"""
+    return _tool_input_error(
+        "TOOL_PLACEHOLDER_MISSING",
+        f"命令模板引用了未提供的变量 {{{placeholder}}}",
+        expected="填写对应必填参数或修正 rdp-tool.toml 命令模板",
+        tool_id=tool_id,
+        status_code=422,
+    )
+
+
+def _tool_input_error(
+    rule: str,
+    actual: str,
+    *,
+    expected: str,
+    tool_id: str,
+    status_code: int,
+) -> InputError:
+    """构造工具清单与参数相关的统一五段输入诊断。"""
+    diagnostics = (
+        Diagnostic(
+            level=DiagnosticLevel.ERROR,
+            category=DiagnosticCategory.INPUT,
+            stage="工具清单",
+            source="平台",
+            objects=(DiagnosticObject(key="tool_id", value=tool_id),),
+            rule=rule,
+            actual=actual,
+            expected=expected,
+            consequence="本次工具请求被拒绝，未启动外部进程",
+            next_step="检查工具清单 rdp-tool.toml 或表单参数后重试",
+        ),
+    )
+    if status_code == 404:
+        return JobNotFoundError(diagnostics)
+    if status_code == 422:
+        return JobInputError(diagnostics)
+    return InputError(diagnostics)

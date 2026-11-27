@@ -1,0 +1,62 @@
+# 样例清单：agibot2lerobot（放到 /mnt/datasets/工具/agibot2lerobot/rdp-tool.toml）
+schema_version = 1
+id = "agibot2lerobot"
+name = "AgiBot World Alpha (agibot2lerobot)"
+version = "0.4.0"
+description = "AgiBot World Alpha 原生归档逐集流式转换与三层静止帧清洗（支持断点续跑）"
+tool_dir = "."
+executable = "bin/agibot2lerobot"
+requires_gpu = false
+allow_network = false
+timeout_s = 259200
+formats = ["archives"]
+robot_models = ["AgiBot G1"]
+output_format = "lerobot"
+output_layout = "multi_subdir"
+
+[preflight]
+args = ["inspect", "--raw-root", "{input_path}"]
+timeout_s = 3600
+
+[run]
+args = [
+  "stream",
+  "--raw-root", "{input_path}",
+  "--work-root", "{scratch_dir}",
+  "--publish-root", "{output_dir}",
+  "--format", "{param.format}",
+]
+
+[[params]]
+key = "task_ids"
+label = "任务 ID 列表"
+kind = "tokens"
+flag = "--task-id"
+default = "all"
+required = true
+help = "填写 all 表示全部任务，或用空格分隔多个任务 ID（如 365 368）"
+
+[[params]]
+key = "format"
+label = "输出格式版本"
+kind = "select"
+default = "v2.1"
+options = ["v2.1", "v3.0"]
+required = true
+
+[[params]]
+key = "workers"
+label = "并发编码数"
+kind = "int"
+flag = "--workers"
+default = 4
+required = false
+help = "编码 worker 并发数"
+
+[[params]]
+key = "skip_depth"
+label = "跳过深度图（仅保留 RGB）"
+kind = "bool"
+flag = "--skip-depth"
+default = true
+required = false

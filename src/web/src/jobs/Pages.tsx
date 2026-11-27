@@ -2,6 +2,8 @@ import "./jobs.css";
 // 作业页面契约（08）：Ant Design 与统一 DiagnosticCard；不直接 fetch、不计算后端结果。
 import { DownloadDetail } from "./DownloadDetail";
 import { IngestDownload } from "../downloads/Ingest";
+import { ToolRunPanel } from "../tools/ToolRunPanel";
+import { ToolStreamLog } from "../tools/ToolStreamLog";
 import { useState, type ReactElement } from "react";
 import {
   Alert,
@@ -119,9 +121,7 @@ export function JobDetailPage(): ReactElement {
           <IngestDownload job={job} />
         </>
       )}
-      <Card title="作业日志">
-        <JobLogPanel job={job} />
-      </Card>
+      <JobLogSection job={job} />
       <Card title="诊断" className="jobs-diagnostics">
         <JobDiagnosticCard job={job} />
       </Card>
@@ -131,6 +131,23 @@ export function JobDetailPage(): ReactElement {
 
 // 保持已有组件导出路径；应用外壳直接引用独立模块，以便作业页按路由拆包。
 export { WorkerStatusBanner } from "./WorkerStatusBanner";
+
+function isToolStreamJob(typeName: string): boolean {
+  return typeName === "tool_preflight" || typeName === "tool_run" || typeName === "tool_run_gpu";
+}
+
+function JobLogSection({ job }: { job: Job }): ReactElement {
+  const showToolPanel = job.type_name === "tool_run" || job.type_name === "tool_run_gpu";
+  const streaming = isToolStreamJob(job.type_name);
+  return (
+    <>
+      {showToolPanel && <ToolRunPanel job={job} />}
+      <Card title={streaming ? "实时工具输出" : "作业日志"}>
+        {streaming ? <ToolStreamLog job={job} /> : <JobLogPanel job={job} />}
+      </Card>
+    </>
+  );
+}
 
 function JobFilters({ search }: { search: JobSearch }): ReactElement {
   const [state, setState] = useState<JobSearch["state"]>(search.state);

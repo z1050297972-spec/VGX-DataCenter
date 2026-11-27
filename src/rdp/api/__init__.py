@@ -49,6 +49,7 @@ from rdp.api.navigation_writes import router as navigation_writes_router
 from rdp.api.preview import router as preview_router
 from rdp.api.robot_profiles import router as robot_profiles_router
 from rdp.api.storage import router as storage_router
+from rdp.api.tools import router as tools_router
 from rdp.api.version import configure_version
 from rdp.infra.db.records import ErrorRecord
 from rdp.infra.logging import log_context
@@ -161,6 +162,7 @@ def _install_job_and_monitoring_routes(app: FastAPI) -> None:
     app.include_router(robot_profiles_router)
     app.include_router(lichtblick_router)
     app.include_router(preview_router)
+    app.include_router(tools_router)
 
 
 def create_app(

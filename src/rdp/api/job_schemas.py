@@ -5,7 +5,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue
 from rdp.api.account_schemas import AccountId
 from rdp.api.audit_schemas import HistoricalActorResponse
 from rdp.infra.diagnostics import DiagnosticGroup
-from rdp.jobs.logs import LogTail
+from rdp.jobs.logs import LogChunk, LogTail
 from rdp.jobs.policy import (
     JOB_CURSOR_MAX_CHARS,
     JOB_DISPLAY_NAME_MAX_CHARS,
@@ -133,3 +133,9 @@ class JobLogResponse(JobPayload):
     """日志尾部状态；cleared 明确提示已清除，未开始不是服务端错误。"""
 
     tail: LogTail
+
+
+class JobLogChunkResponse(JobPayload):
+    """按字节偏移增量读取的流式日志分片响应（ADR 0013）。"""
+
+    chunk: LogChunk

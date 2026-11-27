@@ -3636,6 +3636,20 @@
         "title": "JobListResponse",
         "type": "object"
       },
+      "JobLogChunkResponse": {
+        "additionalProperties": false,
+        "description": "按字节偏移增量读取的流式日志分片响应（ADR 0013）。",
+        "properties": {
+          "chunk": {
+            "$ref": "#/components/schemas/LogChunk"
+          }
+        },
+        "required": [
+          "chunk"
+        ],
+        "title": "JobLogChunkResponse",
+        "type": "object"
+      },
       "JobLogResponse": {
         "additionalProperties": false,
         "description": "日志尾部状态；cleared 明确提示已清除，未开始不是服务端错误。",
@@ -4507,6 +4521,54 @@
         "title": "ListedChange",
         "type": "object"
       },
+      "LogChunk": {
+        "additionalProperties": false,
+        "description": "按字节偏移增量读取的日志分片，供前端实时流式展示工具输出（ADR 0013）。\n\nAttributes:\n    status: available、not_started、cleared；分别为已读取、未开始、日志已清除。\n    offset: 本次实际读取起始字节偏移，非负整数。\n    next_offset: 本次完整行之后的下一字节偏移，供下一次增量请求传入。\n    total_bytes: 当前日志文件总字节数，非负整数。\n    lines: 本分片内的完整输出行，时间顺序；非 available 为空。\n    has_more: 是否仍有未读的后续字节（next_offset < total_bytes）。",
+        "properties": {
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "next_offset": {
+            "title": "Next Offset",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "not_started",
+              "cleared"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "total_bytes": {
+            "title": "Total Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "offset",
+          "next_offset",
+          "total_bytes",
+          "lines",
+          "has_more"
+        ],
+        "title": "LogChunk",
+        "type": "object"
+      },
       "LogTail": {
         "additionalProperties": false,
         "description": "日志尾部结果，缺失与读取故障分开表达。\n\nAttributes:\n    status: available、not_started、cleared；分别为已读取、未开始、日志已清除。\n    lines: 最后至多 JOB_LOG_TAIL_LINES 行，时间顺序；非 available 为空。\n    truncated: 超出 JOB_LOG_TAIL_MAX_BYTES 或行数时 True；不把首个半行冒充完整行。",
@@ -5359,6 +5421,34 @@
         ],
         "title": "PanelSeverity",
         "type": "string"
+      },
+      "ParamKind": {
+        "enum": [
+          "string",
+          "text",
+          "select",
+          "int",
+          "float",
+          "bool",
+          "tokens"
+        ],
+        "type": "string"
+      },
+      "ParamValue": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          }
+        ]
       },
       "ParquetCell": {
         "description": "有界显示文本；truncated明确表示原值尚有未展示内容。",
@@ -6933,6 +7023,83 @@
         "title": "SshPublicKey",
         "type": "object"
       },
+      "StagedItem": {
+        "additionalProperties": false,
+        "description": "暂存输出目录中发现的一个待入库或已入库产物。\n\nAttributes:\n    relative_name: 相对暂存输出目录的名字（单数据集为 `.`，多子目录为子目录名）。\n    suggested_name: 默认入库数据集名。\n    status: pending（待入库）、ingested（已入库）、conflict（重名冲突）、failed（入库失败）。\n    dataset_id: 已入库后的永久数据集编号，未入库为 None。\n    entry_path: 已入库后的按任务入口相对路径（如 `按任务/xxx`），未入库为 None。\n    target_path: 移入正式区后的绝对路径，未入库为 None。\n    error: conflict 或 failed 时的中文原因说明。",
+        "properties": {
+          "dataset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Id"
+          },
+          "entry_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry Path"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "relative_name": {
+            "minLength": 1,
+            "title": "Relative Name",
+            "type": "string"
+          },
+          "status": {
+            "default": "pending",
+            "enum": [
+              "pending",
+              "ingested",
+              "conflict",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "suggested_name": {
+            "minLength": 1,
+            "title": "Suggested Name",
+            "type": "string"
+          },
+          "target_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Path"
+          }
+        },
+        "required": [
+          "relative_name",
+          "suggested_name"
+        ],
+        "title": "StagedItem",
+        "type": "object"
+      },
       "StagingEntry": {
         "description": "一个不含绝对路径的暂存目录观察。",
         "properties": {
@@ -7152,6 +7319,177 @@
         "title": "SubmitJobPayload",
         "type": "object"
       },
+      "SubmitToolIngestPayload": {
+        "additionalProperties": false,
+        "description": "手动触发工具暂存产物入库的请求体。\n\nAttributes:\n    items: 指定要入库（并可改名）的条目元组；留空表示全部未入库条目。\n    target_dir: 可选覆盖正式入库相对目录。",
+        "properties": {
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ToolIngestItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "target_dir": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Dir"
+          }
+        },
+        "title": "SubmitToolIngestPayload",
+        "type": "object"
+      },
+      "SubmitToolPreflightPayload": {
+        "additionalProperties": false,
+        "description": "提交只读工具预检作业的请求体。\n\nAttributes:\n    dataset_id: 可选输入数据集编号，与 input_path 二选一。\n    link_name: 可选数据集内链接名。\n    input_path: 可选存储根内绝对路径，与 dataset_id 二选一。\n    params: 工具参数键值映射。",
+        "properties": {
+          "dataset_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^/\\\\\\s\\x00]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Id"
+          },
+          "input_path": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "pattern": "^/[^\\x00]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Path"
+          },
+          "link_name": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link Name"
+          },
+          "params": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ParamValue"
+            },
+            "title": "Params",
+            "type": "object"
+          }
+        },
+        "title": "SubmitToolPreflightPayload",
+        "type": "object"
+      },
+      "SubmitToolRunPayload": {
+        "additionalProperties": false,
+        "description": "提交工具运行作业的请求体。\n\nAttributes:\n    dataset_id: 可选输入数据集编号，与 input_path 二选一。\n    link_name: 可选数据集内链接名。\n    input_path: 可选存储根内绝对路径，与 dataset_id 二选一。\n    params: 工具参数键值映射。\n    output_root: 已登记可写存储根名称。\n    target_dir: 正式入库相对目录，默认 `转换`。\n    dataset_name: 单数据集工具可选指定数据集名。\n    auto_ingest: 退出码为 0 时是否自动提交入库作业，默认 True。",
+        "properties": {
+          "auto_ingest": {
+            "default": true,
+            "title": "Auto Ingest",
+            "type": "boolean"
+          },
+          "dataset_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^/\\\\\\s\\x00]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Id"
+          },
+          "dataset_name": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Name"
+          },
+          "input_path": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "pattern": "^/[^\\x00]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Path"
+          },
+          "link_name": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link Name"
+          },
+          "output_root": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "title": "Output Root",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ParamValue"
+            },
+            "title": "Params",
+            "type": "object"
+          },
+          "target_dir": {
+            "default": "转换",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Target Dir",
+            "type": "string"
+          }
+        },
+        "required": [
+          "output_root"
+        ],
+        "title": "SubmitToolRunPayload",
+        "type": "object"
+      },
       "TokenInput": {
         "additionalProperties": false,
         "description": "密钥仅存在于请求内存，不进入作业参数或模型 repr。",
@@ -7181,6 +7519,453 @@
           "configured"
         ],
         "title": "TokenState",
+        "type": "object"
+      },
+      "ToolIngestItem": {
+        "additionalProperties": false,
+        "description": "手动/部分入库时选中并可选改名的一项暂存产物。\n\nAttributes:\n    relative_name: 暂存输出目录中的条目名（单数据集固定 `.`，多子目录为子目录名）。\n    dataset_name: 可选目标数据集名覆盖（用于解决重名冲突）；None 使用建议名。",
+        "properties": {
+          "dataset_name": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Name"
+          },
+          "relative_name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Relative Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "relative_name"
+        ],
+        "title": "ToolIngestItem",
+        "type": "object"
+      },
+      "ToolListResponse": {
+        "additionalProperties": false,
+        "description": "工具库动态扫描响应。\n\nAttributes:\n    tools_dir: 扫描的导航层工具库目录绝对路径。\n    items: 按 tool_id 升序排列的工具摘要元组。",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ToolSummaryResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "tools_dir": {
+            "title": "Tools Dir",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tools_dir",
+          "items"
+        ],
+        "title": "ToolListResponse",
+        "type": "object"
+      },
+      "ToolParamResponse": {
+        "additionalProperties": false,
+        "description": "前端动态表单使用的单条工具参数定义。\n\nAttributes:\n    key: 参数稳定键。\n    label: 中文展示名。\n    kind: 参数控件类型。\n    default: 默认值，可为 None。\n    options: select 候选列表。\n    flag: CLI 标志名（说明用途）。\n    required: 是否必填。\n    help: 参数帮助说明。",
+        "properties": {
+          "default": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParamValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "flag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flag"
+          },
+          "help": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Help"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ParamKind"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "options": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "required": {
+            "default": false,
+            "title": "Required",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "kind"
+        ],
+        "title": "ToolParamResponse",
+        "type": "object"
+      },
+      "ToolRunDetailResponse": {
+        "additionalProperties": false,
+        "description": "工具运行作业的轻量产物与控制状态响应。\n\nAttributes:\n    job_id: 作业编号文本。\n    state: 轻量元数据快照；作业尚未开始执行时为 None。",
+        "properties": {
+          "job_id": {
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]{0,18}$",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolRunState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "job_id"
+        ],
+        "title": "ToolRunDetailResponse",
+        "type": "object"
+      },
+      "ToolRunState": {
+        "additionalProperties": false,
+        "description": "一次工具运行作业的轻量持久化状态，供 /jobs/{id} 展示命令、入库与续跑入口。\n\nAttributes:\n    job_id: 本次工具运行作业编号。\n    run_dir_id: 暂存与本机临时目录的稳定目录编号（续跑时沿用首次运行的编号）。\n    tool: 运行时自动记录的工具溯源信息。\n    argv: 实际传给子进程的完整参数数组。\n    command_line: 可直接复制到终端复现的 shell 安全命令字符串。\n    input_dataset_id: 输入数据集编号（来自路径输入时为 None）。\n    input_source_id: 输入数据块编号（可定位时记录，否则 None）。\n    input_path: 实际传给工具的输入绝对路径。\n    output_root: 可写存储根名称。\n    target_dir: 正式入库相对目录。\n    output_format: 登记的产物格式键。\n    output_layout: single 或 multi_subdir。\n    staging_dir: 暂存根目录绝对路径（其下 `out/` 传给工具）。\n    scratch_dir: 本机高速临时目录绝对路径。\n    staging_cleaned: 暂存与临时目录是否已被清理。\n    items: 发现的暂存/已入库产物列表。\n    updated_at: 最近一次写入状态的 UTC ISO 时刻文本。",
+        "properties": {
+          "argv": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Argv",
+            "type": "array"
+          },
+          "command_line": {
+            "title": "Command Line",
+            "type": "string"
+          },
+          "input_dataset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Dataset Id"
+          },
+          "input_path": {
+            "title": "Input Path",
+            "type": "string"
+          },
+          "input_source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Source Id"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/StagedItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "job_id": {
+            "minimum": 1.0,
+            "title": "Job Id",
+            "type": "integer"
+          },
+          "output_format": {
+            "title": "Output Format",
+            "type": "string"
+          },
+          "output_layout": {
+            "enum": [
+              "single",
+              "multi_subdir"
+            ],
+            "title": "Output Layout",
+            "type": "string"
+          },
+          "output_root": {
+            "title": "Output Root",
+            "type": "string"
+          },
+          "run_dir_id": {
+            "minLength": 1,
+            "title": "Run Dir Id",
+            "type": "string"
+          },
+          "scratch_dir": {
+            "title": "Scratch Dir",
+            "type": "string"
+          },
+          "staging_cleaned": {
+            "default": false,
+            "title": "Staging Cleaned",
+            "type": "boolean"
+          },
+          "staging_dir": {
+            "title": "Staging Dir",
+            "type": "string"
+          },
+          "target_dir": {
+            "title": "Target Dir",
+            "type": "string"
+          },
+          "tool": {
+            "$ref": "#/components/schemas/ToolTrace"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "run_dir_id",
+          "tool",
+          "argv",
+          "command_line",
+          "input_path",
+          "output_root",
+          "target_dir",
+          "output_format",
+          "output_layout",
+          "staging_dir",
+          "scratch_dir",
+          "updated_at"
+        ],
+        "title": "ToolRunState",
+        "type": "object"
+      },
+      "ToolSummaryResponse": {
+        "additionalProperties": false,
+        "description": "动态扫描得到的一条工具清单摘要。\n\nAttributes:\n    tool_id: 稳定工具标识。\n    name: 展示名。\n    version: 说明性版本（只记录不阻断）。\n    description: 简短说明。\n    status: ready / missing_executable / invalid。\n    error: 非 ready 时的中文原因。\n    manifest_path: 清单文件路径。\n    executable_path: 可执行文件路径（无效清单为 None）。\n    requires_gpu: 是否需要分配 GPU。\n    allow_network: 是否允许联网。\n    timeout_s: 超时秒数。\n    formats: 适用输入格式提示。\n    robot_models: 适用机器人型号提示。\n    output_format: 产物登记格式。\n    output_layout: single 或 multi_subdir。\n    has_preflight: 是否声明了只读预检命令。\n    params: 参数表单定义元组。",
+        "properties": {
+          "allow_network": {
+            "default": false,
+            "title": "Allow Network",
+            "type": "boolean"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "executable_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executable Path"
+          },
+          "formats": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Formats",
+            "type": "array"
+          },
+          "has_preflight": {
+            "default": false,
+            "title": "Has Preflight",
+            "type": "boolean"
+          },
+          "manifest_path": {
+            "title": "Manifest Path",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "output_format": {
+            "default": "lerobot",
+            "title": "Output Format",
+            "type": "string"
+          },
+          "output_layout": {
+            "default": "single",
+            "enum": [
+              "single",
+              "multi_subdir"
+            ],
+            "title": "Output Layout",
+            "type": "string"
+          },
+          "params": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ToolParamResponse"
+            },
+            "title": "Params",
+            "type": "array"
+          },
+          "requires_gpu": {
+            "default": false,
+            "title": "Requires Gpu",
+            "type": "boolean"
+          },
+          "robot_models": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Robot Models",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "missing_executable",
+              "invalid"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "timeout_s": {
+            "default": 86400,
+            "title": "Timeout S",
+            "type": "integer"
+          },
+          "tool_id": {
+            "title": "Tool Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool_id",
+          "name",
+          "version",
+          "description",
+          "status",
+          "manifest_path"
+        ],
+        "title": "ToolSummaryResponse",
+        "type": "object"
+      },
+      "ToolTrace": {
+        "additionalProperties": false,
+        "description": "作业启动时自动采集的工具溯源记录（只记录、不阻断，ADR 0012）。\n\nAttributes:\n    tool_id: 清单工具标识。\n    name: 工具展示名。\n    version: 清单声明的版本文字。\n    executable: 实际执行的可执行文件绝对路径。\n    git_commit: 若工具目录是 Git 仓库则记录 HEAD 提交号，否则为 None。\n    executable_sha256: 可执行文件的实际 SHA-256（小写十六进制），读取失败为 None。",
+        "properties": {
+          "executable": {
+            "minLength": 1,
+            "title": "Executable",
+            "type": "string"
+          },
+          "executable_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executable Sha256"
+          },
+          "git_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Commit"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "tool_id": {
+            "minLength": 1,
+            "title": "Tool Id",
+            "type": "string"
+          },
+          "version": {
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tool_id",
+          "name",
+          "version",
+          "executable"
+        ],
+        "title": "ToolTrace",
         "type": "object"
       },
       "TreeSize": {
@@ -18522,6 +19307,167 @@
         ]
       }
     },
+    "/api/jobs/{job_id}/log-chunk": {
+      "get": {
+        "description": "按字节偏移增量读取作业日志分片，供页面实时流式展示工具输出（ADR 0013）。\n\nArgs:\n    context: 已认证作业上下文与可信状态目录。\n    job_id: 规范正整数作业编号文本。\n    offset: 上次读取返回的 next_offset，首次传 0。\n    limit_bytes: 单次最多读取字节数，1 至 JOB_LOG_TAIL_MAX_BYTES。\n\nReturns:\n    HTTP 200，包含新增完整行、最新 next_offset 与 has_more；工具类作业完整返回 stdout/stderr。\n\nRaises:\n    JobInputError: 编号非法（422）。\n    JobNotFoundError: 作业不存在（404）。\n    ExternalError: 日志文件读取故障（502）。\n\nSide Effects:\n    无（只读状态目录日志文件有限字节段）。\n\nTime Semantics:\n    单次同步本地读取；运行中前端按短间隔携带 next_offset 增量轮询。",
+        "operationId": "get_job_log_chunk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit_bytes",
+            "required": false,
+            "schema": {
+              "default": 65536,
+              "maximum": 65536,
+              "minimum": 1,
+              "title": "Limit Bytes",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobLogChunkResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Get Job Log Chunk",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
     "/api/jobs/{job_id}/resubmit": {
       "post": {
         "description": "从终态记录新建作业，保留重新提交来源。\n\nArgs:\n    context: 当前点击按钮账号的认证及审计上下文，Origin 已检查。\n    job_id: 原作业规范编号文本，只允许三个终态。\n\nReturns:\n    HTTP 201，新编号、当前提交人、原参数及 resubmitted_from；原记录完全不变。\n\nRaises:\n    JobInputError: 编号非法或类型/旧参数按当前版本不兼容，422。\n    JobNotFoundError: 原作业不存在，404。\n    ConflictError: 原作业非终态或提交竞争，409。\n    AuthenticationError: 当前身份无效，401。\n    PasswordChangeRequiredError: 强制改密，403。\n    InputError: 数据库损坏，400。\n    ExternalError: 新记录或审计提交失败，502。\n    DefectError: 时间、上下文或响应映射错误，500。\n\nSide Effects:\n    同事务新建作业与提交操作日志，明细带重新提交自，不修改原计数/状态或复制原提交人。\n\nTime Semantics:\n    新提交采用请求 UTC 时刻，不继承旧起止时间；不等待 worker 运行，无自动重试。",
@@ -21869,6 +22815,991 @@
         "summary": "List Storage Roots",
         "tags": [
           "storage"
+        ]
+      }
+    },
+    "/api/tools": {
+      "get": {
+        "description": "动态只读扫描工具库清单，新增或修改 rdp-tool.toml 立即生效。\n\nArgs:\n    request: 当前 HTTP 请求。\n    _account: 已认证账号上下文。\n\nReturns:\n    工具库目录路径及按 tool_id 升序排列的工具摘要列表。\n\nRaises:\n    ExternalError: 工具服务尚未装配 nav_root（502）。\n\nSide Effects:\n    无（只读扫描 `<nav_root>/工具/` 下的小 TOML 清单，不访问存储根）。\n\nTime Semantics:\n    每次请求现场扫描，无重启缓存。",
+        "operationId": "list_tools",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "List Tools",
+        "tags": [
+          "tools"
+        ]
+      }
+    },
+    "/api/tools/runs/{job_id}": {
+      "get": {
+        "description": "读取工具运行作业的轻量状态（执行命令、溯源信息、发现的暂存与已入库产物）。\n\nArgs:\n    context: 已认证作业上下文。\n    job_id: 正整数作业编号文本。\n\nReturns:\n    ToolRunDetailResponse，作业尚未开始时 state 为 None。\n\nRaises:\n    JobInputError: 编号非法（422）。\n    JobNotFoundError: 作业不存在（404）。\n    ExternalError: 状态文件读取损坏（502）。\n\nSide Effects:\n    无（只读数据库作业记录和状态目录小 JSON 文件，绝不访问存储根）。\n\nTime Semantics:\n    同步本地读取。",
+        "operationId": "get_tool_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolRunDetailResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Get Tool Run",
+        "tags": [
+          "tools"
+        ]
+      }
+    },
+    "/api/tools/runs/{job_id}/cleanup": {
+      "post": {
+        "description": "提交清理某次工具运行残留暂存与本机临时目录的作业。\n\nArgs:\n    context: 已认证作业上下文。\n    job_id: 对应工具运行作业编号文本。\n\nReturns:\n    HTTP 201，新建的 tool_cleanup 作业记录。\n\nRaises:\n    JobInputError: 编号非法或作业类型不符（422）。\n    ConflictError: 原作业未结束或暂存已清理（409）。\n\nSide Effects:\n    提交 tool_cleanup 作业与操作日志。\n\nTime Semantics:\n    异步由 worker 安全删除暂存目录。",
+        "operationId": "cleanup_tool_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Cleanup Tool Run",
+        "tags": [
+          "tools"
+        ]
+      }
+    },
+    "/api/tools/runs/{job_id}/ingest": {
+      "post": {
+        "description": "提交将工具暂存产物（全部或选中项、可改名解决冲突）入库的作业。\n\nArgs:\n    context: 已认证作业上下文。\n    job_id: 对应工具运行作业编号文本。\n    body: 待入库项及可选目标目录覆盖。\n\nReturns:\n    HTTP 201，新建的 tool_ingest 作业记录。\n\nRaises:\n    JobInputError: 编号非法或作业类型不符（422）。\n    ConflictError: 原作业仍在运行或暂存已清理（409）。\n\nSide Effects:\n    提交 tool_ingest 作业与操作日志。\n\nTime Semantics:\n    异步由 worker 持导航写锁完成改名与入库。",
+        "operationId": "ingest_tool_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitToolIngestPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Ingest Tool Run",
+        "tags": [
+          "tools"
+        ]
+      }
+    },
+    "/api/tools/runs/{job_id}/resume": {
+      "post": {
+        "description": "基于已结束/失败/取消的工具运行作业原地续跑，复用原暂存与临时目录。\n\nArgs:\n    context: 已认证作业上下文。\n    job_id: 原工具运行作业编号文本。\n\nReturns:\n    HTTP 201，新建的续跑作业记录。\n\nRaises:\n    JobInputError: 编号非法或原作业不是工具运行作业（422）。\n    ConflictError: 原作业尚未进入终态，或暂存目录已被清理（409）。\n\nSide Effects:\n    提交新作业与操作日志，不修改原作业记录。\n\nTime Semantics:\n    提交后立即返回，由 worker 复用原暂存目录执行。",
+        "operationId": "resume_tool_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Resume Tool Run",
+        "tags": [
+          "tools"
+        ]
+      }
+    },
+    "/api/tools/{tool_id}/preflight": {
+      "post": {
+        "description": "校验参数并提交一个只读工具预检作业，实时流式查看工具输出。\n\nArgs:\n    request: 当前 HTTP 请求。\n    context: 已认证作业上下文。\n    tool_id: 目标工具标识。\n    body: 输入数据集或路径及参数值。\n\nReturns:\n    HTTP 201，新建的 tool_preflight 排队作业记录。\n\nRaises:\n    InputError: 工具不存在、未配置预检或参数不合法。\n    ExternalError: 工具或作业服务未装配。\n    DefectError: 工具清单状态异常。\n\nSide Effects:\n    写入作业队列与操作日志；不在 Web 进程启动外部工具。\n\nTime Semantics:\n    提交后立即返回，由 worker 异步执行并流式写日志。",
+        "operationId": "submit_tool_preflight",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tool_id",
+            "required": true,
+            "schema": {
+              "title": "Tool Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitToolPreflightPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Submit Tool Preflight",
+        "tags": [
+          "tools"
+        ]
+      }
+    },
+    "/api/tools/{tool_id}/run": {
+      "post": {
+        "description": "校验参数并提交独立工具运行作业（按清单 requires_gpu 自动选队列）。\n\nArgs:\n    request: 当前 HTTP 请求。\n    context: 已认证作业上下文。\n    tool_id: 目标工具标识。\n    body: 输入来源、参数、输出存储根与目标相对路径。\n\nReturns:\n    HTTP 201，新建的 tool_run 或 tool_run_gpu 排队作业记录。\n\nRaises:\n    InputError: 工具不存在、不可用或参数不合法。\n    ExternalError: 工具或作业服务未装配。\n    DefectError: 工具清单状态异常。\n\nSide Effects:\n    写入作业队列与操作日志；实际子进程与暂存操作在 worker 执行。\n\nTime Semantics:\n    提交后立即返回，前端跳至 `/jobs/{id}` 观看实时流式输出。",
+        "operationId": "submit_tool_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tool_id",
+            "required": true,
+            "schema": {
+              "title": "Tool Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitToolRunPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Submit Tool Run",
+        "tags": [
+          "tools"
         ]
       }
     },

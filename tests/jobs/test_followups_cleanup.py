@@ -68,6 +68,11 @@ def test_production_submission_roles_and_member_write_rejection(tmp_path: Path) 
         "robot_connection_check": Role.MEMBER,
         "robot_preview_start": Role.MEMBER,
         "robot_preview_stop": Role.MEMBER,
+        "tool_cleanup": Role.MEMBER,
+        "tool_ingest": Role.MEMBER,
+        "tool_preflight": Role.MEMBER,
+        "tool_run": Role.MEMBER,
+        "tool_run_gpu": Role.MEMBER,
     }
     actual_roles = {
         definition.type_name: definition.submission_role

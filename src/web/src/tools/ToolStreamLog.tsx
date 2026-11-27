@@ -1,0 +1,179 @@
+import "./tools.css";
+// 增量流式日志面板（ADR 0013）：按字节偏移追加输出行，保留有界行数缓冲并支持自动滚底。
+import { useEffect, useRef, useState, type ReactElement } from "react";
+import { Button, Flex, Switch, Tag, Typography } from "antd";
+import { useAccountClient } from "../accounts/runtime";
+import { getJobLogChunk, JOB_STREAM_POLL_INTERVAL_MS, type Job } from "../api/jobs";
+import { toFailureView } from "../api/problems";
+import { DiagnosticCard } from "../DiagnosticCard";
+import { isJobTerminal } from "../jobs/progress";
+
+/** 浏览器内存中最多保留的日志行数，防止长时间大输出拖垮页面内存。 */
+const MAX_STREAM_LINES = 2000;
+
+interface StreamState {
+  status: "loading" | "not_started" | "cleared" | "available";
+  lines: string[];
+  totalBytes: number;
+  trimmed: boolean;
+  error: unknown;
+}
+
+const INITIAL_STREAM: StreamState = {
+  status: "loading",
+  lines: [],
+  totalBytes: 0,
+  trimmed: false,
+  error: undefined,
+};
+
+interface StreamProps {
+  /** 当前展示的作业记录，用于判断运行态与终态。 */
+  job: Job;
+}
+
+/**
+ * 实时流式展示工具作业的完整 stdout/stderr 输出。
+ * @param props - 包含当前作业记录的属性对象。
+ * @returns 含状态标签、自动滚底开关、复制按钮和可滚动等宽终端面板的视图。
+ * @throws 无；请求失败通过 DiagnosticCard 呈现。
+ * @sideEffects 定时调用 GET /api/jobs/{job_id}/log-chunk 并按 offset 增量追加行。
+ * @timeSemantics 运行中每 JOB_STREAM_POLL_INTERVAL_MS 拉取新分片；进入终态拉完末尾后停止。
+ */
+export function ToolStreamLog(props: StreamProps): ReactElement {
+  const { job } = props;
+  const client = useAccountClient();
+  const [state, setState] = useState<StreamState>(INITIAL_STREAM);
+  const [autoScroll, setAutoScroll] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const logRef = useRef<HTMLPreElement | null>(null);
+  const terminal = isJobTerminal(job);
+  const terminalRef = useRef(terminal);
+  useEffect(() => {
+    terminalRef.current = terminal;
+  }, [terminal]);
+  useEffect(() => {
+    const controller = new AbortController();
+    let offset = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async (): Promise<void> => {
+      try {
+        const result = await getJobLogChunk({
+          client,
+          payload: { jobId: job.job_id, offset },
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        const { chunk } = result;
+        offset = chunk.next_offset;
+        setState((prev) => mergeChunk(prev, chunk));
+        if (chunk.has_more) {
+          timer = setTimeout(() => void poll(), 80);
+          return;
+        }
+        if (!terminalRef.current) {
+          timer = setTimeout(() => void poll(), JOB_STREAM_POLL_INTERVAL_MS);
+        }
+      } catch (error: unknown) {
+        if (!controller.signal.aborted) {
+          setState((prev) => ({ ...prev, error }));
+        }
+      }
+    };
+    void poll();
+    return () => {
+      controller.abort();
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [client, job.job_id, job.state]);
+  useEffect(() => {
+    if (autoScroll && logRef.current) {
+      logRef.current.scrollTop = logRef.current.scrollHeight;
+    }
+  }, [state.lines.length, autoScroll]);
+  return (
+    <section className="tools-stream-panel" aria-label="工具流式输出">
+      <Flex align="center" justify="space-between" wrap gap="small">
+        <Flex align="center" gap="small" wrap>
+          <Tag color={terminal ? "default" : "processing"}>
+            {terminal ? "输出已结束" : "实时流式输出中"}
+          </Tag>
+          <Typography.Text type="secondary">
+            共 {state.lines.length} 行（{state.totalBytes} bytes）
+            {state.trimmed ? ` · 仅保留最近 ${String(MAX_STREAM_LINES)} 行` : ""}
+          </Typography.Text>
+        </Flex>
+        <Flex align="center" gap="middle" wrap>
+          <Flex align="center" gap="small">
+            <Typography.Text>自动滚底</Typography.Text>
+            <Switch aria-label="自动滚底" checked={autoScroll} onChange={setAutoScroll} />
+          </Flex>
+          <Button
+            size="small"
+            disabled={state.lines.length === 0}
+            onClick={() => {
+              void copyText(state.lines.join("\n"), setCopied);
+            }}
+          >
+            {copied ? "已复制" : "复制输出"}
+          </Button>
+        </Flex>
+      </Flex>
+      {state.error !== undefined && <DiagnosticCard failure={toFailureView(state.error)} />}
+      <StreamBody state={state} logRef={logRef} />
+    </section>
+  );
+}
+
+function StreamBody(props: {
+  state: StreamState;
+  logRef: React.RefObject<HTMLPreElement | null>;
+}): ReactElement {
+  const { state, logRef } = props;
+  if (state.status === "loading") return <Typography.Text>正在连接工具输出…</Typography.Text>;
+  if (state.status === "not_started")
+    return <Typography.Text>作业排队中，尚未产生输出</Typography.Text>;
+  if (state.status === "cleared") return <Typography.Text>作业日志已清除</Typography.Text>;
+  return (
+    <pre ref={logRef} role="log" aria-label="工具流式日志" className="tools-stream-log">
+      {state.lines.map((line, index) => (
+        <div key={index} className={isStderrLine(line) ? "tools-log-stderr" : undefined}>
+          {line}
+        </div>
+      ))}
+    </pre>
+  );
+}
+
+function mergeChunk(
+  prev: StreamState,
+  chunk: {
+    status: "available" | "not_started" | "cleared";
+    lines: string[];
+    total_bytes: number;
+  },
+): StreamState {
+  if (chunk.status !== "available") {
+    return { status: chunk.status, lines: [], totalBytes: 0, trimmed: false, error: undefined };
+  }
+  const combined = chunk.lines.length > 0 ? [...prev.lines, ...chunk.lines] : prev.lines;
+  const trimmed = prev.trimmed || combined.length > MAX_STREAM_LINES;
+  const lines = combined.length > MAX_STREAM_LINES ? combined.slice(-MAX_STREAM_LINES) : combined;
+  return { status: "available", lines, totalBytes: chunk.total_bytes, trimmed, error: undefined };
+}
+
+function isStderrLine(line: string): boolean {
+  return /\bstderr\s+[^│]*│/u.test(line);
+}
+
+async function copyText(text: string, setCopied: (value: boolean) => void): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => {
+      setCopied(false);
+    }, 1500);
+  } catch {
+    setCopied(false);
+  }
+}

@@ -39,6 +39,8 @@ class StatePaths:
         nav_journal: 由 root 派生的写入日志目录（M1-07，ADR 0009 L13）。
         nav_changes: 由 root 派生的变更记录目录（M1-07，ADR 0009 L16）。
         nav_previews: 由 root 派生的预览结果目录（M1-07，预览是只读 worker 作业）。
+        tool_runs: 由 root 派生的工具运行状态目录（ADR 0013，每个运行作业一份轻量 JSON）。
+        tool_scratch: 由 root 派生的本机临时工作目录根（ADR 0013，供工具存放本机临时文件）。
     """
 
     root: Path
@@ -66,6 +68,16 @@ class StatePaths:
     def nav_previews(self) -> Path:
         """预览结果目录 root/nav-previews 的绝对路径，一个预览作业一份 .json.gz；只计算、不创建。"""
         return self.root / "nav-previews"
+
+    @property
+    def tool_runs(self) -> Path:
+        """工具运行元数据目录 root/tool-runs 的绝对路径，一个工具作业一份小 JSON；只计算、不创建。"""
+        return self.root / "tool-runs"
+
+    @property
+    def tool_scratch(self) -> Path:
+        """本机工具临时目录根 root/tool-scratch 的绝对路径，按作业编号分目录；只计算、不创建。"""
+        return self.root / "tool-scratch"
 
 
 def state_paths(config: PlatformConfig, job_types: Sequence[str]) -> StatePaths:

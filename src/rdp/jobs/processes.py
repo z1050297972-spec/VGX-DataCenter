@@ -51,12 +51,14 @@ class ToolCommand:
         argv: 非空参数元组；argv[0] 为绝对可执行文件路径，所有项无 NUL、无秘密。
         cwd: 显式绝对工作目录；测试仅 tmp_path，不从请求直接接收。
         timeout_s: 有限正秒数，整个执行的单调期限；不能为 None，无隐式无限等待。
+        env_overrides: 附加给子进程的环境变量键值对元组，默认空；不得含 NUL、等号键或覆写 CUDA 卡号。
     """
 
     tool_name: str
     argv: tuple[str, ...]
     cwd: Path
     timeout_s: float
+    env_overrides: tuple[tuple[str, str], ...] = ()
 
 
 def run_external_process(
@@ -125,16 +127,21 @@ def _prepare_run(
 ) -> "_ProcessRun":
     """两个执行入口共用命令校验与GPU环境设置，不修改进程全局环境。"""
     _validate_command(command)
-    environment = None
-    if gpu_index is not None:
-        if type(gpu_index) is not int or gpu_index < 0:
-            raise DefectError()
+    environment: dict[str, str] | None = None
+    if command.env_overrides or gpu_index is not None:
         environment = dict(os.environ)
+        for key, value in command.env_overrides:
+            environment[key] = value
+    if gpu_index is not None:
+        if type(gpu_index) is not int or gpu_index < 0 or environment is None:
+            raise DefectError()
         environment["CUDA_VISIBLE_DEVICES"] = str(gpu_index)
         environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
     reader = ClockReader(clock)
     reader.read()
-    return _ProcessRun(command, reporter, log, reader, environment)
+    run = _ProcessRun(command, reporter, log, reader, environment)
+    run.log_gpu_env = gpu_index is not None
+    return run
 
 
 class ManagedExternalProcess:
@@ -290,6 +297,7 @@ class _ProcessRun:
         """保存当前命令及上报依赖，进程和读线程由run显式启动。"""
         self.command, self.reporter, self.log, self.clock = command, reporter, log, clock
         self.environment = environment
+        self.log_gpu_env = False
         self.stdin: BinaryIO | None = None
         self.process: subprocess.Popen[bytes] | None = None
         self.readers: list[OutputReader] = []
@@ -319,7 +327,7 @@ class _ProcessRun:
 
     def start(self) -> None:
         """绝对程序及无shell参数来自登记函数；worker锁不可继承，下载协调锁显式继承。"""
-        if self.environment is not None:
+        if self.log_gpu_env and self.environment is not None:
             self.log.write_line(
                 "CUDA_VISIBLE_DEVICES="
                 + self.environment["CUDA_VISIBLE_DEVICES"]
@@ -483,3 +491,12 @@ def _validate_command(command: ToolCommand) -> None:
         or command.timeout_s <= 0
     ):
         raise DefectError()
+    for key, value in command.env_overrides:
+        if (
+            not key
+            or "=" in key
+            or "\0" in key
+            or "\0" in value
+            or key in {"CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"}
+        ):
+            raise DefectError()

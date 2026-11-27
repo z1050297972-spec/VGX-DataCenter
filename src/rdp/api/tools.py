@@ -1,0 +1,503 @@
+"""极简工具接口 HTTP 路由（入口层，ADR 0013）。
+
+Web 侧只动态读取 `<nav_root>/工具/` 下的清单与 `<state_dir>/tool-runs/<job_id>.json` 状态文件，
+绝不访问存储根或执行外部子进程；全部运行、入库与清理操作均提交给 worker 队列执行。
+"""
+
+import re
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, FastAPI, Request
+
+from rdp.api._account_context import identity
+from rdp.api._job_views import response as _raw_job_response
+from rdp.api.account_auth import AccountRequestContext, get_authenticated_context
+from rdp.api.job_schemas import JobResponse
+from rdp.api.jobs import JobApiContext, get_job_context
+from rdp.api.tool_schemas import (
+    SubmitToolIngestPayload,
+    SubmitToolPreflightPayload,
+    SubmitToolRunPayload,
+    ToolListResponse,
+    ToolParamResponse,
+    ToolRunDetailResponse,
+    ToolSummaryResponse,
+)
+from rdp.infra.db.validation import invalid_field
+from rdp.infra.diagnostics import (
+    ConflictError,
+    DefectError,
+    Diagnostic,
+    DiagnosticCategory,
+    DiagnosticLevel,
+    ExternalError,
+)
+from rdp.infra.ids import MAX_SQLITE_INTEGER
+from rdp.jobs.errors import JobInputError
+from rdp.jobs.service import JobRequest
+from rdp.jobs.tool_runner import (
+    TOOL_CLEANUP_TYPE,
+    TOOL_INGEST_TYPE,
+    TOOL_PREFLIGHT_TYPE,
+    TOOL_RUN_GPU_TYPE,
+    TOOL_RUN_TYPE,
+    DiscoveredTool,
+    ToolRunParameters,
+    discover_tools,
+    find_tool,
+    normalize_params,
+    read_run_state,
+    tools_library_root,
+)
+from rdp.jobs.types import JobRecord, JobState
+
+router = APIRouter(prefix="/api/tools", tags=["tools"])
+AuthenticatedContext = Annotated[AccountRequestContext, Depends(get_authenticated_context)]
+JobContext = Annotated[JobApiContext, Depends(get_job_context)]
+_TERMINAL_STATES = frozenset({JobState.COMPLETED, JobState.CANCELLED, JobState.INTERRUPTED})
+
+
+def configure_tools(app: FastAPI, *, nav_root: Path) -> None:
+    """为应用绑定工具库所在的导航层根目录，不扫描磁盘。
+
+    Args:
+        app: create_app 构造的应用实例。
+        nav_root: 绝对导航层根目录；工具库位于其下 `工具/`。
+
+    Returns:
+        无。
+
+    Raises:
+        DefectError: nav_root 非绝对路径或重复装配。
+
+    Side Effects:
+        仅写入 app.state.tools_nav_root。
+
+    Time Semantics:
+        启动接收请求前调用一次。
+    """
+    if (
+        not nav_root.is_absolute()
+        or app.middleware_stack is not None
+        or hasattr(app.state, "tools_nav_root")
+    ):
+        raise DefectError()
+    app.state.tools_nav_root = nav_root
+
+
+@router.get("", response_model=ToolListResponse, operation_id="list_tools")
+def list_tools(request: Request, _account: AuthenticatedContext) -> ToolListResponse:
+    """动态只读扫描工具库清单，新增或修改 rdp-tool.toml 立即生效。
+
+    Args:
+        request: 当前 HTTP 请求。
+        _account: 已认证账号上下文。
+
+    Returns:
+        工具库目录路径及按 tool_id 升序排列的工具摘要列表。
+
+    Raises:
+        ExternalError: 工具服务尚未装配 nav_root（502）。
+
+    Side Effects:
+        无（只读扫描 `<nav_root>/工具/` 下的小 TOML 清单，不访问存储根）。
+
+    Time Semantics:
+        每次请求现场扫描，无重启缓存。
+    """
+    nav_root = _require_nav_root(request)
+    items = tuple(_to_summary(item) for item in discover_tools(nav_root))
+    return ToolListResponse(tools_dir=str(tools_library_root(nav_root)), items=items)
+
+
+@router.post(
+    "/{tool_id}/preflight",
+    response_model=JobResponse,
+    status_code=201,
+    operation_id="submit_tool_preflight",
+)
+def submit_tool_preflight(
+    request: Request,
+    context: JobContext,
+    tool_id: str,
+    body: SubmitToolPreflightPayload,
+) -> JobResponse:
+    """校验参数并提交一个只读工具预检作业，实时流式查看工具输出。
+
+    Args:
+        request: 当前 HTTP 请求。
+        context: 已认证作业上下文。
+        tool_id: 目标工具标识。
+        body: 输入数据集或路径及参数值。
+
+    Returns:
+        HTTP 201，新建的 tool_preflight 排队作业记录。
+
+    Raises:
+        InputError: 工具不存在、未配置预检或参数不合法。
+        ExternalError: 工具或作业服务未装配。
+        DefectError: 工具清单状态异常。
+
+    Side Effects:
+        写入作业队列与操作日志；不在 Web 进程启动外部工具。
+
+    Time Semantics:
+        提交后立即返回，由 worker 异步执行并流式写日志。
+    """
+    nav_root = _require_nav_root(request)
+    tool = find_tool(nav_root, tool_id)
+    if tool.manifest is None:
+        raise DefectError()
+    if tool.manifest.preflight is None:
+        failure = JobInputError(
+            invalid_field("tool_id", "已声明 [preflight] 预检命令的工具").diagnostics
+        )
+        raise failure
+    normalized = normalize_params(tool.manifest, body.params)
+    record = context.service.submit(
+        _job_request(context),
+        TOOL_PREFLIGHT_TYPE,
+        {
+            "tool_id": tool.manifest.id,
+            "dataset_id": body.dataset_id,
+            "link_name": body.link_name,
+            "input_path": body.input_path,
+            "params": normalized,
+        },
+    )
+    return _job_response(context, record)
+
+
+@router.post(
+    "/{tool_id}/run",
+    response_model=JobResponse,
+    status_code=201,
+    operation_id="submit_tool_run",
+)
+def submit_tool_run(
+    request: Request,
+    context: JobContext,
+    tool_id: str,
+    body: SubmitToolRunPayload,
+) -> JobResponse:
+    """校验参数并提交独立工具运行作业（按清单 requires_gpu 自动选队列）。
+
+    Args:
+        request: 当前 HTTP 请求。
+        context: 已认证作业上下文。
+        tool_id: 目标工具标识。
+        body: 输入来源、参数、输出存储根与目标相对路径。
+
+    Returns:
+        HTTP 201，新建的 tool_run 或 tool_run_gpu 排队作业记录。
+
+    Raises:
+        InputError: 工具不存在、不可用或参数不合法。
+        ExternalError: 工具或作业服务未装配。
+        DefectError: 工具清单状态异常。
+
+    Side Effects:
+        写入作业队列与操作日志；实际子进程与暂存操作在 worker 执行。
+
+    Time Semantics:
+        提交后立即返回，前端跳至 `/jobs/{id}` 观看实时流式输出。
+    """
+    nav_root = _require_nav_root(request)
+    tool = find_tool(nav_root, tool_id)
+    if tool.manifest is None:
+        raise DefectError()
+    normalized = normalize_params(tool.manifest, body.params)
+    job_type = TOOL_RUN_GPU_TYPE if tool.manifest.requires_gpu else TOOL_RUN_TYPE
+    record = context.service.submit(
+        _job_request(context),
+        job_type,
+        {
+            "tool_id": tool.manifest.id,
+            "dataset_id": body.dataset_id,
+            "link_name": body.link_name,
+            "input_path": body.input_path,
+            "params": normalized,
+            "output_root": body.output_root,
+            "target_dir": body.target_dir,
+            "dataset_name": body.dataset_name,
+            "auto_ingest": body.auto_ingest,
+            "resume_from_job_id": None,
+        },
+    )
+    return _job_response(context, record)
+
+
+@router.get("/runs/{job_id}", response_model=ToolRunDetailResponse, operation_id="get_tool_run")
+def get_tool_run(context: JobContext, job_id: str) -> ToolRunDetailResponse:
+    """读取工具运行作业的轻量状态（执行命令、溯源信息、发现的暂存与已入库产物）。
+
+    Args:
+        context: 已认证作业上下文。
+        job_id: 正整数作业编号文本。
+
+    Returns:
+        ToolRunDetailResponse，作业尚未开始时 state 为 None。
+
+    Raises:
+        JobInputError: 编号非法（422）。
+        JobNotFoundError: 作业不存在（404）。
+        ExternalError: 状态文件读取损坏（502）。
+
+    Side Effects:
+        无（只读数据库作业记录和状态目录小 JSON 文件，绝不访问存储根）。
+
+    Time Semantics:
+        同步本地读取。
+    """
+    identifier = _identifier(job_id)
+    record = context.service.get(_job_request(context), identifier)
+    state = read_run_state(context.paths, record.job_id)
+    return ToolRunDetailResponse(job_id=str(record.job_id), state=state)
+
+
+@router.post(
+    "/runs/{job_id}/resume",
+    response_model=JobResponse,
+    status_code=201,
+    operation_id="resume_tool_run",
+)
+def resume_tool_run(context: JobContext, job_id: str) -> JobResponse:
+    """基于已结束/失败/取消的工具运行作业原地续跑，复用原暂存与临时目录。
+
+    Args:
+        context: 已认证作业上下文。
+        job_id: 原工具运行作业编号文本。
+
+    Returns:
+        HTTP 201，新建的续跑作业记录。
+
+    Raises:
+        JobInputError: 编号非法或原作业不是工具运行作业（422）。
+        ConflictError: 原作业尚未进入终态，或暂存目录已被清理（409）。
+
+    Side Effects:
+        提交新作业与操作日志，不修改原作业记录。
+
+    Time Semantics:
+        提交后立即返回，由 worker 复用原暂存目录执行。
+    """
+    identifier = _identifier(job_id)
+    record = context.service.get(_job_request(context), identifier)
+    _require_tool_run_terminal(record)
+    state = read_run_state(context.paths, record.job_id)
+    if state is None or state.staging_cleaned:
+        failure = _conflict("暂存目录已清理或尚未创建，无法原地续跑")
+        raise failure
+    original = ToolRunParameters.model_validate(record.parameters)
+    resumed = original.model_copy(update={"resume_from_job_id": record.job_id})
+    created = context.service.submit(
+        _job_request(context),
+        record.type_name,
+        resumed.model_dump(mode="json"),
+    )
+    return _job_response(context, created)
+
+
+@router.post(
+    "/runs/{job_id}/ingest",
+    response_model=JobResponse,
+    status_code=201,
+    operation_id="ingest_tool_run",
+)
+def ingest_tool_run(context: JobContext, job_id: str, body: SubmitToolIngestPayload) -> JobResponse:
+    """提交将工具暂存产物（全部或选中项、可改名解决冲突）入库的作业。
+
+    Args:
+        context: 已认证作业上下文。
+        job_id: 对应工具运行作业编号文本。
+        body: 待入库项及可选目标目录覆盖。
+
+    Returns:
+        HTTP 201，新建的 tool_ingest 作业记录。
+
+    Raises:
+        JobInputError: 编号非法或作业类型不符（422）。
+        ConflictError: 原作业仍在运行或暂存已清理（409）。
+
+    Side Effects:
+        提交 tool_ingest 作业与操作日志。
+
+    Time Semantics:
+        异步由 worker 持导航写锁完成改名与入库。
+    """
+    identifier = _identifier(job_id)
+    record = context.service.get(_job_request(context), identifier)
+    _require_tool_run_terminal(record)
+    state = read_run_state(context.paths, record.job_id)
+    if state is None or state.staging_cleaned:
+        failure = _conflict("暂存目录不存在或已清理，没有可入库产物")
+        raise failure
+    created = context.service.submit(
+        _job_request(context),
+        TOOL_INGEST_TYPE,
+        {
+            "run_job_id": record.job_id,
+            "items": [item.model_dump(mode="json") for item in body.items],
+            "target_dir": body.target_dir,
+        },
+    )
+    return _job_response(context, created)
+
+
+@router.post(
+    "/runs/{job_id}/cleanup",
+    response_model=JobResponse,
+    status_code=201,
+    operation_id="cleanup_tool_run",
+)
+def cleanup_tool_run(context: JobContext, job_id: str) -> JobResponse:
+    """提交清理某次工具运行残留暂存与本机临时目录的作业。
+
+    Args:
+        context: 已认证作业上下文。
+        job_id: 对应工具运行作业编号文本。
+
+    Returns:
+        HTTP 201，新建的 tool_cleanup 作业记录。
+
+    Raises:
+        JobInputError: 编号非法或作业类型不符（422）。
+        ConflictError: 原作业未结束或暂存已清理（409）。
+
+    Side Effects:
+        提交 tool_cleanup 作业与操作日志。
+
+    Time Semantics:
+        异步由 worker 安全删除暂存目录。
+    """
+    identifier = _identifier(job_id)
+    record = context.service.get(_job_request(context), identifier)
+    _require_tool_run_terminal(record)
+    state = read_run_state(context.paths, record.job_id)
+    if state is None or state.staging_cleaned:
+        failure = _conflict("该作业的暂存目录已清理或从未创建")
+        raise failure
+    created = context.service.submit(
+        _job_request(context),
+        TOOL_CLEANUP_TYPE,
+        {"run_job_id": record.job_id},
+    )
+    return _job_response(context, created)
+
+
+def _require_nav_root(request: Request) -> Path:
+    """获取装配的导航层根目录，缺失时返回 502。"""
+    nav_root = getattr(request.app.state, "tools_nav_root", None)
+    if nav_root is None:
+        raise ExternalError(
+            (
+                Diagnostic(
+                    level=DiagnosticLevel.ERROR,
+                    category=DiagnosticCategory.EXTERNAL,
+                    stage="工具接口",
+                    source="平台",
+                    objects=(),
+                    rule="tools.configuration",
+                    actual="工具接口尚未配置导航层根目录",
+                    expected="启动时调用 configure_tools 注入 nav_root",
+                    consequence="无法扫描工具库清单",
+                    next_step="检查 Web 启动配置并重启",
+                ),
+            )
+        )
+    if not isinstance(nav_root, Path):
+        raise DefectError()
+    return nav_root
+
+
+def _to_summary(item: DiscoveredTool) -> ToolSummaryResponse:
+    """把领域 DiscoveredTool 投影为 HTTP 响应模型。"""
+    manifest = item.manifest
+    if manifest is None:
+        return ToolSummaryResponse(
+            tool_id=item.tool_id,
+            name=item.tool_id,
+            version="unknown",
+            description="",
+            status=item.status,
+            error=item.error,
+            manifest_path=str(item.manifest_path),
+            executable_path=None,
+        )
+    return ToolSummaryResponse(
+        tool_id=manifest.id,
+        name=manifest.name,
+        version=manifest.version,
+        description=manifest.description,
+        status=item.status,
+        error=item.error,
+        manifest_path=str(item.manifest_path),
+        executable_path=None if item.executable_path is None else str(item.executable_path),
+        requires_gpu=manifest.requires_gpu,
+        allow_network=manifest.allow_network,
+        timeout_s=manifest.timeout_s,
+        formats=manifest.formats,
+        robot_models=manifest.robot_models,
+        output_format=manifest.output_format,
+        output_layout=manifest.output_layout,
+        has_preflight=manifest.preflight is not None,
+        params=tuple(
+            ToolParamResponse(
+                key=param.key,
+                label=param.label,
+                kind=param.kind,
+                default=param.default,
+                options=param.options,
+                flag=param.flag,
+                required=param.required,
+                help=param.help,
+            )
+            for param in manifest.params
+        ),
+    )
+
+
+def _job_request(context: JobApiContext) -> JobRequest:
+    """复用已认证身份、请求时刻与审计来源。"""
+    return JobRequest(identity(context.account), context.account.now, context.account.audit)
+
+
+def _job_response(context: JobApiContext, record: JobRecord) -> JobResponse:
+    """按当前账号角色返回统一作业响应。"""
+    return _raw_job_response(record, role=identity(context.account).account.role)
+
+
+def _identifier(value: str) -> int:
+    """校验规范正整数作业编号文本。"""
+    if re.fullmatch(r"[1-9][0-9]{0,18}", value) is None or int(value) > MAX_SQLITE_INTEGER:
+        raise JobInputError(invalid_field("job_id", "1至2^63-1的规范十进制文本").diagnostics)
+    return int(value)
+
+
+def _require_tool_run_terminal(record: JobRecord) -> None:
+    """要求目标记录是已进入终态的工具运行作业。"""
+    if record.type_name not in {TOOL_RUN_TYPE, TOOL_RUN_GPU_TYPE}:
+        raise JobInputError(invalid_field("job_id", "工具运行作业编号").diagnostics)
+    if record.state not in _TERMINAL_STATES:
+        raise _conflict("作业仍在运行或排队中，请等待结束或先取消后再操作")
+
+
+def _conflict(actual: str) -> ConflictError:
+    """构造 409 状态冲突诊断。"""
+    return ConflictError(
+        (
+            Diagnostic(
+                level=DiagnosticLevel.ERROR,
+                category=DiagnosticCategory.CONFLICT,
+                stage="工具运行操作",
+                source="平台",
+                objects=(),
+                rule="TOOL_RUN_STATE_CONFLICT",
+                actual=actual,
+                expected="工具运行作业已结束且暂存目录仍存在",
+                consequence="本次操作未提交",
+                next_step="刷新作业详情页确认当前状态",
+            ),
+        )
+    )

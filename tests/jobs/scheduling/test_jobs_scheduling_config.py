@@ -141,7 +141,7 @@ def test_state_path(tmp_path: Path) -> None:
 
 
 def test_production_types() -> None:
-    """契约：生产登记二十四种类型，两个清除为restart、三个示例为interrupt，写导航层的 nav_write_apply 和 download_ingest_apply 为interrupt，只有example_gpu需卡。"""
+    """契约：生产登记二十九种类型，工具 GPU 作业与 example_gpu 需卡，tool_ingest 等四个写入型持导航写锁。"""
     definitions = production_registry().definitions()
     assert [
         (
@@ -177,12 +177,18 @@ def test_production_types() -> None:
         ("robot_connection_check", "检查机器人连接", "interrupt", 1, False),
         ("robot_preview_start", "开启机器人预览", "interrupt", 1, False),
         ("robot_preview_stop", "停止机器人预览", "interrupt", 1, False),
+        ("tool_cleanup", "清理工具暂存", "interrupt", 1, False),
+        ("tool_ingest", "工具产物入库", "interrupt", 1, False),
+        ("tool_preflight", "工具预检", "interrupt", 1, False),
+        ("tool_run", "运行工具", "interrupt", 1, False),
+        ("tool_run_gpu", "运行工具（GPU）", "interrupt", 1, True),
     ]
     assert all(callable(item.execute) for item in definitions)
     assert {item.type_name for item in definitions if item.writes_navigation} == {
         "nav_write_apply",
         "nav_size_sync",
         "download_ingest_apply",
+        "tool_ingest",
     }
 
 
