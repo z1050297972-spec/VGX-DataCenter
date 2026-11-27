@@ -28,7 +28,8 @@ def test_real_app_order(tmp_path: Path) -> None:
         assert fixture.client.post("/api/jobs", content="{bad").status_code == 401
         forced = add_actor(fixture, name="forced", ready=False)
         headers = {"Cookie": "rdp_session=" + forced.token.get_secret_value()}
-        assert fixture.client.post("/api/jobs", content="{bad", headers=headers).status_code == 403
+        # 强制改密标记不再拦截业务接口，坏 JSON 直接进入参数校验返回 422。
+        assert fixture.client.post("/api/jobs", content="{bad", headers=headers).status_code == 422
         member = add_actor(fixture)
         headers = {"Cookie": "rdp_session=" + member.token.get_secret_value()}
         assert fixture.client.get("/api/jobs/no/such/path", headers=headers).status_code == 404

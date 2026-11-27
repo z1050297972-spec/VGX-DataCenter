@@ -368,7 +368,7 @@ it("验收4：成员可以取消他人queued/running作业，cancelling禁用按
       expect(posts).toBe(1);
       const before = reads;
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
+        await vi.advanceTimersByTimeAsync(2500);
       });
       await waitFor(() => {
         expect(reads).toBeGreaterThan(before);
@@ -560,7 +560,7 @@ it("验收8：初次加载或查询失败不伪装离线；未登录/强制改�
   });
   try {
     expect(await screen.findByLabelText("当前密码")).toBeTruthy();
-    expect(paths).not.toContain("/api/worker/status");
+    expect(paths).toContain("/api/worker/status");
   } finally {
     forced.close();
   }
@@ -591,7 +591,7 @@ it("轮询契约：详情终态读取最后日志后停止，列表继续每秒�
     expect(await screen.findByText("运行日志")).toBeTruthy();
     const started = { ...counts };
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(2500);
     });
     await waitFor(() => {
       expect(counts.detail).toBeGreaterThan(started.detail);
@@ -599,13 +599,13 @@ it("轮询契约：详情终态读取最后日志后停止，列表继续每秒�
     });
     current = completedJob;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(2500);
     });
     expect(await screen.findByText("成功")).toBeTruthy();
     expect(await screen.findByText("终态日志")).toBeTruthy();
     const stopped = { ...counts };
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000);
+      await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(counts.detail).toBe(stopped.detail);
     expect(counts.log).toBe(stopped.log);
@@ -618,7 +618,7 @@ it("轮询契约：详情终态读取最后日志后停止，列表继续每秒�
     });
     const listed = counts.list;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(10_000);
     });
     await waitFor(() => {
       expect(counts.list).toBeGreaterThan(listed);

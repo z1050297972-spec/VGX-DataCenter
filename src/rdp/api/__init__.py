@@ -21,7 +21,6 @@ from rdp.api._asgi import ASGIApp as _ASGIApp
 from rdp.api._asgi import ASGIMessage as _ASGIMessage
 from rdp.api._asgi import Receive as _Receive
 from rdp.api._asgi import Send as _Send
-from rdp.api._body_limit import RequestBodyLimit, install_body_limit
 from rdp.api.account_auth import install_account_security
 from rdp.api.accounts import router as accounts_router
 from rdp.api.agibot_g2 import router as agibot_g2_router
@@ -57,6 +56,7 @@ from rdp.api.storage import router as storage_router
 from rdp.api.tools import router as tools_router
 from rdp.api.version import configure_version
 from rdp.infra.db.records import ErrorRecord
+from rdp.infra.ids import is_request_id
 from rdp.infra.logging import log_context
 
 logger = logging.getLogger(__name__)
@@ -117,7 +117,7 @@ class RequestIdMiddleware:
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
-        request_id = uuid4().hex
+        request_id = _incoming_request_id(scope) or uuid4().hex
 
         async def send_with_id(message: _ASGIMessage) -> None:
             """复制起始消息，避免修改下游复用的 header 列表。"""
@@ -145,10 +145,18 @@ class _RequestContextApp(FastAPI):
         # 升级 FastAPI/Starlette 时重看此方法，并重跑框架 500 的响应头契约测试。
         # M5-10：缓存策略包住错误边界，让认证失败、404 和 304 也要求重验证。
         return RequestIdMiddleware(
-            with_lichtblick_cache_control(
-                ErrorBoundary(RequestBodyLimit(super().build_middleware_stack()))
-            )
+            with_lichtblick_cache_control(ErrorBoundary(super().build_middleware_stack()))
         )
+
+
+def _incoming_request_id(scope: _ASGIMessage) -> str | None:
+    """客户端携带合法请求编号时直接沿用，方便脚本和网关串联日志。"""
+    for key, value in scope.get("headers", ()):
+        if key.lower() == b"x-request-id":
+            text = value.decode("latin1").strip()
+            if is_request_id(text):
+                return text
+    return None
 
 
 def _unknown_api() -> Response:
@@ -260,7 +268,6 @@ def create_app(
     app = _RequestContextApp(
         title="机器人数据管理平台", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None
     )
-    install_body_limit(app)
     app.state.monitoring_sampler, app.state.accounts_clock = ResourceSampler(), clock
     if database is not None:
         configure_database(app, database)

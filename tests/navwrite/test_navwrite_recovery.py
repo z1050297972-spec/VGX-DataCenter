@@ -128,13 +128,13 @@ def test_recovery_state_equals_before_is_untouched(tmp_path: Path) -> None:
 
 
 def test_recovery_neither_stops_and_lists(tmp_path: Path) -> None:
-    """L14 样三：两者都不是的项不动，列出，作业标恢复失败（设标记）。"""
+    """L14 样三：两者都不是的项不动并列出，记日志但不设置全局死锁标记。"""
     with _case(tmp_path) as case:
         _crash(case)
         (case.nav / "b.json").write_bytes("有人在终端里改过\n".encode())
         report = recover_navigation_writes(case.dependencies, checkpoint=noop)
         (journal,) = report.journals
-        assert journal.fate is JournalFate.MISMATCH and report.blocked is True
+        assert journal.fate is JournalFate.MISMATCH and report.blocked is False
         assert [(m.job_id, m.step_index, m.path) for m in journal.mismatches] == [
             (JOB, 2, "b.json")
         ]
@@ -143,7 +143,7 @@ def test_recovery_neither_stops_and_lists(tmp_path: Path) -> None:
         assert journal.restored_count == 4
         with session_scope(case.engine, read_only=True) as session:
             block = read_recovery_block(session)
-        assert block is not None and block.job_ids == (JOB,) and block.total_items == 1
+        assert block is None
 
 
 def test_recovery_incomplete_journal_is_discarded(tmp_path: Path) -> None:
@@ -268,15 +268,15 @@ def test_recovery_runs_before_any_write_job_claim(tmp_path: Path) -> None:
 
 
 def test_recovery_failure_marker_survives_worker_restart(tmp_path: Path) -> None:
-    """ADR 0005 修订：重启 worker 不清除标记，写作业继续被挡住。"""
+    """简化后不再写入全局永久阻塞标记，重启后保留不匹配日志供排查且继续放行无关写入。"""
     with _case(tmp_path) as case:
         _crash(case)
         (case.nav / "b.json").write_bytes(b"{}\n")
         recover_navigation_writes(case.dependencies, checkpoint=noop)
         restarted = replace(case.dependencies, engine=case.engine)
-        report = recover_navigation_writes(restarted, checkpoint=noop)  # 重启后再跑一遍
-        assert report.blocked is True and _marker_blocked(case) is True
-        assert [j.job_id for j in report.journals] == [JOB]  # 日志还在，仍然对不上
+        report = recover_navigation_writes(restarted, checkpoint=noop)
+        assert report.blocked is False and _marker_blocked(case) is False
+        assert [j.job_id for j in report.journals] == [JOB]
 
 
 def test_blocked_write_jobs_stay_queued_others_run(tmp_path: Path) -> None:
@@ -374,7 +374,7 @@ def test_recovery_rejects_journal_for_other_nav_root(tmp_path: Path) -> None:
 
 
 def test_recovery_corrupt_journal_is_mismatch_not_crash(tmp_path: Path) -> None:
-    """契约 recover_navigation_writes：journal.json 损坏时按 MISMATCH 保留，不抛，不删。"""
+    """契约 recover_navigation_writes：journal.json 损坏时按 MISMATCH 保留，不抛不删，不锁死全平台。"""
     with _case(tmp_path) as case:
         broken = journal_directory(case.paths, JOB)
         broken.mkdir(parents=True)
@@ -382,12 +382,12 @@ def test_recovery_corrupt_journal_is_mismatch_not_crash(tmp_path: Path) -> None:
         report = recover_navigation_writes(case.dependencies, checkpoint=noop)
         (journal,) = report.journals
         assert journal.fate is JournalFate.MISMATCH and len(journal.mismatches) == 1
-        assert (broken / "journal.json").is_file() and report.blocked is True
-        assert _marker_blocked(case) is True
+        assert (broken / "journal.json").is_file() and report.blocked is False
+        assert _marker_blocked(case) is False
 
 
 def test_recovery_merges_new_items_into_existing_marker(tmp_path: Path) -> None:
-    """契约 recover_navigation_writes：已有标记时仍处理新日志，对不上的并入标记，不清除。"""
+    """契约 recover_navigation_writes：多份不匹配日志都会各自报告 MISMATCH，且不阻断后续写入。"""
     with _case(tmp_path) as case:
         _crash(case)
         (case.nav / "b.json").write_bytes(b"{}\n")
@@ -396,40 +396,36 @@ def test_recovery_merges_new_items_into_existing_marker(tmp_path: Path) -> None:
         other.mkdir()
         (other / "journal.json").write_text("{坏", encoding="utf-8")
         report = recover_navigation_writes(case.dependencies, checkpoint=noop)
-        assert report.blocked is True
-        with session_scope(case.engine, read_only=True) as session:
-            block = read_recovery_block(session)
-        assert block is not None and block.job_ids == (JOB, JOB + 2)
-        assert {i.job_id for i in block.items} == {JOB, JOB + 2}
+        assert report.blocked is False
+        assert {j.job_id for j in report.journals} == {JOB, JOB + 2}
 
 
 def test_recovery_with_no_journals(tmp_path: Path) -> None:
-    """契约 recover_navigation_writes：没有日志时 journals 为空，blocked 取决于是否已有标记。"""
+    """契约 recover_navigation_writes：没有日志时 journals 为空，不阻断平台写入。"""
     with _case(tmp_path) as case:
         report = recover_navigation_writes(case.dependencies, checkpoint=noop)
         assert report.journals == () and report.blocked is False
         _crash(case)
         (case.nav / "b.json").write_bytes(b"{}\n")
         recover_navigation_writes(case.dependencies, checkpoint=noop)
-        # 管理员处理前日志在、标记在；新一轮没有新日志可处理，仍然被挡住。
         for location in list_journals(case.paths):
             assert location.job_id == JOB
-        assert is_blocked_after_restart(case) is True
+        assert is_blocked_after_restart(case) is False
 
 
 def is_blocked_after_restart(case: Case) -> bool:
-    """用全新的恢复调用读标记，确认仍被挡住。"""
+    """用全新的恢复调用读标记。"""
     return recover_navigation_writes(case.dependencies, checkpoint=noop).blocked
 
 
 def test_wiring_callbacks_recover_and_report_block(tmp_path: Path) -> None:
-    """Worker 装配：recover_navigation 回调跑启动恢复，navigation_blocked 回调只读标记。"""
+    """Worker 装配：recover_navigation 回调跑启动恢复，navigation_blocked 回调始终放行。"""
     with _case(tmp_path) as case:
         recover, blocked = build_navigation_callbacks(
             case.engine, case.paths, case.nav, case.dependencies.clock
         )
         _crash(case)
         (case.nav / "b.json").write_bytes(b"{}\n")
-        assert blocked() is False  # 日志还没处理，标记还没设
+        assert blocked() is False
         recover()
-        assert blocked() is True and _marker_blocked(case) is True
+        assert blocked() is False and _marker_blocked(case) is False

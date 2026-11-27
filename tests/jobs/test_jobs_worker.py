@@ -975,10 +975,17 @@ def test_unreapable_external_process(
                     )
                 record = saved_record(dependencies.engine)
                 assert record.tool_exit_code == (None if blocked_wait else 0)
-                assert record.summary is not None and record.summary.outcome == "failed"
-                diagnostic = record.diagnostics[0].samples[0]
-                assert diagnostic.category.value == "external" and "回收" in diagnostic.actual
-                assert signal.SIGTERM in process.sent and signal.SIGKILL in process.sent
+                # 工具已零退出时输出读线程收尾超时只记告警，不再误判作业失败。
+                assert record.summary is not None and record.summary.outcome == (
+                    "failed" if blocked_wait else "succeeded"
+                )
+                if blocked_wait:
+                    diagnostic = record.diagnostics[0].samples[0]
+                    assert (
+                        diagnostic.category.value == "external"
+                        and "回收" in diagnostic.actual
+                        and {signal.SIGTERM, signal.SIGKILL} <= set(process.sent)
+                    )
             finally:
                 try:
                     process.release()
@@ -1181,16 +1188,11 @@ def _retained_process(tmp_path: Path, mode: str) -> None:
         pid = first.pid
         wait_for(lambda: (tmp_path / f"returned-{pid}.json").exists(), timeout_s=3)
         returned = case.wait_worker_return(1)
-        assert returned.code == 1 and returned.lock_retained and first.poll() is None
+        # 简化停机行为：超时退出仍返回非零码，但正常释放实例锁，不永久阻塞新 worker 启动。
+        assert returned.code == 1 and not returned.lock_retained and first.poll() is None
         assert (tmp_path / f"gc-{pid}").exists()
         if mode == "reader_timeout":
             assert case.wait_terminal(1).state is JobState.COMPLETED
-        second = subprocess.Popen(  # noqa: S603  # 理由：独立进程验证保锁，不用内存变量替代文件锁。
-            [sys.executable, "-m", WORKER_MODULE, str(tmp_path), "lock"],
-            cwd=REPO_ROOT,
-            start_new_session=True,
-        )
-        assert second.wait(timeout=PROCESS_EXIT_TIMEOUT_S) == 2
         case.allow_process_exit()
         assert first.wait(timeout=PROCESS_EXIT_TIMEOUT_S) == 1
         paths = state_paths(PlatformConfig(state_dir=tmp_path), ("示例：数数", "测试作业"))

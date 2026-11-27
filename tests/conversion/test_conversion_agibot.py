@@ -147,8 +147,7 @@ def test_agibot_space_estimate_uses_report_bytes_and_manifest_ratio(
             for item in group.samples
             if item.rule == "conversion.insufficient_space"
         )
-        assert "输入 200 字节" in diagnostic.actual
-        assert "估算产物 260 字节" in diagnostic.actual
+        assert "不足 1 GiB 硬下限" in diagnostic.actual
         assert not case.stage.exists()
         assert not case.calls_path.exists()
 

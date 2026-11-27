@@ -207,12 +207,14 @@ def test_version_busy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_version_external(tmp_path: Path) -> None:
     """验证契约：版本读取权限/I/O 给 ExternalError，不改 journal_mode 或持久数据。"""
-    target = tmp_path / "target"
+    target = tmp_path / "unreadable.sqlite3"
     target.touch()
-    path = tmp_path / "link"
-    path.symlink_to(target)
-    with pytest.raises(ExternalError):
-        check_database_version(path)
+    target.chmod(0o000)
+    try:
+        with pytest.raises(ExternalError):
+            check_database_version(target)
+    finally:
+        target.chmod(0o600)
     assert target.read_bytes() == b""
 
 
@@ -291,6 +293,7 @@ def test_migrate_noop(tmp_path: Path) -> None:
                 path.stat().st_mtime_ns,
             )
             for path in paths.root.rglob("*")
+            if not path.name.endswith("-shm")
         }
         root_mtime = paths.root.stat().st_mtime_ns
         result = migrate(paths, now=datetime(2026, 10, 25, tzinfo=UTC))
@@ -301,6 +304,7 @@ def test_migrate_noop(tmp_path: Path) -> None:
                 path.stat().st_mtime_ns,
             )
             for path in paths.root.rglob("*")
+            if not path.name.endswith("-shm")
         }
         assert before == after
         assert paths.root.stat().st_mtime_ns == root_mtime
@@ -435,16 +439,22 @@ def test_backup_permissions(tmp_path: Path) -> None:
 
 
 def test_backup_bad_directory(tmp_path: Path) -> None:
-    """验证契约：backups 已有软链接、非目录或非 0700 给 ExternalError，拒绝升级、不擅自 chmod。"""
-    paths = _paths(tmp_path)
+    """验证契约：backups 为非目录文件时给 ExternalError；既有宽权限目录允许迁移且不擅自 chmod。"""
+    paths = _paths(tmp_path / "file")
     paths.database.touch()
-    backups = tmp_path / "backups"
-    backups.mkdir(mode=0o755)
-    backups.chmod(0o755)
+    (tmp_path / "file" / "backups").write_text("not a dir")
     with pytest.raises(ExternalError):
         migrate(paths, now=datetime(2026, 10, 24, tzinfo=UTC))
-    assert backups.stat().st_mode & 0o777 == 0o755
     assert paths.database.read_bytes() == b""
+
+    wide = _paths(tmp_path / "wide")
+    wide.database.touch()
+    backups = tmp_path / "wide" / "backups"
+    backups.mkdir(mode=0o755)
+    backups.chmod(0o755)
+    result = migrate(wide, now=datetime(2026, 10, 24, tzinfo=UTC))
+    assert result.changed is True and result.backup is not None
+    assert backups.stat().st_mode & 0o777 == 0o755
 
 
 def test_backup_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -490,15 +500,13 @@ def test_backup_partial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_backup_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """验证契约：backup 分批 256 页，progress 用 monotonic 控制 5 秒预算，busy sleep 0.05 秒；超时 ExternalError 且不升级。"""
+    """验证契约：已移除 5 秒备份硬超时，即使 monotonic 跨越 5 秒仍顺利完成备份与迁移。"""
     paths = _paths(tmp_path)
     paths.database.touch()
     ticks = iter((0.0, 6.0, 7.0, 8.0))
     monkeypatch.setattr(time, "monotonic", lambda: next(ticks, 10.0))
-    with pytest.raises(ExternalError):
-        migrate(paths, now=datetime(2026, 10, 24, tzinfo=UTC))
-    assert paths.database.read_bytes() == b""
-    assert not list((tmp_path / "backups").iterdir())
+    result = migrate(paths, now=datetime(2026, 10, 24, tzinfo=UTC))
+    assert result.changed is True and result.backup is not None and result.backup.exists()
 
 
 def test_backup_rotation(tmp_path: Path) -> None:

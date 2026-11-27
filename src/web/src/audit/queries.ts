@@ -41,7 +41,7 @@ export function useOperationLogs(_search: OperationSearch): UseQueryResult<Opera
     staleTime: AUDIT_STALE_TIME_MS,
     gcTime: AUDIT_GC_TIME_MS,
     retry: false,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: false,
     refetchInterval: false,
   });
 }
@@ -62,7 +62,7 @@ export function useLoginLogs(_search: LoginSearch): UseQueryResult<LoginLogPage>
     staleTime: AUDIT_STALE_TIME_MS,
     gcTime: AUDIT_GC_TIME_MS,
     retry: false,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: false,
     refetchInterval: false,
   });
 }
@@ -82,7 +82,7 @@ export function useAuditRetention(): UseQueryResult<AuditRetention> {
     staleTime: AUDIT_STALE_TIME_MS,
     gcTime: AUDIT_GC_TIME_MS,
     retry: false,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: false,
     refetchInterval: false,
   });
 }

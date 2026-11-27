@@ -27,10 +27,10 @@ export const AUDIT_MAX_RETENTION_DAYS = 365;
 
 /** 请求超时 10 秒（毫秒），与账号页面一致；超时不证明写操作已回滚。 */
 export const AUDIT_TIMEOUT_MS = 10000;
-/** 日志立即过期且离页释放缓存（毫秒），避免账号切换后看到旧管理员内容。 */
-export const AUDIT_STALE_TIME_MS = 0;
-/** 日志缓存不在离页后保留（毫秒），不写 localStorage/sessionStorage。 */
-export const AUDIT_GC_TIME_MS = 0;
+/** 日志查询短时缓存 10 秒，避免切 tab 反复全量重载；登出/401 时统一清空。 */
+export const AUDIT_STALE_TIME_MS = 10_000;
+/** 日志内存缓存保留 5 分钟，不写 localStorage/sessionStorage。 */
+export const AUDIT_GC_TIME_MS = 5 * 60 * 1000;
 
 /**
  * 按类型化筛选读取操作日志的一页。

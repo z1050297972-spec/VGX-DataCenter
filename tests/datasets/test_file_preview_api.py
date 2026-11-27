@@ -287,7 +287,8 @@ def test_parquet_large_schema_only_and_invalid_input(
         response = case.client.get("/api/datasets/dataset-14/parquet", params=params)
         assert response.status_code == 200, response.text
         body = response.json()
-        assert body["schema_only"] is True and body["rows"] == []
+        # 已移除 2 GiB 仅看结构拦截，按行组分页直接返回样本行。
+        assert body["schema_only"] is False and len(body["rows"]) == 2
         assert body["total_rows"] == 2 and body["row_groups"] == 2
         assert body["columns"] == [{"name": "value", "type": "int64"}]
         for changes in (
@@ -335,8 +336,18 @@ def slow_video_boundary(
 def test_video_concurrency_is_two_and_recovers(
     tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """验证两路持有进程时第三路429五段诊断；失败回收后新请求可正常播放。"""
+    """验证默认转码并发槽为8路；占满时超额请求返回429五段诊断，回收后可正常播放。"""
     from concurrent.futures import ThreadPoolExecutor
+    from threading import BoundedSemaphore
+
+    from rdp.jobs import _file_video
+
+    # 验证默认信号量提供 8 个并发槽位，随后测试收窄为 2 路触发 429 与回收。
+    for _ in range(8):
+        assert _file_video.TRANSCODE_SLOTS.acquire(blocking=False)
+    assert not _file_video.TRANSCODE_SLOTS.acquire(blocking=False)
+    for _ in range(8):
+        _file_video.TRANSCODE_SLOTS.release()
 
     source = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve() / "clip.mp4"
     make_video(source)
@@ -344,6 +355,7 @@ def test_video_concurrency_is_two_and_recovers(
         setup_viewer(case, fake_nav)
         params = {"link_name": "原始数据", "path": "clip.mp4"}
         with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+            patch.setattr(_file_video, "TRANSCODE_SLOTS", BoundedSemaphore(2))
             processes, started = slow_video_boundary(patch)
             futures = [
                 pool.submit(case.client.get, "/api/datasets/dataset-14/video", params=params)

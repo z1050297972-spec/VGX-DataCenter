@@ -393,8 +393,6 @@ def test_deletion_space_estimate_includes_both_products(
             for sample in group.samples
             if sample.rule == "conversion.insufficient_space"
         )
-        assert "输入 8 字节" in diagnostic.actual
-        assert "估算产物 16 字节" in diagnostic.actual
-        assert "工具产物 + 清洗后副本" in diagnostic.actual
+        assert "不足 1 GiB 硬下限" in diagnostic.actual
         assert not case.stage.exists()
         assert not case.files.program.with_suffix(".calls").exists()

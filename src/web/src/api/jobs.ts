@@ -25,14 +25,14 @@ export interface JobCall extends AccountCall {
   jobId: Job["job_id"];
 }
 
-/** 工单约 1 秒刷新，与后端写入节奏一致；单位毫秒。 */
-export const JOB_POLL_INTERVAL_MS = 1000;
+/** 进行中作业每 2.5 秒轮询，降低高频请求噪音；单位毫秒。 */
+export const JOB_POLL_INTERVAL_MS = 2500;
 /** 请求上限 10 秒，沿用账号页面预算；超时不能证明服务器已回滚。 */
 export const JOB_REQUEST_TIMEOUT_MS = 10000;
-/** 离页即释放作业缓存，不在账号切换后复用旧身份内容；单位毫秒。 */
-export const JOB_GC_TIME_MS = 0;
-/** 作业查询立即过期，聚焦后刷新；单位毫秒。 */
-export const JOB_STALE_TIME_MS = 0;
+/** 作业内存缓存保留 5 分钟，登出/401 时由 queryClient.clear() 统一释放。 */
+export const JOB_GC_TIME_MS = 5 * 60 * 1000;
+/** 作业查询保留 2 秒新鲜期，避免切页瞬间重复拉取。 */
+export const JOB_STALE_TIME_MS = 2000;
 /** 后端同名上限，客户端只用于表单和 URL 边界，服务端独立校验。 */
 export const JOB_PAGE_LIMIT = 100;
 /** v1 opaque 游标上限，单位字符，不在浏览器解码内部载荷。 */

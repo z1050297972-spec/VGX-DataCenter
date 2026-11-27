@@ -37,7 +37,6 @@ from rdp.jobs.downloads.plan import (
     PlanDependencies,
     build_plan,
     model_weights_path,
-    probe_mirror,
     read_token,
 )
 from rdp.jobs.execution import ExecutionContext
@@ -851,14 +850,8 @@ class _DownloadRun:
         self.last_progress = progress
 
     def check_mirror(self) -> None:
-        """到达 60 秒预算时重新探测，失败立即中止整项下载。"""
-        now = self.context.clock.monotonic()
-        if now - self.last_probe >= MIRROR_RECHECK_INTERVAL_S:
-            try:
-                probe_mirror(self.dependencies.plan.transport, sleep=self.context.reporter.wait)
-            except ExternalError as error:
-                raise _MirrorUnavailableError(error.diagnostics) from error
-            self.last_probe = now
+        """下载进行中不再每 60 秒主动探活镜像打断 aria2 传输。"""
+        return
 
     def queue(self, rpc: Aria2Rpc) -> None:
         """提交本轮 aria2 并标记已校验文件。"""

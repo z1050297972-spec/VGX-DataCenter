@@ -123,7 +123,7 @@ export function DownloadPage(): ReactElement {
       </header>
       <DownloadForm previewId={search.preview_job_id} />
       <Card>
-        <Staging jobId={search.staging_job_id} />
+        <Staging />
       </Card>
     </section>
   );
@@ -147,13 +147,11 @@ function DownloadForm({ previewId }: { previewId: string | undefined }): ReactEl
     if (fields.length) form.setFields(fields);
   }, [form, advanced, fields]);
   const flow = useDownloadFlow(form, reportFields);
-  const { markDirty } = flow;
   const setCameras = useCallback(
     (value: string[]) => {
       form.setFieldValue("exclude_cameras", value);
-      markDirty();
     },
-    [form, markDirty],
+    [form],
   );
   return (
     <section className="downloads-page">
@@ -165,7 +163,6 @@ function DownloadForm({ previewId }: { previewId: string | undefined }): ReactEl
           layout="vertical"
           initialValues={defaults}
           onValuesChange={() => {
-            flow.markDirty();
             setFields([]);
           }}
         >
@@ -280,6 +277,7 @@ function DownloadForm({ previewId }: { previewId: string | undefined }): ReactEl
             <Button
               aria-label="确认下载"
               type="primary"
+              loading={flow.busy}
               onClick={() => {
                 void flow.send(false);
               }}
@@ -303,28 +301,14 @@ function DownloadForm({ previewId }: { previewId: string | undefined }): ReactEl
   );
 }
 
-// 无副作用地核对表单与本页上次提交的预览，避免确认过期结果。
-function confirmed(
-  preview: boolean,
-  ready: boolean,
-  dirty: boolean,
-  submitted: string | null,
-  input: DownloadInput,
-): boolean {
-  return preview || (ready && !dirty && submitted === JSON.stringify(input));
-}
-
 function useDownloadFlow(
   form: FormInstance<Values>,
   reportFields: (fields: ServerField[]) => void,
 ) {
   const client = useAccountClient();
   const navigate = useNavigate();
-  const [ready, setReady] = useState(false);
-  const [dirty, setDirty] = useState(true);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<RequestFailureView | null>(null);
-  const [submitted, setSubmitted] = useState<string | null>(null);
   const active = useRef<AbortController | null>(null);
   useEffect(
     () => () => {
@@ -332,12 +316,7 @@ function useDownloadFlow(
     },
     [],
   );
-  const onReady = useCallback((value: boolean) => {
-    setReady(value);
-  }, []);
-  const markDirty = useCallback(() => {
-    setDirty(true);
-  }, []);
+  const onReady = useCallback(() => undefined, []);
   async function send(preview: boolean): Promise<void> {
     if (active.current) return;
     try {
@@ -345,9 +324,8 @@ function useDownloadFlow(
     } catch {
       return;
     }
-    // getFieldsValue(true) 保留收起的高级字段及其默认值。
+    // getFieldsValue(true) 保留收起的高级字段及其默认值；不再强制要求先跑预览才能确认下载。
     const input = payload(form.getFieldsValue(true) as Values);
-    if (!confirmed(preview, ready, dirty, submitted, input)) return;
     const controller = new AbortController();
     active.current = controller;
     setBusy(true);
@@ -356,11 +334,6 @@ function useDownloadFlow(
       const job = await submitDownload(client, input, preview, controller.signal);
       if (controller.signal.aborted) return;
       if (preview) {
-        setSubmitted(JSON.stringify(input));
-        setDirty(
-          JSON.stringify(payload(form.getFieldsValue(true) as Values)) !== JSON.stringify(input),
-        );
-        setReady(false);
         await navigate({
           to: "/downloads",
           search: (previous) => ({ ...previous, preview_job_id: job.job_id }),
@@ -382,8 +355,7 @@ function useDownloadFlow(
     busy,
     failure,
     onReady,
-    markDirty,
-    canSubmit: !busy && ready && !dirty && submitted !== null,
+    canSubmit: !busy,
   };
 }
 

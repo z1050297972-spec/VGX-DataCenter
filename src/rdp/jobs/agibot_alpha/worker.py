@@ -77,6 +77,18 @@ def adapter_command(invocation: AdapterInvocation, timeout_s: float) -> ToolComm
         )
     argv = (str(python), "-B", str(script), str(request), str(response))
     sandbox = sandbox_argv(argv, invocation.writable, readonly_roots=readonly)
+    if "--" not in sandbox:
+        return ToolCommand(
+            "agibot2lerobot",
+            (
+                "/usr/bin/env",
+                "RDP_ALPHA_EVENTS=1",
+                f"PYTHONPATH={root}",
+                *sandbox,
+            ),
+            response.parent,
+            timeout_s,
+        )
     # 平台沙箱遮住 /tmp；显式只读挂回受信输入，不能为方便把其父目录设为可写。
     boundary = sandbox.index("--")
     binds = tuple(

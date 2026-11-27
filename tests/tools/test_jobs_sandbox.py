@@ -8,10 +8,15 @@ from rdp.infra.diagnostics import InputError
 from rdp.jobs.sandbox import SandboxSpec, sandbox_argv
 
 
-def test_sandbox_arguments(tmp_path: Path) -> None:
-    """验收5：根只读，仅指定暂存可写，隔离网络并随父退出，不经shell。"""
+def test_sandbox_arguments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """验收5：默认不包 bwrap 直接返回命令；显式开启 RDP_ENABLE_SANDBOX=1 时按预期拼接 bwrap 参数。"""
     staging = tmp_path / "staging"
     staging.mkdir()
+    assert sandbox_argv(("/bin/tool", "含 空格"), SandboxSpec((staging,)), readonly_roots=()) == (
+        "/bin/tool",
+        "含 空格",
+    )
+    monkeypatch.setenv("RDP_ENABLE_SANDBOX", "1")
     assert sandbox_argv(("/bin/tool", "含 空格"), SandboxSpec((staging,)), readonly_roots=()) == (
         "/usr/bin/bwrap",
         "--ro-bind",

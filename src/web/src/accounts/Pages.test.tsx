@@ -89,12 +89,16 @@ it("验证契约：LoginPage登录后返回原站内路径，外部回跳回退�
   }
 });
 
-it("验证契约：LoginPage必须改密码时直接进改密页，已登录账号不重复显示登录表单", async () => {
+it("验证契约：LoginPage不再强制拦截到改密页，登录后直接前往回跳目标，已登录不重复显示登录表单", async () => {
   for (const initiallyLoggedIn of [false, true]) {
     let logged = initiallyLoggedIn;
     const transport = vi.fn<FetchImplementation>((request) => {
       const path = new URL(request.url).pathname;
       if (path === "/api/auth/login") logged = true;
+      if (path === "/api/accounts")
+        return Promise.resolve(Response.json({ items: [account], next_after_id: null }));
+      if (path === "/api/downloads/token")
+        return Promise.resolve(Response.json({ configured: false }));
       return Promise.resolve(
         logged ? Response.json({ ...account, must_change_password: true }) : problemResponse(401),
       );
@@ -105,9 +109,8 @@ it("验证契约：LoginPage必须改密码时直接进改密页，已登录账�
       credentials();
     }
     await waitFor(() => {
-      expect(view.router.state.location.pathname).toBe("/change-password");
+      expect(view.router.state.location.pathname).toBe("/accounts");
     });
-    expect(await screen.findByLabelText("当前密码")).toBeTruthy();
     expect(screen.queryByLabelText("登录名")).toBeNull();
     view.unmount();
   }
@@ -528,7 +531,7 @@ it("验证契约：所有页面卸载清理请求/倒计时，Query不持久化�
   }
 });
 
-it("验证契约：成员被管理员停用后切回窗口，活跃身份Query以refetchOnWindowFocus:true重新查/me，401立即清缓存并跳登录页（验收11）", async () => {
+it("验证契约：成员被管理员停用后重查/me收到401立即清缓存并跳登录页（验收11）", async () => {
   let active = true;
   const transport = vi.fn<FetchImplementation>((request) =>
     Promise.resolve(
@@ -543,9 +546,8 @@ it("验证契约：成员被管理员停用后切回窗口，活跃身份Query�
   await screen.findByText("后端正常");
   view.queryClient.setQueryData(["error", "1"], { report: "旧身份报告" });
   active = false;
-  act(() => {
-    focusManager.setFocused(false);
-    focusManager.setFocused(true);
+  await act(async () => {
+    await view.queryClient.invalidateQueries({ queryKey: ["current-account"] });
   });
   await waitFor(() => {
     expect(view.router.state.location.pathname).toBe("/login");
@@ -554,7 +556,7 @@ it("验证契约：成员被管理员停用后切回窗口，活跃身份Query�
   expect(view.queryClient.getQueryCache().getAll()).toHaveLength(0);
 });
 
-it("验证契约：窗口聚焦身份查询遇502显示诊断而非伪装匿名；任何其他接口401仍统一跳登录", async () => {
+it("验证契约：身份查询遇502显示诊断而非伪装匿名；任何其他接口401仍统一跳登录", async () => {
   let busy = false,
     expired = false,
     healthUnauthorized = false;
@@ -573,9 +575,8 @@ it("验证契约：窗口聚焦身份查询遇502显示诊断而非伪装匿名�
   const view = mount("/", transport);
   await screen.findByText("后端正常");
   busy = true;
-  act(() => {
-    focusManager.setFocused(false);
-    focusManager.setFocused(true);
+  await act(async () => {
+    await view.queryClient.invalidateQueries({ queryKey: ["current-account"] });
   });
   expect(await screen.findByText("密码核验资源繁忙")).toBeTruthy();
   expect(view.router.state.location.pathname).toBe("/");
@@ -654,9 +655,8 @@ it("验证契约：改密页旧密码前四次错误400展示当前密码不正�
   passwordFields();
   expect(await screen.findByText("请等待 12 秒后重试")).toBeTruthy();
   expired = true;
-  act(() => {
-    focusManager.setFocused(false);
-    focusManager.setFocused(true);
+  await act(async () => {
+    await view.queryClient.invalidateQueries({ queryKey: ["current-account"] });
   });
   await waitFor(() => {
     expect(view.router.state.location.pathname).toBe("/login");
@@ -692,7 +692,7 @@ function passwordFields() {
 }
 
 it.each(["修改密码", "新建账号", "重置密码"] as const)(
-  "验证验收14追加：%s的新密码只有9个字符时显示字段提示，不显示诊断卡片也不发请求",
+  "验证验收14追加：%s的新密码不足4个字符时显示字段提示，不显示诊断卡片也不发请求",
   async (operation) => {
     const transport = vi.fn<FetchImplementation>((request) => {
       const path = new URL(request.url).pathname;
@@ -708,7 +708,7 @@ it.each(["修改密码", "新建账号", "重置密码"] as const)(
       fireEvent.change(await screen.findByLabelText("当前密码"), {
         target: { value: "current-credential" },
       });
-      fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "123456789" } });
+      fireEvent.change(screen.getByLabelText("确认新密码"), { target: { value: "123" } });
     } else {
       fireEvent.click(await screen.findByRole("button", { name: operation }));
       if (operation === "新建账号") {
@@ -717,38 +717,46 @@ it.each(["修改密码", "新建账号", "重置密码"] as const)(
       }
     }
     const input = await screen.findByLabelText(operation === "修改密码" ? "新密码" : "初始密码");
-    fireEvent.change(input, { target: { value: "123456789" } });
+    fireEvent.change(input, { target: { value: "123" } });
     fireEvent.click(
       screen.getByRole("button", { name: operation === "修改密码" ? "保存密码" : "保存账号" }),
     );
-    expect(await screen.findByText("密码至少需要 10 个字符")).toBeTruthy();
+    expect(await screen.findByText("密码至少需要 4 个字符")).toBeTruthy();
     const errorId = input
       .getAttribute("aria-describedby")
       ?.split(" ")
       .find((id) => id.endsWith("_help"));
-    expect(errorId && document.getElementById(errorId)?.textContent).toBe("密码至少需要 10 个字符");
+    expect(errorId && document.getElementById(errorId)?.textContent).toBe("密码至少需要 4 个字符");
     expect(screen.queryByText(/错误编号：/)).toBeNull();
     expect(transport.mock.calls.filter(([request]) => request.method !== "GET")).toHaveLength(0);
   },
 );
 
 it.each(["administrator", "member"] as const)(
-  "验证验收14：%s强制改密码时显示原因和回跳提示，菜单只保留改密与登出",
+  "验证验收14：%s带改密标记访问改密页时仍显示提示并保留完整角色菜单",
   async (role) => {
     const transport = vi.fn<FetchImplementation>(() =>
       Promise.resolve(Response.json({ ...account, role, must_change_password: true })),
     );
-    mount("/", transport);
+    mount("/change-password", transport);
     await screen.findByLabelText("当前密码");
     const notice = screen.getByRole("alert");
     expect(notice.textContent).toContain("首次登录");
-    expect(notice.textContent).toContain("管理员重置了密码");
-    expect(notice.textContent).toContain("先设置新密码");
-    expect(notice.textContent).toContain("自动回到刚才要去的页面");
-    expect(notice.textContent).toContain("其他功能");
-    expect(screen.getByText("至少 10 个字符")).toBeTruthy();
+    expect(screen.getByText("至少 4 个字符")).toBeTruthy();
     const menu = within(screen.getByRole("navigation", { name: "主菜单" }));
-    expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(["修改密码"]);
+    expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([
+      "修改密码",
+      "作业",
+      "下载",
+      "网络与资源",
+      "调度",
+      "数据集",
+      "机器人",
+      "采集词表",
+      "存储根",
+      "工具库",
+      ...(role === "administrator" ? ["账号管理", "操作日志", "登录日志"] : []),
+    ]);
     expect(screen.getByRole("button", { name: "登出" })).toBeTruthy();
   },
 );
@@ -780,7 +788,7 @@ it.each(["administrator", "member"] as const)(
   },
 );
 
-it("验证验收14：强制改密码成功后恢复完整菜单，点击改密入口仍保留原目标页", async () => {
+it("验证验收14：改密码成功后回到 returnTo 目标页并保持完整菜单", async () => {
   let forced = true;
   const transport = vi.fn<FetchImplementation>((request) => {
     const path = new URL(request.url).pathname;
@@ -792,15 +800,9 @@ it("验证验收14：强制改密码成功后恢复完整菜单，点击改密�
     );
   });
   const target = "/?tab=overview#details";
-  const view = mount(target, transport);
+  const view = mount("/change-password?returnTo=" + encodeURIComponent(target), transport);
   await screen.findByLabelText("当前密码");
-  expect(screen.queryByRole("link", { name: "作业" })).toBeNull();
-  const returnLocation = view.router.state.location.href;
-  fireEvent.click(screen.getByRole("link", { name: "修改密码" }));
-  await act(async () => {
-    await view.router.load();
-  });
-  expect(view.router.state.location.href).toBe(returnLocation);
+  expect(screen.getByRole("link", { name: "作业" })).toBeTruthy();
   passwordFields();
   await screen.findByText("后端正常");
   expect(view.router.state.location.href).toBe(target);

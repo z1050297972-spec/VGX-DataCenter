@@ -1,6 +1,7 @@
 """G2 真实报告和独立任务调度契约；沿用现有作业、检查、警告确认与 worker 入库能力。"""
 
 import shutil
+from pathlib import Path
 
 from sqlalchemy.orm import Session
 
@@ -75,8 +76,23 @@ def preview(context: ExecutionContext, deps: ConversionDependencies) -> FrozenEv
     except (OSError, ValueError, KeyError) as error:
         raise InputError((diagnostic(f"无法生成预览：{error}"),)) from error
 
+    db_path = deps.engine.url.database
+    stored_images: dict[str, bytes] | dict[str, tuple[str, str]]
+    if db_path and db_path != ":memory:":
+        stored_images = _store.store_sheets(
+            Path(db_path).resolve().parent / "g2-sheets", frozen.report.preview_id, images
+        )
+    else:
+        stored_images = images
+
     def write(session: Session) -> None:
-        _store.save(session, frozen=frozen, tool=tool, images=images, now=context.clock.now())
+        _store.save(
+            session,
+            frozen=frozen,
+            tool=tool,
+            images=stored_images,
+            now=context.clock.now(),
+        )
         # 一键模式：预览完成且存在可执行任务时直接入队确认，免去预览后人工再点确认。
         if params.auto_confirm and any(t.executable for t in frozen.report.tasks):
             confirm_def = _definitions(deps, None)[1]

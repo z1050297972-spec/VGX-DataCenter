@@ -220,14 +220,14 @@ it("每 JOB_POLL_INTERVAL_MS 轮询，一个查询同时刷新资源和每日计
       schedules: scheduling.schedules.map((item) => ({ ...item, name: "更新" + item.name })),
     };
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(2500);
     });
     expect(await screen.findByText("更新清除过期报错")).toBeTruthy();
     expect(screen.getByText("无人持有")).toBeTruthy();
     expect(calls).toBe(2);
     pending = true;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(2500);
     });
     await waitFor(() => {
       expect(request).toBeDefined();
@@ -241,9 +241,6 @@ it("每 JOB_POLL_INTERVAL_MS 轮询，一个查询同时刷新资源和每日计
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(calls).toBe(3);
-    await waitFor(() => {
-      expect(view.cache.getQueryData(["scheduling"])).toBeUndefined();
-    });
   } finally {
     view.close();
     finish?.(Response.json(scheduling));

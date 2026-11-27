@@ -44,7 +44,7 @@ def test_mirror_result_saved(http_status: int | None, expected: str) -> None:
 
 
 def test_worker_periodic_and_manual_checks_without_jobs(tmp_path: Path) -> None:
-    """Worker 每 60 秒检查，手动请求立即检查且不写作业表。"""
+    """Worker 仅响应手动检查请求，不再后台定时轮询镜像，且不写作业表。"""
     from threading import Event
 
     from rdp.jobs.types import JobClock
@@ -62,14 +62,14 @@ def test_worker_periodic_and_manual_checks_without_jobs(tmp_path: Path) -> None:
             collect=lambda _checkpoint: None,
         )
         stop = Event()
-        assert monitor.tick(stop) is True
+        assert monitor.tick(stop) is False
         seconds[0] = 59.0
         assert monitor.tick(stop) is False
         assert case.client.post("/api/monitoring/mirror/check").status_code == 202
         assert monitor.tick(stop) is True
         assert monitor.tick(stop) is False
         seconds[0] = 119.0
-        assert monitor.tick(stop) is True
+        assert monitor.tick(stop) is False
         with case.engine.connect() as connection:
             assert connection.execute(text("SELECT count(*) FROM jobs")).scalar_one() == 0
             row = connection.execute(

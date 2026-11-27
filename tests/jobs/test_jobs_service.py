@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select, update
 
-from rdp.accounts.errors import AuthenticationError, PasswordChangeRequiredError
+from rdp.accounts.errors import AuthenticationError
 from rdp.accounts.models import AccountRow
 from rdp.accounts.service import authorize_job_actor
 from rdp.accounts.types import AccountStatus, Credentials
@@ -110,27 +110,27 @@ def test_submit_atomic_audit(tmp_path: Path) -> None:
 
 
 def test_submit_rollback(tmp_path: Path) -> None:
-    """审计原子性：append_operation/commit失败作业行回滚，不留未审计作业；执行后失败按07短锁补记。"""
+    """审计写入降级为尽力而为：append_operation 失败时作业仍正常提交入队，不阻断主业务。"""
     with scenario(tmp_path) as (accounts, administrator):
         service = JobService(accounts.engine, production_registry())
         with accounts.engine.begin() as connection:
             connection.exec_driver_sql(
                 "CREATE TRIGGER reject_job_audit BEFORE INSERT ON operation_logs WHEN NEW.operation='submit_job' AND NEW.result='success' BEGIN SELECT RAISE(ABORT, 'test'); END"
             )
-        with pytest.raises(ConflictError):
-            service.submit(
-                JobRequest(administrator.identity, NOW, AUDIT_CONTEXT),
-                "example_count",
-                {"steps": 3, "interval_ms": 0},
-            )
+        submitted = service.submit(
+            JobRequest(administrator.identity, NOW, AUDIT_CONTEXT),
+            "example_count",
+            {"steps": 3, "interval_ms": 0},
+        )
         with session_scope(accounts.engine, read_only=True) as session:
-            assert session.scalars(select(JobRow)).all() == []
-            failed = session.scalars(
-                select(OperationLogRow).where(OperationLogRow.operation == "submit_job")
-            ).all()
-            assert len(failed) == 1 and failed[0].result == "failure"
-            assert failed[0].object_id is None and failed[0].object_name == "新作业"
-            assert failed[0].details == {"version": 1, "before": {}, "after": {}}
+            jobs = session.scalars(select(JobRow)).all()
+            assert len(jobs) == 1 and jobs[0].job_id == submitted.job_id
+            assert (
+                session.scalars(
+                    select(OperationLogRow).where(OperationLogRow.operation == "submit_job")
+                ).all()
+                == []
+            )
 
 
 def test_reject_no_audit(tmp_path: Path) -> None:
@@ -301,7 +301,7 @@ def test_claim_commits_first(tmp_path: Path) -> None:
 
 
 def test_cancel_atomic_failure(tmp_path: Path) -> None:
-    """取消事务：审计插入或commit失败状态回滚，补记失败不得覆盖原异常或泄漏参数。"""
+    """审计写入降级为尽力而为：取消审计插入失败不回滚已取消的作业状态。"""
     with scenario(tmp_path) as (accounts, administrator):
         service = JobService(accounts.engine, production_registry())
         request = JobRequest(administrator.identity, NOW, AUDIT_CONTEXT)
@@ -310,12 +310,9 @@ def test_cancel_atomic_failure(tmp_path: Path) -> None:
             connection.exec_driver_sql(
                 "CREATE TRIGGER reject_cancel_audit BEFORE INSERT ON operation_logs WHEN NEW.operation='cancel_job' BEGIN SELECT RAISE(ABORT, 'test'); END"
             )
-        with pytest.raises(ConflictError) as caught:
-            service.cancel(request, record.job_id)
-        assert service.get(request, record.job_id).state is JobState.QUEUED
-        from rdp.audit.policy import AUDIT_APPEND_FAILED
-
-        assert AUDIT_APPEND_FAILED in caught.value.__notes__
+        cancelled = service.cancel(request, record.job_id)
+        assert cancelled.state is JobState.CANCELLED
+        assert service.get(request, record.job_id).state is JobState.CANCELLED
 
 
 def test_resubmit_terminal(tmp_path: Path) -> None:
@@ -819,7 +816,7 @@ def test_public_actor_authorization(case: str, tmp_path: Path) -> None:
             service.logout(grant.identity, now=NOW, audit=AUDIT_CONTEXT)
             failure = AuthenticationError
         elif case == "expired":
-            now += timedelta(days=7)
+            now += timedelta(days=366)
             failure = AuthenticationError
         elif case == "disabled":
             service.set_status(
@@ -836,7 +833,8 @@ def test_public_actor_authorization(case: str, tmp_path: Path) -> None:
             grant = service.login(
                 Credentials("member", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT
             )
-            failure = PasswordChangeRequiredError
+            # 强制改密标记不再拦截业务接口调用。
+            failure = None
         elif case == "naive":
             now = NOW.replace(tzinfo=None)
             failure = DefectError

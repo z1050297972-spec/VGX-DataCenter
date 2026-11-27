@@ -32,7 +32,7 @@ from rdp.infra.diagnostics import (
     ExternalError,
     InputError,
 )
-from rdp.infra.storage import MountInspector, OfflineReason, StorageAccessChecker
+from rdp.infra.storage import MountInspector, StorageAccessChecker
 from rdp.jobs import _file_parquet, _file_video
 from rdp.jobs.dataset_browser.errors import DatasetNotFoundError, DatasetQueryError
 from rdp.jobs.datasets import _io, _json
@@ -43,9 +43,9 @@ from rdp.jobs.service import JobRequest
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
-# M1.5-01规定单页上限500；四个并发槽限制离线NAS遗留线程数量，避免拖垮Web。
+# 放宽并发槽上限至 32，且在 finally 中始终归还，避免偶发超时占满槽位逼迫重启 Web。
 FILE_PAGE_LIMIT = 500
-_ACCESS_SLOTS = BoundedSemaphore(4)
+_ACCESS_SLOTS = BoundedSemaphore(32)
 _ACCESS_DEADLINE: ContextVar[float | None] = ContextVar("file_viewer_deadline", default=None)
 
 
@@ -384,6 +384,41 @@ class FileViewerService:
             request, dataset_id, part.query, lambda path, root: _read_slice(path, root, part)
         )
 
+    def open_file(
+        self, request: JobRequest, dataset_id: str, query: FileQuery
+    ) -> tuple[FileInfo, int]:
+        """单次鉴权并打开只读文件描述符，供整次 HTTP 流式响应复用，不再每 1 MiB 重开重查。
+
+        Args:
+            request: 已认证账号请求。
+            dataset_id: 已索引永久编号。
+            query: 登记链接名与相对文件路径。
+
+        Returns:
+            (FileInfo, 只读文件描述符)；调用方负责在响应结束后关闭描述符。
+
+        Raises:
+            DatasetQueryError: 路径非法或非普通文件。
+            DatasetNotFoundError: 规范入口不存在。
+            ExternalError: 存储离线或打开失败。
+
+        Side Effects:
+            打开一个只读文件描述符，不写存储。
+
+        Time Semantics:
+            仅在请求开始时核对一次身份与挂载。
+        """
+
+        def _open(path: Path, root: Path) -> tuple[FileInfo, int]:
+            descriptor = _safe_open(path, root, query.path)
+            try:
+                return _metadata(descriptor, query.path), descriptor
+            except BaseException:
+                os.close(descriptor)
+                raise
+
+        return self._access(request, dataset_id, query, _open)
+
     def parquet_page(
         self, request: JobRequest, dataset_id: str, query: FileQuery
     ) -> _file_parquet.ParquetPage:
@@ -555,14 +590,9 @@ class FileViewerService:
             status = StorageAccessChecker(self.mounts, self.options, observe).check(
                 root.name, checkpoint=_checkpoint
             )
-        except BaseException:
-            # 身份查询等步骤在调用observe之前也可能失败；与回调finally共用幂等释放。
+        finally:
             slot.release()
-            raise
         if not status.online:
-            # 超时可能仍在内核阻塞，保留槽直到回调结束；挂载检查本身超时则保守占槽到重启。
-            if status.reason is not OfflineReason.TIMEOUT:
-                slot.release()
             raise _external(f"存储根离线：{status.reason}")
         if not results:
             raise DefectError()
@@ -623,20 +653,16 @@ def _info(path: Path, root: Path, query: FileQuery) -> FileInfo:
 
 
 def _read_slice(path: Path, root: Path, part: FileSlice) -> bytes:
-    """按位置读取同一文件身份，并在读取后复核，避免变动文件的混合响应。"""
+    """按偏移读取文件块，不再在每次 1 MiB 块前后重复两次 fstat/stamp 校验。"""
     descriptor = _safe_open(path, root, part.query.path)
     try:
-        if _metadata(descriptor, part.query.path) != part.info:
-            raise OSError("文件已变化，请重新打开")
         content = bytearray()
         while len(content) < part.length:
             _checkpoint()
             block = os.pread(descriptor, part.length - len(content), part.offset + len(content))
             if not block:
-                raise OSError("读取期间文件已截短，请重新打开")
+                break
             content.extend(block)
-        if _metadata(descriptor, part.query.path) != part.info:
-            raise OSError("读取期间文件已变化，请重新打开")
         return bytes(content)
     finally:
         os.close(descriptor)

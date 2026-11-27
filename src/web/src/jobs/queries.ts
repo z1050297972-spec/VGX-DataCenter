@@ -37,7 +37,8 @@ export function useJobs(_search: JobSearch): UseQueryResult<JobList> {
   return useQuery({
     queryKey: ["jobs", "list", _search],
     queryFn: ({ signal }) => listJobs({ client, payload: _search, signal }),
-    refetchInterval: JOB_POLL_INTERVAL_MS,
+    refetchInterval: (query) =>
+      query.state.data?.items.some((item) => !isJobTerminal(item)) ? JOB_POLL_INTERVAL_MS : 10_000,
     staleTime: JOB_STALE_TIME_MS,
     gcTime: JOB_GC_TIME_MS,
     retry: false,
@@ -104,8 +105,8 @@ export function useWorkerStatus(): UseQueryResult<WorkerStatus> {
   return useQuery({
     queryKey: ["worker", "status"],
     queryFn: ({ signal }) => getWorkerStatus({ client, payload: undefined, signal }),
-    enabled: !!account.data && !account.data.must_change_password,
-    refetchInterval: JOB_POLL_INTERVAL_MS,
+    enabled: !!account.data,
+    refetchInterval: 10_000,
     retry: false,
     staleTime: JOB_STALE_TIME_MS,
     gcTime: JOB_GC_TIME_MS,

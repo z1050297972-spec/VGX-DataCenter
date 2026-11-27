@@ -20,7 +20,7 @@ from rdp.jobs.cleaning._io import diagnostic
 from rdp.jobs.conversion._output_storage import select_root
 from rdp.jobs.conversion.job import ConversionDependencies
 from rdp.jobs.execution import ExecutionContext
-from rdp.jobs.processes import run_external_process, run_terminal_process
+from rdp.jobs.processes import ToolCommand, run_external_process, run_terminal_process
 from rdp.jobs.registry import StorageUse
 from rdp.jobs.sandbox import SandboxSpec
 from rdp.jobs.storage import check_storage_before_job
@@ -34,6 +34,28 @@ _STAGE_LABELS: dict[str, tuple[str, str]] = {
     "preview": ("逐集体检", "集"),
     "probe": ("裁剪规划", "集"),
 }
+
+
+def _bind_view(cmd: ToolCommand, view: Path, mounts: Mapping[Path, Path]) -> ToolCommand:
+    """按是否启用沙箱分别以 bwrap 只读挂载或视图软链接暴露已登记的数据块。"""
+    if "--" in cmd.argv:
+        boundary = cmd.argv.index("--")
+        binds = tuple(
+            x
+            for relative, src in mounts.items()
+            for x in ("--ro-bind", str(src), str(view / relative))
+        )
+        return replace(
+            cmd, argv=(*cmd.argv[:boundary], "--tmpfs", str(view), *binds, *cmd.argv[boundary:])
+        )
+    for relative, src in mounts.items():
+        dst = view / relative
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.is_symlink():
+            dst.unlink()
+        if not dst.exists():
+            dst.symlink_to(src)
+    return cmd
 
 
 class _AlphaStageParser:
@@ -207,16 +229,7 @@ class Run:
             tool_root, tuple(read), SandboxSpec(tuple(write)), request, response
         )
         cmd = adapter_command(invocation, 12 * 3600.0)
-        # 只读挂载的目标是固定作业视图，使用 bwrap 构造布局，不创建能回写源的软链接。
-        boundary = cmd.argv.index("--")
-        binds = tuple(
-            x
-            for relative, src in mounts.items()
-            for x in ("--ro-bind", str(src), str(view / relative))
-        )
-        isolated = replace(
-            cmd, argv=(*cmd.argv[:boundary], "--tmpfs", str(view), *binds, *cmd.argv[boundary:])
-        )
+        isolated = _bind_view(cmd, view, mounts)
         if self.task_progress is not None and phase in ("prepare", "plan"):
             run_terminal_process(
                 isolated,

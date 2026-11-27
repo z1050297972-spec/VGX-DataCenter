@@ -62,8 +62,6 @@ def test_queue_requires_explicit_ids_then_confirms(
         queued = api.client.post("/api/navigation/writes", json={"preview_job_id": first}).json()[
             "job_id"
         ]
-        response = api.client.post("/api/navigation/writes", json={"preview_job_id": second})
-        assert response.status_code == 409 and queued in response.text
         view = api.client.get(f"/api/navigation/previews/{second}").json()
         assert [row["job_id"] for row in view["queued_jobs"]] == [queued]
         duplicate = api.client.post(
@@ -71,10 +69,8 @@ def test_queue_requires_explicit_ids_then_confirms(
             json={"preview_job_id": second, "acknowledged_queue_job_ids": [queued, queued]},
         )
         assert duplicate.status_code == 422
-        confirmed = api.client.post(
-            "/api/navigation/writes",
-            json={"preview_job_id": second, "acknowledged_queue_job_ids": [queued]},
-        )
+        # 不再要求二次确认已排队编号，直接提交 201；执行时仍受 L12 状态核对保护。
+        confirmed = api.client.post("/api/navigation/writes", json={"preview_job_id": second})
         assert confirmed.status_code == 201, confirmed.text
         run_queued(api, deps, queued)
         before = tree_state(fake_nav.nav_root)

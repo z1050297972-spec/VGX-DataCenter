@@ -570,7 +570,7 @@
           "current_password": {
             "format": "password",
             "maxLength": 128,
-            "minLength": 10,
+            "minLength": 4,
             "title": "Current Password",
             "type": "string",
             "writeOnly": true
@@ -578,7 +578,7 @@
           "new_password": {
             "format": "password",
             "maxLength": 128,
-            "minLength": 10,
+            "minLength": 4,
             "title": "New Password",
             "type": "string",
             "writeOnly": true
@@ -1897,7 +1897,7 @@
           "password": {
             "format": "password",
             "maxLength": 128,
-            "minLength": 10,
+            "minLength": 4,
             "title": "Password",
             "type": "string",
             "writeOnly": true
@@ -6777,7 +6777,7 @@
           "password": {
             "format": "password",
             "maxLength": 128,
-            "minLength": 10,
+            "minLength": 4,
             "title": "Password",
             "type": "string",
             "writeOnly": true
@@ -8521,7 +8521,7 @@
           "password": {
             "format": "password",
             "maxLength": 128,
-            "minLength": 10,
+            "minLength": 4,
             "title": "Password",
             "type": "string",
             "writeOnly": true
@@ -24424,6 +24424,133 @@
           }
         ],
         "summary": "Submit Download Staging Scan",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/jobs/download-staging/live": {
+      "get": {
+        "description": "直接同步列出已登记可写存储根的下载暂存目录，不再必须排队等异步扫描作业。\n\nArgs:\n    request: 当前请求，读取数据库引擎和已登记存储根列表。\n    context: 已认证账号与请求时刻。\n\nReturns:\n    当前可写根的实时下载暂存目录列表快照。\n\nRaises:\n    ExternalError: 数据库不可用。\n\nSide Effects:\n    只读遍历已登记可写存储根下的暂存/下载目录，不修改文件。\n\nTime Semantics:\n    同步返回当前目录快照。",
+        "operationId": "list_download_staging_live",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StagingSnapshot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "List Download Staging Live",
         "tags": [
           "jobs"
         ]

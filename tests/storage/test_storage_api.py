@@ -84,13 +84,13 @@ def test_member_can_read(tmp_path: Path) -> None:
 
 
 def test_password_change_required(tmp_path: Path) -> None:
-    """验证必须改密码的账号403且不检查挂载，沿用第6张请求边界。"""
+    """验证未改密账号不再被 403 阻断，已登录账号可正常读取存储根状态。"""
     inspector, read = _inspector(tmp_path)
     with _case(tmp_path, inspector) as case:
         add_actor(case, ready=False)
         assert case.login("member").status_code == 200
-        assert case.client.get("/api/storage-roots").status_code == 403
-        read.assert_not_called()
+        assert case.client.get("/api/storage-roots").status_code == 200
+        assert read.call_count >= 1
 
 
 def test_request_checks_once(tmp_path: Path) -> None:

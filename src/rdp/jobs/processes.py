@@ -7,6 +7,7 @@ TimeoutStopSec不得小于WORKER_STOP_TIMEOUT_S（30秒）；测试由夹具独�
 """
 
 import fcntl
+import logging
 import math
 import os
 import pty
@@ -48,6 +49,7 @@ from rdp.jobs.progress import ProgressReporter
 from rdp.jobs.terminal.types import TerminalParser
 from rdp.jobs.types import JobClock
 
+logger = logging.getLogger(__name__)
 # M4-03：verify只写stdout，诊断要求保留最后30行，仍受已有字节上限约束。
 VERIFY_STDOUT_TAIL_LINES = 30
 
@@ -67,7 +69,7 @@ class ToolCommand:
     tool_name: str
     argv: tuple[str, ...]
     cwd: Path
-    timeout_s: float
+    timeout_s: float | None = None
     failure_stdout: bool = False
 
 
@@ -451,18 +453,24 @@ class _ProcessRun:
             raise failure from error
 
     def _poll(self) -> str | None:
-        """无输出也检查取消及补写截止，不能阻塞在readline里。"""
+        """无输出也检查取消及补写截止，支持不限时长的长任务（timeout_s=None）。"""
         if not (self.process is not None):
             raise DefectError()
-        deadline = self.clock.read() + self.command.timeout_s
+        deadline = (
+            None if self.command.timeout_s is None else self.clock.read() + self.command.timeout_s
+        )
         while self.process.poll() is None:
             self.reporter.check_cancelled()
             if any(reader.error is not None for reader in self.readers):
                 return "输出读取或日志写入失败"
-            remaining = deadline - self.clock.read()
-            if remaining <= 0:
-                return "工具执行超过timeout_s"
-            self.reporter.wait(min(PROCESS_POLL_INTERVAL_S, remaining))
+            if deadline is not None:
+                remaining = deadline - self.clock.read()
+                if remaining <= 0:
+                    return "工具执行超过timeout_s"
+                wait_s = min(PROCESS_POLL_INTERVAL_S, remaining)
+            else:
+                wait_s = PROCESS_POLL_INTERVAL_S
+            self.reporter.wait(wait_s)
         return None
 
     def cleanup(self, *, terminate: bool) -> None:
@@ -509,6 +517,13 @@ class _ProcessRun:
         if any(thread.is_alive() for thread in self.threads) or any(
             reader.error is not None for reader in self.readers
         ):
+            if (
+                self.process is not None
+                and self.process.returncode == 0
+                and not any(reader.error is not None for reader in self.readers)
+            ):
+                logger.warning("工具已零退出，输出读线程收尾超时，仅记警告不判作业失败")
+                return
             failure = self._failure("输出线程或日志资源未完整回收")
             raise failure
 
@@ -571,9 +586,10 @@ def _validate_command(command: ToolCommand) -> None:
         or any(not isinstance(cast(object, arg), str) or "\0" in arg for arg in command.argv)
     ):
         raise DefectError()
-    if (
-        not command.cwd.is_absolute()
-        or type(command.timeout_s) not in {int, float}
+    if not command.cwd.is_absolute():
+        raise DefectError()
+    if command.timeout_s is not None and (
+        type(command.timeout_s) not in {int, float}
         or not math.isfinite(command.timeout_s)
         or command.timeout_s <= 0
     ):

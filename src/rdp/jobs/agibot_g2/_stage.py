@@ -79,7 +79,9 @@ class Stage:
                             raise ExternalError((detail,)) from error
                     raise
                 return
-            _, err, rc = run_bounded(cmd.argv, timeout_s=cmd.timeout_s)
+            _, err, rc = run_bounded(
+                cmd.argv, timeout_s=cmd.timeout_s if cmd.timeout_s is not None else 3600.0
+            )
             if rc:
                 tail = err[-PROCESS_STDERR_TAIL_MAX_BYTES:].decode(errors="replace")
                 detail = _read_failure(tail) if op in ("compare", "statistics") else None
@@ -261,8 +263,14 @@ def _fresh(group: InputGroup, stage: Stage, slot: Path) -> tuple[FileStamp, ...]
         _copy(group, dest, skip_depth=remove)
     else:
         view = slot / "archives"
-        view.mkdir()  # 宿主仅创建空挂载点，归档字节只由受管解压器读取。
-        stage.invoke("extract", {"source": str(view), "output": str(dest), "skip_depth": remove})
+        view.mkdir()  # 宿主创建视图目录；无 bwrap 时解压完成后清理临时符号链接保持视图为空。
+        try:
+            stage.invoke(
+                "extract", {"source": str(view), "output": str(dest), "skip_depth": remove}
+            )
+        finally:
+            shutil.rmtree(view, ignore_errors=True)
+            view.mkdir(exist_ok=True)
     if not remove:
         files = snapshot(dest)
         if not _roots(dest, files):

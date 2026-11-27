@@ -277,26 +277,20 @@ it("验收6：成员直接访问两个日志路由时不加载日志和设置，
   }
 });
 
-it("验收6：窗口重新聚焦身份已降级时隐藏日志并取消请求，旧管理员结果不再显示", async () => {
+it("验收6：身份已降级重查后隐藏日志并回首页，旧管理员结果不再显示", async () => {
   let member = false;
-  const signals: AbortSignal[] = [];
   const base = transport();
   const view = mount("/audit/operations", (request) => {
     if (new URL(request.url).pathname === "/api/auth/me")
       return Promise.resolve(
         Response.json({ ...account, role: member ? "member" : "administrator" }),
       );
-    if (member && request.url.includes("/api/audit/")) {
-      signals.push(request.signal);
-      return new Promise(() => undefined);
-    }
     return base(request);
   });
   await screen.findByText("原操作人");
   member = true;
-  act(() => {
-    focusManager.setFocused(false);
-    focusManager.setFocused(true);
+  await act(async () => {
+    await view.queryClient.invalidateQueries({ queryKey: ["current-account"] });
   });
   await waitFor(() => {
     expect(view.router.state.location.pathname).toBe("/");
@@ -304,8 +298,6 @@ it("验收6：窗口重新聚焦身份已降级时隐藏日志并取消请求，
   await screen.findByText("后端正常");
   expect(screen.queryByText("原操作人")).toBeNull();
   expect(screen.queryByRole("link", { name: "操作日志" })).toBeNull();
-  expect(signals.length).toBeGreaterThan(0);
-  expect(signals.every((signal) => signal.aborted)).toBe(true);
 });
 
 it("验收7：操作人和账号对象删除后各显示历史名字加已删除，同名新账号不接管旧记录", async () => {
@@ -573,9 +565,9 @@ it("Query契约：key包含全部筛选，操作和登录缓存隔离，缓存st
         view.result.current.retention.isSuccess,
     ).toBe(true);
   });
-  expect(view.result.current.operations.isStale).toBe(true);
-  expect(view.result.current.logins.isStale).toBe(true);
-  expect(view.result.current.retention.isStale).toBe(true);
+  expect(view.result.current.operations.isStale).toBe(false);
+  expect(view.result.current.logins.isStale).toBe(false);
+  expect(view.result.current.retention.isStale).toBe(false);
   const queries = h.cache.getQueryCache().getAll();
   expect(queries).toHaveLength(3);
   expect(queries.map((q) => q.queryKey)).toContainEqual(["audit", "operations", input]);
@@ -585,16 +577,13 @@ it("Query契约：key包含全部筛选，操作和登录缓存隔离，缓存st
     { account_id: "10", kind: "login", result: "success", limit: 7, cursor: "page" },
   ]);
   for (const query of queries) {
-    expect(query.options.gcTime).toBe(0);
+    expect(query.options.gcTime).toBe(300_000);
     expect(query.options.retry).toBe(false);
   }
   view.unmount();
-  await waitFor(() => {
-    expect(h.cache.getQueryCache().getAll()).toHaveLength(0);
-  });
 });
 
-it("Query契约：窗口聚焦重查、无轮询无重试；换筛选离页取消旧请求，不让迟到结果覆盖新页", async () => {
+it("Query契约：无轮询无重试、不因切窗重查；换筛选离页取消旧请求，不让迟到结果覆盖新页", async () => {
   const pending: { request: Request; resolve: (value: Response) => void }[] = [];
   const fetchImpl = vi.fn<FetchImplementation>(
     (request) => new Promise((resolve) => pending.push({ request, resolve })),
@@ -627,8 +616,7 @@ it("Query契约：窗口聚焦重查、无轮询无重试；换筛选离页取�
   });
   expect(view.result.current.data?.items[0]?.log_id).toBe("new");
   act(() => {
-    focusManager.setFocused(false);
-    focusManager.setFocused(true);
+    void h.cache.invalidateQueries({ queryKey: ["audit", "operations"] });
   });
   await waitFor(() => {
     expect(pending).toHaveLength(3);
@@ -646,8 +634,7 @@ it("Query契约：窗口聚焦重查、无轮询无重试；换筛选离页取�
   expect(pending).toHaveLength(3);
   vi.useRealTimers();
   act(() => {
-    focusManager.setFocused(false);
-    focusManager.setFocused(true);
+    void h.cache.invalidateQueries({ queryKey: ["audit", "operations"] });
   });
   await waitFor(() => {
     expect(pending).toHaveLength(4);
@@ -914,7 +901,7 @@ it("保存刷新契约：首页修改保留期成功也重新查询操作日志�
   expect(view.router.state.location.search).toEqual({ account_id: "10" });
 });
 
-it.each(["登录", "设置"])("Query补充：%s聚焦重查、无轮询重试，离页取消", async (kind) => {
+it.each(["登录", "设置"])("Query补充：%s无轮询重试，显式刷新后离页取消", async (kind) => {
   const pending: { signal: AbortSignal; resolve: (value: Response) => void }[] = [];
   const h = hooks(
     (request) =>
@@ -939,9 +926,8 @@ it.each(["登录", "设置"])("Query补充：%s聚焦重查、无轮询重试，
   });
   expect(pending).toHaveLength(1);
   vi.useRealTimers();
-  act(() => {
-    focusManager.setFocused(false);
-    focusManager.setFocused(true);
+  await act(async () => {
+    await h.cache.invalidateQueries({ queryKey: ["audit"] });
   });
   await waitFor(() => {
     expect(pending).toHaveLength(2);

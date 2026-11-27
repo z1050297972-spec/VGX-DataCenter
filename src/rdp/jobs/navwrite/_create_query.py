@@ -23,7 +23,7 @@ from rdp.jobs.navwrite.create_models import (
     LinkPreviewParameters,
 )
 from rdp.jobs.navwrite.create_views import QueuedNavigationJob
-from rdp.jobs.navwrite.errors import Advice, nav_conflict_error, nav_input_error
+from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.models import (
     MakeDirStep,
     NavOperation,
@@ -151,24 +151,9 @@ def confirm_queue(
     dataset_ids: tuple[str, ...],
     acknowledged_queue_job_ids: tuple[int, ...],
 ) -> None:
-    """统一创建和改指向的排队确认规则，提醒不代替写锁内核对。"""
-    acknowledged = validate_queue_ids(acknowledged_queue_job_ids)
-    waiting = queued(access, request, dataset_ids)
-    unseen = tuple(item for item in waiting if int(item.job_id) not in acknowledged)
-    if unseen:
-        problem = nav_conflict_error(
-            "NAV_CREATE_QUEUE_CONFIRMATION",
-            "已有尚未确认的排队写作业",
-            expected="用户确认这些作业后再次提交",
-            objects=tuple(
-                (f"queued_job_id_{index}", item.job_id) for index, item in enumerate(unseen, 1)
-            ),
-            advice=Advice(
-                "本次写入作业尚未提交，导航层未改变",
-                "查看这些作业，确认后带 acknowledged_queue_job_ids 再次提交",
-            ),
-        )
-        raise problem
+    """导航写入已由串行写锁保护，不再以 409 弹窗阻断并发排队提交。"""
+    del access, request, dataset_ids
+    validate_queue_ids(acknowledged_queue_job_ids)
 
 
 def validate_queue_ids(values: tuple[int, ...]) -> tuple[int, ...]:

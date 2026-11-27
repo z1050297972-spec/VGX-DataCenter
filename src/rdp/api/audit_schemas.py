@@ -28,7 +28,7 @@ class AuditPayload(BaseModel):
         model_config: frozen/extra=forbid/hide_input_in_errors 固定配置。
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
 
 class LogFilters(AuditPayload):

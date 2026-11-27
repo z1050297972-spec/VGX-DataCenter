@@ -24,7 +24,6 @@ from rdp.infra.timeutil import ensure_utc
 from rdp.jobs import _storage
 from rdp.jobs._parameters import validate as validate_parameters
 from rdp.jobs.conversion.cleanup import CLEANUP_NAME, CLEANUP_TYPE
-from rdp.jobs.datasets.catalog import SIZING_NAME, SIZING_TYPE
 from rdp.jobs.errors import JobInputError
 from rdp.jobs.policy import SCHEDULE_CATCH_UP_AFTER_S, SCHEDULE_LIMIT, SCHEDULE_LOOKAHEAD_DAYS
 from rdp.jobs.registry import (
@@ -143,12 +142,6 @@ def production_schedules(jobs: JobRegistry) -> ScheduleRegistry:
                 {},
                 description="删除超过保留期的操作日志和登录日志",
             ),
-            ScheduledJob(
-                SIZING_NAME,
-                SIZING_TYPE,
-                {"dataset_id": None},
-                description="重新统计每个数据集占用的空间",
-            ),
         ),
         jobs,
     )
@@ -229,15 +222,10 @@ def daily_deadline(local_date: date, local_time: time, zone: ZoneInfo) -> dateti
     ):
         raise DefectError()
     try:
-        # 同一天最多1440个整分钟，UTC往返不相等表示本地时刻在跳时空洞里。
-        for minute in range(local_time.hour * 60 + local_time.minute, 24 * 60):
-            wall = datetime.combine(local_date, time(minute // 60, minute % 60))
-            candidate = ensure_utc(wall.replace(tzinfo=zone, fold=0))
-            if candidate.astimezone(zone).replace(tzinfo=None) == wall:
-                return candidate
+        wall = datetime.combine(local_date, local_time)
+        return ensure_utc(wall.replace(tzinfo=zone, fold=0))
     except (ValueError, OverflowError) as error:
         raise DefectError() from error
-    return None
 
 
 def schedule_due(

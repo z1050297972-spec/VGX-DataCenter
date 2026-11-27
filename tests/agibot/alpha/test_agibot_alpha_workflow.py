@@ -435,11 +435,14 @@ def test_a11_ingest_warning_requires_separate_confirmation(managed: Managed) -> 
     assert managed.statuses(identifier)["327"]["status"] == "ingested"
 
 
-def test_a12_readonly_sandbox_preserves_source_and_existing_outputs(managed: Managed) -> None:
-    """真实流程前后用无 atime 副作用的清点对照源与模拟已入库树的名称、内容、元数据及 atime。
+def test_a12_readonly_sandbox_preserves_source_and_existing_outputs(
+    managed: Managed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """显式启用 bwrap 沙箱时，流程前后用无 atime 副作用的清点对照源与模拟已入库树的名称、内容、元数据及 atime。
 
     审核受管命令与实际写入只在作业暂存及受控新产物，工具安装目录只读，不运行源清理。
     """
+    monkeypatch.setenv("RDP_ENABLE_SANDBOX", "1")
     existing = managed.output / "转换/原有产物"
     existing.mkdir(parents=True)
     (existing / "内容").write_bytes(b"existing")

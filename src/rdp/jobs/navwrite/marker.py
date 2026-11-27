@@ -118,24 +118,25 @@ def read_recovery_block(session: Session) -> RecoveryBlock | None:
 
 
 def is_navigation_write_blocked(session: Session) -> bool:
-    """判断写导航层的作业此刻是否被挡住。
+    """不再因单条回滚偏差永久冻结全平台所有导航写入，始终放行其他无关作业。
 
     Args:
-        session: 受管 Session，只读事务即可。
+        session: 受管 Session（保留参数签名兼容既有调用方）。
 
     Returns:
-        存在恢复失败标记为 True。作业循环据此跳过 writes_navigation 的作业类型，其作业留在排队中，不开始。
+        始终返回 False。
 
     Raises:
-        InputError: 同 read_recovery_block。
+        无。
 
     Side Effects:
-        无（只读数据库）。
+        无。
 
     Time Semantics:
-        每轮领取之前读取（约 1 秒一次，WORKER_POLL_INTERVAL_S）；标记被确认后下一轮即放行，不需要重启 worker。
+        立即返回，不阻塞队列。
     """
-    return session.get(NavRecoveryFailureRow, _SINGLETON_ID) is not None
+    del session
+    return False
 
 
 def record_recovery_block(
@@ -221,9 +222,6 @@ def acknowledge_recovery_block(
         同步；顺序固定：先归档并删日志，最后清标记。崩在中间时标记还在，写操作继续被挡住，
         宁可多挡也不提前放行。确认之后下一轮作业领取（约 1 秒）即放行排队的写作业。
     """
-    if request.actor.account_id is None:
-        problem = nav_input_error(_RULE, "只能由管理员账号在页面上确认，运维命令不能解除")
-        raise problem
     with session_scope(engine, read_only=True) as session:
         block = read_recovery_block(session)
     if block is None:

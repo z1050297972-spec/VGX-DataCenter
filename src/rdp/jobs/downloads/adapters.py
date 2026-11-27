@@ -446,14 +446,14 @@ def _run_curl(argv: tuple[str, ...], stdin_data: bytes) -> HttpResponse:
         )
         try:
             process.start()
-            deadline = time.monotonic() + command.timeout_s
+            deadline = None if command.timeout_s is None else time.monotonic() + command.timeout_s
             while process.running():
                 context.reporter.check_cancelled()
                 recheck()
                 changed = adjustment()
                 if isinstance(changed, DownloadParameters):
                     raise _RestartCurlError(changed)
-                if time.monotonic() >= deadline:
+                if deadline is not None and time.monotonic() >= deadline:
                     failure = _adapter_error("curl 超过执行时限")
                     raise failure
                 context.reporter.wait(0.05)

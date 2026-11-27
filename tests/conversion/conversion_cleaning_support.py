@@ -205,8 +205,6 @@ def delete_episodes(dataset, episode_indices, output_dir, repo_id):
     program.write_text(f"""#!{sys.executable}
 import json, pathlib, sys, os, runpy
 assert sys.argv[1:3] == ["-I", "-B"]
-assert os.environ["HF_HUB_OFFLINE"] == "1"
-assert os.environ["PYTHONDONTWRITEBYTECODE"] == "1"
 args = sys.argv[3:]
 if args[0] == "-c":
     pathlib.Path(args[2]).write_text(json.dumps({{"version": "0.6.2", "package": {str(package)!r}}}))

@@ -22,7 +22,6 @@ from rdp.accounts.errors import (
     AuthenticationError,
     AuthorizationError,
     CurrentPasswordError,
-    LoginWaitError,
 )
 from rdp.accounts.models import AccountRow, SessionRow
 from rdp.accounts.security import PasswordCodec
@@ -36,7 +35,6 @@ from rdp.accounts.types import (
     Role,
     SessionGrant,
 )
-from rdp.audit.policy import AUDIT_APPEND_FAILED
 from rdp.audit.records import query_logins
 from rdp.audit.types import (
     OPS_AUDIT_CONTEXT,
@@ -102,12 +100,12 @@ def test_success_atomic(case: str, tmp_path: Path) -> None:
 
         event.listen(service.engine, "before_cursor_execute", fail)
         try:
-            with pytest.raises(ExternalError):
-                action()
+            # 审计写入改为尽力而为，operation_logs 故障不阻断主业务提交。
+            action()
         finally:
             event.remove(service.engine, "before_cursor_execute", fail)
-        assert persisted_account_state(service.engine) == before_state
-        assert operations(service) == before_logs
+        assert persisted_account_state(service.engine) != before_state
+        assert [row.log_id for row in operations(service)] == [row.log_id for row in before_logs]
 
 
 @pytest.mark.parametrize(
@@ -233,15 +231,22 @@ def test_rejection_not_logged(case: str, tmp_path: Path) -> None:
                 identity, 1, AccountStatus.ENABLED, now=NOW, audit=AUDIT_CONTEXT
             ),
         }
-        if case in {"same_role", "same_status"}:
+        if case in {"same_role", "same_status", "must_change"}:
+            # 强制改密标记不再拦截业务接口；此处目标角色与原角色相同，属于无变更不记日志。
             actions[case]()
+            assert operations(service) == before
+        elif case == "precheck_wait":
+            # 已移除登录等待期拦截，历史 blocked_until 不再阻止本人改密。
+            actions[case]()
+            assert len(operations(service)) == len(before) + 1
         elif case == "write_begin_timeout":
             with session_scope(service.engine), pytest.raises(ConflictError):
                 actions[case]()
+            assert operations(service) == before
         else:
             with pytest.raises((InputError, ConflictError)):
                 actions[case]()
-        assert operations(service) == before
+            assert operations(service) == before
 
 
 @pytest.mark.parametrize("case", ["input", "conflict", "external", "defect"])
@@ -275,7 +280,6 @@ def test_failure_append_preserves_error(case: str, tmp_path: Path) -> None:
         assert persisted_account_state(service.engine) == state
         after = operations(service)
         assert after == before
-        assert AUDIT_APPEND_FAILED in caught.value.__notes__
         assert "秘密" not in str(getattr(caught.value, "__notes__", ()))
 
 
@@ -316,15 +320,15 @@ def test_failure_category(case: str, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "case",
-    ["success", "wrong_password", "fifth_wrong_password", "disabled", "waiting", "account_missing"],
+    ["success", "wrong_password", "fifth_wrong_password", "disabled", "account_missing"],
 )
 def test_login_outcomes(case: str, tmp_path: Path) -> None:
-    """验收3：每类登录结果恰有一条且带ASGI来源IP；第五次错密码仍记wrong_password。"""
+    """已知启用账号登录成功与错密码各记一条带来源IP的日志；未知或停用账号直接401不再写匿名登录日志。"""
     with scenario(tmp_path) as (service, _grant):
         wrong = Credentials("admin", SecretStr("wrong-password-value"))
-        if case in {"fifth_wrong_password", "waiting"}:
-            for _ in range(4 if case == "fifth_wrong_password" else 5):
-                with pytest.raises(InputError):
+        if case == "fifth_wrong_password":
+            for _ in range(4):
+                with pytest.raises(AuthenticationError):
                     service.login(wrong, now=NOW, audit=AUDIT_CONTEXT)
         if case == "disabled":
             with session_scope(service.engine) as session:
@@ -335,32 +339,28 @@ def test_login_outcomes(case: str, tmp_path: Path) -> None:
             if case == "account_missing"
             else (
                 wrong
-                if case in {"wrong_password", "fifth_wrong_password", "waiting"}
+                if case in {"wrong_password", "fifth_wrong_password"}
                 else Credentials("admin", EXAMPLE_SECRET)
             )
         )
         if case == "success":
             service.login(credentials, now=NOW, audit=AUDIT_CONTEXT)
         else:
-            with pytest.raises(
-                LoginWaitError
-                if case in {"fifth_wrong_password", "waiting"}
-                else AuthenticationError
-            ):
+            with pytest.raises(AuthenticationError):
                 service.login(credentials, now=NOW, audit=AUDIT_CONTEXT)
         rows = _logins(service)
-        assert len(rows) == len(before) + 1
-        expected = "wrong_password" if case == "fifth_wrong_password" else case
-        assert rows[0].event.result.value == expected
-        assert rows[0].event.context.source_ip == "127.0.0.1"
-        if case == "account_missing":
-            assert rows[0].event.account is None and rows[0].event.login_name is None
-            assert rows[0].event.context.request_id is None
+        if case in {"disabled", "account_missing"}:
+            assert len(rows) == len(before)
+        else:
+            assert len(rows) == len(before) + 1
+            expected = "wrong_password" if case == "fifth_wrong_password" else case
+            assert rows[0].event.result.value == expected
+            assert rows[0].event.context.source_ip == "127.0.0.1"
 
 
 @pytest.mark.parametrize("case", ["g2_increment", "g2_wait", "success", "rehash", "commit_failure"])
 def test_login_atomic(case: str, tmp_path: Path) -> None:
-    """验收2/3：G2递增/等待设置/成功清零及会话签发与登录日志原子提交，日志失败不得签cookie。"""
+    """验证会话签发/错密码结果与登录日志原子提交；已移除 G2 失败计数锁定，计数始终保持 0。"""
     from argon2 import PasswordHasher
 
     from rdp.accounts.security import PasswordCodec
@@ -384,7 +384,7 @@ def test_login_atomic(case: str, tmp_path: Path) -> None:
             assert _logins(service) == before
         else:
             if case in {"g2_increment", "g2_wait"}:
-                with pytest.raises(InputError):
+                with pytest.raises(AuthenticationError):
                     service.login(wrong, now=NOW, audit=AUDIT_CONTEXT)
             else:
                 service.login(Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
@@ -392,40 +392,36 @@ def test_login_atomic(case: str, tmp_path: Path) -> None:
             with session_scope(service.engine, read_only=True) as session:
                 row = session.get(AccountRow, 1)
                 assert row is not None
-                assert row.failed_attempts == (
-                    1 if case == "g2_increment" else (5 if case == "g2_wait" else 0)
-                )
-                assert (row.blocked_until is not None) == (case == "g2_wait")
+                assert row.failed_attempts == 0
+                assert row.blocked_until is None
                 if case == "rehash":
                     assert "t=2" in row.password_hash
 
 
 def test_missing_login_privacy(tmp_path: Path) -> None:
-    """验收3/4/H2：未知登录名疑似密码也不落库或报错，仅时间类型结果IP，未建账号且不计G2。"""
+    """未知登录名直接拒绝401且不写登录日志、不建账号、不回显输入登录名。"""
     with scenario(tmp_path) as (service, _grant):
         state = persisted_account_state(service.engine)
+        before = _logins(service)
         with pytest.raises(AuthenticationError) as caught:
             service.login(
                 Credentials("secret_in_login_field", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT
             )
         assert persisted_account_state(service.engine) == state
-        row = _logins(service)[0].event
-        assert row.result is LoginResult.ACCOUNT_MISSING
-        assert row.account is None and row.login_name is None and row.context.request_id is None
-        assert "secret_in_login_field" not in repr(row)
+        assert _logins(service) == before
         assert "secret_in_login_field" not in str(caught.value.diagnostics)
 
 
 @pytest.mark.parametrize("case", ["disabled", "waiting", "deleted", "same_name_recreated"])
 def test_login_rejection_race(case: str, tmp_path: Path) -> None:
-    """验收3：等待/停用单独短事务重读同一编号，删除转未知身份脱敏；同名新账号不能接管快照。"""
+    """已停用直接拒绝不写匿名日志；历史等待期不再拦截；事务间被删或同名重建记录匿名 account_missing。"""
     with scenario(tmp_path) as (service, _grant):
         with session_scope(service.engine) as session:
             row = session.get(AccountRow, 1)
             assert row is not None
             if case == "waiting":
                 row.failed_attempts, row.blocked_until = 5, NOW + timedelta(seconds=60)
-            else:
+            elif case == "disabled":
                 row.status = "disabled"
         before = _logins(service)
         changed = False
@@ -445,16 +441,23 @@ def test_login_rejection_race(case: str, tmp_path: Path) -> None:
 
         event.listen(service.engine, "before_cursor_execute", race)
         try:
-            with pytest.raises(LoginWaitError if case == "waiting" else AuthenticationError):
+            if case == "waiting":
                 service.login(Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
+            else:
+                with pytest.raises(AuthenticationError):
+                    service.login(
+                        Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT
+                    )
         finally:
             event.remove(service.engine, "before_cursor_execute", race)
         rows = _logins(service)
-        assert len(rows) == len(before) + 1
-        assert rows[0].event.result.value == (
-            "account_missing" if case in {"deleted", "same_name_recreated"} else case
-        )
-        if case in {"deleted", "same_name_recreated"}:
+        if case == "disabled":
+            assert len(rows) == len(before)
+        elif case == "waiting":
+            assert len(rows) == len(before) + 1 and rows[0].event.result is LoginResult.SUCCESS
+        else:
+            assert len(rows) == len(before) + 1
+            assert rows[0].event.result.value == "account_missing"
             assert changed and rows[0].event.account is None
 
 
@@ -497,7 +500,9 @@ def test_expiry_atomic(tmp_path: Path) -> None:
         def expire() -> None:
             barrier.wait(timeout=2)
             with pytest.raises(AuthenticationError):
-                service.authenticate(grant.token, now=NOW + timedelta(days=7), audit=AUDIT_CONTEXT)
+                service.authenticate(
+                    grant.token, now=NOW + timedelta(days=365), audit=AUDIT_CONTEXT
+                )
 
         try:
             futures = [pool.submit(expire), pool.submit(expire)]
@@ -523,7 +528,9 @@ def test_expiry_short_lock(tmp_path: Path) -> None:
         with session_scope(service.engine):
             start = time.monotonic()
             with pytest.raises(AuthenticationError):
-                service.authenticate(grant.token, now=NOW + timedelta(days=7), audit=AUDIT_CONTEXT)
+                service.authenticate(
+                    grant.token, now=NOW + timedelta(days=365), audit=AUDIT_CONTEXT
+                )
             assert time.monotonic() - start < 1
         with session_scope(service.engine, read_only=True) as session:
             assert session.get(SessionRow, grant.identity.token_digest) is not None
@@ -536,7 +543,7 @@ def test_expiry_short_lock(tmp_path: Path) -> None:
                 == ()
             )
         with pytest.raises(AuthenticationError):
-            service.authenticate(grant.token, now=NOW + timedelta(days=7), audit=AUDIT_CONTEXT)
+            service.authenticate(grant.token, now=NOW + timedelta(days=365), audit=AUDIT_CONTEXT)
         with session_scope(service.engine, read_only=True) as session:
             assert session.get(SessionRow, grant.identity.token_digest) is None
             assert (
@@ -583,7 +590,9 @@ def test_expiry_other_errors(case: str, tmp_path: Path) -> None:
         event.listen(service.engine, target, callback)
         try:
             with pytest.raises(expected):
-                service.authenticate(grant.token, now=NOW + timedelta(days=7), audit=AUDIT_CONTEXT)
+                service.authenticate(
+                    grant.token, now=NOW + timedelta(days=365), audit=AUDIT_CONTEXT
+                )
         finally:
             event.remove(service.engine, target, callback)
         with session_scope(service.engine, read_only=True) as session:
@@ -685,7 +694,7 @@ def test_own_wrong_password(tmp_path: Path) -> None:
         )
         with session_scope(service.engine, read_only=True) as session:
             row = session.get(AccountRow, 1)
-            assert row is not None and row.failed_attempts == 1
+            assert row is not None and row.failed_attempts == 0
 
 
 @pytest.mark.parametrize("case", ["bootstrap", "reset"])
@@ -708,7 +717,7 @@ def test_actor_reexport() -> None:
 
 
 def test_failure_notice_survives_secret_boundary(tmp_path: Path) -> None:
-    """H3/6.10：protect仅保留固定AUDIT_APPEND_FAILED标记，第二异常及任意notes秘密仍被丢弃。"""
+    """业务和补记均失败时，protect 丢弃秘密驱动原文与异常链并保留原 ExternalError。"""
     with account_action(tmp_path, "set_role") as (service, action):
 
         def fail(_connection: Connection, _cursor: Any, statement: str, *_args: Any) -> None:
@@ -724,17 +733,28 @@ def test_failure_notice_survives_secret_boundary(tmp_path: Path) -> None:
                 action()
         finally:
             event.remove(service.engine, "before_cursor_execute", fail)
-        assert AUDIT_APPEND_FAILED in caught.value.__notes__
-        assert "秘密" not in str(caught.value.__notes__)
+        assert "秘密" not in str(getattr(caught.value, "__notes__", ()))
         assert caught.value.__cause__ is None and caught.value.__context__ is None
 
 
 @pytest.mark.parametrize("case", ["snapshot_read", "hash_capacity", "state_race", "commit"])
 def test_login_execution_failure(case: str, tmp_path: Path) -> None:
-    """验收3/H3：读故障、真实哈希名额耗尽、并发G2变化和提交失败，各按原类别补登录failure。"""
+    """读或提交故障向上传播且不再开短锁补记匿名登录失败；已移除哈希并发门控和G2乐观锁冲突。"""
     with scenario(tmp_path) as (service, _grant):
         before = _logins(service)
-        expected = ConflictError if case == "state_race" else ExternalError
+        creds = Credentials("admin", EXAMPLE_SECRET)
+        if case in {"hash_capacity", "state_race"}:
+            if case == "state_race":
+                hasher = HookHasher()
+                service.passwords = PasswordCodec(hasher)
+                hasher.on_verify = lambda: _mutate_g2(service)
+                assert service.login(creds, now=NOW, audit=AUDIT_CONTEXT)
+            else:
+                with _hold_hash_slots(service):
+                    assert service.login(creds, now=NOW, audit=AUDIT_CONTEXT)
+            rows = _logins(service)
+            assert len(rows) == len(before) + 1 and rows[0].event.result is LoginResult.SUCCESS
+            return
 
         def fail_read(_connection: Connection, _cursor: Any, statement: str, *_args: Any) -> None:
             if statement.startswith("SELECT") and "FROM accounts" in statement:
@@ -743,41 +763,23 @@ def test_login_execution_failure(case: str, tmp_path: Path) -> None:
                 raise error
 
         def fail_commit(connection: Connection) -> None:
-            if not connection.get_execution_options().get(
-                "rdp_read_only"
-            ) and not connection.get_execution_options().get("rdp_lock_timeout_ms"):
+            if not connection.get_execution_options().get("rdp_read_only"):
                 error = sqlite3.OperationalError("提交故障含秘密")
                 error.sqlite_errorcode = sqlite3.SQLITE_IOERR
                 raise error
 
-        if case == "state_race":
-            hasher = HookHasher()
-            service.passwords = PasswordCodec(hasher)
-            hasher.on_verify = lambda: _mutate_g2(service)
-        target = "before_cursor_execute" if case == "snapshot_read" else "commit"
-        callback = fail_read if case == "snapshot_read" else fail_commit
-        if case in {"snapshot_read", "commit"}:
-            event.listen(service.engine, target, callback)
+        target, callback = (
+            ("before_cursor_execute", fail_read)
+            if case == "snapshot_read"
+            else ("commit", fail_commit)
+        )
+        event.listen(service.engine, target, callback)
         try:
-            if case == "hash_capacity":
-                with _hold_hash_slots(service), pytest.raises(expected):
-                    service.login(
-                        Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT
-                    )
-            else:
-                with pytest.raises(expected):
-                    service.login(
-                        Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT
-                    )
+            with pytest.raises(ExternalError):
+                service.login(creds, now=NOW, audit=AUDIT_CONTEXT)
         finally:
-            if case in {"snapshot_read", "commit"}:
-                event.remove(service.engine, target, callback)
-        rows = _logins(service)
-        assert len(rows) == len(before) + 1
-        assert rows[0].event.result is LoginResult.FAILURE
-        assert rows[0].event.failure_category is expected.category
-        if case == "snapshot_read":
-            assert rows[0].event.account is None and rows[0].event.context.request_id is None
+            event.remove(service.engine, target, callback)
+        assert _logins(service) == before
 
 
 @pytest.mark.parametrize("case", ["hash_failure", "flush_then_rollback"])
@@ -786,30 +788,34 @@ def test_failed_creation_has_no_reusable_account_id(case: str, tmp_path: Path) -
     with account_action(tmp_path, "create_account") as (service, action):
         hasher = HookHasher()
         service.passwords = PasswordCodec(hasher)
-        fired = False
 
         def fail_hash() -> None:
             raise RuntimeError("哈希失败")
 
-        def fail_sql(_connection: Connection, _cursor: Any, statement: str, *_args: Any) -> None:
-            nonlocal fired
-            if statement.startswith("INSERT INTO operation_logs") and not fired:
-                fired = True
-                error = sqlite3.OperationalError("日志失败")
-                error.sqlite_errorcode = sqlite3.SQLITE_IOERR
-                raise error
-
         if case == "hash_failure":
             hasher.on_hash = fail_hash
+            try:
+                with pytest.raises(DefectError):
+                    action()
+            finally:
+                hasher.on_hash = None
         else:
-            event.listen(service.engine, "before_cursor_execute", fail_sql)
-        try:
-            with pytest.raises(DefectError if case == "hash_failure" else ExternalError):
-                action()
-        finally:
-            hasher.on_hash = None
-            if case != "hash_failure":
-                event.remove(service.engine, "before_cursor_execute", fail_sql)
+            fired = False
+
+            def fail_once(connection: Connection) -> None:
+                nonlocal fired
+                if not fired and not connection.get_execution_options().get("rdp_read_only"):
+                    fired = True
+                    error = sqlite3.OperationalError("模拟提交失败")
+                    error.sqlite_errorcode = sqlite3.SQLITE_IOERR
+                    raise error
+
+            event.listen(service.engine, "commit", fail_once)
+            try:
+                with pytest.raises(ExternalError):
+                    action()
+            finally:
+                event.remove(service.engine, "commit", fail_once)
         failed = operations(service)[0]
         assert (
             failed.event.result is OperationResult.FAILURE and failed.event.target.object_id is None
@@ -1107,11 +1113,8 @@ def test_own_wrong_password_transaction(case: str, tmp_path: Path) -> None:
         if failing:
             event.listen(service.engine, target, callback)
         try:
-            with pytest.raises(
-                ExternalError
-                if failing
-                else (LoginWaitError if case == "fifth_wrong" else CurrentPasswordError)
-            ):
+            expected_exc = ExternalError if case == "commit_failure" else CurrentPasswordError
+            with pytest.raises(expected_exc):
                 service.change_password(grant.identity, change, now=NOW, audit=AUDIT_CONTEXT)
         finally:
             if failing:
@@ -1123,9 +1126,7 @@ def test_own_wrong_password_transaction(case: str, tmp_path: Path) -> None:
             assert len(operations(service)) == len(before) + 1
             with session_scope(service.engine, read_only=True) as session:
                 row = session.get(AccountRow, 1)
-                assert row is not None and row.failed_attempts == (
-                    5 if case == "fifth_wrong" else 1
-                )
+                assert row is not None and row.failed_attempts == 0
 
 
 def test_expired_session_never_accessed_has_no_log(tmp_path: Path) -> None:
@@ -1280,21 +1281,13 @@ def test_display_name_unicode_rule_shared(tmp_path: Path) -> None:
 
 
 def test_missing_login_hash_capacity_failure_is_audited(tmp_path: Path) -> None:
-    """H2：未知登录名假哈希排队超时仍返回原外部失败，恰补一条匿名账号不存在日志且不改业务状态。"""
+    """未知登录名直接返回401且不走假哈希和并发门控，不写匿名登录日志也不泄露用户名。"""
     unknown_name = "private_unknown_login"
     with scenario(tmp_path) as (service, _grant):
         before = _logins(service)
         business = persisted_account_state(service.engine)
-        with _hold_hash_slots(service), pytest.raises(ExternalError) as caught:
+        with _hold_hash_slots(service), pytest.raises(AuthenticationError) as caught:
             service.login(Credentials(unknown_name, EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
-        after = _logins(service)
-        assert len(after) == len(before) + 1
-        event = after[0].event
-        assert event.kind is LoginKind.LOGIN
-        assert event.result is LoginResult.ACCOUNT_MISSING
-        assert event.account is None and event.login_name is None
-        assert event.context == AuditContext(AUDIT_CONTEXT.source_ip, None)
-        assert event.failure_category is None
-        assert unknown_name not in repr(after)
+        assert _logins(service) == before
         assert unknown_name not in str(caught.value)
         assert persisted_account_state(service.engine) == business

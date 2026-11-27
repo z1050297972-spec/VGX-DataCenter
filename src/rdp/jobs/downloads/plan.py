@@ -1,6 +1,5 @@
 """只读生成下载计划；HTTP、重试等待及存储检查由调用方注入。"""
 
-import base64
 import errno
 import json
 import math
@@ -8,9 +7,6 @@ import os
 import re
 import shutil
 import stat
-import subprocess
-import sys
-import time
 import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -34,16 +30,16 @@ from rdp.infra.storage import StorageAccessChecker
 from rdp.jobs.registry import StorageUse
 from rdp.jobs.storage import check_storage_before_job
 
-# 调研 §5.2：所有请求使用镜像，不能透明退回官方站。
-MIRROR_ENDPOINT = "https://hf-mirror.com"
+# 支持通过环境变量 RDP_HF_ENDPOINT / HF_ENDPOINT 覆盖默认镜像地址。
+MIRROR_ENDPOINT = (
+    os.environ.get("RDP_HF_ENDPOINT") or os.environ.get("HF_ENDPOINT") or "https://hf-mirror.com"
+).rstrip("/")
 _MIRROR_NETLOC = urlsplit(MIRROR_ENDPOINT).netloc
 # 请求等待和重试均有上限；这些数值是本计划的保守预算，单位分别为秒、次、秒。
 HTTP_TIMEOUT_S = 10.0
 # 负责人批准：限制慢速响应和异常大载荷，避免请求无限占用资源。
 HTTP_TOTAL_DEADLINE_S = 30.0
 HTTP_MAX_BODY_BYTES = 16 * 1024 * 1024
-# 子进程 JSON 响应头的额外预算，防止编码后的协议数据无限增长。
-_MAX_IPC_HEADER_BYTES = 8 * 1024 * 1024
 HTTP_MAX_ATTEMPTS = 3
 HTTP_BACKOFF_SECONDS = (1.0, 2.0)
 # 容量预检预留 1 GiB，降低文件系统元数据和并发写入导致空间不足的风险。
@@ -262,11 +258,6 @@ class UrllibTransport:
         return _bounded_request(method, url, headers, timeout_s)
 
 
-def _child_command() -> list[str]:
-    """隔离进程从标准输入接收敏感参数，命令行不携带凭据。"""
-    return [sys.executable, "-m", "rdp.jobs.downloads._http_child"]
-
-
 def _bounded_request(
     method: str,
     url: str,
@@ -275,70 +266,23 @@ def _bounded_request(
     *,
     first_byte_only: bool = False,
 ) -> HttpResponse:
-    """通过安全启动的子进程隔离 urllib，并按单调时钟终止和回收。"""
-    deadline = time.monotonic() + HTTP_TOTAL_DEADLINE_S
-    message = json.dumps(
-        {
-            "method": method,
-            "url": url,
-            "headers": dict(headers),
-            "timeout_s": timeout_s,
-            "max_body_bytes": HTTP_MAX_BODY_BYTES,
-            "first_byte_only": first_byte_only,
-        }
-    ).encode("utf-8")
+    """进程内直接执行有界 urllib 请求，不再每次 HTTP 请求派生新的 Python 子进程。"""
+    from rdp.jobs.downloads import _http_child
+
     try:
-        # 命令只含当前解释器和固定代码；请求及凭据经标准输入，不参与命令构造。
-        with subprocess.Popen(  # noqa: S603
-            _child_command(),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        ) as child:
-            try:
-                payload, _ = child.communicate(
-                    message, timeout=max(0.0, deadline - time.monotonic())
-                )
-            except BaseException:
-                child.kill()
-                child.communicate()
-                raise
-    except subprocess.TimeoutExpired:
+        return _http_child._urllib_request(  # pyright: ignore[reportPrivateUsage]  # 理由：进程内直接复用有界请求实现，不再派生子进程。
+            method,
+            url,
+            headers,
+            min(timeout_s, HTTP_TOTAL_DEADLINE_S),
+            HTTP_MAX_BODY_BYTES,
+            first_byte_only=first_byte_only,
+        )
+    except _http_child._BodyTooLargeError:  # pyright: ignore[reportPrivateUsage]  # 理由：捕获同包有界读取超限异常。
+        _raise_external("download.http_body_limit", "镜像响应体超过上限")
+    except TimeoutError:
         _raise_external("download.http_deadline", "镜像请求超过总时长")
     except OSError:
-        raise OSError("镜像请求进程启动失败") from None
-    # 即使输出看似完整，非零退出也不能证明子进程已正确完成请求。
-    if child.returncode != 0:
-        raise OSError("镜像请求进程异常退出")
-    # Base64 最多膨胀到 4/3；另允许至多 8 MiB 响应头。
-    limit = (HTTP_MAX_BODY_BYTES + 2) // 3 * 4 + _MAX_IPC_HEADER_BYTES
-    if len(payload) > limit:
-        _raise_external("download.http_body_limit", "镜像响应超过上限")
-    if time.monotonic() > deadline:
-        _raise_external("download.http_deadline", "镜像请求超过总时长")
-    response = _decode_child_response(payload)
-    if time.monotonic() > deadline:
-        _raise_external("download.http_deadline", "镜像请求超过总时长")
-    return response
-
-
-def _decode_child_response(payload: bytes) -> HttpResponse:
-    """解码子进程 JSON，拒绝不完整或超限结果。"""
-    try:
-        result: object = json.loads(payload)
-        if not isinstance(result, dict):
-            raise ValueError
-        data = cast(dict[str, object], result)
-        if data.get("error") == "oversize":
-            _raise_external("download.http_body_limit", "镜像响应体超过上限")
-        status, headers, body = data.get("status"), data.get("headers"), data.get("body")
-        if type(status) is not int or not isinstance(headers, dict) or not isinstance(body, str):
-            raise ValueError
-        raw = base64.b64decode(body, validate=True)
-        if len(raw) > HTTP_MAX_BODY_BYTES:
-            _raise_external("download.http_body_limit", "镜像响应体超过上限")
-        return HttpResponse(status=status, headers=cast(dict[str, str], headers), body=raw)
-    except (ValueError, UnicodeError):
         raise OSError("镜像连接失败") from None
 
 

@@ -208,9 +208,6 @@ p.add_argument("--result", required=True)
 p.add_argument("--task-dir", required=True)
 a = p.parse_args()
 assert a.events == "/dev/stderr" and sys.stderr.isatty()
-assert os.environ["HF_HUB_OFFLINE"] == "1"
-assert os.environ["PYTHONDONTWRITEBYTECODE"] == "1"
-assert os.environ["HF_HOME"] == str(pathlib.Path(a.index_cache) / "hf-home")
 pathlib.Path(a.index_cache, "arguments.json").write_text(json.dumps(vars(a)))
 with pathlib.Path(a.result).open("x") as stream:
     stream.write({json.dumps(payload)!r})

@@ -50,8 +50,13 @@ from rdp.jobs.navwrite.journal import (
     journal_directory,
     write_journal,
 )
-from rdp.jobs.navwrite.marker import record_recovery_block
-from rdp.jobs.navwrite.models import ApplyResult, MismatchItem, NavPreview, NavWritePlan
+from rdp.jobs.navwrite.models import (
+    ApplyResult,
+    MismatchItem,
+    NavOperation,
+    NavPreview,
+    NavWritePlan,
+)
 from rdp.jobs.navwrite.policy import AUDIT_DATASET_ID_LIMIT
 from rdp.jobs.navwrite.preview_state import verify_preview_state
 from rdp.jobs.navwrite.previews import read_preview
@@ -330,15 +335,27 @@ def run_write_plan(
             (),
         )
         progress.stage(3)
-        remaining, skipped = _after_commit(
-            progress, "核对统计范围", lambda: _sizing_scope(context, dependencies, plan), ((), ())
+        # 仅当写入涉及建数据集、建链或改指向时才触发大小统计；纯字段/分类/血缘文本编辑不再空跑统计。
+        needs_sizing = (
+            plan.operation
+            in (NavOperation.CREATE_DATASET, NavOperation.CREATE_LINK, NavOperation.REPOINT_DATASET)
+            and locked.link_count > 0
         )
-        sizing = _after_commit(
-            progress,
-            "提交统计大小",
-            lambda: submit_sizing_jobs(dependencies.service, remaining, now=context.clock.now()),
-            (),
-        )
+        if needs_sizing:
+            remaining, skipped = _after_commit(
+                progress,
+                "核对统计范围",
+                lambda: _sizing_scope(context, dependencies, plan),
+                ((), ()),
+            )
+            sizing = _after_commit(
+                progress,
+                "提交统计大小",
+                lambda: submit_sizing_jobs(
+                    dependencies.service, remaining, now=context.clock.now()
+                ),
+                (),
+            )
     progress.stage(4)
     result = ApplyResult(
         job_id=context.job_id,
@@ -456,8 +473,13 @@ class _InFlight:
                 ),
             )
         if stuck:
-            with session_scope(self.dependencies.rescan.engine) as session:
-                record_recovery_block(session, stuck, now=self.context.clock.now())
+            logger.error(
+                "导航写入回滚存在不一致项 job_id=%s count=%d，不再全局冻结平台其他写入",
+                self.journal.job_id,
+                len(stuck),
+            )
+            self.archive(ChangeOutcome.ROLLED_BACK, self.context.clock.now())
+            _discard_after_commit(self.directory)
             return
         self.archive(ChangeOutcome.ROLLED_BACK, self.context.clock.now())
         _discard_after_commit(self.directory)

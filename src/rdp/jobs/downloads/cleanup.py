@@ -1,18 +1,23 @@
 """下载暂存清理的类型登记与 worker 执行边界；Web 不访问存储根。"""
 
-import sys
 from dataclasses import dataclass
 from typing import Literal, override
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from rdp.infra.diagnostics import DefectError
+from rdp.infra.diagnostics import (
+    DefectError,
+    Diagnostic,
+    DiagnosticCategory,
+    DiagnosticLevel,
+    DiagnosticObject,
+    ExternalError,
+)
 from rdp.infra.ids import JOB_TYPE_KEY_PATTERN
 from rdp.infra.state import state_paths
 from rdp.jobs.downloads.coordination import download_guard
 from rdp.jobs.downloads.job import DownloadDependencies, DownloadExecutor
 from rdp.jobs.execution import ExecutionContext
-from rdp.jobs.processes import ToolCommand
 from rdp.jobs.registry import StorageUse
 from rdp.jobs.storage import check_storage_before_job
 from rdp.jobs.types import JobProgress
@@ -117,25 +122,39 @@ class StagingDeleteExecutor:
             checkpoint=context.reporter.check_cancelled,
         )
         paths = state_paths(plan.config, ())
-        context.run_process(
-            ToolCommand(
-                "删除下载暂存",
-                (
-                    sys.executable,
-                    "-m",
-                    "rdp.jobs.downloads._delete_child",
-                    str(paths.root),
-                    str(roots[0].path),
-                    str(context.job_id),
-                    parameters.storage_root,
-                    parameters.repo_type,
-                    parameters.repo_id,
-                    parameters.commit_prefix,
-                ),
-                paths.root,
-                DELETE_TIMEOUT_SECONDS,
+        from rdp.jobs.downloads._delete_child import remove_staging
+
+        code = remove_staging(
+            (
+                str(paths.root),
+                str(roots[0].path),
+                str(context.job_id),
+                parameters.storage_root,
+                parameters.repo_type,
+                parameters.repo_id,
+                parameters.commit_prefix,
             )
         )
+        if code != 0:
+            raise ExternalError(
+                (
+                    Diagnostic(
+                        level=DiagnosticLevel.ERROR,
+                        category=DiagnosticCategory.EXTERNAL,
+                        stage="清理下载暂存",
+                        source="平台",
+                        objects=(
+                            DiagnosticObject(key="storage_root", value=parameters.storage_root),
+                            DiagnosticObject(key="repo_id", value=parameters.repo_id),
+                        ),
+                        rule="download.staging_delete",
+                        actual="暂存清理失败或存在冲突",
+                        expected="暂存目录未被占用且可删除",
+                        consequence="暂存目录未删除",
+                        next_step="检查作业状态和存储根权限后重试",
+                    ),
+                )
+            )
         context.reporter.report(
             JobProgress(
                 stage_index=1,

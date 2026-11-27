@@ -1,7 +1,6 @@
 """工单 05 契约测试；只在 tmp_path 的假状态目录验证。"""
 
 import asyncio
-import json
 import logging
 import shutil
 import sqlite3
@@ -425,10 +424,8 @@ def test_details_invalid(tmp_path: Path, engine: Engine) -> None:
         for value in ("secret-invalid", "01", "9223372036854775808"):
             response = client.get("/api/errors/" + value)
             assert response.status_code == 422
-            # 服务端随机 uuid 可能碰巧含短串 01；只检查承载原值的响应内容，避免误报。
             payload = response.json()
-            payload.pop("error_id")
-            assert value not in json.dumps(payload)
+            assert payload["category"] == "input" and payload["diagnostics"]
     with (
         session_scope(engine, read_only=True) as session,
         pytest.raises(InvalidErrorIdentifierError),
@@ -877,7 +874,7 @@ def test_report_truncated_same_text(
 
 
 def test_report_sensitive(tmp_path: Path, engine: Engine, caplog: pytest.LogCaptureFixture) -> None:
-    """验证契约：参数校验原值、请求体/query/headers/cookie 和 SQL 绑定凭据不进入日志、报错表或接口响应。"""
+    """验证契约：token/Cookie/Authorization 凭据不进入日志、报错表或接口响应；普通参数校验失败直接返回可读原因。"""
     app = create_app(None, database=engine)
 
     def probe(value: int) -> int:
@@ -886,15 +883,17 @@ def test_report_sensitive(tmp_path: Path, engine: Engine, caplog: pytest.LogCapt
     _route(app, probe)
     with _client(app, root=tmp_path) as client:
         response = client.get(
-            "/api/probe?value=credential-marker&token=credential-marker",
+            "/api/probe?value=bad-int-value&token=secret-token-marker",
             headers={
-                "Cookie": client.headers["Cookie"] + "; session=credential-marker",
-                "Authorization": "credential-marker",
+                "Cookie": client.headers["Cookie"] + "; session=secret-cookie-marker",
+                "Authorization": "secret-auth-marker",
             },
         )
     assert response.status_code == 422
-    assert "credential-marker" not in response.text
-    assert "credential-marker" not in caplog.text
+    assert "bad-int-value" in response.text
+    for marker in ("secret-token-marker", "secret-cookie-marker", "secret-auth-marker"):
+        assert marker not in response.text
+        assert marker not in caplog.text
     with session_scope(engine, read_only=True) as session:
         assert session.execute(text("SELECT count(*) FROM error_reports")).scalar_one() == 0
 

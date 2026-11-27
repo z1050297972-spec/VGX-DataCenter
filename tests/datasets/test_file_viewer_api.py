@@ -201,22 +201,24 @@ def test_mount_failure_does_not_exhaust_access_slots(
 def test_blocked_file_read_returns_502_without_waiting_for_kernel(
     tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """验证超时契约：原文件内核读取阻塞时按配置返回502；迟到读取不改变响应，测试释放并回收线程。"""
-    import os
+    """验证超时契约：原文件单次打开阶段阻塞时按配置返回502；迟到打开不改变响应，测试释放并回收线程。"""
     import time
     from threading import Event
     from threading import enumerate as threads
 
+    from rdp.jobs import file_viewer as viewer_module
+
     entered, release = Event(), Event()
-    original = os.pread
+    original = viewer_module.open_fd
     before = set(threads())
 
-    def blocked(descriptor: int, count: int, offset: int) -> bytes:
-        entered.set()
-        assert release.wait(5), "测试未释放阻塞读取"
-        return original(descriptor, count, offset)
+    def blocked(path: Path, *args: object, **kwargs: object) -> int:
+        if path.name == "info.json":
+            entered.set()
+            assert release.wait(5), "测试未释放阻塞打开"
+        return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "pread", blocked)
+    monkeypatch.setattr(viewer_module, "open_fd", blocked)
     try:
         with browser_case(tmp_path / "state", fake_nav) as case:
             setup_viewer(case, fake_nav)

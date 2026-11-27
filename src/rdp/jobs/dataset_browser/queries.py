@@ -341,7 +341,7 @@ class DatasetQueries:
         _moment(request.now)
         with session_scope(self.engine, read_only=True) as session:
             request.authorize(session)
-            index = _index.load(session)
+            index = _index.load_for_entry(session, entry_path)
             row = _documents.selected(index, entry_path)
             collection = _collection.detail(session, index.collections.get(row.dataset_id or ""))
             links = _documents.links(session, row.path)
@@ -366,17 +366,10 @@ class DatasetQueries:
         sources, projection_issues, projection_stable = _documents.project(
             self.nav_root, row, original.sha256, information.sha256
         )
-        current, stale = _documents.current_fingerprint(self.nav_root, index, row)
         documents = (original, information) + ((canonical,) if canonical is not None else ())
-        stale = (
-            stale
-            or not projection_stable
-            or any(
-                not _documents.digest_matches(
-                    current, document.entry_path, document.name, document.sha256
-                )
-                for document in documents
-            )
+        # 详情页不再重读高达数十 MB 的子任务.json 算全量 SHA-256；仅对比本次已读的原文摘要与索引基线。
+        stale = (not projection_stable) or _documents.quick_stale(
+            self.nav_root, index, row, documents
         )
         return DatasetDetailResponse(
             collection=collection,

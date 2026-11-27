@@ -26,7 +26,7 @@ Layout = Literal["A", "B", "C"]
 class BrowserValue(BaseModel):
     """冻结展示值，拒绝多余字段，校验错误不回显请求载荷。"""
 
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
 
 class DataOrigin(StrEnum):

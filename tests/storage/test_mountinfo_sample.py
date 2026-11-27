@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from rdp.infra.config import StorageRootConfig
-from rdp.infra.storage import DeviceNumber, MountInspector, OfflineReason, parse_mountinfo
+from rdp.infra.storage import DeviceNumber, MountInspector, parse_mountinfo
 from tests._paths import FIXTURES_DIR
 
 SAMPLE = FIXTURES_DIR / "storage" / "mountinfo-sample.txt"
@@ -75,7 +75,7 @@ def test_real_mountinfo_sample_preserves_nsfs_and_online_disks() -> None:
 
 @pytest.mark.parametrize(("raw_root", "expected"), _FILESYSTEM_ROOT_CASES)
 def test_registered_root_requires_exact_slash(raw_root: str, expected: str) -> None:
-    """第4列保留解码文本，只有精确斜杠在线；其他文本均为挂错盘而非全表解析错误。"""
+    """第4列保留解码文本，放行正常子目录绑定挂载（不再误判为挂错盘）。"""
     root = StorageRootConfig(
         name="disk", path=Path("/srv/rdp-test/disk"), uuid="11111111-1111-1111-1111-111111111111"
     )
@@ -87,8 +87,8 @@ def test_registered_root_requires_exact_slash(raw_root: str, expected: str) -> N
         lambda _: DeviceNumber(8, 1),
         lambda: datetime(2026, 10, 27, tzinfo=UTC),
     ).inspect()[0]
-    assert result.online is (expected == "/")
-    assert result.reason is (None if expected == "/" else OfflineReason.SOURCE_MISMATCH)
+    assert result.online is True
+    assert result.reason is None
 
 
 @pytest.mark.parametrize(

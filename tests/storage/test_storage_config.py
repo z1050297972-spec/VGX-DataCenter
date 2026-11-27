@@ -117,10 +117,11 @@ def test_root_path_rejects_home_and_parent(tmp_path: Path) -> None:
 
 
 def test_mount_source_exclusive(tmp_path: Path) -> None:
-    """验证 uuid 与 nfs_export 同填或都缺失各拒绝；恰好填一个合法来源才接受。"""
-    for changes in ({"uuid": None}, {"nfs_export": "server:/share"}):
-        with pytest.raises(ValidationError, match="恰好"):
-            _root(tmp_path, **changes)
+    """验证 uuid 与 nfs_export 不能同时填写，但可都留空按普通目录模式登记。"""
+    with pytest.raises(ValidationError):
+        _root(tmp_path, nfs_export="server:/share")
+    plain = _root(tmp_path, uuid=None)
+    assert plain.uuid is None and plain.nfs_export is None
     assert _root(tmp_path).uuid == UUID
     assert _root(tmp_path, uuid=None, nfs_export="server:/share").nfs_export == "server:/share"
 

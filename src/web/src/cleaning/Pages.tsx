@@ -15,16 +15,16 @@ import { EpisodeTable, FileTable, episodeKey } from "./Tables";
 import "./cleaning.css";
 
 const route = getRouteApi("/cleaning/$jobId");
-// 报告是持久化快照；进入时重新读取，离页清理，单位毫秒。不后台刷新以免覆盖用户选择。
-const REPORT_STALE_TIME_MS = 0;
-const REPORT_GC_TIME_MS = 0;
+// 报告是持久化快照；短时缓存 10 秒，不后台刷新以免覆盖用户选择。
+const REPORT_STALE_TIME_MS = 10_000;
+const REPORT_GC_TIME_MS = 5 * 60 * 1000;
 
 /**
  * 读取并显示一个清洗预览报告。
  * @returns 报告、清洗流程、规则说明、选择表和底部转换区域；404 明确表示没有报告。
  * @throws 无；接口失败使用统一诊断组件。
  * @sideEffects 按账号和路由编号读取报告；问题筛选写入类型化 URL，选择不持久化。
- * @timeSemantics 生成时间转浏览器本地显示；进入重新请求、离页取消，不轮询、不自动重试。
+ * @timeSemantics 生成时间转浏览器本地显示；离页取消，不轮询、不自动重试。
  */
 export function CleaningReportPage(): ReactElement {
   const { jobId } = route.useParams();
@@ -32,7 +32,7 @@ export function CleaningReportPage(): ReactElement {
   const identity = useCurrentAccount();
   const query = useQuery({
     queryKey: ["cleaning-report", identity.data?.account_id, jobId],
-    enabled: !!identity.data && !identity.data.must_change_password,
+    enabled: !!identity.data,
     queryFn: ({ signal }) => getCleaningPreview({ client, signal, payload: jobId }),
     staleTime: REPORT_STALE_TIME_MS,
     gcTime: REPORT_GC_TIME_MS,

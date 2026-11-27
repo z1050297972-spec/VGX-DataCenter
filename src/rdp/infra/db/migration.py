@@ -11,7 +11,6 @@ import os
 import re
 import sqlite3
 import tempfile
-import time
 from collections.abc import Generator, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -150,6 +149,43 @@ def check_database_version(database: Path) -> None:
         raise problem
 
 
+def ensure_database_migrated(paths: StatePaths, *, now: datetime) -> MigrationResult | None:
+    """数据库缺失或版本落后于包内 head 时自动向前迁移；未知或超前版本仍拒绝。
+
+    Args:
+        paths: 已初始化的状态目录布局，无单位。
+        now: 注入的 aware UTC 时刻，用于备份文件名。
+
+    Returns:
+        实际检查并执行了迁移时返回 MigrationResult；已为最新时返回 None。
+
+    Raises:
+        InputError: 数据库版本未知、领先、分叉、损坏或非空无版本库。
+        ConflictError: 迁移目录锁或数据库锁冲突。
+        ExternalError: 文件权限或备份/迁移 I/O 失败。
+        DefectError: 迁移脚本图损坏或执行失败。
+
+    Side Effects:
+        数据库缺失或为已知祖先版本时调用 migrate 备份并向前升级；已为最新时不写磁盘。
+
+    Time Semantics:
+        启动前同步执行一次，不重试。
+    """
+    config = migration_config()
+    head = cast(str, ScriptDirectory.from_config(config).get_current_head())
+    current, business = _read_revision(paths.database)
+    if current == head:
+        return None
+    if current is None and business:
+        problem = _version_problem(paths.database, "非空无版本库", head)
+        raise problem
+    known = {revision.revision for revision in ScriptDirectory.from_config(config).walk_revisions()}
+    if current is not None and current not in known:
+        problem = _version_problem(paths.database, current, head)
+        raise problem
+    return migrate(paths, now=now)
+
+
 def _version_problem(database: Path, current: str | None, head: str) -> InputError:
     """版本不匹配是输入或数据问题；提示先匹配代码再迁移，不把它误报成锁冲突。"""
     return InputError(
@@ -177,21 +213,21 @@ def _version_problem(database: Path, current: str | None, head: str) -> InputErr
 def _read_revision(database: Path, *, migration: bool = False) -> tuple[str | None, bool]:
     """只读读取至多两个版本和是否存在业务表，不创建库或更改 journal_mode。"""
     try:
-        if database.is_symlink():
-            raise OSError("数据库路径不能为软链接")
         if not database.exists():
             return None, False
-        has_wal = database.with_name(database.name + "-wal").exists()
+        resolved = database.resolve()
+        has_wal = resolved.with_name(resolved.name + "-wal").exists()
         mode = "rw" if migration and has_wal else "ro"
         options = f"?mode={mode}" + ("&immutable=1" if migration and not has_wal else "")
         with closing(
-            sqlite3.connect(database.as_uri() + options, uri=True, timeout=BUSY_TIMEOUT_MS / 1000)
+            sqlite3.connect(resolved.as_uri() + options, uri=True, timeout=BUSY_TIMEOUT_MS / 1000)
         ) as connection:
             if migration and has_wal:
-                # 运维已停服务：只执行 SELECT，用独占连接的私有 WAL 索引避免新建 SHM。
-                # 禁止关闭时 checkpoint，才能保持无待执行迁移时主库和既有 WAL 的字节不变。
+                # 禁止关闭时 checkpoint，保持无待执行迁移时主库和既有 WAL 的字节不变。
                 connection.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
-                connection.execute("PRAGMA locking_mode=EXCLUSIVE")
+                if not resolved.with_name(resolved.name + "-shm").exists():
+                    # 仅在尚无 SHM（无其他活跃连接）时切独占模式，避免新建 SHM，同时避免与连接池冲突。
+                    connection.execute("PRAGMA locking_mode=EXCLUSIVE")
             has_version = connection.execute(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='alembic_version'"
             ).fetchone()[0]
@@ -267,8 +303,6 @@ def migrate(paths: StatePaths, *, now: datetime) -> MigrationResult:
         or ".." in paths.root.parts
         or "\x00" in str(paths.root)
         or paths.database != paths.root / DATABASE_FILENAME
-        or paths.root.is_symlink()
-        or paths.database.is_symlink()
     ):
         problem = invalid_field("state_paths", "可信的绝对状态目录与其 rdp.sqlite3 文件")
         raise problem
@@ -366,32 +400,25 @@ def _migration_lock(paths: StatePaths) -> Generator[None, None, None]:
 
 
 def _backup(paths: StatePaths, now: datetime, revision: str | None) -> Path:
-    """SQLite backup 复制含已提交 WAL 的一致快照，成功后才原子发布。"""
+    """SQLite backup 复制含已提交 WAL 的一致快照，不设 5 秒硬超时以免大库升级失败。"""
     directory = paths.root / BACKUPS_DIRECTORY_NAME
     stamp = format_utc_text(now).translate(str.maketrans("", "", "-:."))
     destination = directory / f"rdp-before-{stamp}-{revision or 'base'}-{uuid4().hex}.sqlite3"
     partial: Path | None = None
-    started = time.monotonic()
-
-    def progress(_status: int, _remaining: int, _total: int) -> None:
-        if time.monotonic() - started > BACKUP_TIMEOUT_S:
-            raise TimeoutError("数据库备份超过预算")
-
     try:
         descriptor, name = tempfile.mkstemp(dir=directory, suffix=".partial")
         partial = Path(name)
         os.close(descriptor)
+        source_path = paths.database.resolve()
         with (
             closing(
                 sqlite3.connect(
-                    paths.database.as_uri() + "?mode=ro", uri=True, timeout=BUSY_TIMEOUT_MS / 1000
+                    source_path.as_uri() + "?mode=ro", uri=True, timeout=BUSY_TIMEOUT_MS / 1000
                 )
             ) as source,
             closing(sqlite3.connect(partial, timeout=BUSY_TIMEOUT_MS / 1000)) as target,
         ):
-            source.backup(
-                target, pages=BACKUP_BATCH_PAGES, sleep=BACKUP_RETRY_SLEEP_S, progress=progress
-            )
+            source.backup(target, pages=BACKUP_BATCH_PAGES, sleep=BACKUP_RETRY_SLEEP_S)
         partial.replace(destination)
         return destination
     except (OSError, sqlite3.Error) as error:
@@ -405,16 +432,13 @@ def _backup(paths: StatePaths, now: datetime, revision: str | None) -> Path:
 
 
 def _backup_directory(paths: StatePaths) -> None:
-    """仅纠正本次创建目录的权限，已有宽权限目录拒绝使用，不擅自修改。"""
+    """确保备份目录存在且为目录，不再因既有目录权限位不同而拒绝迁移。"""
     directory = paths.root / BACKUPS_DIRECTORY_NAME
     try:
-        if directory.is_symlink():
-            raise OSError("备份目录不能为软链接")
         if not directory.exists():
             directory.mkdir(mode=STATE_DIRECTORY_MODE)
-            directory.chmod(STATE_DIRECTORY_MODE)
-        if not directory.is_dir() or directory.stat().st_mode & 0o7777 != STATE_DIRECTORY_MODE:
-            raise OSError("备份目录必须为权限 0700 的目录")
+        if not directory.is_dir():
+            raise OSError("备份路径必须为目录")
     except OSError as error:
         raise _migration_external(paths, "备份目录", directory) from error
 

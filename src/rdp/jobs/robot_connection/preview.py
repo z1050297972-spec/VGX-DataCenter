@@ -128,7 +128,10 @@ def _start(
                 ),
             )
         )
-    wheel = dependencies.paths.root / "viz_relay/wheels" / viz_relay.WHEEL_FILENAME
+    wheels_dir = dependencies.paths.root / "viz_relay/wheels"
+    preferred = wheels_dir / viz_relay.WHEEL_FILENAME
+    candidates = sorted(wheels_dir.glob("*.whl")) if wheels_dir.is_dir() else []
+    wheel = preferred if preferred.is_file() else (candidates[-1] if candidates else preferred)
     if not wheel.is_file():
         raise ExternalError(
             (

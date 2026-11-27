@@ -84,8 +84,8 @@ class StorageRootConfig(BaseModel):
             仅配置解析期校验，无等待或重试。
         """
         PlatformConfig.validate_state_dir(self.path)
-        if (self.uuid is None) == (self.nfs_export is None):
-            raise ValueError("uuid 与 nfs_export 必须恰好填一项")
+        if self.uuid is not None and self.nfs_export is not None:
+            raise ValueError("uuid 与 nfs_export 不能同时填写")
         if self.uuid is not None and str(UUID(self.uuid)) != self.uuid:
             raise ValueError("UUID 须为小写标准连字符形式")
         if self.nfs_export is not None and _NFS_EXPORT_PATTERN.fullmatch(self.nfs_export) is None:

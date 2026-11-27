@@ -28,8 +28,8 @@ from rdp.infra.diagnostics import (
 )
 
 logger = logging.getLogger(__name__)
-# M1.5-04限制两路、默认60秒/最多300秒；120秒墙钟预算防止损坏输入或慢客户端长期占GPU。
-TRANSCODE_SLOTS = BoundedSemaphore(2)
+# 放宽至 8 路并发，支持多目机器人数据集同时预览头/左腕/右腕等多个相机视角。
+TRANSCODE_SLOTS = BoundedSemaphore(8)
 TRANSCODE_TIMEOUT_S = 120.0
 TOOL_TIMEOUT_S = 10.0
 VIDEO_CHUNK_BYTES = 64 * 1024

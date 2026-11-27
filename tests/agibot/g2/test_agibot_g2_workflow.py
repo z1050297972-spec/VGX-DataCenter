@@ -757,7 +757,9 @@ def test_edit_request_refuses_invalid_payload(
         assert response.status_code == 422
 
 
-def test_registered_volumes_share_subset_and_ignore_neighbours(tmp_path: Path) -> None:
+def test_registered_volumes_share_subset_and_ignore_neighbours(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """独立登记卷共用一次解压，未登记坏包不得进入视图，独立下载标记阻断其主包。"""
     src = tmp_path / "simulation/move/g2_swift_picker/lite"
     src.mkdir(parents=True)
@@ -788,7 +790,8 @@ def test_registered_volumes_share_subset_and_ignore_neighbours(tmp_path: Path) -
     assert (subset / "meta/info.json").is_file()
     (view,) = work.private_root.glob("input-*/archives")
     assert list(view.iterdir()) == []
-    # 在真实 bwrap 挂载命名空间读取目录项和 inode，证明只绑定原卷且不暴露未登记邻居。
+    # 在显式启用 bwrap 挂载命名空间时读取目录项和 inode，证明只绑定原卷且不暴露未登记邻居。
+    monkeypatch.setenv("RDP_ENABLE_SANDBOX", "1")
     request = work.private_root / "request.json"
     request.write_text(json.dumps({"source": str(view), "output": str(view.parent / "data")}))
     command = adapter_command("extract", request, work, tool_identity(), archive_group=group)

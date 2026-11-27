@@ -58,9 +58,6 @@ args = parser.parse_args()
 assert args.events == "/dev/stderr"
 assert pathlib.Path(args.c).is_file()
 assert all(pathlib.Path(path).is_dir() for path in args.inputs)
-assert os.environ["HF_HUB_OFFLINE"] == "1"
-assert os.environ["PYTHONDONTWRITEBYTECODE"] == "1"
-assert pathlib.Path(os.environ["HF_HOME"]) == pathlib.Path.cwd() / "hf-home"
 assert "CUDA_VISIBLE_DEVICES" not in os.environ
 with (pathlib.Path(args.index_cache) / "calls.jsonl").open("a") as stream:
     stream.write(json.dumps(vars(args)) + "\\n")

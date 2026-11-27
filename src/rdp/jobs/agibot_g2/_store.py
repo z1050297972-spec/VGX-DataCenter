@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 from datetime import datetime
+from pathlib import Path
 
 from pydantic import TypeAdapter
 from sqlalchemy import func, select
@@ -152,10 +153,16 @@ def sheet(item: CleaningPreviewRow, digest: str, identifier: str) -> bytes:
     images = TypeAdapter(dict[str, tuple[str, str]]).validate_python(item.report["images"])
     if identifier not in images:
         raise missing()
-    expected, encoded = images[identifier]
-    if len(encoded) > 6 * 1024 * 1024:
-        raise missing()
-    out = base64.b64decode(encoded, validate=True)
+    expected, stored = images[identifier]
+    if stored.startswith("file:"):
+        disk_path = Path(stored.removeprefix("file:"))
+        if not disk_path.is_file():
+            raise missing()
+        out = disk_path.read_bytes()
+    else:
+        if len(stored) > 6 * 1024 * 1024:
+            raise missing()
+        out = base64.b64decode(stored, validate=True)
     if hashlib.sha256(out).hexdigest() != expected:
         raise missing()
     return out
@@ -270,23 +277,43 @@ def _result(
     return None
 
 
+def store_sheets(
+    sheets_dir: Path, preview_id: str, images: dict[str, bytes]
+) -> dict[str, tuple[str, str]]:
+    """把 G2 预览拼图 PNG 落盘到状态目录，返回 (sha256, file:<path>) 映射。"""
+    target_dir = sheets_dir / preview_id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stored: dict[str, tuple[str, str]] = {}
+    for key, raw in images.items():
+        png_path = target_dir / f"{key}.png"
+        png_path.write_bytes(raw)
+        stored[key] = (hashlib.sha256(raw).hexdigest(), f"file:{png_path}")
+    return stored
+
+
 def save(
     session: Session,
     frozen: FrozenEvidence,
     tool: ToolIdentity,
-    images: dict[str, bytes],
+    images: dict[str, bytes] | dict[str, tuple[str, str]],
     now: datetime,
 ) -> None:
-    """在成功终态事务内一次写入，复用永久报告表而不是将数据盘路径交给 Web。"""
+    """保存冻结报告；支持传入已落盘的 (sha256, file:<path>) 映射或原始字节。"""
     view = frozen.report
+    stored_images: dict[str, tuple[str, str]] = {}
+    for key, value in images.items():
+        if isinstance(value, bytes):
+            stored_images[key] = (
+                hashlib.sha256(value).hexdigest(),
+                base64.b64encode(value).decode("ascii"),
+            )
+        else:
+            stored_images[key] = value
     payload = dict(
         protocol=PROTOCOL,
         projection=view.model_dump(mode="json"),
         evidence=_freeze.CODEC.dump_json(frozen).decode(),
-        images={
-            k: (hashlib.sha256(b).hexdigest(), base64.b64encode(b).decode("ascii"))
-            for k, b in images.items()
-        },
+        images=stored_images,
     )
     session.add(
         CleaningPreviewRow(

@@ -159,6 +159,27 @@ def digest_matches(current: DatasetFingerprint, path: str, name: str, digest: st
     )
 
 
+def quick_stale(
+    root: Path,
+    index: _index.Index,
+    row: EntryRow,
+    documents: tuple[NavigationDocument, ...],
+) -> bool:
+    """用已读 JSON 摘要与索引基线快速判定是否过期，不再每次打开详情页重读哈希子任务.json。"""
+    del root, index
+    try:
+        baseline = EntryFingerprint.model_validate(row.fingerprint)
+    except ValidationError:
+        return True
+    expected = {file.name: file.sha256 for file in baseline.json_files}
+    for doc in documents:
+        if doc.entry_path != row.path:
+            continue
+        if doc.sha256 is None or expected.get(doc.name) != doc.sha256:
+            return True
+    return False
+
+
 def subtasks_bytes(root: Path, row: EntryRow) -> bytes:
     """复用受限读取器，先拒绝非普通项，将读期间变化与依赖I/O故障分开。"""
     import errno

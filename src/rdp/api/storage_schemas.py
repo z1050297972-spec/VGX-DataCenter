@@ -20,7 +20,7 @@ class StorageRootResponse(BaseModel):
         checked_at: aware UTC 检查结束时刻，浏览器仅在展示时转本地时间。
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
     name: str
     path: str
     writable: bool
@@ -67,5 +67,5 @@ class StorageRootsResponse(BaseModel):
         items: 每个登记根一条，配置为空时为空元组；不包含表外挂载点。
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
     items: tuple[StorageRootResponse, ...]

@@ -108,6 +108,28 @@ export function getStagingSnapshot(
   });
 }
 
+/**
+ * 同步读取当前可写存储根上的下载暂存目录列表，无需先排队异步扫描作业。
+ * @param client - 账号感知客户端。
+ * @param signal - 调用方取消信号。
+ * @returns 实时扫描的暂存目录摘要。
+ * @throws Error 请求失败或缺少响应体。
+ * @sideEffects 一次同源只读 GET 请求。
+ * @timeSemantics 最多等待 10 秒，不自动重试。
+ */
+export function listStagingLive(
+  client: HealthClient,
+  signal: AbortSignal,
+): Promise<DownloadStaging> {
+  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
+    const response = await client.GET("/api/jobs/download-staging/live", {
+      signal: bounded,
+    });
+    if (!response.data) throw new Error("缺少暂存列表结果");
+    return response.data;
+  });
+}
+
 /** 管理员提交的受限暂存身份，不包含存储绝对路径。 */
 export type DeleteStagingInput = components["schemas"]["DeleteParameters"];
 

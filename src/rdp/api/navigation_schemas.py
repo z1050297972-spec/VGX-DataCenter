@@ -8,7 +8,7 @@ from rdp.jobs.navwrite.policy import MARKER_ITEM_SAMPLE_LIMIT
 class NavigationPayload(BaseModel):
     """响应共同配置：冻结并拒绝未知字段。"""
 
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
 
 class MismatchItemResponse(NavigationPayload):

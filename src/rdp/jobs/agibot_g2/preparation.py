@@ -343,6 +343,18 @@ def registered_adapter_command(
             str(request_file),
         )
         argv = sandbox_argv(command, SandboxSpec((root,)), readonly_roots=roots)
+        if "--" not in argv:
+            if operation == "extract":
+                _populate_archive_view(archive_group, request_file, workspace)
+            isolated = (
+                "/usr/bin/env",
+                "-C",
+                str(root),
+                "SHELLOPTS=pipefail",  # 原生 extract 以 bash 管道解压，必须传播 gzip 的 CRC 错误。
+                "OPENBLAS_NUM_THREADS=1",
+                *argv,
+            )
+            return ToolCommand("agibot2lerobot-2026", isolated, root, 12 * 3600.0)
         split = argv.index("--")
         # /tmp 是私有 tmpfs；显式重挂登记源，也使临时登记测试与生产具备同样的只读语义。
         # 解压只需当前登记卷，将数据直接绑定到 view 即可；不另挂其他任务或存储根。
@@ -380,10 +392,10 @@ def registered_adapter_command(
         raise InputError((diagnostic(f"不能建立受管工具命令：{error}"),)) from error
 
 
-def _archive_mounts(
+def _verified_archive_entries(
     archive_group: InputGroup | None, request_file: Path, workspace: Workspace
-) -> tuple[str, ...]:
-    """只挂载已核验文件；解压只能修改本槽，其他准备槽和报告库均为只读。"""
+) -> tuple[Path, list[tuple[Path, Path]]]:
+    """校验归档视图与全部登记成员路径，返回视图目录和 (源路径, 目标路径) 列表。"""
     root = workspace.private_root
     if archive_group is None:
         raise ValueError("解压缺少登记归档")
@@ -392,7 +404,7 @@ def _archive_mounts(
         raise ValueError("归档视图不属于暂存")
     base = archive_group.source.resolved_path
     base = base if base.is_dir() else base.parent
-    binds: list[str] = []
+    entries: list[tuple[Path, Path]] = []
     for f in archive_group.files:
         src = base / f.relative
         if (
@@ -402,7 +414,28 @@ def _archive_mounts(
             or not any(src.is_relative_to(r) for r in workspace.readonly_roots)
         ):
             raise ValueError("归档成员越界")
-        binds.extend(("--ro-bind", str(src), str(view / f.relative)))
+        entries.append((src, view / f.relative))
+    return view, entries
+
+
+def _populate_archive_view(
+    archive_group: InputGroup | None, request_file: Path, workspace: Workspace
+) -> None:
+    """无 bwrap 时通过符号链接把已核验归档卷暴露到私有视图目录，不复制原始字节。"""
+    _, entries = _verified_archive_entries(archive_group, request_file, workspace)
+    for src, dst in entries:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if not dst.exists() and not dst.is_symlink():
+            dst.symlink_to(src)
+
+
+def _archive_mounts(
+    archive_group: InputGroup | None, request_file: Path, workspace: Workspace
+) -> tuple[str, ...]:
+    """只挂载已核验文件；解压只能修改本槽，其他准备槽和报告库均为只读。"""
+    root = workspace.private_root
+    view, entries = _verified_archive_entries(archive_group, request_file, workspace)
+    binds = [token for src, dst in entries for token in ("--ro-bind", str(src), str(dst))]
     return (
         "--ro-bind",
         str(root),

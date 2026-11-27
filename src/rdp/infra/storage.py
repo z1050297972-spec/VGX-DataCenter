@@ -324,23 +324,38 @@ class MountInspector:
         validate_mount_inspector(self)
         if not self.roots:
             return ()
-        records = _mount_records(self, ",".join(root.name for root in self.roots))
+        needs_mountinfo = any(
+            root.uuid is not None or root.nfs_export is not None for root in self.roots
+        )
+        records = (
+            _mount_records(self, ",".join(root.name for root in self.roots))
+            if needs_mountinfo
+            else ()
+        )
         return tuple(_check_mount(root, records, self) for root in self.roots)
 
 
 def _check_mount(
     root: StorageRootConfig, records: tuple[MountRecord, ...], inspector: MountInspector
 ) -> StorageRootStatus:
-    """只按挂载身份形成状态，不访问登记根目录。"""
+    """未配置挂载指纹时仅核对目录存在；配置了 uuid/nfs_export 时再核对挂载身份。"""
+    if root.uuid is None and root.nfs_export is None:
+        reason = None if root.path.is_dir() else OfflineReason.NOT_MOUNTED
+        return StorageRootStatus(
+            root.name, root.path, root.writable, reason is None, reason, _now(inspector)
+        )
     record = next((item for item in records if item.mount_point == root.path), None)
     reason = None
     if record is None:
         reason = OfflineReason.NOT_MOUNTED
-    elif record.filesystem_root != "/" or (
+    elif (
         root.uuid is not None
         and (record.filesystem != "ext4" or _uuid_device(root, inspector) != record.device)
         or root.nfs_export is not None
-        and (record.filesystem not in {"nfs", "nfs4"} or record.source != root.nfs_export)
+        and (
+            record.filesystem not in {"nfs", "nfs4"}
+            or record.source.rstrip("/") != root.nfs_export.rstrip("/")
+        )
     ):
         reason = OfflineReason.SOURCE_MISMATCH
     return StorageRootStatus(
@@ -592,7 +607,11 @@ def _probe_storage(
     checker: StorageAccessChecker, root: StorageRootConfig, deadline: float, expired: Event
 ) -> StorageRootStatus | None:
     """在线程内执行有共同截止的只读步骤，迟到后不继续访问下一层。"""
-    records = _mount_records(checker.mounts, root.name)
+    records = (
+        _mount_records(checker.mounts, root.name)
+        if root.uuid is not None or root.nfs_export is not None
+        else ()
+    )
     if expired.is_set() or time.monotonic() >= deadline:
         return None
     result = _check_mount(root, records, checker.mounts)

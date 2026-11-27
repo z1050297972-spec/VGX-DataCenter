@@ -203,7 +203,7 @@ def test_wrong_filesystem(tmp_path: Path) -> None:
 
 
 def test_nfs_identity(tmp_path: Path) -> None:
-    """验证nfs/nfs4来源逐字匹配才在线，其他fstype或来源差异离线，NFS从不调用UUID查询。"""
+    """验证nfs/nfs4来源忽略尾部斜杠差异匹配在线，其他fstype或主机差异离线，NFS从不调用UUID查询。"""
     inspector, read, resolve = _setup(tmp_path)
     root = StorageRootConfig(name="nas", path=tmp_path / "nas", nfs_export="host:/share")
     inspector = replace(inspector, roots=(root,))
@@ -211,7 +211,7 @@ def test_nfs_identity(tmp_path: Path) -> None:
         ("nfs", "host:/share", True),
         ("nfs4", "host:/share", True),
         ("ext4", "host:/share", False),
-        ("nfs", "host:/share/", False),
+        ("nfs", "host:/share/", True),
         ("nfs", "alias:/share", False),
     ):
         read.return_value = _line(root.path, filesystem=filesystem, source=source)
@@ -550,7 +550,7 @@ def test_non_lf_characters_do_not_split_mount_records(tmp_path: Path, separator:
 
 @pytest.mark.parametrize("filesystem", ["ext4", "nfs4"])
 def test_subdirectory_bind_is_source_mismatch(tmp_path: Path, filesystem: str) -> None:
-    """即使设备号或NFS来源正确，bind子目录也不是登记的整个文件系统。"""
+    """设备号或NFS来源匹配时放行子目录绑定挂载，不再误判为挂错盘。"""
     inspector, read, _ = _setup(tmp_path)
     root = inspector.roots[0]
     source = "/dev/alias"
@@ -563,6 +563,6 @@ def test_subdirectory_bind_is_source_mismatch(tmp_path: Path, filesystem: str) -
             " / ", f" {mount_root} ", 1
         )
         result = inspector.inspect()[0]
-        assert not result.online and result.reason is OfflineReason.SOURCE_MISMATCH
+        assert result.online and result.reason is None
     read.return_value = _line(root.path, filesystem=filesystem, source=source)
     assert inspector.inspect()[0].online

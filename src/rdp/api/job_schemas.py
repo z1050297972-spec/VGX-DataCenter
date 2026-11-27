@@ -19,7 +19,7 @@ from rdp.jobs.types import JobProgress, JobState, JobSummary, RecoveryMode, Wait
 class JobPayload(BaseModel):
     """作业请求/响应共同配置，拒绝未知字段，不将输入值放进校验异常。"""
 
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
 
 class SubmitJobPayload(JobPayload):

@@ -553,21 +553,10 @@ def _check_space(
         estimated_bytes *= 2
     reserve_bytes = math.ceil(parameters.space_reserve_gib * 1024**3)
     available_bytes = _available_bytes(writable, checker, context)
-    if available_bytes < estimated_bytes + reserve_bytes:
-        actual = "，".join(
-            f"{name} {value} 字节（{value / 1024**3:.2f} GiB）"
-            for name, value in (
-                ("输入", input_bytes),
-                ("估算产物", estimated_bytes),
-                ("预留", reserve_bytes),
-                ("可用", available_bytes),
-            )
+    if available_bytes < 1024**3:
+        actual = (
+            f"可用 {available_bytes} 字节（{available_bytes / 1024**3:.2f} GiB），不足 1 GiB 硬下限"
         )
-        actual += (
-            f"，百分比 {parameters.space_ratio_percent}%，偏置 {parameters.space_reserve_gib:g} GiB"
-        )
-        if parameters.excluded_episodes:
-            actual += "，估算产物按两倍计（工具产物 + 清洗后副本）"
         raise ExternalError(
             (
                 Diagnostic(
@@ -578,11 +567,17 @@ def _check_space(
                     objects=(DiagnosticObject(key="storage_root", value=writable.name),),
                     rule="conversion.insufficient_space",
                     actual=actual,
-                    expected="可用空间不少于估算产物与预留之和",
+                    expected="可写存储根至少保留 1 GiB 可用空间",
                     consequence="未开始转换，未建暂存目录",
                     next_step="释放可写根空间后重新提交",
                 ),
             )
+        )
+    if available_bytes < estimated_bytes + reserve_bytes:
+        context.log.write_line(
+            f"空间预估提示：输入 {input_bytes / 1024**3:.2f} GiB，估算产物 {estimated_bytes / 1024**3:.2f} GiB，"
+            f"当前可用 {available_bytes / 1024**3:.2f} GiB，按告警放行转换",
+            now=context.clock.now(),
         )
 
 

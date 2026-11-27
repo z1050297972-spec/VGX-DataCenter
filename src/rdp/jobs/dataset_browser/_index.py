@@ -69,3 +69,59 @@ def load(session: Session) -> Index:
     ):
         raise invalid_field("index", "采集投影不得超过入口预算")
     return Index(datasets, entries, sources, scans, collections)
+
+
+def load_for_entry(session: Session, entry_path: str) -> Index:
+    """详情页定向加载目标入口及其所属数据集的索引记录，避免每次整表扫描全库 1 万条记录。"""
+    target = session.scalar(select(EntryRow).where(EntryRow.path == entry_path))
+    if target is None:
+        return Index((), (), (), (), {})
+    if target.dataset_id is not None:
+        dataset = session.get(DatasetRow, target.dataset_id)
+        datasets = (dataset,) if dataset is not None else ()
+        entries = tuple(
+            session.scalars(
+                select(EntryRow)
+                .where(EntryRow.dataset_id == target.dataset_id)
+                .order_by(EntryRow.path)
+            )
+        )
+    else:
+        datasets = ()
+        entries = (target,)
+    entry_paths = tuple(entry.path for entry in entries)
+    sources = tuple(session.scalars(select(SourceRow).where(SourceRow.entry_path.in_(entry_paths))))
+    scan_ids = {entry.scan_id for entry in entries} | {ds.scan_id for ds in datasets}
+    scans = (
+        tuple(session.scalars(select(DatasetScanRow).where(DatasetScanRow.scan_id.in_(scan_ids))))
+        if scan_ids
+        else ()
+    )
+    collections = _load_collections(session, target.dataset_id)
+    return Index(datasets, entries, sources, scans, collections)
+
+
+def _load_collections(session: Session, dataset_id: str | None) -> dict[str, CollectionInformation]:
+    """定向读取单个数据集的采集信息投影。"""
+    if dataset_id is None:
+        return {}
+    row = session.get(DatasetCollectionRow, dataset_id)
+    if row is None:
+        return {}
+    robots = tuple(
+        session.scalars(
+            select(DatasetCollectionRobotRow.robot_id)
+            .where(DatasetCollectionRobotRow.dataset_id == dataset_id)
+            .order_by(DatasetCollectionRobotRow.ordinal)
+        )
+    )
+    return {
+        dataset_id: CollectionInformation.model_validate(
+            dict(
+                status=row.status,
+                method_id=row.method_id,
+                purpose_id=row.purpose_id,
+                robot_ids=robots,
+            )
+        )
+    }

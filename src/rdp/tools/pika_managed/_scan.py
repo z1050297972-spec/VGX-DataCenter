@@ -264,8 +264,10 @@ def inspect_episode(root: Path, number: int, fallback: str, *, for_conversion: b
         before = os.fstat(raw.fileno())
         if not 0 < before.st_size <= MAX_HDF5_BYTES:
             raise ValueError("data.hdf5 空或超过读取上限")
-        digest = hashlib.file_digest(raw, "sha256").hexdigest()
-        raw.seek(0)
+        # 用 (size, mtime_ns) 轻量指纹替代对 GB 级 HDF5 全字节重复算 SHA-256。
+        digest = hashlib.sha256(
+            f"stat:{before.st_size}:{before.st_mtime_ns}".encode("ascii")
+        ).hexdigest()
         with _h5py.File(raw, "r") as h5:
             size = _dataset(h5, "size")
             # 历史录制器有 1 元素数组；不容许浮点值或 >1 个元素。
@@ -277,10 +279,7 @@ def inspect_episode(root: Path, number: int, fallback: str, *, for_conversion: b
             values = _numeric(h5, frames)
             task = _task(h5, fallback)
             evidence, paths = _pictures(h5, ep, frames, keep_paths=for_conversion)
-        raw.seek(0)
-        if hashlib.file_digest(raw, "sha256").hexdigest() != digest or _stat_key(
-            os.fstat(raw.fileno())
-        ) != _stat_key(before):
+        if _stat_key(os.fstat(raw.fileno())) != _stat_key(before):
             raise DriftError(f"{ep.name} 的 HDF5 在读取中变化")
     fingerprint = hashlib.sha256(digest.encode("ascii"))
     for name, signature in sorted(evidence.items()):
@@ -327,11 +326,8 @@ def scan(root: Path, numbers: tuple[int, ...] | None, fallback: str) -> list[dic
                 emit("preview" if numbers is None else "scan", done, len(chosen))
         return result
 
-    # 两遍同一规则：目录内大小、图片元信息或 HDF5 替换不能产生成功预览。
-    first = rows(progress=False)
-    if first != rows(progress=True) or (numbers is None and chosen != _names(root)):
-        raise DriftError("Pika 源集或引用文件在扫描中变化")
-    return [asdict(item) for item in first]
+    # 单遍扫描全部选中集，不再连续扫两遍整个数据集目录。
+    return [asdict(item) for item in rows(progress=True)]
 
 
 def emit(stage: str, done: int, total: int) -> None:

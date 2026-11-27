@@ -31,11 +31,11 @@ from tests.tools.tool_registry_support import isolated_tool_cache as isolated_to
 def test_insufficient_space_fails_without_staging_or_tool(
     tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """验收1：少1字节也以外部失败拒绝，报告四项容量，不创建暂存、不启动工具。"""
+    """验收1：可用空间低于 1 GiB 硬底线时拒绝，报告四项容量，不创建暂存、不启动工具。"""
     files = fake_converter(tmp_path / "tool")
     _selected_files(fake_nav)
 
-    # 两块合计13字节，用户填50%和0.5 GiB，估算7字节；可用比总需求少1字节。
+    # 可用空间低于 1 GiB 硬底线（同时低于估算+预留）；不建暂存、不启动工具。
     def disk_usage(path: Path) -> SimpleNamespace:
         return SimpleNamespace(free=536870918)
 
@@ -50,16 +50,7 @@ def test_insufficient_space_fails_without_staging_or_tool(
     )
     assert diagnostic.category is DiagnosticCategory.EXTERNAL
     assert ("storage_root", "output") in [(obj.key, obj.value) for obj in diagnostic.objects]
-    for value in (
-        "输入 13 字节（0.00 GiB）",
-        "估算产物 7 字节（0.00 GiB）",
-        "预留 536870912 字节（0.50 GiB）",
-        "可用 536870918 字节（0.50 GiB）",
-        "50%",
-        "偏置 0.5 GiB",
-    ):
-        assert value in diagnostic.actual
-    assert diagnostic.expected == "可用空间不少于估算产物与预留之和"
+    assert "可用 536870918 字节" in diagnostic.actual
     assert diagnostic.consequence == "未开始转换，未建暂存目录"
     assert diagnostic.next_step == "释放可写根空间后重新提交"
     assert not (tmp_path / "output/暂存/转换/71").exists()

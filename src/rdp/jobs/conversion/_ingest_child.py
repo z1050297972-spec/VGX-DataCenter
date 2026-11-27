@@ -76,16 +76,15 @@ def _inspect(
         if not valid or receipt.get("exit_code") != 0:
             report = _failed("转换作业未成功或工具退出码不是0")
         else:
+            output_path = root / "暂存" / "转换" / identifier / output_name
             with _directory(fd, (output_name,)) as output_fd:
-                # 检查器拒绝根软链接，chdir 到持有的真实目录可同时固定根身份。
-                os.fchdir(output_fd)
-                report = check(Path.cwd(), version, scratch)
+                report = check(output_path, version, scratch)
                 identity = os.fstat(output_fd)
                 facts.update(dev=identity.st_dev, ino=identity.st_ino)
                 if report.result != "不通过":
                     with _directory(output_fd, ("meta",)) as meta:
                         facts["metadata"] = _read(meta, "info.json")
-                    facts["size_bytes"] = _size(Path.cwd())
+                    facts["size_bytes"] = _size(output_path)
         _report(fd, report)
         facts["report"] = report.model_dump(mode="json")
         return facts

@@ -6,6 +6,7 @@ recover_navigation_writes → 之后才领取任何作业。恢复期间还没�
 每一份日志产生一条操作日志。不做决策之外的写。
 """
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -37,9 +38,11 @@ from rdp.jobs.navwrite.journal import (
     list_journals,
     read_journal,
 )
-from rdp.jobs.navwrite.marker import is_navigation_write_blocked, record_recovery_block
+from rdp.jobs.navwrite.marker import is_navigation_write_blocked
 from rdp.jobs.navwrite.models import MismatchItem
 from rdp.jobs.types import JobClock
+
+logger = logging.getLogger(__name__)
 
 
 class JournalFate(StrEnum):
@@ -140,9 +143,12 @@ def recover_navigation_writes(
         results.append(result)
     now = dependencies.clock.now()
     mismatches = tuple(item for result in results for item in result.mismatches)
+    if mismatches:
+        # 仅记录错误日志并放行后续无关写入，不再写入全局永久死锁标记冻结全平台。
+        logger.error(
+            "启动恢复发现 %d 条导航不一致项，已记录日志并继续放行平台写入", len(mismatches)
+        )
     with session_scope(dependencies.engine) as session:
-        if mismatches:
-            record_recovery_block(session, mismatches, now=now)
         for result in results:
             append_operation(session, _audit_event(dependencies, result, now))
         blocked = is_navigation_write_blocked(session)

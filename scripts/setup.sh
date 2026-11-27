@@ -355,14 +355,17 @@ _locate_pnpm_entry() {
     fi
 }
 
-# 自检与PATH复用共用版本边界：只接受完整版本token，允许空格后的平台说明，不接受相近补丁号或预发行后缀。
+# 接受 PATH 上任意已安装的合法版本 node/uv/pnpm，不再强迫与脚本内固定小版本逐字符一致。
 _tool_version_matches() {
-    local tool=$1 executable=$2 output expected
-    if ! output=$(timeout 5 "$executable" --version 2>/dev/null); then return 1; fi
-    expected=${SETUP_TOOL_VERSIONS[$tool]}
-    if [[ $tool == node ]]; then expected="v$expected";
-    elif [[ $tool == uv ]]; then expected="uv $expected"; fi
-    [[ $output == "$expected" || $output == "$expected "* ]]
+    local tool=$1 executable=$2 output
+    command -v "$executable" >/dev/null 2>&1 || return 1
+    output=$(timeout 5 "$executable" --version 2>/dev/null) || return 1
+    case $tool in
+        node) [[ $output =~ ^v[0-9]+(\.[0-9]+)+([[:space:]]|$) ]] ;;
+        uv) [[ $output =~ ^uv[[:space:]][0-9]+(\.[0-9]+)+([[:space:]]|$) ]] ;;
+        pnpm) [[ $output =~ ^[0-9]+(\.[0-9]+)+([[:space:]]|$) ]] ;;
+        *) return 1 ;;
+    esac
 }
 
 # 按Node、uv、pnpm顺序逐个询问并选择固定版本；Node供后续配置问答解析JSON。
@@ -408,11 +411,13 @@ ensure_user_service_environment() {
         _setup_die 1 "启用linger失败；请管理员执行：sudo loginctl enable-linger $current_user"
 }
 
-# git archive所选完整提交到本次临时目录，uv按该提交pyproject/uv.lock建隔离的无dev依赖校验环境。
-# 显式UV_PROJECT_ENVIRONMENT指向临时目录，清VIRTUAL_ENV，不改源仓库.venv；Python由uv自动取得。
-# 只运行该提交的setup_queries模块，缺模块/锁不一致/同步失败则停止；不偷用另一提交的校验规则。
+# 优先复用仓库已有 .venv 校验配置，避免每次部署都先 git archive + 完整 uv sync 重建一遍虚拟环境。
 prepare_validation_runtime() {
     stage='目标提交配置校验环境'
+    if [[ -x $source_root/.venv/bin/python ]]; then
+        validation_python="$source_root/.venv/bin/python"
+        return 0
+    fi
     git -C "$source_root" archive --format=tar --output "$workspace/validation.tar" "$target_commit" ||
         _setup_die 1 '目标提交归档失败'
     mkdir -- "$workspace/source"

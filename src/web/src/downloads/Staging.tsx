@@ -1,121 +1,57 @@
-// 暂存目录仅通过 worker 快照展示；占用状态是观察，不作为删除许可。
+// 直接通过同步接口展示下载暂存目录；占用状态由后端实时计算，删除前仍重新核对占用。
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { Alert, Button, Modal, Table, Typography } from "antd";
-import { getRouteApi, Link } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
-import {
-  getStagingSnapshot,
-  submitStagingDelete,
-  submitStagingScan,
-  type DownloadStaging,
-} from "../api/downloads";
-import { getJob, JOB_POLL_INTERVAL_MS, type Job } from "../api/jobs";
+import { listStagingLive, submitStagingDelete, type DownloadStaging } from "../api/downloads";
+import { JOB_GC_TIME_MS, JOB_STALE_TIME_MS } from "../api/jobs";
 import { toFailureView, type RequestFailureView } from "../api/problems";
-import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
-import { isJobTerminal } from "../jobs/progress";
+import { DiagnosticCard } from "../DiagnosticCard";
 import { formatDateTime } from "../time";
 
-const route = getRouteApi("/downloads");
-
 /**
- * 提交只读暂存扫描，并展示已生成的数据库快照。
- * @param props - 当前路由提供的扫描编号。
- * @param props.jobId - 扫描作业编号；没有扫描时为 undefined。
- * @returns 刷新操作、扫描状态和快照表格。
+ * 直接读取并展示下载暂存区实时列表，点击刷新立即重查。
+ * @returns 刷新操作与暂存目录表格。
  * @throws Error 缺少页面客户端或路由提供器。
- * @sideEffects 向服务器提交扫描作业并读取作业与快照，不访问存储根。
- * @timeSemantics 只在主动刷新时提交；运行中每秒轮询，离页取消，状态只反映生成时刻。
+ * @sideEffects 发只读 GET 请求读取实时暂存列表，不走异步扫描作业队列。
+ * @timeSemantics 进入页面自动加载，点击刷新立即重查，离页取消未完成请求。
  */
-export function Staging({ jobId }: { jobId: string | undefined }): ReactElement {
+export function Staging(): ReactElement {
   const client = useAccountClient();
-  const navigate = route.useNavigate();
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<RequestFailureView | null>(null);
-  const active = useRef<AbortController | null>(null);
-  useEffect(
-    () => () => {
-      active.current?.abort();
-    },
-    [],
-  );
-  async function refresh(): Promise<void> {
-    if (active.current) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setBusy(true);
-    setFailure(null);
-    try {
-      const job = await submitStagingScan(client, controller.signal);
-      if (!controller.signal.aborted)
-        await navigate({ search: (previous) => ({ ...previous, staging_job_id: job.job_id }) });
-    } catch (error) {
-      if (!controller.signal.aborted) setFailure(toFailureView(error));
-    } finally {
-      active.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
+  const live = useQuery({
+    queryKey: ["downloads", "staging", "live"],
+    queryFn: ({ signal }) => listStagingLive(client, signal),
+    staleTime: JOB_STALE_TIME_MS,
+    gcTime: JOB_GC_TIME_MS,
+    retry: false,
+  });
   return (
     <section>
       <Typography.Title level={3} className="app-card-heading">
         下载暂存区
       </Typography.Title>
       <Typography.Paragraph>
-        快照仅反映扫描时的状态；删除前须重新确认占用情况。
+        列表实时反映当前暂存目录状态；删除前后端会重新确认占用情况。
       </Typography.Paragraph>
       <Button
         className="downloads-staging-refresh"
         aria-label="刷新暂存列表"
-        disabled={busy}
-        loading={busy}
+        disabled={live.isFetching}
+        loading={live.isFetching}
         onClick={() => {
-          void refresh();
+          void live.refetch();
         }}
       >
         刷新暂存列表
       </Button>
-      {failure && <DiagnosticCard failure={failure} />}
-      {jobId ? <Snapshot jobId={jobId} /> : <Typography.Text>尚未生成暂存列表</Typography.Text>}
+      {live.isError && <DiagnosticCard failure={toFailureView(live.error)} />}
+      {live.data ? (
+        <StagingTable data={live.data} />
+      ) : live.isError ? null : (
+        <Typography.Text>正在加载暂存列表…</Typography.Text>
+      )}
     </section>
-  );
-}
-
-// 只在扫描作业成功后读取快照；任务失败由统一诊断显示，不能伪装成空列表。
-function Snapshot({ jobId }: { jobId: string }): ReactElement {
-  const client = useAccountClient();
-  const job = useQuery({
-    queryKey: ["jobs", "staging-scan", jobId],
-    queryFn: ({ signal }) => getJob({ client, jobId, payload: undefined, signal }),
-    refetchInterval: (query) =>
-      query.state.data && isJobTerminal(query.state.data) ? false : JOB_POLL_INTERVAL_MS,
-    retry: false,
-  });
-  const success = succeeded(job.data);
-  const result = useQuery({
-    queryKey: ["downloads", "staging", jobId],
-    queryFn: ({ signal }) => getStagingSnapshot(client, jobId, signal),
-    enabled: success,
-    retry: false,
-  });
-  if (job.isError) return <DiagnosticCard failure={toFailureView(job.error)} />;
-  if (result.isError) return <DiagnosticCard failure={toFailureView(result.error)} />;
-  if (result.data) return <StagingTable data={result.data} />;
-  if (job.data && isJobTerminal(job.data))
-    return (
-      <>
-        <Alert type="error" title="暂存扫描未成功" />
-        <JobDiagnosticCard job={job.data} />
-      </>
-    );
-  return <Typography.Text>正在扫描暂存区…</Typography.Text>;
-}
-
-// 扫描只有成功终态才具备可读取的快照。
-function succeeded(job: Job | undefined): boolean {
-  const outcome = job?.summary?.outcome;
-  return (
-    job?.state === "completed" && (outcome === "succeeded" || outcome === "succeeded_with_warnings")
   );
 }
 

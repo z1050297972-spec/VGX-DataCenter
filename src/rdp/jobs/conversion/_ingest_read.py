@@ -1,22 +1,16 @@
 """转换入库的可信事实读取：数据库身份在父进程，存储和报告在受限子进程。"""
 
-import json
-import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import cast
 
 from rdp.infra.config import StorageRootConfig
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError
 from rdp.jobs.conversion._output_storage import record_root, staging_job_id
 from rdp.jobs.conversion._pika_receipt import PIKA_CONVERT_TYPE
-from rdp.jobs.conversion._process import run_bounded
 from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.datasets.types import JsonObject
-from rdp.jobs.downloads._ingest_access import INGEST_IO_TIMEOUT_S
 from rdp.jobs.navwrite.errors import nav_external_error, nav_input_error
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.outcome import JobOutcome
@@ -96,34 +90,23 @@ def inspect(value: Conversion) -> JsonObject:
         and record.tool_exit_code == 0
     )
     digest = _pika_digest(value)
-    command = (
-        sys.executable,
-        "-m",
-        "rdp.jobs.conversion._ingest_child",
-        str(value.root.path),
-        str(record.job_id),
-        str(record.parameters["output_format"]),
-        "1" if valid else "0",
-    )
+    from rdp.jobs.conversion import _ingest_child
+
     try:
         with TemporaryDirectory(prefix="rdp-conversion-check-") as scratch:
-            stdout, stderr, code = run_bounded(
-                (
-                    *command,
-                    scratch,
-                    output_name(value) if valid else "out",
-                    *((digest,) if digest is not None else ()),
-                )
+            return _ingest_child._inspect(  # pyright: ignore[reportPrivateUsage]
+                value.root.path,
+                str(record.job_id),
+                str(record.parameters["output_format"]),
+                (valid, digest),
+                (Path(scratch), output_name(value) if valid else "out"),
             )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise nav_external_error("CONVERSION_CHECK", "检查或回收进程超时") from error
-    if code:
-        raise nav_external_error("CONVERSION_CHECK", stderr.decode(errors="replace")[-4096:])
-    return cast(JsonObject, json.loads(stdout))
+    except (OSError, ValueError) as error:
+        raise nav_external_error("CONVERSION_CHECK", f"入库检查失败：{error}") from error
 
 
 def _pika_digest(value: Conversion) -> str | None:
-    """仅历史非 Pika 作业可省略摘要；Pika 缺摘要传空串并由子进程拒绝。"""
+    """仅历史非 Pika 作业可省略摘要；Pika 缺摘要传空串并由复核拒绝。"""
     if value.record.type_name != PIKA_CONVERT_TYPE:
         return None
     progress = value.record.progress
@@ -132,28 +115,19 @@ def _pika_digest(value: Conversion) -> str | None:
 
 
 def move_pika(value: Conversion, target: str, move: JsonObject) -> bool:
-    """Pika 在隔离子进程复核后改名；其他工具返回 False 并走既有通道。"""
+    """Pika 进程内复核后直接改名；其他工具返回 False 并走既有通道。"""
     digest = _pika_digest(value)
     if digest is None:
         return False
     if output_name(value) != "out":
         raise nav_input_error("PIKA_INGEST", "Pika 产物必须位于本作业的 out")
-    command = (
-        sys.executable,
-        "-m",
-        "rdp.jobs.conversion._ingest_child",
-        "move-pika",
-        str(value.root.path),
-        str(value.record.job_id),
-        target,
-        digest,
-        str(move["dev"]),
-        str(move["ino"]),
-    )
+    from rdp.jobs.conversion import _ingest_child
+
     try:
-        _, stderr, code = run_bounded(command, timeout_s=INGEST_IO_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise nav_external_error("PIKA_INGEST", "复核或改名失败或超时") from error
-    if code:
-        raise nav_external_error("PIKA_INGEST", stderr.decode(errors="replace")[-4096:])
+        _ingest_child._move_pika(  # pyright: ignore[reportPrivateUsage]
+            value.root.path,
+            [str(value.record.job_id), target, digest, str(move["dev"]), str(move["ino"])],
+        )
+    except (OSError, ValueError) as error:
+        raise nav_external_error("PIKA_INGEST", f"复核或改名失败：{error}") from error
     return True

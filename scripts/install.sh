@@ -28,9 +28,16 @@ HELP
 # 任何失败发生在 git worktree add 之前；部署目录和提交都不得被当成命令执行。
 validate_inputs() {
     _check_absolute "$deploy_dir"
-    [[ ! -e $deploy_dir && ! -L $deploy_dir ]] || _die '部署目录已存在；保留原目录，改用新的绝对目录'
     deploy_dir=$(readlink -m -- "$deploy_dir")
     _resolve_release
+    if [[ -e $deploy_dir || -L $deploy_dir ]]; then
+        if $force_install; then
+            rm -rf -- "$deploy_dir"
+            git -C "$source_root" worktree prune
+        else
+            _die '部署目录已存在；保留原目录，改用新的绝对目录或加 --force 覆盖'
+        fi
+    fi
 }
 
 # 两入口共用依赖和本地提交解析，避免安装与升级选择不同的仓库或引用规则。
@@ -105,6 +112,7 @@ main() {
     no_systemd=false
     assume_yes=false
     drain_worker=false
+    force_install=false
     _parse_arguments "$@"
     _initialize
     validate_inputs
@@ -240,6 +248,7 @@ _parse_arguments() {
                 shift 2
                 ;;
             --no-systemd) no_systemd=true; shift ;;
+            --force) force_install=true; shift ;;
             --yes)
                 if [[ $operation != upgrade ]]; then printf '安装不接受 --yes\n' >&2; exit 2; fi
                 assume_yes=true; shift

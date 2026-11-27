@@ -37,7 +37,6 @@ from rdp.jobs import _diagnostics, _storage, policy
 from rdp.jobs.conversion._output_storage import record_root
 from rdp.jobs.conversion.parameters import ConversionParameters
 from rdp.jobs.errors import JobCancelledError, WorkerStoppingError
-from rdp.jobs.gpu import verify_gpu
 from rdp.jobs.logs import JobLog, JobLogMetadata, open_job_log
 from rdp.jobs.models import JobRow
 from rdp.jobs.outcome import JobOutcome
@@ -445,7 +444,6 @@ class _ExecutionRun:
             if command is None:
                 raise DefectError()
             self.log.write_line(f"领到GPU卡号：{record.gpu_index}", now=dependencies.clock.now())
-            verify_gpu(record.gpu_index, command, log=self.log)
             if record.type_name == EXAMPLE_GPU_TYPE:
                 gpu_example_command = ToolCommand(
                     "nvidia-smi",

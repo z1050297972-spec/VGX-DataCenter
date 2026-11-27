@@ -224,12 +224,9 @@ def test_sizing_priority_failure_is_external(
 
 
 def test_nightly_sizing_system_submission(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验收6：每天本地03:00用既有每日规则提交，全量、系统身份，跨重复轮询只提交一次。"""
-    from datetime import time
-    from zoneinfo import ZoneInfo
-
+    """验证已移除夜间自动全量大小统计定时规则，仅保留手动/写入触发，手动仍可系统提交。"""
     from rdp.jobs.records import find_job
-    from rdp.jobs.schedules import production_schedules, schedule_due
+    from rdp.jobs.schedules import production_schedules
     from rdp.jobs.service import JobService
     from tests.jobs.jobs_storage_support import NOW
 
@@ -243,26 +240,13 @@ def test_nightly_sizing_system_submission(tmp_path: Path, fake_nav: FakeNavigati
             ),
             None,
         )
-        assert rule is not None and rule.local_time == time(3)
-        assert rule.parameters == {"dataset_id": None}
-        assert (
-            schedule_due(
-                rule, None, now=NOW.replace(hour=2, minute=59), zone=ZoneInfo("UTC"), startup=False
-            )
-            is None
-        )
-        assert (
-            schedule_due(
-                rule, None, now=NOW.replace(hour=3, minute=0), zone=ZoneInfo("UTC"), startup=False
-            )
-            == NOW.date()
-        )
+        assert rule is None
         service = JobService(case.engine, registry)
-        first = service.submit_scheduled(rule, NOW.date(), now=NOW)
+        first = service.submit_system("dataset_sizing", {"dataset_id": None}, now=NOW)
         assert first is not None
-        assert service.submit_scheduled(rule, NOW.date(), now=NOW) is None
         with session_scope(case.engine, read_only=True) as session:
             record = find_job(session, first.job_id)
+            assert record is not None and record.type_name == "dataset_sizing"
             assert record.type_name == "dataset_sizing"
             assert record.submitted_by.name == "系统" and record.submitted_by.account_id is None
 

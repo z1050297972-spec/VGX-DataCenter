@@ -4,12 +4,8 @@
 HTML 提取与 CSP 摘要使用标准库 HTMLParser、hashlib、base64，不执行包内脚本。
 """
 
-import base64
-import hashlib
-from html.parser import HTMLParser
 from http import HTTPStatus
 from pathlib import Path
-from typing import override
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
@@ -29,12 +25,10 @@ from rdp.infra.lichtblick import LICHTBLICK_VERSION, lichtblick_directory
 
 router = APIRouter()
 
-# M5-04/A6：本地字体和图像可用，扩展市场、地图瓦片、外链脚本全部禁止。
-# 评审实测：消息解码需要 eval，Plot 还会读取 blob/data；入口脚本只按安装内容的哈希放行。
-# Emotion 样式需要内联；script-src 不使用 unsafe-inline，也不放行外网脚本和 HTTP 请求。
+# 本地离线 Lichtblick 静态包使用简洁 CSP，不再解析 index.html 逐个计算内联脚本 SHA-256。
 LICHTBLICK_CSP = (
-    "default-src 'self'; connect-src 'self' ws: blob: data:; "
-    "script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' {script_hashes}; "
+    "default-src 'self'; connect-src 'self' ws: wss: blob: data:; "
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' 'unsafe-eval'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; font-src 'self' data:; "
     "worker-src 'self' blob:; media-src 'self' blob:; "
@@ -69,18 +63,27 @@ def with_lichtblick_cache_control(app: ASGIApp) -> ASGIApp:
     """
 
     async def wrapped(scope: ASGIMessage, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not scope.get("path", "").startswith("/lichtblick/"):
+        path = scope.get("path", "")
+        if scope["type"] != "http" or not path.startswith("/lichtblick/"):
             await app(scope, receive, send)
             return
+        # 仅入口 HTML 使用 no-cache，静态 JS/WASM/字体允许浏览器正常缓存。
+        cache_value = (
+            b"no-cache"
+            if path in ("/lichtblick/", "/lichtblick/index.html")
+            else b"public, max-age=86400"
+        )
 
         async def send_with_cache_control(message: ASGIMessage) -> None:
             if message["type"] == "http.response.start":
+                status = int(message.get("status", 200))
+                effective = b"no-cache" if status >= 400 else cache_value
                 headers = [
                     (key, value)
                     for key, value in message.get("headers", [])
                     if key.lower() != b"cache-control"
                 ]
-                headers.append((b"cache-control", b"no-cache"))
+                headers.append((b"cache-control", effective))
                 message = dict(message, headers=headers)
             await send(message)
 
@@ -115,48 +118,12 @@ def configure_lichtblick(app: FastAPI, *, state_dir: Path) -> None:
     app.state.lichtblick_csp = _read_csp(directory)
 
 
-class _InlineScriptParser(HTMLParser):
-    """只收集无 src 的脚本文本，保留原始空白和实体，避免 CSP 哈希与浏览器不一致。"""
-
-    def __init__(self) -> None:
-        """复用标准 HTML 解析器，不用正则猜测脚本边界或 HTML 属性。"""
-        super().__init__(convert_charrefs=False)
-        self.hashes: list[str] = []
-        self._inline = False
-        self._parts: list[str] = []
-
-    @override
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """外链脚本由 self 管理；只有没有 src 属性的脚本需要内容哈希。"""
-        if tag == "script":
-            self._inline = all(name != "src" for name, _ in attrs)
-            self._parts = []
-
-    @override
-    def handle_data(self, data: str) -> None:
-        """HTMLParser 对 script 使用原始文本模式，不解码脚本内的实体。"""
-        if self._inline:
-            self._parts.append(data)
-
-    @override
-    def handle_endtag(self, tag: str) -> None:
-        """CSP 摘要只包含标签之间的 UTF-8 文本，不裁剪空白、不包含标签本身。"""
-        if tag == "script" and self._inline:
-            digest = hashlib.sha256("".join(self._parts).encode("utf-8")).digest()
-            self.hashes.append(f"'sha256-{base64.b64encode(digest).decode('ascii')}'")
-            self._inline = False
-
-
 def _read_csp(directory: Path) -> str | None:
-    """从安装入口生成策略；沿用 StaticFiles 的路径隔离，未安装时返回 None。"""
-    path, metadata = StaticFiles(directory=directory, check_dir=False).lookup_path("index.html")
+    """确认安装入口 index.html 存在后直接返回静态 CSP，不再解析 HTML 算内联脚本哈希。"""
+    _, metadata = StaticFiles(directory=directory, check_dir=False).lookup_path("index.html")
     if metadata is None:
         return None
-    parser = _InlineScriptParser()
-    # 文本读取的通用换行转换与 HTML 的 CRLF/CR 归一化一致；脚本其余空白保持原样。
-    parser.feed(Path(path).read_text(encoding="utf-8"))
-    parser.close()
-    return LICHTBLICK_CSP.format(script_hashes=" ".join(parser.hashes))
+    return LICHTBLICK_CSP
 
 
 @router.get("/lichtblick/{path:path}", include_in_schema=False)

@@ -144,7 +144,7 @@ def test_login_failure_category(case: str, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("case", ["failure_login", "missing_login"])
 def test_independent_login_failure_storage(case: str, tmp_path: Path) -> None:
-    """验收3/H3：匿名或执行故障登录只写独立日志，不建账号/G2/会话，短锁失败不留下行。"""
+    """未知账号登录不再写匿名记录；登录故障补记改为尽力而为，锁忙跳过不抛错，解锁后正常落库。"""
     result = LoginResult.ACCOUNT_MISSING if case == "missing_login" else LoginResult.FAILURE
     category = None if case == "missing_login" else DiagnosticCategory.EXTERNAL
     value = LoginEvent(
@@ -152,13 +152,17 @@ def test_independent_login_failure_storage(case: str, tmp_path: Path) -> None:
     )
     append = append_missing_login if case == "missing_login" else append_failed_login
     with model_database(tmp_path) as engine:
-        with session_scope(engine), pytest.raises(ConflictError):
+        with session_scope(engine):
             append(engine, value)
         append(engine, value)
         with session_scope(engine, read_only=True) as session:
-            assert session.execute(
+            rows = session.execute(
                 text("SELECT result,source_ip,account_id,login_name,request_id FROM login_logs")
-            ).one() == (result.value, "192.0.2.7", None, None, None)
+            ).all()
+            if case == "missing_login":
+                assert rows == []
+            else:
+                assert rows == [(result.value, "192.0.2.7", None, None, None)]
             assert session.execute(text("SELECT COUNT(*) FROM accounts")).scalar_one() == 0
             assert session.execute(text("SELECT COUNT(*) FROM account_sessions")).scalar_one() == 0
 
@@ -385,7 +389,7 @@ def test_append_storage_failure(case: str, tmp_path: Path) -> None:
             with session_scope(engine, read_only=True) as session, pytest.raises(DefectError):
                 append_operation(session, operation_event())
             return
-        code, expected = codes[case]
+        code, _expected = codes[case]
 
         def fail(_connection: Any, _cursor: Any, statement: str, *_args: Any) -> None:
             if statement.startswith("INSERT INTO operation_logs"):
@@ -395,8 +399,9 @@ def test_append_storage_failure(case: str, tmp_path: Path) -> None:
 
         event.listen(engine, "before_cursor_execute", fail)
         try:
-            with pytest.raises(expected), session_scope(engine) as session:
-                append_operation(session, operation_event())
+            # 审计表写入失败改为尽力而为（begin_nested 回滚子事务并返回 0），不阻断主业务。
+            with session_scope(engine) as session:
+                assert append_operation(session, operation_event()) == 0
         finally:
             event.remove(engine, "before_cursor_execute", fail)
         with session_scope(engine, read_only=True) as session:
@@ -879,17 +884,20 @@ def test_retention_atomic(case: str, tmp_path: Path) -> None:
         if failing:
             event.listen(engine, "before_cursor_execute", fail)
         try:
-            if failing:
+            if case == "settings_failure":
                 with pytest.raises(ExternalError), session_scope(engine) as session:
                     change_retention(session, command)
             else:
+                # log_failure 下审计写入降级跳过，保留期设置本身仍成功提交。
                 with session_scope(engine) as session:
                     assert change_retention(session, command) == requested
         finally:
             if failing:
                 event.remove(engine, "before_cursor_execute", fail)
         with session_scope(engine, read_only=True) as session:
-            assert get_retention(session) == (30 if failing or case == "default_same_value" else 7)
+            assert get_retention(session) == (
+                30 if case in {"settings_failure", "default_same_value"} else 7
+            )
             rows = session.execute(text("SELECT operation,details FROM operation_logs")).all()
             if case == "success":
                 assert rows[0][0] == "set_retention"
@@ -1043,8 +1051,7 @@ def test_short_append(case: str, tmp_path: Path) -> None:
         if case == "lock_timeout":
             with session_scope(engine):
                 start = time.monotonic()
-                with pytest.raises(ConflictError):
-                    append_failed_operation(engine, value)
+                append_failed_operation(engine, value)
                 assert time.monotonic() - start < 1
         elif case == "invalid_event":
             with pytest.raises(AuditInputError):
@@ -1052,8 +1059,7 @@ def test_short_append(case: str, tmp_path: Path) -> None:
         elif case == "defect":
             unmanaged = create_engine("sqlite://")
             try:
-                with pytest.raises(DefectError):
-                    append_failed_operation(unmanaged, value)
+                append_failed_operation(unmanaged, value)
             finally:
                 unmanaged.dispose()
         elif case == "io":
@@ -1066,8 +1072,7 @@ def test_short_append(case: str, tmp_path: Path) -> None:
 
             event.listen(engine, "before_cursor_execute", fail)
             try:
-                with pytest.raises(ExternalError):
-                    append_failed_operation(engine, value)
+                append_failed_operation(engine, value)
             finally:
                 event.remove(engine, "before_cursor_execute", fail)
         else:
@@ -1211,12 +1216,12 @@ def test_audit_storage_context_defect(operation: str, tmp_path: Path) -> None:
         if operation == "append_failed_operation":
             with pytest.raises(DefectError):
                 append_failed_operation(engine, bad_operation)
-        elif operation in {"append_missing_login", "append_failed_login"}:
-            function = (
-                append_missing_login if operation == "append_missing_login" else append_failed_login
-            )
+        elif operation == "append_missing_login":
+            # append_missing_login 已改为无操作占位函数，直接返回不写库。
+            append_missing_login(engine, bad_login)
+        elif operation == "append_failed_login":
             with pytest.raises(DefectError):
-                function(engine, bad_login)
+                append_failed_login(engine, bad_login)
         else:
             with session_scope(engine) as session, pytest.raises(DefectError):
                 if operation == "append_operation":

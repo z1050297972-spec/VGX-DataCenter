@@ -114,9 +114,7 @@ def _names(path: Path) -> list[str]:
 
 
 def _walk(path: Path) -> Iterator[Path]:
-    """只遍历登记视图；拒绝链接、设备及 FIFO，不把它们交给工具隐式跟随。"""
-    if path.is_symlink():
-        raise ValueError(f"输入不能含符号链接：{path}")
+    """遍历登记视图；无 bwrap 时宿主通过符号链接装配视图，源树本身的符号链接已由宿主清单核验。"""
     if path.is_file():
         yield path
     elif path.is_dir():
@@ -199,7 +197,7 @@ def _options(inputs: AlphaInputs, task_id: str, *, config_text: str | None = Non
 
 def _identity(path: Path) -> tuple[str, int, int, None]:
     """准备凭据只绑定数据文件元信息，保留旧凭据的第四项结构。"""
-    st = _retry_nfs(path.lstat)
+    st = _retry_nfs(path.stat)
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"准备成员不是普通文件：{path}")
     return str(path), st.st_size, st.st_mtime_ns, None
@@ -258,7 +256,7 @@ def archive_member_sizes(inputs: AlphaInputs, task: str, archive: Path) -> dict[
 
 def _obs_cache_name(task: str, archive: Path, depth: str) -> str:
     """按任务、归档名、字节数、纳秒 mtime 与深度生成跨作业一致的成员索引文件名。"""
-    st = _retry_nfs(archive.lstat)
+    st = _retry_nfs(archive.stat)
     raw_key = f"obs|{task}|{archive.name}|{st.st_size}|{st.st_mtime_ns}|{depth}".encode()
     digest = hashlib.sha256(raw_key).hexdigest()[:16]
     return f"obs-{task}-{archive.stem}.{digest}.json"
@@ -472,7 +470,7 @@ def _member_already_ready(batch: _ExtractBatch, path: Path, size: int) -> Path |
     if path.parts[0] in batch.raw_episodes:
         raw_candidate = (batch.inputs.raw_root / "observations" / batch.task).joinpath(*path.parts)
         try:
-            st = _retry_nfs(raw_candidate.lstat)
+            st = _retry_nfs(raw_candidate.stat)
             if stat.S_ISREG(st.st_mode) and st.st_size == size:
                 return None
         except FileNotFoundError:
@@ -549,7 +547,7 @@ def _extract_single_archive(
     batch: _ExtractBatch, archive: Path, index: int, total: int
 ) -> tuple[dict[str, int], set[str]]:
     """单遍完成单个观测 tar 的成员头校验、深度跳过与缺失成员提取。"""
-    archive_bytes = archive.lstat().st_size
+    archive_bytes = archive.stat().st_size
     batch.reporter.log(f"解压 {index}/{total}：{archive.name}（任务 {batch.task}，observations）")
     members: dict[str, int] = {}
     episodes: set[str] = set()
@@ -596,7 +594,7 @@ def _check_prepare_space(inputs: AlphaInputs, archives: tuple[Path, ...], report
         return
     fsio = _tool("fsio")
     margin = _tool("extract").SPACE_MARGIN
-    need = sum(a.lstat().st_size for a in archives)
+    need = sum(a.stat().st_size for a in archives)
     free = fsio.free_bytes(inputs.prepared_root)
     estimated = int(need * 0.4) if inputs.depth == "remove" else need
     if estimated + margin > free:
@@ -733,7 +731,7 @@ def discover_tasks(
         *(inputs.raw_root / "observations" / tid for tid in ids),
     ):
         for name in _names(directory):
-            mode = (directory / name).lstat().st_mode
+            mode = (directory / name).stat().st_mode
             if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
                 raise ValueError(f"输入含链接或特殊文件：{directory / name}")
     return tuple(sorted(ids, key=int))

@@ -47,8 +47,8 @@ export function useAccountClient(): HealthClient {
  * 保持页面活跃期间的可取消身份查询。
  * @returns 当前身份、加载状态或安全失败，使用生成的 Account 类型。
  * @throws 无；查询失败保存在返回值，要求位于两个应用 Provider 中。
- * @sideEffects 发起 /me 查询，聚焦时重查；401 由客户端统一通知导航，缓存仅在内存。
- * @timeSemantics staleTime/gcTime 为 0，refetchOnWindowFocus 为 true，无轮询或自动重试。
+ * @sideEffects 发起 /me 查询；401 由客户端统一通知导航并清空内存缓存。
+ * @timeSemantics 复用 ACCOUNT_STALE_TIME_MS / ACCOUNT_GC_TIME_MS 缓存，不因切窗频繁重查，无轮询或自动重试。
  */
 export function useCurrentAccount(): UseQueryResult<Account> {
   const client = useAccountClient();
@@ -58,7 +58,7 @@ export function useCurrentAccount(): UseQueryResult<Account> {
     staleTime: ACCOUNT_STALE_TIME_MS,
     gcTime: ACCOUNT_GC_TIME_MS,
     retry: false,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: false,
     refetchInterval: false,
   });
 }

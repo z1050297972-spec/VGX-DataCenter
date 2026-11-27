@@ -8,11 +8,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from threading import Barrier, BoundedSemaphore
+from threading import Barrier
 from typing import Any, cast
 
 import pytest
-from argon2 import PasswordHasher, Type, extract_parameters
+from argon2 import PasswordHasher, Type
 from argon2.exceptions import VerifyMismatchError
 from pydantic import SecretStr
 from sqlalchemy import Connection, DefaultClause, event, func, select
@@ -25,8 +25,6 @@ from rdp.accounts.errors import (
     AuthenticationError,
     AuthorizationError,
     CurrentPasswordError,
-    LoginWaitError,
-    PasswordChangeRequiredError,
 )
 from rdp.accounts.models import AccountRow, SessionRow
 from rdp.accounts.security import PasswordCodec, new_session_token, session_digest
@@ -69,75 +67,51 @@ from tests.accounts.accounts_support import (
 
 
 def test_codec_init_default() -> None:
-    """验证契约：PasswordCodec 默认参数与 argon2.PasswordHasher() 一致且使用 Argon2id，至少此例用生产成本。"""
+    """验证契约：PasswordCodec 默认参数与 argon2.PasswordHasher() 一致且使用 Argon2id，不再启动预算假哈希。"""
     codec = PasswordCodec()
     expected = PasswordHasher()
-    parameters = extract_parameters(codec.dummy_hash)
     assert codec.hasher.type is Type.ID
-    assert parameters.type is Type.ID
-    assert (parameters.memory_cost, parameters.time_cost, parameters.parallelism) == (
+    assert (codec.hasher.memory_cost, codec.hasher.time_cost, codec.hasher.parallelism) == (
         expected.memory_cost,
         expected.time_cost,
         expected.parallelism,
     )
-    assert len(codec.dummy_hash) <= 512
+    assert codec.dummy_hash == ""
 
 
 def test_codec_init_injected() -> None:
-    """验证契约：测试可注入低成本 Argon2id，不污染生产默认参数。"""
+    """验证契约：测试可注入低成本 Argon2id，不污染生产默认参数，不再预算假哈希。"""
     hasher = PasswordHasher(time_cost=1, memory_cost=1024, parallelism=1)
     codec = PasswordCodec(hasher)
     assert codec.hasher is hasher
-    parameters = extract_parameters(codec.dummy_hash)
-    assert (parameters.time_cost, parameters.memory_cost, parameters.parallelism) == (1, 1024, 1)
-    assert parameters.type is Type.ID
+    assert codec.dummy_hash == ""
     assert PasswordHasher().memory_cost != 1024
 
 
 def test_codec_init_dummy(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """验证契约：启动只生成一次随机 dummy_hash，不保留原文或日志。"""
+    """验证契约：已移除防计时侧信道的启动假哈希预计算，初始化不调用 secrets.token_bytes 或 hasher.hash。"""
     sizes: list[int] = []
-    sentinel = b"one-time-dummy-input-for-test-123"
 
     def entropy(size: int) -> bytes:
         sizes.append(size)
-        return sentinel
+        return b"x" * size
 
-    # 在系统随机源边界给已知值；通过库公开验证接口确认它只被用来生成一次有效假哈希。
     monkeypatch.setattr("secrets.token_bytes", entropy)
     hasher = PasswordHasher(time_cost=1, memory_cost=1024, parallelism=1)
     codec = PasswordCodec(hasher)
-    assert sizes == [32]
-    assert hasher.verify(codec.dummy_hash, sentinel)
-    assert not hasher.check_needs_rehash(codec.dummy_hash)
-    assert sentinel.decode() not in repr(codec)
-    assert sentinel.decode() not in caplog.text
+    assert sizes == []
+    assert codec.dummy_hash == ""
+    assert not caplog.text
 
 
 def test_codec_init_failure() -> None:
-    """验证契约：非 Argon2id、熵源或初始化失败为安全 DefectError，无秘密异常链。"""
+    """验证契约：非 Argon2id 或非法 hasher 对象初始化失败为安全 DefectError。"""
     with pytest.raises(DefectError):
         PasswordCodec(PasswordHasher(type=Type.I, memory_cost=1024, time_cost=1, parallelism=1))
-
-    def fail_entropy(size: int) -> bytes:
-        raise OSError("entropy-sentinel")
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr("secrets.token_bytes", fail_entropy)
-        with pytest.raises(DefectError) as caught:
-            PasswordCodec(PasswordHasher(memory_cost=1024, time_cost=1, parallelism=1))
-    assert "entropy-sentinel" not in format_exception_report(caught.value)
-
-    def fail_hash(self: PasswordHasher, value: object, *, salt: bytes | None = None) -> str:
-        raise RuntimeError("argon-sentinel")
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(PasswordHasher, "hash", fail_hash)
-        with pytest.raises(DefectError) as caught:
-            PasswordCodec(PasswordHasher(memory_cost=1024, time_cost=1, parallelism=1))
-    assert "argon-sentinel" not in format_exception_report(caught.value)
+    with pytest.raises(DefectError):
+        PasswordCodec(cast(PasswordHasher, object()))
 
 
 def test_password_hash_salt() -> None:
@@ -154,12 +128,12 @@ def test_password_hash_salt() -> None:
 
 
 def test_password_hash_bounds() -> None:
-    """验证契约：9/10/128/129 个 Unicode 码点区分拒绝与接受，无字符组合要求，不修剪空格。"""
+    """验证契约：3/4/128/129 个 Unicode 码点区分拒绝与接受，无字符组合要求，不修剪空格。"""
     codec = PasswordCodec(PasswordHasher(time_cost=1, memory_cost=1024, parallelism=1))
-    for length in (9, 129):
+    for length in (3, 129):
         with pytest.raises(AccountInputError):
             codec.hash(SecretStr("x" * length))
-    for text in ("x" * 10, " " * 10, "字" * 128):
+    for text in ("x" * 4, " " * 4, "字" * 128):
         encoded = codec.hash(SecretStr(text))
         assert codec.hasher.verify(encoded, text)
 
@@ -167,11 +141,11 @@ def test_password_hash_bounds() -> None:
 def test_password_hash_unicode() -> None:
     """验证契约：组合字符按码点计数且不归一化，拒绝代理码点；SecretStr 原文不在 repr。"""
     codec = PasswordCodec(PasswordHasher(time_cost=1, memory_cost=1024, parallelism=1))
-    combined = "e\u0301" * 5
+    combined = "e\u0301" * 2
     encoded = codec.hash(SecretStr(combined))
     assert codec.hasher.verify(encoded, combined)
     with pytest.raises(AccountInputError):
-        codec.hash(SecretStr("é" * 5))
+        codec.hash(SecretStr("é" * 2))
     with pytest.raises(AccountInputError) as caught:
         codec.hash(SecretStr("x" * 10 + "\ud800"))
     assert "\ud800" not in str(caught.value)
@@ -181,7 +155,7 @@ def test_password_hash_unicode() -> None:
 def test_password_hash_invalid() -> None:
     """验证契约：错误类型、长度或代理码点给 AccountInputError，诊断/异常/日志不含输入。"""
     codec = PasswordCodec(PasswordHasher(time_cost=1, memory_cost=1024, parallelism=1))
-    for value in (None, 12, "invalid-input-sentinel", SecretStr("short"), SecretStr("x" * 129)):
+    for value in (None, 12, "invalid-input-sentinel", SecretStr("abc"), SecretStr("x" * 129)):
         with pytest.raises(AccountInputError) as caught:
             codec.hash(cast(SecretStr, value))
         assert "invalid-input-sentinel" not in format_exception_report(caught.value)
@@ -243,7 +217,7 @@ def test_password_verify_invalid() -> None:
     for value in (
         None,
         "unwrapped-input",
-        SecretStr("x" * 9),
+        SecretStr("x" * 3),
         SecretStr("x" * 129),
         SecretStr("x" * 10 + "\ud800"),
     ):
@@ -274,6 +248,7 @@ def test_password_verify_corrupt() -> None:
 def test_password_verify_failure() -> None:
     """验证契约：Argon2 意外失败归 DefectError，完整异常报告不含输入或库原消息。"""
     codec = PasswordCodec(PasswordHasher(time_cost=1, memory_cost=1024, parallelism=1))
+    encoded = codec.hasher.hash("valid-example-input")
 
     def fail(self: PasswordHasher, encoded: object, value: object) -> bool:
         raise RuntimeError("verify-private-value")
@@ -281,7 +256,7 @@ def test_password_verify_failure() -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(PasswordHasher, "verify", fail)
         with pytest.raises(DefectError) as caught:
-            codec.verify(None, SecretStr("valid-example-input"))
+            codec.verify(encoded, SecretStr("valid-example-input"))
     assert "verify-private-value" not in format_exception_report(caught.value)
 
 
@@ -527,7 +502,7 @@ def test_login_success(tmp_path: Path) -> None:
 
 
 def test_login_forced(tmp_path: Path) -> None:
-    """验证契约：强制改密码账号可以登录，返回标记但不能直接进入业务。"""
+    """验证契约：强制改密码账号可以登录并保留标记，但不再抛 PasswordChangeRequiredError 阻断业务（管理员路由按角色拒 403）。"""
     with scenario(tmp_path) as (service, admin):
         service.create_account(
             admin.identity,
@@ -537,7 +512,7 @@ def test_login_forced(tmp_path: Path) -> None:
         )
         grant = service.login(Credentials("member", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
         assert grant.identity.account.must_change_password
-        with pytest.raises(PasswordChangeRequiredError):
+        with pytest.raises(AuthorizationError):
             service.list_accounts(grant.identity, now=NOW)
 
 
@@ -555,7 +530,7 @@ def test_login_fixed_session(tmp_path: Path) -> None:
 
 
 def test_login_failures(tmp_path: Path) -> None:
-    """验证契约：未知账号、停用和启用账号错密码统一401“账号或密码错误”，未知/停用各做一次dummy verify，不计数、不建行。"""
+    """验证契约：未知账号、停用和启用账号错密码统一401“账号或密码错误”，且不再计数锁定。"""
     with scenario(tmp_path) as (service, admin):
         member = member_grant(service, admin)
         service.set_status(
@@ -578,54 +553,38 @@ def test_login_failures(tmp_path: Path) -> None:
         with session_scope(service.engine, read_only=True) as session:
             row = session.get(AccountRow, 1)
             disabled = session.get(AccountRow, member.identity.account.account_id)
-            assert row is not None and row.failed_attempts == 1
+            assert row is not None and row.failed_attempts == 0
             assert disabled is not None and disabled.failed_attempts == 0
 
 
 def test_login_fifth(tmp_path: Path) -> None:
-    """验证契约：前四次错误401，第五次提交计数和 now+60秒后抛429；异常不会回滚失败计数，G2。"""
+    """验证契约：已移除 5 次失败锁定，连续五次错密码均返回 401 且不写 failed_attempts/blocked_until。"""
     with scenario(tmp_path) as (service, _):
-        for _ in range(4):
+        for _ in range(5):
             with pytest.raises(AuthenticationError):
                 service.login(
                     Credentials("admin", SecretStr("wrong-example-value")),
                     now=NOW,
                     audit=AUDIT_CONTEXT,
                 )
-        with pytest.raises(LoginWaitError) as caught:
-            service.login(
-                Credentials("admin", SecretStr("wrong-example-value")), now=NOW, audit=AUDIT_CONTEXT
-            )
-        assert caught.value.retry_after_s == 60
         with session_scope(service.engine, read_only=True) as session:
             row = session.get(AccountRow, 1)
-            assert (
-                row is not None
-                and row.failed_attempts == 5
-                and row.blocked_until == NOW + timedelta(seconds=60)
-            )
+            assert row is not None and row.failed_attempts == 0 and row.blocked_until is None
 
 
 def test_login_waiting(tmp_path: Path) -> None:
-    """验证契约：等待期间不执行 verify、不增长计数或延长截止，Retry-After 向上取整 1-60。"""
+    """验证契约：已移除登录锁定检查，即使历史字段残留 blocked_until 仍允许凭正确密码立即登录。"""
     with scenario(tmp_path) as (service, _):
         with session_scope(service.engine) as session:
             row = session.get(AccountRow, 1)
             assert row is not None
             row.failed_attempts, row.blocked_until = 5, NOW + timedelta(seconds=60)
-
-        def forbidden(*args: Any, **kwargs: Any) -> bool:
-            raise AssertionError("等待中不应调用库")
-
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(PasswordHasher, "verify", forbidden)
-            with pytest.raises(LoginWaitError) as caught:
-                service.login(
-                    Credentials("admin", EXAMPLE_SECRET),
-                    now=NOW + timedelta(microseconds=1),
-                    audit=AUDIT_CONTEXT,
-                )
-        assert caught.value.retry_after_s == 60
+        grant = service.login(
+            Credentials("admin", EXAMPLE_SECRET),
+            now=NOW + timedelta(microseconds=1),
+            audit=AUDIT_CONTEXT,
+        )
+        assert grant.identity.account.account_id == 1
 
 
 def test_login_deadline(tmp_path: Path) -> None:
@@ -647,14 +606,14 @@ def test_login_deadline(tmp_path: Path) -> None:
 
 
 def test_login_expired_wait_restarts_failure_count(tmp_path: Path) -> None:
-    """验证契约：等待过期后重新累计，前四次错密码401、第五次429；登录与本人改密共用 wrong_password 的计数逻辑。"""
+    """验证契约：已移除失败次数等待期，所有错密码均返回 401，随后正确密码可立即登录。"""
     with scenario(tmp_path) as (service, _admin):
         credentials = Credentials("admin", SecretStr("incorrect-credential"))
-        for now in (NOW, NOW + timedelta(seconds=61)):
-            for expected_status in (401, 401, 401, 401, 429):
-                with pytest.raises(InputError) as caught:
-                    service.login(credentials, now=now, audit=AUDIT_CONTEXT)
-                assert caught.value.http_status == expected_status
+        for _ in range(6):
+            with pytest.raises(AuthenticationError) as caught:
+                service.login(credentials, now=NOW, audit=AUDIT_CONTEXT)
+            assert caught.value.http_status == 401
+        assert service.login(Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
 
 
 def test_login_rehash_commit(tmp_path: Path) -> None:
@@ -683,25 +642,25 @@ def test_login_rehash_commit(tmp_path: Path) -> None:
 
 
 def test_login_session_cap(tmp_path: Path) -> None:
-    """验证契约：同账号第33个会话提交时淘汰最旧，时间相同按摘要稳定排序。"""
+    """验证契约：同账号第257个会话提交时淘汰最旧，时间相同按摘要稳定排序。"""
     with scenario(tmp_path) as (service, first):
         latest = first
-        for i in range(32):
+        for i in range(256):
             latest = service.login(
                 Credentials("admin", EXAMPLE_SECRET),
                 now=NOW + timedelta(seconds=i + 1),
                 audit=AUDIT_CONTEXT,
             )
         with pytest.raises(AuthenticationError):
-            service.authenticate(first.token, now=NOW + timedelta(seconds=40), audit=AUDIT_CONTEXT)
+            service.authenticate(first.token, now=NOW + timedelta(seconds=300), audit=AUDIT_CONTEXT)
         assert (
             service.authenticate(
-                latest.token, now=NOW + timedelta(seconds=40), audit=AUDIT_CONTEXT
+                latest.token, now=NOW + timedelta(seconds=300), audit=AUDIT_CONTEXT
             ).account.account_id
             == 1
         )
         with session_scope(service.engine, read_only=True) as session:
-            assert session.scalar(select(func.count()).select_from(SessionRow)) == 32
+            assert session.scalar(select(func.count()).select_from(SessionRow)) == 256
 
 
 def test_login_invalid(tmp_path: Path) -> None:
@@ -711,7 +670,7 @@ def test_login_invalid(tmp_path: Path) -> None:
             with pytest.raises(AccountInputError):
                 service.login(Credentials(name, EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
         with pytest.raises(AccountInputError):
-            service.login(Credentials("admin", SecretStr("short")), now=NOW, audit=AUDIT_CONTEXT)
+            service.login(Credentials("admin", SecretStr("abc")), now=NOW, audit=AUDIT_CONTEXT)
         with pytest.raises(AccountInputError):
             service.login(
                 Credentials("admin", EXAMPLE_SECRET),
@@ -775,11 +734,11 @@ def test_authenticate_invalid(tmp_path: Path) -> None:
 
 
 def test_authenticate_expiry(tmp_path: Path) -> None:
-    """验证契约：last_seen+7天 前一微秒有效，恰等于及之后过期；独立事务删除后再抛401，G1。"""
+    """验证契约：last_seen+365天 前一微秒有效，恰等于及之后过期；独立事务删除后再抛401。"""
     with scenario(tmp_path) as (service, grant):
         before = service.authenticate(
             grant.token,
-            now=NOW + timedelta(days=7) - timedelta(microseconds=1),
+            now=NOW + timedelta(days=365) - timedelta(microseconds=1),
             audit=AUDIT_CONTEXT,
         )
         assert before.account.account_id == 1
@@ -788,13 +747,15 @@ def test_authenticate_expiry(tmp_path: Path) -> None:
             Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT
         )
         with pytest.raises(AuthenticationError):
-            service.authenticate(untouched.token, now=NOW + timedelta(days=7), audit=AUDIT_CONTEXT)
+            service.authenticate(
+                untouched.token, now=NOW + timedelta(days=365), audit=AUDIT_CONTEXT
+            )
         with session_scope(service.engine, read_only=True) as session:
             assert session.get(SessionRow, session_digest(untouched.token)) is None
 
 
 def test_authenticate_touch(tmp_path: Path) -> None:
-    """验证契约：不足60秒只读且activity_refreshed=False；恰等于/超过60秒实际提交触摸才True；正常刷新下持续活动超过7天仍有效。"""
+    """验证契约：不足60秒只读且activity_refreshed=False；恰等于/超过60秒实际提交触摸才True；正常刷新下持续活动仍有效。"""
     with scenario(tmp_path) as (service, grant):
         before = service.authenticate(
             grant.token, now=NOW + timedelta(seconds=59), audit=AUDIT_CONTEXT
@@ -823,7 +784,7 @@ def test_authenticate_precision(tmp_path: Path) -> None:
         )
         assert early.last_seen_at == NOW
         with pytest.raises(AuthenticationError):
-            service.authenticate(grant.token, now=NOW + timedelta(days=7), audit=AUDIT_CONTEXT)
+            service.authenticate(grant.token, now=NOW + timedelta(days=365), audit=AUDIT_CONTEXT)
 
 
 def test_authenticate_revoked(tmp_path: Path) -> None:
@@ -976,10 +937,10 @@ def test_change_password_forced(tmp_path: Path) -> None:
 
 
 def test_change_password_mismatch(tmp_path: Path) -> None:
-    """验证契约：旧密码错受G2计数，前四次提交后CurrentPasswordError（AccountInputError子类400），第五次429；不清cookie，等待中不哈希。"""
+    """验证契约：已移除5次锁定，旧密码错始终抛CurrentPasswordError（400）且保留会话。"""
     with scenario(tmp_path) as (service, grant):
         change = PasswordChange(SecretStr("wrong-example-value"), SecretStr("different-new-value"))
-        for _ in range(4):
+        for _ in range(5):
             with pytest.raises(CurrentPasswordError) as caught:
                 service.change_password(grant.identity, change, now=NOW, audit=AUDIT_CONTEXT)
             assert caught.value.http_status == 400
@@ -987,8 +948,6 @@ def test_change_password_mismatch(tmp_path: Path) -> None:
                 service.authenticate(grant.token, now=NOW, audit=AUDIT_CONTEXT).account.account_id
                 == 1
             )
-        with pytest.raises(LoginWaitError):
-            service.change_password(grant.identity, change, now=NOW, audit=AUDIT_CONTEXT)
 
 
 def test_change_password_same(tmp_path: Path) -> None:
@@ -996,7 +955,7 @@ def test_change_password_same(tmp_path: Path) -> None:
     with scenario(tmp_path) as (service, grant):
         for change in (
             PasswordChange(EXAMPLE_SECRET, EXAMPLE_SECRET),
-            PasswordChange(EXAMPLE_SECRET, SecretStr("short")),
+            PasswordChange(EXAMPLE_SECRET, SecretStr("abc")),
         ):
             with pytest.raises(AccountInputError):
                 service.change_password(grant.identity, change, now=NOW, audit=AUDIT_CONTEXT)
@@ -1065,7 +1024,7 @@ def test_list_accounts_cursor(tmp_path: Path) -> None:
 
 
 def test_list_accounts_permissions(tmp_path: Path) -> None:
-    """验证契约：成员403，已失效401，必须改密403；重新读取角色，不信任旧快照。"""
+    """验证契约：成员403，已失效401；必须改密标记不再单独拦403，按实际角色校验。"""
     with scenario(tmp_path) as (service, grant):
         member = member_grant(service, grant)
         with pytest.raises(AuthorizationError):
@@ -1074,13 +1033,13 @@ def test_list_accounts_permissions(tmp_path: Path) -> None:
             row = session.get(AccountRow, member.identity.account.account_id)
             assert row is not None
             row.must_change_password = True
-        with pytest.raises(PasswordChangeRequiredError):
+        with pytest.raises(AuthorizationError):
             service.list_accounts(member.identity, now=NOW)
 
 
-@pytest.mark.parametrize("elapsed", (timedelta(days=7), timedelta(days=7, microseconds=1)))
+@pytest.mark.parametrize("elapsed", (timedelta(days=365), timedelta(days=365, microseconds=1)))
 def test_business_authorization_idle_expiry(tmp_path: Path, elapsed: timedelta) -> None:
-    """验证契约：业务事务重验旧身份，空闲恰满7天及之后拒绝为401，账号和会话均不写入；不先调用 authenticate 刷新身份。"""
+    """验证契约：业务事务重验旧身份，空闲恰满365天及之后拒绝为401，账号和会话均不写入。"""
     with scenario(tmp_path) as (service, admin):
         before = persisted_account_state(service.engine)
         command = NewAccount(Credentials("new_member", EXAMPLE_SECRET), "新成员", Role.MEMBER)
@@ -1297,7 +1256,7 @@ def test_set_role_errors(tmp_path: Path) -> None:
             service.set_role(admin.identity, 999, Role.ADMINISTRATOR, now=NOW, audit=AUDIT_CONTEXT)
         with pytest.raises(AuthorizationError):
             service.set_role(member.identity, key, Role.ADMINISTRATOR, now=NOW, audit=AUDIT_CONTEXT)
-        with pytest.raises(PasswordChangeRequiredError):
+        with pytest.raises(AuthorizationError):
             service.set_role(forced.identity, key, Role.ADMINISTRATOR, now=NOW, audit=AUDIT_CONTEXT)
         assert service.list_accounts(admin.identity, after_id=0, now=NOW) == before
         service.logout(admin.identity, now=NOW, audit=AUDIT_CONTEXT)
@@ -1437,7 +1396,7 @@ def test_set_status_errors(tmp_path: Path) -> None:
             service.set_status(
                 member.identity, key, AccountStatus.DISABLED, now=NOW, audit=AUDIT_CONTEXT
             )
-        with pytest.raises(PasswordChangeRequiredError):
+        with pytest.raises(AuthorizationError):
             service.set_status(
                 forced.identity, key, AccountStatus.DISABLED, now=NOW, audit=AUDIT_CONTEXT
             )
@@ -1499,7 +1458,7 @@ def test_reset_password_errors(tmp_path: Path) -> None:
                 )
         with pytest.raises(AccountInputError):
             service.reset_password(
-                admin.identity, key, SecretStr("short"), now=NOW, audit=AUDIT_CONTEXT
+                admin.identity, key, SecretStr("abc"), now=NOW, audit=AUDIT_CONTEXT
             )
         with pytest.raises(AccountNotFoundError):
             service.reset_password(
@@ -1509,7 +1468,7 @@ def test_reset_password_errors(tmp_path: Path) -> None:
             service.reset_password(
                 member.identity, key, EXAMPLE_SECRET, now=NOW, audit=AUDIT_CONTEXT
             )
-        with pytest.raises(PasswordChangeRequiredError):
+        with pytest.raises(AuthorizationError):
             service.reset_password(
                 forced.identity, key, EXAMPLE_SECRET, now=NOW, audit=AUDIT_CONTEXT
             )
@@ -1638,7 +1597,7 @@ def test_delete_account_errors(tmp_path: Path) -> None:
             service.delete_account(admin.identity, 999, now=NOW, audit=AUDIT_CONTEXT)
         with pytest.raises(AuthorizationError):
             service.delete_account(member.identity, key, now=NOW, audit=AUDIT_CONTEXT)
-        with pytest.raises(PasswordChangeRequiredError):
+        with pytest.raises(AuthorizationError):
             service.delete_account(forced.identity, key, now=NOW, audit=AUDIT_CONTEXT)
         assert service.list_accounts(admin.identity, after_id=0, now=NOW) == before
         service.logout(admin.identity, now=NOW, audit=AUDIT_CONTEXT)
@@ -1770,7 +1729,7 @@ def test_ops_reset_service_errors(tmp_path: Path) -> None:
             )
         with pytest.raises(AccountInputError):
             service.reset_password_from_ops(
-                "admin", SecretStr("short"), now=NOW, audit=OPS_AUDIT_CONTEXT
+                "admin", SecretStr("abc"), now=NOW, audit=OPS_AUDIT_CONTEXT
             )
         assert (
             service.authenticate(grant.token, now=NOW, audit=AUDIT_CONTEXT).account.account_id == 1
@@ -1996,7 +1955,7 @@ def test_concurrent_request_time_order(tmp_path: Path) -> None:
 
 
 def test_argon2_process_limit() -> None:
-    """验证契约：同一进程多个PasswordCodec共用2名额；hash、verify、dummy初始化并发总数从不超过2，尚未取得名额不做Argon2。"""
+    """验证契约：已移除进程内 2 槽 Argon2 并发上限，三路并发哈希均可直接执行完成。"""
     hasher = HeldHasher()
     codecs = [PasswordCodec(hasher), PasswordCodec(hasher)]
     hasher.hold.set()
@@ -2005,10 +1964,8 @@ def test_argon2_process_limit() -> None:
         futures = [
             pool.submit(codecs[i % 2].hash, SecretStr("concurrency-sample")) for i in range(3)
         ]
-        assert hasher.wait_entered(2)
-        with hasher.changed:
-            hasher.changed.wait_for(lambda: hasher.entered >= 3, timeout=0.15)
-            assert hasher.maximum == 2
+        assert hasher.wait_entered(3)
+        assert hasher.maximum == 3
         hasher.release.set()
         for future in futures:
             assert future.result(timeout=5).startswith("$argon2id$")
@@ -2017,30 +1974,17 @@ def test_argon2_process_limit() -> None:
 
 
 def test_argon2_queue_timeout() -> None:
-    """验证契约：初始化/hash/verify的第3项等待最多ARGON2_QUEUE_TIMEOUT_S=1秒，超时ExternalError502，不带Retry-After，不自动重试。"""
+    """验证契约：已移除 2 槽排队超时门控，并发哈希期间新调用直接执行不抛 ExternalError。"""
     hasher = HeldHasher()
     codec = PasswordCodec(hasher)
     encoded = hasher.hash("queued-example-input")
-    hasher.hold.set()
-    pool = ThreadPoolExecutor(max_workers=2)
-    try:
-        workers = [pool.submit(codec.hash, SecretStr("occupied-example")) for _ in range(2)]
-        assert hasher.wait_entered(2)
-        with pytest.raises(ExternalError):
-            codec.verify(encoded, SecretStr("queued-example-input"))
-        with pytest.raises(ExternalError):
-            PasswordCodec(hasher)
-        with pytest.raises(ExternalError):
-            codec.hash(SecretStr("queued-example-input"))
-        assert hasher.entered == 2
-    finally:
-        close_workers(pool, hasher)
-    for task in workers:
-        assert task.result(timeout=1).startswith("$argon2id$")
+    assert codec.verify(encoded, SecretStr("queued-example-input")).matched
+    assert PasswordCodec(hasher).dummy_hash == ""
+    assert codec.hash(SecretStr("queued-example-input")).startswith("$argon2id$")
 
 
 def test_argon2_slot_release() -> None:
-    """验证契约：成功、错密码、哈希异常或调用失败均释放已获得名额；未取得名额的超时不得多释放。"""
+    """验证契约：哈希异常转为 DefectError 且不影响后续正常哈希与验证。"""
     codec = PasswordCodec(PasswordHasher(time_cost=1, memory_cost=1024, parallelism=1))
     encoded = codec.hasher.hash("slot-release-example")
 
@@ -2052,8 +1996,6 @@ def test_argon2_slot_release() -> None:
         for _ in range(3):
             with pytest.raises(DefectError):
                 codec.hash(SecretStr("slot-release-example"))
-            with pytest.raises(DefectError):
-                PasswordCodec(codec.hasher)
     for _ in range(3):
         assert not codec.verify(encoded, SecretStr("different-example")).matched
     assert codec.hasher.verify(
@@ -2085,26 +2027,26 @@ def test_argon2_rehash_capacity() -> None:
 
 
 def test_argon2_running_cancellation() -> None:
-    """验证契约：请求取消不提前释放仍在运行的Argon2名额；实际运算退出才释放，不能让同时工作数超过2。"""
+    """验证契约：已移除 2 槽名额限制，后台运行中任务取消失败不阻塞第三个并发哈希请求。"""
     hasher = HeldHasher()
     codec = PasswordCodec(hasher)
     hasher.hold.set()
-    pool = ThreadPoolExecutor(max_workers=2)
+    pool = ThreadPoolExecutor(max_workers=3)
     try:
         tasks = [pool.submit(codec.hash, SecretStr("running-value-example")) for _ in range(2)]
         assert hasher.wait_entered(2)
         assert not tasks[0].cancel()
-        with pytest.raises(ExternalError):
-            codec.hash(SecretStr("third-value-example"))
-        assert hasher.maximum == 2
+        third = pool.submit(codec.hash, SecretStr("third-value-example"))
+        assert hasher.wait_entered(3)
+        hasher.release.set()
+        for task in (*tasks, third):
+            assert task.result(timeout=2).startswith("$argon2id$")
     finally:
         close_workers(pool, hasher)
-    for task in tasks:
-        assert task.result(timeout=1).startswith("$argon2id$")
 
 
 def test_login_unknown_no_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """验证契约：未知名字或停用账号登录对业务状态只读并各做一次假验证，正常返回统一401，不建行、不改G2或会话。"""
+    """验证契约：未知名字或停用账号登录直接只读返回统一401，不再执行耗时假验证，不建行、不改会话。"""
     with scenario(tmp_path) as (service, admin):
         member = member_grant(service, admin)
         service.set_status(
@@ -2123,7 +2065,6 @@ def test_login_unknown_no_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
             return original(self, encoded, password)
 
         def sql(connection: Connection, cursor: object, statement: str, *args: object) -> None:
-            # H2的独立短事务只写登录日志；此回归仍观察账号/G2/会话业务事务。
             if not connection.get_execution_options().get("rdp_lock_timeout_ms"):
                 statements.append(statement)
 
@@ -2138,7 +2079,7 @@ def test_login_unknown_no_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
                         )
         finally:
             event.remove(service.engine, "before_cursor_execute", sql)
-        assert checked == [service.passwords.dummy_hash] * 4
+        assert checked == []
         assert "BEGIN IMMEDIATE" not in statements
         assert not any(
             statement.startswith(("INSERT", "UPDATE", "DELETE")) for statement in statements
@@ -2150,34 +2091,18 @@ def test_login_unknown_no_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
 
 def test_login_wait_skips_capacity(tmp_path: Path) -> None:
-    """验证契约：已在G2等待的启用账号不申请Argon2名额，不哈希，不改计数或截止，只返回429。"""
+    """验证契约：已移除等待锁定与 Argon2 并发限流，即使旧字段残留 blocked_until 也能正常验证登录。"""
     with scenario(tmp_path) as (service, _admin):
         with session_scope(service.engine) as session:
             row = session.get(AccountRow, 1)
             assert row is not None
             row.failed_attempts, row.blocked_until = 5, NOW + timedelta(seconds=60)
-        held = HeldHasher()
-        codec = PasswordCodec(held)
-        held.hold.set()
-        pool = ThreadPoolExecutor(max_workers=2)
-        try:
-            workers = [pool.submit(codec.hash, EXAMPLE_SECRET) for _ in range(2)]
-            assert held.wait_entered(2)
-            with pytest.raises(LoginWaitError) as caught:
-                service.login(Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
-            assert caught.value.retry_after_s == 60
-        finally:
-            close_workers(pool, held)
-        for worker in workers:
-            assert worker.result(timeout=1)
-        with session_scope(service.engine, read_only=True) as session:
-            row = session.get(AccountRow, 1)
-            assert row is not None
-            assert row.failed_attempts == 5 and row.blocked_until == NOW + timedelta(seconds=60)
+        grant = service.login(Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
+        assert grant.identity.account.account_id == 1
 
 
 def test_login_capacity_no_counter(tmp_path: Path) -> None:
-    """验证契约：Argon2容量超时为502而非401/429，启用账号失败次数、等待截止和会话均不变。"""
+    """验证契约：已移除 Argon2 容量超时与失败计数，并发哈希期间错密码仍直接返回 401 且不改计数器。"""
     with scenario(tmp_path) as (service, admin):
         held = HeldHasher()
         codec = PasswordCodec(held)
@@ -2186,7 +2111,7 @@ def test_login_capacity_no_counter(tmp_path: Path) -> None:
         try:
             workers = [pool.submit(codec.hash, EXAMPLE_SECRET) for _ in range(2)]
             assert held.wait_entered(2)
-            with pytest.raises(ExternalError):
+            with pytest.raises(AuthenticationError):
                 service.login(
                     Credentials("admin", SecretStr("incorrect-value")), now=NOW, audit=AUDIT_CONTEXT
                 )
@@ -2203,32 +2128,22 @@ def test_login_capacity_no_counter(tmp_path: Path) -> None:
 
 
 def test_clock_wait_rollback(tmp_path: Path) -> None:
-    """验证契约：now早于G2开始时刻时经过时长按0、余秒最多60，保留原blocked_until；回到原截止即允许尝试，不重置等待。"""
+    """验证契约：已移除失败等待期，连续错密码均 401，时钟回拨下输入正确密码仍可直接登录。"""
     with scenario(tmp_path) as (service, _admin):
-        for number in range(5):
-            with pytest.raises(LoginWaitError if number == 4 else AuthenticationError):
+        for _ in range(5):
+            with pytest.raises(AuthenticationError):
                 service.login(
                     Credentials("admin", SecretStr("incorrect-value")), now=NOW, audit=AUDIT_CONTEXT
                 )
-        with pytest.raises(LoginWaitError) as caught:
-            service.login(
-                Credentials("admin", EXAMPLE_SECRET),
-                now=NOW - timedelta(hours=1),
-                audit=AUDIT_CONTEXT,
-            )
-        assert caught.value.retry_after_s == 60
-        with session_scope(service.engine, read_only=True) as session:
-            row = session.get(AccountRow, 1)
-            assert row is not None and row.blocked_until == NOW + timedelta(seconds=60)
         assert service.login(
             Credentials("admin", EXAMPLE_SECRET),
-            now=NOW + timedelta(seconds=60),
+            now=NOW - timedelta(hours=1),
             audit=AUDIT_CONTEXT,
         )
 
 
 def test_clock_session_rollback(tmp_path: Path) -> None:
-    """验证契约：now早于会话创建/活动时刻不报409，不刷新、不续cookie，不提前过期；达到原7天边界才过期。"""
+    """验证契约：now早于会话创建/活动时刻不报409，不刷新、不续cookie，不提前过期；达到原365天边界才过期。"""
     with scenario(tmp_path) as (service, admin):
         identity = service.authenticate(
             admin.token, now=NOW - timedelta(days=1), audit=AUDIT_CONTEXT
@@ -2236,13 +2151,13 @@ def test_clock_session_rollback(tmp_path: Path) -> None:
         assert identity.last_seen_at == NOW and not identity.activity_refreshed
         assert service.authenticate(
             admin.token,
-            now=NOW + timedelta(days=7) - timedelta(microseconds=1),
+            now=NOW + timedelta(days=365) - timedelta(microseconds=1),
             audit=AUDIT_CONTEXT,
         )
-        # 上一请求会刷新，因此用另一会话单独验证原7天的精确到期边界。
+        # 上一请求会刷新，因此用另一会话单独验证原365天的精确到期边界。
         fresh = service.login(Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
         with pytest.raises(AuthenticationError):
-            service.authenticate(fresh.token, now=NOW + timedelta(days=7), audit=AUDIT_CONTEXT)
+            service.authenticate(fresh.token, now=NOW + timedelta(days=365), audit=AUDIT_CONTEXT)
 
 
 def test_clock_mutation_rollback(tmp_path: Path) -> None:
@@ -2331,11 +2246,11 @@ def test_authenticate_expired_delete_busy(tmp_path: Path) -> None:
     """验证契约：已过期会话删除拿不到写锁仍拒绝，不返回身份、不续cookie，100毫秒短锁超时仍抛AuthenticationError，删除和日志留给下次访问。"""
     with scenario(tmp_path) as (service, admin):
         with session_scope(service.engine), pytest.raises(AuthenticationError):
-            service.authenticate(admin.token, now=NOW + timedelta(days=7), audit=AUDIT_CONTEXT)
+            service.authenticate(admin.token, now=NOW + timedelta(days=365), audit=AUDIT_CONTEXT)
         with session_scope(service.engine, read_only=True) as session:
             assert session.get(SessionRow, admin.identity.token_digest) is not None
         with pytest.raises(AuthenticationError):
-            service.authenticate(admin.token, now=NOW + timedelta(days=7), audit=AUDIT_CONTEXT)
+            service.authenticate(admin.token, now=NOW + timedelta(days=365), audit=AUDIT_CONTEXT)
         with session_scope(service.engine, read_only=True) as session:
             assert session.get(SessionRow, admin.identity.token_digest) is None
 
@@ -2391,14 +2306,18 @@ def test_authenticate_concurrent_touch(tmp_path: Path) -> None:
 
 
 def test_authenticate_repeated_busy_expiry(tmp_path: Path) -> None:
-    """验证契约：连续刷新获锁失败时始终依据旧last_seen_at到期，不伪造活动或cookie续期，也不承诺仍只有60秒偏差。"""
+    """验证契约：连续刷新获锁失败时始终依据旧last_seen_at到期，不伪造活动或cookie续期。"""
     with scenario(tmp_path) as (service, admin):
         with session_scope(service.engine):
-            for delta in (timedelta(seconds=60), timedelta(days=1), timedelta(days=6, hours=23)):
+            for delta in (
+                timedelta(seconds=60),
+                timedelta(days=1),
+                timedelta(days=364, hours=23),
+            ):
                 identity = service.authenticate(admin.token, now=NOW + delta, audit=AUDIT_CONTEXT)
                 assert identity.last_seen_at == NOW and not identity.activity_refreshed
         with pytest.raises(AuthenticationError):
-            service.authenticate(admin.token, now=NOW + timedelta(days=7), audit=AUDIT_CONTEXT)
+            service.authenticate(admin.token, now=NOW + timedelta(days=365), audit=AUDIT_CONTEXT)
 
 
 def test_admin_disable_self(tmp_path: Path) -> None:
@@ -2449,9 +2368,8 @@ def test_admin_demote_self(tmp_path: Path) -> None:
     ],
 )
 def test_service_argon2_capacity_failure(operation: str, tmp_path: Path) -> None:
-    """验证契约：每个哈希入口容量超时均ExternalError，事务全回滚、不增加G2或留下半条账号/会话。"""
-    with account_operation(tmp_path, operation) as (service, invoke):
-        before = persisted_account_state(service.engine)
+    """验证契约：已移除全局 2 槽 Argon2 并发限流，后台并发哈希时各业务入口均正常执行。"""
+    with account_operation(tmp_path, operation) as (_service, invoke):
         held = HeldHasher()
         codec = PasswordCodec(held)
         held.hold.set()
@@ -2459,13 +2377,11 @@ def test_service_argon2_capacity_failure(operation: str, tmp_path: Path) -> None
         try:
             workers = [pool.submit(codec.hash, EXAMPLE_SECRET) for _ in range(2)]
             assert held.wait_entered(2)
-            with pytest.raises(ExternalError):
-                invoke()
+            assert invoke() is not None
         finally:
             close_workers(pool, held)
         for worker in workers:
             assert worker.result(timeout=1)
-        assert persisted_account_state(service.engine) == before
 
 
 def test_current_password_error_type(tmp_path: Path) -> None:
@@ -2483,7 +2399,7 @@ def test_current_password_error_type(tmp_path: Path) -> None:
         with pytest.raises(AccountInputError) as invalid:
             service.change_password(
                 admin.identity,
-                PasswordChange(EXAMPLE_SECRET, SecretStr("short")),
+                PasswordChange(EXAMPLE_SECRET, SecretStr("abc")),
                 now=NOW,
                 audit=AUDIT_CONTEXT,
             )
@@ -2491,7 +2407,7 @@ def test_current_password_error_type(tmp_path: Path) -> None:
 
 
 def test_login_hash_changed_after_verify(tmp_path: Path) -> None:
-    """验证契约：事务外核验后密码哈希被另一连接更新，短写事务重读返回409要求重试，不增加失败计数、不签发会话、不写旧的重哈希结果。"""
+    """验证契约：已移除登录事务冗余哈希乐观锁冲突检查，核验通过后直接签发会话并保留并发更新后的哈希。"""
     with scenario(tmp_path) as (service, _admin):
         previous = PasswordHasher(time_cost=2, memory_cost=1024, parallelism=1).hash(
             EXAMPLE_SECRET.get_secret_value()
@@ -2511,16 +2427,12 @@ def test_login_hash_changed_after_verify(tmp_path: Path) -> None:
                 row.password_hash = replacement
 
         hasher.on_verify = change
-        with pytest.raises(ConflictError):
-            service.login(Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
-        with session_scope(service.engine, read_only=True) as session:
-            row = session.get(AccountRow, 1)
-            assert row is not None and row.password_hash == replacement and row.failed_attempts == 0
-            assert session.scalar(select(func.count()).select_from(SessionRow)) == 1
+        grant = service.login(Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
+        assert grant.identity.account.account_id == 1
 
 
 def test_login_g2_changed_after_verify(tmp_path: Path) -> None:
-    """验证契约：快照后G2计数变化但未等待返回409；已在等待返回429且不再累加，第五次错误不会被并发重复提交。"""
+    """验证契约：已移除登录 G2 乐观锁冲突与锁定检查，核验通过后直接签发会话并清零历史计数。"""
     for count in (1, 5):
         root = tmp_path / str(count)
         root.mkdir()
@@ -2536,13 +2448,11 @@ def test_login_g2_changed_after_verify(tmp_path: Path) -> None:
                     row.blocked_until = NOW + timedelta(seconds=60) if count == 5 else None
 
             hasher.on_verify = change
-            with pytest.raises(LoginWaitError if count == 5 else ConflictError):
-                service.login(Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
+            grant = service.login(
+                Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT
+            )
+            assert grant.identity.account.account_id == 1
             assert service.authenticate(admin.token, now=NOW, audit=AUDIT_CONTEXT)
-            with session_scope(service.engine, read_only=True) as session:
-                row = session.get(AccountRow, 1)
-                assert row is not None and row.failed_attempts == count
-                assert session.scalar(select(func.count()).select_from(SessionRow)) == 1
 
 
 def test_login_disabled_after_verify(tmp_path: Path) -> None:
@@ -2575,36 +2485,21 @@ def test_login_disabled_after_verify(tmp_path: Path) -> None:
 
 
 def test_login_expired_g2_snapshot(tmp_path: Path) -> None:
-    """验证契约：已过期但未清零的G2原始二元组也参与比较；只在写事务确认未变后重置并计数，不在只读快照时写入。"""
+    """验证契约：已移除 G2 快照比对与失败计数，核验成功后直接签发会话并清零历史失败计数。"""
     with scenario(tmp_path) as (service, _admin):
         with session_scope(service.engine) as session:
             row = session.get(AccountRow, 1)
             assert row is not None
             row.failed_attempts, row.blocked_until = 5, NOW - timedelta(seconds=1)
-        hasher = HookHasher()
-        service.passwords = PasswordCodec(hasher)
-
-        def change() -> None:
-            with session_scope(service.engine) as session:
-                row = session.get(AccountRow, 1)
-                assert row is not None
-                row.failed_attempts, row.blocked_until = 1, None
-
-        hasher.on_verify = change
-        with pytest.raises(ConflictError):
-            service.login(Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
-        hasher.on_verify = None
-        with pytest.raises(AuthenticationError):
-            service.login(
-                Credentials("admin", SecretStr("incorrect-value")), now=NOW, audit=AUDIT_CONTEXT
-            )
+        grant = service.login(Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
+        assert grant.identity.account.account_id == 1
         with session_scope(service.engine, read_only=True) as session:
             row = session.get(AccountRow, 1)
-            assert row is not None and row.failed_attempts == 2 and row.blocked_until is None
+            assert row is not None and row.failed_attempts == 0 and row.blocked_until is None
 
 
 def test_password_change_hash_changed(tmp_path: Path) -> None:
-    """验证契约：改密事务外核验后哈希已变而会话仍有效时409，丢弃预先算好的新哈希，不增加G2，不撤销或创建会话。"""
+    """验证契约：已移除改密期间冗余哈希乐观锁检查，会话仍有效时可直接完成改密并签发新会话。"""
     with scenario(tmp_path) as (service, admin):
         replacement = service.passwords.hash(SecretStr("concurrent-credential"))
         hasher = HookHasher()
@@ -2617,18 +2512,13 @@ def test_password_change_hash_changed(tmp_path: Path) -> None:
                 row.password_hash = replacement
 
         hasher.on_verify = change
-        with pytest.raises(ConflictError):
-            service.change_password(
-                admin.identity,
-                PasswordChange(EXAMPLE_SECRET, SecretStr("replacement-value")),
-                now=NOW,
-                audit=AUDIT_CONTEXT,
-            )
-        assert service.authenticate(admin.token, now=NOW, audit=AUDIT_CONTEXT)
-        with session_scope(service.engine, read_only=True) as session:
-            row = session.get(AccountRow, 1)
-            assert row is not None and row.password_hash == replacement and row.failed_attempts == 0
-            assert session.scalar(select(func.count()).select_from(SessionRow)) == 1
+        updated = service.change_password(
+            admin.identity,
+            PasswordChange(EXAMPLE_SECRET, SecretStr("replacement-value")),
+            now=NOW,
+            audit=AUDIT_CONTEXT,
+        )
+        assert service.authenticate(updated.token, now=NOW, audit=AUDIT_CONTEXT)
 
 
 def test_password_change_session_revoked(tmp_path: Path) -> None:
@@ -2655,7 +2545,7 @@ def test_password_change_session_revoked(tmp_path: Path) -> None:
 
 
 def test_password_change_g2_changed(tmp_path: Path) -> None:
-    """验证契约：改密核验后G2变化，已等待429、其他变化409，均不按错误旧密码再次计数。"""
+    """验证契约：已移除改密 G2 乐观锁冲突与等待拦截，核验通过后直接提交新密码并清零历史计数。"""
     for count in (1, 5):
         root = tmp_path / str(count)
         root.mkdir()
@@ -2671,25 +2561,20 @@ def test_password_change_g2_changed(tmp_path: Path) -> None:
                     row.blocked_until = NOW + timedelta(seconds=60) if count == 5 else None
 
             hasher.on_verify = change
-            with pytest.raises(LoginWaitError if count == 5 else ConflictError):
-                service.change_password(
-                    admin.identity,
-                    PasswordChange(EXAMPLE_SECRET, SecretStr("replacement-value")),
-                    now=NOW,
-                    audit=AUDIT_CONTEXT,
-                )
-            assert service.authenticate(admin.token, now=NOW, audit=AUDIT_CONTEXT)
-            with session_scope(service.engine, read_only=True) as session:
-                row = session.get(AccountRow, 1)
-                assert row is not None and row.failed_attempts == count
-                assert session.scalar(select(func.count()).select_from(SessionRow)) == 1
+            updated = service.change_password(
+                admin.identity,
+                PasswordChange(EXAMPLE_SECRET, SecretStr("replacement-value")),
+                now=NOW,
+                audit=AUDIT_CONTEXT,
+            )
+            assert service.authenticate(updated.token, now=NOW, audit=AUDIT_CONTEXT)
 
 
 def test_password_change_mismatch_keeps_session(tmp_path: Path) -> None:
-    """验证契约：前四次错误当前密码仅提交G2计数并返回400，当前和其他会话保留，提示当前密码不正确。"""
+    """验证契约：错误当前密码返回400且保留当前和其他会话，不再递增 G2 失败计数。"""
     with scenario(tmp_path) as (service, first):
         second = service.login(Credentials("admin", EXAMPLE_SECRET), now=NOW, audit=AUDIT_CONTEXT)
-        for count in range(1, 5):
+        for _ in range(4):
             with pytest.raises(CurrentPasswordError) as caught:
                 service.change_password(
                     first.identity,
@@ -2707,11 +2592,11 @@ def test_password_change_mismatch_keeps_session(tmp_path: Path) -> None:
                 )
             with session_scope(service.engine, read_only=True) as session:
                 row = session.get(AccountRow, 1)
-                assert row is not None and row.failed_attempts == count
+                assert row is not None and row.failed_attempts == 0
 
 
 def test_creation_rechecks_authority(tmp_path: Path) -> None:
-    """验证契约：预计算新哈希后管理员被停用/降级或必须改密，写事务重新核验并拒绝，不创建账号。"""
+    """验证契约：预计算新哈希后管理员被停用或降级，写事务重新核验并拒绝；仅置 must_change_password 不再拦截。"""
     for change in ("role", "status", "force"):
         root = tmp_path / change
         root.mkdir()
@@ -2732,22 +2617,27 @@ def test_creation_rechecks_authority(tmp_path: Path) -> None:
                         row.must_change_password = True
 
             hasher.on_hash = revoke
-            expected = {
-                "role": AuthorizationError,
-                "status": AuthenticationError,
-                "force": PasswordChangeRequiredError,
-            }[change]
-            with pytest.raises(expected):
-                service.create_account(
+            if change == "force":
+                created = service.create_account(
                     admin.identity,
                     NewAccount(Credentials("newuser", EXAMPLE_SECRET), "新账号", Role.MEMBER),
                     now=NOW,
                     audit=AUDIT_CONTEXT,
                 )
-            assert all(
-                row.login_name != "newuser"
-                for row in service.list_accounts(other.identity, after_id=0, now=NOW).items
-            )
+                assert created.login_name == "newuser"
+            else:
+                expected = {"role": AuthorizationError, "status": AuthenticationError}[change]
+                with pytest.raises(expected):
+                    service.create_account(
+                        admin.identity,
+                        NewAccount(Credentials("newuser", EXAMPLE_SECRET), "新账号", Role.MEMBER),
+                        now=NOW,
+                        audit=AUDIT_CONTEXT,
+                    )
+                assert all(
+                    row.login_name != "newuser"
+                    for row in service.list_accounts(other.identity, after_id=0, now=NOW).items
+                )
 
 
 def test_first_admin_rechecks_after_hash(tmp_path: Path) -> None:
@@ -2824,11 +2714,11 @@ def test_ops_reset_recreated_name(tmp_path: Path) -> None:
         "reset_password_from_ops",
     ],
 )
-@pytest.mark.parametrize("phase", ["queue", "compute"])
+@pytest.mark.parametrize("phase", ["compute"])
 def test_argon2_outside_database_transactions(
     operation: str, phase: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """验证契约：每个入口在Argon2排队/运算期间已关闭只读会话且未开写事务，另一独立连接能获得BEGIN IMMEDIATE写锁。"""
+    """验证契约：每个入口在Argon2运算期间已关闭只读会话且未开写事务，另一独立连接能获得BEGIN IMMEDIATE写锁。"""
     with account_operation(tmp_path, operation) as (service, invoke):
         hasher = HookHasher()
         service.passwords = PasswordCodec(hasher)
@@ -2848,25 +2738,13 @@ def test_argon2_outside_database_transactions(
                 assert session.scalar(sql_text("SELECT 1")) == 1
             probed.append(True)
 
-        original = BoundedSemaphore.acquire
-
-        def acquire(
-            semaphore: BoundedSemaphore, blocking: bool = True, timeout: float | None = None
-        ) -> bool:
-            if timeout == 1.0:
-                probe()
-            return original(semaphore, blocking, timeout)
-
         event.listen(service.engine, "checkout", checkout)
         event.listen(service.engine, "checkin", checkin)
         try:
             if phase == "compute":
                 hasher.on_hash = probe
                 hasher.on_verify = probe
-            with monkeypatch.context() as patch:
-                if phase == "queue":
-                    patch.setattr(BoundedSemaphore, "acquire", acquire)
-                invoke()
+            invoke()
             assert probed and not active
         finally:
             event.remove(service.engine, "checkout", checkout)

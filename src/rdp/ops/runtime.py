@@ -16,7 +16,7 @@ from sqlalchemy import Engine
 from rdp.collection.profile import load_robot_profiles
 from rdp.infra.config import LoadedConfig, PlatformConfig, load_config
 from rdp.infra.db.connection import create_database_engine
-from rdp.infra.db.migration import check_database_version
+from rdp.infra.db.migration import check_database_version, ensure_database_migrated
 from rdp.infra.diagnostics import (
     DefectError,
     Diagnostic,
@@ -173,6 +173,7 @@ def prepare_service(
     if not loaded.used_defaults:
         logger.info("读取配置", extra={"fields": {"config_file": str(loaded.source)}})
     log_state_warnings(warnings)
+    ensure_database_migrated(paths, now=inputs.clock.now())
     engine = create_database_engine(paths.database)
     try:
         check_database_version(paths.database)

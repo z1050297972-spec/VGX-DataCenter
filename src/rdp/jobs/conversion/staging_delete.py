@@ -1,6 +1,5 @@
 """转换暂存删除worker：复用M4清理子进程，只删除未入库且不再使用的数字作业目录。"""
 
-import sys
 from functools import partial
 
 from pydantic import Field
@@ -9,7 +8,6 @@ from rdp.accounts.types import Role
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError
 from rdp.jobs.conversion import _ingest_read
-from rdp.jobs.conversion.cleanup import CLEANUP_TIMEOUT_S
 from rdp.jobs.conversion.ingest_models import DELETE_TYPE
 from rdp.jobs.conversion.staging import item
 from rdp.jobs.downloads._ingest_access import check_root
@@ -19,7 +17,6 @@ from rdp.jobs.models import JobRow
 from rdp.jobs.navwrite.create_models import CreationValue
 from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
-from rdp.jobs.processes import ToolCommand
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import JobProgress, RecoveryMode
 
@@ -49,20 +46,9 @@ def _delete(deps: NavWriteDependencies | None, context: ExecutionContext) -> Non
         if state.status == "已入库" or state.in_use:
             raise nav_input_error("CONVERSION_DELETE", "仅可删除未入库且未被作业使用的转换暂存")
         check_root(value.root, deps.rescan.storage, context.reporter.check_cancelled)
-        context.run_process(
-            ToolCommand(
-                "删除转换暂存",
-                (
-                    sys.executable,
-                    "-m",
-                    "rdp.jobs.conversion._cleanup_child",
-                    str(value.root.path),
-                    str(identifier),
-                ),
-                deps.paths.root,
-                CLEANUP_TIMEOUT_S,
-            )
-        )
+        from rdp.jobs.conversion import _cleanup_child
+
+        _cleanup_child._remove(value.root.path, [str(identifier)])  # pyright: ignore[reportPrivateUsage]  # 理由：进程内直接复用受限删除实现，不再派生子进程。
         context.reporter.report(
             JobProgress(
                 stage_index=1,
