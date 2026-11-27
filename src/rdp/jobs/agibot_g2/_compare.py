@@ -3,6 +3,7 @@
 import errno
 import hashlib
 import json
+import os
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +21,14 @@ _DECODE_THREADS_PER_VIDEO = 2
 
 
 def _refresh_dir(directory: Path) -> None:
-    """只读遍历父目录触发 NFSv3 READDIRPLUS，修正冷 LOOKUP 缓存的 0o000 权限位。"""
+    """先驱逐目录页缓存再只读遍历，强制触发 NFSv3 READDIRPLUS 修正群晖 0o000 权限位。"""
+    # 沙箱内独立运行不导入 rdp；先调用 POSIX_FADV_DONTNEED 避免目录 mtime 未变时跳过 READDIRPLUS。
+    with suppress(OSError):
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(fd)
     with suppress(OSError):
         for _ in directory.iterdir():
             pass

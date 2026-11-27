@@ -10,15 +10,16 @@ from typing import BinaryIO
 
 from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, DiagnosticLevel
 from rdp.jobs.conversion._check_data import MAX_INFO_BYTES
-from rdp.jobs.datasets._readonly import open_fd
+from rdp.jobs.datasets._readonly import evict_directory_cache, open_fd
 from rdp.jobs.datasets.types import JsonObject, JsonValue
 
 
 def warm_directory_tree(root: Path) -> None:
-    """递归只读遍历目录触发 NFSv3 READDIRPLUS，为沙箱内子进程预热群晖 ACL 权限缓存。"""
+    """先驱逐各目录内核页缓存再递归只读遍历，强制触发 NFSv3 READDIRPLUS 预热群晖 ACL 权限缓存。"""
     stack = [root]
     while stack:
         current = stack.pop()
+        evict_directory_cache(current)
         with suppress(OSError):
             for entry in current.iterdir():
                 with suppress(OSError):

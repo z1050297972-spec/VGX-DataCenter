@@ -8,13 +8,13 @@ import sqlite3
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, suppress
+from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
 from rdp.jobs.conversion import _check_data as data
 from rdp.jobs.conversion.check_models import FeatureInfo, LeRobotInfo
-from rdp.jobs.datasets._readonly import open_file
+from rdp.jobs.datasets._readonly import open_file, refresh_directory_cache
 
 # 单文件探测最多15秒；ffprobe的秒文本有舍入，1微秒以内不作为业务警告。
 PROBE_TIMEOUT_S = 15.0
@@ -30,10 +30,8 @@ _PROVENANCE_MAX_BYTES = 16 * 1024 * 1024
 
 
 def _refresh_dir(directory: Path) -> None:
-    """对目录执行只读遍历，触发 NFSv3 READDIRPLUS 刷新群晖冷缓存的权限位。"""
-    with suppress(OSError):
-        for _ in directory.iterdir():
-            pass
+    """驱逐目录页缓存后再只读遍历，强制触发 NFSv3 READDIRPLUS 刷新群晖缓存的权限位。"""
+    refresh_directory_cache(directory)
 
 
 def _trimmed_episodes(root: Path) -> frozenset[int]:

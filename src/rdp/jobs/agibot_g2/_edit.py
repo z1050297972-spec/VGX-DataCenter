@@ -51,8 +51,9 @@ def _change(
     if not isinstance(instructions, list):
         raise ValueError("指令标注格式不符")
     for item in instructions:
+        entry = obj(item)
         for field in ("start_frame_index", "end_frame_index"):
-            frames.point(obj(item)[field])
+            frames.point(frames.tail_coordinate(entry[field]))
     rebuild(copy.deepcopy(info), copy.deepcopy(info), (key, "0"), frames)
     ep.setdefault("original_delete_ranges", ep["delete_ranges"])
     ep.update(

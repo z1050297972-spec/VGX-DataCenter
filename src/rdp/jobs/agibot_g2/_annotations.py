@@ -35,6 +35,12 @@ class FrameMap:
             raise ValueError("非法原集帧坐标")
         return value
 
+    def tail_coordinate(self, value: JsonValue) -> int:
+        """兼容 AgiBot 2026 原标注半开末尾或上游截断尾坐标（>= before 夹紧到末帧），仍拒绝布尔与负数。"""
+        if type(value) is not int or value < 0:
+            raise ValueError("非法原集帧坐标")
+        return min(value, self.before - 1)
+
     def point(self, value: JsonValue) -> int:
         """受保护点必须确实保留，不能投影到相邻帧。"""
         frame = self.coordinate(value)
@@ -45,7 +51,18 @@ class FrameMap:
 
     def interval(self, item: JsonObject, keys: tuple[str, str], *, protected: bool) -> JsonObject:
         """普通区间取交集；受保护区间连内部一帧也不能丢。"""
-        first, last = (self.coordinate(item[k]) for k in keys)
+        raw_first, raw_last = item[keys[0]], item[keys[1]]
+        if (
+            type(raw_first) is not int
+            or type(raw_last) is not int
+            or raw_first < 0
+            or raw_last < raw_first
+        ):
+            raise ValueError("非法原集帧坐标")
+        # AgiBot 2026 原标注常按半开区间把段尾写为总帧数，少数集因上游截断略大于总帧数；
+        # 与 agibot2026.cleaning.build_protected_mask / _remap_index 一致，在实帧上界 before - 1 夹紧。
+        first = self.coordinate(raw_first) if protected else min(raw_first, self.before - 1)
+        last = min(raw_last, self.before - 1)
         lo, hi = bisect_left(self.kept, first), bisect_right(self.kept, last)
         if lo >= hi or (protected and hi - lo != last - first + 1):
             raise ValueError("区间无剩余帧或受保护区间有缺帧")
@@ -90,14 +107,23 @@ def _take_over(value: JsonValue, frames: FrameMap) -> JsonValue:
 
 
 def _instructions(value: JsonValue, frames: FrameMap) -> list[JsonValue]:
-    """指令起止可随裁剪收缩；成功事件本身不能被删。"""
+    """指令起止可随裁剪收缩；集内成功帧不可删，越过集尾的半开末尾哨兵随裁剪后段尾收束。"""
     result: list[JsonValue] = []
     for segment in _sequence(value):
-        entry = frames.interval(
-            obj(segment), ("start_frame_index", "end_frame_index"), protected=False
-        )
-        if "success_frame_index" in entry:
-            entry["success_frame_index"] = frames.point(entry["success_frame_index"])
+        raw = obj(segment)
+        entry = frames.interval(raw, ("start_frame_index", "end_frame_index"), protected=False)
+        if "success_frame_index" in raw:
+            raw_success = raw["success_frame_index"]
+            if type(raw_success) is not int or raw_success < 0:
+                raise ValueError("非法原集帧坐标")
+            if raw_success >= frames.before:
+                # 真实受保护成功事件位于 key_frame.dual；此处 >= before 仅为上游半开/截断段尾哨兵，
+                # 只在它与原 end_frame_index 相等时随裁剪后段尾收束，避免尾裁静止帧时误阻断。
+                if raw_success != raw["end_frame_index"]:
+                    raise ValueError("非法原集帧坐标")
+                entry["success_frame_index"] = entry["end_frame_index"]
+            else:
+                entry["success_frame_index"] = frames.point(raw_success)
         result.append(entry)
     return result
 

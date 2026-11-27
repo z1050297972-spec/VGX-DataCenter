@@ -1409,3 +1409,261 @@ def test_verify_preserves_shared_sheet_budget_across_parallel_and_scoped_runs(
         )
         with altered(task2_png, b"corrupted-png"), pytest.raises(ConflictError):
             revalidate(ev, intent, case.deps, work, task_key="category/task_2")
+
+
+def _annotation_pair(
+    dual: list[dict[str, Any]], segments: list[dict[str, Any]]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """构造仅含标注字段的源/目标 info.json 最小对。"""
+    src: dict[str, Any] = {
+        "key_frame": {"0": {"single": [], "dual": dual}},
+        "take_over": {"0": []},
+        "instruction_segments": {"0": segments},
+    }
+    return src, {"key_frame": {}, "take_over": {}, "instruction_segments": {}}
+
+
+def test_annotations_accept_half_open_and_truncated_tail_bounds() -> None:
+    """验证缺陷修复：兼容 AgiBot 2026 半开与尾部截断原标注，仍阻断非法坐标与受保护帧删除。"""
+    import copy
+
+    from rdp.jobs.agibot_g2._annotations import FrameMap, rebuild
+
+    # 1. 半开末尾 == before（删头保留末帧）；受保护 dual 删掉末帧仍阻断。
+    src, dst = _annotation_pair(
+        [{"start": 135, "end": 160, "frame_type_name": "Success Frame"}],
+        [{"start_frame_index": 0, "end_frame_index": 160, "success_frame_index": 160}],
+    )
+    rebuild(src, dst, ("0", "0"), FrameMap(tuple(range(100, 160)), 160))
+    assert dst["key_frame"]["0"]["dual"] == [
+        {"start": 35, "end": 59, "frame_type_name": "Success Frame"}
+    ]
+    assert dst["instruction_segments"]["0"] == [
+        {"start_frame_index": 0, "end_frame_index": 59, "success_frame_index": 59}
+    ]
+    with pytest.raises(ValueError, match="缺帧"):
+        rebuild(
+            copy.deepcopy(src),
+            {"key_frame": {}, "take_over": {}, "instruction_segments": {}},
+            ("0", "0"),
+            FrameMap(tuple(range(100, 159)), 160),
+        )
+
+    # 2. 尾裁遇半开段尾哨兵 success == end == before 随段尾收束；哨兵与段尾不等仍阻断。
+    src_tail, dst_tail = _annotation_pair(
+        [{"start": 100, "end": 120, "frame_type_name": "Success Frame"}],
+        [{"start_frame_index": 80, "end_frame_index": 160, "success_frame_index": 160}],
+    )
+    rebuild(src_tail, dst_tail, ("0", "0"), FrameMap(tuple(range(140)), 160))
+    assert dst_tail["instruction_segments"]["0"] == [
+        {"start_frame_index": 80, "end_frame_index": 139, "success_frame_index": 139}
+    ]
+    src_bad, dst_bad = _annotation_pair(
+        [], [{"start_frame_index": 80, "end_frame_index": 150, "success_frame_index": 160}]
+    )
+    with pytest.raises(ValueError, match="非法原集帧坐标"):
+        rebuild(src_bad, dst_bad, ("0", "0"), FrameMap(tuple(range(160)), 160))
+
+    # 3. 上游尾部截断导致 > before（含整段在截断之后），仍拒绝负数、布尔、倒序及受保护起点越界。
+    src_trunc, dst_trunc = _annotation_pair(
+        [{"start": 140, "end": 175, "frame_type_name": "Sub-task frame"}],
+        [
+            {"start_frame_index": 0, "end_frame_index": 175, "success_frame_index": 175},
+            {"start_frame_index": 165, "end_frame_index": 175, "success_frame_index": 175},
+        ],
+    )
+    rebuild(src_trunc, dst_trunc, ("0", "0"), FrameMap(tuple(range(160)), 160))
+    assert dst_trunc["key_frame"]["0"]["dual"] == [
+        {"start": 140, "end": 159, "frame_type_name": "Sub-task frame"}
+    ]
+    assert dst_trunc["instruction_segments"]["0"] == [
+        {"start_frame_index": 0, "end_frame_index": 159, "success_frame_index": 159},
+        {"start_frame_index": 159, "end_frame_index": 159, "success_frame_index": 159},
+    ]
+    for bad_dual, bad_segs in (
+        ([{"start": 160, "end": 165, "frame_type_name": "Success Frame"}], []),
+        ([{"start": True, "end": 10, "frame_type_name": "Success Frame"}], []),
+        ([], [{"start_frame_index": -1, "end_frame_index": 10}]),
+        ([], [{"start_frame_index": 20, "end_frame_index": 10}]),
+    ):
+        s_bad, d_bad = _annotation_pair(bad_dual, bad_segs)
+        with pytest.raises(ValueError, match="非法原集帧坐标"):
+            rebuild(s_bad, d_bad, ("0", "0"), FrameMap(tuple(range(160)), 160))
+
+
+def test_edit_intervals_and_ingest_support_half_open_tail_annotations(
+    tmp_path: Path, episode: EpisodeOutput
+) -> None:
+    """验证缺陷修复：含半开末尾标注（end == before）的真实输入经人工编辑保护末帧并完整入库。"""
+    with g2_case(tmp_path, episode.source.root) as case:
+        src_dir = tmp_path / "input/agibot_world_2026/category/task_1/sub/data"
+        data = info(src_dir)
+        data["key_frame"]["0"]["dual"][1]["end"] = 160
+        data["instruction_segments"]["0"][0]["end_frame_index"] = 160
+        data["instruction_segments"]["0"][0]["success_frame_index"] = 160
+        (src_dir / "meta/info.json").write_text(json.dumps(data))
+
+        report = case.preview()
+        base = "/api/agibot-workflows/previews/" + report["preview_id"]
+        task = report["tasks"][0]
+        sub = task["subsets"][0]
+
+        def edit_payload(ranges: list[list[int]]) -> dict[str, object]:
+            return {
+                "digest": report["digest"],
+                "edits": [
+                    {
+                        "task_key": task["task_key"],
+                        "subset_dir": sub["relative_dir"],
+                        "source_episode": 0,
+                        "delete_ranges": ranges,
+                    }
+                ],
+            }
+
+        rejected = case.api.client.post(base + "/edit-intervals", json=edit_payload([[150, 159]]))
+        assert rejected.status_code == 201, rejected.text
+        failed = case.run(rejected.json()["job_id"])
+        assert failed.summary and failed.summary.aborted
+        assert any("受保护" in d.actual for g in failed.diagnostics for d in g.samples)
+
+        accepted = case.api.client.post(base + "/edit-intervals", json=edit_payload([[10, 19]]))
+        assert accepted.status_code == 201, accepted.text
+        edit_res = case.run(accepted.json()["job_id"])
+        assert edit_res.summary and not edit_res.summary.aborted, edit_res.diagnostics
+        updated = case.api.client.get(base).json()
+        assert case.finish(updated)[0]["status"] == "ingested"
+        out = next((tmp_path / "writable/转换").glob("*/sub"))
+        assert info(out)["instruction_segments"]["0"] == [
+            {"start_frame_index": 0, "end_frame_index": 149, "success_frame_index": 149}
+        ]
+
+
+def _spy_pagecache_eviction(
+    monkeypatch: pytest.MonkeyPatch, watched: Path
+) -> list[tuple[str, int]]:
+    """记录 POSIX_FADV_DONTNEED 驱逐与 iterdir 的先后顺序，用于验证 NFS READDIRPLUS 刷新顺序。"""
+    import os
+
+    events: list[tuple[str, int]] = []
+    real_fadvise = os.posix_fadvise
+    real_iterdir = Path.iterdir
+
+    def spy_fadvise(fd: int, offset: int, length: int, advice: int) -> None:
+        if offset == 0 and length == 0 and advice == os.POSIX_FADV_DONTNEED:
+            events.append(("fadvise", os.fstat(fd).st_ino))
+        real_fadvise(fd, offset, length, advice)
+
+    def spy_iterdir(self: Path) -> Any:
+        if self == watched:
+            events.append(("iterdir", self.stat().st_ino))
+        return real_iterdir(self)
+
+    monkeypatch.setattr(os, "posix_fadvise", spy_fadvise)
+    monkeypatch.setattr(Path, "iterdir", spy_iterdir)
+    return events
+
+
+def test_nfs_dir_refresh_evicts_pagecache_before_iterdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证缺陷修复：NFS 刷新目录前先 POSIX_FADV_DONTNEED 驱逐页缓存，防止群晖缓存 0o000 长期不触发 READDIRPLUS。"""
+    import errno
+    import os
+    import runpy
+
+    from rdp.jobs.agibot_g2 import _compare, _io
+    from rdp.jobs.datasets import _readonly
+
+    target_dir = tmp_path / "meta"
+    target_dir.mkdir()
+    sample = target_dir / "cleaning_provenance.json"
+    sample.write_text("{}\n")
+    dir_ino = target_dir.stat().st_ino
+    events = _spy_pagecache_eviction(monkeypatch, target_dir)
+    monkeypatch.setattr(_readonly, "_RETRY_DELAYS", (0.0,))
+
+    compare_mod = runpy.run_path(str(Path(_compare.__file__).resolve()))
+    for label, action in (
+        ("refresh_directory_cache", lambda: _readonly.refresh_directory_cache(target_dir)),
+        ("io_warm", lambda: _io.warm_directory_tree(target_dir)),
+        ("compare", lambda: compare_mod["_refresh_dir"](target_dir)),
+    ):
+        events.clear()
+        action()
+        assert events == [("fadvise", dir_ino), ("iterdir", dir_ino)], f"{label}: {events}"
+
+    events.clear()
+    real_open = os.open
+    failed_once = False
+
+    def flaky_open(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        nonlocal failed_once
+        if dir_fd is None and Path(os.fsdecode(path)) == sample and not failed_once:
+            failed_once = True
+            raise PermissionError(errno.EACCES, "simulated Synology cached 0o000")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", flaky_open)
+    fd = _readonly.open_fd(sample)
+    os.close(fd)
+    monkeypatch.setattr(os, "open", real_open)
+    assert events == [("fadvise", dir_ino), ("iterdir", dir_ino)]
+
+
+def test_check_video_evicts_dir_pagecache_before_probing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证缺陷修复：四层视频检查预热相机目录前先驱逐内核页缓存，确保触发 READDIRPLUS。"""
+    import subprocess
+
+    from rdp.jobs.conversion import _check_video
+    from rdp.jobs.conversion.check_models import LeRobotInfo
+
+    ds = tmp_path / "ds"
+    vdir = ds / "videos/chunk-000/observation.images.top_head"
+    (ds / "meta").mkdir(parents=True)
+    vdir.mkdir(parents=True)
+    (vdir / "episode_000000.mp4").write_bytes(b"mp4")
+    (ds / "meta/episodes.jsonl").write_text('{"episode_index": 0, "length": 30}\n')
+    ds_info = LeRobotInfo.model_validate(
+        {
+            "codebase_version": "v2.1",
+            "robot_type": "g2a",
+            "fps": 30,
+            "total_episodes": 1,
+            "total_frames": 30,
+            "chunks_size": 1000,
+            "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
+            "video_path": "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4",
+            "features": {
+                "observation.images.top_head": {
+                    "dtype": "video",
+                    "shape": [480, 640, 3],
+                    "info": {"video.codec": "h264"},
+                }
+            },
+        }
+    )
+    fake_probe = json.dumps(
+        {
+            "streams": [{"codec_name": "h264", "width": 640, "height": 480, "duration": "1.0"}],
+            "format": {"duration": "1.0"},
+        }
+    ).encode()
+
+    def fake_run(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout=fake_probe)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    events = _spy_pagecache_eviction(monkeypatch, vdir)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    assert _check_video.videos(ds, ds_info, scratch) == []
+    assert events == [("fadvise", vdir.stat().st_ino), ("iterdir", vdir.stat().st_ino)]
