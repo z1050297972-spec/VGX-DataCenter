@@ -5,12 +5,14 @@ from pathlib import Path
 from tests.support.nav_manifest import FakeNavigation
 
 
-def test_changed_json_conflicts_without_write(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证契约：验收 4/L12：临时导航预览后改变 JSON，在第 07 张流水线写锁下冲突，逐字节证明一行未写。"""
+def test_changed_json_uses_actual_write_before_image(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """契约：预览后目标正文改变仍执行；变更记录保留实际被覆盖的内容。"""
     import json
 
+    from rdp.jobs.navwrite.changes import read_change_record
     from tests.navwrite.creation_support import creation_api_case, preview_job, run_queued
-    from tests.navwrite.navwrite_support import tree_state
 
     with creation_api_case(tmp_path, fake_nav) as (api, deps):
         identifier = preview_job(api, deps, fake_nav)
@@ -18,44 +20,39 @@ def test_changed_json_conflicts_without_write(tmp_path: Path, fake_nav: FakeNavi
         value = json.loads(path.read_text())
         value["external_change"] = 1
         path.write_text(json.dumps(value))
-        before = tree_state(deps.rescan.nav_root)
+        actual_before = path.read_bytes()
         submitted = api.client.post(
             "/api/datasets/creation-writes", json={"preview_job_id": identifier}
         )
         assert submitted.status_code == 201, submitted.text
         record = run_queued(api, deps, submitted.json()["job_id"])
-        assert record.summary is not None and record.summary.aborted
-        assert tree_state(deps.rescan.nav_root) == before
-        body = api.client.get(f"/api/jobs/{record.job_id}").json()
-        assert any(
-            item["category"] == "conflict"
-            for group in body["diagnostics"]
-            for item in group["samples"]
-        )
+        assert record.summary is not None and not record.summary.aborted, record.diagnostics
+        change = read_change_record(deps.paths, record.job_id)
+        step = next(item for item in change.steps if item.path == "按任务/EgoProDemo/原始路径.json")
+        assert step.before is not None and step.before.content == actual_before.decode()
+        assert (deps.rescan.nav_root / "按任务/EgoProDemo/新增链接").is_symlink()
 
 
-def test_changed_link_and_names_conflict(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证契约：L12：修改链接目标、删除入口或新增条目分别触发冲突，列出实际/期望及重新预览建议。"""
+def test_unrelated_link_and_names_do_not_block_write(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """契约：新增链接执行不再全入口核验，已有其他链接和额外文件保持原样。"""
     from tests.navwrite.creation_support import creation_api_case, preview_job, run_queued
-    from tests.navwrite.navwrite_support import tree_state
 
     with creation_api_case(tmp_path, fake_nav) as (api, deps):
-        for mutation in ("link", "names"):
-            identifier = preview_job(api, deps, fake_nav)
-            root = deps.rescan.nav_root / "按任务/EgoProDemo"
-            if mutation == "link":
-                link = root / "原始数据"
-                link.unlink()
-                link.symlink_to(deps.rescan.roots[0].path)
-            else:
-                (root / "extra-entry").write_text("x")
-            before = tree_state(deps.rescan.nav_root)
-            submitted = api.client.post(
-                "/api/datasets/creation-writes", json={"preview_job_id": identifier}
-            )
-            record = run_queued(api, deps, submitted.json()["job_id"])
-            assert record.summary is not None and record.summary.aborted
-            assert tree_state(deps.rescan.nav_root) == before
+        identifier = preview_job(api, deps, fake_nav)
+        root = deps.rescan.nav_root / "按任务/EgoProDemo"
+        link = root / "原始数据"
+        link.unlink()
+        link.symlink_to(deps.rescan.roots[0].path)
+        (root / "extra-entry").write_text("x")
+        submitted = api.client.post(
+            "/api/datasets/creation-writes", json={"preview_job_id": identifier}
+        )
+        record = run_queued(api, deps, submitted.json()["job_id"])
+        assert record.summary is not None and not record.summary.aborted, record.diagnostics
+        assert link.readlink() == deps.rescan.roots[0].path
+        assert (root / "extra-entry").read_text() == "x"
 
 
 def test_new_dataset_number_and_destination_conflict(

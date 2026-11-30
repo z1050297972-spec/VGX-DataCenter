@@ -1,6 +1,6 @@
 """批量删除分类值的 worker 预览（领域层，M1.5-16、ADR 0009）。
 
-只修改原始信息对象的一个顶层键，复用 jsonio、指纹、差异报告及通用写入流水线。
+只修改原始信息对象的一个顶层键，复用 jsonio、入口位置记录、差异报告及通用写入流水线。
 格式信息整份同步规范副本；不改来源、原始路径、子任务文件，不访问原始数据。
 """
 
@@ -80,7 +80,7 @@ def _build(
     parameters: ClassificationRemoveParameters,
     checkpoint: Callable[[], None],
 ) -> PreviewBuild:
-    """重新发现使用范围，以同一份指纹约束原文读取和副本同步。"""
+    """重新发现使用范围，记录入口位置并生成原文编辑和副本同步计划。"""
     nav = deps.rescan.nav_root
     ids = classification_dataset_ids(nav, parameters, checkpoint=checkpoint)
     state = capture_preview_state(nav, ids, None, checkpoint=checkpoint)

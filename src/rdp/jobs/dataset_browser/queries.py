@@ -1,9 +1,10 @@
 """数据集查询与个人偏好（领域层，M1-03），不依赖作业登记、执行或存储访问。
 
 身份重验由兼容入口传入只读事务授权回调；回调只调用M0账号授权，不携带作业或文件能力。
-索引使用SQLAlchemy，导航读取与指纹沿用第01张实现，全部时间由请求显式传入。
+索引使用SQLAlchemy，导航只读取请求选中的文件，全部时间由请求显式传入。
 """
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,7 +42,7 @@ from rdp.jobs.dataset_browser.schemas import (
     Layout,
     LayoutResponse,
 )
-from rdp.jobs.datasets import reading, vocabulary
+from rdp.jobs.datasets import vocabulary
 
 
 @dataclass(frozen=True)
@@ -63,8 +64,8 @@ class SubtasksDocument:
 
     Attributes:
         content: 导航层普通文件的完整原字节，0至MAX_DOCUMENT_BYTES字节；不截断、不重排键。
-        sha256: 这份content的64位小写SHA-256摘要，不能取另一次文件读取的摘要。
-        index_stale: 本次指纹与索引不同、不可验证或发送内容摘要与本次指纹不同时True。
+        sha256: 只描述这份content的64位小写SHA-256摘要，不参与索引或入库核验。
+        index_stale: 兼容响应字段，固定False；当前查看不做历史指纹比较。
         observed_at: 请求注入的UTC时刻，非文件mtime，非多文件原子观察保证。
     """
 
@@ -303,7 +304,7 @@ class DatasetQueries:
             return _panel.snapshot(session, dataset_id)
 
     def detail(self, request: QueryAccess, entry_path: str) -> DatasetDetailResponse:
-        """读取选中入口的两份JSON原文，并与规范副本及索引指纹对照。
+        """读取选中入口及规范信息，复用原始路径原文投影数据块。
 
         Args:
             request: 可信会话和请求UTC时刻；原始请求不含文件系统根或操作者声明。
@@ -316,27 +317,26 @@ class DatasetQueries:
             provenance 返回规范入口血缘文件状态，缺文件与坏文件分态表达。
             collection 返回采集索引和数据库当前名称，未知编号 name=None、status=missing。
             lineage 返回所有记录的上下游索引投影，未知数据集名称和规范入口为 None。
-            links与大小来自索引。用第01张L12指纹比较全部入口；差异、不可验证或本次原文
-            摘要不等于观察指纹均标index_stale=True，不以mtime判断，不更新索引。
+            links与大小来自索引。只有本次读取的原始路径或信息文档不可用时标index_stale=True；
+            不读取其他入口做内容比较，不据此保证索引与当前文件同步。
 
         Raises:
             DatasetNotFoundError: entry_path未入索引；已入索引但文件消失仍返回带诊断详情。
             DatasetQueryError: 路径文本越界或不符合入口定位约束。
             AuthenticationError: 读事务中会话失效。
             PasswordChangeRequiredError: 账号须先改密。
-            InputError: 索引损坏或L12整体读取预算超限。
+            InputError: 索引损坏或数据块路径违反读取契约。
             ConflictError: 查询索引时数据库忙。
-            ExternalError: 索引读取或整个导航根/视图枚举失败；单文件失败局部降级。
+            ExternalError: 索引读取失败；单文件失败局部降级。
             DefectError: 推导字段、时刻或依赖装配违反契约。
 
         Side Effects:
-            先读索引并关闭事务，再经第01张O_NOFOLLOW描述符边界读导航普通文件/链接自身；
-            复用parse_document、derive_source_entry_path和fingerprint_dataset，不跟随链接目标。
-            L12检查会读取子任务字节用于摘要/身份核对，但不把正文塞进详情响应；不拿worker锁。
+            先读索引并关闭事务，再经O_NOFOLLOW描述符边界读取所选普通文件；不跟随链接目标。
+            数据块投影与原文使用同一次解析结果，不读取子任务或枚举其他入口，不拿worker锁。
 
         Time Semantics:
-            文件I/O不占数据库事务；沿用MAX_DOCUMENT_BYTES、MAX_SCAN_BYTES/ENTRIES的预算。
-            不重试，无法保证多个文件原子快照；读期间改变保守标过期，前端可提交重新检查。
+            文件I/O不占数据库事务；沿用单文件MAX_DOCUMENT_BYTES预算。
+            不重试，无法保证多个文件原子快照；读期间改变按该文档不可用处理。
         """
         _moment(request.now)
         with session_scope(self.engine, read_only=True) as session:
@@ -351,8 +351,8 @@ class DatasetQueries:
                 for item in _listing.items(index)
                 if any(entry.entry_path == row.path for entry in item.entries)
             )
-        original = _documents.document(self.nav_root, row, "原始路径.json")
-        information = _documents.document(self.nav_root, row, "数据集信息.json")
+        original, manifest = _documents.document(self.nav_root, row, "原始路径.json")
+        information, _ = _documents.document(self.nav_root, row, "数据集信息.json")
         canonical_row = next(
             (entry for entry in index.entries if entry.path == item.canonical_entry_path), None
         )
@@ -361,23 +361,11 @@ class DatasetQueries:
             if canonical_row is None
             else information
             if canonical_row.path == row.path
-            else _documents.document(self.nav_root, canonical_row, "数据集信息.json")
+            else _documents.document(self.nav_root, canonical_row, "数据集信息.json")[0]
         )
-        sources, projection_issues, projection_stable = _documents.project(
-            self.nav_root, row, original.sha256, information.sha256
-        )
-        current, stale = _documents.current_fingerprint(self.nav_root, index, row)
+        sources = _documents.project(row, manifest)
         documents = (original, information) + ((canonical,) if canonical is not None else ())
-        stale = (
-            stale
-            or not projection_stable
-            or any(
-                not _documents.digest_matches(
-                    current, document.entry_path, document.name, document.sha256
-                )
-                for document in documents
-            )
-        )
+        stale = any(not document.usable for document in documents)
         return DatasetDetailResponse(
             collection=collection,
             lineage=lineage,
@@ -395,8 +383,7 @@ class DatasetQueries:
             index_stale=stale,
             indexed_at=item.indexed_at,
             observed_at=_moment(request.now),
-            diagnostics=tuple(issue for document in documents for issue in document.diagnostics)
-            + projection_issues,
+            diagnostics=tuple(issue for document in documents for issue in document.diagnostics),
         )
 
     def subtasks(self, request: QueryAccess, entry_path: str) -> SubtasksDocument:
@@ -409,7 +396,7 @@ class DatasetQueries:
         Returns:
             SubtasksDocument；约14MB文件一次完整读取后返回原字节，最多MAX_DOCUMENT_BYTES。
             不经Pydantic JSON序列化、不包进JSON字符串；未知schema或坏JSON原文仍交查看器。
-            index_stale覆盖本次发送字节的哈希与索引/L12观察不一致，不能使用另一次读取的摘要冒充。
+            sha256只描述本次已读内容；index_stale兼容字段固定False，不额外读取其他文件做比较。
 
         Raises:
             DatasetNotFoundError: 入口未入索引；文件缺失使用InputError，不混同不存在的数据集。
@@ -435,14 +422,10 @@ class DatasetQueries:
             index = _index.load(session)
             row = _documents.selected(index, entry_path)
         content = _documents.subtasks_bytes(self.nav_root, row)
-        parsed = reading.parse_document(_documents.location(row), "子任务.json", content)
-        if parsed.sha256 is None:
-            raise DefectError()
-        current, stale = _documents.current_fingerprint(self.nav_root, index, row)
         return SubtasksDocument(
             content,
-            parsed.sha256,
-            stale or not _documents.digest_matches(current, row.path, "子任务.json", parsed.sha256),
+            hashlib.sha256(content).hexdigest(),
+            False,
             _moment(request.now),
         )
 

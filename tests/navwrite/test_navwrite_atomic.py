@@ -25,6 +25,7 @@ from rdp.jobs.navwrite.atomic import (
     StepDisk,
     apply_plan,
     capture_before_images,
+    capture_write_state,
     observe_step,
     rollback_journal,
 )
@@ -162,8 +163,10 @@ def test_apply_make_dir_and_move_path(tmp_path: Path) -> None:
     assert (nav / "d" / "moved").is_dir()  # 目标已存在时不覆盖
 
 
-def test_apply_remove_path_checks_before_image(tmp_path: Path) -> None:
-    """契约 apply_plan：remove_path 先核对前像，目录必须已空。"""
+def test_apply_remove_path_skips_content_digest_and_requires_empty_directory(
+    tmp_path: Path,
+) -> None:
+    """契约：删除普通文件不复读摘要；链接目标校验与目录必须为空的约束保留。"""
     nav = tmp_path / "nav"
     nav.mkdir()
     (nav / "f.json").write_bytes(b"content\n")
@@ -171,9 +174,9 @@ def test_apply_remove_path_checks_before_image(tmp_path: Path) -> None:
     (nav / "full").mkdir()
     (nav / "full" / "x").write_text("x", encoding="utf-8")
     wrong = RemovePathStep(path="f.json", entry_kind="file", before_file=file_image(b"other\n"))
-    with pytest.raises(ConflictError):
-        apply_plan(nav, plan_for(nav, (wrong,)), JOB, checkpoint=noop)
-    assert (nav / "f.json").exists()
+    apply_plan(nav, plan_for(nav, (wrong,)), JOB, checkpoint=noop)
+    assert not (nav / "f.json").exists()
+    (nav / "f.json").write_bytes(b"content\n")
     wrong_link = RemovePathStep(path="L", entry_kind="symlink", before_target="/别的")
     with pytest.raises(ConflictError):
         apply_plan(nav, plan_for(nav, (wrong_link,)), JOB, checkpoint=noop)
@@ -290,21 +293,179 @@ def test_apply_failure_leaves_only_recognizable_temp_files(
     assert tree_state(nav) == original
 
 
-def test_capture_before_images_conflicts_on_changed_file(tmp_path: Path) -> None:
-    """契约 capture_before_images：文件现在的哈希与计划前像不同时报 ConflictError，一行都没写。"""
+def test_capture_before_images_reads_current_file_and_preserves_new_target_guard(
+    tmp_path: Path,
+) -> None:
+    """契约：保存实际当前前像，不再比较预览摘要；计划新建的文件已存在仍拒绝覆盖。"""
     _paths, nav, plan = _case(tmp_path)
     images = capture_before_images(nav, plan)
     assert images == {1: b'{"v": 1}\n', 2: b'{"v": 2}\n'}
     (nav / "b.json").write_bytes("被改过\n".encode())
     before = tree_state(nav)
-    with pytest.raises(ConflictError):
-        capture_before_images(nav, plan)
+    assert capture_before_images(nav, plan)[2] == "被改过\n".encode()
+    assert tree_state(nav) == before
     (nav / "b.json").write_bytes(b'{"v": 2}\n')
     (nav / "newdir").mkdir()
     (nav / "newdir" / "c.json").write_text("{}", encoding="utf-8")  # 计划要新建的文件已存在
     with pytest.raises(ConflictError):
         capture_before_images(nav, plan)
     assert tree_state(nav) != before  # 只有测试自己的改动，核对本身没有写
+
+
+def test_capture_write_state_rejects_occupied_new_link(tmp_path: Path) -> None:
+    """契约：新建链接预览后被其他链接占名时拒绝执行，不用现场前像重定基线覆盖它。"""
+    nav = tmp_path / "nav"
+    nav.mkdir()
+    plan = plan_for(
+        nav,
+        (SetLinkStep(path="new-link", before_target=None, after_target="/planned-target"),),
+    )
+    prepared, images = capture_write_state(nav, plan)
+    assert prepared == plan and images == {}
+    link = nav / "new-link"
+    link.symlink_to("/other-target")
+    before = tree_state(nav)
+    with pytest.raises(ConflictError):
+        capture_write_state(nav, plan)
+    assert tree_state(nav) == before
+    assert str(link.readlink()) == "/other-target"
+
+
+@pytest.mark.parametrize("occupant", ["empty-directory", "nonempty-directory", "file", "symlink"])
+def test_capture_write_state_rejects_occupied_new_directory(tmp_path: Path, occupant: str) -> None:
+    """契约：新建目录已被任何对象占名时，在落日志前拒绝，避免回滚误删外部空目录。"""
+    nav = tmp_path / "nav"
+    nav.mkdir()
+    path = nav / "newdir"
+    if occupant.endswith("directory"):
+        path.mkdir()
+        if occupant == "nonempty-directory":
+            (path / "external").write_text("保留", encoding="utf-8")
+    elif occupant == "file":
+        path.write_text("保留", encoding="utf-8")
+    else:
+        path.symlink_to("/external-target")
+    plan = plan_for(nav, (MakeDirStep(path="newdir"),))
+    before = tree_state(nav)
+    with pytest.raises(ConflictError):
+        capture_write_state(nav, plan)
+    assert tree_state(nav) == before
+
+
+@pytest.mark.parametrize(
+    ("source", "occupied"),
+    [
+        ("missing", False),
+        ("missing", True),
+        ("wrong-kind", False),
+        ("wrong-kind", True),
+        ("directory", True),
+    ],
+)
+def test_capture_write_state_checks_move_allocation(
+    tmp_path: Path, source: str, occupied: bool
+) -> None:
+    """契约：移动来源须存在且类型匹配，目标须未占用，失败不挪动外部对象。"""
+    nav = tmp_path / "nav"
+    nav.mkdir()
+    if source == "directory":
+        (nav / "source").mkdir()
+    elif source == "wrong-kind":
+        (nav / "source").write_text("外部文件", encoding="utf-8")
+    if occupied:
+        (nav / "target").mkdir()
+        (nav / "target/external").write_text("保留", encoding="utf-8")
+    plan = plan_for(nav, (MovePathStep(path="source", to_path="target", entry_kind="directory"),))
+    before = tree_state(nav)
+    with pytest.raises(ConflictError):
+        capture_write_state(nav, plan)
+    assert tree_state(nav) == before
+
+
+@pytest.mark.parametrize("actual", ["missing", "file", "symlink"])
+def test_capture_write_state_checks_removed_directory_kind(tmp_path: Path, actual: str) -> None:
+    """契约：待删除目录缺失或类型已变化时在落日志前拒绝，不让回滚重建外部删除的目录。"""
+    nav = tmp_path / "nav"
+    nav.mkdir()
+    path = nav / "removed"
+    if actual == "file":
+        path.write_text("保留", encoding="utf-8")
+    elif actual == "symlink":
+        path.symlink_to("/external-target")
+    plan = plan_for(nav, (RemovePathStep(path="removed", entry_kind="directory"),))
+    before = tree_state(nav)
+    with pytest.raises(ConflictError):
+        capture_write_state(nav, plan)
+    assert tree_state(nav) == before
+
+
+def test_capture_write_state_allows_planned_parent_and_chained_moves(tmp_path: Path) -> None:
+    """契约：只检查分配结构，允许前序建父目录及链式改名，失败恢复仍能退回初始目录内容。"""
+    paths = state_paths(PlatformConfig(state_dir=tmp_path / "state"), ())
+    initialize_state(paths)
+    nav = tmp_path / "nav"
+    (nav / "source").mkdir(parents=True)
+    (nav / "source/external").write_text("保留", encoding="utf-8")
+    plan = plan_for(
+        nav,
+        (
+            MakeDirStep(path="new-parent"),
+            MovePathStep(path="source", to_path="new-parent/moved", entry_kind="directory"),
+            MovePathStep(
+                path="new-parent/moved", to_path="new-parent/final", entry_kind="directory"
+            ),
+        ),
+    )
+    before = tree_state(nav)
+    prepared, images = capture_write_state(nav, plan)
+    assert prepared == plan and images == {}
+    journal = write_journal(paths, prepared, images, JOB, NOW)
+    apply_plan(nav, prepared, JOB, checkpoint=noop)
+    assert (nav / "new-parent/final/external").read_text(encoding="utf-8") == "保留"
+    outcome = rollback_journal(nav, journal_directory(paths, JOB), journal, checkpoint=noop)
+    assert outcome.mismatches == () and outcome.failed_steps == ()
+    assert tree_state(nav) == before
+
+
+def test_capture_write_state_checks_allocation_inside_moved_directory(tmp_path: Path) -> None:
+    """契约：移动整个目录不会让它已有的子目录变成可新建的空路径。"""
+    nav = tmp_path / "nav"
+    (nav / "source/taken").mkdir(parents=True)
+    plan = plan_for(
+        nav,
+        (
+            MovePathStep(path="source", to_path="moved", entry_kind="directory"),
+            MakeDirStep(path="moved/taken"),
+        ),
+    )
+    before = tree_state(nav)
+    with pytest.raises(ConflictError):
+        capture_write_state(nav, plan)
+    assert tree_state(nav) == before
+
+
+def test_capture_write_state_allows_moving_previous_directory_child(tmp_path: Path) -> None:
+    """契约：前序移动后的真实子目录仍可继续改名，结构前置检查不读取或丢失目录内容。"""
+    paths = state_paths(PlatformConfig(state_dir=tmp_path / "state"), ())
+    initialize_state(paths)
+    nav = tmp_path / "nav"
+    (nav / "source/child").mkdir(parents=True)
+    (nav / "source/child/external").write_text("保留", encoding="utf-8")
+    plan = plan_for(
+        nav,
+        (
+            MovePathStep(path="source", to_path="moved", entry_kind="directory"),
+            MovePathStep(path="moved/child", to_path="final", entry_kind="directory"),
+        ),
+    )
+    before = tree_state(nav)
+    prepared, images = capture_write_state(nav, plan)
+    journal = write_journal(paths, prepared, images, JOB, NOW)
+    apply_plan(nav, prepared, JOB, checkpoint=noop)
+    assert (nav / "final/external").read_text(encoding="utf-8") == "保留"
+    outcome = rollback_journal(nav, journal_directory(paths, JOB), journal, checkpoint=noop)
+    assert outcome.mismatches == () and outcome.failed_steps == ()
+    assert tree_state(nav) == before
 
 
 def test_observe_step_classifies_before_after_neither(tmp_path: Path) -> None:

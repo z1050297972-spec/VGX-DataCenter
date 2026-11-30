@@ -1,7 +1,7 @@
-"""预览状态的记录与核对（领域层，M1-07，ADR 0009 L12）。
+"""预览位置记录与写入分配检查（领域层）。
 
-建立在第 01 张的数据集状态指纹上：不另造一套哈希。预览（只读作业）调用 capture，
-写入作业拿到写锁之后、写之前调用 verify。只读导航层，不访问存储根。
+历史状态模型继续兼容已保存的预览，但不再计算或核验逐文件内容指纹。
+写锁内只检查导航根、路径边界和新增数据集的分配冲突；不访问存储根。
 """
 
 import os
@@ -10,11 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rdp.infra.diagnostics import InputError
-from rdp.jobs.datasets.fingerprint import (
-    DatasetFingerprint,
-    EntryFingerprint,
-    fingerprint_dataset,
-)
+from rdp.jobs.datasets import _fingerprints
+from rdp.jobs.datasets.fingerprint import DatasetFingerprint
 from rdp.jobs.navwrite.allocation import scan_max_dataset_number
 from rdp.jobs.navwrite.errors import nav_conflict_error, nav_input_error
 from rdp.jobs.navwrite.models import NewDatasetState, PreviewState
@@ -31,12 +28,10 @@ class StateDifference:
     Attributes:
         dataset_id: 所属数据集；新增数据集的"目的目录""最大编号"差异为 None。
         entry_path: 相对 nav_root 的入口路径；与入口无关的差异为 None。
-        kind: 差异种类：json_changed（某份 JSON 的哈希变了）、names_changed（条目名清单变了）、
-            link_changed（某条链接的 readlink 变了）、entry_missing_or_new（入口被删除或新增）、
-            unverifiable（现状无法确认，不能证明没变）、destination_exists（新增的目的目录已出现）、
+        kind: 差异种类：unverifiable（无法确认编号分配）、destination_exists（新增的目的目录已出现）、
             max_number_changed（最大编号变了）、nav_root_changed（导航根与预览所用不同，整体视为差异）。
         name: 具体的文件名或链接名，没有则为 None。
-        expected: 预览时的值（哈希前 12 位、readlink 或描述），非空。
+        expected: 预览时的分配值或路径描述，非空。
         actual: 现在的值，非空。
     """
 
@@ -55,21 +50,20 @@ def capture_preview_state(
     *,
     checkpoint: Callable[[], None],
 ) -> PreviewState:
-    """记下受影响数据集的预览状态（L12），供之后核对。
+    """记下受影响数据集的入口位置及新增数据集的分配状态。
 
     Args:
         nav_root: 导航层根目录绝对路径，不是软链接。
         dataset_ids: 受影响的永久编号，不重复；新增数据集时为空元组。
         new_destination: 新增数据集预计的按任务入口（相对 nav_root）；其余操作为 None。
-        checkpoint: 必填的有界检查点，每份文件、每个读块之间调用。
+        checkpoint: 必填的有界检查点，每个入口观察之间调用。
 
     Returns:
-        PreviewState：每个数据集的 fingerprint_dataset 结果（含来源.json 的哈希，不论存在与否都占一项）；
+        PreviewState：兼容历史模型的轻量入口位置记录，不含逐文件摘要；
         新增数据集另含"目的目录是否不存在"和 scan_max_dataset_number 的值。
-        任何一个数据集的指纹 verifiable=False 时仍原样返回，由调用方（预览作业）拒绝生成预览。
 
     Raises:
-        InputError: dataset_id 不合约、扫描超过 MAX_SCAN_BYTES/ENTRIES，或某个编号在导航层里找不到入口。
+        InputError: dataset_id 不合约、入口数越界，或某个编号在导航层里找不到入口。
         ExternalError: 导航根或视图无法枚举。
         JobCancelledError: checkpoint 检出人为取消（预览作业不持写锁，可立即响应）。
         WorkerStoppingError: checkpoint 检出 worker 停止。
@@ -78,14 +72,13 @@ def capture_preview_state(
         无（只读导航层，不访问链接目标）。
 
     Time Semantics:
-        预览作业内调用，不持有导航层写锁；各数据集的指纹不是同一时刻的原子快照，这没关系，
-        因为执行前会在写锁下重算并比对（ADR 0005）。不读墙钟。
+        预览作业内调用，不持有导航层写锁；入口观察不是原子快照，执行前不重算内容。不读墙钟。
     """
     fingerprints: list[DatasetFingerprint] = []
+    # 多输入血缘和批量编辑共用一次身份关联，避免每个编号重新读取全导航信息文件。
+    observed = _fingerprints.collect(nav_root, checkpoint) if dataset_ids else {}
     for dataset_id in sorted(dataset_ids):
-        fingerprint = fingerprint_dataset(
-            nav_root, dataset_id, known_entry_paths=(), checkpoint=checkpoint
-        )
+        fingerprint = _fingerprints.select(nav_root, dataset_id, (), observed, checkpoint)
         if not fingerprint.entries or all(
             entry.state.value == "missing" for entry in fingerprint.entries
         ):
@@ -109,7 +102,7 @@ def capture_preview_state(
 def diff_preview_state(
     nav_root: Path, expected: PreviewState, *, checkpoint: Callable[[], None]
 ) -> tuple[StateDifference, ...]:
-    """重新采集现状，与预览状态逐项比对，列出全部差异。
+    """检查导航根和新增分配冲突，不再重读已有数据集核验内容。
 
     Args:
         nav_root: 导航层根目录绝对路径；必须等于 expected.nav_root，否则整体视为差异。
@@ -117,12 +110,11 @@ def diff_preview_state(
         checkpoint: 必填的有界检查点；写锁内由框架延后控制异常。
 
     Returns:
-        差异元组，按 dataset_id、入口路径、种类升序；为空表示每项都与预览时相同。
-        任一方 verifiable=False 时，该数据集产生一条 unverifiable 差异，两个不可验证的值不算"没变"。
+        分配差异元组，按入口路径和种类升序；为空表示允许按已确认计划写入。
 
     Raises:
         InputError: expected 里的路径逃逸 nav_root。
-        ExternalError: 导航根或视图无法枚举，无法确定现状。
+        ExternalError: 新增分配所需的导航视图无法枚举。
         JobCancelledError: 非保护段的 checkpoint 检出人为取消。
         WorkerStoppingError: 非保护段的 checkpoint 检出 worker 停止。
 
@@ -138,18 +130,20 @@ def diff_preview_state(
         )
     differences: list[StateDifference] = []
     for before in expected.datasets:
-        known = tuple(entry.path for entry in before.entries)
-        for path in known:
+        for entry in before.entries:
+            checkpoint()
+            path = entry.path
             if ".." in Path(path).parts or Path(path).is_absolute():
                 problem = nav_input_error(
                     _RULE, "预览状态里的路径逃逸导航根", objects=(("path", path),)
                 )
                 raise problem
-        after = fingerprint_dataset(
-            nav_root, before.dataset_id, known_entry_paths=known, checkpoint=checkpoint
-        )
-        differences.extend(_diff_dataset(before, after))
     if expected.new_dataset is not None:
+        destination = Path(expected.new_dataset.destination_path)
+        if destination.is_absolute() or ".." in destination.parts:
+            problem = nav_input_error(_RULE, "预览目的路径逃逸导航根")
+            raise problem
+        checkpoint()
         differences.extend(_diff_new_dataset(nav_root, expected.new_dataset))
     return tuple(
         sorted(
@@ -162,7 +156,7 @@ def diff_preview_state(
 def verify_preview_state(
     nav_root: Path, expected: PreviewState, *, checkpoint: Callable[[], None]
 ) -> None:
-    """核对预览状态仍然成立，不成立就以冲突失败，什么都不写。
+    """在写入前检查路径与新增分配冲突，不逐文件核验预览内容。
 
     Args:
         nav_root: 导航层根目录绝对路径。
@@ -173,7 +167,7 @@ def verify_preview_state(
         无；通过即表示 diff_preview_state 为空。
 
     Raises:
-        ConflictError: 存在任何差异。诊断列出差异（数据集、入口、文件或链接、预期与实际），
+        ConflictError: 导航根或新增分配发生冲突。诊断列出预期与实际，
             后果写"一行都没写"，下一步写"重新预览后再提交"。
         ExternalError: 同 diff_preview_state。
         JobCancelledError: 非保护段的 checkpoint 检出人为取消。
@@ -200,105 +194,11 @@ def verify_preview_state(
     )
     problem = nav_conflict_error(
         _RULE,
-        f"预览之后导航层有 {len(differences)} 处变化",
-        expected="与预览时记下的状态完全相同",
+        f"预览之后导航层有 {len(differences)} 处分配冲突",
+        expected="导航根一致且新增分配仍可用",
         objects=objects,
     )
     raise problem
-
-
-def _short(value: str | None) -> str:
-    """哈希只列前 12 位，其余原样；None 写"不存在"。"""
-    if value is None:
-        return "不存在"
-    return value[:12] if len(value) == 64 else value
-
-
-def _diff_dataset(before: DatasetFingerprint, after: DatasetFingerprint) -> list[StateDifference]:
-    """比较同一个数据集的两次指纹；任一方不可验证就不能证明没变。"""
-    dataset_id = before.dataset_id
-    if not before.verifiable or not after.verifiable:
-        return [
-            StateDifference(
-                dataset_id,
-                None,
-                "unverifiable",
-                None,
-                "可验证" if before.verifiable else "不可验证",
-                "可验证" if after.verifiable else "不可验证",
-            )
-        ]
-    old = {entry.path: entry for entry in before.entries}
-    new = {entry.path: entry for entry in after.entries}
-    result: list[StateDifference] = []
-    for path in sorted(old.keys() | new.keys()):
-        first, second = old.get(path), new.get(path)
-        present_before = first is not None and first.state.value == "present"
-        present_after = second is not None and second.state.value == "present"
-        if present_before != present_after or first is None or second is None:
-            result.append(
-                StateDifference(
-                    dataset_id,
-                    path,
-                    "entry_missing_or_new",
-                    None,
-                    "入口存在" if present_before else "入口不存在",
-                    "入口存在" if present_after else "入口不存在",
-                )
-            )
-        elif present_before:
-            result.extend(_diff_entry(dataset_id, first, second))
-    return result
-
-
-def _diff_entry(
-    dataset_id: str | None, first: EntryFingerprint, second: EntryFingerprint
-) -> list[StateDifference]:
-    """同一个入口前后的条目名、JSON 哈希、链接目标差异。"""
-    result: list[StateDifference] = []
-    if first.names != second.names:
-        added = sorted(set(second.names) - set(first.names))
-        removed = sorted(set(first.names) - set(second.names))
-        result.append(
-            StateDifference(
-                dataset_id,
-                first.path,
-                "names_changed",
-                None,
-                "缺 " + "、".join(added) if added else f"共 {len(first.names)} 项",
-                "多 " + "、".join(removed) if removed else f"共 {len(second.names)} 项",
-            )
-        )
-    old_json = {item.name: item for item in first.json_files}
-    new_json = {item.name: item for item in second.json_files}
-    for name in sorted(old_json.keys() | new_json.keys()):
-        left, right = old_json.get(name), new_json.get(name)
-        if left != right:
-            result.append(
-                StateDifference(
-                    dataset_id,
-                    first.path,
-                    "json_changed",
-                    name,
-                    f"{left.state.value} {_short(left.sha256)}" if left else "无记录",
-                    f"{right.state.value} {_short(right.sha256)}" if right else "无记录",
-                )
-            )
-    old_links = {item.name: item.target for item in first.links}
-    new_links = {item.name: item.target for item in second.links}
-    for name in sorted(old_links.keys() | new_links.keys()):
-        if (name in old_links) != (name in new_links) or old_links.get(name) != new_links.get(name):
-            result.append(
-                StateDifference(
-                    dataset_id,
-                    first.path,
-                    "link_changed",
-                    name,
-                    _short(old_links.get(name)),
-                    _short(new_links.get(name)),
-                )
-            )
-    return result
 
 
 def _diff_new_dataset(nav_root: Path, expected: NewDatasetState) -> list[StateDifference]:

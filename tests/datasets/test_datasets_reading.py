@@ -24,6 +24,7 @@ def test_missing_schema() -> None:
     assert result.schema_version == 1
     assert result.payload == {"dataset_id": "dataset-1"}
     assert result.findings == ()
+    assert result.sha256 is None
 
 
 def test_omitted_version(fake_nav: FakeNavigation) -> None:
@@ -184,7 +185,7 @@ def test_no_target_access(fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPa
 
 
 def test_read_budgets(fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch) -> None:
-    """读取契约：单文件超32MiB记该文件不可用，整次超128MiB或入口/目录项超限时拒绝发布部分全量。"""
+    """读取契约：单文件超32MiB记该文件不可用，入口/目录项超限时拒绝发布部分全量。"""
     loc = location(fake_nav)
     monkeypatch.setattr(catalog, "MAX_DOCUMENT_BYTES", 1)
     assert read_entry(fake_nav.nav_root, loc, checkpoint=checkpoint).documents[0].payload is None
@@ -200,3 +201,49 @@ def test_empty_version_directories(fake_nav: FakeNavigation) -> None:
     assert sum(item.view.value == "task" for item in catalog.entries) == 5
     assert {item.format for item in catalog.entries} == {None, "lerobot", "mcap", "archives"}
     assert all(item.version not in {"2.0", "2.1"} for item in catalog.entries)
+
+
+def test_raw_documents_share_single_read(
+    fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """调用方显式索取原字节时与解析复用同一次读取，三个文件分别只打开一次。"""
+    from collections import Counter
+
+    loc = location(fake_nav)
+    expected = {
+        name: (fake_nav.nav_root / loc.path / name).read_bytes()
+        for name in catalog.REQUIRED_DOCUMENTS
+    }
+    original = os.open
+    opened: Counter[str] = Counter()
+
+    def counted(path: Any, *args: Any, **kwargs: Any) -> int:
+        if isinstance(path, str) and path in catalog.REQUIRED_DOCUMENTS:
+            opened[path] += 1
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", counted)
+    raw: dict[str, bytes] = {}
+    result = read_entry(fake_nav.nav_root, loc, checkpoint=checkpoint, raw_documents=raw)
+    assert raw == expected
+    assert opened == dict.fromkeys(catalog.REQUIRED_DOCUMENTS, 1)
+    assert all(document.payload is not None for document in result.documents)
+
+
+def test_raw_documents_retain_parse_errors_and_drop_unreadable(fake_nav: FakeNavigation) -> None:
+    """原字节仅代表读取成功；坏JSON仍保留，打不开的文件清除调用方旧缓存。"""
+    loc = location(fake_nav)
+    entry = fake_nav.nav_root / loc.path
+    (entry / "子任务.json").write_bytes(b"{")
+    (entry / "原始路径.json").unlink()
+    (entry / "原始路径.json").symlink_to("missing")
+    raw: dict[str, bytes] = {name: b"stale" for name in catalog.REQUIRED_DOCUMENTS}
+    raw["unrelated"] = b"keep"
+
+    result = read_entry(fake_nav.nav_root, loc, checkpoint=checkpoint, raw_documents=raw)
+
+    assert "原始路径.json" not in raw
+    assert raw["子任务.json"] == b"{"
+    assert raw["数据集信息.json"] == (entry / "数据集信息.json").read_bytes()
+    assert raw["unrelated"] == b"keep"
+    assert result.documents[0].payload is None and result.documents[2].payload is None

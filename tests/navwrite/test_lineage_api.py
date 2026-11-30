@@ -296,10 +296,8 @@ def test_missing_provenance_is_created_with_null_note(
         assert json.loads(path.read_bytes())["lineage"] == []
 
 
-def test_changed_provenance_aborts_confirmed_write(
-    tmp_path: Path, fake_nav: FakeNavigation
-) -> None:
-    """预览后来源变化由通用流水线持锁拒绝，保留外部新内容，不覆写或追加关系。"""
+def test_changed_provenance_is_not_a_content_gate(tmp_path: Path, fake_nav: FakeNavigation) -> None:
+    """契约：预览后来源改变不再做摘要门禁，变更记录保存实际被覆盖的前像。"""
     path = _seed(fake_nav)
     with browser_case(tmp_path / "state", fake_nav) as case:
         preview = _preview(
@@ -310,16 +308,19 @@ def test_changed_provenance_aborts_confirmed_write(
         payload = load_navigation_json(path.read_bytes())
         payload["collection_task_id"] = "外部修改"
         path.write_bytes(dump_navigation_json(payload))
-        before = tree_state(fake_nav.nav_root)
+        actual_before = path.read_bytes()
         response = case.client.post(
             "/api/jobs",
             json={"type_name": "nav_write_apply", "parameters": {"preview_job_id": preview}},
         )
         assert response.status_code == 201, response.text
         result = run_submitted(case, fake_nav, int(response.json()["job_id"]))
-        assert result.summary is not None and result.summary.aborted
-        assert any(item.rule == "NAV_PREVIEW_STATE" for item in result.diagnostics)
-        assert tree_state(fake_nav.nav_root) == before
+        assert result.summary is not None and not result.summary.aborted, result.diagnostics
+        from rdp.jobs.navwrite.changes import read_change_record
+
+        change = read_change_record(case.app.state.job_paths, result.job_id)
+        step = next(item for item in change.steps if item.path == "按任务/libero_10/来源.json")
+        assert step.before.content == actual_before.decode()
 
 
 def test_multiple_sources_keep_upstream_inputs_but_one_downstream_record(

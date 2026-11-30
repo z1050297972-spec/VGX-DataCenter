@@ -1,6 +1,5 @@
 """血缘编辑的只读边界；索引定位规范入口，沿用受限文件读取，不访问数据链接目标。"""
 
-import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,11 +8,10 @@ from sqlalchemy import Engine
 
 from rdp.infra.db.connection import session_scope
 from rdp.jobs.dataset_browser import _scope
-from rdp.jobs.datasets import _io
 from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.datasets.types import JsonObject, ProvenanceState
 from rdp.jobs.errors import JobInputError
-from rdp.jobs.navwrite.errors import nav_conflict_error, nav_external_error, nav_input_error
+from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.jsonio import load_navigation_json
 from rdp.jobs.navwrite.lineage_parameters import LineageParameters
 from rdp.jobs.navwrite.provenance import ProvenanceDocument, new_provenance, read_provenance
@@ -72,13 +70,9 @@ def read(
         }
     else:
         document = observed.document
-        try:
-            with _io.directory(nav_root / entry) as descriptor:
-                raw = _io.read_file(descriptor, "来源.json", checkpoint)
-        except OSError as error:
-            raise nav_external_error("NAV_LINEAGE", "读取来源文件前像失败") from error
-        if hashlib.sha256(raw).hexdigest() != observed.sha256:
-            raise nav_conflict_error("NAV_LINEAGE", "读取期间来源文件发生变化")
+        raw = observed.raw
+        if raw is None:
+            raise nav_input_error("NAV_LINEAGE", "来源文件缺少可用原文")
         payload = load_navigation_json(raw)
     if (document.dataset_id, document.dataset_name) != (parameters.dataset_id, name):
         raise nav_input_error("NAV_LINEAGE", "来源文件身份与规范入口不一致")

@@ -61,10 +61,10 @@ def test_realpath_preserves_symlink_parent_semantics(
         )
 
 
-def test_unverified_placeholder_discards_storage_findings(
+def test_publishes_storage_observations_without_content_recheck(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
-    """L12契约：首次扫描期间入口变化，只建占位，不发布旧快照的第二段发现。"""
+    """首次扫描期间JSON无关字段变化，不按内容指纹丢弃同次存储观察及诊断。"""
     from rdp.jobs.datasets.rescan import publish_scan, scan_navigation, scan_storage
     from rdp.jobs.execution import ExecutionContext
 
@@ -83,7 +83,7 @@ def test_unverified_placeholder_discards_storage_findings(
             storage = scan_storage(navigation, case.scanning, checkpoint=lambda: None)
             edit_json(source, lambda data: data.update(notes=["changed"]))
             result = publish_scan(context, case.scanning, navigation, storage)
-            assert result.skipped_dataset_count == 1
+            assert result.skipped_dataset_count == 0
 
         record = case.run(execute=execute)
         assert record.summary is not None and not record.summary.aborted
@@ -95,7 +95,7 @@ def test_unverified_placeholder_discards_storage_findings(
                         FindingRow.rule == "SOURCE_MISSING",
                     )
                 )
-                is None
+                is not None
             )
 
 

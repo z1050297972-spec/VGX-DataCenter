@@ -1246,7 +1246,7 @@ export interface paths {
         };
         /**
          * Get Dataset Detail
-         * @description 读取所选入口原文及规范信息，独立返回推导值和索引过期标记。
+         * @description 读取所选入口原文及规范信息，返回推导值和当前文档可用性。
          *
          *     Args:
          *         context: 当前账号、服务端UTC时刻及受限导航读取服务。
@@ -1257,22 +1257,24 @@ export interface paths {
          *         子任务仅提供subtasks_entry_path，未知身份入口同样可按位置查看；
          *         provenance 返回规范入口血缘文件状态；数据来源取信息文件顶层。
          *         collection 返回采集索引和当前登记名称，未知编号保留并标 missing。
+         *         index_stale只标本次原始路径或信息文档不可用，不通过历史内容摘要核验索引。
          *
          *     Raises:
          *         DatasetNotFoundError: 入口不在索引，404。
          *         DatasetQueryError: 路径穿越或参数非法，422。
          *         AuthenticationError: 会话失效，401。
          *         PasswordChangeRequiredError: 须改密，403。
-         *         InputError: 索引损坏或整体导航预算超限，400。
+         *         InputError: 索引损坏或数据块路径违反读取契约，400。
          *         ConflictError: 索引查询锁超时，409。
-         *         ExternalError: 数据库或导航根整体不可读，502；单文件失败以诊断局部返回。
+         *         ExternalError: 数据库不可读，502；单文件失败以诊断局部返回。
          *         DefectError: 推导或响应字段错误，500。
          *
          *     Side Effects:
-         *         只读导航普通文件和链接自身；不跟随存储目标，不修改索引，不隐藏坏JSON原文。
+         *         只读所选入口及规范信息，数据块复用同次原文；不枚举其他入口、不读子任务或存储目标。
+         *         不修改索引，不隐藏坏JSON原文。
          *
          *     Time Semantics:
-         *         SQL完成后再读文件；L12比较使用内容指纹，不用mtime，漂移时保守标过期。
+         *         SQL完成后再读文件；单文件读期间改变按不可用处理，不承诺多个文件的原子快照。
          */
         get: operations["get_dataset_detail"];
         put?: never;
@@ -1587,7 +1589,7 @@ export interface paths {
          *
          *     Returns:
          *         200 text/plain; charset=utf-8，原始字节、不做JSON编码；Content-Length为原字节数。
-         *         X-Index-Stale是true/false，X-Document-SHA256对应发送内容，X-Observed-At为UTC；
+         *         X-Index-Stale兼容字段固定false，X-Document-SHA256只描述发送内容，X-Observed-At为UTC；
          *         Cache-Control=no-store，X-Content-Type-Options=nosniff。失败仍是application/problem+json。
          *
          *     Raises:
@@ -4764,7 +4766,7 @@ export interface components {
             entry: components["schemas"]["EntrySummary"];
             /**
              * Index Stale
-             * @description 本次L12指纹不同或任一不可验证即true，不比较mtime新旧
+             * @description 本次读取的原始路径或信息文档不可用时为true；不比较历史指纹，不保证索引同步
              */
             index_stale: boolean;
             /**
@@ -5589,14 +5591,14 @@ export interface components {
          *
          *     Attributes:
          *         document: 三份基础 JSON 之一；数据来源属于信息顶层字段。
-         *         expected_sha256: 表单读取的原字节摘要，防止预览覆盖填表期间的改动。
+         *         expected_sha256: 旧表单摘要的兼容字段，可省略，不再作为内容核验门禁。
          *         path: 字段路径，最多三层；不接受文件系统路径。
          *         value: 采集信息对象或 null、新文本、字符串数组或正整数 FPS；文本空值表示清空，不表示删除键。
          */
         FieldEdit: {
             document: components["schemas"]["EditableDocument"];
             /** Expected Sha256 */
-            expected_sha256: string;
+            expected_sha256?: string | null;
             path: components["schemas"]["FieldPath-Input"];
             value: components["schemas"]["FieldValue"];
         };
@@ -6554,7 +6556,10 @@ export interface components {
              * @enum {string}
              */
             name: "原始路径.json" | "数据集信息.json";
-            /** Sha256 */
+            /**
+             * Sha256
+             * @description 仅描述本次响应原文的内容摘要，不参与索引或入库核验
+             */
             sha256: string | null;
             /**
              * Usable

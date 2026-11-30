@@ -1,4 +1,4 @@
-"""同步扫描适配（领域层，M1-06）；复用两段采集、指纹和发布计划，不建立第二套扫描规则。
+"""同步扫描适配（领域层，M1-06）；复用两段采集和发布计划，不建立第二套扫描规则。
 
 运维进程已独占worker锁，无并发导航写者；不伪造作业编号、队列提交人或作业进度。
 标准库时钟与现有扫描实现足够，不引入依赖；具体事务及审计由入口组合。
@@ -8,7 +8,7 @@ from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from rdp.infra.timeutil import ensure_utc
-from rdp.jobs.datasets import _fingerprints, _stage
+from rdp.jobs.datasets import _stage
 from rdp.jobs.datasets.index import plan_index_replacement
 from rdp.jobs.datasets.models import DatasetRow, DatasetScanRow, EntryRow, FindingRow
 from rdp.jobs.datasets.rescan import RescanDependencies, scan_storage
@@ -41,14 +41,14 @@ def clear_index(session: Session) -> None:
 
 
 def plan_rebuild(dependencies: RescanDependencies, *, clock: JobClock) -> IndexReplacement:
-    """在独占运维窗口采集两段全量扫描并生成复核后的发布计划。
+    """在独占运维窗口采集两段全量扫描并生成发布计划。
 
     Args:
         dependencies: 受管引擎、绝对导航根、登记根和必备存储检查器。
         clock: UTC墙钟和单调秒时钟，不使用文件mtime作为扫描时刻。
 
     Returns:
-        两段扫描及末次指纹核对形成的完整计划，job_id为None，基线恒为空，不复用旧索引或大小。
+        两段扫描形成的完整计划，job_id为None，基线恒为空，不复用旧索引或大小。
 
     Raises:
         InputError: 导航输入损坏、超过现有扫描预算。
@@ -61,7 +61,7 @@ def plan_rebuild(dependencies: RescanDependencies, *, clock: JobClock) -> IndexR
     Time Semantics:
         调用方必须持续持有worker单实例锁直至发布结束；本进程同步执行，没有并发写者。
         第一段用单调秒测时；第二段逐根沿用access_timeout_s，无重试。
-        返回后应立即发布，手工改文件只能用末次指纹尽力发现。
+        返回后应立即发布，不再重复读取导航文件。
     """
     from rdp.infra.diagnostics import DefectError
 
@@ -69,7 +69,7 @@ def plan_rebuild(dependencies: RescanDependencies, *, clock: JobClock) -> IndexR
         raise DefectError()
     started_at = ensure_utc(clock.now())
     started = clock.monotonic()
-    # 重建不复用旧索引；空基线使损坏指纹不参与扫描，旧行留到发布事务才清空。
+    # 重建不复用旧索引；空基线只采用当前导航观察，旧行留到发布事务才清空。
     datasets, findings = _stage.observe(dependencies.nav_root, None, (), _checkpoint)
     elapsed_s = max(0.0, clock.monotonic() - started)
     navigation = NavigationScan(
@@ -84,17 +84,7 @@ def plan_rebuild(dependencies: RescanDependencies, *, clock: JobClock) -> IndexR
         elapsed_s,
     )
     storage = scan_storage(navigation, dependencies, checkpoint=_checkpoint)
-    observed = _fingerprints.collect(dependencies.nav_root, _checkpoint)
-    current = tuple(
-        _fingerprints.select(
-            dependencies.nav_root,
-            item.dataset_id,
-            tuple(entry.path for entry in item.fingerprint.entries),
-            observed,
-            _checkpoint,
-        )
-        for item in navigation.datasets
-    )
+    current = tuple(item.fingerprint for item in navigation.datasets)
     return plan_index_replacement(navigation, storage, current, committed_at=clock.now())
 
 

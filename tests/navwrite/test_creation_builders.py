@@ -437,12 +437,7 @@ def test_preview_captures_complete_state(tmp_path: Path, fake_nav: FakeNavigatio
         fingerprint = build.plan.state.datasets[0]
         assert fingerprint.verifiable and len(fingerprint.entries) == 2
         for entry in fingerprint.entries:
-            assert {item.name for item in entry.json_files} >= {
-                "原始路径.json",
-                "子任务.json",
-                "数据集信息.json",
-                "来源.json",
-            }
+            assert entry.json_files == ()
             assert entry.names and entry.links
         new = build_dataset_preview(h.case.scanning, new_parameters(h), stamp(), checkpoint=noop)
         assert new.plan.state.datasets == () and new.plan.state.new_dataset is not None
@@ -452,12 +447,13 @@ def test_preview_captures_complete_state(tmp_path: Path, fake_nav: FakeNavigatio
         )
 
 
-def test_builder_reads_consistent_preimages(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证契约：契约：构造中 JSON/链接变化不得把旧正文和新指纹拼成计划，返回冲突或不可验证。"""
+def test_builder_does_not_recheck_content_fingerprints(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """契约：构造计划只读取所需前像，不再为观察时的内容摘要重复核验。"""
     import json
     from dataclasses import replace
 
-    from rdp.infra.diagnostics import ConflictError
     from rdp.jobs.navwrite.create_builders import build_link_preview
     from tests.navwrite.creation_support import creation_case, link_parameters
     from tests.navwrite.navwrite_support import (
@@ -482,8 +478,8 @@ def test_builder_reads_consistent_preimages(tmp_path: Path, fake_nav: FakeNaviga
                 checker, mounts=replace(checker.mounts, read_mountinfo=concurrent_change)
             ),
         )
-        with pytest.raises(ConflictError):
-            build_link_preview(deps, link_parameters(h), checkpoint=noop)
+        build = build_link_preview(deps, link_parameters(h), checkpoint=noop)
+        assert build.plan.steps
         assert not (h.nav / "按任务/EgoProDemo/新增链接").exists()
 
 

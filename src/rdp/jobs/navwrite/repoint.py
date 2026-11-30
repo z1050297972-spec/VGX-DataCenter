@@ -1,6 +1,6 @@
 """改指向的只读 worker 预览构造（M1-09、L8/L17-L19）。
 
-复用导航安全读取、JSON 编码、格式副本生成与状态指纹；只产出底座计划，不自行写入。
+复用导航安全读取、JSON 编码、格式副本生成与入口位置记录；只产出底座计划，不自行写入。
 前缀替换是本票的业务规则，标准库 re 负责匹配；不读取来源文件正文或改 source_id。
 """
 
@@ -69,7 +69,7 @@ def build_repoint_preview(
 
     Time Semantics:
         不持写锁、不读墙钟；存储检查使用登记的访问超时。
-        指纹反映预览时刻，nav_write_apply 在写锁内核对同一计划，变化则一行不写。
+        入口位置反映预览时刻，nav_write_apply 在写锁内执行同一计划，不重复核验内容。
     """
     return _Planning(dependencies, parameters, checkpoint).build()
 
@@ -80,7 +80,7 @@ class _Planning:
     def __init__(
         self, deps: RescanDependencies, params: RepointParameters, checkpoint: Callable[[], None]
     ) -> None:
-        """先捕获指纹，再把所有读取前像与它对齐。"""
+        """先记录入口位置，再读取计划所需正文。"""
         self.deps, self.params, self.checkpoint = deps, params, checkpoint
         self.state = capture_preview_state(
             deps.nav_root, (params.dataset_id,), None, checkpoint=checkpoint
@@ -101,7 +101,7 @@ class _Planning:
         self.omissions: list[PreviewNotice] = []
 
     def build(self) -> PreviewBuild:
-        """先替换规范正文，再生成全部格式入口；完成存储校验后复核指纹。"""
+        """先替换规范正文，再生成全部格式入口；完成存储检查后核对路径与分配。"""
         updated = [(self._updated(original), raw) for original, raw in self.snapshots]
         canonical = next(item for item, _ in updated if item.location.view is View.TASK)
         # L8 规定规范副本必须先写，格式入口才可按它重建。
@@ -212,7 +212,7 @@ class _Planning:
                 CheckNote(
                     name="导航状态及替换路径",
                     scope=CheckScope.FULL,
-                    detail="全部入口 L12 指纹；旧位置存在的每个引用及实际链接的新位置均已核对",
+                    detail="检查旧位置引用及实际链接的新位置，不核验导航文件摘要",
                 ),
                 CheckNote(
                     name="索引与大小",

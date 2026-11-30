@@ -45,7 +45,7 @@ def test_repoint_apply_through_http(tmp_path: Path, fake_nav: FakeNavigation) ->
 def test_queue_requires_explicit_ids_then_confirms(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
-    """验证创建同款 409/201：新排队同数据集写作业逐项确认，重复编号拒绝，已确认不绕过 L12。"""
+    """契约：同数据集排队确认保留；确认后不再用内容指纹阻断同一目标计划。"""
     with creation_api_case(tmp_path, fake_nav) as (api, deps):
         old = deps.rescan.roots[1].path
         new = deps.rescan.roots[0].path / "mirror"
@@ -79,10 +79,8 @@ def test_queue_requires_explicit_ids_then_confirms(
         run_queued(api, deps, queued)
         before = tree_state(fake_nav.nav_root)
         stale = run_queued(api, deps, confirmed.json()["job_id"])
-        assert stale.summary is not None and stale.summary.aborted
+        assert stale.summary is not None and not stale.summary.aborted, stale.diagnostics
         assert tree_state(fake_nav.nav_root) == before
-        diagnostics = api.client.get(f"/api/jobs/{stale.job_id}").text
-        assert "NAV_PREVIEW_STATE" in diagnostics and "原始路径.json" in diagnostics
 
 
 def test_preview_rejects_plan_dataset_tampering(tmp_path: Path, fake_nav: FakeNavigation) -> None:

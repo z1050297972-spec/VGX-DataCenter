@@ -6,6 +6,10 @@ from pathlib import Path
 from rdp.jobs.datasets.fingerprint import DatasetFingerprint
 
 
+class IndexGenerationChangedError(Exception):
+    """统计期间索引已替换或删除；事务回滚后由执行器转为跳过警告。"""
+
+
 @dataclass(frozen=True)
 class SizeValue:
     """一次完整链接目标遍历的结果。
@@ -74,10 +78,12 @@ class SizeDataset:
 
     Attributes:
         dataset_id: 原永久编号，非空。
-        fingerprint: 统计前索引保存的完整导航状态。
+        fingerprint: 历史兼容的导航结构，不用于发布时比较内容。
         entries: 两个视图的入口，按路径排列。
+        scan_id: 同一读事务取得的数据集索引代次，生产快照必须为正整数；None仅兼容手工构造。
     """
 
     dataset_id: str
     fingerprint: DatasetFingerprint
     entries: tuple[SizeEntry, ...]
+    scan_id: int | None = None

@@ -21,10 +21,14 @@ from rdp.infra.timeutil import ensure_utc
 from rdp.jobs.datasets import _size_access, _sizing_index
 from rdp.jobs.datasets._issues import input_error
 from rdp.jobs.datasets._panel_issue import VALUE_PREVIEW_CHARS
-from rdp.jobs.datasets._sizing_types import SizeDataset, SizeSource, SizeValue
+from rdp.jobs.datasets._sizing_types import (
+    IndexGenerationChangedError,
+    SizeDataset,
+    SizeSource,
+    SizeValue,
+)
 from rdp.jobs.datasets._storage_paths import locate_path
 from rdp.jobs.datasets.catalog import SIZING_NAME, SIZING_TYPE
-from rdp.jobs.datasets.fingerprint import fingerprint_dataset
 from rdp.jobs.datasets.rescan import RescanDependencies, RescanParameters
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite.models import NavWritePlan
@@ -98,15 +102,14 @@ class _SizingExecutor:
         if context.parameters.dataset_id is not None and not datasets:
             raise input_error(context.parameters.dataset_id, "数据集尚未建立索引，请先重新扫描")
         plans: list[NavWritePlan] = []
+        index_generations: dict[str, int] = {}
         warnings = total_bytes = published = 0
         cache: dict[tuple[Path, tuple[SizeSource, ...]], SizeValue] = {}
         for done, dataset in enumerate(datasets, start=1):
             context.reporter.check_cancelled()
             started_s = context.clock.monotonic()
             try:
-                _verify_navigation(dataset, deps, context)
                 values = _collect(dataset, deps, context, cache)
-                _verify_navigation(dataset, deps, context)
                 counted = sum(
                     values[(entry.path, link.ordinal)].size_bytes
                     for entry in dataset.entries
@@ -128,7 +131,10 @@ class _SizingExecutor:
                 with session_scope(deps.engine) as session:
                     _sizing_index.publish(session, dataset, values, ensure_utc(context.clock.now()))
                 if plan is not None:
+                    if dataset.scan_id is None:
+                        raise DefectError()
                     plans.append(plan)
+                    index_generations[dataset.dataset_id] = dataset.scan_id
                 total_bytes += counted
                 published += 1
                 logger.info(
@@ -141,7 +147,7 @@ class _SizingExecutor:
                         }
                     },
                 )
-            except OSError as error:
+            except (OSError, IndexGenerationChangedError) as error:
                 warnings += 1
                 context.reporter.diagnostic(
                     _skip(dataset.dataset_id, f"{type(error).__name__}: {error}")
@@ -161,7 +167,9 @@ class _SizingExecutor:
             )
 
         if self.nav_dependencies is not None:
-            submit_size_sync(context, self.nav_dependencies, plans)
+            submit_size_sync(
+                context, self.nav_dependencies, plans, index_generations=index_generations
+            )
 
 
 def _collect(
@@ -212,17 +220,3 @@ def _skip(dataset_id: str, actual: str) -> Diagnostic:
         consequence="保留该数据集上次统计值和时间",
         next_step="恢复存储或重新扫描导航后再统计",
     )
-
-
-def _verify_navigation(
-    dataset: SizeDataset, deps: RescanDependencies, context: ExecutionContext
-) -> None:
-    """无锁比较L12快照；变化只跳过，不能把旧目标的统计套到新导航。"""
-    current = fingerprint_dataset(
-        deps.nav_root,
-        dataset.dataset_id,
-        known_entry_paths=tuple(entry.path for entry in dataset.entries),
-        checkpoint=context.reporter.check_cancelled,
-    )
-    if not current.verifiable or current != dataset.fingerprint:
-        raise OSError("导航状态变化或不可验证")

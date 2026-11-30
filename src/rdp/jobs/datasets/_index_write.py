@@ -340,7 +340,7 @@ def _cleanup(session: Session) -> None:
 
 
 def _storage_values(session: Session, plan: IndexReplacement) -> int:
-    """只把通过指纹复核的数据块观察写入索引，不覆盖跳过者。"""
+    """把已发布入口对应的数据块观察写入索引，兼容旧计划中的跳过项。"""
     skipped_paths = {str(entry.location.path) for item in plan.skipped for entry in item.entries}
     paths = {
         str(entry.location.path) for item in plan.accepted for entry in item.entries

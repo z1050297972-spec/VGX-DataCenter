@@ -1,6 +1,6 @@
 """数据集浏览服务（领域层，M1-03、ADR 0006），只读索引/导航文件，写偏好或作业行。
 
-复用 session_scope、账号事务重验、JobService.submit 和第01张的读取/指纹能力；
+复用 session_scope、账号事务重验、JobService.submit 和导航普通文件读取能力；
 不自行实现队列、哈希或 JSON 解析器。导航原文读取复用 datasets._io 的描述符边界，
 禁止 resolve/exists/stat 跟随数据链接。筛选只依赖规范信息顶层的索引值。
 """
@@ -182,7 +182,7 @@ class DatasetBrowserService:
         return self.queries.panel(_access(request), dataset_id)
 
     def detail(self, request: JobRequest, entry_path: str) -> DatasetDetailResponse:
-        """读取选中入口的两份JSON原文，并与规范副本及索引指纹对照。
+        """读取选中入口及规范信息，复用原始路径原文投影数据块。
 
         Args:
             request: 可信会话和请求UTC时刻；原始请求不含文件系统根或操作者声明。
@@ -192,27 +192,26 @@ class DatasetBrowserService:
             选中入口原始路径/信息的原文、独立规范信息、当前原文的数据块推导值与核验标签；
             原文保留未知字段和空白，解析失败仍可查看文本，缺失/非普通文件带五段诊断。
             规范副本不可用时不静默换用格式副本；子任务仅返回请求定位，不含正文。
-            links与大小来自索引。用第01张L12指纹比较全部入口；差异、不可验证或本次原文
-            摘要不等于观察指纹均标index_stale=True，不以mtime判断，不更新索引。
+            links与大小来自索引。只有本次读取的原始路径或信息文档不可用时标index_stale=True；
+            不读取其他入口做内容比较，不据此保证索引与当前文件同步。
 
         Raises:
             DatasetNotFoundError: entry_path未入索引；已入索引但文件消失仍返回带诊断详情。
             DatasetQueryError: 路径文本越界或不符合入口定位约束。
             AuthenticationError: 读事务中会话失效。
             PasswordChangeRequiredError: 账号须先改密。
-            InputError: 索引损坏或L12整体读取预算超限。
+            InputError: 索引损坏或数据块路径违反读取契约。
             ConflictError: 查询索引时数据库忙。
-            ExternalError: 索引读取或整个导航根/视图枚举失败；单文件失败局部降级。
+            ExternalError: 索引读取失败；单文件失败局部降级。
             DefectError: 推导字段、时刻或依赖装配违反契约。
 
         Side Effects:
-            先读索引并关闭事务，再经第01张O_NOFOLLOW描述符边界读导航普通文件/链接自身；
-            复用parse_document、derive_source_entry_path和fingerprint_dataset，不跟随链接目标。
-            L12检查会读取子任务字节用于摘要/身份核对，但不把正文塞进详情响应；不拿worker锁。
+            先读索引并关闭事务，再经O_NOFOLLOW描述符边界读取所选普通文件；不跟随链接目标。
+            数据块投影与原文使用同一次解析结果，不读取子任务或枚举其他入口，不拿worker锁。
 
         Time Semantics:
-            文件I/O不占数据库事务；沿用MAX_DOCUMENT_BYTES、MAX_SCAN_BYTES/ENTRIES的预算。
-            不重试，无法保证多个文件原子快照；读期间改变保守标过期，前端可提交重新检查。
+            文件I/O不占数据库事务；沿用单文件MAX_DOCUMENT_BYTES预算。
+            不重试，无法保证多个文件原子快照；读期间改变按该文档不可用处理。
         """
         return self.queries.detail(_access(request), entry_path)
 
@@ -226,7 +225,7 @@ class DatasetBrowserService:
         Returns:
             SubtasksDocument；约14MB文件一次完整读取后返回原字节，最多MAX_DOCUMENT_BYTES。
             不经Pydantic JSON序列化、不包进JSON字符串；未知schema或坏JSON原文仍交查看器。
-            index_stale覆盖本次发送字节的哈希与索引/L12观察不一致，不能使用另一次读取的摘要冒充。
+            sha256只描述本次已读内容；index_stale兼容字段固定False，不额外读取其他文件做比较。
 
         Raises:
             DatasetNotFoundError: 入口未入索引；文件缺失使用InputError，不混同不存在的数据集。

@@ -35,13 +35,13 @@ class FieldEdit(FieldValueModel):
 
     Attributes:
         document: 三份基础 JSON 之一；数据来源属于信息顶层字段。
-        expected_sha256: 表单读取的原字节摘要，防止预览覆盖填表期间的改动。
+        expected_sha256: 旧表单摘要的兼容字段，可省略，不再作为内容核验门禁。
         path: 字段路径，最多三层；不接受文件系统路径。
         value: 采集信息对象或 null、新文本、字符串数组或正整数 FPS；文本空值表示清空，不表示删除键。
     """
 
     document: EditableDocument
-    expected_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expected_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     path: FieldPath = Field(min_length=1, max_length=3)
     value: FieldValue
 

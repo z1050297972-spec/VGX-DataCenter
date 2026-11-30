@@ -5,7 +5,6 @@
 本模块负责内存里的模型和纯函数；写盘走 NavWritePlan 的 WriteFileStep，不另开写路径。
 """
 
-import hashlib
 import json
 import os
 import stat
@@ -109,14 +108,16 @@ class ProvenanceRead:
     Attributes:
         state: 读取结果种类。
         document: state 为 VALID 时的内容，否则 None。
-        sha256: 文件存在时原字节的 64 位小写摘要，用于预览状态核对；缺失为 None。
+        sha256: 历史兼容字段，固定为 None；不再计算逐文件摘要。
         reason: state 为 INVALID 时的原因（中文，不含正文），否则 None。
+        raw: 已解析的有效原字节，供编辑直接复用；无有效文档时为 None。
     """
 
     state: ProvenanceState
     document: ProvenanceDocument | None
     sha256: str | None
     reason: str | None
+    raw: bytes | None = None
 
 
 def read_provenance(entry_dir: Path) -> ProvenanceRead:
@@ -228,9 +229,9 @@ def dump_provenance(document: ProvenanceDocument) -> JsonObject:
     return cast(JsonObject, document.model_dump(mode="json"))
 
 
-def _invalid(reason: str, digest: str | None = None) -> ProvenanceRead:
+def _invalid(reason: str) -> ProvenanceRead:
     """文件存在但不可用；不替换成空文档。"""
-    return ProvenanceRead(ProvenanceState.INVALID, None, digest, reason)
+    return ProvenanceRead(ProvenanceState.INVALID, None, None, reason)
 
 
 def _read_in(descriptor: int) -> ProvenanceRead:
@@ -272,17 +273,16 @@ def _read_regular(fd: int) -> bytes:
 
 def _parse(content: bytes) -> ProvenanceRead:
     """兼容第 1 版并校验第 2 版格式；任何一步不合格都是 INVALID，不替换成空文档。"""
-    digest = hashlib.sha256(content).hexdigest()
     try:
         loaded = json.loads(content.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        return _invalid("来源.json 不是合法的 UTF-8 JSON", digest)
+        return _invalid("来源.json 不是合法的 UTF-8 JSON")
     if not isinstance(loaded, dict):
-        return _invalid("来源.json 顶层不是对象", digest)
+        return _invalid("来源.json 顶层不是对象")
     payload = cast(JsonObject, loaded)
     version = payload.get("schema_version")
     if type(version) is not int or version not in (1, PROVENANCE_FORMAT_VERSION):
-        return _invalid("来源.json 的 schema_version 不认识", digest)
+        return _invalid("来源.json 的 schema_version 不认识")
     if version == 1:
         # 旧字段不再拥有显示或筛选语义，也不要求它们仍满足旧编辑契约。
         payload.pop("data_origin", None)
@@ -291,5 +291,5 @@ def _parse(content: bytes) -> ProvenanceRead:
     try:
         document = ProvenanceDocument.model_validate(payload)
     except ValidationError:
-        return _invalid("来源.json 的字段不符合第 2 版格式", digest)
-    return ProvenanceRead(ProvenanceState.VALID, document, digest, None)
+        return _invalid("来源.json 的字段不符合第 2 版格式")
+    return ProvenanceRead(ProvenanceState.VALID, document, None, None, content)

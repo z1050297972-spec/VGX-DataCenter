@@ -1,4 +1,4 @@
-"""L12指纹契约；只操作临时导航，所有哈希期待值独立计算。"""
+"""L12指纹契约；只操作临时导航，结构观察不读取JSON内容。"""
 
 import os
 import shutil
@@ -7,7 +7,6 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from rdp.infra.diagnostics import InputError
 from rdp.jobs.datasets import catalog
 from rdp.jobs.datasets.fingerprint import DatasetFingerprint, fingerprint_dataset
 from tests.datasets.datasets_support import checkpoint, edit_json, fingerprint
@@ -27,17 +26,17 @@ def test_stable(fake_nav: FakeNavigation) -> None:
         "按任务/libero_10",
         "按格式/lerobot/3.0/libero_10",
     }
-    assert all(len(item.json_files) == 4 for item in first.entries)
+    assert all(item.json_files == () for item in first.entries)
 
 
 def test_json_bytes_change(fake_nav: FakeNavigation) -> None:
-    """验收2：修改任何一份JSON原字节（包括仅空白）都会改变数据集指纹。"""
+    """验收2：修改JSON原字节不产生内容指纹，兼容结构保持相同。"""
     before = fingerprint(fake_nav)
     for name in catalog.REQUIRED_DOCUMENTS:
         path = fake_nav.nav_root / "按任务/libero_10" / name
         original = path.read_bytes()
         path.write_bytes(original + b" ")
-        assert fingerprint(fake_nav) != before
+        assert fingerprint(fake_nav) == before
         path.write_bytes(original)
 
 
@@ -65,14 +64,14 @@ def test_readlink_change(fake_nav: FakeNavigation) -> None:
 
 
 def test_provenance_presence_hash(fake_nav: FakeNavigation) -> None:
-    """L12：来源.json缺失、出现、内容改变、删除均被区分，内容不需要能够解析。"""
+    """L12：来源.json只记录目录项存在性，不读取或比较其内容。"""
     before = fingerprint(fake_nav)
     path = fake_nav.nav_root / "按任务/libero_10/来源.json"
     path.write_text("not JSON")
     added = fingerprint(fake_nav)
     assert added != before and added.verifiable
     path.write_text("different")
-    assert fingerprint(fake_nav) != added
+    assert fingerprint(fake_nav) == added
     path.unlink()
     assert fingerprint(fake_nav) == before
 
@@ -96,22 +95,17 @@ def test_all_format_entries(fake_nav: FakeNavigation) -> None:
     changed = fingerprint_dataset(
         fake_nav.nav_root, "dataset-14", known_entry_paths=known, checkpoint=checkpoint
     )
-    assert changed != removed
+    assert changed == removed
 
 
 def test_additional_json(fake_nav: FakeNavigation) -> None:
-    """L12：四个约定文件以外的额外.json也计算原字节摘要，文件不存在与空文件可区分。"""
+    """L12：额外.json只记录文件名，不读取原字节或生成摘要。"""
     before = fingerprint(fake_nav)
     path = fake_nav.nav_root / "按任务/libero_10/extra.json"
     path.write_bytes(b"")
     after = fingerprint(fake_nav)
     assert after != before
-    assert any(
-        doc.name == "extra.json"
-        and doc.sha256 == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        for entry in after.entries
-        for doc in entry.json_files
-    )
+    assert all(entry.json_files == () for entry in after.entries)
 
 
 def test_roundtrip_immutable(fake_nav: FakeNavigation) -> None:
@@ -124,18 +118,22 @@ def test_roundtrip_immutable(fake_nav: FakeNavigation) -> None:
         DatasetFingerprint.model_validate(value.model_dump() | {"schema_version": 2})
 
 
-def test_unverifiable(fake_nav: FakeNavigation) -> None:
-    """L12：不可读文件、非普通JSON文件或读中变更标记verifiable=False，两个同样失败的值不能授权替换。"""
+def test_json_link_structure(fake_nav: FakeNavigation) -> None:
+    """L12：JSON软链接只记录实际链接，不读取目标或用内容核验授权替换。"""
     path = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
     path.unlink()
     path.symlink_to("absent")
-    value = fingerprint(fake_nav)
-    assert not value.verifiable
+    value = fingerprint_dataset(
+        fake_nav.nav_root,
+        "dataset-14",
+        known_entry_paths=("按任务/libero_10",),
+        checkpoint=checkpoint,
+    )
+    assert value.verifiable
     assert any(
-        doc.name == "数据集信息.json" and doc.state.value == "not_regular"
+        link.name == "数据集信息.json" and link.target == "absent"
         for entry in value.entries
-        if entry.path == "按任务/libero_10"
-        for doc in entry.json_files
+        for link in entry.links
     )
 
 
@@ -149,6 +147,38 @@ def test_no_storage_read(fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(os, "open", guarded)
     assert fingerprint(fake_nav).verifiable
-    monkeypatch.setattr(catalog, "MAX_SCAN_BYTES", 1)
-    with pytest.raises(InputError):
-        fingerprint(fake_nav)
+
+
+def test_large_navigation_fingerprint(fake_nav: FakeNavigation) -> None:
+    """导航JSON累计超过128MiB时仍可观察结构，额外JSON不进行内容读取。"""
+    # 每份额外JSON恰好32MiB，满足单文件契约；四份加原有元数据会超过旧累计上限。
+    document_bytes = 32 * 1024 * 1024
+    entry_paths = ("按任务/libero_10", "按格式/lerobot/3.0/libero_10")
+    for entry_path in entry_paths:
+        for index in range(2):
+            path = fake_nav.nav_root / entry_path / f"large-{index}.json"
+            # 稀疏文件减少测试磁盘写入，无需为了结构观察读取大文件内容。
+            with path.open("wb") as stream:
+                stream.truncate(document_bytes)
+
+    value = fingerprint(fake_nav)
+
+    assert value.verifiable
+    assert {entry.path for entry in value.entries} == set(entry_paths)
+    assert all(entry.json_files == () for entry in value.entries)
+
+
+def test_no_extra_json_read(fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch) -> None:
+    """兼容结构采集只按信息文件关联身份，其他JSON和巨大附加文件不读取。"""
+    original = os.open
+    opened: list[str] = []
+
+    def guarded(path: Any, *args: Any, **kwargs: Any) -> int:
+        if isinstance(path, str) and path.endswith(".json"):
+            opened.append(path)
+            assert path == "数据集信息.json"
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", guarded)
+    assert fingerprint(fake_nav).verifiable
+    assert opened

@@ -1,14 +1,14 @@
-"""详情只读导航适配：复用第01张描述符读取、宽松解析和L12指纹，不跟随存储目标。"""
+"""详情只读导航适配：只读所选入口和规范信息，不扫描其他入口或重新核验文件。"""
 
+import hashlib
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from rdp.infra.db.validation import invalid_field
-from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, ExternalError, InputError
+from rdp.infra.diagnostics import DiagnosticCategory, ExternalError, InputError
 from rdp.jobs.dataset_browser import _index, _listing
 from rdp.jobs.dataset_browser.errors import DatasetNotFoundError
 from rdp.jobs.dataset_browser.schemas import (
@@ -20,9 +20,8 @@ from rdp.jobs.dataset_browser.schemas import (
 from rdp.jobs.datasets import _io, reading
 from rdp.jobs.datasets._issues import finding as navigation_finding
 from rdp.jobs.datasets._issues import input_error as navigation_input_error
-from rdp.jobs.datasets.fingerprint import DatasetFingerprint, EntryFingerprint, fingerprint_dataset
 from rdp.jobs.datasets.models import EntryRow, LinkRow
-from rdp.jobs.datasets.types import EntryLocation, ProvenanceState, View
+from rdp.jobs.datasets.types import EntryLocation, JsonDocument, ProvenanceState, View
 from rdp.jobs.navwrite.provenance import read_provenance
 
 # 手册第5节的历史标签，不能被本次路径检查改写。
@@ -91,20 +90,43 @@ def links(session: Session, path: str) -> tuple[DatasetLink, ...]:
 
 def document(
     root: Path, row: EntryRow, name: Literal["原始路径.json", "数据集信息.json"]
-) -> NavigationDocument:
-    """原字节读取和语义校验都复用第01张；单文件不可用局部返回诊断。"""
+) -> tuple[NavigationDocument, JsonDocument | None]:
+    """读取一次原文，并将同一次解析结果交给数据块投影。
+
+    Args:
+        root: 导航层绝对根路径，不访问链接指向的存储目录。
+        row: 已入索引的入口位置。
+        name: 仅支持原始路径.json和数据集信息.json。
+
+    Returns:
+        展示文档及本次解析结果；文件不可读时后者为None。响应摘要只描述本次原文，
+        不与索引对比，也不作为后续操作的核验门槛。
+
+    Raises:
+        无；文件I/O、非法UTF-8和输入读取错误转换为文档诊断。
+
+    Side Effects:
+        只打开指定入口的一份普通文件，不枚举导航层，不重复读取文件用于投影。
+
+    Time Semantics:
+        每次请求独立读取，无重试；返回原文和解析结果来自相同字节。
+    """
     try:
         with _io.directory(root / row.path) as descriptor:
             content = _io.read_file(descriptor, name, checkpoint)
         parsed = reading.parse_document(location(row), name, content)
         text = content.decode("utf-8")
-        return NavigationDocument(
-            name=name,
-            entry_path=row.path,
-            content=text,
-            sha256=parsed.sha256,
-            usable=parsed.payload is not None,
-            diagnostics=tuple(finding.diagnostic for finding in parsed.findings),
+        return (
+            NavigationDocument(
+                name=name,
+                entry_path=row.path,
+                content=text,
+                # 兼容现有响应字段；此摘要不参与索引、入库或编辑的核验。
+                sha256=hashlib.sha256(content).hexdigest(),
+                usable=parsed.payload is not None,
+                diagnostics=tuple(finding.diagnostic for finding in parsed.findings),
+            ),
+            parsed,
         )
     except (OSError, InputError, UnicodeError) as error:
         diagnostic = (
@@ -114,49 +136,17 @@ def document(
                 f"{name}：无法读取普通UTF-8文件（{type(error).__name__}）",
             ).diagnostic,
         )
-        return NavigationDocument(
-            name=name,
-            entry_path=row.path,
-            content=None,
-            sha256=None,
-            usable=False,
-            diagnostics=diagnostic,
+        return (
+            NavigationDocument(
+                name=name,
+                entry_path=row.path,
+                content=None,
+                sha256=None,
+                usable=False,
+                diagnostics=diagnostic,
+            ),
+            None,
         )
-
-
-def current_fingerprint(
-    root: Path, index: _index.Index, row: EntryRow
-) -> tuple[DatasetFingerprint, bool]:
-    """L12会重新发现全部入口，不能只校验旧路径而遗漏新增的格式副本。"""
-    paths = (
-        tuple(entry.path for entry in index.entries if entry.dataset_id == row.dataset_id)
-        if row.dataset_id
-        else (row.path,)
-    )
-    current = fingerprint_dataset(
-        root, row.dataset_id, known_entry_paths=paths, checkpoint=checkpoint
-    )
-    dataset = next((item for item in index.datasets if item.dataset_id == row.dataset_id), None)
-    try:
-        if dataset is not None:
-            baseline = DatasetFingerprint.model_validate(dataset.fingerprint)
-            stale = not baseline.verifiable or not current.verifiable or current != baseline
-        else:
-            stale = not current.verifiable or current.entries != (
-                EntryFingerprint.model_validate(row.fingerprint),
-            )
-    except ValidationError as error:
-        raise invalid_field("fingerprint", "索引必须包含完整有效的L12指纹") from error
-    return current, stale
-
-
-def digest_matches(current: DatasetFingerprint, path: str, name: str, digest: str | None) -> bool:
-    """发送内容与本次L12观察配对，拒绝以另一份文件摘要证明未过期。"""
-    return digest is not None and any(
-        entry.path == path
-        and any(file.name == name and file.sha256 == digest for file in entry.json_files)
-        for entry in current.entries
-    )
 
 
 def subtasks_bytes(root: Path, row: EntryRow) -> bytes:
@@ -197,15 +187,28 @@ def subtasks_bytes(root: Path, row: EntryRow) -> bytes:
         ) from error
 
 
-def project(
-    root: Path, row: EntryRow, manifest_sha: str | None, information_sha: str | None
-) -> tuple[tuple[DatasetSource, ...], tuple[Diagnostic, ...], bool]:
-    """投影与返回原文摘要不一致时标过期，局部读取失败保留诊断而非静默返回空数据块。"""
-    try:
-        snapshot = reading.read_entry(root, location(row), checkpoint=checkpoint)
-    except ExternalError as error:
-        return (), error.diagnostics, False
-    sources = tuple(
+def project(row: EntryRow, manifest: JsonDocument | None) -> tuple[DatasetSource, ...]:
+    """从本次已读原始路径文档投影数据块，避免重新读取入口。
+
+    Args:
+        row: 已入索引的入口位置，用于推导导航内相对路径。
+        manifest: 同次请求已解析的原始路径文档；None或payload不可用时返回空元组。
+
+    Returns:
+        保留来源顺序的数据块和历史核验标签；坏文档的诊断由原文响应提供。
+
+    Raises:
+        InputError: 已解析文档的位置或数据块路径违反读取契约。
+
+    Side Effects:
+        无；只复用内存解析结果，不打开文件，不读取子任务或其他入口。
+
+    Time Semantics:
+        投影与返回原文对应同一次读取，不重新核对索引或文件摘要。
+    """
+    if manifest is None or manifest.payload is None:
+        return ()
+    return tuple(
         DatasetSource(
             ordinal=ordinal,
             source_id=source.source_id,
@@ -220,12 +223,5 @@ def project(
                 "未知" if source.validation_status is None else "未识别",
             ),
         )
-        for ordinal, source in enumerate(snapshot.sources)
+        for ordinal, source in enumerate(reading.project_sources(location(row), manifest.payload))
     )
-    stable = (
-        manifest_sha is not None
-        and information_sha is not None
-        and snapshot.documents[0].sha256 == manifest_sha
-        and snapshot.documents[1].sha256 == information_sha
-    )
-    return sources, tuple(finding.diagnostic for finding in snapshot.findings), stable

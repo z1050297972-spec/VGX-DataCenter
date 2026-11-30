@@ -483,7 +483,7 @@ def test_read_provenance_valid_draft_sample(tmp_path: Path) -> None:
     result = read_provenance(tmp_path)
     assert result.state is ProvenanceState.VALID and result.reason is None
     document = result.document
-    assert document is not None and result.sha256 is not None
+    assert document is not None and result.sha256 is None
     assert (document.dataset_id, document.dataset_name) == (
         "dataset-29",
         "R1_lite_table_withdrawing_lerobot",

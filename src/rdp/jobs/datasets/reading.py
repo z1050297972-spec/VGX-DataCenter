@@ -4,7 +4,6 @@
 项目特有的字段投影和路径推导由本模块维护，不能用严格新 schema 拒绝已有未知字段。
 """
 
-import hashlib
 import json
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
@@ -12,7 +11,7 @@ from typing import cast
 
 from rdp.collection.information import read_collection
 from rdp.infra.diagnostics import InputError
-from rdp.jobs.datasets import _io, _json
+from rdp.jobs.datasets import _fingerprints, _io, _json
 from rdp.jobs.datasets._discovery import discover
 from rdp.jobs.datasets._issues import external_error, finding, input_error
 from rdp.jobs.datasets.catalog import MAX_DOCUMENT_BYTES, REQUIRED_DOCUMENTS
@@ -56,7 +55,7 @@ def discover_entries(nav_root: Path) -> NavigationCatalog:
 
 
 def parse_document(location: EntryLocation, name: str, content: bytes) -> JsonDocument:
-    """按已有宽松读取契约解析一份导航 JSON，保留未知字段和原始摘要。
+    """按已有宽松读取契约解析一份导航 JSON，保留未知字段，不生成文件摘要。
 
     Args:
         location: 已按目录位置确定的入口。
@@ -75,7 +74,7 @@ def parse_document(location: EntryLocation, name: str, content: bytes) -> JsonDo
         InputError: name 不受支持、位置形状错误或字节数越界；坏 JSON 本身以发现返回。
 
     Side Effects:
-        无；纯解析及 hashlib 原字节哈希，不查任何路径是否存在，不记录整份载荷。
+        无；纯解析，不计算原字节摘要，不查任何路径是否存在，不记录整份载荷。
 
     Time Semantics:
         不取时钟，相同字节及位置产生相同解析结果；不使用文件修改时刻推测内容。
@@ -83,7 +82,6 @@ def parse_document(location: EntryLocation, name: str, content: bytes) -> JsonDo
     if name not in REQUIRED_DOCUMENTS or len(content) > MAX_DOCUMENT_BYTES:
         problem = input_error(str(location.path), "文件名或字节数不符合读取范围")
         raise problem
-    digest = hashlib.sha256(content).hexdigest()
     try:
         payload = _json.object_value(
             json.loads(
@@ -94,25 +92,29 @@ def parse_document(location: EntryLocation, name: str, content: bytes) -> JsonDo
         )
     except (ValueError, UnicodeError, RecursionError):
         issue = finding(str(location.path), "JSON_INVALID", f"{name}：无法解析UTF-8 JSON对象")
-        return JsonDocument(name, None, digest, None, (issue,))
+        return JsonDocument(name, None, None, None, (issue,))
     version = payload.get("schema_version", 1)
     if type(version) is not int or version != 1:
         issue = finding(
             str(location.path), "JSON_SCHEMA_VERSION", f"{name}：schema_version不受支持"
         )
-        return JsonDocument(name, None, digest, None, (issue,))
+        return JsonDocument(name, None, None, None, (issue,))
     try:
         _json.validate(payload, name)
     except ValueError as error:
         issue = finding(
             str(location.path), "JSON_REQUIRED_FIELD", f"{name}：字段{error}缺失或类型错误"
         )
-        return JsonDocument(name, None, digest, None, (issue,))
-    return JsonDocument(name, payload, digest, 1, ())
+        return JsonDocument(name, None, None, None, (issue,))
+    return JsonDocument(name, payload, None, 1, ())
 
 
 def read_entry(
-    nav_root: Path, location: EntryLocation, *, checkpoint: Callable[[], None]
+    nav_root: Path,
+    location: EntryLocation,
+    *,
+    checkpoint: Callable[[], None],
+    raw_documents: dict[str, bytes] | None = None,
 ) -> EntrySnapshot:
     """读取一个入口的三份 JSON 并投影有效字段，坏文件仍保留入口身份。
 
@@ -120,6 +122,8 @@ def read_entry(
         nav_root: 绝对导航根，所有路径分量必须是普通目录。
         location: discover_entries 返回的位置，不得逃逸 nav_root。
         checkpoint: 每文件/读块边界调用的控制检查点，不能省略。
+        raw_documents: 调用方提供的原字节接收字典，键为三份约定文件名；默认None不保留原字节。
+            只缓存成功读取的普通文件；坏JSON仍保留，读取失败清除同名旧值，其他键不变。
 
     Returns:
         EntrySnapshot，三份文件缺失、打不开、非普通文件或 parse_document 拒绝时逐份记录发现。
@@ -129,7 +133,7 @@ def read_entry(
         第4项原文保留但不解析，recorded_size_bytes 固定为 None。
         scene/tasks/robot_model 只投影信息文件顶层，不解析 Markdown；空值按未标注，自定义文本保留。
         collection 缺键或 null 为无采集信息；格式非法局部降级并产生 COLLECTION_INVALID 提示。
-        lineage 展开所有有效来源记录的 inputs.dataset_id，并保留来源摘要供扫描配对指纹。
+        lineage 展开所有有效来源记录的 inputs.dataset_id；目录项及实际链接复用本次枚举。
 
     Raises:
         InputError: location 越界、目录项数量超过 MAX_ENTRY_MEMBERS 或调用参数非法。
@@ -138,18 +142,24 @@ def read_entry(
         WorkerStoppingError: 检查点在非锁保护区收到停止。
 
     Side Effects:
-        无（只读取导航层普通文件和链接自身，O_NOFOLLOW 防止 JSON 软链接指向存储根）。
-        单文件超过 MAX_DOCUMENT_BYTES 按该文件不可用诊断返回，不无限分配内存。
+        只读取导航层普通文件和链接自身，O_NOFOLLOW 防止 JSON 软链接指向存储根。
+        提供raw_documents时更新调用方字典，部分失败只保留本次成功读取的约定文件。
+        不修改文件；单文件超过 MAX_DOCUMENT_BYTES 按该文件不可用诊断返回，不无限分配内存。
 
     Time Semantics:
         worker 持导航锁调用；每文件单次尝试，文件在读取期间消失也按不可用返回，无重试。
     """
     _validate_location(location)
+    if raw_documents is not None:
+        # 字典可由调用方复用，先移除旧值，避免失败文件被误认为本次成功读取。
+        for name in REQUIRED_DOCUMENTS:
+            raw_documents.pop(name, None)
     try:
         with _io.directory(nav_root / location.path) as descriptor:
             names = _io.names(descriptor)
+            observed_links = _fingerprints.links(descriptor, names)
             documents = tuple(
-                _read_document(descriptor, location, name, checkpoint)
+                _read_document(descriptor, location, name, checkpoint, raw_documents)
                 for name in REQUIRED_DOCUMENTS
             )
     except OSError as error:
@@ -214,8 +224,33 @@ def read_entry(
         and (provenance.document.dataset_id, provenance.document.dataset_name)
         == (identity, location.dataset_name)
         else (),
-        provenance.sha256 if provenance else None,
+        None,
+        names,
+        tuple((link.name, link.target) for link in observed_links),
     )
+
+
+def project_sources(location: EntryLocation, manifest: JsonObject) -> tuple[Source, ...]:
+    """从已解析的原始路径清单投影数据块，不重新读取导航文件。
+
+    Args:
+        location: 已验证的导航入口位置，不得含路径穿越。
+        manifest: parse_document 返回的有效原始路径对象，保留未知字段。
+
+    Returns:
+        按原始清单顺序的数据块元组；入口路径由同份清单的链接推导，无数据块返回空。
+
+    Raises:
+        InputError: 位置或声明路径不满足导航读取契约。
+
+    Side Effects:
+        无；只投影传入对象，不读取文件、链接目标或数据库。
+
+    Time Semantics:
+        纯函数；使用本次已读清单，不再次观察导航文件。
+    """
+    _validate_location(location)
+    return _sources(location, manifest, _links(location, manifest))
 
 
 def derive_source_entry_path(
@@ -351,11 +386,18 @@ def _validate_location(location: EntryLocation) -> None:
 
 
 def _read_document(
-    descriptor: int, location: EntryLocation, name: str, checkpoint: Callable[[], None]
+    descriptor: int,
+    location: EntryLocation,
+    name: str,
+    checkpoint: Callable[[], None],
+    raw_documents: dict[str, bytes] | None,
 ) -> JsonDocument:
     """文件故障局部降级，取消与停止不被OSError处理吞掉。"""
     try:
-        return parse_document(location, name, _io.read_file(descriptor, name, checkpoint))
+        content = _io.read_file(descriptor, name, checkpoint)
+        if raw_documents is not None:
+            raw_documents[name] = content
+        return parse_document(location, name, content)
     except (OSError, InputError) as error:
         issue = finding(
             str(location.path),
