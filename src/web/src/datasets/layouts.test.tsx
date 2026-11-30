@@ -1,5 +1,5 @@
 // M1-05 布局 A、B、C：共用状态的行为在三种布局下相同；切换保留状态并按账号保存。
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { mountPage } from "../scheduling/pageTestSupport";
 import { problemResponse } from "../accounts/testSupport";
@@ -22,6 +22,30 @@ async function expectLayout(layout: Layout): Promise<void> {
 const selectedUrl = `/datasets?robot_model=franka&selected=${encodeURIComponent(taskEntry.entry_path)}`;
 
 describe.each(LAYOUTS)("布局 %s 共用状态", (layout) => {
+  // 契约：手机端筛选卡保持在正文流中，不挂吸顶容器；lg 宽屏仍保留吸顶。
+  it.each([390, 991, 992])("%i px 下筛选卡按屏宽决定是否吸顶", async (width) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("(min-width: 992px)") && width >= 992,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    const page = mountPage("/datasets", datasetFetch([], store(layout)));
+    try {
+      await expectLayout(layout);
+      const filterCard = screen
+        .getByRole("combobox", { name: "机器人型号" })
+        .closest(".browser-filter-card");
+      const browser = screen.getByRole("heading", { name: "数据集浏览" }).closest("section");
+      expect(filterCard).not.toBeNull();
+      expect(browser).not.toBeNull();
+      expect(filterCard?.parentElement === browser).toBe(width < 992);
+    } finally {
+      page.close();
+    }
+  });
+
   // 契约：该布局下，布局切换器标出当前布局。
   it("切换器标出当前布局", async () => {
     const page = mountPage("/datasets", datasetFetch([], store(layout)));
