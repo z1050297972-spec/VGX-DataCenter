@@ -1,7 +1,7 @@
 // 数据集页面（M1-04、M1-05）：装配共用状态与部件，在布局 A、B、C 之间切换；不承担索引计算或导航层写入。
 import type { ReactElement } from "react";
 import { getRouteApi } from "@tanstack/react-router";
-import { Affix, Alert, Breadcrumb, Button, Card, Flex, Segmented, Typography } from "antd";
+import { Affix, Alert, Breadcrumb, Button, Card, Flex, Grid, Segmented, Typography } from "antd";
 import { DATASET_PAGE_SIZE } from "../api/datasets";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
@@ -49,6 +49,7 @@ export function DatasetsPage(): ReactElement {
 // 列表、树、面板各自保留错误，单个请求失败不能遮住其他可用内容。
 // 查询放在这一层，切换布局只换排布，不重新请求，也不丢 URL 里的筛选和选中项。
 function BrowserContent(): ReactElement {
+  const screens = Grid.useBreakpoint();
   const search = route.useSearch();
   const layout = useDatasetLayout();
   const query = useDatasetBrowser({
@@ -65,6 +66,11 @@ function BrowserContent(): ReactElement {
     entry_path: search.entry_path,
     limit: DATASET_PAGE_SIZE,
   });
+  const filters = (
+    <Card className="browser-filter-card">
+      <BrowserFilters query={query} />
+    </Card>
+  );
   return (
     <section>
       <Flex justify="space-between" align="center" gap="middle" wrap className="browser-header">
@@ -117,11 +123,8 @@ function BrowserContent(): ReactElement {
         <p role="status">正在读取布局偏好</p>
       ) : (
         <>
-          <Affix offsetTop={72}>
-            <Card className="browser-filter-card">
-              <BrowserFilters query={query} />
-            </Card>
-          </Affix>
+          {/* 窄屏筛选项会堆叠成整屏高度，随正文滚动才能避免吸顶后遮住数据。 */}
+          {screens.lg ? <Affix offsetTop={72}>{filters}</Affix> : filters}
           {layout.layout === "B" ? (
             <LayoutB query={query} />
           ) : layout.layout === "C" ? (
