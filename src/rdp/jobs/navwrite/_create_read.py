@@ -1,6 +1,5 @@
 """创建预览的只读观察边界（M1-08）；复用受限导航读取和 M0 存储总超时，不创建导航产物。"""
 
-import hashlib
 import json
 import os
 import stat
@@ -10,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from rdp.infra.diagnostics import DefectError, InputError
-from rdp.jobs.datasets import _io, _json
+from rdp.jobs.datasets import _json
 from rdp.jobs.datasets._readonly import open_file
 from rdp.jobs.datasets._storage_paths import inspect_path, locate_path
 from rdp.jobs.datasets._storage_scan import MAX_META_BYTES
@@ -22,7 +21,7 @@ from rdp.jobs.navwrite.create_models import (
     validate_entry_name,
     validate_registered_format,
 )
-from rdp.jobs.navwrite.errors import nav_conflict_error, nav_external_error, nav_input_error
+from rdp.jobs.navwrite.errors import nav_external_error, nav_input_error
 from rdp.jobs.navwrite.models import PreviewState
 
 _RULE = "NAV_CREATE"
@@ -143,28 +142,11 @@ def _metadata(path: Path, root: Path) -> tuple[str, str | None] | None:
 def snapshot(
     root: Path, location: EntryLocation, state: PreviewState, checkpoint: Callable[[], None]
 ) -> tuple[EntrySnapshot, dict[str, bytes]]:
-    """将原字节前像与预览指纹对齐，防止旧正文与新状态拼接。"""
-    value = read_entry(root, location, checkpoint=checkpoint)
+    """读取预览所需字段和写入日志前像，不比较历史文件摘要。"""
+    raw: dict[str, bytes] = {}
+    value = read_entry(root, location, checkpoint=checkpoint, raw_documents=raw)
     if any(doc.payload is None for doc in value.documents):
         raise nav_input_error(_RULE, "入口的三份 JSON 必须可用")
-    entry = next(
-        item
-        for dataset in state.datasets
-        for item in dataset.entries
-        if item.path == str(location.path)
-    )
-    expected = {item.name: item.sha256 for item in entry.json_files}
-    try:
-        with _io.directory(root / location.path) as descriptor:
-            raw = {
-                doc.name: _io.read_file(descriptor, doc.name, checkpoint) for doc in value.documents
-            }
-    except OSError as error:
-        raise nav_external_error(_RULE, "读取导航前像失败") from error
-    if any(
-        hashlib.sha256(content).hexdigest() != expected[name] for name, content in raw.items()
-    ) or any(doc.sha256 != expected[doc.name] for doc in value.documents):
-        raise nav_conflict_error(_RULE, "构造期间导航 JSON 发生变化")
     return value, raw
 
 

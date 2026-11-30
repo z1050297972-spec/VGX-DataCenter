@@ -42,7 +42,7 @@ def execute_link_preview(
         无；run_preview 保存 nav-previews/<作业编号>.json.gz，作业结果由框架计算。
 
     Raises:
-        InputError: build_link_preview 拒绝输入或 run_preview 发现指纹不可验证。
+        InputError: build_link_preview 拒绝输入。
         ConflictError: builder 观察到导航读取期间发生变化。
         ExternalError: 目标访问失败、离线/超时或预览文件保存失败。
         JobCancelledError: 检查点检出取消，不发布半份预览。
@@ -87,7 +87,7 @@ def execute_dataset_preview(
         无；可确认的 NavPreview 保存在与本预览作业编号对应的压缩文件。
 
     Raises:
-        InputError: 数据集重名、编号不可确认、第一链接/格式/来源不合约或指纹不可验证。
+        InputError: 数据集重名、编号不可确认、第一链接/格式/来源不合约。
         ConflictError: 预览构造期间目的或最大编号变化。
         ExternalError: 根离线/超时、作业身份读取或预览落盘失败。
         JobCancelledError: 阶段间或构造中的检查点收到取消。

@@ -26,8 +26,8 @@ from rdp.infra.diagnostics import (
     InputError,
 )
 from rdp.infra.state import StatePaths
+from rdp.jobs.datasets import _io
 from rdp.jobs.datasets.catalog import SIZING_TYPE
-from rdp.jobs.datasets.fingerprint import FileState, fingerprint_dataset
 from rdp.jobs.datasets.rescan import (
     RescanDependencies,
     RescanParameters,
@@ -36,14 +36,14 @@ from rdp.jobs.datasets.rescan import (
     scan_storage,
 )
 from rdp.jobs.execution import ExecutionContext
-from rdp.jobs.navwrite.atomic import apply_plan, capture_before_images, rollback_journal
+from rdp.jobs.navwrite.atomic import apply_plan, capture_write_state, rollback_journal
 from rdp.jobs.navwrite.audit import (
     NavigationAuditFacts,
     append_navigation_audit,
     navigation_operation_event,
 )
 from rdp.jobs.navwrite.changes import ArchiveRequest, ChangeOutcome, archive_journal
-from rdp.jobs.navwrite.errors import nav_input_error
+from rdp.jobs.navwrite.errors import nav_external_error, nav_input_error
 from rdp.jobs.navwrite.journal import (
     Journal,
     discard_journal,
@@ -53,6 +53,7 @@ from rdp.jobs.navwrite.journal import (
 from rdp.jobs.navwrite.models import (
     ApplyResult,
     MismatchItem,
+    MovePathStep,
     NavOperation,
     NavPreview,
     NavWritePlan,
@@ -94,7 +95,7 @@ class LockedWrite:
     """持锁写入段的成功结果。
 
     Attributes:
-        preview: 锁内核对后实际执行的计划；自动作业可能已剔除变化数据集。
+        preview: 锁内核对后实际执行的计划；自动大小作业可能只刷新当前信息中的大小字段。
         journal: 已落盘并已归档的写入日志内容（日志目录此时已删除）。
         file_count: 实际写入的文件数。
         link_count: 实际建或改的链接数。
@@ -127,14 +128,14 @@ def write_plan_locked(
         dependencies: 写入依赖。
         preview: 预览作业保存的结果，其 plan 就是要执行的计划，不重新计算。
         actor: 提交人身份快照，写进变更记录。
-        prepare_locked: 锁内准备回调；自动作业过滤过期计划，人工血缘仅补写作业审计元数据。
+        prepare_locked: 锁内准备回调；自动大小作业仅刷新大小字段，人工血缘仅补写作业审计元数据。
             None 保持确认计划不变，不允许在回调中重算人工关系。
 
     Returns:
         LockedWrite。计划无步骤时 noop 为 True，仍完成预览状态核对，不落日志。
 
     Raises:
-        ConflictError: 预览状态已变化（写锁内核对，一行都没写，不落日志）；或等写锁超过 300 秒。
+        ConflictError: 导航根或新增分配冲突（写锁内检查，一行都没写，不落日志）；或等写锁超过 300 秒。
         ExternalError: 写入某一步失败：已按日志逆序退回并归档为 rolled_back，作业失败；
             退回时有对不上的项则同时设置恢复失败标记，日志保留，诊断说明导航层可能处于一半新一半旧。
         InputError: 计划与导航根不符，或计划步骤逃逸 nav_root。
@@ -143,7 +144,7 @@ def write_plan_locked(
         DefectError: 回调非法或程序缺陷。
 
     Side Effects:
-        context.write_navigation(verify, write) 里依次：verify_preview_state → capture_before_images →
+        context.write_navigation(verify, write) 里依次：verify_preview_state → capture_write_state →
         write_journal → apply_plan → archive_journal(COMMITTED) → discard_journal。
         归档和删日志放在锁内，是为了让提交点（变更记录落盘）和锁一致，避免别的作业在这之间改同样的文件，
         崩溃恢复时才不会把"别人的合法修改"误判成两者都不是。失败时 rollback_journal，再归档为 rolled_back 并删日志；
@@ -167,10 +168,13 @@ def write_plan_locked(
         verify_preview_state(nav_root, plan.state, checkpoint=_no_checkpoint)
 
     def write() -> LockedWrite:
+        nonlocal plan, preview
         started = context.clock.now()
         if not plan.steps:
             return LockedWrite(preview, None, 0, 0, True, started, started)
-        images = capture_before_images(nav_root, plan)
+        # 正常执行不再比较预览摘要；日志必须记录实际被覆盖的内容，才能正确回滚。
+        plan, images = capture_write_state(nav_root, plan)
+        preview = preview.model_copy(update={"plan": plan})
         journal = write_journal(paths, plan, images, job_id, started)
         current = _InFlight(
             context,
@@ -211,7 +215,7 @@ def reindex_after_write(
 
     Raises:
         ConflictError: 导航锁等待超限，或索引事务竞争。
-        ExternalError: 索引事务失败；导航层已经写好，作业记警告并由下一次定时重新扫描补上，不回滚导航层。
+        ExternalError: 索引事务失败；导航层已经写好，作业记警告；排除原因后手动重新扫描，不回滚导航层。
         JobCancelledError: 阶段间收到取消。
         WorkerStoppingError: 阶段间 worker 停止。
 
@@ -543,8 +547,8 @@ class _Progress:
                 rule="NAV_POST_COMMIT_FAILED",
                 actual=f"{stage}失败：{type(error).__name__}",
                 expected=None,
-                consequence="导航层已经写好并有变更记录；索引或统计稍后由定时重新扫描补上",
-                next_step="无需处理；若长期不更新，查看 worker 日志",
+                consequence="导航层已经写好并有变更记录；本次索引或统计未更新",
+                next_step="查看 worker 日志，排除原因后手动重新扫描或统计；不要重复入库",
             )
         )
 
@@ -657,16 +661,32 @@ def _sizing_scope(
         )
         if plan.state.new_dataset is not None:
             known = (*known, plan.state.new_dataset.destination_path)
-        observed = fingerprint_dataset(
-            dependencies.rescan.nav_root,
-            identifier,
-            known_entry_paths=known,
-            checkpoint=context.reporter.check_cancelled,
-        )
-        if not observed.verifiable:
-            problem = nav_input_error("NAV_SIZING_SCOPE", "写入后数据集状态不可验证，未提交统计")
-            raise problem
-        if any(entry.state is FileState.PRESENT for entry in observed.entries):
+        # 已确认计划提供范围；改名时跟随计划内的目录移动，不再扫描所有数据集JSON。
+        for step in plan.steps:
+            if isinstance(step, MovePathStep):
+                source = Path(step.path)
+                known = tuple(
+                    str(Path(step.to_path) / Path(path).relative_to(source))
+                    if Path(path).is_relative_to(source)
+                    else path
+                    for path in known
+                )
+        exists = False
+        for path in known:
+            context.reporter.check_cancelled()
+            if Path(path).is_absolute() or ".." in Path(path).parts:
+                raise nav_input_error("NAV_SIZING_SCOPE", "统计入口路径逃逸导航根")
+            try:
+                with _io.directory(dependencies.rescan.nav_root / path):
+                    exists = True
+                    break
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                raise nav_external_error(
+                    "NAV_SIZING_SCOPE", "写入后入口无法访问，未提交统计"
+                ) from error
+        if exists:
             remaining.append(identifier)
         else:
             removed.append(identifier)

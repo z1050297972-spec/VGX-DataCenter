@@ -20,6 +20,7 @@ from rdp.jobs.datasets.index import read_index_baseline
 from rdp.jobs.datasets.models import (
     DatasetRow,
     DatasetScanRow,
+    DocumentRow,
     EntryRow,
     FindingRow,
     LinkRow,
@@ -105,7 +106,7 @@ def test_atomic_visibility(tmp_path: Path, fake_nav: FakeNavigation) -> None:
 
 
 def test_full_removal(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """索引契约：全量仅删除基线中两次确认消失的数据集及无编号入口；空导航可清旧索引，枚举失败保留旧索引。"""
+    """索引契约：全量删除完整发现中已消失的数据集及无编号入口；空导航可清旧索引，枚举失败保留旧索引。"""
     with dataset_case(tmp_path / "state", fake_nav) as case:
         case.run()
         shutil.rmtree(fake_nav.nav_root / "按任务/libero_10")
@@ -168,8 +169,8 @@ def test_broken_entry_identity(tmp_path: Path, fake_nav: FakeNavigation) -> None
             assert row.name == "libero_10"
 
 
-def test_unverifiable_placeholder(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """索引契约：首次不可读入口只新增无法读取占位；不可验证状态不能覆盖已存在的可用投影或发布第二段值。"""
+def test_unreadable_document_preserves_index(tmp_path: Path, fake_nav: FakeNavigation) -> None:
+    """索引契约：已有入口文件无法安全读取时保留旧索引，不因身份暂不可读删除原编号。"""
     path = fake_nav.nav_root / "按任务/libero_10"
     with dataset_case(tmp_path / "state", fake_nav) as case:
         case.run()
@@ -180,10 +181,85 @@ def test_unverifiable_placeholder(tmp_path: Path, fake_nav: FakeNavigation) -> N
             file.symlink_to("missing")
         result = case.run()
         assert result.summary is not None and not result.summary.aborted
+        assert result.summary.warning_count == 1
         with session_scope(case.engine, read_only=True) as session:
             assert read_index_baseline(session, "dataset-14") == before
             row = session.get(EntryRow, "按任务/libero_10")
             assert row is not None and row.dataset_id == "dataset-14"
+
+
+@pytest.mark.parametrize("scope", (None, "dataset-14"))
+@pytest.mark.parametrize("failure", ("file", "directory"))
+def test_transient_read_failure_preserves_known_dataset(
+    tmp_path: Path,
+    fake_nav: FakeNavigation,
+    monkeypatch: pytest.MonkeyPatch,
+    scope: str | None,
+    failure: str,
+) -> None:
+    """索引回归：文件或入口目录短暂PermissionError不能让全量或单数据集扫描删除旧编号。"""
+    original = os.open
+    with dataset_case(tmp_path / "state", fake_nav) as case:
+        case.run()
+        with session_scope(case.engine, read_only=True) as session:
+            before = read_index_baseline(session, "dataset-14")
+            old_scan = session.scalar(
+                select(DatasetRow.scan_id).where(DatasetRow.dataset_id == "dataset-14")
+            )
+
+        def unavailable(path: Any, *args: Any, **kwargs: Any) -> int:
+            descriptor = kwargs.get("dir_fd")
+            if descriptor is not None and isinstance(path, str):
+                parent = Path(f"/proc/self/fd/{descriptor}").readlink()
+                selected = parent / path
+                if selected.is_relative_to(fake_nav.nav_root):
+                    if failure == "directory" and path == "libero_10":
+                        raise PermissionError(13, "入口暂时不可读")
+                    if failure == "file" and parent.name == "libero_10" and path.endswith(".json"):
+                        raise PermissionError(13, "文件暂时不可读")
+            return original(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "open", unavailable)
+            result = case.run(scope)
+        assert result.summary is not None and not result.summary.aborted
+        assert result.summary.warning_count == 1
+        with session_scope(case.engine, read_only=True) as session:
+            assert read_index_baseline(session, "dataset-14") == before
+            row = session.get(DatasetRow, "dataset-14")
+            assert row is not None and row.scan_id == old_scan
+            assert (
+                len(
+                    tuple(
+                        session.scalars(select(EntryRow).where(EntryRow.dataset_id == "dataset-14"))
+                    )
+                )
+                == 2
+            )
+            assert (
+                session.get(FindingRow, ("global", "json", "notice", "NAV_READ_FAILED")) is not None
+            )
+
+
+def test_invalid_json_updates_existing_observation(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """索引契约：已成功读出的坏JSON是新的可观测输入，发布解析诊断，不冒充临时I/O失败。"""
+    with dataset_case(tmp_path / "state", fake_nav) as case:
+        case.run()
+        (fake_nav.nav_root / "按任务/libero_10/数据集信息.json").write_text("{broken")
+        result = case.run("dataset-14")
+        assert result.summary is not None and not result.summary.aborted
+        assert result.summary.warning_count == 0
+        with session_scope(case.engine, read_only=True) as session:
+            document = session.get(DocumentRow, ("按任务/libero_10", "数据集信息.json"))
+            assert document is not None and document.payload is None
+            assert (
+                session.get(
+                    FindingRow, ("dataset:dataset-14", "json", "action_required", "JSON_INVALID")
+                )
+                is not None
+            )
 
 
 def test_preserve_sizes(tmp_path: Path, fake_nav: FakeNavigation) -> None:
@@ -316,12 +392,14 @@ def test_obsolete_scan_cleanup(tmp_path: Path, fake_nav: FakeNavigation) -> None
             assert len(tuple(session.scalars(select(DatasetScanRow)))) == 1
 
 
-def test_projection_fingerprint_race(
+def test_read_time_document_failure_preserves_index(
     tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """第一段读取JSON后、计算指纹前发生手工修改时标为不可验证，不能用新指纹发布旧投影。"""
+    """读取期间文件改变属于读取失败，保留旧数据集索引，不以部分观察覆盖可用结果。"""
     with dataset_case(tmp_path / "state", fake_nav) as case:
         case.run()
+        with session_scope(case.engine, read_only=True) as session:
+            before = read_index_baseline(session, "dataset-14")
         path = fake_nav.nav_root / "按任务/libero_10/子任务.json"
         identity = (path.stat().st_dev, path.stat().st_ino)
         original = os.read
@@ -340,7 +418,7 @@ def test_projection_fingerprint_race(
         def execute(context: ExecutionContext) -> None:
             nav = scan_navigation(context, case.scanning)
             item = next(item for item in nav.datasets if item.dataset_id == "dataset-14")
-            assert not item.fingerprint.verifiable
+            assert any(doc.payload is None for entry in item.entries for doc in entry.documents)
             result = publish_scan(
                 context, case.scanning, nav, scan_storage(nav, case.scanning, checkpoint=checkpoint)
             )
@@ -349,6 +427,8 @@ def test_projection_fingerprint_race(
         record = case.run(execute=execute)
         assert record.summary is not None and not record.summary.aborted
         assert changed == [True]
+        with session_scope(case.engine, read_only=True) as session:
+            assert read_index_baseline(session, "dataset-14") == before
 
 
 def test_first_unreadable_identified_entry(tmp_path: Path, fake_nav: FakeNavigation) -> None:

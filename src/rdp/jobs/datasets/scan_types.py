@@ -62,7 +62,7 @@ class DatasetObservation:
     Attributes:
         dataset_id: 原编号；三份文件均无法识别身份时None，此时entries恰好一项。
         entries: 路径升序的入口快照；基线中已消失的数据集可为空，不能直接据此删除。
-        fingerprint: 同持锁段计算的L12状态，known_entry_paths包括基线入口。
+        fingerprint: 同次读取观察的兼容结构，不生成逐文件摘要；包括基线入口缺失标记。
         findings: 本数据集读取、记录值、①②组的聚合发现。
         failed_entry_paths: 无法建立完整读取投影的入口路径，去重排序；一个入口只算一次失败条目。
     """
@@ -177,11 +177,11 @@ class IndexReplacement:
     Attributes:
         navigation: 原第一段完整快照。
         storage: 第二段结果，NOT_RUN不清旧磁盘统计。
-        accepted: 可以替换的观察，顺序同navigation.datasets；完整身份和指纹已核对。
-        deleted_dataset_ids: 两次都确认全部入口消失的基线编号，升序；不能删除中途新增的编号。
-        deleted_entry_paths: 两次均确认消失且无法识别编号的旧入口，升序；不删除未经过基线观察的路径。
-        skipped: 发生变化或不能核对的观察，旧行保留，返回提示不覆盖其内容。
-        notices: 本次跳过提示，保留完整计数和有界样例。
+        accepted: 可以替换的观察，顺序同navigation.datasets；阶段范围已核对，采用首次导航观察。
+        deleted_dataset_ids: 完整导航发现中已消失的基线编号，升序。
+        deleted_entry_paths: 完整导航发现中已消失且无法识别编号的旧入口，升序。
+        skipped: 因本次明确读取失败而跳过发布、保留旧可用索引的数据集观察。
+        notices: 本次读取失败且未发布对应索引的提示。
         committed_at: 注入UTC提交观察时刻，不是数据库自动时间。
     """
 
@@ -204,7 +204,7 @@ class ScanPublication:
         dataset_count: 本次实际发布的数据集数量，非负，不把被跳过的算成功。
         entry_count: 本次处理入口数，非负，作为作业total_items口径。
         failed_entry_count: 无法完整建立投影的入口数，0至entry_count。
-        skipped_dataset_count: 指纹变化或不可验证而跳过的数据集数，非负。
+        skipped_dataset_count: 因本次明确读取失败而保留旧可用索引的数据集数，非负。
         finding_count: 面板完整发现条数，非负，不用它替代warning_count。
         warning_count: 跳过数据集加存储检查跳过次数，非负。
     """

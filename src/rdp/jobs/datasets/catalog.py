@@ -32,7 +32,7 @@ FORMAT_DIRECTORIES: Final = (
 )
 # 12 L7 比旧手册多一个已移除目录；只识别其名字，不进入目录读取。
 NON_DATASET_DIRECTORIES: Final = frozenset({"索引", "文档", "工具", "解压样本", "已移除"})
-# 三份读取文件与第四份存在性检查来自 M1-01；指纹还覆盖入口内其他 .json 文件。
+# 三份读取文件与第四份来源读取来自 M1-01；附加JSON不参与扫描。
 REQUIRED_DOCUMENTS: Final = ("原始路径.json", "数据集信息.json", "子任务.json")
 PROVENANCE_DOCUMENT: Final = "来源.json"
 RESCAN_TYPE: Final = "dataset_rescan"
@@ -42,6 +42,5 @@ SIZING_TYPE: Final = "dataset_sizing"
 SIZING_NAME: Final = "统计数据集大小"
 # 0010 最大单文件约14 MB、全导航JSON约38 MB；留余量并限制恶意/意外输入占用。
 MAX_DOCUMENT_BYTES: Final = 32 * 1024 * 1024
-MAX_SCAN_BYTES: Final = 128 * 1024 * 1024
 MAX_SCAN_ENTRIES: Final = 10_000
 MAX_ENTRY_MEMBERS: Final = 100_000

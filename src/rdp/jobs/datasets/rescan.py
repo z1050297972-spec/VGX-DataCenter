@@ -20,7 +20,7 @@ from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError
 from rdp.infra.storage import StorageAccessChecker
 from rdp.jobs import _storage
-from rdp.jobs.datasets import _fingerprints, _stage, _storage_scan
+from rdp.jobs.datasets import _stage, _storage_scan
 from rdp.jobs.datasets.catalog import RESCAN_NAME, RESCAN_TYPE
 from rdp.jobs.datasets.index import plan_index_replacement, read_index_baseline, replace_index
 from rdp.jobs.datasets.scan_types import NavigationScan, ScanPublication, StorageScan, StorageStage
@@ -98,7 +98,7 @@ class RescanExecutor:
             RESTART从头采集，不沿用上次快照或累计进度；恢复次数仍遵循M0框架上限。
 
         Time Semantics:
-            第一段和最终复核/提交分别持锁，第二段始终无锁；所有锁等待复用300秒框架预算。
+            第一段和最终提交分别持锁，第二段始终无锁；所有锁等待复用300秒框架预算。
             阶段间检查取消；持锁区延后取消/停止且每次文件读块触发检查点，耗时用context.clock。
         """
         if (
@@ -208,7 +208,7 @@ def build_rescan_definition(dependencies: RescanDependencies | None) -> JobDefin
 
 
 def scan_navigation(context: ExecutionContext, dependencies: RescanDependencies) -> NavigationScan:
-    """持共享导航锁读取全部指定入口及基线，并在同保护段采集指纹。
+    """持共享导航锁单次读取全部指定入口及基线，不生成逐文件指纹。
 
     Args:
         context: 已校验重新扫描参数的执行上下文，包含控制信号和注入时钟。
@@ -217,9 +217,8 @@ def scan_navigation(context: ExecutionContext, dependencies: RescanDependencies)
     Returns:
         完整NavigationScan，归组依据dataset_id，未知身份单独保留位置。
         单数据集仍发现全部视图入口，不能只扫索引里旧路径；坏文件不会丢掉目录占位。
-        投影读取的原字节摘要必须与同段指纹一致；期间手工修改导致不一致时标为不可验证，
-        不能把旧投影和新指纹配对发布。复核只重读已捕获的导航输入，不跟随目标。
-        第一段JSON总读取预算MAX_SCAN_BYTES、入口MAX_SCAN_ENTRIES；不返回截短的全量结果。
+        入口结构、实际链接及JSON投影复用同次读取，不为内容摘要重新读取文件。
+        入口数量受MAX_SCAN_ENTRIES约束；不返回截短的全量结果，不限制累计JSON字节数。
 
     Raises:
         InputError: 范围不存在、路径或预算非法，不把局部快照当全量交给发布。
@@ -234,7 +233,7 @@ def scan_navigation(context: ExecutionContext, dependencies: RescanDependencies)
         产生①②组及缺来源/缺记录值发现，日志记录范围、入口数和持锁耗时；不写索引。
 
     Time Semantics:
-        先取锁再读基线及目录，读完指纹后放锁；UTC记录时刻，单调秒记录耗时。
+        先取锁再读基线及目录，单次读取完成后放锁；UTC记录时刻，单调秒记录耗时。
         不在本阶段探测存储、等待任务或开放第二段并行回调。
     """
     parameters = context.parameters
@@ -336,7 +335,7 @@ def publish_scan(
     navigation: NavigationScan,
     storage: StorageScan,
 ) -> ScanPublication:
-    """重新核对每个数据集指纹，并在一个事务中发布未变化的索引结果。
+    """在一个事务中发布已采集的索引结果，不重新读取导航文件。
 
     Args:
         context: 当前作业上下文，提供共享写锁及UTC时钟。
@@ -345,39 +344,29 @@ def publish_scan(
         storage: 第二段结果；NOT_RUN时保留旧统计和可复用检查值。
 
     Returns:
-        只有session_scope退出并提交成功才返回ScanPublication；变化者跳过并保留旧行及提示。
+        只有session_scope退出并提交成功才返回ScanPublication；采用第一段的导航快照。
         全量成功是一次原子替换，读者只看到发布前或发布后；不逐数据集单独提交。
 
     Raises:
         JobCancelledError: 等锁或进入保护段前取消，旧索引保留。
         WorkerStoppingError: 等锁或进入保护段前停止，交框架恢复。
         ConflictError: 导航锁等待超限或数据库事务竞争。
-        InputError: 索引损坏、复核预算越界，不能安全形成替换计划。
-        ExternalError: 复核导航整体不可读或事务提交失败，旧索引保留。
+        InputError: 索引损坏，不能形成替换计划。
+        ExternalError: 事务提交失败，旧索引保留。
         DefectError: 阶段身份/导航根不匹配、时钟非法或计划执行不一致。
 
     Side Effects:
-        context.write_navigation中先重算指纹，再plan_index_replacement，最后session_scope内replace_index。
-        事务提交前持续持锁，防止平台写入插队；第二段结果只应用到通过复核的数据集。
+        context.write_navigation中先plan_index_replacement，再session_scope内replace_index。
+        事务提交前持续持锁，保持平台发布串行；第二段结果对应第一段观察到的入口。
         不修改导航和存储根；失败不留下半套新索引，已提交结果不因随后日志故障撤回。
 
     Time Semantics:
-        指纹计算在写事务外但在写锁内；每次重算传原known_entry_paths以检出消失和改身份。
-        禁止锁内嵌套取锁，取消/停止延后至提交并放锁后的检查点；手工修改仅能尽力检测。
+        第一段与第二段的已完成结果在同一写锁保护段提交，不重复枚举或读取导航文件。
+        禁止锁内嵌套取锁，取消/停止延后至提交并放锁后的检查点。
     """
 
     def publish() -> ScanPublication:
-        observed = _fingerprints.collect(dependencies.nav_root, context.reporter.check_cancelled)
-        current = tuple(
-            _fingerprints.select(
-                dependencies.nav_root,
-                item.dataset_id,
-                tuple(entry.path for entry in item.fingerprint.entries),
-                observed,
-                context.reporter.check_cancelled,
-            )
-            for item in navigation.datasets
-        )
+        current = tuple(item.fingerprint for item in navigation.datasets)
         plan = plan_index_replacement(
             navigation, storage, current, committed_at=context.clock.now()
         )

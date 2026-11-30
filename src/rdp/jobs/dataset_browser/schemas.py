@@ -241,7 +241,7 @@ class NavigationDocument(BrowserValue):
     content: str | None = Field(
         description="UTF-8原文，保留空白、未知键和省略字段；不得用索引副本替代"
     )
-    sha256: str | None
+    sha256: str | None = Field(description="仅描述本次响应原文的内容摘要，不参与索引或入库核验")
     usable: bool = Field(description="按第01张宽松契约可解析；false 不等于 content 一定为空")
     diagnostics: tuple[Diagnostic, ...]
 
@@ -357,7 +357,9 @@ class DatasetDetailResponse(BrowserValue):
     subtasks_entry_path: EntryPath = Field(
         description="请求 /api/datasets/subtasks 时使用；正文不预加载"
     )
-    index_stale: bool = Field(description="本次L12指纹不同或任一不可验证即true，不比较mtime新旧")
+    index_stale: bool = Field(
+        description="本次读取的原始路径或信息文档不可用时为true；不比较历史指纹，不保证索引同步"
+    )
     indexed_at: AwareDatetime
     observed_at: AwareDatetime = Field(
         description="服务端本次请求UTC时刻，不伪装为全文件原子快照时间"

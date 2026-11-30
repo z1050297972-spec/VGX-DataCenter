@@ -2290,7 +2290,7 @@
             "$ref": "#/components/schemas/EntrySummary"
           },
           "index_stale": {
-            "description": "本次L12指纹不同或任一不可验证即true，不比较mtime新旧",
+            "description": "本次读取的原始路径或信息文档不可用时为true；不比较历史指纹，不保证索引同步",
             "title": "Index Stale",
             "type": "boolean"
           },
@@ -4278,15 +4278,22 @@
       },
       "FieldEdit": {
         "additionalProperties": false,
-        "description": "一项字段改动。\n\nAttributes:\n    document: 三份基础 JSON 之一；数据来源属于信息顶层字段。\n    expected_sha256: 表单读取的原字节摘要，防止预览覆盖填表期间的改动。\n    path: 字段路径，最多三层；不接受文件系统路径。\n    value: 采集信息对象或 null、新文本、字符串数组或正整数 FPS；文本空值表示清空，不表示删除键。",
+        "description": "一项字段改动。\n\nAttributes:\n    document: 三份基础 JSON 之一；数据来源属于信息顶层字段。\n    expected_sha256: 旧表单摘要的兼容字段，可省略，不再作为内容核验门禁。\n    path: 字段路径，最多三层；不接受文件系统路径。\n    value: 采集信息对象或 null、新文本、字符串数组或正整数 FPS；文本空值表示清空，不表示删除键。",
         "properties": {
           "document": {
             "$ref": "#/components/schemas/EditableDocument"
           },
           "expected_sha256": {
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Expected Sha256",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Sha256"
           },
           "path": {
             "$ref": "#/components/schemas/FieldPath-Input"
@@ -4297,7 +4304,6 @@
         },
         "required": [
           "document",
-          "expected_sha256",
           "path",
           "value"
         ],
@@ -7153,6 +7159,7 @@
                 "type": "null"
               }
             ],
+            "description": "仅描述本次响应原文的内容摘要，不参与索引或入库核验",
             "title": "Sha256"
           },
           "usable": {
@@ -19462,7 +19469,7 @@
     },
     "/api/datasets/detail": {
       "get": {
-        "description": "读取所选入口原文及规范信息，独立返回推导值和索引过期标记。\n\nArgs:\n    context: 当前账号、服务端UTC时刻及受限导航读取服务。\n    entry_path: 树/列表返回的相对入口路径；先查索引再打开，不接受任意绝对路径。\n\nReturns:\n    200，原始路径与信息原文、规范信息、推导数据块、索引链接/大小和index_stale；\n    子任务仅提供subtasks_entry_path，未知身份入口同样可按位置查看；\n    provenance 返回规范入口血缘文件状态；数据来源取信息文件顶层。\n    collection 返回采集索引和当前登记名称，未知编号保留并标 missing。\n\nRaises:\n    DatasetNotFoundError: 入口不在索引，404。\n    DatasetQueryError: 路径穿越或参数非法，422。\n    AuthenticationError: 会话失效，401。\n    PasswordChangeRequiredError: 须改密，403。\n    InputError: 索引损坏或整体导航预算超限，400。\n    ConflictError: 索引查询锁超时，409。\n    ExternalError: 数据库或导航根整体不可读，502；单文件失败以诊断局部返回。\n    DefectError: 推导或响应字段错误，500。\n\nSide Effects:\n    只读导航普通文件和链接自身；不跟随存储目标，不修改索引，不隐藏坏JSON原文。\n\nTime Semantics:\n    SQL完成后再读文件；L12比较使用内容指纹，不用mtime，漂移时保守标过期。",
+        "description": "读取所选入口原文及规范信息，返回推导值和当前文档可用性。\n\nArgs:\n    context: 当前账号、服务端UTC时刻及受限导航读取服务。\n    entry_path: 树/列表返回的相对入口路径；先查索引再打开，不接受任意绝对路径。\n\nReturns:\n    200，原始路径与信息原文、规范信息、推导数据块、索引链接/大小和index_stale；\n    子任务仅提供subtasks_entry_path，未知身份入口同样可按位置查看；\n    provenance 返回规范入口血缘文件状态；数据来源取信息文件顶层。\n    collection 返回采集索引和当前登记名称，未知编号保留并标 missing。\n    index_stale只标本次原始路径或信息文档不可用，不通过历史内容摘要核验索引。\n\nRaises:\n    DatasetNotFoundError: 入口不在索引，404。\n    DatasetQueryError: 路径穿越或参数非法，422。\n    AuthenticationError: 会话失效，401。\n    PasswordChangeRequiredError: 须改密，403。\n    InputError: 索引损坏或数据块路径违反读取契约，400。\n    ConflictError: 索引查询锁超时，409。\n    ExternalError: 数据库不可读，502；单文件失败以诊断局部返回。\n    DefectError: 推导或响应字段错误，500。\n\nSide Effects:\n    只读所选入口及规范信息，数据块复用同次原文；不枚举其他入口、不读子任务或存储目标。\n    不修改索引，不隐藏坏JSON原文。\n\nTime Semantics:\n    SQL完成后再读文件；单文件读期间改变按不可用处理，不承诺多个文件的原子快照。",
         "operationId": "get_dataset_detail",
         "parameters": [
           {
@@ -20550,7 +20557,7 @@
     },
     "/api/datasets/subtasks": {
       "get": {
-        "description": "单独返回大子任务文件原文，避免主详情响应和主线程JSON解析负担。\n\nArgs:\n    context: 已认证且完成改密的请求，文件服务只持有导航根。\n    entry_path: 已索引入口的相对路径；文件名固定，前端无需拼接文件系统绝对路径。\n\nReturns:\n    200 text/plain; charset=utf-8，原始字节、不做JSON编码；Content-Length为原字节数。\n    X-Index-Stale是true/false，X-Document-SHA256对应发送内容，X-Observed-At为UTC；\n    Cache-Control=no-store，X-Content-Type-Options=nosniff。失败仍是application/problem+json。\n\nRaises:\n    DatasetNotFoundError: 入口未入索引，404。\n    DatasetQueryError: 相对路径非法，422。\n    AuthenticationError: 读取前会话无效，401。\n    PasswordChangeRequiredError: 账号须改密，403。\n    InputError: 文件缺失、非普通文件、非UTF-8或超过32MiB，400。\n    ConflictError: 数据库忙或读取期间文件变化，409；不发送半份正文。\n    ExternalError: 导航权限/I/O或索引失败，502。\n    DefectError: 摘要与响应构造违约，500。\n\nSide Effects:\n    同步服务先完整受限读取，再以Response发送现成bytes；不用按路径重开文件的FileResponse。\n    不缓存全文、不写临时文件、不访问链接目标、不在Web执行后台解析或统计作业。\n\nTime Semantics:\n    约14MB受已有32MiB预算覆盖，读取在工作线程；响应发送交ASGI，无自动重试或压缩。\n    网络断开只终止发送，不改变已读文件；真实响应时间由工单验收1的只读演练测量。",
+        "description": "单独返回大子任务文件原文，避免主详情响应和主线程JSON解析负担。\n\nArgs:\n    context: 已认证且完成改密的请求，文件服务只持有导航根。\n    entry_path: 已索引入口的相对路径；文件名固定，前端无需拼接文件系统绝对路径。\n\nReturns:\n    200 text/plain; charset=utf-8，原始字节、不做JSON编码；Content-Length为原字节数。\n    X-Index-Stale兼容字段固定false，X-Document-SHA256只描述发送内容，X-Observed-At为UTC；\n    Cache-Control=no-store，X-Content-Type-Options=nosniff。失败仍是application/problem+json。\n\nRaises:\n    DatasetNotFoundError: 入口未入索引，404。\n    DatasetQueryError: 相对路径非法，422。\n    AuthenticationError: 读取前会话无效，401。\n    PasswordChangeRequiredError: 账号须改密，403。\n    InputError: 文件缺失、非普通文件、非UTF-8或超过32MiB，400。\n    ConflictError: 数据库忙或读取期间文件变化，409；不发送半份正文。\n    ExternalError: 导航权限/I/O或索引失败，502。\n    DefectError: 摘要与响应构造违约，500。\n\nSide Effects:\n    同步服务先完整受限读取，再以Response发送现成bytes；不用按路径重开文件的FileResponse。\n    不缓存全文、不写临时文件、不访问链接目标、不在Web执行后台解析或统计作业。\n\nTime Semantics:\n    约14MB受已有32MiB预算覆盖，读取在工作线程；响应发送交ASGI，无自动重试或压缩。\n    网络断开只终止发送，不改变已读文件；真实响应时间由工单验收1的只读演练测量。",
         "operationId": "get_dataset_subtasks",
         "parameters": [
           {

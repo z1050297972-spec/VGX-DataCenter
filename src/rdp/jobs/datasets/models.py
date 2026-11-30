@@ -36,7 +36,7 @@ class DatasetScanRow(Base):
         navigation_finished_at: UTC第一段结束时刻。
         committed_at: UTC提交观察时刻；时钟回拨允许早于开始，不用日期约束先后。
         navigation_elapsed_s: 第一段总单调耗时，非负秒，含等锁。
-        lock_held_s: 第一段实际持锁非负秒，不含第二段或提交复核。
+        lock_held_s: 第一段实际持锁非负秒，不含第二段或提交。
         storage_stage: not_run/completed，not_run 不意味着存储根离线。
         is_current: 最新成功发布批次标记，全库至多一行True。
     """
@@ -245,7 +245,7 @@ class DocumentRow(Base):
         name: 复合主键，三份必需JSON文件名之一。
         payload: 完整有效原对象，保留未知字段；不可解析为None，不用空对象替代。
         schema_version: 有效版本1，文件不可用为None。
-        sha256: 可读原字节的64位小写摘要；打不开为None，坏JSON仍可有摘要。
+        sha256: 历史可空摘要列；新的导航读取不生成摘要，写入None。
     """
 
     __tablename__ = "dataset_documents"
@@ -268,7 +268,7 @@ class DocumentRow(Base):
 
 
 class LinkRow(Base):
-    """入口声明的链接清单；实际链接另由入口指纹完整保留，能检出多出来的链接。
+    """入口声明的链接清单；实际链接另由入口结构完整保留，能检出多出来的链接。
 
     Attributes:
         entry_path: 复合主键、入口外键，删除入口级联。

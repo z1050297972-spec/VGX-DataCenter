@@ -1,6 +1,7 @@
 """M1.5-17 大小文字与自动写入验收，只使用临时导航层。"""
 
 import json
+import shutil
 import time
 from dataclasses import replace
 from datetime import date
@@ -18,6 +19,7 @@ from rdp.jobs.datasets._size_text import format_size_text, parse_size_bytes
 from rdp.jobs.execution import ExecutionContext, ExecutionWork, ExecutorDependencies, execute_job
 from rdp.jobs.navwrite.changes import read_change_record
 from rdp.jobs.navwrite.jsonio import load_navigation_json
+from rdp.jobs.navwrite.previews import preview_path, read_preview, write_preview
 from rdp.jobs.progress import ExecutionMonitor, ExecutionSignals
 from rdp.jobs.records import claim_job
 from rdp.jobs.registry import JobRegistry, production_registry
@@ -54,14 +56,21 @@ def test_size_text_parsing_remains_compatible() -> None:
 
 
 @pytest.mark.parametrize("old_text", ["旧自由文字", "0 GB（1 B；旧说明）"])
-def test_size_sync_roundtrip(tmp_path: Path, fake_nav: FakeNavigation, old_text: str) -> None:
+@pytest.mark.parametrize("legacy_parameters", [False, True])
+def test_size_sync_roundtrip(
+    tmp_path: Path, fake_nav: FakeNavigation, old_text: str, legacy_parameters: bool
+) -> None:
     """旧文字或不同大小会更新；其他字节保留、日期按调度时区、格式副本同步、幂等并保留变更记录。"""
     with harness(tmp_path, fake_nav) as h:
         enable_storage(h.case)
         path, original = _information(h, "libero_10", old_text)
         h.case.run()
         registry = _registry(h)
-        _size(h, registry, "dataset-14")
+        sized = _size(h, registry, "dataset-14")
+        if legacy_parameters:
+            preview = read_preview(h.case.paths, sized.job_id).model_copy(update={"parameters": {}})
+            preview_path(h.case.paths, sized.job_id).unlink()
+            write_preview(h.case.paths, preview)
         queued = [row for row in job_rows(h) if row.type_name == "nav_size_sync"]
         assert len(queued) == 1 and queued[0].submitter_name == "系统"
         sync = registry.lookup("nav_size_sync")
@@ -97,8 +106,10 @@ def test_offline_does_not_sync(tmp_path: Path, fake_nav: FakeNavigation) -> None
         assert tree_state(h.nav) == before
 
 
-def test_batch_skips_concurrent_edit(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """全量统计只提交一个同步；等待期间有编辑的数据集跳过，其他数据集正常写且可撤回记录准确。"""
+def test_batch_sync_does_not_recheck_content_fingerprints(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """契约：批量大小同步不再复核内容摘要，变更记录保存等待期间修改后的实际前像。"""
     with harness(tmp_path, fake_nav) as h:
         changed, original = _information(h, "libero_10", "旧大小")
         untouched, other_original = _information(h, "EgoProDemo", "旧大小")
@@ -108,13 +119,77 @@ def test_batch_skips_concurrent_edit(tmp_path: Path, fake_nav: FakeNavigation) -
         _size(h, registry, None)
         queued = [row for row in job_rows(h) if row.type_name == "nav_size_sync"]
         assert len(queued) == 1
-        changed.write_bytes(original + b"\n")
+        edited = load_navigation_json(original)
+        edited["robot_model"] = "用户等待期间的新标注"
+        edited["custom_note"] = {"keep": "未知字段也保留"}
+        edited_raw = json.dumps(edited, ensure_ascii=True, indent=3).encode() + b"  \n\n"
+        changed.write_bytes(edited_raw)
         result = _run_queued(h, registry, queued[0].job_id)
         assert result.summary is not None and result.summary.warning_count == 0
-        assert changed.read_bytes() == original + b"\n"
+        written = changed.read_bytes()
+        payload = load_navigation_json(written)
+        assert payload["robot_model"] == edited["robot_model"]
+        assert payload["custom_note"] == edited["custom_note"]
+        fields = payload["fields"]
+        assert isinstance(fields, list) and isinstance(fields[0], dict)
+        desired = fields[0]["value_markdown"]
+        assert written == edited_raw.replace(
+            json.dumps("旧大小").encode(), json.dumps(desired, ensure_ascii=False).encode(), 1
+        )
         assert untouched.read_bytes() != other_original
         record = read_change_record(h.case.paths, result.job_id)
-        assert "dataset-14" not in record.dataset_ids
+        assert "dataset-14" in record.dataset_ids
+        step = next(
+            item for item in record.steps if item.path == "按任务/libero_10/数据集信息.json"
+        )
+        assert step.before.content == edited_raw.decode()
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_queued_sync_skips_new_index_generation(
+    tmp_path: Path, fake_nav: FakeNavigation, removed: bool
+) -> None:
+    """自动大小计划排队后改指向重扫或删除，执行旧计划不修改新信息也不提交后续统计。"""
+    from tests.datasets.datasets_support import edit_json
+
+    with harness(tmp_path, fake_nav) as h:
+        _information(h, "libero_10", "旧目标的旧大小")
+        enable_storage(h.case)
+        h.case.run()
+        registry = _registry(h)
+        _size(h, registry, "dataset-14")
+        queued = next(row for row in job_rows(h) if row.type_name == "nav_size_sync")
+        entry = h.nav / "按任务/libero_10"
+        if removed:
+            shutil.rmtree(entry)
+            shutil.rmtree(h.nav / "按格式/lerobot/3.0/libero_10")
+        else:
+            replacement = fake_nav.storage_roots[0].path / "replacement"
+            replacement.mkdir()
+            link = entry / "原始数据"
+            link.unlink()
+            link.symlink_to(replacement, target_is_directory=True)
+
+            def repoint(payload: dict[str, object]) -> None:
+                for collection in ("links", "sources"):
+                    rows = payload[collection]
+                    assert isinstance(rows, list) and isinstance(rows[0], dict)
+                    key = "source_path" if collection == "links" else "direct_path"
+                    rows[0][key] = str(replacement)
+
+            edit_json(entry / "原始路径.json", repoint)
+            _information(h, "libero_10", "新目标大小尚未统计")
+        h.case.number = max(h.case.number, *(row.job_id + 1 for row in job_rows(h)))
+        rescanned = h.case.run("dataset-14")
+        assert rescanned.summary is not None and not rescanned.summary.aborted
+        before = tree_state(h.nav)
+        jobs_before = len(job_rows(h))
+
+        result = _run_queued(h, registry, queued.job_id)
+
+        assert result.summary is not None and result.summary.warning_count == 0
+        assert tree_state(h.nav) == before
+        assert len(job_rows(h)) == jobs_before
 
 
 def _information(h: Harness, name: str, old_text: str) -> tuple[Path, bytes]:

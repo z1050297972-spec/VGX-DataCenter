@@ -8,22 +8,33 @@ from sqlalchemy.orm import Session
 
 from rdp.infra.diagnostics import (
     DIAGNOSTIC_SAMPLE_LIMIT,
+    DefectError,
     Diagnostic,
     DiagnosticCategory,
     DiagnosticLevel,
     DiagnosticObject,
 )
-from rdp.jobs.datasets._sizing_types import SizeDataset, SizeEntry, SizeLink, SizeSource, SizeValue
+from rdp.jobs.datasets._sizing_types import (
+    IndexGenerationChangedError,
+    SizeDataset,
+    SizeEntry,
+    SizeLink,
+    SizeSource,
+    SizeValue,
+)
 from rdp.jobs.datasets.index import read_index_baseline
 from rdp.jobs.datasets.models import DatasetRow, EntryRow, FindingRow, LinkRow, SourceRow
 
 
 def snapshot(session: Session, dataset_id: str | None, nav_root: Path) -> tuple[SizeDataset, ...]:
-    """先读索引身份，再复制相关入口和链接，不让ORM实例越过事务。"""
+    """同一读事务复制索引代次、入口和链接，不让ORM实例越过事务。"""
     result: list[SizeDataset] = []
     for dataset in read_index_baseline(session, dataset_id, nav_root=nav_root):
         if dataset.dataset_id is None:
             continue
+        current = session.get(DatasetRow, dataset.dataset_id)
+        if current is None:
+            raise DefectError()
         entries: list[SizeEntry] = []
         for entry in session.scalars(
             select(EntryRow)
@@ -47,7 +58,9 @@ def snapshot(session: Session, dataset_id: str | None, nav_root: Path) -> tuple[
                 )
             )
             entries.append(SizeEntry(entry.path, entry.view == "task", links))
-        result.append(SizeDataset(dataset.dataset_id, dataset.fingerprint, tuple(entries)))
+        result.append(
+            SizeDataset(dataset.dataset_id, dataset.fingerprint, tuple(entries), current.scan_id)
+        )
     return tuple(result)
 
 
@@ -71,8 +84,11 @@ def publish(
 ) -> None:
     """一次事务发布该数据集全部入口，数据集大小只取规范入口。"""
     current = session.get(DatasetRow, dataset.dataset_id)
-    if current is None or current.fingerprint != dataset.fingerprint.model_dump(mode="json"):
-        raise OSError("索引在统计期间变化")
+    if current is None:
+        raise IndexGenerationChangedError("数据集索引已不存在")
+    # 只核对数据库代次，避免把旧目标统计写入重扫后的新链接，不读取或比较文件摘要。
+    if dataset.scan_id is not None and current.scan_id != dataset.scan_id:
+        raise IndexGenerationChangedError("索引代次在统计期间变化")
     for entry in dataset.entries:
         selected = [values[(entry.path, link.ordinal)] for link in entry.links]
         size = sum(value.size_bytes for value in selected)

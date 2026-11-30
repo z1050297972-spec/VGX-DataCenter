@@ -53,7 +53,7 @@ def write_preview(paths: StatePaths, preview: NavPreview) -> Path:
 
     Args:
         paths: 已初始化的状态布局。
-        preview: 要保存的预览，plan.state 必须可验证。
+        preview: 要保存的预览；历史指纹字段只兼容读取，不作为保存门禁。
 
     Returns:
         写好的文件路径。
@@ -69,9 +69,6 @@ def write_preview(paths: StatePaths, preview: NavPreview) -> Path:
         同步；预览作业收尾时调用一次。新建预览之后顺手删除 mtime 早于 preview.created_at 七天（PREVIEW_RETENTION_DAYS）的旧预览文件，
         删不掉的只记警告、不影响本次写入。
     """
-    if any(not fingerprint.verifiable for fingerprint in preview.plan.state.datasets):
-        problem = nav_input_error(_RULE, "计划里有不可验证的指纹，不能保存预览")
-        raise problem
     target = preview_path(paths, preview.preview_job_id)
     if target.exists():
         problem = nav_conflict_error(

@@ -229,15 +229,12 @@ def test_read_refuses_unknown_dataset_and_bad_json_safely(
         assert invalid.json()["diagnostics"][0]["objects"]
 
 
-def test_confirm_conflict_and_worker_conflict_write_nothing(
+def test_confirm_and_worker_skip_unrelated_content_verification(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
-    """契约：确认时过期返回409；确认后再变化由锁内复核拒绝，两个时点都一行不写。"""
+    """契约：预览后其他文档内容改变仍可确认并执行字段编辑，不重复核对所有文件。"""
     with browser_case(tmp_path / "state", fake_nav) as case:
         dataset = dataset_id_of(fake_nav, "libero_10")
-        data = case.client.get(
-            f"/api/datasets/{dataset}/editable-fields", params={"document": "数据集信息.json"}
-        ).json()
         response = case.client.post(
             "/api/navigation/fields/preview",
             json={
@@ -245,7 +242,7 @@ def test_confirm_conflict_and_worker_conflict_write_nothing(
                 "changes": [
                     {
                         "document": "数据集信息.json",
-                        "expected_sha256": data["sha256"],
+                        "expected_sha256": "a" * 64,
                         "path": ["robot_model"],
                         "value": "新型号",
                     }
@@ -253,22 +250,19 @@ def test_confirm_conflict_and_worker_conflict_write_nothing(
             },
         )
         identifier = int(response.json()["job_id"])
-        run_submitted(case, fake_nav, identifier)
+        previewed = run_submitted(case, fake_nav, identifier)
+        assert previewed.summary is not None and not previewed.summary.aborted
         path = fake_nav.nav_root / "按任务/libero_10/子任务.json"
-        raw = path.read_bytes()
-        path.write_bytes(raw + b"\n")
-        before = tree_state(fake_nav.nav_root)
-        rejected = case.client.post(f"/api/navigation/fields/previews/{identifier}/apply")
-        assert rejected.status_code == 409, rejected.text
-        assert tree_state(fake_nav.nav_root) == before
+        raw = path.read_bytes() + b"\n"
         path.write_bytes(raw)
         response = case.client.post(f"/api/navigation/fields/previews/{identifier}/apply")
         assert response.status_code == 201, response.text
         path.write_bytes(raw + b"\n")
         applied = run_submitted(case, fake_nav, int(response.json()["job_id"]))
-        assert applied.summary is not None and applied.summary.aborted
-        assert applied.diagnostics[0].samples[0].category.value == "conflict"
-        assert tree_state(fake_nav.nav_root) == before
+        assert applied.summary is not None and not applied.summary.aborted, applied.diagnostics
+        assert path.read_bytes() == raw + b"\n"
+        information = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+        assert json.loads(information.read_bytes())["robot_model"] == "新型号"
 
 
 def test_invalid_field_requests_are_rejected_before_queueing(
@@ -363,10 +357,10 @@ def test_preview_explains_replica_rebuild_and_model_reference(
             ] == {"保留": [1, True]}
 
 
-def test_ambiguous_identity_and_stale_form_refuse_preview(
+def test_ambiguous_identity_refuses_preview_and_stale_digest_is_ignored(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
-    """契约：三份文件身份不一致时拒绝；填表期间改文件时冲突；都保留现场且不保存可执行预览。"""
+    """契约：三份文件身份不一致仍拒绝；旧请求摘要保持兼容并不再阻断有效编辑。"""
     with browser_case(tmp_path / "state", fake_nav) as case:
         dataset = dataset_id_of(fake_nav, "libero_10")
         page = case.client.get(
@@ -404,10 +398,9 @@ def test_ambiguous_identity_and_stale_form_refuse_preview(
         response = case.client.post("/api/navigation/fields/preview", json=payload)
         identifier = int(response.json()["job_id"])
         result = run_submitted(case, fake_nav, identifier)
-        assert result.summary is not None and result.summary.aborted
-        assert result.diagnostics[0].samples[0].category.value == "conflict"
+        assert result.summary is not None and not result.summary.aborted, result.diagnostics
         assert tree_state(fake_nav.nav_root) == before
-        assert not (case.app.state.job_paths.nav_previews / f"{identifier}.json.gz").exists()
+        assert (case.app.state.job_paths.nav_previews / f"{identifier}.json.gz").exists()
 
 
 def test_relationship_edits_use_unchanged_registered_sources(

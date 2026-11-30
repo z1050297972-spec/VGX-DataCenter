@@ -1,8 +1,7 @@
-"""L12 数据集状态指纹（领域层，M1-01），供扫描提交和写入预览共同使用。
+"""历史导航状态编码兼容（领域层）；保留入口结构与实际链接，不再生成逐文件指纹。
 
-用 os.scandir/readlink 观察导航项、hashlib 流式哈希原字节；不 resolve、不 stat 链接目标。
-冻结 Pydantic 值对象只含标量和元组，可比较相等，以 model_dump_json/model_validate_json 存取。
-文件读取使用目录描述符及 O_NOFOLLOW，避免检查后替换成软链接时越界读取存储根。
+旧JSON列和DTO形状保持可读，新观察的json_files恒为空；结构只供链接检查及统计复用。
+不把结构相等作为发布、浏览或导航修改的准入条件，不访问软链接目标。
 """
 
 from collections.abc import Callable
@@ -14,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class FileState(StrEnum):
-    """缺失可以可靠比较；不可读或非普通文件不能证明内容未变。"""
+    """历史编码中的文件及入口可用状态；不用于内容一致性验证。"""
 
     PRESENT = "present"
     MISSING = "missing"
@@ -23,7 +22,7 @@ class FileState(StrEnum):
 
 
 class JsonFingerprint(BaseModel):
-    """入口中一份 JSON 的原字节状态。
+    """历史记录中的 JSON 原字节状态；新观察不生成该项。
 
     Attributes:
         model_config: 冻结且拒绝未知字段，避免持久化版本被悄悄忽略。
@@ -60,7 +59,7 @@ class EntryFingerprint(BaseModel):
         path: 相对导航根的入口路径，非空，无 ..。
         state: present 表示目录可枚举；missing 表示已删除；其他状态不可验证。
         names: 直接子项名字的完整 Unicode 升序元组，包含隐藏项，空目录为空。
-        json_files: 按名字升序；必需四文件缺失也显式记录，额外 .json 同样哈希。
+        json_files: 历史逐文件摘要兼容字段；新观察固定为空元组。
         links: 按名字升序的所有实际软链接；含以 .json 命名的链接但不读取其目标。
     """
 
@@ -81,8 +80,7 @@ class DatasetFingerprint(BaseModel):
         nav_root: 注入导航根的绝对路径文本，不 resolve；防止不同根的预览互用。
         dataset_id: 原编号；只能按损坏入口位置观察时为 None，不产生临时永久编号。
         entries: 按相对路径升序，包含按任务及全部按格式入口和 known_entry_paths 的缺失标记。
-        verifiable: 所有目录/文件/链接都可观察且两次目录枚举一致才为 True。
-            False 的两个值即使相等，也不能用于授权更新或证明预览未变。
+        verifiable: 历史字段；新观察仅表示入口结构能否枚举，不用于授权或内容验证。
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
@@ -100,36 +98,30 @@ def fingerprint_dataset(
     known_entry_paths: tuple[str, ...],
     checkpoint: Callable[[], None],
 ) -> DatasetFingerprint:
-    """采集数据集全部入口的 L12 指纹，重新发现入口集合以检出新增、删除和改身份。
+    """读取数据集入口的轻量结构，兼容历史状态编码，不生成文件指纹。
 
     Args:
-        nav_root: 已配置的绝对真实目录，路径分量不得是软链接；不使用默认部署路径。
+        nav_root: 已配置的绝对真实目录，路径分量不得是软链接。
         dataset_id: 非空永久编号；None 只用于完全无法识别身份的入口。
-        known_entry_paths: 首次观察可为空；复核必须传上次全部入口路径，去重且不含 ..。
-            dataset_id 为 None 时必须恰好一个入口，不按同名目录猜跨视图关联。
-        checkpoint: 必填的有界检查点；由作业传取消/停止检查，锁内由框架延后控制异常。
+        known_entry_paths: 已知入口路径，可为空，去重且不含 ..；编号为None时必须恰好一个。
+        checkpoint: 必填的取消或停止检查点。
 
     Returns:
-        新 DatasetFingerprint：已知路径与当前所有声明该编号的入口的并集，路径升序。
-        某入口任一可解析 JSON 声明该编号即纳入，不能因三份身份冲突遗漏入口。
-        JSON 哈希按原字节，连空白改变也检出；readlink 原样保存，mtime 不参与比较。
-        缺文件/缺入口用 missing；权限拒绝、扫描中变化或不安全文件用 verifiable=False，
-        不伪造哈希。来源.json 无论存在与否均占一项；不解析它的内容。
+        按相对路径升序的结构记录；包括声明此编号的入口和已知路径的缺失标记。
+        json_files恒为空；保留直属子项名字及实际readlink字面目标。
+        只读信息文件关联身份，不读取其他JSON，不以结构比较授权发布或写入。
 
     Raises:
-        InputError: 路径/编号不合约、known_entry_paths 逃逸、扫描总预算超 MAX_SCAN_BYTES/ENTRIES。
-        ExternalError: nav_root 或视图无法枚举，无法确定完整数据集入口集合。
-        JobCancelledError: 非保护段的 checkpoint 检出人为取消。
-        WorkerStoppingError: 非保护段的 checkpoint 检出 worker 停止。
+        InputError: 路径、编号、已知路径不合约或目录项数超过现有预算。
+        ExternalError: 导航根或视图无法枚举，无法确定完整入口集合。
+        JobCancelledError: 检查点收到人为取消。
+        WorkerStoppingError: 检查点收到worker停止。
 
     Side Effects:
-        无（只读导航目录、普通 JSON 原字节和软链接自身，不访问链接目标、不写导航或索引）。
-        每份 JSON 分块哈希，目录项上界为 MAX_ENTRY_MEMBERS；打不开单项返回不可验证值。
+        无；只读导航目录、信息文件和软链接自身，不访问链接目标、不写导航或索引。
 
     Time Semantics:
-        扫描第一段与提交复核在同一 worker 写锁下调用；写入预览可不持锁，执行前须持锁再算。
-        检查点在每个文件和读块之间调用；不重试。外部手工写不受锁控制，检测到变化即不可验证，
-        不能宣称多文件原子快照；不读取墙钟，不把两个不可验证值当作“未改变”。
+        同步单次观察，不取墙钟、不重试；结果只描述本次看到的入口结构。
     """
     from rdp.jobs.datasets import _fingerprints
 

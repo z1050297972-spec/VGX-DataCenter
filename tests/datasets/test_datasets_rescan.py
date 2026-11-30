@@ -72,7 +72,7 @@ def test_single_dataset(tmp_path: Path, fake_nav: FakeNavigation) -> None:
         assert [item for item in before if item.dataset_id != "dataset-14"] == [
             item for item in after if item.dataset_id != "dataset-14"
         ]
-        assert next(item for item in before if item.dataset_id == "dataset-14") != next(
+        assert next(item for item in before if item.dataset_id == "dataset-14") == next(
             item for item in after if item.dataset_id == "dataset-14"
         )
 
@@ -224,8 +224,8 @@ def test_second_stage_unlocked(tmp_path: Path, fake_nav: FakeNavigation) -> None
     assert observed == [False]
 
 
-def test_changed_dataset_skip(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验收4：两段之间修改一个数据集后提交跳过该数据集、保留旧行并报DATASET_CHANGED提示，其余数据集正常更新。"""
+def test_publish_captured_navigation(tmp_path: Path, fake_nav: FakeNavigation) -> None:
+    """验收4：两段之间修改JSON仍采用第一段观察，不二次读取或按内容指纹跳过数据集。"""
     with dataset_case(tmp_path / "state", fake_nav) as case:
         case.run()
         with session_scope(case.engine, read_only=True) as session:
@@ -239,11 +239,11 @@ def test_changed_dataset_skip(tmp_path: Path, fake_nav: FakeNavigation) -> None:
                 lambda data: data.update(extra="during scan"),
             )
             result = publish_scan(context, case.scanning, nav, storage)
-            assert result.skipped_dataset_count == 1 and result.dataset_count == 4
+            assert result.skipped_dataset_count == 0 and result.dataset_count == 5
 
         record = case.run(execute=execute)
         assert record.summary is not None and not record.summary.aborted
-        assert any(group.rule == "DATASET_CHANGED" for group in record.diagnostics)
+        assert all(group.rule != "DATASET_CHANGED" for group in record.diagnostics)
         with session_scope(case.engine, read_only=True) as session:
             assert read_index_baseline(session, "dataset-14") == before
 
@@ -357,3 +357,33 @@ def test_parallel_isolation(tmp_path: Path, fake_nav: FakeNavigation) -> None:
             assert read_index_baseline(session, None) == ()
         second_case.run()
         assert first_case.paths.database != second_case.paths.database
+
+
+def test_single_navigation_read(
+    tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """每份约定JSON只在第一段读取一次，发布不为摘要或复核重新打开文件。"""
+    from collections import Counter
+
+    from rdp.jobs.datasets.models import DocumentRow
+
+    original = os.open
+    opened: Counter[tuple[str, str]] = Counter()
+
+    def counted(path: Any, *args: Any, **kwargs: Any) -> int:
+        if isinstance(path, str) and path.endswith(".json") and "dir_fd" in kwargs:
+            directory = str(Path(f"/proc/self/fd/{kwargs['dir_fd']}").readlink())
+            opened[(directory, path)] += 1
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", counted)
+    with dataset_case(tmp_path / "state", fake_nav) as case:
+        record = case.run()
+        assert record.summary is not None and not record.summary.aborted
+        assert len(opened) == 30 and set(opened.values()) == {1}
+        with session_scope(case.engine, read_only=True) as session:
+            assert all(document.sha256 is None for document in session.scalars(select(DocumentRow)))
+            baseline = read_index_baseline(session, None, nav_root=fake_nav.nav_root)
+            assert all(
+                not entry.json_files for item in baseline for entry in item.fingerprint.entries
+            )

@@ -46,7 +46,17 @@ def replace_size_text(content: bytes, size_bytes: int, local_date: date) -> byte
     Returns:
         局部替换后的 UTF-8 原文；无须更新或缺合法第4项时为 None。
     """
+    return replace_size_value(content, format_size_text(size_bytes, local_date))
+
+
+def replace_size_value(content: bytes, value_text: str) -> bytes | None:
+    """将已确认大小文字只应用到当前第4项，保留所有其他字段和原文布局。
+
+    Returns:
+        局部替换后的原字节；缺合法第4项或已是相同大小时为 None。
+    """
     text = content.decode("utf-8")
+    size_bytes = parse_size_bytes(value_text)
     decoder = json.JSONDecoder()
     for key, start, _end in _members(text, 0):
         if key != "fields" or text[start] != "[":
@@ -67,11 +77,13 @@ def replace_size_text(content: bytes, size_bytes: int, local_date: date) -> byte
                     if name != "value_markdown":
                         continue
                     previous = value.get(name)
-                    if not isinstance(previous, str) or parse_size_bytes(previous) == size_bytes:
+                    if (
+                        not isinstance(previous, str)
+                        or previous == value_text
+                        or (size_bytes is not None and parse_size_bytes(previous) == size_bytes)
+                    ):
                         return None
-                    replacement = json.dumps(
-                        format_size_text(size_bytes, local_date), ensure_ascii=False
-                    )
+                    replacement = json.dumps(value_text, ensure_ascii=False)
                     return (text[:left] + replacement + text[right:]).encode("utf-8")
                 return None
             position = end

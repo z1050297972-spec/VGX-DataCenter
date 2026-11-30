@@ -397,14 +397,16 @@ def test_detail_raw_unknown_fields_and_canonical_information(
             data["original_paths"]["content"]
             == (fake_nav.nav_root / FORMAT_ENTRY / "原始路径.json").read_text()
         )
-        assert data["index_stale"] is True
+        assert data["index_stale"] is False
         assert len(data["entries"]) == 2
         assert data["subtasks_entry_path"] == FORMAT_ENTRY
         assert "subtasks" not in data
 
 
-def test_detail_fingerprint_detects_changed_json(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验收4：不变指纹为false；仅改JSON空白且还原mtime仍为true，不依赖新旧时间比较。"""
+def test_detail_does_not_compare_json_with_index_digest(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """取消逐文件核验：详情直接展示当前原文，不因与历史索引的字节差异标记过期。"""
     import os
 
     with browser_case(tmp_path / "state", fake_nav) as case:
@@ -420,17 +422,45 @@ def test_detail_fingerprint_detects_changed_json(tmp_path: Path, fake_nav: FakeN
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
         response = case.client.get("/api/datasets/detail", params={"entry_path": ENTRY})
         assert response.status_code == 200
-        assert response.json()["index_stale"] is True
+        assert response.json()["index_stale"] is False
 
 
-def test_detail_fingerprint_covers_new_entries_and_unverifiable_state(
+@pytest.mark.parametrize("endpoint", ("detail", "subtasks"))
+def test_document_queries_do_not_enumerate_navigation(
+    tmp_path: Path,
+    fake_nav: FakeNavigation,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
+) -> None:
+    """取消重复核验：查看一个入口不能枚举导航或读取其他数据集来计算指纹。"""
+    import os
+    from collections.abc import Iterator
+    from contextlib import AbstractContextManager
+
+    with browser_case(tmp_path / "state", fake_nav) as case:
+        original_scandir = os.scandir
+
+        def guarded_scandir(
+            path: int | str | os.PathLike[str] = ".",
+        ) -> AbstractContextManager[Iterator[os.DirEntry[str]]]:
+            candidate = (
+                Path(f"/proc/self/fd/{path}").readlink() if isinstance(path, int) else Path(path)
+            )
+            assert not candidate.is_relative_to(fake_nav.nav_root), "单入口查看枚举了导航层"
+            return original_scandir(path)
+
+        monkeypatch.setattr(os, "scandir", guarded_scandir)
+        response = case.client.get(f"/api/datasets/{endpoint}", params={"entry_path": ENTRY})
+        assert response.status_code == 200, response.text
+
+
+def test_detail_does_not_compare_other_entries_or_provenance_digest(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
-    """详情页改为基于已读文档摘要的轻量校验：不扫全树，但修改或损坏核心文档仍判 index_stale=True。"""
+    """取消逐文件核验：其他入口变化和血缘状态不影响本次所选原文的可用性标记。"""
     import shutil
 
     with browser_case(tmp_path / "state", fake_nav) as case:
-        # 详情页指纹改为单数据集局部校验，不再扫描整棵按格式目录树。
         new = fake_nav.nav_root / "按格式/lerobot/2.1/libero_10"
         shutil.copytree(fake_nav.nav_root / FORMAT_ENTRY, new, symlinks=True)
         assert (
@@ -440,22 +470,22 @@ def test_detail_fingerprint_covers_new_entries_and_unverifiable_state(
             is False
         )
         shutil.rmtree(new)
-        info = fake_nav.nav_root / ENTRY / "数据集信息.json"
-        info.write_text("{}")
+        provenance = fake_nav.nav_root / ENTRY / "来源.json"
+        provenance.write_text("{}")
         assert (
             case.client.get("/api/datasets/detail", params={"entry_path": ENTRY}).json()[
                 "index_stale"
             ]
-            is True
+            is False
         )
-        info.unlink()
-        info.symlink_to(tmp_path / "absent")
+        provenance.unlink()
+        provenance.symlink_to(tmp_path / "absent")
         for _ in range(2):
             assert (
                 case.client.get("/api/datasets/detail", params={"entry_path": ENTRY}).json()[
                     "index_stale"
                 ]
-                is True
+                is False
             )
 
 
@@ -1082,10 +1112,10 @@ def test_production_entry_configures_dataset_queries(tmp_path: Path) -> None:
     assert run_web(runtime, inputs=inputs, runner=runner) == 0
 
 
-def test_detail_projection_read_failure_marks_stale(
+def test_detail_reuses_original_document_for_projection(
     tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """验收4回归：原文成功后投影读取失败，不能以随后相同L12误报新鲜或静默丢失数据块。"""
+    """取消重复读取：即使第二次打开原始路径会失败，数据块仍与第一次读取的原文一致。"""
     import errno
     import os
 
@@ -1115,8 +1145,9 @@ def test_detail_projection_read_failure_marks_stale(
         response = case.client.get("/api/datasets/detail", params={"entry_path": ENTRY})
         assert response.status_code == 200, response.text
         assert response.json()["original_paths"]["usable"] is True
-        assert response.json()["index_stale"] is True
-        assert response.json()["diagnostics"]
+        assert response.json()["sources"]
+        assert response.json()["index_stale"] is False
+        assert reads == 1
 
 
 def test_layout_direct_call_rejects_invalid_value(tmp_path: Path, fake_nav: FakeNavigation) -> None:

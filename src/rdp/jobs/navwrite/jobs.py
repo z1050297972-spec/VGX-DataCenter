@@ -20,7 +20,6 @@ from rdp.accounts.types import Role
 from rdp.infra.diagnostics import DefectError
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite import _lineage_apply
-from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.models import NavPreview, NavWritePlan, PlanReport
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies, run_write_plan
 from rdp.jobs.navwrite.policy import NAV_APPLY_TYPE as NAV_APPLY_TYPE
@@ -50,7 +49,7 @@ class PreviewBuild:
     """具体预览作业的 builder 交回的东西。
 
     Attributes:
-        plan: 要执行的计划，plan.state 必须是 capture_preview_state 记下的、每个指纹 verifiable。
+        plan: 要执行的计划，plan.state 记录入口位置及新增分配状态。
         report: 给人看的报告，由 plan 推出，不独立重算规则。
         parameters: 要回显的参数（已校验、无秘密）。
     """
@@ -77,8 +76,7 @@ def run_preview(
         已写入 nav-previews/<作业编号>.json.gz 的 NavPreview；作业编号即 context.job_id。
 
     Raises:
-        InputError: builder 判定输入不合格（诊断由 builder 给出）；或计划的任何指纹 verifiable=False，
-            此时无法在执行前证明"没变"，拒绝生成预览。
+        InputError: builder 判定输入不合格（诊断由 builder 给出）。
         ExternalError: 访问存储根失败（离线或超时按外部失败，ADR 0006）或写预览文件失败。
         JobCancelledError: 检查点收到取消；已写的预览文件不留（先写临时文件）。
         WorkerStoppingError: worker 停止；RESTART 恢复方式会重新计算。
@@ -89,19 +87,11 @@ def run_preview(
 
     Time Semantics:
         正常 1 到 2 秒，与 ADR 0005 估计的单条建链耗时一致；访问存储根的超时取登记值，超时按离线。
-        预览状态不是原子快照，写入作业会在写锁下重新核对（规范 2.3）。
+        预览状态不是原子快照，写入作业持锁检查路径和新增分配，不核验逐文件内容。
     """
     paths = dependencies.paths
     preview_path(paths, context.job_id).unlink(missing_ok=True)  # 重跑：先删上一次的结果
     build = builder(context.reporter.check_cancelled)
-    unverifiable = [f.dataset_id for f in build.plan.state.datasets if not f.verifiable]
-    if unverifiable:
-        problem = nav_input_error(
-            "NAV_PREVIEW_JOB",
-            "计划里有不可验证的指纹，执行前无法证明导航层没变，拒绝生成预览",
-            objects=tuple((f"dataset_{n}", str(d)) for n, d in enumerate(unverifiable[:5], 1)),
-        )
-        raise problem
     preview = NavPreview(
         preview_job_id=context.job_id,
         created_at=context.clock.now(),

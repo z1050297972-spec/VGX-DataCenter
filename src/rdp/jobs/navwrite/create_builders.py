@@ -72,7 +72,7 @@ def build_link_preview(
     Side Effects:
         无（只读导航、挂载身份、目标与其 meta/info.json；不写目标、预览文件或数据库）。
         使用 capture_preview_state 覆盖规范入口和全部格式入口，包含来源.json；
-        返回前再次确认读取前像一致，避免把过期正文与新的指纹组合成可执行预览。
+        返回前检查路径与分配状态，不重新核验逐文件内容。
 
     Time Semantics:
         不持写锁；存储调用沿用 StorageAccessChecker 的 access_timeout_s，

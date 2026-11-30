@@ -17,7 +17,7 @@ from rdp.jobs.navwrite import _create_read as reads
 from rdp.jobs.navwrite import _field_collection
 from rdp.jobs.navwrite._field_diff import differences
 from rdp.jobs.navwrite._field_rules import apply_edit, source_references
-from rdp.jobs.navwrite.errors import nav_conflict_error, nav_input_error
+from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.field_models import FIELD_PREVIEW_TYPE, FieldEditParameters
 from rdp.jobs.navwrite.jobs import PreviewBuild, run_preview
 from rdp.jobs.navwrite.jsonio import dump_navigation_json, regenerate_derived_fields
@@ -95,7 +95,7 @@ def _build(
     payloads = {
         name: plans.payload(current, index) for index, name in enumerate(REQUIRED_DOCUMENTS)
     }
-    _edit_payloads(deps, parameters, payloads, raw, checkpoint)
+    _edit_payloads(deps, parameters, payloads, checkpoint)
     files = tuple(
         dump_navigation_json(
             payloads[name]
@@ -144,7 +144,7 @@ def _build(
             CheckNote(
                 name="导航层字段与副本",
                 scope=CheckScope.FULL,
-                detail="全量核对所有入口指纹；规范副本先写，全部按格式副本按 L8-L11 重新生成",
+                detail="读取编辑字段；规范副本先写，全部按格式副本按 L8-L11 重新生成",
             ),
         ),
         notices=(),
@@ -156,19 +156,10 @@ def _edit_payloads(
     deps: NavWriteDependencies,
     parameters: FieldEditParameters,
     payloads: dict[str, JsonObject],
-    raw: dict[str, bytes],
     checkpoint: Callable[[], None],
 ) -> None:
-    """先验证表单摘要和登记约束，再修改内存副本供同一预览报告使用。"""
+    """验证登记约束，再修改内存副本供同一预览报告使用。"""
     known = source_references(payloads["原始路径.json"], payloads["子任务.json"])
-    # 摘要先于登记查询及自动补值校验，过期表单不能参与新预览决策。
-    for edit in parameters.changes:
-        if plans.image(raw[edit.document]).sha256 != edit.expected_sha256:
-            raise nav_conflict_error(
-                "NAV_FIELDS",
-                "表单读取后文件发生变化，请重新加载",
-                objects=(("dataset_id", parameters.dataset_id), ("file", edit.document)),
-            )
     _field_collection.prepare(deps.rescan.engine, payloads["数据集信息.json"], parameters)
     for edit in parameters.changes:
         checkpoint()

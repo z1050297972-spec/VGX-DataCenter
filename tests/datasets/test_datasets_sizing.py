@@ -251,10 +251,10 @@ def test_nightly_sizing_system_submission(tmp_path: Path, fake_nav: FakeNavigati
             assert record.submitted_by.name == "系统" and record.submitted_by.account_id is None
 
 
-def test_sizing_navigation_change_preserves_old(
+def test_sizing_ignores_navigation_content_change(
     tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """无锁发布契约：遍历期间导航改动，整数据集保留旧大小和时间，记跳过警告。"""
+    """无锁发布契约：遍历期间JSON无关字段改动不触发内容指纹复核，完整统计正常发布。"""
     from tests.datasets.datasets_support import edit_json
 
     original = os.open
@@ -265,10 +265,12 @@ def test_sizing_navigation_change_preserves_old(
         definition = production_registry(case.scanning).lookup("dataset_sizing")
         assert definition is not None
         case.run("dataset-14", definition=definition)
-        with session_scope(case.engine, read_only=True) as session:
+        with session_scope(case.engine) as session:
             row = session.get(DatasetRow, "dataset-14")
-            assert row is not None
-            previous = row.size_bytes, row.size_checked_at
+            assert row is not None and row.size_bytes is not None and row.size_bytes > 0
+            expected_size = row.size_bytes
+            # 用临时索引中的旧值证明这轮确实发布了完整统计，而非静默跳过。
+            row.size_bytes = 0
         target = fake_nav.storage_roots[0].path / "libero_v3/libero_10"
         (target / "more").write_bytes(b"new bytes")
 
@@ -280,14 +282,18 @@ def test_sizing_navigation_change_preserves_old(
                     fake_nav.nav_root / "按任务/libero_10/原始路径.json",
                     lambda data: data.update(notes=["concurrent change"]),
                 )
+                with session_scope(case.engine) as session:
+                    row = session.get(DatasetRow, "dataset-14")
+                    assert row is not None
+                    row.fingerprint = {**row.fingerprint, "verifiable": False}
             return original(path, *args, **kwargs)
 
         monkeypatch.setattr(os, "open", opened)
         result = case.run("dataset-14", definition=definition)
-        assert changed and result.summary is not None and result.summary.warning_count == 1
+        assert changed and result.summary is not None and result.summary.warning_count == 0
         with session_scope(case.engine, read_only=True) as session:
             row = session.get(DatasetRow, "dataset-14")
-            assert row is not None and (row.size_bytes, row.size_checked_at) == previous
+            assert row is not None and row.size_bytes == expected_size
 
 
 def test_sizing_panel_counts_and_clears(tmp_path: Path, fake_nav: FakeNavigation) -> None:
@@ -608,3 +614,100 @@ def test_sizing_source_scopes(tmp_path: Path, fake_nav: FakeNavigation, has_sour
             # 同目标的无块格式入口先遍历，不能把其全量结果复用到规范入口。
             assert replica.size_bytes == 179
             assert (canonical.aria2_count, canonical.incomplete_count) == (1, 1)
+
+
+def test_sizing_does_not_publish_into_new_index_generation(
+    tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """遍历旧目标期间重扫发布新指向，旧统计不得按相同入口和序号写进新索引。"""
+    from tests.datasets.datasets_support import edit_json
+
+    original = os.open
+    target = fake_nav.storage_roots[0].path / "libero_v3/libero_10"
+    replacement = fake_nav.storage_roots[0].path / "replacement"
+    replacement.mkdir()
+    changed = False
+    with dataset_case(tmp_path / "state", fake_nav) as case:
+        enable_storage(case)
+        case.run()
+        with session_scope(case.engine, read_only=True) as session:
+            row = session.get(DatasetRow, "dataset-14")
+            assert row is not None
+            old_scan_id = row.scan_id
+
+        def opened(path: Any, *args: Any, **kwargs: Any) -> int:
+            nonlocal changed
+            if path == target and not changed:
+                changed = True
+                entry = fake_nav.nav_root / "按任务/libero_10"
+                link = entry / "原始数据"
+                link.unlink()
+                link.symlink_to(replacement, target_is_directory=True)
+
+                def repoint(data: dict[str, Any]) -> None:
+                    data["links"][0]["source_path"] = str(replacement)
+                    data["sources"][0]["direct_path"] = str(replacement)
+
+                edit_json(entry / "原始路径.json", repoint)
+                rescanned = case.run("dataset-14")
+                assert rescanned.summary is not None and not rescanned.summary.aborted
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", opened)
+        definition = production_registry(case.scanning).lookup("dataset_sizing")
+        assert definition is not None
+        result = case.run("dataset-14", definition=definition)
+
+        assert (
+            changed
+            and result.summary is not None
+            and not result.summary.aborted
+            and result.summary.warning_count == 1
+        )
+        with session_scope(case.engine, read_only=True) as session:
+            row = session.get(DatasetRow, "dataset-14")
+            assert row is not None and row.scan_id != old_scan_id
+            assert row.size_bytes is None and row.size_checked_at is None
+            link = session.get(LinkRow, ("按任务/libero_10", 0))
+            assert (
+                link is not None
+                and link.source_path == str(replacement)
+                and link.observed_target == str(replacement)
+            )
+            assert link.size_bytes is None and link.size_checked_at is None
+
+
+def test_sizing_deleted_index_warns_without_publishing(
+    tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """统计期间数据集索引被移除时只警告跳过，不把正常业务变化翻译为数据库故障。"""
+    original = os.open
+    target = fake_nav.storage_roots[0].path / "libero_v3/libero_10"
+    deleted = False
+    with dataset_case(tmp_path / "state", fake_nav) as case:
+        enable_storage(case)
+        case.run()
+
+        def opened(path: Any, *args: Any, **kwargs: Any) -> int:
+            nonlocal deleted
+            if path == target and not deleted:
+                deleted = True
+                with session_scope(case.engine) as session:
+                    row = session.get(DatasetRow, "dataset-14")
+                    assert row is not None
+                    session.delete(row)
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", opened)
+        definition = production_registry(case.scanning).lookup("dataset_sizing")
+        assert definition is not None
+        result = case.run("dataset-14", definition=definition)
+
+        assert (
+            deleted
+            and result.summary is not None
+            and not result.summary.aborted
+            and result.summary.warning_count == 1
+        )
+        with session_scope(case.engine, read_only=True) as session:
+            assert session.get(DatasetRow, "dataset-14") is None

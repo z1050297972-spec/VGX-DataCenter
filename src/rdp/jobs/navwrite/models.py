@@ -134,7 +134,7 @@ class RemovePathStep(BaseModel):
         path: 被删对象的位置，相对 nav_root，非空。
         entry_kind: 被删对象的类型：普通文件、软链接或目录。目录必须在执行时已是空的，
             里面的内容由排在它前面的删除步骤负责，所以本步骤从不递归删除。
-        before_file: entry_kind 为 file 时的前像（哈希与大小，执行时核对）；其余 None。
+        before_file: entry_kind 为 file 时的前像（哈希与大小，执行时记录现场内容用于恢复）；其余 None。
         before_target: entry_kind 为 symlink 时的前像（readlink 原样）；其余 None。
     """
 
@@ -170,13 +170,13 @@ class NewDatasetState(BaseModel):
 
 
 class PreviewState(BaseModel):
-    """预览时记下的状态（L12），执行前在写锁下重算并逐项核对。
+    """预览时记下的入口和分配状态，兼容历史预览文件。
 
     Attributes:
         model_config: 冻结，拒绝未知字段。
         nav_root: 预览所用导航根的绝对路径文本；不同根的预览不能互用。
-        datasets: 每个受影响数据集的第 01 张指纹（按任务入口及全部按格式入口，含来源.json 的哈希、
-            条目名清单、每条链接的 readlink），按 dataset_id 升序；新增数据集时为空元组。
+        datasets: 受影响数据集的轻量入口记录；旧字段仍接受但不作为内容门禁，
+            新记录不含逐文件摘要。按 dataset_id 升序；新增数据集时为空元组。
         new_dataset: 仅新增数据集时有值，其余为 None。
     """
 

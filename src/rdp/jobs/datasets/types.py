@@ -122,7 +122,7 @@ class JsonDocument:
     Attributes:
         name: REQUIRED_DOCUMENTS 中的文件名。
         payload: 解析并验证依赖字段后的原对象，未知字段和省略字段不变；不可用为 None。
-        sha256: 读到的原始字节摘要，64位小写十六进制；无法读取时 None。
+        sha256: 历史兼容字段；本次解析不计算内容摘要，固定为 None。
         schema_version: 缺省归一为1；无法解析或版本不支持时 None。
         findings: 文件不可用的五段诊断；合法文件为空元组。
     """
@@ -211,12 +211,15 @@ class EntrySnapshot:
         data_origin: 信息顶层中文来源映射的筛选编码；缺失或非法为 unknown。
         collection: 有效采集信息；缺失或格式非法为 None。
         lineage: 有效且身份匹配的来源记录按输入展开，保留顺序；无有效来源为空。
-        provenance_sha256: 来源文件原字节摘要；不存在或无法读取为 None，用于投影与指纹配对。
+        provenance_sha256: 历史兼容字段；不再生成来源摘要，固定为 None。
         scene: 顶层 scene 的场景集合，兼容旧字符串；去空格、去空项、去重保序，不可用为空元组
             （M1.5-03）。不校验是否在词表内，词表外的值照样保留。
         tasks: 顶层 tasks 数组里的非空文本项，去重并保持原顺序；缺失或不是数组为空元组。
         robot_model: 顶层 robot_model 去首尾空白后的非空文本；未填写为 None。
         fps: 信息顶层正整数帧率，单位帧/秒；缺失或非法为 None。
+        entry_names: 同次读取枚举的入口直属目录项；仅记录结构，不读取附加文件。
+        observed_links: 同次枚举得到的实际软链接名及字面目标，不访问目标。
+        navigation_readable: 入口目录是否能够枚举，失败入口保留明确占位。
     """
 
     location: EntryLocation
@@ -237,3 +240,6 @@ class EntrySnapshot:
     collection: CollectionInformation | None = None
     lineage: tuple[LineageInput, ...] = ()
     provenance_sha256: str | None = None
+    entry_names: tuple[str, ...] = ()
+    observed_links: tuple[tuple[str, str | None], ...] = ()
+    navigation_readable: bool = True

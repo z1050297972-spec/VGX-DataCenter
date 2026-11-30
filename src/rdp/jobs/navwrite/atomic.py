@@ -99,8 +99,7 @@ def capture_before_images(nav_root: Path, plan: NavWritePlan) -> dict[int, bytes
         步骤序号到原字节的映射；只含需要前像文件的步骤。
 
     Raises:
-        ConflictError: 某文件现在的哈希与计划里的前像哈希不同（核对与读取之间被改，或手工修改），
-            或计划要新建的文件已经存在；一行都没写。
+        ConflictError: 前像文件不存在或不是可读普通文件，或计划要新建的文件已经存在；一行都没写。
         ExternalError: 读取失败。
 
     Side Effects:
@@ -115,7 +114,7 @@ def capture_before_images(nav_root: Path, plan: NavWritePlan) -> dict[int, bytes
             case WriteFileStep():
                 path = _locate(nav_root, step.path)
                 if step.before.exists:
-                    images[index] = _read_checked(path, step.before, index, step.path)
+                    images[index] = _read_before(path, index, step.path)
                 elif path.exists() or path.is_symlink():
                     problem = nav_conflict_error(
                         _RULE,
@@ -126,10 +125,166 @@ def capture_before_images(nav_root: Path, plan: NavWritePlan) -> dict[int, bytes
             case RemovePathStep() if step.entry_kind == "file" and step.before_file is not None:
                 path = _locate(nav_root, step.path)
                 if step.before_file.exists:
-                    images[index] = _read_checked(path, step.before_file, index, step.path)
+                    images[index] = _read_before(path, index, step.path)
             case _:
                 _locate(nav_root, step.path)
     return images
+
+
+def capture_write_state(
+    nav_root: Path, plan: NavWritePlan
+) -> tuple[NavWritePlan, dict[int, bytes]]:
+    """记录本次实际写入前像，不以预览文件摘要作为执行门禁。
+
+    Args:
+        nav_root: 导航根的绝对路径；调用方已持有导航写锁。
+        plan: 已确认的计划，保留步骤、后像和执行顺序。
+
+    Returns:
+        前像已更新为现场内容的计划，以及日志需要的原字节，索引对应原步骤序号。
+
+    Raises:
+        ConflictError: 需要读取的文件或链接不可用，新建目录/文件/链接或移动目标已占用，
+            或移动来源、待删除目录不存在或类型不匹配。
+        InputError: 步骤路径逃逸导航根或经过软链接目录。
+        ExternalError: 前像读取失败。
+
+    Side Effects:
+        无；只读将被本次计划修改的导航对象，不扫描其余文件，不访问链接目标。
+
+    Time Semantics:
+        持锁调用一次，在写入日志之前完成；实际前像用于失败回滚和中断恢复。
+    """
+    # 创建和移动的空路径前像必须成立，否则回滚会把外部对象误认成本作业产物。
+    _check_structural_steps(nav_root, plan)
+    images = capture_before_images(nav_root, plan)
+    steps: list[Step] = []
+    for index, step in enumerate(plan.steps):
+        if index in images:
+            content = images[index]
+            before = FileImage(
+                exists=True,
+                sha256=hashlib.sha256(content).hexdigest(),
+                size_bytes=len(content),
+            )
+            key = "before" if isinstance(step, WriteFileStep) else "before_file"
+            step = step.model_copy(update={key: before})
+        if isinstance(step, SetLinkStep) or (
+            isinstance(step, RemovePathStep) and step.entry_kind == "symlink"
+        ):
+            target = _link_target(_locate(nav_root, step.path))
+            if isinstance(step, SetLinkStep) and step.before_target is None and target is not None:
+                problem = nav_conflict_error(
+                    _RULE, "计划要新建的链接名称已经存在", objects=(("path", step.path),)
+                )
+                raise problem
+            if target == _NOT_A_LINK or (target is None and isinstance(step, RemovePathStep)):
+                problem = nav_conflict_error(
+                    _RULE, "写入前的链接不可用", objects=(("path", step.path),)
+                )
+                raise problem
+            # 链接也必须按现场记录，否则取消预览核验后回滚可能恢复到更早的目标。
+            step = step.model_copy(update={"before_target": target})
+        steps.append(step)
+    return plan.model_copy(update={"steps": tuple(steps)}), images
+
+
+def _check_structural_steps(nav_root: Path, plan: NavWritePlan) -> None:
+    """落日志前检查路径分配及目录前像，不读取内容；前序步骤可提供尚未落盘的结构。"""
+    structures: dict[str, tuple[str | None, Path | None]] = {}
+    for step in plan.steps:
+        current = _structure_at(nav_root, step.path, structures)
+        if isinstance(step, MakeDirStep):
+            _require_kind(step.path, current[0], None)
+            structures[step.path] = ("directory", None)
+        elif isinstance(step, MovePathStep):
+            _require_kind(step.path, current[0], step.entry_kind)
+            target = _structure_at(nav_root, step.to_path, structures)
+            _require_kind(step.to_path, target[0], None)
+            _move_structure(structures, step.path, step.to_path, current)
+        elif isinstance(step, RemovePathStep):
+            if step.entry_kind == "directory":
+                _require_kind(step.path, current[0], "directory")
+            structures[step.path] = (None, None)
+        else:
+            kind = "file" if isinstance(step, WriteFileStep) else "symlink"
+            structures[step.path] = (kind, None)
+
+
+def _structure_at(
+    nav_root: Path, relative: str, structures: dict[str, tuple[str | None, Path | None]]
+) -> tuple[str | None, Path | None]:
+    """把已声明的结构变化投影到后续路径，移动目录的子项按原位置观察而不枚举内容。"""
+    actual = _locate(nav_root, relative)
+    pure = PurePosixPath(relative)
+    for parent in (pure, *pure.parents):
+        observed = structures.get(str(parent))
+        if observed is None:
+            continue
+        kind, origin = observed
+        if parent == pure:
+            return observed
+        if kind is None or (kind == "directory" and origin is None):
+            return None, None
+        if kind != "directory":
+            return "other", None
+        if origin is not None:
+            actual = _locate(
+                nav_root, str((origin / pure.relative_to(parent)).relative_to(nav_root))
+            )
+            break
+    return _entry_kind(actual), actual
+
+
+def _move_structure(
+    structures: dict[str, tuple[str | None, Path | None]],
+    source: str,
+    target: str,
+    current: tuple[str | None, Path | None],
+) -> None:
+    """同步路径及已声明子项的位置，后续链式移动和子项分配仍依据同一结构。"""
+    descendants = {
+        target + path[len(source) :]: value
+        for path, value in structures.items()
+        if path.startswith(source + "/")
+    }
+    for path in tuple(structures):
+        if path.startswith(source + "/") or path.startswith(target + "/"):
+            del structures[path]
+    structures[source] = (None, None)
+    structures[target] = current
+    structures.update(descendants)
+
+
+def _entry_kind(path: Path) -> str | None:
+    """只用 lstat 观察对象类型，断链也占名，不跟随链接或读取文件内容。"""
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        problem = nav_external_error(_RULE, "无法检查路径类型", objects=(("path", str(path)),))
+        raise problem from error
+    for matches, kind in (
+        (stat.S_ISDIR(mode), "directory"),
+        (stat.S_ISREG(mode), "file"),
+        (stat.S_ISLNK(mode), "symlink"),
+    ):
+        if matches:
+            return kind
+    return "other"
+
+
+def _require_kind(relative: str, actual: str | None, expected: str | None) -> None:
+    """路径结构与日志前像不一致时在写入前拒绝，不让恢复流程接管外部对象。"""
+    if actual != expected:
+        problem = nav_conflict_error(
+            _RULE,
+            "路径分配或对象类型与操作要求不符",
+            expected=expected or "路径不存在",
+            objects=(("path", relative), ("actual_kind", actual or "不存在")),
+        )
+        raise problem
 
 
 def apply_plan(
@@ -158,7 +313,7 @@ def apply_plan(
     Side Effects:
         write_file：写同目录临时文件、fsync、os.replace、fsync 目录。set_link：先建到临时名，再 os.replace 盖过去。
         make_dir：os.mkdir（父目录必须已存在）。move_path：os.rename，同一文件系统。
-        remove_path：先核对前像再 os.unlink / os.rmdir，目录必须已空。
+        remove_path：检查对象类型后 os.unlink / os.rmdir，目录必须已空。
         失败时遗留的临时文件按命名留给 rollback_journal 清理。只写 nav_root 之下，不写存储根。
 
     Time Semantics:
@@ -326,10 +481,10 @@ def _locate(nav_root: Path, relative: str) -> Path:
     return nav_root / relative
 
 
-def _read_checked(path: Path, image: FileImage, index: int, relative: str) -> bytes:
-    """读出文件原字节并核对前像哈希；不跟随软链接。"""
+def _read_before(path: Path, index: int, relative: str) -> bytes:
+    """读出实际前像供日志恢复使用，不比较预览摘要、不跟随软链接。"""
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as error:
         problem = nav_conflict_error(
             _RULE,
@@ -338,6 +493,8 @@ def _read_checked(path: Path, image: FileImage, index: int, relative: str) -> by
         )
         raise problem from error
     try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise nav_conflict_error(_RULE, "前像不是普通文件", objects=(("path", relative),))
         chunks: list[bytes] = []
         while block := os.read(descriptor, _READ_CHUNK):
             chunks.append(block)
@@ -349,13 +506,6 @@ def _read_checked(path: Path, image: FileImage, index: int, relative: str) -> by
     finally:
         os.close(descriptor)
     content = b"".join(chunks)
-    if hashlib.sha256(content).hexdigest() != image.sha256 or len(content) != image.size_bytes:
-        problem = nav_conflict_error(
-            _RULE,
-            "文件现在的内容与计划里的前像不同",
-            objects=(("step_index", str(index)), ("path", relative)),
-        )
-        raise problem
     return content
 
 
@@ -405,7 +555,7 @@ def _atomic_link(path: Path, target: str, job_id: int, index: int) -> None:
 
 
 def _remove(nav_root: Path, step: RemovePathStep, index: int) -> None:
-    """核对前像后删除；目录必须已空，从不递归。"""
+    """按计划删除指定对象，不重读文件摘要；目录必须已空，从不递归。"""
     path = _locate(nav_root, step.path)
     problem = nav_conflict_error(
         _RULE,
@@ -413,8 +563,7 @@ def _remove(nav_root: Path, step: RemovePathStep, index: int) -> None:
         objects=(("step_index", str(index)), ("path", step.path)),
     )
     if step.entry_kind == "file":
-        digest, _text = _file_digest(path)
-        if step.before_file is None or not _matches_image(digest, step.before_file):
+        if step.before_file is None or not stat.S_ISREG(path.lstat().st_mode):
             raise problem
         path.unlink()
     elif step.entry_kind == "symlink":

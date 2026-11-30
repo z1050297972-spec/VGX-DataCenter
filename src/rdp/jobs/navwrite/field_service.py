@@ -38,7 +38,7 @@ def submit_field_write(
         JobInputError: 编号或提交参数不合格。
         JobNotFoundError: 预览作业不存在。
         InputError: 预览未成功、类型或关联不符、损坏或超过七天。
-        ConflictError: 导航指纹有变化，或者提交事务竞争。
+        ConflictError: 导航根或新增分配冲突，或者提交事务竞争。
         AuthenticationError: 当前会话在读取或提交事务失效。
         PasswordChangeRequiredError: 当前账号必须改密。
         ExternalError: 预览、导航或数据库读取/提交失败。
@@ -47,7 +47,7 @@ def submit_field_write(
         只读状态和导航；通过检查才新增作业和提交日志。冲突不提交，导航不写。
 
     Time Semantics:
-        回拨按零经过时长处理；确认无锁，worker 随后仍须持锁复核 L12，不重算计划。
+        回拨按零经过时长处理；确认无锁，worker 随后仍须持锁检查路径与分配，不重算计划。
     """
     identifier = _storage.identifier(preview_job_id)
     job = jobs.get(request, identifier)

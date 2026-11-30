@@ -246,7 +246,7 @@ def get_dataset_panel(
 def get_dataset_detail(
     context: DatasetContext, entry_path: Annotated[EntryPath, Query()]
 ) -> DatasetDetailResponse:
-    """读取所选入口原文及规范信息，独立返回推导值和索引过期标记。
+    """读取所选入口原文及规范信息，返回推导值和当前文档可用性。
 
     Args:
         context: 当前账号、服务端UTC时刻及受限导航读取服务。
@@ -257,22 +257,24 @@ def get_dataset_detail(
         子任务仅提供subtasks_entry_path，未知身份入口同样可按位置查看；
         provenance 返回规范入口血缘文件状态；数据来源取信息文件顶层。
         collection 返回采集索引和当前登记名称，未知编号保留并标 missing。
+        index_stale只标本次原始路径或信息文档不可用，不通过历史内容摘要核验索引。
 
     Raises:
         DatasetNotFoundError: 入口不在索引，404。
         DatasetQueryError: 路径穿越或参数非法，422。
         AuthenticationError: 会话失效，401。
         PasswordChangeRequiredError: 须改密，403。
-        InputError: 索引损坏或整体导航预算超限，400。
+        InputError: 索引损坏或数据块路径违反读取契约，400。
         ConflictError: 索引查询锁超时，409。
-        ExternalError: 数据库或导航根整体不可读，502；单文件失败以诊断局部返回。
+        ExternalError: 数据库不可读，502；单文件失败以诊断局部返回。
         DefectError: 推导或响应字段错误，500。
 
     Side Effects:
-        只读导航普通文件和链接自身；不跟随存储目标，不修改索引，不隐藏坏JSON原文。
+        只读所选入口及规范信息，数据块复用同次原文；不枚举其他入口、不读子任务或存储目标。
+        不修改索引，不隐藏坏JSON原文。
 
     Time Semantics:
-        SQL完成后再读文件；L12比较使用内容指纹，不用mtime，漂移时保守标过期。
+        SQL完成后再读文件；单文件读期间改变按不可用处理，不承诺多个文件的原子快照。
     """
     started = time.monotonic()
     result = context.service.detail(_request(context), entry_path)
@@ -320,7 +322,7 @@ def get_dataset_subtasks(
 
     Returns:
         200 text/plain; charset=utf-8，原始字节、不做JSON编码；Content-Length为原字节数。
-        X-Index-Stale是true/false，X-Document-SHA256对应发送内容，X-Observed-At为UTC；
+        X-Index-Stale兼容字段固定false，X-Document-SHA256只描述发送内容，X-Observed-At为UTC；
         Cache-Control=no-store，X-Content-Type-Options=nosniff。失败仍是application/problem+json。
 
     Raises:

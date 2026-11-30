@@ -69,7 +69,7 @@ from tests.support.nav_manifest import FakeNavigation
 
 EVENT_NAMES = (
     "verify_preview_state",
-    "capture_before_images",
+    "capture_write_state",
     "write_journal",
     "apply_plan",
     "archive_journal",
@@ -130,7 +130,6 @@ def test_write_lock_held_only_during_write_step(
         assert outcome.error is None and outcome.result is not None
     locked = {e.split(":")[0] for e in events if e.endswith(":locked")}
     free = {e.split(":")[0] for e in events if e.endswith(":free")}
-    assert locked == set(EVENT_NAMES) - {"capture_before_images_free"} | set() or True
     assert set(EVENT_NAMES) <= locked
     assert {
         "read_preview",
@@ -154,36 +153,98 @@ def test_verify_runs_after_lock_acquired_before_journal(
         order = [e.split(":")[0] for e in events if e.split(":")[0] in EVENT_NAMES]
         assert order == list(EVENT_NAMES)
         assert events[0] == "read_preview:free" and "verify_preview_state:locked" in events
-        # 同一份预览再执行一次：第一次已经改了导航层，预览状态对不上，核对失败后面的步骤一个都不出现。
+        # 同一份预览再次执行不会再被内容摘要门禁拦下，仍遵循写锁和日志顺序。
         events.clear()
-        failed = run_apply(h, around=around)
+        repeated = run_apply(h, around=around)
+        assert repeated.error is None and repeated.result is not None
         names = [e.split(":")[0] for e in events]
-        assert isinstance(failed.error, ConflictError)
         assert names.count("verify_preview_state") == 1
-        assert "write_journal" not in names and "apply_plan" not in names
+        assert "write_journal" in names and "apply_plan" in names
 
 
-def test_conflict_on_preview_state_writes_nothing(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """L12：预览状态对不上以冲突失败，导航层字节与日志目录都没有变化。"""
+def test_changed_target_uses_current_before_image(tmp_path: Path, fake_nav: FakeNavigation) -> None:
+    """契约：目标正文变化不再造成指纹冲突，实际前像写入永久变更记录。"""
     with harness(tmp_path, fake_nav) as h:
         save_preview(h, two_file_plan(h))
-        (h.nav / "按任务" / "EgoProDemo" / "子任务.json").write_bytes(b"{}\n")  # 预览之后又变
-        before = tree_state(h.nav)
+        target = h.nav / "按任务/EgoProDemo/子任务.json"
+        actual_before = b'{"external_change": true}\n'
+        target.write_bytes(actual_before)
         outcome = run_apply(h)
-        assert isinstance(outcome.error, ConflictError)
+        assert outcome.error is None and outcome.result is not None
+        change = read_change_record(h.case.paths, outcome.record.job_id)
+        step = next(item for item in change.steps if item.path == "按任务/EgoProDemo/子任务.json")
+        assert step.before.content == actual_before.decode()
+        assert change.outcome is ChangeOutcome.COMMITTED
+        assert list_journals(h.case.paths) == ()
+
+
+def test_failure_restores_actual_content_changed_since_preview(
+    tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """契约：取消预览摘要门禁后，中途写入失败仍恢复本次写入前的实际最新内容。"""
+    with harness(tmp_path, fake_nav) as h:
+        save_preview(h, two_file_plan(h))
+        target = h.nav / "按任务/EgoProDemo/子任务.json"
+        actual_before = b'{"external_change": true}\n'
+        target.write_bytes(actual_before)
+        before = tree_state(h.nav)
+        with monkeypatch.context() as patch:
+            _fail_nth_replace(patch, {2})
+            outcome = run_apply(h)
+        assert isinstance(outcome.error, ExternalError)
         assert tree_state(h.nav) == before
-        assert list_journals(h.case.paths) == () and not any(h.case.paths.nav_changes.iterdir())
-        assert outcome.record.summary is not None and outcome.record.summary.aborted
-        with session_scope(h.case.engine, read_only=True) as session:
-            (row,) = session.execute(
-                select(OperationLogRow).where(OperationLogRow.object_kind == "navigation_write")
-            ).scalars()
-        assert row.result == "failure" and row.failure_category == "conflict"
-        assert (
-            audit_details(row)["before"]["change_record_id"] is None
-            if "change_record_id" in audit_details(row)["before"]
-            else True
+        assert target.read_bytes() == actual_before
+        change = read_change_record(h.case.paths, outcome.record.job_id)
+        assert change.outcome is ChangeOutcome.ROLLED_BACK
+        step = next(item for item in change.steps if item.path == "按任务/EgoProDemo/子任务.json")
+        assert step.before.content == actual_before.decode()
+
+
+@pytest.mark.parametrize("operation", ["replace", "remove"])
+def test_failure_restores_actual_link_changed_since_preview(
+    tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    """契约：覆盖或删除链接后失败，恢复实际当前 readlink 而不是预览时的旧目标。"""
+    from rdp.jobs.navwrite.models import RemovePathStep
+    from tests.navwrite.navwrite_support import write_step
+
+    with harness(tmp_path, fake_nav) as h:
+        plan = two_file_plan(h, with_link=operation == "replace")
+        link = h.nav / "按任务/EgoProDemo/原始数据"
+        if operation == "remove":
+            plan = plan.model_copy(
+                update={
+                    "steps": (
+                        *plan.steps,
+                        RemovePathStep(
+                            path="按任务/EgoProDemo/原始数据",
+                            entry_kind="symlink",
+                            before_target=str(link.readlink()),
+                        ),
+                    )
+                }
+            )
+        relative = "按任务/EgoProDemo/原始路径.json"
+        raw = (h.nav / relative).read_bytes()
+        plan = plan.model_copy(
+            update={"steps": (*plan.steps, write_step(relative, raw, raw + b"\n"))}
         )
+        save_preview(h, plan)
+        link = h.nav / "按任务/EgoProDemo/原始数据"
+        actual_target = str(h.nav.parent / "external-repointed-target")
+        link.unlink()
+        link.symlink_to(actual_target)
+        before = tree_state(h.nav)
+        with monkeypatch.context() as patch:
+            _fail_nth_replace(patch, {4 if operation == "replace" else 3})
+            outcome = run_apply(h)
+        assert isinstance(outcome.error, ExternalError)
+        assert tree_state(h.nav) == before
+        assert str(link.readlink()) == actual_target
+        change = read_change_record(h.case.paths, outcome.record.job_id)
+        assert change.outcome is ChangeOutcome.ROLLED_BACK
+        step = next(item for item in change.steps if item.path == "按任务/EgoProDemo/原始数据")
+        assert step.before.link_target == actual_target
 
 
 def test_apply_commits_archives_and_discards_journal_inside_lock(
@@ -259,10 +320,10 @@ def test_rollback_failure_sets_marker_and_keeps_journal(
             assert read_recovery_block(session) is None
 
 
-def test_noop_plan_checks_state_but_writes_nothing(
+def test_noop_plan_skips_content_verification_and_writes_nothing(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
-    """L2 场景一：计划无步骤时仍核对预览状态，不落日志，ApplyResult.outcome 为 noop。"""
+    """契约：无步骤计划只核对边界，内容变化仍返回 noop，不落写入日志。"""
     with harness(tmp_path, fake_nav) as h:
         plan = two_file_plan(h).model_copy(update={"steps": ()})
         save_preview(h, plan)
@@ -270,12 +331,13 @@ def test_noop_plan_checks_state_but_writes_nothing(
         assert outcome.result is not None and outcome.result.outcome == "noop"
         assert tree_state(h.nav) == h.original and not any(h.case.paths.nav_changes.iterdir())
         assert outcome.result.reindexed_dataset_ids == () and outcome.result.sizing_job_ids == ()
-        # 状态变了，即使无事可做也以冲突失败。
+        # 无内容写入时不比较预览后的正文变化。
         (h.nav / "按任务" / "EgoProDemo" / "子任务.json").write_bytes(b"{}\n")
         save_preview_id = 85
         save_preview(h, plan, save_preview_id)
         again = run_apply(h, save_preview_id)
-        assert isinstance(again.error, ConflictError)
+        assert again.error is None and again.result is not None
+        assert again.result.outcome == "noop"
         with session_scope(h.case.engine, read_only=True) as session:
             rows = list(
                 session.execute(select(OperationLogRow).order_by(OperationLogRow.log_id)).scalars()
@@ -614,22 +676,23 @@ def test_run_preview_saves_file_and_reads_back(tmp_path: Path, fake_nav: FakeNav
         assert [p.name for p in h.case.paths.nav_previews.iterdir()] == [path.name]
 
 
-def test_run_preview_rejects_unverifiable_state(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """契约 run_preview：计划里任一指纹 verifiable=False 时报 InputError，不生成预览。"""
+def test_run_preview_accepts_legacy_unverifiable_flag(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """契约：旧预览 verifiable 字段不再作为内容指纹准入门禁。"""
     with harness(tmp_path, fake_nav) as h:
-        errors: list[Exception] = []
+        saved: list[NavPreview] = []
 
         def execute(context: ExecutionContext) -> None:
-            try:
+            saved.append(
                 run_preview(
                     context, h.dependencies, lambda _cp: _preview_build(h, verifiable=False)
                 )
-            except InputError as error:
-                errors.append(error)
-                raise
+            )
 
-        h.case.run(execute=execute)
-        assert len(errors) == 1 and list(h.case.paths.nav_previews.iterdir()) == []
+        record = h.case.run(execute=execute)
+        assert record.summary is not None and not record.summary.aborted, record.diagnostics
+        assert read_preview(h.case.paths, record.job_id) == saved[0]
 
 
 def test_run_preview_cancel_leaves_no_file(tmp_path: Path, fake_nav: FakeNavigation) -> None:

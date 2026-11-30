@@ -1,4 +1,4 @@
-"""人工血缘预览作业；沿用指纹、差异报告和通用写入流水线，只计划来源文件。"""
+"""人工血缘预览作业；沿用入口位置记录、差异报告和通用写入流水线，只计划来源文件。"""
 
 from collections.abc import Callable
 from functools import partial
@@ -13,7 +13,6 @@ from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite import _create_plan as plans
 from rdp.jobs.navwrite import _lineage_read
 from rdp.jobs.navwrite._field_diff import differences
-from rdp.jobs.navwrite.errors import nav_conflict_error
 from rdp.jobs.navwrite.jobs import PreviewBuild, run_preview
 from rdp.jobs.navwrite.jsonio import dump_navigation_json
 from rdp.jobs.navwrite.lineage_parameters import LINEAGE_PREVIEW_TYPE, LineageParameters
@@ -75,25 +74,13 @@ def _build(
     parameters: LineageParameters,
     checkpoint: Callable[[], None],
 ) -> PreviewBuild:
-    """只改原对象的 lineage；输入也记入指纹，防止确认前输入已被移除。"""
+    """只改原对象的 lineage，记录输入位置但不重复核验文件摘要。"""
     nav = deps.rescan.nav_root
     state = capture_preview_state(
         nav, (parameters.dataset_id, *parameters.input_dataset_ids), None, checkpoint=checkpoint
     )
     source = _lineage_read.read(deps.rescan.engine, nav, parameters, checkpoint)
-    entry_path = source.path.rsplit("/", 1)[0]
-    expected = [
-        file.sha256
-        for dataset in state.datasets
-        if dataset.dataset_id == parameters.dataset_id
-        for entry in dataset.entries
-        if entry.path == entry_path
-        for file in entry.json_files
-        if file.name == "来源.json"
-    ]
     before = plans.image(source.raw) if source.raw is not None else FileImage(exists=False)
-    if expected != [before.sha256]:
-        raise nav_conflict_error("NAV_LINEAGE", "来源文件前像与预览指纹不一致")
     payload = dict(source.payload)
     records = cast(list[JsonValue], payload["lineage"])
     if parameters.action == "add":

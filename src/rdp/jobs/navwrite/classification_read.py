@@ -40,7 +40,7 @@ def classification_dataset_ids(
         无（只读导航层的规范入口，不写索引、不访问存储根）。
 
     Time Semantics:
-        不取时钟；范围只代表读取时状态，worker 重新发现并在计划里记录指纹。
+        不取时钟；范围只代表读取时状态，worker 重新发现并在计划里记录入口位置。
     """
     ids: set[str] = set()
     for location in discover_entries(nav_root).entries:

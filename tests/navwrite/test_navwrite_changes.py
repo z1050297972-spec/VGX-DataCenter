@@ -223,9 +223,13 @@ def test_failed_and_rolled_back_jobs_also_get_records(
             "按任务/EgoProDemo/子任务.json",
         ]
         assert all(step.after is None for step in record.steps)  # 回滚的记录没有后像
-        # 冲突失败（一行都没写）不产生变更记录，因为没有任何改动可记。
-        (h.nav / "按任务" / "EgoProDemo" / "多出来.txt").write_text("x", encoding="utf-8")
-        again = run_apply(h)
+        # 新建目的地已占用时仍在写入前失败，没有任何改动可记。
+        plan = two_file_plan(h)
+        relative = "按任务/EgoProDemo/new-document.json"
+        plan = plan.model_copy(update={"steps": (*plan.steps, write_step(relative, None, b"{}\n"))})
+        save_preview(h, plan, 85)
+        (h.nav / relative).write_bytes(b"existing\n")
+        again = run_apply(h, 85)
         assert isinstance(again.error, ConflictError)
         assert not change_record_path(h.case.paths, again.record.job_id).exists()
 
