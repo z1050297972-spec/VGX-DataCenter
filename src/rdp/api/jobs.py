@@ -21,6 +21,9 @@ from rdp.api._job_views import response as _raw_response
 from rdp.api._redaction import member_log_tail
 from rdp.api.account_auth import AccountRequestContext, get_admin_context, get_authenticated_context
 from rdp.api.job_schemas import (
+    BatchCancelRequest,
+    BatchCancelResponse,
+    BatchCancelSkipped,
     JobFilters,
     JobListResponse,
     JobLogChunkResponse,
@@ -49,7 +52,12 @@ from rdp.jobs.downloads.adjustments import SqlAdjustmentChannel
 from rdp.jobs.downloads.cleanup import DeleteParameters
 from rdp.jobs.downloads.job import DownloadAdjustment, DownloadParameters, DownloadStatus
 from rdp.jobs.downloads.preview import PreviewResult, read_download_preview
-from rdp.jobs.downloads.staging import ScanParameters, StagingSnapshot, read_staging_snapshot
+from rdp.jobs.downloads.staging import (
+    ScanParameters,
+    StagingSnapshot,
+    read_staging_snapshot,
+    scan_live_staging,
+)
 from rdp.jobs.errors import JobInputError
 from rdp.jobs.example import CountParameters
 from rdp.jobs.logs import LogChunk, LogTail, read_log_chunk, read_log_tail
@@ -438,6 +446,39 @@ def get_download_staging(request: Request, context: JobContext, job_id: str) -> 
     return read_staging_snapshot(request.app.state.database_engine, identifier)
 
 
+@router.get(
+    "/download-staging/live",
+    response_model=StagingSnapshot,
+    operation_id="list_download_staging_live",
+)
+def list_download_staging_live(request: Request, context: JobContext) -> StagingSnapshot:
+    """直接同步列出已登记可写存储根的下载暂存目录，不再必须排队等异步扫描作业。
+
+    Args:
+        request: 当前请求，读取数据库引擎和已登记存储根列表。
+        context: 已认证账号与请求时刻。
+
+    Returns:
+        当前可写根的实时下载暂存目录列表快照。
+
+    Raises:
+        ExternalError: 数据库不可用。
+
+    Side Effects:
+        只读遍历已登记可写存储根下的暂存/下载目录，不修改文件。
+
+    Time Semantics:
+        同步返回当前目录快照。
+    """
+    inspector = getattr(request.app.state, "storage_inspector", None)
+    roots = () if inspector is None else inspector.roots
+    return scan_live_staging(
+        request.app.state.database_engine,
+        roots,
+        context.account.now,
+    )
+
+
 @router.post(
     "/download-staging-delete",
     response_model=JobResponse,
@@ -689,6 +730,44 @@ def get_job(context: JobContext, job_id: str) -> JobResponse:
         context,
         context.service.get(_request(context), _identifier(job_id)),
     )
+
+
+@router.post("/batch-cancel", response_model=BatchCancelResponse, operation_id="batch_cancel_jobs")
+def batch_cancel_jobs(context: JobContext, body: BatchCancelRequest) -> BatchCancelResponse:
+    """按编号列表批量取消排队中或运行中作业；单条已终态或不存在只记跳过，不阻断其余作业。
+
+    Args:
+        context: 同源 Origin 已检查的登录账号上下文。
+        body: 1 至 200 个规范正整数作业编号文本，重复编号自动去重保序。
+
+    Returns:
+        HTTP 200，返回成功取消的作业记录与跳过明细。
+
+    Raises:
+        JobInputError: 编号列表为空、超限或含非法编号，422。
+        AuthenticationError: 会话失效，401。
+        PasswordChangeRequiredError: 必须改密，403。
+        ExternalError: 数据库事务或审计持久化失败，502。
+
+    Side Effects:
+        逐条调用既有 cancel 事务更新状态并记录操作日志；不发送 OS 信号或删除产物。
+
+    Time Semantics:
+        按提交顺序逐条写入，每条沿用单作业锁等待预算，不重试。
+    """
+    from rdp.infra.diagnostics import ConflictError
+    from rdp.jobs.errors import JobNotFoundError
+
+    request = _request(context)
+    cancelled: list[JobResponse] = []
+    skipped: list[BatchCancelSkipped] = []
+    for raw_id in dict.fromkeys(body.job_ids):
+        try:
+            cancelled.append(_response(context, context.service.cancel(request, int(raw_id))))
+        except (ConflictError, JobNotFoundError) as error:
+            reason = error.diagnostics[0].actual if error.diagnostics else "作业不可取消"
+            skipped.append(BatchCancelSkipped(job_id=raw_id, reason=reason))
+    return BatchCancelResponse(cancelled=tuple(cancelled), skipped=tuple(skipped))
 
 
 @router.post("/{job_id}/cancel", response_model=JobResponse, operation_id="cancel_job")

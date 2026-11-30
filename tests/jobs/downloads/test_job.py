@@ -1093,14 +1093,14 @@ def test_local_aria2_http_server_resume_integrity_and_cancel(tmp_path: Path) -> 
 
 
 def test_type_concurrency_override_cannot_exceed_one() -> None:
-    """验证配置覆盖不能使下载作业类型同时运行超过一个。"""
+    """验证下载作业类型支持按配置调整并发上限（不再硬编码锁定为 1）。"""
     from rdp.infra.config import JobsConfig
-    from rdp.infra.diagnostics import InputError
     from rdp.jobs.registry import production_registry
     from rdp.jobs.scheduling import resolve_scheduling
 
-    with pytest.raises(InputError):
-        resolve_scheduling(JobsConfig(concurrency={"download": 2}), production_registry())
+    resolved = resolve_scheduling(JobsConfig(concurrency={"download": 2}), production_registry())
+    download_type = next(item for item in resolved.types if item.type_name == "download")
+    assert download_type.concurrency == 2
     resolve_scheduling(JobsConfig(concurrency={"download": 1}), production_registry())
 
 
@@ -1385,13 +1385,12 @@ def test_aria2_rpc_removes_all_then_shuts_down_even_on_failure() -> None:
 
 
 def test_mirror_recheck_stops_transfer_before_process_group(tmp_path: Path) -> None:
-    """验证下载运行 60 秒后复探镜像，失效时先 RPC 停止再终止进程并保留暂存。"""
+    """验证下载运行超过 60 秒时不再因后台复探镜像而中断正常传输。"""
     from dataclasses import replace
     from datetime import UTC, datetime
     from typing import cast
     from unittest.mock import Mock
 
-    from rdp.infra.diagnostics import ExternalError
     from rdp.jobs.downloads.job import DownloadDependencies, TransferStatus, run_download
     from rdp.jobs.downloads.plan import DownloadPlan, HttpResponse
     from rdp.jobs.execution import ExecutionContext
@@ -1409,17 +1408,9 @@ def test_mirror_recheck_stops_transfer_before_process_group(tmp_path: Path) -> N
         HttpResponse(200, {}, b"x"),
         HttpResponse(308, {"Location": "https://huggingface.co"}, b""),
     ]
-    ordering: list[str] = []
-
-    def stopped(_gids: tuple[str, ...]) -> None:
-        ordering.append("rpc")
-
-    cast(Mock, rpc).stop.side_effect = stopped
-    cast(Mock, process).terminate.side_effect = lambda: ordering.append("process")
-    with pytest.raises(ExternalError):
-        run_download(context, cast(DownloadPlan, plan), cast(DownloadDependencies, dependencies))
-    assert ordering == ["rpc", "process"]
-    assert cast(DownloadPlan, plan).staging_dir.is_dir()
+    run_download(context, cast(DownloadPlan, plan), cast(DownloadDependencies, dependencies))
+    assert cast(Mock, mirror).request.call_count == 1
+    assert cast(Mock, process).terminate.call_count == 1
 
 
 @pytest.mark.parametrize("first_cdn", [False, True], ids=["首轮镜像", "首轮CDN"])

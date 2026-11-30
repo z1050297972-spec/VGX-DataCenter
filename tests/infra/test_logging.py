@@ -831,15 +831,21 @@ def test_default_notice_no_global_deduplication(tmp_path: Path) -> None:
 
 def test_default_timezone_read_failure(tmp_path: Path) -> None:
     """验证契约：本地时区规则读取失败时 formatter/configure_logging 保留 OSError；用替身，不读真实规则文件。"""
+    from rdp.infra.logging import _local_timezone  # pyright: ignore[reportPrivateUsage]  # 清理进程级时区缓存以稳定触发首次读取失败。
+
+    _local_timezone.cache_clear()
     clock = _Clock()
     source = LogTime(now=clock.now)
     error = OSError(5, "时区规则不可读", "/etc/localtime")
-    with patch.object(Path, "open", side_effect=error):
-        with pytest.raises(OSError) as caught:
-            RuntimeFormatter(source).format(_record())
-        assert caught.value is error
-        with pytest.raises(OSError):
-            configure_logging(LoggingSettings("web", tmp_path), time_source=source)
+    try:
+        with patch.object(Path, "open", side_effect=error):
+            with pytest.raises(OSError) as caught:
+                RuntimeFormatter(source).format(_record())
+            assert caught.value is error
+            with pytest.raises(OSError):
+                configure_logging(LoggingSettings("web", tmp_path), time_source=source)
+    finally:
+        _local_timezone.cache_clear()
     assert not (tmp_path / "web.log").exists()
 
 

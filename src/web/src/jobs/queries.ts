@@ -1,9 +1,16 @@
 // 作业 Query 契约（08）；缓存按身份清理，所有请求由 useAccountClient 的统一传输发出。
-import { useQuery, type UseMutationResult, type UseQueryResult } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseMutationResult,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { useJobAction } from "./_actions";
 import { useDatasetWriteRefresh } from "../datasets/useDatasetWriteRefresh";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import {
+  batchCancelJobs,
   cancelJob,
   resubmitJob,
   getJob,
@@ -15,7 +22,7 @@ import {
   JOB_GC_TIME_MS,
 } from "../api/jobs";
 import { isJobTerminal } from "./progress";
-import type { Job, JobList, JobLog, JobSearch, WorkerStatus } from "../api/jobs";
+import type { BatchCancelResult, Job, JobList, JobLog, JobSearch, WorkerStatus } from "../api/jobs";
 
 /**
  * 按 URL 筛选轮询一页作业。
@@ -30,7 +37,8 @@ export function useJobs(_search: JobSearch): UseQueryResult<JobList> {
   return useQuery({
     queryKey: ["jobs", "list", _search],
     queryFn: ({ signal }) => listJobs({ client, payload: _search, signal }),
-    refetchInterval: JOB_POLL_INTERVAL_MS,
+    refetchInterval: (query) =>
+      query.state.data?.items.some((item) => !isJobTerminal(item)) ? JOB_POLL_INTERVAL_MS : 10_000,
     staleTime: JOB_STALE_TIME_MS,
     gcTime: JOB_GC_TIME_MS,
     retry: false,
@@ -97,8 +105,8 @@ export function useWorkerStatus(): UseQueryResult<WorkerStatus> {
   return useQuery({
     queryKey: ["worker", "status"],
     queryFn: ({ signal }) => getWorkerStatus({ client, payload: undefined, signal }),
-    enabled: !!account.data && !account.data.must_change_password,
-    refetchInterval: JOB_POLL_INTERVAL_MS,
+    enabled: !!account.data,
+    refetchInterval: 10_000,
     retry: false,
     staleTime: JOB_STALE_TIME_MS,
     gcTime: JOB_GC_TIME_MS,
@@ -135,4 +143,26 @@ export function useResubmitJob(_jobId: string): UseMutationResult<Job, Error, vo
     (_payload, signal) => resubmitJob({ client, jobId: _jobId, payload: undefined, signal }),
     true,
   );
+}
+
+/**
+ * 批量取消一组活动作业并在成功后刷新作业列表。
+ * @returns 接收作业编号数组的 Mutation，返回成功取消与跳过明细。
+ * @throws Error Provider 缺失或服务端异常时保存在 mutation.error。
+ * @sideEffects 调 batchCancelJobs 并失效 ["jobs"] 缓存，不自动重试。
+ * @timeSemantics 10 秒上限，单次调用。
+ */
+export function useBatchCancelJobs(): UseMutationResult<
+  BatchCancelResult,
+  Error,
+  readonly string[]
+> {
+  const client = useAccountClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (jobIds: readonly string[]) =>
+      batchCancelJobs({ client, payload: jobIds, signal: new AbortController().signal }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["jobs"] }),
+    retry: false,
+  });
 }

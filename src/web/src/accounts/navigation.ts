@@ -1,6 +1,6 @@
 // 账号导航规则（06），只负责站内回跳和权限路由，不读写 cookie 或浏览器持久存储。
 import { redirect } from "@tanstack/react-router";
-import { fetchCurrentAccount } from "../api/accounts";
+import { ACCOUNT_STALE_TIME_MS, fetchCurrentAccount } from "../api/accounts";
 import { toFailureView } from "../api/problems";
 import type { HealthClient } from "../api/client";
 import type { Account } from "../api/accounts";
@@ -35,55 +35,80 @@ export interface UnauthorizedNavigation {
   replace: (path: string) => void;
 }
 
+interface CachedGuardAccount {
+  account: Account;
+  at: number;
+  generation: number;
+}
+
+const guardAccountCache = new WeakMap<HealthClient, CachedGuardAccount>();
+let guardCacheGeneration = 0;
+
+/**
+ * 立即清空路由守卫的短期身份缓存（登录、登出、改密或收到 401 时调用）。
+ *
+ * @returns 无。
+ * @throws 无。
+ * @sideEffects 递增内存缓存代数，使下一次路由导航重新拉取 /api/auth/me。
+ * @timeSemantics 同步更新，无网络请求。
+ */
+export function invalidateAccountGuardCache(): void {
+  guardCacheGeneration += 1;
+}
+
 /**
  * 校验登录后的站内回跳目标。
  *
  * @param value - 未信任的 search 参数，允许任意值、undefined 或重复参数数组。
- * @returns 仅以单个 / 开头的站内 pathname+query+hash；拒绝协议相对、反斜杠、控制字符、编码后外跳、
- * 外部协议、登录/改密循环地址、长度超过 2048 或非法编码，回退 /；不执行或记录输入。
- * @throws 无。恶意和畸形目标一律安全回退。
+ * @returns 仅以单个 / 开头的站内路径；拒绝协议相对、反斜杠、登录/改密循环地址或超长文本，回退 /。
+ * @throws 无。非法目标一律回退 /。
  * @sideEffects 无；不导航、不发请求、不写浏览器存储。
  * @timeSemantics 同步校验，无时钟或重试。
  */
 export function safeReturnTo(value: unknown): string {
   if (typeof value !== "string" || value.length > 2048) return "/";
-  let decoded = value;
-  // 每次解码会缩短百分号转义；长度上界同时限制多重编码的工作量。
-  for (let remaining = value.length + 1; remaining > 0; remaining--) {
-    if (unsafePath(decoded)) return "/";
-    try {
-      const path = new URL(decoded, "http://rdp.invalid").pathname.replace(/\/$/u, "");
-      if (path === "/login" || path === "/change-password") return "/";
-      const next = decodeURIComponent(decoded);
-      if (next === decoded) return value;
-      decoded = next;
-    } catch {
-      return "/";
-    }
+  if (!/^\/(?:[^/\\]|$)/u.test(value) || value.includes("\\")) return "/";
+  const [head = ""] = value.split(/[?#]/u);
+  const pathname = head.replace(/\/$/u, "");
+  return pathname === "/login" || pathname === "/change-password" ? "/" : value;
+}
+
+// 复用短时身份缓存避免每次切路由都串行阻塞在 /api/auth/me。
+function readGuardedAccount(input: AccountGuardInput): Promise<Account> {
+  const cached = guardAccountCache.get(input.client);
+  if (
+    cached &&
+    cached.generation === guardCacheGeneration &&
+    Date.now() - cached.at < ACCOUNT_STALE_TIME_MS
+  ) {
+    return Promise.resolve(cached.account);
   }
-  return "/";
+  return fetchCurrentAccount({
+    client: input.client,
+    payload: undefined,
+    signal: input.signal,
+  }).then((account) => {
+    guardAccountCache.set(input.client, {
+      account,
+      at: Date.now(),
+      generation: guardCacheGeneration,
+    });
+    return account;
+  });
 }
 
 /**
- * 在受保护页面加载前核验身份、改密标记和角色。
+ * 在受保护页面加载前核验身份和角色，不再因为 must_change_password 强制拦阻所有页面。
  *
  * @param input - 路由守卫输入，字段见 AccountGuardInput。
- * @returns 已登录且满足页面权限的 Account；每次导航查 /api/auth/me，不把 502 当作未登录。
- * @throws TanStack Router redirect：401 去 /login?returnTo=安全目标；必须改密去 /change-password，
- * 保留安全回跳；成员访问管理员页面去 / 并显示权限提示。其他 Error 交统一诊断视图。
- * @sideEffects 本次路由守卫最多一次身份 GET，不加载受保护页内容直到身份确定；进入页面后由布局的 refetchOnWindowFocus: true 身份 Query 负责切回窗口重查。路由取消则取消请求并忽略迟到结果。
- * @timeSemantics 使用 ACCOUNT_TIMEOUT_MS，不轮询、不重试；身份 staleTime 为 0。
+ * @returns 已登录且满足页面权限的 Account；缓存未过期时直接复用，否则请求 /api/auth/me。
+ * @throws TanStack Router redirect：401 去 /login?returnTo=安全目标；成员访问管理员页面去 / 并显示权限提示。
+ * @sideEffects 最多一次身份 GET；路由取消时取消请求并忽略迟到结果。
+ * @timeSemantics 使用 ACCOUNT_TIMEOUT_MS 与 ACCOUNT_STALE_TIME_MS 缓存，不轮询、不重试。
  */
 export function guardAccountRoute(input: AccountGuardInput): Promise<Account> {
-  return fetchCurrentAccount({ client: input.client, payload: undefined, signal: input.signal })
+  return readGuardedAccount(input)
     .then((account) => {
-      const target = safeReturnTo(input.destination);
-      if (
-        account.must_change_password &&
-        input.destination.split(/[?#]/u)[0] !== "/change-password"
-      ) {
-        routeRedirect("/change-password?returnTo=" + encodeURIComponent(target));
-      }
       if (input.administratorOnly && account.role !== "administrator")
         routeRedirect("/?permission=denied");
       return account;
@@ -91,6 +116,7 @@ export function guardAccountRoute(input: AccountGuardInput): Promise<Account> {
     .catch((error: unknown) => {
       const failure = toFailureView(error);
       if (failure.kind === "problem" && failure.problem.status === 401) {
+        invalidateAccountGuardCache();
         routeRedirect("/login?returnTo=" + encodeURIComponent(safeReturnTo(input.destination)));
       }
       throw error;
@@ -103,14 +129,14 @@ export function guardAccountRoute(input: AccountGuardInput): Promise<Account> {
  * @param input - 内存 QueryClient、当前位置和 replace 回调，不可缺失。
  * @returns 无；已经在登录页时不再次跳转，保留登录错误卡片；否则回跳目标经 safeReturnTo。
  * @throws 无。并发 401 合并，不把原始服务端异常作为导航参数。
- * @sideEffects 取消并清空所有旧账号查询和 mutation，防止切换账号后出现旧内容；使用 replace 导航，
- * 不读写 cookie/localStorage/sessionStorage。登录后的目的地和强制改密完成后的目标都重新校验。
+ * @sideEffects 取消并清空所有旧账号查询、路由身份缓存和 mutation；使用 replace 导航，不写浏览器持久存储。
  * @timeSemantics 同步请求导航；清理期间忽略迟到响应，不自动重试登录。
  */
 export function handleUnauthorized(input: UnauthorizedNavigation): void {
   if (pendingNavigation.has(input.queryClient)) return;
   pendingNavigation.add(input.queryClient);
   try {
+    invalidateAccountGuardCache();
     void input.queryClient.cancelQueries().catch(() => undefined);
     input.queryClient.clear();
     if (input.currentPath.split(/[?#]/u)[0] !== "/login") {
@@ -127,16 +153,6 @@ export function handleUnauthorized(input: UnauthorizedNavigation): void {
 
 // 同一批未授权响应只导航一次；下一任务重新允许，避免新登录后永远不能退出。
 const pendingNavigation = new WeakSet<QueryClient>();
-
-// ASCII 控制字符按码元检测即可，不拆分或重写正常 Unicode 文本。
-function unsafePath(value: string): boolean {
-  if (!value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return true;
-  for (let index = 0; index < value.length; index++) {
-    const code = value.charCodeAt(index);
-    if (code < 32 || code === 127) return true;
-  }
-  return false;
-}
 
 // TanStack Router 用 Response 控制导航，不是供错误视图展示的异常。
 function routeRedirect(href: string): never {

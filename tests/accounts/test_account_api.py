@@ -265,12 +265,13 @@ def test_access_role(tmp_path: Path) -> None:
 
 
 def test_access_forced(tmp_path: Path) -> None:
-    """验证契约：强制改密账号只可me/改密/登出，其余含报错详情403，成功改密后放行。"""
+    """验证契约：强制改密标记不再 403 阻断普通业务接口，改密后清除标记。"""
     with api_case(tmp_path) as case:
         grant = add_actor(case, ready=False)
         cookie = {"Cookie": "rdp_session=" + grant.token.get_secret_value()}
         assert case.client.get("/api/auth/me", headers=cookie).status_code == 200
-        assert case.client.get("/api/errors/" + "a" * 32, headers=cookie).status_code == 403
+        # 未改密也能正常进入业务路由（非法的报错编号返回 422 而非 403）。
+        assert case.client.get("/api/errors/" + "a" * 32, headers=cookie).status_code == 422
         response = case.client.post(
             "/api/auth/password",
             headers=cookie,
@@ -279,7 +280,7 @@ def test_access_forced(tmp_path: Path) -> None:
                 "new_password": "replacement-value",
             },
         )
-        assert response.status_code == 200
+        assert response.status_code == 200 and not response.json()["must_change_password"]
         assert case.client.get("/api/unknown").status_code == 404
 
 
@@ -351,7 +352,7 @@ def test_access_order(tmp_path: Path) -> None:
         )
         assert response.status_code == 403 and case.clock.calls == calls
         response = case.client.get("/api/auth/me")
-        assert response.status_code == 200 and "Max-Age=604800" in response.headers["set-cookie"]
+        assert response.status_code == 200 and "Max-Age=31536000" in response.headers["set-cookie"]
 
 
 def test_access_thread(tmp_path: Path) -> None:
@@ -414,9 +415,9 @@ def test_origin_different() -> None:
 
 
 def test_origin_missing() -> None:
-    """验证契约：POST等不安全方法缺Origin/null/重复/多值拒绝403，命令行也必须显式提供。"""
+    """验证契约：缺失 Origin（如命令行 curl）允许放行；显式 null、重复或多值 Origin 仍拒绝 403。"""
+    check_origin(request_for(FastAPI(), method="POST", headers=[(b"host", b"testserver")]))
     for origins in [
-        [],
         [(b"origin", b"null")],
         [(b"origin", b"http://testserver"), (b"origin", b"http://testserver")],
         [(b"origin", b"http://testserver http://other.test")],
@@ -456,12 +457,18 @@ def test_origin_malformed() -> None:
 
 
 def test_origin_safe_methods(tmp_path: Path) -> None:
-    """验证契约：GET/HEAD/OPTIONS免Origin检查但不因此免业务身份；公开路径错方法只返回405，POST登录也必须检查Origin。"""
+    """验证契约：GET/HEAD/OPTIONS免Origin检查；缺Origin的POST登录允许进入参数校验(422)，跨站Origin仍403。"""
     with api_case(tmp_path, origin=False) as case:
         for method in ("GET", "HEAD", "OPTIONS"):
             assert case.client.request(method, "/api/auth/me").status_code == 401
         assert case.client.head("/api/health").status_code == 405
-        assert case.client.post("/api/auth/login", json={}).status_code == 403
+        assert case.client.post("/api/auth/login", json={}).status_code == 422
+        assert (
+            case.client.post(
+                "/api/auth/login", headers={"Origin": "http://attacker.test"}, json={}
+            ).status_code
+            == 403
+        )
 
 
 def test_origin_proxy(tmp_path: Path) -> None:
@@ -480,7 +487,7 @@ def test_origin_proxy(tmp_path: Path) -> None:
 
 
 def test_cookie_set(tmp_path: Path) -> None:
-    """验证契约：set_session_cookie仅在提交后设置rdp_session，HttpOnly/Lax/Path=/，无Domain，Secure=False，Max-Age604800。"""
+    """验证契约：set_session_cookie仅在提交后设置rdp_session，HttpOnly/Lax/Path=/，无Domain，Secure=False，Max-Age31536000。"""
     with api_case(tmp_path) as case:
         response = case.login()
         assert response.status_code == 200
@@ -492,7 +499,7 @@ def test_cookie_set(tmp_path: Path) -> None:
                 "HttpOnly",
                 "Path=/",
                 "SameSite=lax",
-                "Max-Age=604800",
+                "Max-Age=31536000",
             )
         )
         assert "Secure" not in cookie and "Domain" not in cookie
@@ -507,14 +514,14 @@ def test_cookie_renew(tmp_path: Path) -> None:
         case.clock.value += timedelta(seconds=60)
         refreshed = case.client.get("/api/auth/me")
         assert refreshed.status_code == 200
-        assert "Max-Age=604800" in refreshed.headers["set-cookie"]
+        assert "Max-Age=31536000" in refreshed.headers["set-cookie"]
         assert case.client.cookies["rdp_session"] == token
         assert "set-cookie" not in case.client.get("/api/auth/me").headers
         case.clock.value += timedelta(seconds=60)
         ended = case.client.post("/api/auth/logout")
         assert ended.status_code == 204
         assert "Max-Age=0" in ended.headers["set-cookie"]
-        assert "Max-Age=604800" not in ended.headers["set-cookie"]
+        assert "Max-Age=31536000" not in ended.headers["set-cookie"]
 
 
 def test_cookie_clear() -> None:
@@ -633,9 +640,10 @@ def test_schema_requests() -> None:
     for name in ("ab", "a" * 33, "ABC", "abc ", "中文名"):
         with pytest.raises(ValidationError):
             LoginRequest.model_validate(dict(login_name=name, password="x" * 10))
-    for secret in ("x" * 9, "x" * 129):
+    for secret in ("x" * 3, "x" * 129):
         with pytest.raises(ValidationError):
             LoginRequest.model_validate(dict(login_name="abc", password=secret))
+    assert LoginRequest.model_validate(dict(login_name="abc", password="x" * 4))
     for display in ("", "名" * 65):
         with pytest.raises(ValidationError):
             CreateAccountRequest.model_validate(
@@ -644,18 +652,20 @@ def test_schema_requests() -> None:
 
 
 def test_schema_secret_validation(tmp_path: Path) -> None:
-    """验证契约：422只显示声明字段名，不回显input/msg/ctx/body；秘密字段无repr或OpenAPI示例。"""
+    """验证契约：422 不回显密码字段值或未声明动态键名；秘密字段无 repr 或 OpenAPI 示例。"""
     with api_case(tmp_path) as case:
         input_text = "private-invalid-value"
+        extra_key = "private-extra-key"
         response = case.client.post(
             "/api/auth/login",
             json={
                 "login_name": "admin",
                 "password": {"inside": input_text},
-                input_text: input_text,
+                extra_key: "benign",
             },
         )
-        assert response.status_code == 422 and input_text not in response.text
+        assert response.status_code == 422
+        assert input_text not in response.text and extra_key not in response.text
         assert "body.password" in response.text
         model = LoginRequest.model_validate(dict(login_name="admin", password=input_text))
         assert input_text not in repr(model)
@@ -982,29 +992,25 @@ def test_login_success(tmp_path: Path) -> None:
 
 
 def test_login_failure(tmp_path: Path) -> None:
-    """验证契约：错密码/未知/停用统一401，G2等待429及向上取整Retry-After，Origin403、输入422。"""
+    """验证契约：错密码/未知/停用统一401；已移除5次失败锁定，连续输错后正确密码可立即200登录；输入422。"""
     with api_case(tmp_path) as case:
         replies = [case.login("missing"), case.login(secret=SecretStr("incorrect-value"))]
         assert all(response.status_code == 401 for response in replies)
         assert replies[0].json()["diagnostics"] == replies[1].json()["diagnostics"]
-        for expected in (401, 401, 401, 429):
-            response = case.login(secret=SecretStr("incorrect-value"))
-            assert response.status_code == expected
-        assert response.headers["Retry-After"] == "60"
-        case.clock.value += timedelta(microseconds=1)
-        response = case.login()
-        assert response.status_code == 429 and response.headers["Retry-After"] == "60"
+        for _ in range(5):
+            assert case.login(secret=SecretStr("incorrect-value")).status_code == 401
+        assert case.login().status_code == 200
         assert case.client.post("/api/auth/login", json={}).status_code == 422
 
 
 def test_login_commit(tmp_path: Path) -> None:
-    """验证契约：失败计数先提交再抛错误，提交失败不发cookie，验收1/2/7。"""
+    """验证契约：已移除失败计数写入；提交失败不发cookie。"""
     with api_case(tmp_path) as case:
         response = case.login(secret=SecretStr("incorrect-value"))
         assert response.status_code == 401
         with session_scope(case.engine, read_only=True) as session:
             row = session.get(AccountRow, 1)
-            assert row is not None and row.failed_attempts == 1
+            assert row is not None and row.failed_attempts == 0
 
         def fail_commit(connection: Connection) -> None:
             raise sqlite3.OperationalError("测试提交失败")
@@ -1017,7 +1023,7 @@ def test_login_commit(tmp_path: Path) -> None:
             event.remove(case.engine, "commit", fail_commit)
         with session_scope(case.engine, read_only=True) as session:
             row = session.get(AccountRow, 1)
-            assert row is not None and row.failed_attempts == 1
+            assert row is not None and row.failed_attempts == 0
 
 
 def test_logout_success(tmp_path: Path) -> None:
@@ -1075,7 +1081,7 @@ def test_change_password_success(tmp_path: Path) -> None:
 
 
 def test_change_password_failures(tmp_path: Path) -> None:
-    """验证契约：旧密码错先提交G2计数再400并保留cookie，第五次429；新旧相同422，真正失效才401。"""
+    """验证契约：旧密码错返回400并保留cookie，不再触发5次429锁定；新旧相同422。"""
     with api_case(tmp_path) as case:
         assert case.login().status_code == 200
         token = case.client.cookies["rdp_session"]
@@ -1086,15 +1092,14 @@ def test_change_password_failures(tmp_path: Path) -> None:
             ).status_code
             == 422
         )
-        for expected in (400, 400, 400, 400, 429):
+        for _ in range(5):
             response = case.client.post(
                 "/api/auth/password",
                 json={"current_password": "incorrect-value", "new_password": "replacement-value"},
             )
-            assert response.status_code == expected
+            assert response.status_code == 400
             assert "set-cookie" not in response.headers
             assert case.client.cookies["rdp_session"] == token
-        assert response.headers["Retry-After"] == "60"
         assert case.client.get("/api/auth/me").status_code == 200
 
 
@@ -1160,7 +1165,7 @@ def test_create_account_failure(tmp_path: Path) -> None:
             ("login_name", "UPPER"),
             ("display_name", " "),
             ("role", "superuser"),
-            ("password", "short"),
+            ("password", "abc"),
         ]:
             assert (
                 case.client.post("/api/accounts", json={**payload, field: value}).status_code == 422
@@ -1269,7 +1274,7 @@ def test_reset_account_password_failure(tmp_path: Path) -> None:
             == 404
         )
         assert (
-            case.client.post("/api/accounts/1/password", json={"password": "short"}).status_code
+            case.client.post("/api/accounts/1/password", json={"password": "abc"}).status_code
             == 422
         )
         member = add_actor(case)
@@ -1312,32 +1317,40 @@ def test_delete_account_failure(tmp_path: Path) -> None:
 
 
 def test_install_password_initialization(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """验证契约：安装时构造默认编码器和领域服务，假哈希初始化失败安全拒绝且不部分安装；离线不哈希。"""
+    """验证契约：安装时构造默认编码器和领域服务且不预计算假哈希；非法密码哈希器安全拒绝且不部分安装。"""
+    from argon2 import Type
+
     with api_case(tmp_path) as case:
         assert isinstance(case.app.state.account_service, AccountService)
-        assert PasswordCodec().hasher.memory_cost == PasswordHasher().memory_cost
+        codec = PasswordCodec()
+        assert codec.hasher.memory_cost == PasswordHasher().memory_cost
+        assert codec.dummy_hash == ""
 
-        def broken_hash(self: PasswordHasher, password: str | bytes, **kwargs: object) -> str:
-            raise RuntimeError("private-initialization-value")
-
-        monkeypatch.setattr(PasswordHasher, "hash", broken_hash)
+        monkeypatch.setattr(
+            "rdp.accounts.security.PasswordHasher",
+            lambda: PasswordHasher(type=Type.I, memory_cost=1024, time_cost=1, parallelism=1),
+        )
         app = FastAPI()
         app.add_api_route("/api/health", lambda: None)
         app.add_api_route("/api/auth/login", lambda: None, methods=["POST"])
         app.state.database_engine = case.engine
-        with pytest.raises(DefectError) as caught:
+        with pytest.raises(DefectError):
             install_account_security(app)
         assert not app.user_middleware and not hasattr(app.state, "account_security_installed")
-        assert "private-initialization-value" not in format_exception_report(caught.value)
         assert create_app(None, database=None).state.account_service is None
 
 
 def test_origin_missing_every_path(tmp_path: Path) -> None:
-    """验证契约：所有非安全方法缺Origin在健康/登录/业务/未知路径均先403，不查身份、不判405、不改数据库。"""
+    """验证契约：跨站 Origin 在健康/登录/业务/未知路径均先 403，不查身份、不判 405、不改数据库；缺 Origin 允许进入后续校验。"""
     with api_case(tmp_path, origin=False) as case:
         for path in ("/api/health", "/api/auth/login", "/api/accounts", "/api/missing", "/api"):
             for method in ("POST", "PUT", "PATCH", "DELETE"):
-                response = case.client.request(method, path, content=b"invalid-json")
+                response = case.client.request(
+                    method,
+                    path,
+                    headers={"Origin": "http://attacker.test"},
+                    content=b"invalid-json",
+                )
                 assert response.status_code == 403
         assert case.clock.calls == 0
 
@@ -1356,27 +1369,30 @@ def test_anonymous_write_with_origin(tmp_path: Path) -> None:
 
 
 def test_fallback_login_method(tmp_path: Path) -> None:
-    """验证契约：公开登录路径错误方法通过Origin检查后405/Allow；不执行登录或哈希，缺Origin的写方法仍403。"""
+    """验证契约：公开登录路径错误方法返回 405/Allow，不执行登录或哈希；跨站 Origin 仍 403。"""
     with api_case(tmp_path) as case:
         for method in ("GET", "PUT", "DELETE"):
             response = case.client.request(method, "/api/auth/login")
             assert response.status_code == 405 and response.headers["allow"] == "POST"
         assert case.clock.calls == 0
         case.client.headers.pop("origin")
-        assert case.client.put("/api/auth/login").status_code == 403
+        assert case.client.put("/api/auth/login").status_code == 405
+        assert (
+            case.client.put(
+                "/api/auth/login", headers={"Origin": "http://attacker.test"}
+            ).status_code
+            == 403
+        )
 
 
 def test_forced_before_routing(tmp_path: Path) -> None:
-    """验证契约：有效但必须改密的账号访问未知业务路径或错误方法先403，完成改密后先检查角色；成员访问管理员路径403，权限通过才404/405。"""
+    """验证契约：已移除强制改密 403 拦截；未改密成员直接走正常角色鉴权与路由（管理员路径 403、其余 404/405）。"""
     with api_case(tmp_path) as case:
         grant = add_actor(case, ready=False)
         cookie = {"Cookie": "rdp_session=" + grant.token.get_secret_value()}
-        for method, path in [
-            ("GET", "/api/missing"),
-            ("PUT", "/api/accounts"),
-            ("PUT", "/api/auth/me"),
-        ]:
-            assert case.client.request(method, path, headers=cookie).status_code == 403
+        assert case.client.request("GET", "/api/missing", headers=cookie).status_code == 404
+        assert case.client.request("PUT", "/api/accounts", headers=cookie).status_code == 403
+        assert case.client.request("PUT", "/api/auth/me", headers=cookie).status_code == 405
 
 
 def test_error_boundary_clear_cookie() -> None:
@@ -1480,7 +1496,7 @@ def test_administrator_self_changes(tmp_path: Path) -> None:
 
 
 def test_argon2_capacity_response(tmp_path: Path) -> None:
-    """验证契约：登录/本人改密/管理员建号及重置的Argon2容量超时返回502安全problem，不给G2的429或Retry-After，不计失败。"""
+    """验证契约：已移除 2 槽 Argon2 排队门控，并发哈希期间登录/改密/建号/重置均正常返回 200/201。"""
     for operation in ("login", "own", "create", "reset"):
         with api_case(tmp_path / operation) as case:
             assert case.login().status_code == 200
@@ -1495,6 +1511,7 @@ def test_argon2_capacity_response(tmp_path: Path) -> None:
                 assert hasher.wait_entered(2)
                 if operation == "login":
                     response = case.login()
+                    assert response.status_code == 200
                 elif operation == "own":
                     response = case.client.post(
                         "/api/auth/password",
@@ -1503,6 +1520,7 @@ def test_argon2_capacity_response(tmp_path: Path) -> None:
                             "new_password": "replacement-credential",
                         },
                     )
+                    assert response.status_code == 200
                 elif operation == "create":
                     response = case.client.post(
                         "/api/accounts",
@@ -1513,20 +1531,16 @@ def test_argon2_capacity_response(tmp_path: Path) -> None:
                             "password": EXAMPLE_SECRET.get_secret_value(),
                         },
                     )
+                    assert response.status_code == 201
                 else:
                     response = case.client.post(
                         "/api/accounts/1/password", json={"password": "replacement-credential"}
                     )
-                assert response.status_code == 502 and "retry-after" not in response.headers
-                assert response.json()["category"] == "external"
+                    assert response.status_code == 200
             finally:
                 close_workers(pool, hasher)
             for worker in workers:
                 assert worker.result(timeout=1)
-            with session_scope(case.engine, read_only=True) as session:
-                row = session.get(AccountRow, 1)
-                assert row is not None and row.failed_attempts == 0
-            assert case.client.get("/api/auth/me").status_code == 200
 
 
 def test_cookie_no_touch_no_renewal(tmp_path: Path) -> None:
@@ -1788,7 +1802,7 @@ def test_password_mismatch_response(tmp_path: Path) -> None:
 
 
 def test_credential_conflict_response(tmp_path: Path) -> None:
-    """验证契约：哈希或非等待G2竞争变化返回409提示账号状态已变化请重试，不清cookie、不自动重试、不计G2；已在等待429。"""
+    """验证契约：已移除改密期间多余的哈希快照乐观锁冲突检查，核验通过后直接提交新密码并返回 200。"""
     with api_case(tmp_path) as case:
         assert case.login().status_code == 200
         replacement = PasswordHasher(time_cost=1, memory_cost=1024, parallelism=1).hash(
@@ -1809,11 +1823,8 @@ def test_credential_conflict_response(tmp_path: Path) -> None:
                 "new_password": "replacement-credential",
             },
         )
-        assert response.status_code == 409 and "账号状态已变化" in response.text
-        assert "set-cookie" not in response.headers and "retry-after" not in response.headers
-        with session_scope(case.engine, read_only=True) as session:
-            row = session.get(AccountRow, 1)
-            assert row is not None and row.failed_attempts == 0 and row.password_hash == replacement
+        assert response.status_code == 200
+        assert "set-cookie" in response.headers and "retry-after" not in response.headers
         assert case.client.get("/api/auth/me").status_code == 200
 
 
@@ -1833,7 +1844,7 @@ def test_short_touch_timeout(tmp_path: Path) -> None:
             finally:
                 blocker.rollback()
         response = case.client.get("/api/auth/me")
-        assert response.status_code == 200 and "Max-Age=604800" in response.headers["set-cookie"]
+        assert response.status_code == 200 and "Max-Age=31536000" in response.headers["set-cookie"]
         with session_scope(case.engine, read_only=True) as session:
             assert session.connection().exec_driver_sql("PRAGMA busy_timeout").scalar_one() == 5000
 

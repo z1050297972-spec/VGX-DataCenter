@@ -334,6 +334,7 @@ describe("存储根页面", () => {
       });
       unauthorized = true;
       await act(() => page.router.navigate({ to: "/storage-roots" }));
+      fireEvent.click(await screen.findByRole("button", { name: "重新检查" }));
       await waitFor(() => {
         expect(page.router.state.location.pathname).toBe("/login");
       });

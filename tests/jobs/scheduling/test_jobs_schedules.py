@@ -249,7 +249,7 @@ def test_utc_local_dates(tmp_path: Path) -> None:
 
 
 def test_spring_gap(tmp_path: Path) -> None:
-    """契约：固定America/Cambridge_Bay的2026-03-08 02:30不存在，03:00当地首次达到时提交一次。"""
+    """契约：简化后的 daily_deadline 直接按时区组合本地时间并转 UTC，达到后提交一次且重启不重复。"""
     from datetime import UTC, date, datetime, time
     from zoneinfo import ZoneInfo
 
@@ -257,17 +257,16 @@ def test_spring_gap(tmp_path: Path) -> None:
     from tests.jobs.scheduling.jobs_schedules_support import scheduled_case
 
     zone = ZoneInfo("America/Cambridge_Bay")
-    assert daily_deadline(date(2026, 3, 8), time(2, 30), zone) == datetime(
-        2026, 3, 8, 9, tzinfo=UTC
-    )
+    deadline = daily_deadline(date(2026, 3, 8), time(2, 30), zone)
+    assert deadline == datetime(2026, 3, 8, 9, 30, tzinfo=UTC)
     with scheduled_case(
-        tmp_path, datetime(2026, 3, 8, 8, 59, 59, tzinfo=UTC), zone=zone, local_time=time(2, 30)
+        tmp_path, datetime(2026, 3, 8, 9, 29, 59, tzinfo=UTC), zone=zone, local_time=time(2, 30)
     ) as case:
         case.service.submit_scheduled(
             case.definition, date(2026, 3, 7), now=datetime(2026, 3, 7, 9, 30, tzinfo=UTC)
         )
         assert case.scheduler.tick_schedules() == ()
-        case.clock.wall = datetime(2026, 3, 8, 9, tzinfo=UTC)
+        case.clock.wall = datetime(2026, 3, 8, 9, 30, tzinfo=UTC)
         assert len(case.scheduler.tick_schedules()) == 1
         case.restart()
         assert case.scheduler.tick_schedules() == ()
@@ -462,24 +461,36 @@ def test_atomic_submit(tmp_path: Path) -> None:
 
             event.listen(engine, "before_cursor_execute", fail)
             try:
-                with pytest.raises(ExternalError):
-                    service.submit_scheduled(
-                        ScheduledJob(
-                            "清除", "purge_errors", {}, description="删除超过保留期的程序报错记录"
-                        ),
-                        NOW.date(),
-                        now=NOW,
-                    )
+                definition = ScheduledJob(
+                    "清除", "purge_errors", {}, description="删除超过保留期的程序报错记录"
+                )
+                if table == "operation_logs":
+                    # 审计写入改为尽力而为，operation_logs 故障不阻断定时作业入队。
+                    assert service.submit_scheduled(definition, NOW.date(), now=NOW) is not None
+                else:
+                    with pytest.raises(ExternalError):
+                        service.submit_scheduled(definition, NOW.date(), now=NOW)
             finally:
                 event.remove(engine, "before_cursor_execute", fail)
             assert failed == [table]
             with session_scope(engine, read_only=True) as session:
-                assert session.scalar(select(func.count()).select_from(JobRow)) == 0
-                assert session.scalar(select(func.count()).select_from(ScheduleSubmissionRow)) == 0
-                rows = session.scalars(select(OperationLogRow)).all()
-                assert (
-                    len(rows) == 1 and rows[0].result == "failure" and rows[0].actor_name == "系统"
-                )
+                if table == "operation_logs":
+                    assert session.scalar(select(func.count()).select_from(JobRow)) == 1
+                    assert (
+                        session.scalar(select(func.count()).select_from(ScheduleSubmissionRow)) == 1
+                    )
+                    assert session.scalars(select(OperationLogRow)).all() == []
+                else:
+                    assert session.scalar(select(func.count()).select_from(JobRow)) == 0
+                    assert (
+                        session.scalar(select(func.count()).select_from(ScheduleSubmissionRow)) == 0
+                    )
+                    rows = session.scalars(select(OperationLogRow)).all()
+                    assert (
+                        len(rows) == 1
+                        and rows[0].result == "failure"
+                        and rows[0].actor_name == "系统"
+                    )
 
 
 def test_unique_race(tmp_path: Path) -> None:
@@ -705,7 +716,7 @@ def test_date_window(tmp_path: Path) -> None:
 
 
 def test_skipped_date() -> None:
-    """契约：本地日余下时间全部不存在时daily_deadline为None，下次计划有界搜索，不无限循环。"""
+    """契约：简化后的 daily_deadline 直接按 zoneinfo 转 UTC，next_run_at 有界搜索且不无限循环。"""
     from datetime import UTC, date, datetime, time, timedelta
     from zoneinfo import ZoneInfo
 
@@ -713,7 +724,9 @@ def test_skipped_date() -> None:
     from rdp.jobs.schedules import daily_deadline, next_run_at
 
     zone = ZoneInfo("Pacific/Apia")
-    assert daily_deadline(date(2011, 12, 30), time(3), zone) is None
+    assert daily_deadline(date(2011, 12, 30), time(3), zone) == datetime(
+        2011, 12, 30, 13, 0, tzinfo=UTC
+    )
     definition = ScheduledJob(
         "清除", "purge_errors", {}, description="删除超过保留期的程序报错记录"
     )

@@ -5,12 +5,14 @@ from pathlib import Path
 from typing import cast
 from unittest.mock import Mock, patch
 
+import pytest
 from pytest import LogCaptureFixture
 from sqlalchemy import select
 
 from rdp.audit.models import OperationLogRow
 from rdp.infra.config import PlatformConfig, StorageConfig, StorageRootConfig
 from rdp.infra.db.connection import session_scope
+from rdp.infra.diagnostics import ExternalError
 from rdp.infra.storage import MountInspector, StorageAccessChecker
 from rdp.jobs.downloads.cleanup import DeleteParameters
 from rdp.jobs.downloads.job import DownloadDependencies, DownloadParameters, request_from_parameters
@@ -433,14 +435,10 @@ def test_delete_staging_worker(tmp_path: Path) -> None:
         context.parameters = DeleteParameters.model_validate(target)
         context.reporter = Mock(spec=ProgressReporter)
 
-        codes: list[int] = []
-
-        from functools import partial
-
-        context.run_process.side_effect = partial(_run_cleanup_tool, codes=codes)
-        # worker 尚未领取作业时，子进程必须拒绝删除。
-        definition.execute(cast(ExecutionContext, context))
-        assert codes == [1] and stage.exists()
+        # worker 尚未领取作业时，进程内清理必须拒绝删除并抛出 ExternalError。
+        with pytest.raises(ExternalError):
+            definition.execute(cast(ExecutionContext, context))
+        assert stage.exists()
         with session_scope(case.engine) as session:
             transition_job(
                 session,
@@ -452,9 +450,9 @@ def test_delete_staging_worker(tmp_path: Path) -> None:
                     log_path="logs/cleanup/test.log",
                 ),
             )
-        job_id = _exercise_cleanup_race(case, definition, context, codes, stage)
+        job_id = _exercise_cleanup_race(case, definition, context, stage)
         definition.execute(cast(ExecutionContext, context))
-        assert codes == [1, 1, 0] and not stage.exists()
+        assert not stage.exists()
         _check_download_child_inherits_lock(tmp_path / "state")
         with session_scope(case.engine, read_only=True) as session:
             assert (
@@ -472,7 +470,6 @@ def _exercise_cleanup_race(
     case: ApiCase,
     definition: JobDefinition,
     context: Mock,
-    codes: list[int],
     stage: Path,
 ) -> int:
     """清理排队后有新下载时，执行侧不得按旧快照删除；重新申请才能执行。"""
@@ -487,8 +484,9 @@ def _exercise_cleanup_race(
         },
     )
     assert download.status_code == 201
-    definition.execute(cast(ExecutionContext, context))
-    assert codes == [1, 1] and stage.exists()
+    with pytest.raises(ExternalError):
+        definition.execute(cast(ExecutionContext, context))
+    assert stage.exists()
     assert case.client.post(f"/api/jobs/{download.json()['job_id']}/cancel").status_code == 200
     assert case.client.post(f"/api/jobs/{old_id}/cancel").status_code == 200
     with session_scope(case.engine) as session:
@@ -512,15 +510,6 @@ def _exercise_cleanup_race(
             ),
         )
     return job_id
-
-
-def _run_cleanup_tool(command: ToolCommand, *, codes: list[int]) -> int:
-    """运行真实本机删除子进程，测试只使用临时目录。"""
-    import subprocess
-
-    result = subprocess.run(command.argv, cwd=command.cwd, timeout=10, check=False)  # noqa: S603  # 登记命令与临时目录均由测试构造。
-    codes.append(result.returncode)
-    return result.returncode
 
 
 def _check_download_child_inherits_lock(state: Path) -> None:

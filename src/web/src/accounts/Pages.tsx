@@ -40,7 +40,7 @@ import {
 import type { Account, LoginInput, PasswordInput, NewAccountInput } from "../api/accounts";
 import { toFailureView, type RequestFailureView } from "../api/problems";
 import { DiagnosticCard } from "../DiagnosticCard";
-import { ADMINISTRATOR_PAGE_PATHS, safeReturnTo } from "./navigation";
+import { ADMINISTRATOR_PAGE_PATHS, invalidateAccountGuardCache, safeReturnTo } from "./navigation";
 import { useAccountClient, useCurrentAccount, ACCOUNT_QUERY_KEY } from "./runtime";
 import { formatDateTime } from "../time";
 import "../shell.css";
@@ -79,26 +79,17 @@ export function LoginPage(): ReactElement {
   const action = useAccountAction();
   const [checking, setChecking] = useState(true);
   const [checkError, setCheckError] = useState<unknown>();
-  function complete(account: Account): void {
+  function complete(): void {
+    invalidateAccountGuardCache();
     queryClient.clear();
-    void navigate({
-      href: account.must_change_password
-        ? "/change-password?returnTo=" + encodeURIComponent(target)
-        : target,
-      replace: true,
-    });
+    void navigate({ href: target, replace: true });
   }
   useEffect(() => {
     const controller = new AbortController();
     void fetchCurrentAccount({ client, payload: undefined, signal: controller.signal })
-      .then((account) => {
+      .then(() => {
         if (!controller.signal.aborted) {
-          void navigate({
-            href: account.must_change_password
-              ? "/change-password?returnTo=" + encodeURIComponent(target)
-              : target,
-            replace: true,
-          });
+          void navigate({ href: target, replace: true });
         }
       })
       .catch((error: unknown) => {
@@ -209,6 +200,7 @@ export function PasswordPage(): ReactElement {
             void action.run(
               (signal) => changePassword({ client, payload, signal }),
               (account) => {
+                invalidateAccountGuardCache();
                 queryClient.setQueryData(ACCOUNT_QUERY_KEY, account);
                 void queryClient.invalidateQueries({
                   queryKey: ACCOUNT_QUERY_KEY,
@@ -568,29 +560,23 @@ export function AccountMenu(): ReactElement {
         角色：{identity.data.role === "administrator" ? "管理员" : "成员"}
       </Typography.Text>
       <nav aria-label="主菜单" className="app-menu">
-        <Link to="/change-password" search={identity.data.must_change_password ? true : undefined}>
-          修改密码
+        <Link to="/change-password">修改密码</Link>
+        <Link to="/jobs">作业</Link>
+        <Link to="/downloads">下载</Link>
+        <Link to="/monitoring">网络与资源</Link>
+        <Link to="/scheduling">调度</Link>
+        <Link to="/datasets">数据集</Link>
+        <Link to="/tools">工具库</Link>
+        <Link to="/robots">机器人</Link>
+        <Link to="/collection-vocabulary" search={{ tab: "methods" }}>
+          采集词表
         </Link>
-        {!identity.data.must_change_password && (
+        <Link to="/storage-roots">存储根</Link>
+        {identity.data.role === "administrator" && <Link to="/accounts">账号管理</Link>}
+        {identity.data.role === "administrator" && (
           <>
-            <Link to="/jobs">作业</Link>
-            <Link to="/downloads">下载</Link>
-            <Link to="/monitoring">网络与资源</Link>
-            <Link to="/scheduling">调度</Link>
-            <Link to="/datasets">数据集</Link>
-            <Link to="/tools">工具库</Link>
-            <Link to="/robots">机器人</Link>
-            <Link to="/collection-vocabulary" search={{ tab: "methods" }}>
-              采集词表
-            </Link>
-            <Link to="/storage-roots">存储根</Link>
-            {identity.data.role === "administrator" && <Link to="/accounts">账号管理</Link>}
-            {identity.data.role === "administrator" && (
-              <>
-                <Link to="/audit/operations">操作日志</Link>
-                <Link to="/audit/logins">登录日志</Link>
-              </>
-            )}
+            <Link to="/audit/operations">操作日志</Link>
+            <Link to="/audit/logins">登录日志</Link>
           </>
         )}
       </nav>
@@ -601,6 +587,7 @@ export function AccountMenu(): ReactElement {
           void action.run(
             (signal) => logout({ client, signal, payload: undefined }),
             () => {
+              invalidateAccountGuardCache();
               queryClient.clear();
               void navigate({ href: "/login", replace: true });
             },
@@ -629,20 +616,14 @@ export function AccountLayout(): ReactElement {
   const identity = useCurrentAccount();
   const navigate = useNavigate();
   const location = useLocation();
-  const force = identity.data?.must_change_password && location.pathname !== "/change-password";
   const denied =
     identity.data?.role === "member" && ADMINISTRATOR_PAGE_PATHS.has(location.pathname);
   useEffect(() => {
-    if (force)
-      void navigate({
-        href: "/change-password?returnTo=" + encodeURIComponent(safeReturnTo(location.href)),
-        replace: true,
-      });
-    else if (denied) void navigate({ href: "/?permission=denied", replace: true });
-  }, [force, denied, navigate, location.href]);
+    if (denied) void navigate({ href: "/?permission=denied", replace: true });
+  }, [denied, navigate]);
   if (identity.isPending) return <Typography.Text>正在确认身份…</Typography.Text>;
   if (identity.isError) return <DiagnosticCard failure={toFailureView(identity.error)} />;
-  if (force || denied) return <Typography.Text>正在跳转…</Typography.Text>;
+  if (denied) return <Typography.Text>正在跳转…</Typography.Text>;
   return (
     <div className="app-shell">
       <AccountMenu />
@@ -654,7 +635,7 @@ export function AccountLayout(): ReactElement {
       <main className="accounts-main">
         <Outlet />
       </main>
-      {renderVersionFooter(identity.data, location.pathname, client)}
+      {renderVersionFooter(location.pathname, client)}
     </div>
   );
 }
@@ -675,7 +656,6 @@ function DownloadTokenSection(): ReactElement {
     queryKey: ["downloads", "token-state"],
     queryFn: ({ signal }) => getTokenState(client, signal),
     retry: false,
-    gcTime: 0,
   });
   function apply(token: string | null): void {
     void action.run(
@@ -789,12 +769,8 @@ function ActionFailure({ action }: { action: ReturnType<typeof useAccountAction>
   );
 }
 
-// 只有完成改密的业务页面请求受保护版本；身份守卫仍由布局统一处理。
-function renderVersionFooter(
-  account: Account,
-  pathname: string,
-  client: HealthClient,
-): ReactElement | null {
-  if (account.must_change_password || pathname === "/change-password") return null;
+// 在已登录的业务页面底部显示受保护版本。
+function renderVersionFooter(pathname: string, client: HealthClient): ReactElement | null {
+  if (pathname === "/change-password") return null;
   return <VersionFooter client={client} />;
 }

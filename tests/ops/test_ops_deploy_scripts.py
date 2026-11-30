@@ -589,3 +589,25 @@ def test_rendered_units_pass_systemd_verify(
         check=False,
     )
     assert checked.returncode == 0, checked.stdout + checked.stderr
+
+
+def test_upgrade_drain_waits_and_upgrades(installed: DeploymentCase) -> None:
+    """验证契约：upgrade.sh --drain 先调用旧 rdp drain --wait 等当前作业结束，再停机、复查并完成升级；install.sh 拒绝 --drain。"""
+    assert installed.run("install.sh", "--drain").returncode == 2
+    assert "--drain" in installed.run("upgrade.sh", "--help").stdout
+    result = installed.run("upgrade.sh", "--drain", "--yes")
+    assert result.returncode == 0, result.stderr
+    rdp_calls = [call["args"] for call in installed.calls() if call["command"] == "rdp"]
+    assert rdp_calls[0] == ["drain", "--wait"]
+    assert ["status", "--active-jobs"] in rdp_calls
+    assert ["migrate"] in rdp_calls
+    assert rdp_calls[-1] == ["--version"]
+
+
+def test_upgrade_drain_failure_clears_marker(installed: DeploymentCase) -> None:
+    """验证契约：--drain 等待失败时清除排空标记、不停止服务也不更新提交。"""
+    result = installed.run("upgrade.sh", "--drain", "--yes", overrides={"FAKE_DRAIN_CODE": "3"})
+    assert result.returncode != 0
+    rdp_calls = [call["args"] for call in installed.calls() if call["command"] == "rdp"]
+    assert rdp_calls == [["drain", "--wait"], ["drain", "--clear"]]
+    assert not any(call["command"] == "systemctl" for call in installed.calls())

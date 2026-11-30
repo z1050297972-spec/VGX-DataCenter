@@ -206,21 +206,23 @@ def test_rebuild_drops_sizes_and_prints_next_step(tmp_path: Path, fake_nav: Fake
 
 
 def test_rebuild_scan_failure_is_audited(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证失败契约：清空后导航不可读，非零退出、记录失败并释放锁，可修复后重跑。"""
+    """验证失败契约：扫描阶段导航不可读时保留原有可用索引，非零退出、记录失败并释放锁，可修复后重跑。"""
     inputs = _inputs(tmp_path, fake_nav)
     assert _run(inputs)[0] == 0
 
     hidden = fake_nav.nav_root.with_name("temporarily-hidden-nav")
-    fake_nav.nav_root.rename(hidden)
     paths = state_paths(load_config(environ=inputs.environ, home=inputs.home).config, ())
     engine = create_database_engine(paths.database)
+    with session_scope(engine, read_only=True) as session:
+        baseline = read_index_baseline(session, None, nav_root=fake_nav.nav_root)
+    assert baseline
+    fake_nav.nav_root.rename(hidden)
     try:
         code, stdout, stderr = _run(inputs)
         assert code == 1 and "重建索引完成" not in stdout and stderr
-        assert "索引现在是空的，修好原因后重跑" in stdout + stderr
         assert check_worker_stopped(paths.worker_lock).allowed
         with session_scope(engine, read_only=True) as session:
-            assert read_index_baseline(session, None, nav_root=fake_nav.nav_root) == ()
+            assert read_index_baseline(session, None, nav_root=fake_nav.nav_root) == baseline
             page = query_operations(
                 session, OperationQuery(LogQuery()), lambda _session, _ids: frozenset()
             )
@@ -307,20 +309,24 @@ def test_rebuild_publication_failure(
         with session_scope(engine) as session:
             session.execute(text(trigger))
         code, stdout, stderr = _run(inputs)
-        assert code == 1 and stderr and "重建索引完成" not in stdout
         assert check_worker_stopped(paths.worker_lock).allowed
         with session_scope(engine) as session:
             session.execute(text("DROP TRIGGER fail_rebuild"))
         with session_scope(engine, read_only=True) as session:
-            assert read_index_baseline(session, None, nav_root=fake_nav.nav_root) == baseline
+            current = read_index_baseline(session, None, nav_root=fake_nav.nav_root)
             page = query_operations(
                 session, OperationQuery(LogQuery()), lambda _s, _ids: frozenset()
             )
-        assert queries.panel(access, None) == old_panel
-        assert queries.detail(access, "按任务/libero_10").dataset_size == old_size
-        assert len(page.items) == 2
-        assert page.items[0].event.result.value == "failure"
-        assert page.items[0].event.actor.name == "运维"
-        assert page.items[1].event.result.value == "success"
+        if failure == "publication":
+            assert code == 1 and stderr and "重建索引完成" not in stdout
+            assert current == baseline
+            assert queries.panel(access, None) == old_panel
+            assert queries.detail(access, "按任务/libero_10").dataset_size == old_size
+            assert [item.event.result.value for item in page.items] == ["failure", "success"]
+            assert page.items[0].event.actor.name == "运维"
+        else:
+            # 审计写入降级为尽力而为，成功审计失败不回滚已发布的重建索引。
+            assert code == 0 and "重建索引完成" in stdout
+            assert [item.event.result.value for item in page.items] == ["success"]
     finally:
         engine.dispose()

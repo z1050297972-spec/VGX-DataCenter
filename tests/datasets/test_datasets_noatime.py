@@ -2,6 +2,8 @@
 
 import errno
 import os
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -71,7 +73,7 @@ def test_noatime_eperm_falls_back(
 def test_eacces_evicts_parent_cache_before_readdir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """绿联 NAS NFSv3 冷 LOOKUP 遇 EACCES 时，先 POSIX_FADV_DONTNEED 驱逐父目录页缓存再触发遍历重试。"""
+    """绿联 NAS NFSv3 冷 LOOKUP 遇 EACCES 时，先 POSIX_FADV_DONTNEED 驱逐父目录页缓存再 scandir+lstat 刷新属性并重试。"""
     from rdp.jobs.datasets import _readonly
 
     target = tmp_path / "sample.bin"
@@ -79,7 +81,7 @@ def test_eacces_evicts_parent_cache_before_readdir(
     events: list[str] = []
     real_open = os.open
     real_fadvise = os.posix_fadvise
-    real_iterdir = Path.iterdir
+    real_scandir = os.scandir
     fail_once = {"done": False}
 
     def fake_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
@@ -93,15 +95,28 @@ def test_eacces_evicts_parent_cache_before_readdir(
             events.append("fadvise")
         real_fadvise(fd, offset, length, advice)
 
-    def fake_iterdir(self: Path) -> Any:
-        if self == tmp_path:
-            events.append("iterdir")
-        return real_iterdir(self)
+    class Entry:
+        """跟踪每项属性刷新，保证遍历不会退化成普通 READDIR。"""
+
+        def __init__(self, entry: os.DirEntry[str]) -> None:
+            self.entry = entry
+
+        def stat(self, *, follow_symlinks: bool) -> os.stat_result:
+            events.append("lstat")
+            assert follow_symlinks is False
+            return self.entry.stat(follow_symlinks=follow_symlinks)
+
+    @contextmanager
+    def fake_scandir(path: Any) -> Generator[Iterator[Entry]]:
+        assert path == tmp_path
+        events.append("scandir")
+        with real_scandir(path) as entries:
+            yield (Entry(entry) for entry in entries)
 
     monkeypatch.setattr(os, "open", fake_open)
     monkeypatch.setattr(os, "posix_fadvise", fake_fadvise)
-    monkeypatch.setattr(Path, "iterdir", fake_iterdir)
+    monkeypatch.setattr(os, "scandir", fake_scandir)
     monkeypatch.setattr(_readonly, "_RETRY_DELAYS", (0.0,))
     with _readonly.open_file(target) as stream:
         assert stream.read() == b"ok"
-    assert events == ["fadvise", "iterdir"]
+    assert events == ["fadvise", "scandir", "lstat"]

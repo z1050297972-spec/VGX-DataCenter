@@ -10,10 +10,10 @@ export type StorageRoots = components["schemas"]["StorageRootsResponse"];
 export type StorageRoot = components["schemas"]["StorageRootResponse"];
 /** 本地挂载表查询的 HTTP 预算为十秒；与 worker 的可配置访问预算相互独立。 */
 export const STORAGE_REQUEST_TIMEOUT_MS = 10_000;
-/** 结果立即标为陈旧，确保每次进入页面都现场检查；单位毫秒。 */
-export const STORAGE_STALE_TIME_MS = 0;
-/** 离页后立即清除未被订阅的状态，避免重入或换号复用旧检查；单位毫秒。 */
-export const STORAGE_GC_TIME_MS = 0;
+/** 存储根状态缓存 15 秒，单位毫秒，避免切页反复扫描挂载表。 */
+export const STORAGE_STALE_TIME_MS = 15_000;
+/** 内存缓存保留 5 分钟，登出/401 时由 queryClient.clear() 统一释放。 */
+export const STORAGE_GC_TIME_MS = 5 * 60 * 1000;
 
 /**
  * 请求一次现场存储根挂载检查。

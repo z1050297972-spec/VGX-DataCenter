@@ -103,21 +103,14 @@ def _rebuild_locked(
             StorageAccessChecker(inspector, config.storage, read_storage_root),
         )
         started = inputs.clock.monotonic()
-        scanned = False
         try:
-            # 先算空基线计划，发布事务内才清空；数据库故障能真正回滚至旧索引。
+            # 先算空基线计划，发布事务内才清空；扫描阶段失败保留原有可用索引。
             plan = plan_rebuild(dependencies, clock=inputs.clock)
-            scanned = True
             with session_scope(engine) as session:
                 clear_index(session)
                 result = replace_index(session, plan)
                 _record(session, inputs.clock.now(), None)
         except Exception as error:
-            if not scanned:
-                # 按工单“删掉重建”的扫描失败语义清空；不得把旧索引冒充本次扫描结果。
-                with session_scope(engine) as session:
-                    clear_index(session)
-                stdout.write("索引现在是空的，修好原因后重跑 rdp rebuild-index。\n")
             category = (
                 DiagnosticCategory.INPUT
                 if isinstance(error, InputError)

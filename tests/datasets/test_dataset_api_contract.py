@@ -753,16 +753,17 @@ def test_submission_failure_rolls_back_job_and_audit(
 
         event.listen(case.engine, "before_cursor_execute", fail_once)
         try:
+            # 审计写入改为尽力而为，operation_logs IO 故障不阻断重扫作业提交。
             response = case.client.post("/api/datasets/dataset-14/rescan")
-            assert response.status_code == 502, response.text
+            assert response.status_code == 201, response.text
         finally:
             event.remove(case.engine, "before_cursor_execute", fail_once)
         assert failed
-        assert case.client.get("/api/jobs").json()["items"] == before
+        assert len(case.client.get("/api/jobs").json()["items"]) == len(before) + 1
         logs = case.client.get("/api/audit/operations", params={"operation": "submit_job"}).json()[
             "items"
         ]
-        assert [row["result"] for row in logs] == ["failure"]
+        assert logs == []
         assert case.client.get("/api/worker/status").json()["online"] is False
         assert case.client.post("/api/datasets/dataset-14/rescan").status_code == 201
 
@@ -971,7 +972,14 @@ def test_security_precedes_body_and_route_validation(
                 == 401
             )
         case.client.headers.pop("Origin")
-        assert case.client.put("/api/datasets/layout", content="{bad").status_code == 403
+        # 缺失 Origin 放行进入认证（匿名 401）；跨站 Origin 仍优先 403。
+        assert case.client.put("/api/datasets/layout", content="{bad").status_code == 401
+        assert (
+            case.client.put(
+                "/api/datasets/layout", headers={"Origin": "http://other.test"}, content="{bad"
+            ).status_code
+            == 403
+        )
         case.client.headers["Origin"] = "http://testserver"
         add_actor(case)
         assert case.login("member", SecretStr("member-updated-value")).status_code == 200

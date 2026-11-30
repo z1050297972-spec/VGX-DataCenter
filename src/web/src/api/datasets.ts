@@ -15,10 +15,10 @@ export type DatasetQuery = NonNullable<operations["list_datasets"]["parameters"]
 export const DATASET_REQUEST_TIMEOUT_MS = 60_000;
 /** 列表每页 20 个数据集，与原型一致，不全量预加载详情。 */
 export const DATASET_PAGE_SIZE = 20;
-/** 索引查询立即失效，单位毫秒；重新进入页面时读取最新发布结果。 */
-export const DATASET_STALE_TIME_MS = 0;
-/** 离页即清缓存，单位毫秒；避免保留大文件或前一个账号的数据。 */
-export const DATASET_GC_TIME_MS = 0;
+/** 索引查询缓存 10 秒，兼顾翻页切换流畅度与写入后主动失效刷新。 */
+export const DATASET_STALE_TIME_MS = 10_000;
+/** 内存缓存保留 5 分钟，账号切换或登出时由 queryClient.clear() 统一释放。 */
+export const DATASET_GC_TIME_MS = 5 * 60 * 1000;
 
 /**
  * 读取按编号去重的一页数据集。

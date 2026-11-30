@@ -118,10 +118,8 @@ def read_page(
         columns = [
             ParquetColumn(name=field.name, type=str(field.type)) for field in file.schema_arrow
         ]
-        schema_only = os.fstat(stream.fileno()).st_size > PARQUET_MAX_BYTES
-        rows: list[list[ParquetCell]] = []
-        if not schema_only:
-            rows = _rows(file, columns, offset, limit, checkpoint)
+        # 已按 row_groups 局部流式读取，不再因文件超过 2 GiB 而拒绝返回数据行。
+        rows = _rows(file, columns, offset, limit, checkpoint)
         return ParquetPage(
             columns=columns,
             total_rows=metadata.num_rows,
@@ -129,8 +127,8 @@ def read_page(
             offset=offset,
             limit=limit,
             rows=rows,
-            has_more=not schema_only and offset + len(rows) < metadata.num_rows,
-            schema_only=schema_only,
+            has_more=offset + len(rows) < metadata.num_rows,
+            schema_only=False,
         )
 
 

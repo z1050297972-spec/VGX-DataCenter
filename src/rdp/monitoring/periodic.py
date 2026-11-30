@@ -12,8 +12,8 @@ from rdp.jobs.types import JobClock
 from rdp.monitoring.mirror import MIRROR_CHECK_INTERVAL_S, check_mirror
 
 logger = logging.getLogger(__name__)
-# 手动检查请求最多一秒后被周期线程观察到。
-MONITOR_POLL_INTERVAL_S = 1.0
+# 按需响应手动检查请求，空载时每 5 秒检查一次序号，不再 7x24 后台自动探网和扫 GPU。
+MONITOR_POLL_INTERVAL_S = 5.0
 
 
 class _StoppedError(Exception):
@@ -85,7 +85,7 @@ class MirrorMonitor:
             ).first()
         requested = row.requested_seq if row else 0
         pending = row is not None and requested > row.completed_seq
-        if self._next is not None and now < self._next and not pending:
+        if not pending:
             return False
 
         def checkpoint() -> None:

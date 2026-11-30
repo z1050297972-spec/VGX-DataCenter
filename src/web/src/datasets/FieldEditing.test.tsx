@@ -280,3 +280,28 @@ it.each(["抓取杯子\n放到桌上\n  保留缩进", "", undefined])(
     }
   },
 );
+
+it("点击保存并立即生效时提交 auto_apply: true，无需二次确认", async () => {
+  const requests: Request[] = [];
+  const page = inlinePage(requests);
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const input = await screen.findByRole("textbox", { name: "第 6 项：任务与场景" });
+    fireEvent.change(input, { target: { value: "更新后的说明" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存并立即生效" }));
+    await waitFor(() => {
+      expect(
+        requests.some((r) => new URL(r.url).pathname === "/api/navigation/fields/preview"),
+      ).toBe(true);
+    });
+    const previewReq = requests.find(
+      (r) => new URL(r.url).pathname === "/api/navigation/fields/preview",
+    );
+    expect(await previewReq?.json()).toMatchObject({
+      dataset_id: "dataset-14",
+      auto_apply: true,
+    });
+  } finally {
+    page.close();
+  }
+});

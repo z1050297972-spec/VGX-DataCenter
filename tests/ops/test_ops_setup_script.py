@@ -171,7 +171,7 @@ def test_tools_user_paths_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_existing_tool_version_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """验证契约：PATH已有固定版本直接复用；版本不符先询问再在自管目录并存安装，不覆盖系统工具或用户自有入口。"""
+    """验证契约：PATH已有任意可用版本直接复用；无法输出合法版本号时询问并安装，不覆盖系统工具。"""
     case = setup_case(tmp_path)
     case.config()
     monkeypatch.setenv("HOME", str(case.home))
@@ -182,7 +182,7 @@ def test_existing_tool_version_policy(tmp_path: Path, monkeypatch: pytest.Monkey
         "pnpm",
     ]
     assert not case.calls("curl")
-    result = case.interactive("--no-systemd", overrides={"FAKE_VERSION_PNPM": "10.0.0"})
+    result = case.interactive("--no-systemd", overrides={"FAKE_VERSION_PNPM": "broken"})
     assert result.returncode == 130 and "11.22.0" in result.stdout
     assert not case.calls("curl")
     assert (case.binary / "pnpm").is_symlink()

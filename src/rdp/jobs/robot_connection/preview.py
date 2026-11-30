@@ -130,7 +130,21 @@ def _start(
                 ),
             )
         )
-    wheel = dependencies.paths.root / "viz_relay/wheels" / viz_relay.WHEEL_FILENAME
+    wheels_dir = dependencies.paths.root / "viz_relay/wheels"
+    preferred = wheels_dir / viz_relay.WHEEL_FILENAME
+    candidates = sorted(wheels_dir.glob("*.whl")) if wheels_dir.is_dir() else []
+    wheel = preferred if preferred.is_file() else (candidates[-1] if candidates else preferred)
+    if not wheel.is_file():
+        raise ExternalError(
+            (
+                _diagnostic(
+                    robot_id,
+                    "安装",
+                    "工作站没有预览 wheel",
+                    f"rdp install-viz-relay-wheel /本地路径/{viz_relay.WHEEL_FILENAME}",
+                ),
+            )
+        )
     wheel_bytes, wheel_sha256 = _read_wheel(wheel, robot_id)
     context.log.write_line(f"工作站预览 wheel sha256：{wheel_sha256}", now=context.clock.now())
     config = build_relay_config(profile, address)

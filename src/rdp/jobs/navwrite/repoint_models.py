@@ -18,11 +18,13 @@ class RepointParameters(CreationValue):
         dataset_id: 索引中的永久数据集编号。
         old_prefix: 不带结尾斜杠的绝对旧前缀，无 NUL 或父目录跳转。
         new_prefix: 同样约束的新前缀；worker 核对本地登记根及路径存在性。
+        auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。
     """
 
     dataset_id: DatasetId
     old_prefix: str = Field(strict=True, min_length=1)
     new_prefix: str = Field(strict=True, min_length=1)
+    auto_apply: bool | None = None
 
     @field_validator("old_prefix", "new_prefix")
     @classmethod

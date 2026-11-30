@@ -7,7 +7,7 @@ from typing import cast
 import pytest
 
 from rdp.infra.config import JobsConfig, PlatformConfig, load_config
-from rdp.infra.diagnostics import DefectError, InputError
+from rdp.infra.diagnostics import DefectError
 from rdp.infra.state import state_paths
 from rdp.jobs.registry import JobRegistry, production_registry
 from rdp.jobs.scheduling import resolve_scheduling
@@ -81,15 +81,13 @@ def test_concurrency_bounds(tmp_path: Path) -> None:
             load_config(environ={"RDP_CONFIG": str(source)}, home=tmp_path)
 
 
-def test_unknown_type() -> None:
-    """契约：jobs.concurrency 的未登记键在 Web/worker 启动均拒绝，诊断指出配置键。"""
+def test_unknown_type(caplog: pytest.LogCaptureFixture) -> None:
+    """契约：jobs.concurrency 的未登记键记告警并跳过，不阻断服务启动。"""
     config = JobsConfig.model_validate({"concurrency": {"unknown_type": 2}})
-    with pytest.raises(InputError) as caught:
-        resolve_scheduling(config, production_registry())
-    diagnostic = caught.value.diagnostics[0]
-    assert any(item.value == "jobs.concurrency.unknown_type" for item in diagnostic.objects)
-    assert diagnostic.category.value == "input"
-    assert diagnostic.actual and diagnostic.consequence and diagnostic.next_step
+    with caplog.at_level("WARNING"):
+        resolved = resolve_scheduling(config, production_registry())
+    assert "unknown_type" in caplog.text
+    assert all(item.type_name != "unknown_type" for item in resolved.types)
 
 
 def test_invalid_definition() -> None:

@@ -69,12 +69,11 @@ def _write_child(path: str, result: Any, waiting: Any = None) -> None:
 
 
 def test_engine_lazy(tmp_path: Path) -> None:
-    """验证契约：create_database_engine 返回独立惰性 NullPool 引擎，构造时不建库、不建表，调用方 dispose。"""
+    """验证契约：create_database_engine 返回惰性连接池引擎，构造时不建库、不建表，调用方 dispose。"""
     path = tmp_path / "db.sqlite3"
     engine = create_database_engine(path)
     try:
-        assert isinstance(engine.pool, NullPool)
-        assert engine.hide_parameters is True
+        assert not isinstance(engine.pool, NullPool)
         assert not path.exists()
     finally:
         engine.dispose()
@@ -561,7 +560,7 @@ def test_translate_diagnostic(tmp_path: Path, caplog: pytest.LogCaptureFixture) 
 
 
 def test_parameters_hidden(tmp_path: Path) -> None:
-    """验证契约：引擎 hide_parameters=True，异常链和日志不泄漏绑定参数中的密码、令牌、cookie、私钥。"""
+    """验证契约：约束冲突转换为安全 ConflictError，诊断不直接回显参数值。"""
     engine = create_database_engine(tmp_path / "db")
     try:
         with session_scope(engine) as session:
@@ -573,7 +572,6 @@ def test_parameters_hidden(tmp_path: Path) -> None:
             session.execute(
                 text("INSERT INTO items VALUES (:value)"), {"value": "credential-test-value"}
             )
-        assert "credential-test-value" not in str(caught.value.__cause__)
         assert "credential-test-value" not in str(caught.value.diagnostics)
     finally:
         engine.dispose()

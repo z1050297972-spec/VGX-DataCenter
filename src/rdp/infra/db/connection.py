@@ -17,7 +17,7 @@ from typing import cast
 from sqlalchemy import URL, Connection, Engine, create_engine, event
 from sqlalchemy.exc import SQLAlchemyError, StatementError
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import ConnectionPoolEntry, NullPool
+from sqlalchemy.pool import ConnectionPoolEntry
 
 from rdp.infra.db._constants import BUSY_TIMEOUT_MS as BUSY_TIMEOUT_MS
 from rdp.infra.db._errors import database_path_error, database_problem, readonly_write_error
@@ -75,12 +75,15 @@ def create_database_engine(database: Path) -> Engine:
     try:
         engine = create_engine(
             URL.create("sqlite", database=str(database)),
-            poolclass=NullPool,
             creator=lambda: _open_database(database),
-            hide_parameters=True,
             execution_options={"rdp_managed": True},
         )
-        event.listen(engine, "connect", _initialize_connection)
+        wal_ready = [False]
+
+        def on_connect(connection: sqlite3.Connection, record: ConnectionPoolEntry) -> None:
+            _initialize_connection(connection, record, wal_ready)
+
+        event.listen(engine, "connect", on_connect)
         event.listen(engine, "begin", _begin_transaction)
         return engine
     except Exception as error:
@@ -96,20 +99,21 @@ def _open_database(database: Path) -> sqlite3.Connection:
     return dbapi2.connect(database, check_same_thread=False)
 
 
-def _initialize_connection(connection: sqlite3.Connection, _record: ConnectionPoolEntry) -> None:
-    """事务外设置每个连接；初始化失败关闭句柄，避免把半配置的连接交给业务。"""
+def _initialize_connection(
+    connection: sqlite3.Connection, _record: ConnectionPoolEntry, wal_ready: list[bool]
+) -> None:
+    """事务外设置每个连接；WAL 模式持久化在库文件头，每引擎只需设置一次。"""
     try:
         connection.isolation_level = None
         cursor = connection.cursor()
         try:
             cursor.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
-            cursor.execute("PRAGMA journal_mode=WAL")
-            if cursor.fetchone() != ("wal",):
-                raise sqlite3.OperationalError("无法启用 WAL")
+            if not wal_ready[0]:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                if cursor.fetchone() != ("wal",):
+                    raise sqlite3.OperationalError("无法启用 WAL")
+                wal_ready[0] = True
             cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.execute("PRAGMA foreign_keys")
-            if cursor.fetchone() != (1,):
-                raise sqlite3.OperationalError("无法启用外键")
         finally:
             cursor.close()
     except BaseException:
@@ -118,20 +122,16 @@ def _initialize_connection(connection: sqlite3.Connection, _record: ConnectionPo
 
 
 def _begin_transaction(connection: Connection) -> None:
-    """写者先拿写锁再读，避免 WAL 快照升级跳过 busy_timeout。
-
-    session_scope_with_lock_timeout 的连接带 rdp_lock_timeout_ms 执行选项，
-    必须在 BEGIN 之前将该连接的 PRAGMA busy_timeout 设为指定整数毫秒；不改父引擎或其他连接。
-    无此选项时保留现有 BUSY_TIMEOUT_MS，非法选项拒绝为 DefectError。
-    """
+    """复用连接池时按次重置 busy_timeout 与 query_only，写事务直接 BEGIN IMMEDIATE。"""
     options = connection.get_execution_options()
-    if "rdp_lock_timeout_ms" in options:
-        timeout = _checked_lock_timeout(options["rdp_lock_timeout_ms"])
-        # 必须在 BEGIN 之前设置，入场失败才能遵守短等待预算。
-        connection.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
+    timeout = (
+        _checked_lock_timeout(options["rdp_lock_timeout_ms"])
+        if "rdp_lock_timeout_ms" in options
+        else BUSY_TIMEOUT_MS
+    )
+    connection.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
     read_only = bool(options.get("rdp_read_only", False))
-    if read_only:
-        connection.exec_driver_sql("PRAGMA query_only=ON")
+    connection.exec_driver_sql("PRAGMA query_only=ON" if read_only else "PRAGMA query_only=OFF")
     connection.exec_driver_sql("BEGIN" if read_only else "BEGIN IMMEDIATE")
 
 
@@ -317,11 +317,11 @@ def translate_database_error(
 
 
 def _check_database_file(database: Path) -> None:
-    """只读检查父目录与文件种类，底层路径错误交工厂统一转换。"""
+    """只读检查父目录与文件种类，允许软链接数据库路径。"""
     if not stat.S_ISDIR(database.parent.stat().st_mode):
         raise NotADirectoryError(str(database.parent))
-    if database.is_symlink() or (database.exists() and not database.is_file()):
-        raise OSError("数据库路径必须为普通文件且不能是软链接")
+    if database.exists() and not database.is_file():
+        raise OSError("数据库路径必须为普通文件")
 
 
 def _checked_lock_timeout(value: object) -> int:

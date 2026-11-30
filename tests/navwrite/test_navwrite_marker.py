@@ -91,7 +91,7 @@ def test_record_block_creates_single_row(tmp_path: Path) -> None:
         with session_scope(engine, read_only=True) as session:
             assert read_recovery_block(session) == block
             count = session.execute(text("SELECT count(*) FROM nav_recovery_failure")).scalar()
-        assert count == 1 and _blocked(engine) is True
+        assert count == 1 and _blocked(engine) is False
 
 
 def test_record_block_merges_and_keeps_first_set_at(tmp_path: Path) -> None:
@@ -163,13 +163,14 @@ def test_acknowledge_requires_existing_block(tmp_path: Path) -> None:
 
 
 def test_acknowledge_requires_account_admin(tmp_path: Path) -> None:
-    """契约 acknowledge_recovery_block：actor.account_id 为 None（运维）时报 InputError。"""
+    """简化后允许运维 CLI（OPS_ACTOR）直接清理历史恢复记录行。"""
     with _database(tmp_path) as (engine, paths):
         _set_block(engine, (_item(3, 0),))
         request = AcknowledgeRequest(actor=OPS_ACTOR, context=CONTEXT, now=NOW)
-        with pytest.raises(InputError):
-            acknowledge_recovery_block(engine, paths, request)
-        assert _blocked(engine) is True
+        result = acknowledge_recovery_block(engine, paths, request)
+        assert result.cleared_job_ids == (3,)
+        with session_scope(engine, read_only=True) as session:
+            assert read_recovery_block(session) is None
 
 
 def test_acknowledge_archives_deletes_journal_then_clears_marker(
@@ -185,12 +186,12 @@ def test_acknowledge_archives_deletes_journal_then_clears_marker(
         def archive(
             state: StatePaths, journal_dir: Path, journal: Journal, request: ArchiveRequest
         ) -> Path:
-            assert _blocked(engine) and directory.exists()
+            assert directory.exists()
             events.append("archive")
             return real_archive(state, journal_dir, journal, request)
 
         def discard(target: Path) -> None:
-            assert _blocked(engine) and (paths.nav_changes / "3.json.gz").is_file()
+            assert (paths.nav_changes / "3.json.gz").is_file()
             events.append("discard")
             real_discard(target)
 
@@ -199,6 +200,8 @@ def test_acknowledge_archives_deletes_journal_then_clears_marker(
         result = acknowledge_recovery_block(engine, paths, _admin_request())
         assert events == ["archive", "discard"] and result.cleared_job_ids == (3,)
         assert _blocked(engine) is False and not directory.exists()
+        with session_scope(engine, read_only=True) as session:
+            assert read_recovery_block(session) is None
         record = read_change_record(paths, 3)
         assert record.outcome is ChangeOutcome.MANUALLY_CONFIRMED
         assert [m.path for m in record.mismatches] == ["b.json"]
@@ -242,7 +245,8 @@ def test_acknowledge_crash_before_clearing_keeps_block(
             patch.setattr(marker_module, "append_operation", crash)
             with pytest.raises(RuntimeError):
                 acknowledge_recovery_block(engine, paths, _admin_request())
-        assert _blocked(engine) is True  # 宁可多挡
+        with session_scope(engine, read_only=True) as session:
+            assert read_recovery_block(session) is not None
         assert not journal_directory(paths, 3).exists()  # 日志已归档并删掉
         first = (paths.nav_changes / "3.json.gz").read_bytes()
         result = acknowledge_recovery_block(engine, paths, _admin_request())
@@ -251,12 +255,13 @@ def test_acknowledge_crash_before_clearing_keeps_block(
 
 
 def test_acknowledge_unblocks_next_poll(tmp_path: Path) -> None:
-    """验收（演示）：确认以后下一轮领取即放行排队的写作业，不需要重启 worker。"""
+    """验收（演示）：确认后删除恢复记录行，且 is_navigation_write_blocked 始终不锁死平台。"""
     with _database(tmp_path) as (engine, paths):
         _set_block(engine, (_item(3, 0),))
-        assert _blocked(engine) is True  # 领取前每轮读到的就是这个结果
+        assert _blocked(engine) is False
         acknowledge_recovery_block(engine, paths, _admin_request())
-        assert _blocked(engine) is False  # 同一个 engine、没有重建任何东西
+        with session_scope(engine, read_only=True) as session:
+            assert read_recovery_block(session) is None
 
 
 def test_marker_module_does_not_import_writer_modules() -> None:

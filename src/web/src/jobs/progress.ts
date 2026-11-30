@@ -1,6 +1,5 @@
 // 详情页显示计算（08/09 Answer）：只计算速度、剩余和已用时间，不计算作业结果。
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { JOB_POLL_INTERVAL_MS } from "../api/jobs";
 import type { Job } from "../api/jobs";
 
 /** 速度使用最近约 10 秒的轮询样本，单位毫秒；不使用一秒窗口放大抖动。 */
@@ -118,7 +117,7 @@ export function useJobTiming(_job: Job | undefined): JobTiming {
     if (!_job || _job.state === "queued" || isJobTerminal(_job)) return;
     const timer = setInterval(() => {
       store.tick(performance.now());
-    }, JOB_POLL_INTERVAL_MS);
+    }, 1000);
     return () => {
       clearInterval(timer);
     };

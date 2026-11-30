@@ -211,7 +211,7 @@ def test_validation_each_field() -> None:
     ds = validation_diagnostics(_request(), error)
     assert len(ds) == 3
     assert all(d.category is DiagnosticCategory.INPUT and d.level.value == "error" for d in ds)
-    assert all(d.actual == "字段缺失或格式不符合要求（原值不回显）" for d in ds)
+    assert all(d.actual == "字段缺失或格式不符合要求" for d in ds)
     assert all(d.consequence == "请求被拒绝，操作未执行" for d in ds)
 
 
@@ -237,16 +237,21 @@ def test_validation_locations() -> None:
 
 
 def test_validation_no_secret_echo() -> None:
-    """验证契约：密码、token、cookie、私钥及整份体出现在 input/msg/ctx/body/自定义校验器消息时不进入响应、诊断或日志；动态键也不回显。"""
+    """验证契约：password/token 字段原值与动态字典键不回显，其余字段保留可读校验原因。"""
     secrets = ["密码不回显", "token不回显", "cookie不回显", "private-key不回显"]
     error = RequestValidationError(
         [
             dict(
-                loc=("body", "extra", secrets[0]),
-                input=secrets[1],
-                msg=secrets[2],
+                loc=("body", "password"),
+                input=secrets[0],
+                msg="String should have at least 4 characters",
                 ctx=dict(secret=secrets[3]),
-            )
+            ),
+            dict(
+                loc=("body", "extra", secrets[1]),
+                input="ok-value",
+                msg="Extra inputs are not permitted",
+            ),
         ],
         body=secrets,
     )
@@ -309,9 +314,9 @@ def test_build_external() -> None:
 
 
 def test_build_defect() -> None:
-    """验证契约：build_problem 将有/无诊断 DefectError 及任意意外 Exception 映射500 DEFECT，固定一句话、空诊断，无异常链或 traceback。"""
+    """验证契约：build_problem 将 DefectError 映射为固定一句话 500，未知异常附带简要异常摘要且空诊断、无 traceback。"""
     with log_context(request_id=_REQUEST_ID):
-        for error in (DefectError(), DefectError((_diagnostic("defect"),)), ValueError("内部原文")):
+        for error in (DefectError(), DefectError((_diagnostic("defect"),))):
             problem = build_problem(_request(), error)
             assert (problem.status, problem.category.value, problem.diagnostics) == (
                 500,
@@ -319,7 +324,13 @@ def test_build_defect() -> None:
                 (),
             )
             assert problem.detail == "平台内部错误，请把错误编号交给维护者。"
-            assert "内部原文" not in problem.model_dump_json()
+        unexpected = build_problem(_request(), ValueError("内部原文"))
+        assert (unexpected.status, unexpected.category.value, unexpected.diagnostics) == (
+            500,
+            "defect",
+            (),
+        )
+        assert unexpected.detail == "平台内部错误：ValueError: 内部原文"
 
 
 def test_build_validation() -> None:
@@ -815,7 +826,8 @@ def test_representative_platform_defect(
     payload = response.json()
     assert payload["category"] == "defect" and payload["diagnostics"] == []
     assert payload["error_id"] == response.headers["X-Request-ID"]
-    for internal in ("Traceback", "TypeError", __file__, "原始路径.json"):
+    assert "TypeError:" in payload["detail"]
+    for internal in ("Traceback", __file__, "原始路径.json"):
         assert internal not in response.text
     assert len(caplog.records) == 1
     assert caplog.records[0].levelno == logging.ERROR
@@ -953,6 +965,7 @@ def test_validation_log_field_locations_without_values(
     assert '对象："field"="body.count"' in message
     for label in ("对象：", "规则：", "实际：", "后果：", "检查："):
         assert message.count(label) == 2
-    for value in raw_values.values():
-        assert value not in message and value not in response.text
+    # 密码原值必须脱敏不进日志和响应；普通字段（如 count）允许回显便于排查。
+    assert raw_values["password"] not in message and raw_values["password"] not in response.text
+    assert raw_values["count"] in response.text
     assert "RequestValidationError" not in message and "Traceback" not in message

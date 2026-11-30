@@ -3,6 +3,7 @@
 import base64
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -38,9 +39,9 @@ def _urllib_request(  # noqa: PLR0913 - 子进程协议复用五项旧参数；�
     *,
     first_byte_only: bool = False,
 ) -> HttpResponse:
-    """在隔离进程中执行单次无代理且不跟随跳转的 urllib 请求。"""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-    # URL 已在 UrllibTransport.request 中限制 HTTPS 和镜像主机；拒绝重定向。
+    """直接执行单次不跟随跳转的 urllib 请求（遵守系统代理环境变量）。"""
+    opener = urllib.request.build_opener(_NoRedirect())
+    # URL 已在 UrllibTransport.request 中限制 HTTPS/镜像主机；拒绝自动重定向。
     request = urllib.request.Request(url, headers=dict(headers), method=method)  # noqa: S310
     try:
         response = opener.open(request, timeout=timeout_s)
@@ -49,6 +50,7 @@ def _urllib_request(  # noqa: PLR0913 - 子进程协议复用五项旧参数；�
     with response:
         chunks: list[bytes] = []
         size = 0
+        deadline = time.monotonic() + timeout_s
         while True:
             # Range 被服务器忽略时也只读首字节，不能为探测而下载完整大文件。
             if first_byte_only and size >= 1:
@@ -59,6 +61,8 @@ def _urllib_request(  # noqa: PLR0913 - 子进程协议复用五项旧参数；�
             size += len(chunk)
             if size > max_body_bytes:
                 raise _BodyTooLargeError
+            if time.monotonic() >= deadline:
+                raise TimeoutError("镜像响应读取超过总时长")
             if not chunk:
                 break
             chunks.append(chunk)

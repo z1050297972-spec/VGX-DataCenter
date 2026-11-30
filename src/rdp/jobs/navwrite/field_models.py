@@ -60,10 +60,12 @@ class FieldEditParameters(FieldValueModel):
     Attributes:
         dataset_id: 已分配的永久数据集编号。
         changes: 1 至 MAX_FIELD_CHANGES 项；只发送改动项，不发送完整文档。
+        auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。
     """
 
     dataset_id: DatasetId
     changes: tuple[FieldEdit, ...] = Field(min_length=1, max_length=MAX_FIELD_CHANGES)
+    auto_apply: bool | None = None
 
     @model_validator(mode="after")
     def _unique_paths(self) -> Self:

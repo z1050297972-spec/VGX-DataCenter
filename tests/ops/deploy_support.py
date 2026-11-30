@@ -165,6 +165,13 @@ if command == "rdp" and args == ["status", "--active-jobs"]:
     sys.exit(int(codes[min(count, len(codes)-1)]))
 if command == "rdp" and args == ["status", "--worker-stopped"]:
     sys.exit(int(os.environ.get("FAKE_WORKER_CODE", "0")))
+if command == "rdp" and args == ["drain", "--wait"]:
+    code = int(os.environ.get("FAKE_DRAIN_CODE", "0"))
+    if code == 0:
+        (root / "rdp-worker.service").write_text("inactive")
+    sys.exit(code)
+if command == "rdp" and args == ["drain", "--clear"]:
+    sys.exit(0)
 if command == "rdp" and args in (["migrate"], ["status", "--check-port"]):
     deploy = Path((root / "deployment").read_text())
     assert json.loads((deploy / "rdp-build.json").read_text()) == {"commit": (root / "head").read_text()}

@@ -32,10 +32,10 @@ export type ResetInput = components["schemas"]["ResetPasswordRequest"];
 
 /** 交互请求上限 10 秒，单位毫秒；超时只能说明客户端未收到结果，不证明服务器回滚。 */
 export const ACCOUNT_TIMEOUT_MS = 10000;
-/** 身份快照立即失效，跨页面重新读取；单位毫秒，避免持久缓存旧角色。 */
-export const ACCOUNT_STALE_TIME_MS = 0;
-/** 账号查询离开页面即清理，单位毫秒，避免登出后残留敏感视图。 */
-export const ACCOUNT_GC_TIME_MS = 0;
+/** 身份快照保留 30 秒缓存，避免每次路由切换串行重查；登出或 401 统一清空缓存。 */
+export const ACCOUNT_STALE_TIME_MS = 30_000;
+/** 账号查询内存缓存保留 5 分钟，登出或 401 时由 queryClient.clear() 立即释放。 */
+export const ACCOUNT_GC_TIME_MS = 5 * 60 * 1000;
 
 /** 客户端装配参数，不使用隐式全局 fetch 或浏览器持久存储。 */
 export interface AccountClientOptions {

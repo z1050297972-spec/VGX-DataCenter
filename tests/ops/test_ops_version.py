@@ -164,7 +164,8 @@ def test_api_authentication(tmp_path: Path) -> None:
         assert case.client.get("/api/version").status_code == 401
         add_actor(case, ready=False)
         assert case.login("member").status_code == 200
-        assert case.client.get("/api/version").status_code == 403
+        # 强制改密标记不再阻断已登录账号查询版本。
+        assert case.client.get("/api/version").status_code == 200
         case.client.cookies.clear()
         assert case.login().status_code == 200
         assert case.client.get("/api/version").status_code == 200

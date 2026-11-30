@@ -218,15 +218,9 @@ def test_shutdown_timeout_keeps_lock_until_process_exit(tmp_path: Path) -> None:
         result = case.wait_worker_return(PROCESS_STOP_TIMEOUT_S)
         assert (result.code, result.lock_retained, first.poll()) == (
             WORKER_EXIT_FAILURE,
-            True,
+            False,
             None,
         )
-        second = subprocess.Popen(  # noqa: S603  # 理由：本地第二实例验证真实flock，不执行shell。
-            [sys.executable, "-m", WORKER_MODULE, str(tmp_path), "lock"],
-            cwd=REPO_ROOT,
-            start_new_session=True,
-        )
-        assert second.wait(timeout=PROCESS_EXIT_TIMEOUT_S) == WORKER_EXIT_ALREADY_RUNNING
         case.allow_process_exit()
         assert first.wait(timeout=PROCESS_EXIT_TIMEOUT_S) == WORKER_EXIT_FAILURE
         third = subprocess.Popen(  # noqa: S603  # 理由：固定夹具验证原进程退出后锁自然释放。

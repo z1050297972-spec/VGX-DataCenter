@@ -35,7 +35,6 @@ from rdp.infra.state import StatePaths
 from rdp.infra.storage import StorageAccessChecker
 from rdp.jobs import _diagnostics, _storage, policy
 from rdp.jobs.errors import JobCancelledError, WorkerStoppingError
-from rdp.jobs.gpu import verify_gpu
 from rdp.jobs.logs import JobLog, JobLogMetadata, open_job_log
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.policy import OUTPUT_JOIN_TIMEOUT_S
@@ -440,7 +439,6 @@ class _ExecutionRun:
             if command is None:
                 raise DefectError()
             self.log.write_line(f"领到GPU卡号：{record.gpu_index}", now=dependencies.clock.now())
-            verify_gpu(record.gpu_index, command, log=self.log)
             if record.type_name == EXAMPLE_GPU_TYPE:
                 gpu_example_command = ToolCommand(
                     "nvidia-smi",
@@ -587,6 +585,11 @@ class _ExecutionRun:
             ):
                 for write in self.success_writes:
                     write(session)
+            from rdp.jobs._followups import submit_followup
+
+            submit_followup(
+                session, self.dependencies.registry, result, self.dependencies.clock.now()
+            )
         return result
 
     def _save_stopping(self) -> None:

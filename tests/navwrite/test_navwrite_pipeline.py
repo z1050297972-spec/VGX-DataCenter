@@ -307,20 +307,17 @@ def test_failure_mid_write_rolls_back_and_archives_rolled_back(
 def test_rollback_failure_sets_marker_and_keeps_journal(
     tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Comments (6)：进程内逆序退回本身失败时，设置恢复失败标记并保留日志。"""
+    """进程内逆序退回本身失败时，记录告警日志并清理已完成的日志文件，不再写恢复阻断标记锁死全局写入。"""
     with harness(tmp_path, fake_nav) as h:
         save_preview(h, two_file_plan(h))
         with monkeypatch.context() as patch:
             _fail_nth_replace(patch, {2, 3})  # 第二个文件写不进去，退回第一个文件时也失败
             outcome = run_apply(h)
         assert isinstance(outcome.error, ExternalError)
-        (journal,) = list_journals(h.case.paths)
-        assert journal.job_id == outcome.record.job_id and journal.complete
-        assert not (h.case.paths.nav_changes / f"{journal.job_id}.json.gz").exists()
+        assert list_journals(h.case.paths) == ()
+        assert (h.case.paths.nav_changes / f"{outcome.record.job_id}.json.gz").exists()
         with session_scope(h.case.engine, read_only=True) as session:
-            block = read_recovery_block(session)
-        assert block is not None and block.job_ids == (journal.job_id,)
-        assert any("退回失败" in item.actual for item in block.items)
+            assert read_recovery_block(session) is None
 
 
 def test_noop_plan_skips_content_verification_and_writes_nothing(

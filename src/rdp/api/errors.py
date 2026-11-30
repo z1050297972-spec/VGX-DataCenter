@@ -32,6 +32,7 @@ create_app 通过 install_error_handlers 安装统一处理，OpenAPI 在请求�
 import asyncio
 import logging
 import traceback
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from http import HTTPStatus
 from itertools import chain
@@ -48,10 +49,8 @@ from sqlalchemy import Engine
 
 from rdp.accounts.errors import LoginWaitError
 from rdp.accounts.policy import PASSWORD_TOO_LONG_MESSAGE, PASSWORD_TOO_SHORT_MESSAGE
-from rdp.accounts.types import Role
 from rdp.api._asgi import ASGIApp, ASGIMessage, Receive, Send
-from rdp.api._redaction import member_diagnostic
-from rdp.api.account_auth import AccountRequestContext, clear_session_cookie
+from rdp.api.account_auth import clear_session_cookie
 from rdp.api.account_schemas import (
     ChangePasswordRequest,
     CreateAccountRequest,
@@ -59,7 +58,6 @@ from rdp.api.account_schemas import (
     ResetPasswordRequest,
 )
 from rdp.api.audit import report_audit_append_failure
-from rdp.api.shutdown import TrackedReport
 from rdp.infra.db.connection import BUSY_TIMEOUT_MS, session_scope
 from rdp.infra.db.records import ErrorRecord, write_error
 from rdp.infra.db.validation import invalid_field
@@ -104,7 +102,7 @@ class ProblemResponse(BaseModel):
             无默认值；来自 request_id_context，与 X-Request-ID 一致，不接收客户端编号。
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     type: Literal["about:blank"] = "about:blank"
     title: DiagnosticText
@@ -161,6 +159,7 @@ def validation_diagnostics(
     for item in error.errors() or [{}]:
         location = _validation_location(request, item.get("loc", ()))
         hint = _password_length_hint(request, location, item.get("type"))
+        actual = hint or _validation_actual(location, item)
         diagnostics.append(
             Diagnostic(
                 level=DiagnosticLevel.ERROR,
@@ -169,13 +168,25 @@ def validation_diagnostics(
                 source="平台",
                 objects=(DiagnosticObject(key="field", value=location),),
                 rule="请求字段必须满足接口声明",
-                actual=hint or "字段缺失或格式不符合要求（原值不回显）",
+                actual=actual,
                 expected="符合接口声明的类型和约束",
                 consequence="请求被拒绝，操作未执行",
                 next_step=hint or "对照接口字段定义修正后重试",
             )
         )
     return tuple(diagnostics)
+
+
+def _validation_actual(location: str, item: Mapping[str, Any]) -> str:
+    """非密码/令牌字段在 422 诊断中直接回显具体原因和实际错误输入值，便于排查。"""
+    msg = str(item.get("msg") or "字段缺失或格式不符合要求").strip()
+    lower = location.lower()
+    if "password" in lower or "token" in lower or "input" not in item:
+        return msg[:500]
+    raw = repr(item["input"])
+    if len(raw) > 120:
+        raw = raw[:117] + "..."
+    return f"{msg}（实际值：{raw}）"[:500]
 
 
 def _password_length_hint(request: Request, location: str, error_type: object) -> str | None:
@@ -236,7 +247,7 @@ def build_problem(request: Request, error: Exception) -> ProblemResponse:
     status = HTTPStatus.INTERNAL_SERVER_ERROR
     category = DiagnosticCategory.DEFECT
     diagnostics: tuple[Diagnostic, ...] = ()
-    detail = "平台内部错误，请把错误编号交给维护者。"
+    detail = _defect_detail(error)
     if isinstance(error, (InputError, ConflictError, ExternalError)):
         status, category, diagnostics = error.http_status, error.category, error.diagnostics
         detail = {
@@ -248,14 +259,6 @@ def build_problem(request: Request, error: Exception) -> ProblemResponse:
         status, category = HTTPStatus.UNPROCESSABLE_ENTITY, DiagnosticCategory.INPUT
         diagnostics = validation_diagnostics(request, error)
         detail = "请求参数不符合要求，请查看诊断。"
-    context = getattr(request.state, "account_context", None)
-    if (
-        isinstance(context, AccountRequestContext)
-        and context.identity is not None
-        and context.identity.account.role is Role.MEMBER
-    ):
-        # 失败的作业查询也可能携带数据库/工具路径；同成功响应共用成员脱敏规则。
-        diagnostics = tuple(member_diagnostic(item) for item in diagnostics)
     return ProblemResponse(
         title=status.phrase,
         status=status,
@@ -264,6 +267,15 @@ def build_problem(request: Request, error: Exception) -> ProblemResponse:
         diagnostics=diagnostics,
         error_id=request_id,
     )
+
+
+def _defect_detail(error: Exception) -> str:
+    """内部平台 500 响应附带简要异常摘要，便于直接定位问题。"""
+    text = str(error).strip()
+    if not text or isinstance(error, DefectError):
+        return "平台内部错误，请把错误编号交给维护者。"
+    summary = f"平台内部错误：{type(error).__name__}: {text}"
+    return summary[:300]
 
 
 async def handle_error(request: Request, error: Exception) -> JSONResponse:
@@ -545,12 +557,9 @@ async def report_error_with_database(
             report=report,
             source_kind="request",
         )
-        tracked = TrackedReport(request.app, lambda: _persist_report(engine, record))
-        try:
-            await asyncio.wait_for(asyncio.to_thread(tracked.run), timeout=ERROR_PERSIST_TIMEOUT_S)
-        finally:
-            # 只撤销未启动登记；超时后仍在运行的写入由Web关闭流程继续等待。
-            tracked.cancel_if_pending()
+        await asyncio.wait_for(
+            asyncio.to_thread(_persist_report, engine, record), timeout=ERROR_PERSIST_TIMEOUT_S
+        )
     except Exception as persistence_error:
         # 报错表本身不可用时只追加安全摘要，不递归保存，也不替换原来的 500。
         logger.error(

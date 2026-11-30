@@ -23,7 +23,14 @@ import { getRouteApi, Link } from "@tanstack/react-router";
 import type { Job, JobSearch } from "../api/jobs";
 import { toFailureView } from "../api/problems";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
-import { useJobs, useJob, useJobLog, useCancelJob, useResubmitJob } from "./queries";
+import {
+  useJobs,
+  useJob,
+  useJobLog,
+  useCancelJob,
+  useResubmitJob,
+  useBatchCancelJobs,
+} from "./queries";
 import type { JobTiming } from "./progress";
 import { jobStatusLabel, useJobTiming, isJobTerminal } from "./progress";
 
@@ -179,18 +186,95 @@ function JobFilters({ search }: { search: JobSearch }): ReactElement {
     </Flex>
   );
 }
+function JobBatchActions({
+  items,
+  selectedIds,
+  onClear,
+}: {
+  items: readonly Job[];
+  selectedIds: readonly string[];
+  onClear: () => void;
+}): ReactElement | null {
+  const batchCancel = useBatchCancelJobs();
+  const queuedIds = items.filter((item) => item.state === "queued").map((item) => item.job_id);
+  const activeSelected = selectedIds.filter((id) =>
+    items.some(
+      (item) => item.job_id === id && (item.state === "queued" || item.state === "running"),
+    ),
+  );
+  if (!queuedIds.length && !activeSelected.length && !batchCancel.data && !batchCancel.error) {
+    return null;
+  }
+  return (
+    <Flex vertical gap="small">
+      <Flex gap="small" wrap>
+        {activeSelected.length > 0 && (
+          <Button
+            danger
+            loading={batchCancel.isPending}
+            onClick={() => {
+              batchCancel.mutate(activeSelected, { onSuccess: onClear });
+            }}
+          >
+            取消选中作业（{activeSelected.length}）
+          </Button>
+        )}
+        {queuedIds.length > 0 && (
+          <Button
+            loading={batchCancel.isPending}
+            onClick={() => {
+              batchCancel.mutate(queuedIds, { onSuccess: onClear });
+            }}
+          >
+            一键取消本页排队作业（{queuedIds.length}）
+          </Button>
+        )}
+      </Flex>
+      {batchCancel.data && (
+        <Alert
+          type="info"
+          title={`已批量取消 ${String(batchCancel.data.cancelled.length)} 个作业${
+            batchCancel.data.skipped.length > 0
+              ? `，跳过 ${String(batchCancel.data.skipped.length)} 个`
+              : ""
+          }`}
+        />
+      )}
+      {batchCancel.error && <DiagnosticCard failure={toFailureView(batchCancel.error)} />}
+    </Flex>
+  );
+}
+
 function JobListContent({ search }: { search: JobSearch }): ReactElement {
   const query = useJobs(search);
   const navigate = jobsRoute.useNavigate();
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   if (query.isError) return <DiagnosticCard failure={toFailureView(query.error)} />;
+  const items = query.data?.items ?? [];
   return (
     <>
+      <JobBatchActions
+        items={items}
+        selectedIds={selectedIds}
+        onClear={() => {
+          setSelectedIds([]);
+        }}
+      />
       <Table<Job>
         scroll={{ x: "max-content" }}
         rowKey="job_id"
         pagination={false}
         loading={query.isPending}
         dataSource={query.data?.items}
+        rowSelection={{
+          selectedRowKeys: selectedIds,
+          onChange: (keys) => {
+            setSelectedIds(keys.map(String));
+          },
+          getCheckboxProps: (record) => ({
+            disabled: record.state !== "queued" && record.state !== "running",
+          }),
+        }}
         columns={[
           {
             title: "编号",

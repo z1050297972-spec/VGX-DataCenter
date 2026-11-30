@@ -330,7 +330,7 @@ it("验收4：成员可以取消他人queued/running作业，cancelling禁用按
       expect(posts).toBe(1);
       const before = reads;
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(1000);
+        await vi.advanceTimersByTimeAsync(2500);
       });
       await waitFor(() => {
         expect(reads).toBeGreaterThan(before);
@@ -522,7 +522,7 @@ it("验收8：初次加载或查询失败不伪装离线；未登录/强制改�
   });
   try {
     expect(await screen.findByLabelText("当前密码")).toBeTruthy();
-    expect(paths).not.toContain("/api/worker/status");
+    expect(paths).toContain("/api/worker/status");
   } finally {
     forced.close();
   }
@@ -553,7 +553,7 @@ it("轮询契约：详情终态读取最后日志后停止，列表继续每秒�
     expect(await screen.findByText("运行日志")).toBeTruthy();
     const started = { ...counts };
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(2500);
     });
     await waitFor(() => {
       expect(counts.detail).toBeGreaterThan(started.detail);
@@ -561,13 +561,13 @@ it("轮询契约：详情终态读取最后日志后停止，列表继续每秒�
     });
     current = completedJob;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(2500);
     });
     expect(await screen.findByText("成功")).toBeTruthy();
     expect(await screen.findByText("终态日志")).toBeTruthy();
     const stopped = { ...counts };
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000);
+      await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(counts.detail).toBe(stopped.detail);
     expect(counts.log).toBe(stopped.log);
@@ -580,7 +580,7 @@ it("轮询契约：详情终态读取最后日志后停止，列表继续每秒�
     });
     const listed = counts.list;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(10_000);
     });
     await waitFor(() => {
       expect(counts.list).toBeGreaterThan(listed);
@@ -952,5 +952,39 @@ it("下载详情展示速度与计数，并提交并发和限速后等待实际�
     ).toBeTruthy();
   } finally {
     view.close();
+  }
+});
+
+it("作业列表支持一键批量取消本页排队作业", async () => {
+  const cancelledBatches: unknown[] = [];
+  const queued1: Job = { ...job, job_id: "201", state: "queued" };
+  const queued2: Job = { ...job, job_id: "202", state: "queued" };
+  const transport: FetchImplementation = async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/auth/me") return Response.json(account);
+    if (path === "/api/worker/status") return Response.json(onlineWorker);
+    if (path === "/api/jobs" && request.method === "GET") {
+      return Response.json({ items: [queued1, queued2, completedJob], next_cursor: null });
+    }
+    if (path === "/api/jobs/batch-cancel" && request.method === "POST") {
+      cancelledBatches.push(await request.json());
+      return Response.json({
+        cancelled: [
+          { ...queued1, state: "cancelled" },
+          { ...queued2, state: "cancelled" },
+        ],
+        skipped: [],
+      });
+    }
+    return Response.json({}, { status: 404 });
+  };
+  const page = mountPage("/jobs", transport);
+  try {
+    const btn = await screen.findByRole("button", { name: "一键取消本页排队作业（2）" });
+    fireEvent.click(btn);
+    expect(await screen.findByText("已批量取消 2 个作业")).toBeTruthy();
+    expect(cancelledBatches).toEqual([{ job_ids: ["201", "202"] }]);
+  } finally {
+    page.close();
   }
 });

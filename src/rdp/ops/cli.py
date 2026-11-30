@@ -7,6 +7,7 @@
 import argparse
 import logging
 import sys
+import time
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -45,12 +46,15 @@ class Command:
     """解析后的运维动作；不持有原始密码或 argparse Namespace。
 
     Attributes:
-        name: web、worker、migrate、create-admin、reset-password、status、rebuild-index、install-lichtblick、install-viz-relay-wheel 或 version。
+        name: web、worker、migrate、create-admin、reset-password、status、drain、rebuild-index、install-lichtblick、install-viz-relay-wheel 或 version。
         no_stderr: 只适用于 web/worker；其他命令必须为 False。
         login_name: 账号命令的登录名；其他命令为 None，领域函数负责账号字段校验。
         display_name: create-admin 的显示名，其他命令为 None。
         package: 离线安装命令的本地 tar.gz 或 whl 路径；其他命令为 None。
         status_check: status 必须选择 active-jobs、port 或 worker-stopped；其他命令为 None。
+        drain_clear: drain 是否清除排空标记；其他命令为 False。
+        drain_wait: drain 是否阻塞等待运行中作业结束且 worker 释放锁；其他命令为 False。
+        drain_timeout: drain --wait 的最长等待秒数；None 表示不限时长。
     """
 
     name: Literal[
@@ -60,6 +64,7 @@ class Command:
         "create-admin",
         "reset-password",
         "status",
+        "drain",
         "version",
         "rebuild-index",
         "install-lichtblick",
@@ -70,6 +75,9 @@ class Command:
     display_name: str | None = None
     status_check: Literal["active-jobs", "port", "worker-stopped"] | None = None
     package: str | None = None
+    drain_clear: bool = False
+    drain_wait: bool = False
+    drain_timeout: float | None = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +127,13 @@ def parse_command(argv: Sequence[str], *, console: Console) -> Command:
         return Command("version")
     if arguments.command is None:
         parser.error("必须指定子命令")
+    drain_timeout = getattr(arguments, "drain_timeout", None)
+    drain_wait = getattr(arguments, "drain_wait", False)
+    if drain_timeout is not None:
+        if not drain_wait:
+            parser.error("--timeout 必须配合 --wait 使用")
+        if drain_timeout <= 0:
+            parser.error("--timeout 必须大于 0")
     return Command(
         arguments.command,
         getattr(arguments, "no_stderr", False),
@@ -126,6 +141,9 @@ def parse_command(argv: Sequence[str], *, console: Console) -> Command:
         getattr(arguments, "display_name", None),
         getattr(arguments, "status_check", None),
         getattr(arguments, "package", None),
+        getattr(arguments, "drain_clear", False),
+        drain_wait,
+        drain_timeout,
     )
 
 
@@ -199,7 +217,9 @@ def run_cli(
 
 
 def _run_local_command(command: Command, *, inputs: RuntimeInputs, console: Console) -> int:
-    """分派有限的本地维护动作；网页安装不需要数据库初始化或 worker。"""
+    """分派有限的本地维护动作；网页安装与排空不需要数据库初始化或 worker。"""
+    if command.name == "drain":
+        return _drain(command, inputs=inputs, console=console)
     if command.name == "rebuild-index":
         return rebuild_index(inputs, stdout=console.stdout)
     if command.name in ("install-lichtblick", "install-viz-relay-wheel"):
@@ -313,9 +333,10 @@ def _parser(console: Console) -> _Parser:
         "create-admin": "创建首个管理员",
         "reset-password": "重置账号密码并撤销旧会话",
         "status": "只读检查作业、worker 锁或监听端口",
+        "drain": "通知 worker 完成当前运行中作业后停止领取新作业并退出",
         "rebuild-index": "停止 worker 后清空并重建数据集索引",
-        "install-lichtblick": "从本地 tar.gz 安装 Lichtblick 网页并记录 sha256",
-        "install-viz-relay-wheel": "从本地 whl 存放机器人预览依赖并记录 sha256",
+        "install-lichtblick": "从本地 tar.gz 校验并安装 Lichtblick 网页",
+        "install-viz-relay-wheel": "从本地 whl 校验并存放机器人预览依赖",
     }
     for name, description in descriptions.items():
         child = subcommands.add_parser(
@@ -335,6 +356,27 @@ def _parser(console: Console) -> _Parser:
                 else "本地机器人 whl 路径"
             )
             child.add_argument("package", help=package_help)
+        if name == "drain":
+            drain_group = child.add_mutually_exclusive_group()
+            drain_group.add_argument(
+                "--clear",
+                dest="drain_clear",
+                action="store_true",
+                help="清除排空标记，恢复 worker 领取新作业",
+            )
+            drain_group.add_argument(
+                "--wait",
+                dest="drain_wait",
+                action="store_true",
+                help="写入排空标记并等待运行中作业结束且 worker 释放锁",
+            )
+            child.add_argument(
+                "--timeout",
+                dest="drain_timeout",
+                type=float,
+                default=None,
+                help="配合 --wait 的最长等待秒数；默认不限时长",
+            )
         if name == "status":
             child.epilog = "退出码 1：检查失败；2：参数错误。检查失败不能当作可安全维护。"
             group = child.add_mutually_exclusive_group(required=True)
@@ -385,3 +427,48 @@ def _status(command: Command, inputs: RuntimeInputs) -> int:
         check_web_port(config.web)
         return 0
     raise DefectError
+
+
+def _drain(command: Command, *, inputs: RuntimeInputs, console: Console) -> int:
+    """写入或清除 worker.drain 标记，可选阻塞等待当前作业结束且 worker 正常退出。"""
+    config = load_config(environ=inputs.environ, home=inputs.home).config
+    paths = state_paths(config, ())
+    drain_file = paths.worker_drain
+    if drain_file.is_symlink() or drain_file.is_dir():
+        raise ValueError(f"排空标记路径无效：{drain_file}")
+    if command.drain_clear:
+        drain_file.unlink(missing_ok=True)
+        console.stdout.write(f"已清除排空标记：{drain_file}\n")
+        return 0
+    paths.root.mkdir(parents=True, exist_ok=True)
+    drain_file.write_text(f"{ensure_utc(inputs.clock.now()).isoformat()}\n", encoding="utf-8")
+    if not command.drain_wait:
+        console.stdout.write(f"已进入排空模式：{drain_file}（当前作业完成后 worker 将退出）\n")
+        return 0
+    return _wait_for_drain(paths.worker_lock, paths.database, command.drain_timeout, console)
+
+
+def _wait_for_drain(
+    lock_path: Path, database: Path, timeout: float | None, console: Console
+) -> int:
+    """轮询等待 worker 释放单实例锁，退出后确认无遗留运行中作业。"""
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        if check_worker_stopped(lock_path).allowed:
+            if database.exists() and has_active_jobs(database):
+                console.stderr.write(
+                    "worker 已停止但数据库仍有遗留运行中作业，请先用旧版本启动恢复后再重试\n"
+                )
+                return 3
+            console.stdout.write("worker 已排空并停止\n")
+            return 0
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                console.stderr.write(
+                    f"等待 worker 排空超时（{timeout:g} 秒），worker 仍在运行当前作业\n"
+                )
+                return 3
+            time.sleep(min(0.25, remaining))
+        else:
+            time.sleep(0.25)

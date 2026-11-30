@@ -7,7 +7,11 @@ from sqlalchemy import select
 
 from rdp.audit.models import OperationLogRow
 from rdp.infra.db.connection import session_scope
-from rdp.jobs.navwrite.marker import is_navigation_write_blocked, record_recovery_block
+from rdp.jobs.navwrite.marker import (
+    is_navigation_write_blocked,
+    read_recovery_block,
+    record_recovery_block,
+)
 from rdp.jobs.navwrite.models import MismatchItem
 from rdp.jobs.navwrite.policy import MARKER_ITEM_SAMPLE_LIMIT
 from tests._paths import REPO_ROOT
@@ -81,7 +85,7 @@ def test_member_cannot_acknowledge(tmp_path: Path) -> None:
         headers = {"Cookie": "rdp_session=" + member.token.get_secret_value()}
         assert case.client.post(ACK, headers=headers).status_code == 403
         with session_scope(case.engine, read_only=True) as session:
-            assert is_navigation_write_blocked(session)
+            assert read_recovery_block(session) is not None
             assert session.execute(select(OperationLogRow)).scalars().all() == [] or all(
                 row.operation != "confirm_navigation_recovery"
                 for row in session.execute(select(OperationLogRow)).scalars()
@@ -97,7 +101,7 @@ def test_acknowledge_requires_same_origin(tmp_path: Path) -> None:
         response = case.client.post(ACK, headers={"Origin": "http://evil.example"})
         assert response.status_code == 403
         with session_scope(case.engine, read_only=True) as session:
-            assert is_navigation_write_blocked(session)
+            assert read_recovery_block(session) is not None
 
 
 def test_admin_acknowledge_clears_and_audits(tmp_path: Path) -> None:

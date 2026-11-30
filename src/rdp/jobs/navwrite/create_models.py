@@ -176,9 +176,15 @@ class FirstLink(CreationValue):
 
 
 class CreationParameters(CreationValue):
-    """两种预览共用的去重格式选择，避免提交和 worker 各自维护不同规则。"""
+    """两种预览共用的去重格式选择，避免提交和 worker 各自维护不同规则。
+
+    Attributes:
+        format_entries: 勾选的零到多个格式/版本位置，不能重复。
+        auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。
+    """
 
     format_entries: tuple[FormatEntrySelection, ...] = ()
+    auto_apply: bool | None = None
 
     @field_validator("format_entries")
     @classmethod

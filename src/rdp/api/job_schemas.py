@@ -19,7 +19,7 @@ from rdp.jobs.types import JobProgress, JobState, JobSummary, RecoveryMode, Wait
 class JobPayload(BaseModel):
     """作业请求/响应共同配置，拒绝未知字段，不将输入值放进校验异常。"""
 
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
 
 class SubmitJobPayload(JobPayload):
@@ -139,3 +139,37 @@ class JobLogChunkResponse(JobPayload):
     """按字节偏移增量读取的流式日志分片响应（ADR 0013）。"""
 
     chunk: LogChunk
+
+
+class BatchCancelRequest(JobPayload):
+    """批量取消作业请求，只接受去重后的正整数作业编号列表。
+
+    Attributes:
+        job_ids: 1 至 200 个规范十进制作业编号文本。
+    """
+
+    job_ids: tuple[AccountId, ...] = Field(min_length=1, max_length=200)
+
+
+class BatchCancelSkipped(JobPayload):
+    """批量取消时因已终态、不存在或状态冲突而跳过的单条作业说明。
+
+    Attributes:
+        job_id: 跳过的作业编号文本。
+        reason: 面向用户的中文跳过原因。
+    """
+
+    job_id: str
+    reason: str
+
+
+class BatchCancelResponse(JobPayload):
+    """批量取消结果：逐条保留实际已转取消与跳过明细，不因单条终态中断整批。
+
+    Attributes:
+        cancelled: 本次成功转为取消或正在取消的作业响应列表。
+        skipped: 无需取消或不可取消的作业编号及原因。
+    """
+
+    cancelled: tuple[JobResponse, ...]
+    skipped: tuple[BatchCancelSkipped, ...]

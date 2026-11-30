@@ -125,7 +125,7 @@ class NavigationPreviewResponse(BaseModel):
         queued_jobs: 改指向的当前同数据集排队提醒；其他预览默认为空。
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
     preview_job_id: str
     created_at: AwareDatetime
     parameters: dict[str, JsonValue]

@@ -7,7 +7,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
-import { JOB_GC_TIME_MS, JOB_POLL_INTERVAL_MS, JOB_STALE_TIME_MS } from "../api/jobs";
+import { JOB_GC_TIME_MS } from "../api/jobs";
 import {
   acknowledgeRecoveryBlock,
   getRecoveryBlock,
@@ -21,8 +21,8 @@ const KEY = ["navigation", "recovery-block"] as const;
  * 在登录布局和详情页共用的恢复失败标记查询。
  * @returns RecoveryBlock 查询状态；错误保留在 error，不当作有或没有标记。
  * @throws Error 缺少账号 Provider。
- * @sideEffects 共享一个 Query；未登录或必须改密时不请求。
- * @timeSemantics 每 JOB_POLL_INTERVAL_MS 轮询、无重试，离页取消。
+ * @sideEffects 共享一个 Query；未登录时不请求。
+ * @timeSemantics 仅按需读取一次并缓存 60 秒，不再每秒后台轮询。
  */
 export function useRecoveryBlock(): UseQueryResult<RecoveryBlock> {
   const client = useAccountClient();
@@ -30,10 +30,10 @@ export function useRecoveryBlock(): UseQueryResult<RecoveryBlock> {
   return useQuery({
     queryKey: KEY,
     queryFn: ({ signal }) => getRecoveryBlock({ client, payload: undefined, signal }),
-    enabled: !!account.data && !account.data.must_change_password,
-    refetchInterval: JOB_POLL_INTERVAL_MS,
+    enabled: !!account.data,
+    refetchInterval: false,
     retry: false,
-    staleTime: JOB_STALE_TIME_MS,
+    staleTime: 60_000,
     gcTime: JOB_GC_TIME_MS,
   });
 }

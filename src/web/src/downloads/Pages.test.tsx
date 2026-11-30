@@ -105,18 +105,7 @@ function transport(request: Request): Promise<Response> {
         checked_at: preview.created_at,
       }),
     );
-  if (path === "/api/jobs/download-staging-scan" && request.method === "POST")
-    return Promise.resolve(
-      Response.json(
-        { ...completedJob, job_id: "43", type_name: "download_staging_scan" },
-        { status: 201 },
-      ),
-    );
-  if (path === "/api/jobs/43")
-    return Promise.resolve(
-      Response.json({ ...completedJob, job_id: "43", type_name: "download_staging_scan" }),
-    );
-  if (path === "/api/jobs/43/download-staging")
+  if (path === "/api/jobs/download-staging/live")
     return Promise.resolve(
       Response.json({
         created_at: preview.created_at,
@@ -248,14 +237,13 @@ it("预览展示版本、数据集元数据和容量快照", async () => {
     expect(screen.getByText(/已完整下载（续传中的不计）：100/)).toBeTruthy();
     expect(screen.getByText(/剩余空间：5000/)).toBeTruthy();
     expect(screen.getByText("front")).toBeTruthy();
-    // 刷新必须先提交 worker 扫描，再读取数据库快照，保留预览 search。
+    // 暂存列表直接走同步接口展示，刷新不经异步扫描作业并保留预览 search。
     fireEvent.click(screen.getByRole("button", { name: "刷新暂存列表" }));
     expect(await screen.findByText("org/repo")).toBeTruthy();
     expect(screen.getByText("bbbbbbbbbbbb")).toBeTruthy();
     expect(screen.getByText("使用中")).toBeTruthy();
     expect(screen.getByText(/生成时间/)).toBeTruthy();
     expect(view.router.state.location.search.preview_job_id).toBe("42");
-    expect(view.router.state.location.search.staging_job_id).toBe("43");
   } finally {
     view.close();
   }
@@ -282,7 +270,7 @@ it("管理员删除暂存前必须确认，取消不发送请求，使用中目�
   const view = mount('/downloads?staging_job_id="43"', async (request) => {
     const path = new URL(request.url).pathname;
     if (path === "/api/auth/me") return Response.json({ ...account, role: "administrator" });
-    if (path === "/api/jobs/43/download-staging")
+    if (path === "/api/jobs/43/download-staging" || path === "/api/jobs/download-staging/live")
       return Response.json({
         created_at: preview.created_at,
         items: [
@@ -441,5 +429,48 @@ it("成功的数据集下载可入库，预览的名字和同根位置可改，�
     expect(sent[1]).toMatchObject({ dataset_name: "入库样本", target_subdir: "正式/样本" });
   } finally {
     view.close();
+  }
+});
+
+it("数据集下载勾选自动入库时提交 auto_ingest: true", async () => {
+  let downloadBody: unknown = null;
+  const page = mount("/downloads", async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/jobs/download-preview" && request.method === "POST") {
+      return Response.json(
+        { ...completedJob, job_id: "42", type_name: "download_preview" },
+        { status: 201 },
+      );
+    }
+    if (path === "/api/jobs/download" && request.method === "POST") {
+      downloadBody = await request.json();
+      return Response.json(
+        { ...completedJob, job_id: "90", type_name: "download" },
+        { status: 201 },
+      );
+    }
+    return transport(request);
+  });
+  try {
+    fireEvent.change(await screen.findByLabelText("仓库编号"), { target: { value: "org/repo" } });
+    fireEvent.mouseDown(screen.getByLabelText("目标存储根"));
+    fireEvent.click(await screen.findByTitle("write"));
+    fireEvent.click(screen.getByLabelText("下载完成后自动入库（无路径冲突时）"));
+    fireEvent.click(screen.getByRole("button", { name: "预览" }));
+    const confirmBtn = screen.getByRole("button", { name: "确认下载" });
+    await waitFor(() => {
+      expect(confirmBtn).toHaveProperty("disabled", false);
+    });
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(downloadBody).not.toBeNull();
+    });
+    expect(downloadBody).toMatchObject({
+      repo_type: "dataset",
+      repo_id: "org/repo",
+      auto_ingest: true,
+    });
+  } finally {
+    page.close();
   }
 });

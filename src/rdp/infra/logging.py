@@ -18,6 +18,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from datetime import time as datetime_time
+from functools import lru_cache
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 from typing import Literal, cast, override
@@ -50,11 +51,9 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+@lru_cache(maxsize=1)
 def _local_timezone() -> tzinfo:
-    """用 zoneinfo 只读 /etc/localtime 的规则时区；读取失败保留 OSError，不修改 TZ。"""
-    # 切分检查和格式化使每条日志通常读取这个小文件两三次，清理时可能更多。
-    # v1 日志量小，接受此代价，以保证系统时区修改在下一条记录生效。
-    # P1 决定按本机时区写；第 11 张 systemd 单元不设 TZ，因此这里不读取 TZ 环境变量。
+    """缓存本机 /etc/localtime 时区，避免每条运行日志重复打开并解析磁盘文件。"""
     path = Path("/etc/localtime")
     with path.open("rb") as stream:
         return ZoneInfo.from_file(stream, key=str(path.resolve()))

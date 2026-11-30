@@ -30,6 +30,7 @@ export function useFieldEditing(datasetId: string) {
   const client = useAccountClient();
   const account = useCurrentAccount();
   const [expired, setExpired] = useState(false);
+  const [autoApplied, setAutoApplied] = useState(false);
   const [changes, setChanges] = useState<Record<string, FieldChange>>({});
   const preview = useJobAction<FieldEdits>(
     (payload, signal) => previewFieldEdits({ client, payload, signal }),
@@ -69,6 +70,7 @@ export function useFieldEditing(datasetId: string) {
   });
   const stale = expired || outdated(information.data, changes);
   function resetPreview(): void {
+    setAutoApplied(false);
     preview.reset();
     confirm.reset();
   }
@@ -94,8 +96,15 @@ export function useFieldEditing(datasetId: string) {
   }
   function submitPreview(): void {
     if (!allowed || busy || stale || !Object.keys(changes).length) return;
+    setAutoApplied(false);
     confirm.reset();
     preview.mutate({ dataset_id: datasetId, changes: Object.values(changes) });
+  }
+  function submitDirect(): void {
+    if (!allowed || busy || stale || !Object.keys(changes).length) return;
+    setAutoApplied(true);
+    confirm.reset();
+    preview.mutate({ dataset_id: datasetId, changes: Object.values(changes), auto_apply: true });
   }
   function submitWrite(identifier: string): void {
     if (allowed && !busy && !stale && !confirm.isError) confirm.mutate(identifier);
@@ -109,8 +118,10 @@ export function useFieldEditing(datasetId: string) {
     allowed,
     information,
     stale,
+    autoApplied,
     update,
     submitPreview,
+    submitDirect,
     submitWrite,
   };
 }

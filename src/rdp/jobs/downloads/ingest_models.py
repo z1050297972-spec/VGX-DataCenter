@@ -16,11 +16,13 @@ class IngestOptions(CreationValue):
         dataset_name: M1 安全单层数据集名；None 使用仓库名。
         target_subdir: 同一个可写根内的相对路径；None 使用 下载/命名空间/仓库@短提交。
         format_entries: 勾选的 M1 格式入口；None 默认 lerobot/数据版本，空元组表示不建格式入口。
+        auto_apply: 预览无冲突时是否自动提交入库写作业，默认 False。
     """
 
     dataset_name: EntryName | None = None
     target_subdir: str | None = Field(default=None, min_length=1)
     format_entries: tuple[FormatEntrySelection, ...] | None = None
+    auto_apply: bool | None = None
 
 
 class IngestParameters(IngestOptions):

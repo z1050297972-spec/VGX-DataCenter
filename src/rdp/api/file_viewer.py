@@ -5,6 +5,7 @@
 """
 
 import asyncio
+import os
 import re
 from collections.abc import AsyncIterator, Iterator
 from typing import Annotated
@@ -21,10 +22,8 @@ from rdp.jobs._file_video import VideoInfo, VideoQuery, VideoStream
 from rdp.jobs.dataset_browser.schemas import DatasetId
 from rdp.jobs.file_viewer import (
     FILE_CHUNK_BYTES,
-    FileInfo,
     FilePage,
     FileQuery,
-    FileSlice,
     FileViewerService,
     ParquetQuery,
 )
@@ -125,7 +124,7 @@ def read_dataset_file(
     """
     service = _service(request)
     actor = JobRequest(identity(account), account.now, account.audit)
-    info = service.file_info(actor, dataset_id, query)
+    info, descriptor = service.open_file(actor, dataset_id, query)
     span = _range(request.headers.get("range"), info.size_bytes)
     headers = {
         "Cache-Control": "no-store",
@@ -134,6 +133,7 @@ def read_dataset_file(
         "Content-Security-Policy": "sandbox; default-src 'none'",
     }
     if span is None:
+        os.close(descriptor)
         return Response(
             status_code=416, headers=headers | {"Content-Range": f"bytes */{info.size_bytes}"}
         )
@@ -145,17 +145,8 @@ def read_dataset_file(
         headers["Content-Range"] = f"bytes {start}-{end}/{info.size_bytes}"
     if info.media_type == "application/octet-stream":
         headers["Content-Disposition"] = "attachment"
-    first = (
-        service.read_file(
-            actor,
-            dataset_id,
-            FileSlice(query=query, info=info, offset=start, length=min(length, FILE_CHUNK_BYTES)),
-        )
-        if length
-        else b""
-    )
     return StreamingResponse(
-        _stream(service, actor, dataset_id, (query, info, start, end, first)),
+        _stream_fd(descriptor, start, end),
         status_code=206 if partial else 200,
         media_type=info.media_type,
         headers=headers,
@@ -180,30 +171,18 @@ def _range(value: str | None, size: int) -> tuple[int, int] | None:
     return (start, end) if start <= end and start < size else None
 
 
-def _stream(
-    service: FileViewerService,
-    actor: JobRequest,
-    dataset_id: str,
-    transfer: tuple[FileQuery, FileInfo, int, int, bytes],
-) -> Iterator[bytes]:
-    """先发已经预读的首块，后续块逐个受超时与文件身份约束，不预取整个视频。"""
-    query, info, start, end, first = transfer
-    if first:
-        yield first
-    offset = start + len(first)
-    while offset <= end:
-        content = service.read_file(
-            actor,
-            dataset_id,
-            FileSlice(
-                query=query,
-                info=info,
-                offset=offset,
-                length=min(FILE_CHUNK_BYTES, end - offset + 1),
-            ),
-        )
-        yield content
-        offset += len(content)
+def _stream_fd(descriptor: int, start: int, end: int) -> Iterator[bytes]:
+    """复用单次打开的只读描述符按块流式输出，结束或中断时关闭描述符。"""
+    try:
+        offset = start
+        while offset <= end:
+            chunk = os.pread(descriptor, min(FILE_CHUNK_BYTES, end - offset + 1), offset)
+            if not chunk:
+                break
+            yield chunk
+            offset += len(chunk)
+    finally:
+        os.close(descriptor)
 
 
 @router.get(

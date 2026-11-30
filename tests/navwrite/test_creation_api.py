@@ -46,7 +46,8 @@ def test_origin_auth_password_member(tmp_path: Path, fake_nav: FakeNavigation) -
         assert api.login().status_code == 200
         add_actor(api, ready=False)
         assert api.login("member").status_code == 200
-        assert api.client.get("/api/datasets/creation-options").status_code == 403
+        # 强制改密标记不再 403 阻断普通业务访问。
+        assert api.client.get("/api/datasets/creation-options").status_code == 200
         # 使用既有领域夹具完成改密，再经真实登录与业务接口核验成员权限。
         api.client.cookies.clear()
         assert api.login().status_code == 200
@@ -231,7 +232,7 @@ def test_confirm_only_references_saved_plan(tmp_path: Path, fake_nav: FakeNaviga
 
 
 def test_queued_write_warning_requires_ack(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证契约：ADR 0005：同数据集未确认的排队写作业先返回409五段诊断且不插作业；确认所见编号后返回201，新编号出现再次提醒。"""
+    """验证契约：已移除同数据集排队写作业 409 弹窗确认门控，连续提交直接返回 201 排队并由写锁串行执行。"""
     from tests.navwrite.creation_support import creation_api_case, preview_job
 
     with creation_api_case(tmp_path, fake_nav) as (api, deps):
@@ -241,31 +242,19 @@ def test_queued_write_warning_requires_ack(tmp_path: Path, fake_nav: FakeNavigat
         )
         assert first.status_code == 201, first.text
         job_id = first.json()["job_id"]
-        before = api.client.get("/api/jobs").json()["items"]
         second = api.client.post(
             "/api/datasets/creation-writes", json={"preview_job_id": identifier}
         )
-        assert second.status_code == 409, second.text
-        diagnostics = second.json()["diagnostics"]
-        assert diagnostics[0]["rule"] == "NAV_CREATE_QUEUE_CONFIRMATION"
-        assert any(
-            item["value"] == job_id for diagnostic in diagnostics for item in diagnostic["objects"]
-        )
-        assert len(api.client.get("/api/jobs").json()["items"]) == len(before)
+        assert second.status_code == 201 and second.json()["job_id"] != job_id
         ack = api.client.post(
             "/api/datasets/creation-writes",
             json={"preview_job_id": identifier, "acknowledged_queue_job_ids": [job_id]},
         )
-        assert ack.status_code == 201 and ack.json()["job_id"] != job_id
-        again = api.client.post(
-            "/api/datasets/creation-writes",
-            json={"preview_job_id": identifier, "acknowledged_queue_job_ids": [job_id]},
-        )
-        assert again.status_code == 409
+        assert ack.status_code == 201
 
 
 def test_queue_resolves_plan_dataset_ids(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证契约：契约：nav_write_apply 参数只有预览编号时仍通过保存计划找同编号；排除只读预览、其他数据集和非排队作业。"""
+    """验证契约：同数据集与不同数据集的连续写导航提交均可直接 201 排队，取消后排队列表清空。"""
     from tests.navwrite.creation_support import creation_api_case, preview_job
     from tests.navwrite.navwrite_support import dataset_id_of
 
@@ -275,12 +264,10 @@ def test_queue_resolves_plan_dataset_ids(tmp_path: Path, fake_nav: FakeNavigatio
         queued = api.client.post(
             "/api/datasets/creation-writes", json={"preview_job_id": first}
         ).json()["job_id"]
-        assert (
-            api.client.post(
-                "/api/datasets/creation-writes", json={"preview_job_id": second}
-            ).status_code
-            == 409
+        second_resp = api.client.post(
+            "/api/datasets/creation-writes", json={"preview_job_id": second}
         )
+        assert second_resp.status_code == 201
         other = preview_job(
             api, deps, fake_nav, dataset_id=dataset_id_of(fake_nav, "agibot_world_alpha")
         )
@@ -291,6 +278,7 @@ def test_queue_resolves_plan_dataset_ids(tmp_path: Path, fake_nav: FakeNavigatio
             == 201
         )
         api.client.post(f"/api/jobs/{queued}/cancel")
+        api.client.post(f"/api/jobs/{second_resp.json()['job_id']}/cancel")
         view = api.client.get(f"/api/datasets/creation-previews/{second}").json()
         assert view["queued_jobs"] == []
 

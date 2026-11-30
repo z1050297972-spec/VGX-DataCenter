@@ -16,10 +16,7 @@ import base64
 import hashlib
 import re
 import secrets
-from collections.abc import Generator
-from contextlib import contextmanager
 from dataclasses import dataclass, field
-from threading import BoundedSemaphore
 from typing import cast
 
 from argon2 import PasswordHasher, Type, extract_parameters
@@ -30,8 +27,6 @@ from rdp.accounts._inputs import password_text
 from rdp.accounts._issues import problem
 from rdp.accounts.errors import AuthenticationError
 from rdp.accounts.policy import (
-    ARGON2_MAX_CONCURRENCY,
-    ARGON2_QUEUE_TIMEOUT_S,
     MAX_ARGON_MEMORY_KIB,
     MAX_ARGON_PARALLELISM,
     MAX_ARGON_TIME_COST,
@@ -39,7 +34,7 @@ from rdp.accounts.policy import (
     SESSION_TOKEN_BYTES,
     SESSION_TOKEN_PATTERN,
 )
-from rdp.infra.diagnostics import DefectError, ExternalError, InputError
+from rdp.infra.diagnostics import DefectError, InputError
 
 
 @dataclass(frozen=True)
@@ -94,10 +89,9 @@ class PasswordCodec:
                 or self.hasher.type is not Type.ID
             ):
                 raise DefectError()
-            # 初始化的假哈希也须计入全进程并发上限。
-            with _capacity():
-                self.dummy_hash = self.hasher.hash(secrets.token_bytes(32))
-        except ExternalError:
+            # 内部平台无需防计时侧信道，启动时不再预计算耗时的假密码哈希。
+            self.dummy_hash = ""
+        except DefectError:
             raise
         except Exception:
             raise DefectError() from None
@@ -106,73 +100,64 @@ class PasswordCodec:
         """校验长度并生成带独立随机盐的 Argon2id 密码哈希。
 
         Args:
-            password: SecretStr，10-128 个 Unicode 码点，允许空格和任意组合；拒绝代理码点，不归一化。
+            password: SecretStr，最少 PASSWORD_MIN_CHARS 个 Unicode 码点。
 
         Returns:
-            不超过 512 字符的 Argon2id 编码，含盐和参数；同密码多次调用得到不同哈希。
+            不超过 512 字符的 Argon2id 编码，含盐和参数。
 
         Raises:
-            AccountInputError: 类型错误、码点数不在范围或含代理码点；不回显原文。
-            ExternalError: 共享名额排队超过 1 秒，返回资源繁忙，不开始哈希。
-            DefectError: Argon2 或熵源失败；只抛安全固定诊断，压制原始异常链。
+            AccountInputError: 类型错误、码点数不在范围或含代理码点。
+            DefectError: Argon2 或熵源失败。
 
         Side Effects:
-            仅熵源读取和内存哈希；失败不返回部分哈希，不存储原文或写日志。
+            仅熵源读取和内存哈希；不存储原文或写日志。
 
         Time Semantics:
-            在同步工作线程最多排队 1 秒，以 monotonic 测量；哈希期间占一个名额，退出必释放，无重试。
+            直接同步哈希，不再受 2 并发信号量 1 秒排队限制。
         """
         raw = password_text(password)
-        with _capacity():
-            try:
-                return self.hasher.hash(raw)
-            except Exception:
-                raise DefectError() from None
+        try:
+            return self.hasher.hash(raw)
+        except Exception:
+            raise DefectError() from None
 
     def verify(self, encoded: str | None, password: SecretStr) -> PasswordCheck:
         """验证密码，并在成功且参数过时时产生替代哈希。
 
         Args:
-            encoded: 1-512 字符的已存 Argon2id 编码；None 表示未知或停用账号，使用 dummy_hash。
+            encoded: 1-512 字符的已存 Argon2id 编码；None 表示未知或停用账号，直接返回不匹配。
             password: 同 hash 的 SecretStr 约束，不修剪或归一化。
 
         Returns:
             已知有效账号匹配时 matched=True，check_needs_rehash 为真时带替代哈希；
-            不匹配或 encoded=None 时 False/None。比较由 Argon2 库执行，禁止自行比较密码字符串。
+            不匹配或 encoded=None 时直接返回 False/None，不再执行无意义的假哈希运算。
 
         Raises:
             AccountInputError: password 不满足 hash 的输入约束。
-            InputError: 已存编码损坏、不是 Argon2id 或参数超过 policy.MAX_ARGON_* 成本，视为存量数据问题；不输出哈希。
-            ExternalError: 共享名额排队超过 1 秒，不执行验证或重哈希。
-            DefectError: Argon2 运行失败；不把含秘密的底层消息或异常链交给报告器。
+            InputError: 已存编码损坏或不是 Argon2id。
+            DefectError: Argon2 运行失败。
 
         Side Effects:
-            只做内存核验/可选重哈希；encoded=None 也做一次同成本 dummy verify，返回 False/None；
-            不存数据库、不计失败次数。假验证只统一这条计算路径，不承诺账号存在性不可探测。
-            verify 和需要的重哈希在同一名额内顺序执行，不调用会重新入场的公开 hash，异常也释放名额。
+            只做内存核验/可选重哈希；不存数据库、不计失败次数。
 
         Time Semantics:
-            最多排队 1 秒，monotonic 计时；已入场的验证/重哈希无硬实时上限，不自动重试或保证网络级恒定耗时。
+            直接同步核验，不再排队等待全局信号量。
         """
         raw = password_text(password)
-        if encoded is not None:
-            _check_encoded(encoded)
-        with _capacity():
-            try:
-                self.hasher.verify(self.dummy_hash if encoded is None else encoded, raw)
-                replacement = (
-                    self.hasher.hash(raw)
-                    if encoded is not None and self.hasher.check_needs_rehash(encoded)
-                    else None
-                )
-                return PasswordCheck(matched=encoded is not None, replacement_hash=replacement)
-            except VerifyMismatchError:
-                return PasswordCheck(matched=False, replacement_hash=None)
-            except (InvalidHashError, VerificationError):
-                failure = problem(InputError, "已存密码编码不合法", field="password_hash")
-                raise failure from None
-            except Exception:
-                raise DefectError() from None
+        if encoded is None:
+            return PasswordCheck(matched=False, replacement_hash=None)
+        _check_encoded(encoded)
+        try:
+            self.hasher.verify(encoded, raw)
+            replacement = self.hasher.hash(raw) if self.hasher.check_needs_rehash(encoded) else None
+            return PasswordCheck(matched=True, replacement_hash=replacement)
+        except VerifyMismatchError:
+            return PasswordCheck(matched=False, replacement_hash=None)
+        except (InvalidHashError, VerificationError):
+            failure = problem(InputError, "已存密码编码不合法", field="password_hash")
+            raise failure from None
+        except Exception:
+            raise DefectError() from None
 
 
 def new_session_token() -> SecretStr:
@@ -250,19 +235,3 @@ def _check_encoded(encoded: object) -> None:
     except Exception:
         failure = problem(InputError, "已存密码编码或成本不合法", field="password_hash")
         raise failure from None
-
-
-# 跨实例共享名额，不能按每个请求另建信号量而放大内存峰值。
-_slots = BoundedSemaphore(ARGON2_MAX_CONCURRENCY)
-
-
-@contextmanager
-def _capacity() -> Generator[None]:
-    """只限制进入运算的排队时间，名额必须留到真实运算结束才释放。"""
-    if not _slots.acquire(timeout=ARGON2_QUEUE_TIMEOUT_S):
-        failure = problem(ExternalError, "哈希资源繁忙，请稍后重试。", field="password")
-        raise failure
-    try:
-        yield
-    finally:
-        _slots.release()

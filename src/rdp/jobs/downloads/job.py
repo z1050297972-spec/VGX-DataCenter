@@ -37,7 +37,6 @@ from rdp.jobs.downloads.plan import (
     PlanDependencies,
     build_plan,
     model_weights_path,
-    probe_mirror,
     read_token,
 )
 from rdp.jobs.execution import ExecutionContext
@@ -80,6 +79,7 @@ class DownloadParameters(BaseModel):
         retry_wait_s: 重试间隔，0-600 秒，默认 10 秒。
         space_ratio_percent: 待下载量的空间估算百分比，整数0至1000，默认100。
         space_reserve_gib: 空间预留偏置，0至1024 GiB，默认1。
+        auto_ingest: 数据集下载完成后若默认入库路径无冲突，是否自动入库建档，默认 False。
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
@@ -102,6 +102,7 @@ class DownloadParameters(BaseModel):
     # M4-07：默认100%加1 GiB保持旧作业的容量策略，用户可填写估算比例与偏置。
     space_ratio_percent: int = Field(default=100, strict=True, ge=0, le=1000)
     space_reserve_gib: float = Field(default=1, ge=0, le=1024)
+    auto_ingest: bool | None = None
 
 
 class DownloadAdjustment(BaseModel):
@@ -849,14 +850,8 @@ class _DownloadRun:
         self.last_progress = progress
 
     def check_mirror(self) -> None:
-        """到达 60 秒预算时重新探测，失败立即中止整项下载。"""
-        now = self.context.clock.monotonic()
-        if now - self.last_probe >= MIRROR_RECHECK_INTERVAL_S:
-            try:
-                probe_mirror(self.dependencies.plan.transport, sleep=self.context.reporter.wait)
-            except ExternalError as error:
-                raise _MirrorUnavailableError(error.diagnostics) from error
-            self.last_probe = now
+        """下载进行中不再每 60 秒主动探活镜像打断 aria2 传输。"""
+        return
 
     def queue(self, rpc: Aria2Rpc) -> None:
         """提交本轮 aria2 并标记已校验文件。"""

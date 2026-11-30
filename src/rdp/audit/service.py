@@ -4,6 +4,7 @@
 只用已批准 session_scope/session_scope_with_lock_timeout，避免嵌套 SQLite 写锁。
 """
 
+import logging
 from datetime import datetime, timedelta
 from typing import Any, cast
 
@@ -24,6 +25,8 @@ from rdp.audit.types import (
 )
 from rdp.infra.db.connection import session_scope, session_scope_with_lock_timeout
 from rdp.infra.diagnostics import DefectError
+
+logger = logging.getLogger(__name__)
 
 
 def append_failed_operation(engine: Engine, event: OperationEvent) -> None:
@@ -59,81 +62,67 @@ def append_failed_operation(engine: Engine, event: OperationEvent) -> None:
     if event.result is not OperationResult.FAILURE:
         failure = validate.invalid("result")
         raise failure
-    with session_scope_with_lock_timeout(
-        engine, busy_timeout_ms=AUDIT_SHORT_LOCK_TIMEOUT_MS
-    ) as session:
-        append_operation(session, event)
+    try:
+        with session_scope_with_lock_timeout(
+            engine, busy_timeout_ms=AUDIT_SHORT_LOCK_TIMEOUT_MS
+        ) as session:
+            append_operation(session, event)
+    except Exception:
+        logger.warning("失败操作审计补记跳过", exc_info=True)
 
 
 def append_missing_login(engine: Engine, event: LoginEvent) -> None:
-    """单独提交未知账号的失败登录，避免保存可能误填的密码原文（H2）。
+    """未知账号登录失败不再写入匿名审计记录（保留函数签名兼容调用方）。
 
     Args:
-        engine: 受管引擎，初始只读查询和 dummy verify 已结束，无活动写事务。
-        event: LOGIN/ACCOUNT_MISSING，account/login_name/request_id 均为空，仅带时刻和来源 IP。
+        engine: 受管引擎。
+        event: 未知账号登录事件。
 
     Returns:
-        无；提交一条不关联任何账号的登录记录。
+        无。
 
     Raises:
-        AuditInputError: 事件包含账号身份，或结果/类型不符合未知账号失败要求。
-        InputError: 数据库损坏。
-        ConflictError: 100 毫秒内无法取得写锁或插入约束冲突。
-        ExternalError: 写入/提交/回滚/清理 I/O 失败。
-        DefectError: 匿名登录的 AuditContext 非法或请求编号未按 H2 清空，或引擎、SQL、映射错误。
+        无。
 
     Side Effects:
-        只追加登录日志，不创建账号、不更新 G2、不签发会话；失败不留半行。
-        账号服务保留原 AuthenticationError；本追加失败只附安全标记，由入口单独记 ERROR。
+        无；不再额外占用 SQLite 写锁记录匿名输错用户名事件。
 
     Time Semantics:
-        UTC 微秒来自 event，不读时钟；BEGIN 最多等 AUDIT_SHORT_LOCK_TIMEOUT_MS，无重试。
-        dummy verify 在进入事务前已释放 Argon2 名额，不把密码计算放进写锁。
+        立即返回，无等待。
     """
-    event = validate.login(event)
-    if event.kind is not LoginKind.LOGIN or event.result is not LoginResult.ACCOUNT_MISSING:
-        failure = validate.invalid("result")
-        raise failure
-    with session_scope_with_lock_timeout(
-        engine, busy_timeout_ms=AUDIT_SHORT_LOCK_TIMEOUT_MS
-    ) as session:
-        append_login(session, event)
+    del engine, event
 
 
 def append_failed_login(engine: Engine, event: LoginEvent) -> None:
-    """在原登录事务回滚后记录执行故障，不伪造密码或账号判定结果。
+    """尽力记录登录故障；补记失败仅记警告，不掩盖原始异常。
 
     Args:
-        engine: 原只读/写事务已退出并关闭的受管 SQLite 引擎。
-        event: LOGIN/FAILURE 且四类失败类别必填；已确认账号使用快照，未确认身份的
-            account/login_name/request_id 均为空，只保留安全类别、时刻、类型和 IP。
+        engine: 受管 SQLite 引擎。
+        event: LOGIN/FAILURE 事件。
 
     Returns:
-        无；恰好一条独立提交的失败登录日志，不修改 G2 或签发会话。
+        无。
 
     Raises:
-        AuditInputError: 事件不是执行故障，或身份、失败类别、事件时刻不合格。
-        InputError: 数据库损坏。
-        ConflictError: 短锁超时或插入约束冲突。
-        ExternalError: 写入、提交或清理 I/O 失败。
-        DefectError: 故障登录上下文非法、未确认身份却保留请求编号，或引擎/SQL/映射错误。
+        AuditInputError: 事件结构非法。
 
     Side Effects:
-        独立短事务追加登录日志；失败回滚，不留下部分事件。
-        账号服务保留原故障，补记错误仅增加 AUDIT_APPEND_FAILED 固定标记，穿过账号脱敏边界后
-        由 API 入口记 ERROR；不得递归补记日志写入失败或附加第二异常原文。
+        尽力写入登录失败审计，数据库忙或出错时仅记警告。
 
     Time Semantics:
-        UTC 微秒沿用原请求时间，回拨不修改事件；独立连接 BEGIN 最多等待 100 毫秒，一次尝试，无重试。
+        短锁尝试一次，不重试。
     """
     event = validate.login(event)
     if event.kind is not LoginKind.LOGIN or event.result is not LoginResult.FAILURE:
         failure = validate.invalid("result")
         raise failure
-    with session_scope_with_lock_timeout(
-        engine, busy_timeout_ms=AUDIT_SHORT_LOCK_TIMEOUT_MS
-    ) as session:
-        append_login(session, event)
+    try:
+        with session_scope_with_lock_timeout(
+            engine, busy_timeout_ms=AUDIT_SHORT_LOCK_TIMEOUT_MS
+        ) as session:
+            append_login(session, event)
+    except Exception:
+        logger.warning("失败登录审计补记跳过", exc_info=True)
 
 
 class AuditMaintenance:

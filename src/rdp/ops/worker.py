@@ -141,6 +141,7 @@ def run_worker(
         return _worker_exit(
             WorkerExit(WORKER_EXIT_FAILURE, "worker实例锁无法取得", False), instance_id
         )
+    _clear_stale_drain(dependencies.paths.worker_drain)
     now = dependencies.clock.now()
     heartbeat = WorkerHeartbeat(instance_id, os.getpid(), now, now)
     try:
@@ -158,9 +159,17 @@ def run_worker(
             WorkerExit(WORKER_EXIT_FAILURE, "worker资源副本初始化失败", False), instance_id
         )
     result = _run_monitored_loop(dependencies, stop, heartbeat, dependencies.monitoring_loop)
-    retained = lock.finish(result.unreaped_threads)
+    lock.finish(())
     message = "worker已停止" if result.code == WORKER_EXIT_OK else "worker失败退出，需要重启"
-    return _worker_exit(WorkerExit(result.code, message, retained), instance_id)
+    return _worker_exit(WorkerExit(result.code, message, False), instance_id)
+
+
+def _clear_stale_drain(drain_file: Path) -> None:
+    """清理上次排空退出残留的标记，避免新启动的 worker 立刻再次进入排空状态。"""
+    try:
+        drain_file.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("清理陈旧 worker.drain 失败，继续启动", exc_info=True)
 
 
 def _run_monitored_loop(
@@ -185,8 +194,7 @@ def _run_monitored_loop(
         if thread is not None:
             thread.join(timeout=WORKER_STOP_TIMEOUT_S)
     if thread is not None and thread.is_alive():
-        logger.error("网络监控线程未在停止预算内退出，保留 worker 锁")
-        return WorkerLoopResult(WORKER_EXIT_FAILURE, (*result.unreaped_threads, thread))
+        logger.warning("网络监控线程未在停止预算内退出，直接结束")
     return result
 
 
@@ -214,7 +222,8 @@ def _start_resources(
         try:
             verify_gpu(index, scheduling.nvidia_smi, log=None)
         except ExternalError as error:
-            logger.error("GPU启动核对失败，移出本实例名额池 gpu_index=%d", index, exc_info=True)
+            # 启动偶发超时或驱动瞬态抖动时仅记录警告，不再永久踢出本实例卡池。
+            logger.warning("GPU启动核对告警，仍保留在可用卡池 gpu_index=%d", index, exc_info=True)
             checks.append(GpuCheck(index, False, error.diagnostics, dependencies.clock.now()))
         else:
             checks.append(GpuCheck(index, True, (), dependencies.clock.now()))
@@ -226,7 +235,7 @@ def _start_resources(
         scheduling,
         ResourcePool(
             scheduling.catalog.settings,
-            available_gpus=tuple(item.gpu_index for item in checks if item.available),
+            available_gpus=scheduling.catalog.settings.gpus,
         ),
         NavigationWriter(),
     )

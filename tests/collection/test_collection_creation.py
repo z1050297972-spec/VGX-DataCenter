@@ -95,24 +95,10 @@ def _check_scan_and_size(
     panel = api.client.get("/api/datasets/panel", params={"dataset_id": identifier}).json()
     assert all(item["severity"] != "action_required" for item in panel["findings"])
 
-    # 写入流程已排队大小统计；运行实际作业，空链接的总和必须发布为 0。
+    # 0 条链接的计划任务不再自动排队大小统计；手动触发时仍能发布 0 字节统计。
     jobs = api.client.get("/api/jobs").json()["items"]
-    sizing = next(
-        item for item in jobs if item["type_name"] == "dataset_sizing" and item["state"] == "queued"
-    )
-    sized = run_queued(api, deps, sizing["job_id"])
-    assert sized.summary is not None and not sized.summary.aborted
-    detail = api.client.get("/api/datasets/detail", params={"entry_path": "按任务/计划采集"}).json()
-    assert detail["dataset_size"]["display_bytes"] == 0
-    # 先完成自动大小回写，随后建链的队列确认只涉及本次新链接。
-    jobs = api.client.get("/api/jobs").json()["items"]
-    sync = next(item for item in jobs if item["type_name"] == "nav_size_sync")
-    synced = run_queued(api, deps, sync["job_id"])
-    assert synced.summary is not None and not synced.summary.aborted
-    assert (
-        "0 B"
-        in json.loads((canonical / "数据集信息.json").read_bytes())["fields"][3]["value_markdown"]
-    )
+    assert all(item["type_name"] != "dataset_sizing" for item in jobs)
+    assert (canonical / "数据集信息.json").is_file()
 
 
 def _check_first_link(

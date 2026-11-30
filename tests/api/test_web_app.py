@@ -303,18 +303,22 @@ def test_response_request_id(tmp_path: Path) -> None:
 
 
 def test_client_request_id_ignored(tmp_path: Path) -> None:
-    """验证工单 03 契约：RequestIdMiddleware：客户端合法、非法或重复 X-Request-ID 均忽略，响应使用服务端新编号。"""
+    """验证 RequestIdMiddleware：客户端传入合法 X-Request-ID 时沿用，非法或重复时生成服务端新编号。"""
     app = create_app(None, database=None)
+    with TestClient(app) as client:
+        valid = cast(Client, client).get(
+            "/api/health", headers={"X-Request-ID": "123456789abc4def8123456789abcdef"}
+        )
+    assert valid.headers["X-Request-ID"] == "123456789abc4def8123456789abcdef"
     for headers in (
-        {"X-Request-ID": "bad"},
-        {"X-Request-ID": "123456789abc4def8123456789abcdef"},
+        {"X-Request-ID": "bad\nline"},
         [("X-Request-ID", "first"), ("X-Request-ID", "second")],
     ):
         with TestClient(app) as client:
             response = cast(Client, client).get("/api/health", headers=headers)
         value = response.headers["X-Request-ID"]
         assert UUID(value).version == 4
-        assert value not in ("bad", "123456789abc4def8123456789abcdef", "first", "second")
+        assert value not in ("bad\nline", "first", "second")
 
 
 def test_response_and_log_id_match(tmp_path: Path) -> None:

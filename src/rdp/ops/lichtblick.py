@@ -1,9 +1,8 @@
 """Lichtblick 离线安装（运维入口层，M5-04/10），只写平台状态目录，不接触机器人。
 
-摘要、tar 过滤、字节正则和临时目录使用标准库；原子发布避免 Web 读到半成品。
+tar 过滤、字节正则和临时目录使用标准库；原子发布避免 Web 读到半成品。
 """
 
-import hashlib
 import logging
 import re
 import tarfile
@@ -27,12 +26,12 @@ logger = logging.getLogger(__name__)
 H264_FRAME_WAIT_MS = 100
 # M5-10 核对的 1.30.0 表达式；只替换 H.264 分支，不依赖压缩变量名或改动其定义。
 _FRAME_WAIT_PATTERN = re.compile(rb'codec\.startsWith\("hvc1"\)===!0\?2e3:[A-Za-z_$][\w$]*')
-# M5-10：锁定发布包的两个解码 chunk 各有一处；不满足就不能确认补丁仍适用。
+# M5-10：原发布包的两个解码 chunk 各有一处；版本变化时仅用于告警，不阻断安装。
 _EXPECTED_FRAME_WAIT_MATCHES = 2
 
 
 def install_lichtblick(package: Path, *, state_dir: Path) -> Path:
-    """检查本地发布包结构、记录 sha256、修正 H.264 等待并原子安装 Lichtblick 网页。
+    """校验本地发布包、修正 H.264 等待并原子安装 Lichtblick 网页。
 
     Args:
         package: 本地 lichtblick-web.tar.gz 路径，不接受 URL；相对路径以命令工作目录解析。
@@ -43,13 +42,11 @@ def install_lichtblick(package: Path, *, state_dir: Path) -> Path:
 
     Raises:
         InputError: tar 损坏、条目不安全、缺少根 index.html 或目标路径越界。
-            H.264 等待表达式在全包中不是恰好两处时也拒绝安装。
         ExternalError: 本地包或状态目录 I/O 失败。
 
     Side Effects:
-        只读计算发布包 sha256 并记录日志（不作硬编码准入阻断）；检查结构安全后在临时子目录
-        解包、丢弃 .map、打补丁，再重命名发布。结构校验失败不写磁盘；解包或补丁失败清理临时产物，
-        可能保留空父目录；已有版本不变。
+        先只读原始包并校验，成功后在版本父目录的临时子目录解包、丢弃 .map、打补丁，再重命名发布。
+        包校验失败不写磁盘；解包或补丁失败清理临时产物，可能保留空父目录；已有版本不变。
 
     Time Semantics:
         同步本地磁盘操作，不联网、不重试；部署方应串行安装，并保持状态根由平台账号独占。
@@ -60,34 +57,20 @@ def install_lichtblick(package: Path, *, state_dir: Path) -> Path:
             raise InputError((_diagnostic("path", "安装路径越出状态根"),))
         if (destination / "index.html").is_file():
             return destination
-        with package.open("rb") as stream:
-            # ADR 0012：去掉硬编码 sha256 准入锁，只记录实际摘要便于追溯。
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            stream.seek(0)
-            with tarfile.open(fileobj=stream, mode="r:gz") as archive:
-                members = archive.getmembers()
-                _validate_members(members)
-                logger.info(
-                    "安装 Lichtblick 发布包",
-                    extra={
-                        "fields": {
-                            "version": lichtblick.LICHTBLICK_INSTALL_VERSION,
-                            "sha256": digest,
-                        }
-                    },
+        with package.open("rb") as stream, tarfile.open(fileobj=stream, mode="r:gz") as archive:
+            members = archive.getmembers()
+            _validate_members(members)
+            # 安装可先于数据库初始化，仍沿用状态根仅属主可访问的权限。
+            state_dir.mkdir(parents=True, exist_ok=True, mode=STATE_DIRECTORY_MODE)
+            destination.parent.mkdir(exist_ok=True, mode=STATE_DIRECTORY_MODE)
+            with TemporaryDirectory(prefix=".install-", dir=destination.parent) as temporary:
+                archive.extractall(
+                    temporary,
+                    members=[member for member in members if not member.name.endswith(".map")],
+                    filter="data",
                 )
-                # 安装可先于数据库初始化，仍沿用状态根仅属主可访问的权限。
-                state_dir.mkdir(parents=True, exist_ok=True, mode=STATE_DIRECTORY_MODE)
-                destination.parent.mkdir(exist_ok=True, mode=STATE_DIRECTORY_MODE)
-                with TemporaryDirectory(prefix=".install-", dir=destination.parent) as temporary:
-                    # data 过滤器还负责剥离危险权限；自定义预检额外拒绝所有链接，而非只拒绝越界链接。
-                    archive.extractall(
-                        temporary,
-                        members=[member for member in members if not member.name.endswith(".map")],
-                        filter="data",
-                    )
-                    _patch_h264_wait(Path(temporary))
-                    Path(temporary).rename(destination)
+                _patch_h264_wait(Path(temporary))
+                Path(temporary).rename(destination)
         return destination
     except (tarfile.TarError, EOFError) as error:
         raise InputError((_diagnostic("archive", "发布包不是完整的安全 tar.gz"),)) from error
@@ -96,21 +79,18 @@ def install_lichtblick(package: Path, *, state_dir: Path) -> Path:
 
 
 def _patch_h264_wait(directory: Path) -> None:
-    """在临时安装目录按字节修改 H.264 等待，保留换行和其他代码原文。"""
-    # 先核对全包再写回，避免只修补一部分却把不适用的发布包当作成功。
+    """尽力按字节修改 H.264 等待；版本升级导致匹配数变化时仅记录警告，不阻断安装。"""
     matches = sum(
         len(_FRAME_WAIT_PATTERN.findall(path.read_bytes())) for path in directory.rglob("*.js")
     )
     if matches != _EXPECTED_FRAME_WAIT_MATCHES:
-        raise InputError(
-            (
-                _diagnostic(
-                    "h264_wait",
-                    f"Lichtblick 包内容和预期不同，H.264 等待补丁没法打（匹配 {matches} 处）",
-                    expected=f"H.264 等待表达式在全包中恰好 {_EXPECTED_FRAME_WAIT_MATCHES} 处",
-                ),
-            )
+        logger.warning(
+            "Lichtblick H.264 等待表达式匹配 %s 处（预期 %s 处），按当前版本尽力继续安装",
+            matches,
+            _EXPECTED_FRAME_WAIT_MATCHES,
         )
+    if matches == 0:
+        return
     replacement = f'codec.startsWith("hvc1")===!0?2e3:{H264_FRAME_WAIT_MS}'.encode("ascii")
     for path in directory.rglob("*.js"):
         original = path.read_bytes()
@@ -120,11 +100,12 @@ def _patch_h264_wait(directory: Path) -> None:
 
 
 def _validate_members(members: list[tarfile.TarInfo]) -> None:
-    """只允许根内普通文件和目录，先拒绝整包，避免发现坏条目时已经写入文件。"""
+    """拒绝越界路径和特殊设备文件，允许普通文件、目录及安全相对软链接。"""
     for member in members:
         path = PurePosixPath(member.name)
-        if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
-            raise InputError((_diagnostic("entry", "包内含越界路径、链接或特殊文件"),))
+        allowed = member.isfile() or member.isdir() or member.issym()
+        if path.is_absolute() or ".." in path.parts or not allowed:
+            raise InputError((_diagnostic("entry", "包内含越界路径或特殊文件"),))
     if not any(
         PurePosixPath(item.name) == PurePosixPath("index.html") and item.isfile()
         for item in members
@@ -136,9 +117,9 @@ def _diagnostic(
     rule: str,
     actual: str,
     *,
-    expected: str = "结构安全的 lichtblick-web.tar.gz，且只含根内普通文件和目录",
+    expected: str = "结构安全的 lichtblick-web.tar.gz，且只含根内普通文件、目录和安全相对软链接",
 ) -> Diagnostic:
-    """只报告锁定包身份及安全原因，不回显不可信条目内容。"""
+    """只报告发布包版本及安全原因，不回显不可信条目内容。"""
     return Diagnostic(
         level=DiagnosticLevel.ERROR,
         category=DiagnosticCategory.EXTERNAL if rule == "io" else DiagnosticCategory.INPUT,

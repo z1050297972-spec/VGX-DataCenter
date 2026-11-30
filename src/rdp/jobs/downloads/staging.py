@@ -250,6 +250,70 @@ def _scan_root(root: StorageRootConfig, abandoned: Event) -> list[StagingEntry]:
             os.close(fd)
 
 
+def scan_live_staging(
+    engine: Engine, roots: tuple[StorageRootConfig, ...], now: datetime
+) -> StagingSnapshot:
+    """Web 侧直接同步列出可写存储根的下载暂存目录，不再必须排队等异步扫描作业。
+
+    Args:
+        engine: 受管数据库引擎，用于标记活跃下载作业占用状态。
+        roots: 已登记存储根列表。
+        now: 当前请求 UTC 时刻。
+
+    Returns:
+        实时 StagingSnapshot 快照。
+
+    Raises:
+        无；不可访问的存储根按空跳过。
+
+    Side Effects:
+        只读扫描可写存储根下的暂存/下载目录，不修改任何文件。
+
+    Time Semantics:
+        同步返回当前目录快照。
+    """
+    abandoned = Event()
+    entries: list[StagingEntry] = []
+    for root in roots:
+        if not root.writable or not root.path.is_dir():
+            continue
+        try:
+            entries.extend(_scan_root(root, abandoned))
+        except OSError:
+            continue
+    with session_scope(engine, read_only=True) as session:
+        active_keys = _active_download_keys(session)
+    marked = tuple(
+        item.model_copy(
+            update={"in_use": (item.storage_root, item.repo_type, item.repo_id) in active_keys}
+        )
+        for item in entries
+    )
+    return StagingSnapshot(created_at=now, items=marked)
+
+
+def _active_download_keys(session: object) -> set[tuple[str, str, str]]:
+    """查询当前处于排队、运行或取消中的下载仓库标识。"""
+    from sqlalchemy.orm import Session
+
+    if not isinstance(session, Session):
+        return set()
+    rows = session.scalars(
+        select(JobRow).where(
+            JobRow.type_name == "download",
+            JobRow.state.in_(("queued", "running", "cancelling")),
+        )
+    )
+    return {
+        (
+            str(row.parameters.get("storage_root", "")),
+            str(row.parameters.get("repo_type", "")),
+            str(row.parameters.get("repo_id", "")),
+        )
+        for row in rows
+    }
+
+
 def _save(engine: Engine, job_id: int, now: datetime, entries: list[StagingEntry]) -> None:
     """发布事务同时观察活动下载；不以静态扫描结果作为未来删除的许可。"""
     with session_scope(engine) as session:

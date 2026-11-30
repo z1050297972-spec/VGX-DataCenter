@@ -12,22 +12,10 @@ from rdp.accounts import _sessions as sessions
 from rdp.accounts.models import AccountRow
 from rdp.accounts.security import PasswordCheck, PasswordCodec
 from rdp.accounts.types import AccountStatus, ActorRef, Credentials, SessionGrant
-from rdp.audit.policy import (
-    AUDIT_APPEND_FAILED,
-    AUDIT_SHORT_LOCK_TIMEOUT_MS,
-    LOGIN_AUDIT_APPEND_FAILED,
-)
 from rdp.audit.records import append_login
-from rdp.audit.service import append_failed_login, append_missing_login
 from rdp.audit.types import AuditContext, LoginEvent, LoginKind, LoginResult
-from rdp.infra.db.connection import session_scope, session_scope_with_lock_timeout
-from rdp.infra.diagnostics import (
-    ConflictError,
-    DefectError,
-    DiagnosticCategory,
-    ExternalError,
-    InputError,
-)
+from rdp.infra.db.connection import session_scope
+from rdp.infra.diagnostics import DefectError, DiagnosticCategory, InputError
 
 
 @dataclass
@@ -71,51 +59,15 @@ def event(
 
 @contextmanager
 def attempt(engine: Engine, now: datetime, audit: AuditContext) -> Generator[LoginAttempt]:
-    """执行故障在原事务退出后补记；补记自身失败只标记原错误，不递归或替换类别。"""
-    state = LoginAttempt(now, audit)
-    try:
-        yield state
-    except Exception as error:
-        if not state.recorded:
-            try:
-                if state.known_missing:
-                    append_missing_login(engine, event(state, None, LoginResult.ACCOUNT_MISSING))
-                else:
-                    category = (
-                        error.category
-                        if isinstance(
-                            error, (InputError, ConflictError, ExternalError, DefectError)
-                        )
-                        else DiagnosticCategory.DEFECT
-                    )
-                    append_failed_login(
-                        engine, event(state, state.row, LoginResult.FAILURE, category=category)
-                    )
-            except Exception:
-                error.add_note(AUDIT_APPEND_FAILED)
-                error.add_note(LOGIN_AUDIT_APPEND_FAILED)
-        raise
+    """记录本次登录状态；执行故障直接向上传播，不再额外开短锁事务补记匿名失败日志。"""
+    del engine
+    yield LoginAttempt(now, audit)
 
 
 def reject(engine: Engine, state: LoginAttempt, failure: InputError, result: LoginResult) -> None:
-    """保持原登录拒绝；短事务只重读原编号，删除或同名重建按匿名记录处理。"""
+    """直接抛出认证拒绝；不再为未知账号或停用账号单开短锁事务写匿名失败登录日志。"""
+    del engine, result
     state.recorded = True
-    try:
-        if state.row is None:
-            append_missing_login(engine, event(state, None, LoginResult.ACCOUNT_MISSING))
-        else:
-            with session_scope_with_lock_timeout(
-                engine, busy_timeout_ms=AUDIT_SHORT_LOCK_TIMEOUT_MS
-            ) as session:
-                row = session.get(AccountRow, state.row.account_id)
-                append_login(
-                    session,
-                    event(state, row, LoginResult.ACCOUNT_MISSING if row is None else result),
-                    waiting_until=None if row is None else row.blocked_until,
-                )
-    except Exception:
-        failure.add_note(AUDIT_APPEND_FAILED)
-        failure.add_note(LOGIN_AUDIT_APPEND_FAILED)
     raise failure
 
 
@@ -170,13 +122,9 @@ def login(
             )
         state.known_missing = state.row is None
         if state.row is None or state.row.status != AccountStatus.ENABLED.value:
-            passwords.verify(None, credentials.password)
             reject(engine, state, sessions.authentication_error(), LoginResult.DISABLED)
         if state.row is None:
             raise DefectError()
-        waiting = sessions.wait_error(state.row, now)
-        if waiting is not None:
-            reject(engine, state, waiting, LoginResult.WAITING)
         checked = passwords.verify(state.row.password_hash, credentials.password)
         result, failure = apply(engine, state, checked)
         state.recorded = True

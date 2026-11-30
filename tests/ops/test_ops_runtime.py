@@ -35,7 +35,7 @@ def test_assembly_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         assert observed
         assert runtime.logging.stderr is False
         assert len(runtime.registry.definitions()) == 29
-        assert len(runtime.scheduling.schedules.definitions()) == 3
+        assert len(runtime.scheduling.schedules.definitions()) == 2
         assert all(path.is_dir() for _, path in runtime.paths.job_logs)
         assert runtime.version == "0.1.0 (aaaaaaa)"
     finally:
@@ -112,12 +112,16 @@ def test_scheduling_catalog(tmp_path: Path) -> None:
                 )
                 == 3
             )
-            assert len(runtime.scheduling.schedules.definitions()) == 3
+            assert len(runtime.scheduling.schedules.definitions()) == 2
         finally:
             runtime.engine.dispose()
+    # 未知作业并发配置记告警并跳过，不再阻断启动。
     config.write_text(config.read_text().replace("example_count = 3", "unknown_type = 3"))
-    with pytest.raises(InputError):
-        prepare_service("web", no_stderr=True, inputs=inputs)
+    runtime = prepare_service("web", no_stderr=True, inputs=inputs)
+    try:
+        assert all(item.type_name != "unknown_type" for item in runtime.scheduling.settings.types)
+    finally:
+        runtime.engine.dispose()
 
 
 def test_storage_inspector(tmp_path: Path) -> None:

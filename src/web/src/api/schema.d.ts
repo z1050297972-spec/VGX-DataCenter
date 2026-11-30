@@ -2188,6 +2188,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/batch-cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Batch Cancel Jobs
+         * @description 按编号列表批量取消排队中或运行中作业；单条已终态或不存在只记跳过，不阻断其余作业。
+         *
+         *     Args:
+         *         context: 同源 Origin 已检查的登录账号上下文。
+         *         body: 1 至 200 个规范正整数作业编号文本，重复编号自动去重保序。
+         *
+         *     Returns:
+         *         HTTP 200，返回成功取消的作业记录与跳过明细。
+         *
+         *     Raises:
+         *         JobInputError: 编号列表为空、超限或含非法编号，422。
+         *         AuthenticationError: 会话失效，401。
+         *         PasswordChangeRequiredError: 必须改密，403。
+         *         ExternalError: 数据库事务或审计持久化失败，502。
+         *
+         *     Side Effects:
+         *         逐条调用既有 cancel 事务更新状态并记录操作日志；不发送 OS 信号或删除产物。
+         *
+         *     Time Semantics:
+         *         按提交顺序逐条写入，每条沿用单作业锁等待预算，不重试。
+         */
+        post: operations["batch_cancel_jobs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/download": {
         parameters: {
             query?: never;
@@ -2373,6 +2412,42 @@ export interface paths {
          *         不等待扫描完成；worker 在后续生成快照。
          */
         post: operations["submit_download_staging_scan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/download-staging/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Download Staging Live
+         * @description 直接同步列出已登记可写存储根的下载暂存目录，不再必须排队等异步扫描作业。
+         *
+         *     Args:
+         *         request: 当前请求，读取数据库引擎和已登记存储根列表。
+         *         context: 已认证账号与请求时刻。
+         *
+         *     Returns:
+         *         当前可写根的实时下载暂存目录列表快照。
+         *
+         *     Raises:
+         *         ExternalError: 数据库不可用。
+         *
+         *     Side Effects:
+         *         只读遍历已登记可写存储根下的暂存/下载目录，不修改文件。
+         *
+         *     Time Semantics:
+         *         同步返回当前目录快照。
+         */
+        get: operations["list_download_staging_live"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4378,6 +4453,45 @@ export interface components {
             status?: ("enabled" | "disabled") | null;
         };
         /**
+         * BatchCancelRequest
+         * @description 批量取消作业请求，只接受去重后的正整数作业编号列表。
+         *
+         *     Attributes:
+         *         job_ids: 1 至 200 个规范十进制作业编号文本。
+         */
+        BatchCancelRequest: {
+            /** Job Ids */
+            job_ids: string[];
+        };
+        /**
+         * BatchCancelResponse
+         * @description 批量取消结果：逐条保留实际已转取消与跳过明细，不因单条终态中断整批。
+         *
+         *     Attributes:
+         *         cancelled: 本次成功转为取消或正在取消的作业响应列表。
+         *         skipped: 无需取消或不可取消的作业编号及原因。
+         */
+        BatchCancelResponse: {
+            /** Cancelled */
+            cancelled: components["schemas"]["JobResponse"][];
+            /** Skipped */
+            skipped: components["schemas"]["BatchCancelSkipped"][];
+        };
+        /**
+         * BatchCancelSkipped
+         * @description 批量取消时因已终态、不存在或状态冲突而跳过的单条作业说明。
+         *
+         *     Attributes:
+         *         job_id: 跳过的作业编号文本。
+         *         reason: 面向用户的中文跳过原因。
+         */
+        BatchCancelSkipped: {
+            /** Job Id */
+            job_id: string;
+            /** Reason */
+            reason: string;
+        };
+        /**
          * Capacity
          * @description 本次只读容量观察，所有大小单位均为字节。
          *
@@ -4456,8 +4570,11 @@ export interface components {
          *         model_config: 冻结且拒绝额外字段，错误不回显原输入。
          *         kind: scene 或 tasks，只允许这两个顶层字段。
          *         value: 非空分类文本；使用现有候选原值，不接受未标注占位符。
+         *         auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。
          */
         ClassificationRemoveParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /**
              * Kind
              * @enum {string}
@@ -5031,6 +5148,8 @@ export interface components {
          *         format_entries: 零到多个去重格式位置；有链接时加入第一条链接，否则生成空格式入口。
          */
         DatasetPreviewParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             collection?: components["schemas"]["CollectionInformation"] | null;
             /** Data Origin */
             data_origin: string;
@@ -5335,8 +5454,11 @@ export interface components {
          *         retry_wait_s: 重试间隔，0-600 秒，默认 10 秒。
          *         space_ratio_percent: 待下载量的空间估算百分比，整数0至1000，默认100。
          *         space_reserve_gib: 空间预留偏置，0至1024 GiB，默认1。
+         *         auto_ingest: 数据集下载完成后若默认入库路径无冲突，是否自动入库建档，默认 False。
          */
         DownloadParameters: {
+            /** Auto Ingest */
+            auto_ingest?: boolean | null;
             /**
              * Exclude
              * @default []
@@ -5609,8 +5731,11 @@ export interface components {
          *     Attributes:
          *         dataset_id: 已分配的永久数据集编号。
          *         changes: 1 至 MAX_FIELD_CHANGES 项；只发送改动项，不发送完整文档。
+         *         auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。
          */
         FieldEditParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Changes */
             changes: components["schemas"]["FieldEdit"][];
             /** Dataset Id */
@@ -5839,8 +5964,11 @@ export interface components {
          *         dataset_name: M1 安全单层数据集名；None 使用仓库名。
          *         target_subdir: 同一个可写根内的相对路径；None 使用 下载/命名空间/仓库@短提交。
          *         format_entries: 勾选的 M1 格式入口；None 默认 lerobot/数据版本，空元组表示不建格式入口。
+         *         auto_apply: 预览无冲突时是否自动提交入库写作业，默认 False。
          */
         IngestOptions: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Dataset Name */
             dataset_name?: string | null;
             /** Format Entries */
@@ -5856,6 +5984,8 @@ export interface components {
          *         download_job_id: 成功的数据集下载编号，严格正整数。
          */
         IngestParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Dataset Name */
             dataset_name?: string | null;
             /** Download Job Id */
@@ -6206,6 +6336,7 @@ export interface components {
          *         input_dataset_ids: add 必须提供 1 至 8 个不重复且不含自身的编号。
          *         note: add 的说明，0 至 500 字符；空字符串写成 null。
          *         record_id: remove 必填的正整数编号；不允许布尔值。
+         *         auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。
          */
         LineageParameters: {
             /**
@@ -6213,6 +6344,8 @@ export interface components {
              * @enum {string}
              */
             action: "add" | "remove";
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Dataset Id */
             dataset_id: string;
             /**
@@ -6268,6 +6401,8 @@ export interface components {
          *             未勾选的已有按格式入口仍由规范副本重生成，保留它们自己的 links[]（L8）。
          */
         LinkPreviewParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Dataset Id */
             dataset_id: string;
             /**
@@ -7089,8 +7224,11 @@ export interface components {
          *         dataset_id: 索引中的永久数据集编号。
          *         old_prefix: 不带结尾斜杠的绝对旧前缀，无 NUL 或父目录跳转。
          *         new_prefix: 同样约束的新前缀；worker 核对本地登记根及路径存在性。
+         *         auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。
          */
         RepointParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
             /** Dataset Id */
             dataset_id: string;
             /** New Prefix */
@@ -14407,6 +14545,120 @@ export interface operations {
             };
         };
     };
+    batch_cancel_jobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchCancelRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchCancelResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
     submit_download_job: {
         parameters: {
             query?: never;
@@ -14940,6 +15192,116 @@ export interface operations {
                 };
             };
             /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    list_download_staging_live: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StagingSnapshot"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
             422: {
                 headers: {
                     [name: string]: unknown;

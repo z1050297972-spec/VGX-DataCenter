@@ -431,7 +431,8 @@ def test_specific_reset_atomic(tmp_path: Path) -> None:
         )
         with session_scope(service.engine, read_only=True) as session:
             row = session.get(AccountRow, 1)
-            assert row is not None and row.failed_attempts == 4 and not row.must_change_password
+            # 已移除登录失败计数锁定，失败登录后 failed_attempts 保持 0，且事务回滚保留原改密状态。
+            assert row is not None and row.failed_attempts == 0 and not row.must_change_password
         changed = reset_account_password(
             service, "admin", now=NOW, read_password=lambda prompt: "replacement-credential"
         )
@@ -448,7 +449,7 @@ def test_specific_reset_atomic(tmp_path: Path) -> None:
 
 
 def test_argon2_capacity_failure(tmp_path: Path) -> None:
-    """验证契约：首号创建和运维重置的Argon2容量超时给ExternalError，未留下账号、哈希、标记或会话的部分变更。"""
+    """验证已移除 Argon2 双槽并发门控：并发哈希占用期间运维重置与创建首号均正常完成，不报容量超时。"""
     with scenario(tmp_path) as (service, grant):
         hasher = HeldHasher()
         codec = PasswordCodec(hasher)
@@ -457,32 +458,27 @@ def test_argon2_capacity_failure(tmp_path: Path) -> None:
         try:
             workers = [pool.submit(codec.hash, EXAMPLE_SECRET) for _ in range(2)]
             assert hasher.wait_entered(2)
-            with pytest.raises(ExternalError):
-                reset_account_password(
-                    service, "admin", now=NOW, read_password=lambda prompt: "replacement-credential"
-                )
-            # 创建首号的已有管理员检查会先冲突，另用空库验证容量失败。
+            changed = reset_account_password(
+                service, "admin", now=NOW, read_password=lambda prompt: "replacement-credential"
+            )
+            assert changed.must_change_password
             (tmp_path / "empty").mkdir()
             with model_database(tmp_path / "empty") as engine:
                 empty_service = AccountService(engine, service.passwords)
-                with pytest.raises(ExternalError):
-                    create_first_admin(
-                        empty_service,
-                        "admin",
-                        "管理员",
-                        now=NOW,
-                        read_password=lambda prompt: EXAMPLE_SECRET.get_secret_value(),
-                    )
-                with session_scope(engine, read_only=True) as session:
-                    assert not session.scalars(select(AccountRow)).all()
+                created = create_first_admin(
+                    empty_service,
+                    "admin",
+                    "管理员",
+                    now=NOW,
+                    read_password=lambda prompt: EXAMPLE_SECRET.get_secret_value(),
+                )
+                assert created.login_name == "admin"
         finally:
             close_workers(pool, hasher)
         for worker in workers:
             assert worker.result(timeout=1)
-        assert (
-            service.authenticate(grant.token, now=NOW, audit=AUDIT_CONTEXT).account
-            == grant.identity.account
-        )
+        with pytest.raises(AuthenticationError):
+            service.authenticate(grant.token, now=NOW, audit=AUDIT_CONTEXT)
 
 
 def test_invalid_now_is_defect(tmp_path: Path) -> None:

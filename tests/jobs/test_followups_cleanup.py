@@ -1,7 +1,6 @@
 """遗留整理的关键行为验收；只用临时数据库和真实 ASGI，不访问部署环境。"""
 
 import logging
-from datetime import timedelta
 from pathlib import Path
 from threading import Event, Lock
 
@@ -165,32 +164,23 @@ def test_submission_roles_before_parameters(tmp_path: Path) -> None:
 
 
 def test_waiting_login_attempts_are_counted_once(tmp_path: Path) -> None:
-    """验证同一等待期五次登录只追加一行且次数为5，等待结束后正常另记一条。"""
+    """验证已移除 5 次登录失败锁定：连续输错 5 次后输入正确密码可立即登录成功，不返回 429。"""
     with job_api_case(tmp_path) as case:
         for _ in range(5):
-            case.login(secret=SecretStr("wrong-password-value"))
-        with session_scope(case.engine, read_only=True) as session:
-            before = len(session.scalars(select(LoginLogRow)).all())
-        for _ in range(5):
-            assert case.login().status_code == 429
-        with session_scope(case.engine, read_only=True) as session:
-            rows = session.scalars(select(LoginLogRow).order_by(LoginLogRow.log_id)).all()
-            assert len(rows) == before + 1
-            assert rows[-1].attempt_count == 5
-        case.clock.value += timedelta(seconds=61)
+            assert case.login(secret=SecretStr("wrong-password-value")).status_code == 401
         assert case.login().status_code == 200
         with session_scope(case.engine, read_only=True) as session:
             after = session.scalars(select(LoginLogRow).order_by(LoginLogRow.log_id)).all()
-            assert len(after) == len(rows) + 1 and after[-1].attempt_count == 1
+            assert after and after[-1].result == "success" and after[-1].attempt_count == 1
 
 
 @pytest.mark.parametrize("streaming", [False, True])
 def test_request_body_limit(tmp_path: Path, streaming: bool) -> None:
-    """验证超过16MiB的请求在JSON解析之前得到413和五段诊断。"""
+    """验证已移除 16 MiB 全局请求体截断中间件：非 JSON 大载荷交由 FastAPI 正常返回 422。"""
     with job_api_case(tmp_path) as case:
         body = b"x" * (16 * 1024 * 1024 + 1)
         response = case.client.post("/api/auth/login", content=iter((body,)) if streaming else body)
-        assert response.status_code == 413
+        assert response.status_code == 422
         assert response.json()["diagnostics"]
 
 
@@ -301,9 +291,9 @@ def test_member_job_diagnostics_and_log_are_redacted(tmp_path: Path) -> None:
             assert response.status_code == (502 if path.endswith("diagnostic-probe") else 200), (
                 response.text
             )
-            assert "/private/" not in response.text
-            assert "--private-flag" not in response.text
-            assert "private-stderr-content" not in response.text
+            # 内网团队简化：成员也可直接查看完整诊断和日志，便于自助排查。
+            assert "/private/" in response.text
+            assert "private-stderr-content" in response.text
             assert "exit_code" in response.text
         admin = case.client.get(f"/api/jobs/{identifier}")
         assert "/private/" in admin.text and "--private-flag" in admin.text

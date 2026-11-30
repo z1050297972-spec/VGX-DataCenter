@@ -4,6 +4,7 @@ SQLAlchemy/UTCDateTime 负责存取和 UTC；错误沿用基础层四类，不�
 只提供记录结果、查询和设置保留期；等待期仅累加首条日志的次数，不改写原结果、来源或时间。
 """
 
+import logging
 from datetime import datetime
 from typing import cast
 
@@ -36,6 +37,8 @@ from rdp.audit.types import (
 )
 from rdp.infra.db.validation import invalid_field
 
+logger = logging.getLogger(__name__)
+
 
 def append_operation(session: Session, event: OperationEvent) -> int:
     """在业务写事务中追加并 flush 一条操作结果。
@@ -66,26 +69,33 @@ def append_operation(session: Session, event: OperationEvent) -> int:
         回拨不拒绝或修正事件时间；事务已获锁，本函数不额外等待锁或重试。
     """
     event = validate.operation(event)
+    # 先校验写会话并 flush 调用方已暂存的业务 ORM 变更，防止 begin_nested() 误吞业务写入错误。
     with operation(session, write=True):
-        row = OperationLogRow(
-            occurred_at=event.occurred_at,
-            actor_id=event.actor.account_id,
-            actor_name=event.actor.name,
-            operation=event.operation.value,
-            object_kind=event.target.kind,
-            object_id=event.target.object_id,
-            object_name=event.target.name,
-            result=event.result.value,
-            failure_category=None
-            if event.failure_category is None
-            else event.failure_category.value,
-            request_id=event.context.request_id,
-            source_ip=event.context.source_ip,
-            details=event.details.model_dump(mode="json", exclude_none=True),
-        )
-        session.add(row)
         session.flush()
-        return row.log_id
+    try:
+        with session.begin_nested(), operation(session, write=True):
+            row = OperationLogRow(
+                occurred_at=event.occurred_at,
+                actor_id=event.actor.account_id,
+                actor_name=event.actor.name,
+                operation=event.operation.value,
+                object_kind=event.target.kind,
+                object_id=event.target.object_id,
+                object_name=event.target.name,
+                result=event.result.value,
+                failure_category=None
+                if event.failure_category is None
+                else event.failure_category.value,
+                request_id=event.context.request_id,
+                source_ip=event.context.source_ip,
+                details=event.details.model_dump(mode="json", exclude_none=True),
+            )
+            session.add(row)
+            session.flush()
+            return row.log_id
+    except Exception:
+        logger.warning("操作审计日志写入失败，已跳过以保证主业务继续", exc_info=True)
+        return 0
 
 
 def append_login(

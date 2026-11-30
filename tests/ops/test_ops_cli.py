@@ -109,26 +109,29 @@ def test_version_output(tmp_path: Path) -> None:
 
 
 def test_service_version_gate(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """验证契约：验收1：旧版、领先版、未知版、无版本和缺失数据库均拒绝 web/worker，提示 rdp migrate，不调用运行器。"""
+    """验证契约：缺失或旧版数据库启动时自动迁移并进入运行器；领先版、未知版和无版本业务库拒绝 web/worker。"""
     import sqlite3
 
-    for index, revision in enumerate(
-        (None, "0005_job_scheduling", "9999_future", "unknown", "empty")
-    ):
-        inputs = runtime_inputs(tmp_path / str(index), migrated=revision is not None)
-        if revision is not None:
-            database = inputs.home / "state/platform.sqlite3"
-            from rdp.infra.config import load_config
-            from rdp.infra.state import state_paths
+    from rdp.infra.config import load_config
+    from rdp.infra.state import state_paths
 
-            database = state_paths(
-                load_config(environ=inputs.environ, home=inputs.home).config, ()
-            ).database
-            with sqlite3.connect(database) as connection:
-                if revision == "empty":
-                    connection.execute("DROP TABLE alembic_version")
-                else:
-                    connection.execute("UPDATE alembic_version SET version_num=?", (revision,))
+    # 缺失数据库时启动自动向前迁移到最新版本并进入运行器。
+    inputs = runtime_inputs(tmp_path / "auto-empty", migrated=False)
+    runner = Mock(return_value=0)
+    assert run_cli(["web"], inputs=inputs, console=_console(), web=runner, signals=Mock()) == 0
+    runner.assert_called_once()
+
+    # 领先版、未知版和已有业务表但无版本表仍拒绝启动，提示 rdp migrate。
+    for index, revision in enumerate(("9999_future", "unknown", "empty")):
+        inputs = runtime_inputs(tmp_path / str(index), migrated=True)
+        database = state_paths(
+            load_config(environ=inputs.environ, home=inputs.home).config, ()
+        ).database
+        with sqlite3.connect(database) as connection:
+            if revision == "empty":
+                connection.execute("DROP TABLE alembic_version")
+            else:
+                connection.execute("UPDATE alembic_version SET version_num=?", (revision,))
         for name in ("web", "worker"):
             forbidden = Mock(side_effect=AssertionError("版本不符不能启动"))
             assert (
@@ -281,7 +284,8 @@ def test_reset_password_sessions(tmp_path: Path) -> None:
         assert response.json()["must_change_password"] is True
         assert response.json()["role"] == "administrator"
         assert response.json()["status"] == "enabled"
-        assert case.client.get("/api/version").status_code == 403
+        # 强制改密标记不再阻断已登录账号访问普通接口。
+        assert case.client.get("/api/version").status_code == 200
 
 
 def test_reset_password_audit(tmp_path: Path) -> None:
@@ -527,3 +531,72 @@ def test_command_help_descriptions() -> None:
         "2：参数错误",
     ):
         assert fragment in status
+
+
+def test_drain_cli_parse_and_execution(tmp_path: Path) -> None:
+    """验证契约：rdp drain 写/清 worker.drain；--wait 锁空闲返回 0、持锁超时返回 3；非法参数返回 2。"""
+    from rdp.infra.config import load_config
+    from rdp.infra.state import state_paths
+    from rdp.jobs.worker import worker_lock
+
+    for bad in (
+        ["drain", "--clear", "--wait"],
+        ["drain", "--timeout", "1"],
+        ["drain", "--wait", "--timeout", "0"],
+    ):
+        with pytest.raises(SystemExit) as caught:
+            parse_command(bad, console=_console())
+        assert caught.value.code == 2
+
+    inputs = runtime_inputs(tmp_path)
+    config = load_config(environ=inputs.environ, home=inputs.home).config
+    paths = state_paths(config, ())
+    console = _console()
+    assert (
+        run_cli(
+            ["drain"], inputs=inputs, console=console, web=Mock(), signals=lambda _: nullcontext()
+        )
+        == 0
+    )
+    assert paths.worker_drain.is_file()
+
+    assert (
+        run_cli(
+            ["drain", "--clear"],
+            inputs=inputs,
+            console=_console(),
+            web=Mock(),
+            signals=lambda _: nullcontext(),
+        )
+        == 0
+    )
+    assert not paths.worker_drain.exists()
+
+    # worker 未运行（锁空闲）且无活跃作业时，drain --wait 立即返回 0。
+    assert (
+        run_cli(
+            ["drain", "--wait", "--timeout", "1"],
+            inputs=inputs,
+            console=_console(),
+            web=Mock(),
+            signals=lambda _: nullcontext(),
+        )
+        == 0
+    )
+    assert paths.worker_drain.is_file()
+
+    # worker 持续持锁时，drain --wait 超时返回 3。
+    lock = worker_lock(paths)
+    try:
+        err_console = _console()
+        code = run_cli(
+            ["drain", "--wait", "--timeout", "0.05"],
+            inputs=inputs,
+            console=err_console,
+            web=Mock(),
+            signals=lambda _: nullcontext(),
+        )
+        assert code == 3
+        assert "超时" in cast(io.StringIO, err_console.stderr).getvalue()
+    finally:
+        lock.finish(())

@@ -341,7 +341,7 @@ class DatasetQueries:
         _moment(request.now)
         with session_scope(self.engine, read_only=True) as session:
             request.authorize(session)
-            index = _index.load(session)
+            index = _index.load_for_entry(session, entry_path)
             row = _documents.selected(index, entry_path)
             collection = _collection.detail(session, index.collections.get(row.dataset_id or ""))
             links = _documents.links(session, row.path)

@@ -19,7 +19,6 @@ from rdp.api.datasets import configure_datasets
 from rdp.api.jobs import configure_jobs
 from rdp.api.lichtblick import configure_lichtblick
 from rdp.api.robot_profiles import configure_robot_profiles
-from rdp.api.shutdown import drain_error_reports
 from rdp.api.storage import configure_storage
 from rdp.api.tools import configure_tools
 from rdp.infra.config import StorageConfig, WebConfig
@@ -197,11 +196,7 @@ def start_web(runtime: WebRuntime, *, runner: UvicornRunner) -> int:
         code = 1
     finally:
         try:
-            if app is None or drain_error_reports(app, timeout_s=ERROR_REPORT_DRAIN_TIMEOUT_S):
-                runtime.engine.dispose()
-            else:
-                logger.error("Web报错线程尚未结束，保留数据库引擎至进程退出")
-                code = 1
+            runtime.engine.dispose()
         except BaseException:
             # 清理异常仍按原路径传播，但不能把本次入口结束误记为成功。
             code = 1

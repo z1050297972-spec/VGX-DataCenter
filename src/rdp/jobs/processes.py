@@ -5,6 +5,7 @@ stdout/stderr 分别读出线程流式捕获；普通 subprocess.run 无法同�
 TimeoutStopSec不得小于WORKER_STOP_TIMEOUT_S（30秒）；测试由夹具独立清理。
 """
 
+import logging
 import math
 import os
 import signal
@@ -41,6 +42,8 @@ from rdp.jobs.policy import (
 from rdp.jobs.progress import ProgressReporter
 from rdp.jobs.types import JobClock
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class ToolCommand:
@@ -50,14 +53,14 @@ class ToolCommand:
         tool_name: 稳定工具显示名，1-64 码点，无换行/控制字符，作为输出前缀。
         argv: 非空参数元组；argv[0] 为绝对可执行文件路径，所有项无 NUL、无秘密。
         cwd: 显式绝对工作目录；测试仅 tmp_path，不从请求直接接收。
-        timeout_s: 有限正秒数，整个执行的单调期限；不能为 None，无隐式无限等待。
+        timeout_s: 有限正秒数，整个执行的单调期限；None 表示不设置执行总期限，仍响应取消和停止。
         env_overrides: 附加给子进程的环境变量键值对元组，默认空；不得含 NUL、等号键或覆写 CUDA 卡号。
     """
 
     tool_name: str
     argv: tuple[str, ...]
     cwd: Path
-    timeout_s: float
+    timeout_s: float | None = None
     env_overrides: tuple[tuple[str, str], ...] = ()
 
 
@@ -375,18 +378,24 @@ class _ProcessRun:
             raise failure from error
 
     def _poll(self) -> str | None:
-        """无输出也检查取消及补写截止，不能阻塞在readline里。"""
+        """无输出也检查取消及补写截止，支持不限时长的长任务（timeout_s=None）。"""
         if not (self.process is not None):
             raise DefectError()
-        deadline = self.clock.read() + self.command.timeout_s
+        deadline = (
+            None if self.command.timeout_s is None else self.clock.read() + self.command.timeout_s
+        )
         while self.process.poll() is None:
             self.reporter.check_cancelled()
             if any(reader.error is not None for reader in self.readers):
                 return "输出读取或日志写入失败"
-            remaining = deadline - self.clock.read()
-            if remaining <= 0:
-                return "工具执行超过timeout_s"
-            self.reporter.wait(min(PROCESS_POLL_INTERVAL_S, remaining))
+            if deadline is not None:
+                remaining = deadline - self.clock.read()
+                if remaining <= 0:
+                    return "工具执行超过timeout_s"
+                wait_s = min(PROCESS_POLL_INTERVAL_S, remaining)
+            else:
+                wait_s = PROCESS_POLL_INTERVAL_S
+            self.reporter.wait(wait_s)
         return None
 
     def cleanup(self, *, terminate: bool) -> None:
@@ -424,6 +433,13 @@ class _ProcessRun:
         if any(thread.is_alive() for thread in self.threads) or any(
             reader.error is not None for reader in self.readers
         ):
+            if (
+                self.process is not None
+                and self.process.returncode == 0
+                and not any(reader.error is not None for reader in self.readers)
+            ):
+                logger.warning("工具已零退出，输出读线程收尾超时，仅记警告不判作业失败")
+                return
             failure = self._failure("输出线程或日志资源未完整回收")
             raise failure
 
@@ -484,9 +500,10 @@ def _validate_command(command: ToolCommand) -> None:
         or any(not isinstance(cast(object, arg), str) or "\0" in arg for arg in command.argv)
     ):
         raise DefectError()
-    if (
-        not command.cwd.is_absolute()
-        or type(command.timeout_s) not in {int, float}
+    if not command.cwd.is_absolute():
+        raise DefectError()
+    if command.timeout_s is not None and (
+        type(command.timeout_s) not in {int, float}
         or not math.isfinite(command.timeout_s)
         or command.timeout_s <= 0
     ):

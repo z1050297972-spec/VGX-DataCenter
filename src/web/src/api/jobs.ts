@@ -19,22 +19,24 @@ export type JobLog = components["schemas"]["JobLogResponse"];
 export type JobLogChunk = components["schemas"]["JobLogChunkResponse"];
 /** 最近心跳及服务端在线判定。 */
 export type WorkerStatus = components["schemas"]["WorkerStatusResponse"];
+/** 批量取消响应，包含实际转取消与跳过的作业明细。 */
+export type BatchCancelResult = components["schemas"]["BatchCancelResponse"];
 /** 单个作业请求，不接受客户端文件路径。 */
 export interface JobCall extends AccountCall {
   /** 作业正编号文本，最大 2^63-1。 */
   jobId: Job["job_id"];
 }
 
-/** 工单约 1 秒刷新，与后端写入节奏一致；单位毫秒。 */
-export const JOB_POLL_INTERVAL_MS = 1000;
+/** 进行中作业每 2.5 秒轮询，降低高频请求噪音；单位毫秒。 */
+export const JOB_POLL_INTERVAL_MS = 2500;
 /** 工具流式日志的增量轮询间隔，单位毫秒（ADR 0013）。 */
 export const JOB_STREAM_POLL_INTERVAL_MS = 500;
 /** 请求上限 10 秒，沿用账号页面预算；超时不能证明服务器已回滚。 */
 export const JOB_REQUEST_TIMEOUT_MS = 10000;
-/** 离页即释放作业缓存，不在账号切换后复用旧身份内容；单位毫秒。 */
-export const JOB_GC_TIME_MS = 0;
-/** 作业查询立即过期，聚焦后刷新；单位毫秒。 */
-export const JOB_STALE_TIME_MS = 0;
+/** 作业内存缓存保留 5 分钟，登出/401 时由 queryClient.clear() 统一释放。 */
+export const JOB_GC_TIME_MS = 5 * 60 * 1000;
+/** 作业查询保留 2 秒新鲜期，避免切页瞬间重复拉取。 */
+export const JOB_STALE_TIME_MS = 2000;
 /** 后端同名上限，客户端只用于表单和 URL 边界，服务端独立校验。 */
 export const JOB_PAGE_LIMIT = 100;
 /** v1 opaque 游标上限，单位字符，不在浏览器解码内部载荷。 */
@@ -106,6 +108,26 @@ export function cancelJob(_input: JobCall): Promise<Job> {
   return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
     const response = await _input.client.POST("/api/jobs/{job_id}/cancel", {
       params: { path: { job_id: _input.jobId } },
+      signal,
+    });
+    return required(response.data);
+  });
+}
+
+/**
+ * 批量取消一组排队中或运行中作业。
+ * @param _input - 客户端、非空作业编号数组与 AbortSignal。
+ * @returns POST /api/jobs/batch-cancel 的取消结果与跳过明细。
+ * @throws Error 422/401/403/502 等服务错误交统一诊断。
+ * @sideEffects 一次同源 POST，逐条执行服务端取消事务。
+ * @timeSemantics 最多 10 秒，无自动重试。
+ */
+export function batchCancelJobs(
+  _input: AccountCall<readonly string[]>,
+): Promise<BatchCancelResult> {
+  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
+    const response = await _input.client.POST("/api/jobs/batch-cancel", {
+      body: { job_ids: [..._input.payload] },
       signal,
     });
     return required(response.data);

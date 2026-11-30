@@ -1,7 +1,6 @@
 """下载计划的契约清单；HTTP 测试使用注入替身，不访问网络。"""
 
 import secrets
-import sys
 import time
 from collections.abc import Mapping
 from dataclasses import replace
@@ -572,51 +571,68 @@ def test_model_target_rejects_controls(tmp_path: Path) -> None:
 def _mock_http_child(
     monkeypatch: pytest.MonkeyPatch, scenario: str, *, marker: Path | None = None
 ) -> None:
-    """以无网络的子进程适配器替代真实 HTTP，保留总截止时间边界。"""
-    source = f"""
-import io, time, urllib.request
-from http.client import HTTPMessage
-from pathlib import Path
-import rdp.jobs.downloads._http_child as p
-scenario = {scenario!r}
-marker = {str(marker) if marker is not None else None!r}
-class Response(io.BytesIO):
-    status = 200
-    headers = {{}}
-    def read(self, size=-1):
-        if scenario == 'slow':
-            if marker:
-                Path(marker).write_text('read', encoding='ascii')
-            time.sleep(0.3)
-            return super().read(min(size, 1))
-        return super().read(size)
-class Opener:
-    def open(self, request, timeout):
-        assert request.full_url.startswith('https://hf-mirror.com/')
-        if scenario == 'redirect':
-            raise urllib.error.HTTPError(request.full_url, 308, 'redirect', {{'Location': 'https://huggingface.co/'}}, io.BytesIO(b''))
-        if scenario == 'normal':
-            assert timeout == 2.0
-        response = Response(b'123456' if scenario == 'oversize' else b'abcdefgh' if scenario == 'slow' else b'ok')
-        if scenario == 'multi':
-            response.headers = HTTPMessage()
-            response.headers.add_header('Link', '<https://hf-mirror.com/next>; rel="next"')
-            response.headers.add_header('Link', '<https://hf-mirror.com/prev>; rel="prev"')
-        return response
-def opener(*handlers):
-    proxy = next(h for h in handlers if isinstance(h, urllib.request.ProxyHandler))
-    assert vars(proxy)['proxies'] == {{}}
-    redirect = next(h for h in handlers if isinstance(h, urllib.request.HTTPRedirectHandler))
-    assert redirect.redirect_request(None, None, 308, '', {{}}, 'https://huggingface.co/') is None
-    return Opener()
-urllib.request.build_opener = opener
-p._main()
-"""
+    """以无网络的进程内 urllib 替身替代真实 HTTP，保留不自动重定向与总截止时间边界。"""
+    import io
+    import urllib.error
+    import urllib.request
+    from http.client import HTTPMessage
 
-    def command() -> list[str]:
-        return [sys.executable, "-c", source]
+    class Response(io.BytesIO):
+        status = 200
+        headers: object = {}
 
-    monkeypatch.setattr(plan, "_child_command", command, raising=False)
+        def read(self, size: int | None = -1) -> bytes:
+            if scenario == "slow":
+                if marker is not None:
+                    marker.write_text("read", encoding="ascii")
+                time.sleep(0.3)
+                return super().read(1 if size is None or size < 0 else min(size, 1))
+            return super().read(-1 if size is None else size)
+
+    class Opener:
+        def open(self, request: urllib.request.Request, timeout: float) -> Response:
+            assert request.full_url.startswith("https://hf-mirror.com/")
+            if scenario == "redirect":
+                raise urllib.error.HTTPError(
+                    request.full_url,
+                    308,
+                    "redirect",
+                    cast(HTTPMessage, {"Location": "https://huggingface.co/"}),
+                    io.BytesIO(b""),
+                )
+            if scenario == "normal":
+                assert timeout == 2.0
+            payload = (
+                b"123456"
+                if scenario == "oversize"
+                else b"abcdefgh"
+                if scenario == "slow"
+                else b"ok"
+            )
+            response = Response(payload)
+            if scenario == "multi":
+                headers = HTTPMessage()
+                headers.add_header("Link", '<https://hf-mirror.com/next>; rel="next"')
+                headers.add_header("Link", '<https://hf-mirror.com/prev>; rel="prev"')
+                response.headers = headers
+            return response
+
+    def build_opener(*handlers: object) -> Opener:
+        redirect = next(h for h in handlers if isinstance(h, urllib.request.HTTPRedirectHandler))
+        assert (
+            redirect.redirect_request(
+                cast(urllib.request.Request, None),
+                io.BytesIO(),
+                308,
+                "",
+                cast(HTTPMessage, {}),
+                "https://huggingface.co/",
+            )
+            is None
+        )
+        return Opener()
+
+    monkeypatch.setattr(urllib.request, "build_opener", build_opener)
 
 
 def test_transport_avoids_unsafe_fork(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -904,16 +920,13 @@ def test_default_transport_preserves_multiple_link_headers(monkeypatch: pytest.M
 
 
 def test_transport_rejects_failed_child_even_with_output(monkeypatch: pytest.MonkeyPatch) -> None:
-    """子进程异常退出时，不把其部分输出当成有效 HTTP 响应。"""
+    """进程内传输遇到连接或无效状态异常时抛出 OSError，不返回损坏响应。"""
+    import urllib.request
 
-    def command() -> list[str]:
-        return [
-            sys.executable,
-            "-c",
-            'import sys; print(\'{"status":200,"headers":{},"body":"b2s="}\'); sys.exit(1)',
-        ]
+    def broken(*_args: object, **_kwargs: object) -> object:
+        raise OSError("boom")
 
-    monkeypatch.setattr(plan, "_child_command", command)
+    monkeypatch.setattr(urllib.request, "build_opener", broken)
     with pytest.raises(OSError):
         UrllibTransport().request("GET", "https://hf-mirror.com/", headers={}, timeout_s=2.0)
 

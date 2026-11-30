@@ -23,7 +23,6 @@ from rdp.infra.diagnostics import (
 from rdp.infra.timeutil import ensure_utc
 from rdp.jobs import _storage
 from rdp.jobs._parameters import validate as validate_parameters
-from rdp.jobs.datasets.catalog import SIZING_NAME, SIZING_TYPE
 from rdp.jobs.errors import JobInputError
 from rdp.jobs.policy import SCHEDULE_CATCH_UP_AFTER_S, SCHEDULE_LIMIT, SCHEDULE_LOOKAHEAD_DAYS
 from rdp.jobs.registry import (
@@ -96,14 +95,13 @@ class ScheduleRegistry:
 
 
 def production_schedules(jobs: JobRegistry) -> ScheduleRegistry:
-    """登记每天03:00的报错、日志与大小统计计划。
+    """登记每天03:00的报错与审计日志清理计划。
 
     Args:
-        jobs: 包含两个清除类型及dataset_sizing的生产类型登记表。
+        jobs: 包含两个清除类型的生产类型登记表。
 
     Returns:
-        三条基础规则；统计dataset_id为None表示全量。
-        三类都按RESTART恢复；统计类型与手动入口共用永久键dataset_sizing。
+        两条基础清理规则，均按 RESTART 恢复；不再夜间全量扫描数据集大小。
         每条规则包含调度页展示的用途说明，前端无需按规则名字推导。
 
     Raises:
@@ -128,12 +126,6 @@ def production_schedules(jobs: JobRegistry) -> ScheduleRegistry:
                 PURGE_AUDIT_LOGS_TYPE,
                 {},
                 description="删除超过保留期的操作日志和登录日志",
-            ),
-            ScheduledJob(
-                SIZING_NAME,
-                SIZING_TYPE,
-                {"dataset_id": None},
-                description="重新统计每个数据集占用的空间",
             ),
         ),
         jobs,
@@ -215,15 +207,10 @@ def daily_deadline(local_date: date, local_time: time, zone: ZoneInfo) -> dateti
     ):
         raise DefectError()
     try:
-        # 同一天最多1440个整分钟，UTC往返不相等表示本地时刻在跳时空洞里。
-        for minute in range(local_time.hour * 60 + local_time.minute, 24 * 60):
-            wall = datetime.combine(local_date, time(minute // 60, minute % 60))
-            candidate = ensure_utc(wall.replace(tzinfo=zone, fold=0))
-            if candidate.astimezone(zone).replace(tzinfo=None) == wall:
-                return candidate
+        wall = datetime.combine(local_date, local_time)
+        return ensure_utc(wall.replace(tzinfo=zone, fold=0))
     except (ValueError, OverflowError) as error:
         raise DefectError() from error
-    return None
 
 
 def schedule_due(

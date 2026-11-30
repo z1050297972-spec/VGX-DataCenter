@@ -18,7 +18,7 @@ from pydantic import SecretStr
 from starlette.routing import BaseRoute
 
 from rdp.accounts._issues import problem
-from rdp.accounts.errors import AuthenticationError, AuthorizationError, PasswordChangeRequiredError
+from rdp.accounts.errors import AuthenticationError, AuthorizationError
 from rdp.accounts.policy import LOGIN_WAIT, SESSION_IDLE_TIMEOUT
 from rdp.accounts.security import PasswordCodec, session_digest
 from rdp.accounts.service import AccountService
@@ -168,9 +168,6 @@ def enforce_api_access(request: Request) -> None:
     context = AccountRequestContext(service, moment, identity, audit)
     request.state.account_context = context
     request.state.account_cookie = SecretStr(raw)
-    if identity.account.must_change_password and operation not in PASSWORD_CHANGE_OPERATIONS:
-        failure = problem(PasswordChangeRequiredError, "必须先修改密码")
-        raise failure
     matched = _matched_routes(request)
     if (
         any(_requires_admin(route) for route in matched)
@@ -533,8 +530,10 @@ def _requires_admin(route: RouteContext) -> bool:
 
 
 def _check_origin_headers(request: Request) -> None:
-    """隔离解析器的内部错误，外层只暴露固定的来源诊断。"""
+    """仅当客户端显式携带 Origin 头时校验同源；未带 Origin（如脚本/curl）直接放行。"""
     origins = request.headers.getlist("origin")
+    if not origins:
+        return
     hosts = request.headers.getlist("host")
     if len(origins) != 1 or len(hosts) != 1:
         raise ValueError()

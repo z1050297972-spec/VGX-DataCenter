@@ -23,7 +23,7 @@ it("验收2：queued 显示等待 GPU，卡归还后轮询转运行；等待原�
     expect(screen.getByText("排队中")).toBeTruthy();
     current = { ...job, gpu_index: 0 };
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(2500);
     });
     expect(await screen.findByText("运行中")).toBeTruthy();
     expect(screen.queryByText("等待 GPU")).toBeNull();
@@ -44,7 +44,7 @@ it("验收4：running 显示等待导航层写锁，获得锁后等待原因消�
     expect(screen.getByText("运行中")).toBeTruthy();
     current = { ...job, holds_navigation_lock: true };
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(2500);
     });
     await waitFor(() => {
       expect(screen.queryByText("等待导航层写锁")).toBeNull();
