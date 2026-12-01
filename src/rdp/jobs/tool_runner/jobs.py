@@ -41,10 +41,14 @@ from rdp.jobs.tool_runner._runtime import (
 )
 from rdp.jobs.tool_runner.manifest import (
     DiscoveredTool,
+    IngestMode,
+    ResolvedToolMode,
     ToolContext,
     build_command_argv,
     find_tool,
     normalize_params,
+    resolve_output_version,
+    resolve_tool_mode,
 )
 from rdp.jobs.tool_runner.parameters import (
     TOOL_CLEANUP_NAME,
@@ -155,7 +159,8 @@ def _execute_preflight(
     tool = find_tool(rescan.nav_root, params.tool_id)
     if tool.manifest is None or tool.tool_dir is None:
         raise DefectError()
-    normalized = normalize_params(tool.manifest, params.params)
+    resolved_mode = resolve_tool_mode(tool.manifest, params.mode)
+    normalized = normalize_params(tool.manifest, params.params, mode_id=resolved_mode.mode_id)
     resolved = resolve_input_source(
         rescan,
         dataset_id=params.dataset_id,
@@ -173,7 +178,12 @@ def _execute_preflight(
         temp_path = Path(temp_root)
         argv = build_command_argv(
             ToolContext(
-                tool, resolved.input_path, temp_path / "out", temp_path / "scratch", normalized
+                tool,
+                resolved.input_path,
+                temp_path / "out",
+                temp_path / "scratch",
+                normalized,
+                mode_id=resolved_mode.mode_id,
             ),
             mode="preflight",
         )
@@ -192,9 +202,9 @@ def _execute_preflight(
             )
         )
         timeout = (
-            tool.manifest.preflight.timeout_s
-            if tool.manifest.preflight and tool.manifest.preflight.timeout_s
-            else tool.manifest.timeout_s
+            resolved_mode.preflight.timeout_s
+            if resolved_mode.preflight and resolved_mode.preflight.timeout_s
+            else resolved_mode.timeout_s
         )
         context.run_process(
             ToolCommand(
@@ -221,7 +231,7 @@ def _execute_preflight(
 
 
 def _execute_run(dependencies: ToolRunnerDependencies | None, context: ExecutionContext) -> None:
-    """以受控子进程运行工具，流式写日志，结束或失败均扫描暂存，退出码 0 且开启自动入库时提交入库作业。"""
+    """以受控子进程运行工具，流式写日志，退出码 0 时按登记方式整包入库或保留暂存。"""
     if dependencies is None or not isinstance(context.parameters, ToolRunParameters):
         raise DefectError()
     nav_write = dependencies.nav_write
@@ -230,7 +240,8 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
     tool = find_tool(rescan.nav_root, params.tool_id)
     if tool.manifest is None or tool.tool_dir is None:
         raise DefectError()
-    normalized = normalize_params(tool.manifest, params.params)
+    resolved_mode = resolve_tool_mode(tool.manifest, params.mode)
+    normalized = normalize_params(tool.manifest, params.params, mode_id=resolved_mode.mode_id)
     resolved = resolve_input_source(
         rescan,
         dataset_id=params.dataset_id,
@@ -241,27 +252,36 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
     root = require_writable_root(rescan, params.output_root, context.reporter.check_cancelled)
     run_dir_id, previous_items = _resolve_resume_dir(nav_write, params, context.job_id)
     staging_dir, output_dir, scratch_dir = prepare_run_dirs(root, nav_write.paths, run_dir_id)
-    trace = collect_tool_trace(tool)
-    mode = "resume" if params.resume_from_job_id is not None else "run"
+    phase = "resume" if params.resume_from_job_id is not None else "run"
     argv = build_command_argv(
-        ToolContext(tool, resolved.input_path, output_dir, scratch_dir, normalized),
-        mode=mode,
+        ToolContext(
+            tool,
+            resolved.input_path,
+            output_dir,
+            scratch_dir,
+            normalized,
+            mode_id=resolved_mode.mode_id,
+        ),
+        mode=phase,
     )
-    command_line = shlex.join(argv)
-    default_single = params.dataset_name or f"{resolved.default_name}_{tool.manifest.id}"
+    ingest_mode = _effective_ingest_mode(params)
     state = ToolRunState(
         job_id=context.job_id,
         run_dir_id=run_dir_id,
-        tool=trace,
+        tool=collect_tool_trace(tool),
+        mode_id=resolved_mode.mode_id,
+        mode_label=resolved_mode.label,
         argv=argv,
-        command_line=command_line,
+        command_line=shlex.join(argv),
         input_dataset_id=resolved.dataset_id,
         input_source_id=resolved.source_id,
         input_path=str(resolved.input_path),
         output_root=root.name,
         target_dir=params.target_dir,
-        output_format=tool.manifest.output_format,
+        output_format=resolved_mode.output_format,
+        output_version=resolve_output_version(resolved_mode, normalized),
         output_layout=tool.manifest.output_layout,
+        ingest_mode=ingest_mode,
         staging_dir=str(staging_dir),
         scratch_dir=str(scratch_dir),
         staging_cleaned=False,
@@ -269,27 +289,12 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
         updated_at=utc_iso(context.clock.now()),
     )
     write_run_state(nav_write.paths, state)
-    context.log.write_line(
-        f"工具溯源 tool={trace.tool_id} version={trace.version} "
-        f"git_commit={trace.git_commit or 'none'} sha256={trace.executable_sha256 or 'unknown'}",
-        now=context.clock.now(),
+    _log_run_start(context, state.tool, argv, output_dir)
+    cmd_spec = (
+        resolved_mode.resume if phase == "resume" and resolved_mode.resume else resolved_mode.run
     )
-    _log_command(context, argv)
-    context.reporter.artifact(str(output_dir))
-    context.reporter.report(
-        JobProgress(
-            stage_index=1,
-            stage_count=2,
-            stage_name="运行独立工具",
-            done=0,
-            total=None,
-            unit="阶段",
-            total_items=1,
-            failed_items=0,
-            warning_count=0,
-        )
-    )
-    timeout = tool.manifest.run.timeout_s or tool.manifest.timeout_s
+    timeout = cmd_spec.timeout_s or resolved_mode.timeout_s
+    default_single = params.dataset_name or f"{resolved.default_name}_{tool.manifest.id}"
     try:
         context.run_process(
             ToolCommand(
@@ -301,7 +306,7 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
             )
         )
     finally:
-        # 无论成功、失败或取消，都立即扫描暂存中已产出的子目录，方便在 /jobs/{id} 续跑或部分入库。
+        # 无论成功、失败或取消，都扫描暂存中的整包输出与一级子目录概览，方便续跑或手动登记。
         discovered = scan_staged_items(
             output_dir,
             layout=tool.manifest.output_layout,
@@ -312,37 +317,7 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
             update={"items": discovered, "updated_at": utc_iso(context.clock.now())}
         )
         write_run_state(nav_write.paths, state)
-    pending = tuple(item for item in state.items if item.status == "pending")
-    if not pending:
-        context.reporter.diagnostic(
-            Diagnostic(
-                level=DiagnosticLevel.WARNING,
-                category=DiagnosticCategory.INPUT,
-                stage="扫描产物",
-                source=tool.manifest.id,
-                objects=(DiagnosticObject(key="output_dir", value=str(output_dir)),),
-                rule="TOOL_EMPTY_OUTPUT",
-                actual="工具正常退出（退出码 0），但暂存输出目录为空",
-                expected="至少产出一个非空结果目录",
-                consequence="本次未创建新的数据集入口",
-                next_step="检查作业日志确认工具参数与输入数据",
-            )
-        )
-    elif params.auto_ingest:
-        _submit_auto_ingest_jobs(nav_write, context, state, pending)
-    context.reporter.report(
-        JobProgress(
-            stage_index=2,
-            stage_count=2,
-            stage_name="完成并登记暂存产物",
-            done=len(pending),
-            total=len(pending),
-            unit="产物",
-            total_items=max(1, len(pending)),
-            failed_items=0,
-            warning_count=0 if pending else 1,
-        )
-    )
+    _finalize_run_output(nav_write, root, context, state, resolved_mode)
 
 
 def _execute_ingest(dependencies: ToolRunnerDependencies | None, context: ExecutionContext) -> None:
@@ -507,6 +482,102 @@ def _subprocess_env(
             )
         )
     return tuple(pairs)
+
+
+def _effective_ingest_mode(params: ToolRunParameters) -> IngestMode:
+    """解析作业参数中生效的登记方式，兼容仅有 auto_ingest 的历史作业记录。"""
+    if params.ingest_mode is not None:
+        return params.ingest_mode
+    return "new_dataset" if params.auto_ingest else "none"
+
+
+def _log_run_start(
+    context: ExecutionContext,
+    trace: object,
+    argv: tuple[str, ...],
+    output_dir: Path,
+) -> None:
+    """在运行子进程前写入工具溯源、完整命令与初始阶段进度。"""
+    from rdp.jobs.tool_runner.state import ToolTrace
+
+    if not isinstance(trace, ToolTrace):
+        raise DefectError()
+    context.log.write_line(
+        f"工具溯源 tool={trace.tool_id} version={trace.version} "
+        f"git_commit={trace.git_commit or 'none'} sha256={trace.executable_sha256 or 'unknown'}",
+        now=context.clock.now(),
+    )
+    _log_command(context, argv)
+    context.reporter.artifact(str(output_dir))
+    context.reporter.report(
+        JobProgress(
+            stage_index=1,
+            stage_count=2,
+            stage_name="运行独立工具",
+            done=0,
+            total=None,
+            unit="阶段",
+            total_items=1,
+            failed_items=0,
+            warning_count=0,
+        )
+    )
+
+
+def _finalize_run_output(
+    nav_write: NavWriteDependencies,
+    root: StorageRootConfig,
+    context: ExecutionContext,
+    state: ToolRunState,
+    resolved_mode: ResolvedToolMode,
+) -> None:
+    """工具退出码为 0 后，按登记方式自动整包提交入库或清理只读空暂存。"""
+    pending = tuple(item for item in state.items if item.status == "pending")
+    warning_count = 0
+    if not pending:
+        # 只读检查/信息类模式本身不写 {output_dir}，输出目录为空属正常情况，直接清理空暂存且不报警告。
+        if not resolved_mode.uses_output_dir and state.ingest_mode == "none":
+            if remove_if_empty(root, nav_write.paths, state.run_dir_id):
+                write_run_state(
+                    nav_write.paths,
+                    state.model_copy(
+                        update={
+                            "staging_cleaned": True,
+                            "updated_at": utc_iso(context.clock.now()),
+                        }
+                    ),
+                )
+        else:
+            warning_count = 1
+            context.reporter.diagnostic(
+                Diagnostic(
+                    level=DiagnosticLevel.WARNING,
+                    category=DiagnosticCategory.INPUT,
+                    stage="扫描产物",
+                    source=state.tool.tool_id,
+                    objects=(DiagnosticObject(key="output_dir", value=f"{state.staging_dir}/out"),),
+                    rule="TOOL_EMPTY_OUTPUT",
+                    actual="工具正常退出（退出码 0），但暂存输出目录为空",
+                    expected="至少产出一个非空结果目录",
+                    consequence="本次未创建新的数据集入口",
+                    next_step="检查作业日志确认工具参数与输入数据",
+                )
+            )
+    elif state.ingest_mode == "new_dataset":
+        _submit_auto_ingest_jobs(nav_write, context, state, pending)
+    context.reporter.report(
+        JobProgress(
+            stage_index=2,
+            stage_count=2,
+            stage_name="完成并登记暂存产物",
+            done=len(pending),
+            total=len(pending),
+            unit="产物",
+            total_items=max(1, len(pending)),
+            failed_items=0,
+            warning_count=warning_count,
+        )
+    )
 
 
 def _log_command(context: ExecutionContext, argv: tuple[str, ...]) -> None:

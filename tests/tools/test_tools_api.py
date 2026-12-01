@@ -254,6 +254,76 @@ def test_tools_api_dynamic_scan_submit_and_run_controls(tmp_path: Path) -> None:
         engine.dispose()
 
 
+def test_tools_api_multimode_queue_and_ingest_defaults(tmp_path: Path) -> None:
+    """验证契约：多模式工具按所选模式自动路由 CPU/GPU 队列并应用默认登记方式，未知模式返 422。"""
+    nav_root = tmp_path / "nav"
+    nav_root.mkdir()
+    sample_input = str(tmp_path / "sample")
+    multi_dir = nav_root / "工具" / "multi_mode"
+    multi_dir.mkdir(parents=True, exist_ok=True)
+    exe = multi_dir / "cli.sh"
+    exe.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    (multi_dir / "rdp-tool.toml").write_text(
+        """
+schema_version = 1
+id = "multi_mode"
+name = "多模式测试"
+executable = "cli.sh"
+
+[[modes]]
+id = "convert"
+label = "转换"
+requires_gpu = true
+default_ingest_mode = "new_dataset"
+
+[modes.run]
+args = ["convert", "{input_path}", "{output_dir}"]
+
+[[modes]]
+id = "verify"
+label = "只读校验"
+requires_gpu = false
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["verify", "{input_path}"]
+""",
+        encoding="utf-8",
+    )
+    client, _paths, engine = _build_client(tmp_path, nav_root)
+    try:
+        with client:
+            _login(client)
+            listed = cast(list[dict[str, Any]], _body(client.get("/api/tools"))["items"])
+            assert len(listed) == 1
+            assert [m["id"] for m in listed[0]["modes"]] == ["convert", "verify"]
+
+            verify_job = client.post(
+                "/api/tools/multi_mode/run",
+                json={"mode": "verify", "input_path": sample_input, "output_root": "nas"},
+            )
+            assert verify_job.status_code == 201
+            assert _body(verify_job)["type_name"] == TOOL_RUN_TYPE
+            assert _body(verify_job)["parameters"]["ingest_mode"] == "none"
+
+            convert_job = client.post(
+                "/api/tools/multi_mode/run",
+                json={"mode": "convert", "input_path": sample_input, "output_root": "nas"},
+            )
+            assert convert_job.status_code == 201
+            assert _body(convert_job)["type_name"] == TOOL_RUN_GPU_TYPE
+            assert _body(convert_job)["parameters"]["ingest_mode"] == "new_dataset"
+
+            bad_mode = client.post(
+                "/api/tools/multi_mode/run",
+                json={"mode": "unknown_mode", "input_path": sample_input, "output_root": "nas"},
+            )
+            assert bad_mode.status_code == 422
+    finally:
+        engine.dispose()
+
+
 def test_job_log_chunk_streams_incrementally(tmp_path: Path) -> None:
     """验证契约：GET /api/jobs/{id}/log-chunk 按字节偏移增量返回工具完整 stdout/stderr 输出。"""
     nav_root = tmp_path / "nav"

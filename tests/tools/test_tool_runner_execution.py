@@ -232,13 +232,19 @@ args = ["convert", "{output_dir}", "{input_path}"]
         harness.close()
 
 
-def _assert_conflict_rename_and_cleanup(harness: _RunnerHarness, resumed_job_id: int) -> None:
-    """断言同名冲突保留暂存并标 conflict，改名入库后自动清理，且手动清理幂等。"""
+def _assert_whole_package_conflict_rename_and_cleanup(
+    harness: _RunnerHarness, resumed_job_id: int
+) -> None:
+    """断言同名冲突保留整包暂存并标 conflict，改名入库后整包迁出、按 v2.1 建单卡入口并清暂存。"""
+    # 用假导航层里已有的合法数据集名触发重名冲突，验证冲突时绝不覆盖且保留暂存。
+    existing_name = sorted(
+        entry.name for entry in (harness.nav_root / "按任务").iterdir() if entry.is_dir()
+    )[0]
     conflict_job = harness.run_job(
         TOOL_INGEST_TYPE,
         {
             "run_job_id": resumed_job_id,
-            "items": [{"relative_name": "task_b", "dataset_name": "task_a"}],
+            "items": [{"relative_name": ".", "dataset_name": existing_name}],
             "target_dir": None,
         },
     )
@@ -246,18 +252,29 @@ def _assert_conflict_rename_and_cleanup(harness: _RunnerHarness, resumed_job_id:
     assert conflict_job.summary.outcome is JobOutcome.SUCCEEDED_WITH_WARNINGS
     after_conflict = read_run_state(harness.paths, resumed_job_id)
     assert after_conflict is not None
-    assert any(item.status == "conflict" for item in after_conflict.items)
+    assert after_conflict.items[0].status == "conflict"
 
     renamed_job = harness.run_job(
         TOOL_INGEST_TYPE,
         {
             "run_job_id": resumed_job_id,
-            "items": [{"relative_name": "task_b", "dataset_name": "task_b_renamed"}],
+            "items": [{"relative_name": ".", "dataset_name": "multi_pkg_v21"}],
             "target_dir": None,
         },
     )
     assert renamed_job.summary is not None and renamed_job.summary.outcome is JobOutcome.SUCCEEDED
-    assert (harness.nav_root / "按任务" / "task_b_renamed").is_dir()
+    # 整包只新建 1 个数据集入口，内部原样保留 task_a 和 task_b，并按声明版本挂入按格式/lerobot/2.1/。
+    assert (harness.nav_root / "按任务" / "multi_pkg_v21").is_dir()
+    assert not (harness.nav_root / "按任务" / "task_a").exists()
+    assert not (harness.nav_root / "按任务" / "task_b").exists()
+    assert (harness.nav_root / "按格式" / "lerobot" / "2.1" / "multi_pkg_v21").is_dir()
+    assert (
+        harness.writable_root / "batch" / "multi_pkg_v21" / "task_a" / "ok.txt"
+    ).read_text() == "a"
+    assert (
+        harness.writable_root / "batch" / "multi_pkg_v21" / "task_b" / "ok.txt"
+    ).read_text() == "b"
+
     after_renamed = read_run_state(harness.paths, resumed_job_id)
     assert after_renamed is not None and after_renamed.staging_cleaned is True
     assert not Path(after_renamed.staging_dir).exists()
@@ -270,10 +287,10 @@ def _assert_conflict_rename_and_cleanup(harness: _RunnerHarness, resumed_job_id:
     assert final_cleanup.summary.outcome is JobOutcome.SUCCEEDED
 
 
-def test_multi_subdir_partial_failure_resume_conflict_and_cleanup(
+def test_multi_subdir_whole_package_resume_conflict_and_v21_ingest(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
-    """验证契约：多子目录中途失败保留暂存、可部分入库、原地续跑复用目录、冲突改名入库及清理暂存。"""
+    """验证契约（方式 B）：多子目录产物不拆平级数据集，支持失败续跑、整包冲突改名、v2.1 归类及清暂存。"""
     script_body = """
 import sys
 from pathlib import Path
@@ -297,10 +314,19 @@ name = "多产物断点工具"
 version = "0.2.0"
 executable = "run.py"
 output_format = "lerobot"
+output_version = "{param.format}"
 output_layout = "multi_subdir"
 
 [run]
 args = ["{output_dir}", "{scratch_dir}"]
+
+[[params]]
+key = "format"
+label = "输出版本"
+kind = "select"
+default = "v2.1"
+options = ["v2.1", "v3.0"]
+required = true
 """
     _install_fake_tool(fake_nav.nav_root, "multi_demo", script_body, manifest)
     harness = _RunnerHarness(tmp_path, fake_nav)
@@ -312,41 +338,33 @@ args = ["{output_dir}", "{scratch_dir}"]
             {
                 "tool_id": "multi_demo",
                 "input_path": str(raw_input),
-                "params": {},
+                "params": {"format": "v2.1"},
                 "output_root": "platform_nas",
                 "target_dir": "batch",
+                "ingest_mode": "none",
                 "auto_ingest": False,
             },
         )
         assert failed_run.summary is not None and failed_run.summary.outcome is JobOutcome.FAILED
         state1 = read_run_state(harness.paths, failed_run.job_id)
         assert state1 is not None and not state1.staging_cleaned
-        assert [item.relative_name for item in state1.items] == ["task_a"]
+        assert state1.output_version == "2.1"
+        assert len(state1.items) == 1
+        assert state1.items[0].relative_name == "."
+        assert state1.items[0].subdir_count == 1
+        assert state1.items[0].preview_subdirs == ("task_a",)
+        assert (Path(state1.scratch_dir) / "resumed.flag").is_file()
 
-        # 先把已完成的 task_a 入库；父运行失败时必须保留本机 scratch 断点目录供原地续跑。
-        ingest_a = harness.run_job(
-            TOOL_INGEST_TYPE,
-            {
-                "run_job_id": failed_run.job_id,
-                "items": [{"relative_name": "task_a", "dataset_name": None}],
-                "target_dir": None,
-            },
-        )
-        assert ingest_a.summary is not None and ingest_a.summary.outcome is JobOutcome.SUCCEEDED
-        assert (harness.writable_root / "batch" / "task_a" / "ok.txt").read_text() == "a"
-        state1_after = read_run_state(harness.paths, failed_run.job_id)
-        assert state1_after is not None and not state1_after.staging_cleaned
-        assert (Path(state1_after.scratch_dir) / "resumed.flag").is_file()
-
-        # 原地续跑复用同一 run_dir_id 与 scratch 断点，产出 task_b 后测试冲突、改名与清理。
+        # 原地续跑复用同一 run_dir_id 与 scratch 断点，产出 task_b 后整包包含 2 个子目录。
         resumed = harness.run_job(
             TOOL_RUN_TYPE,
             {
                 "tool_id": "multi_demo",
                 "input_path": str(raw_input),
-                "params": {},
+                "params": {"format": "v2.1"},
                 "output_root": "platform_nas",
                 "target_dir": "batch",
+                "ingest_mode": "none",
                 "auto_ingest": False,
                 "resume_from_job_id": failed_run.job_id,
             },
@@ -354,10 +372,61 @@ args = ["{output_dir}", "{scratch_dir}"]
         assert resumed.summary is not None and resumed.summary.outcome is JobOutcome.SUCCEEDED
         resumed_state = read_run_state(harness.paths, resumed.job_id)
         assert resumed_state is not None and resumed_state.run_dir_id == state1.run_dir_id
-        assert any(
-            item.relative_name == "task_b" and item.status == "pending"
-            for item in resumed_state.items
+        assert len(resumed_state.items) == 1
+        assert resumed_state.items[0].subdir_count == 2
+        assert resumed_state.items[0].preview_subdirs == ("task_a", "task_b")
+        _assert_whole_package_conflict_rename_and_cleanup(harness, resumed.job_id)
+    finally:
+        harness.close()
+
+
+def test_readonly_mode_skips_ingest_and_cleans_empty_staging(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """验证契约：只读检查模式（不写 output_dir 且 ingest_mode=none）成功退出时不报空输出警告、不入库并清暂存。"""
+    script_body = """
+import sys
+print(f"verified {sys.argv[2]}", flush=True)
+"""
+    manifest = """
+schema_version = 1
+id = "inspect_demo"
+name = "多模式检测演示"
+version = "0.1.0"
+executable = "run.py"
+
+[[modes]]
+id = "verify"
+label = "只读校验"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["verify", "{input_path}"]
+"""
+    _install_fake_tool(fake_nav.nav_root, "inspect_demo", script_body, manifest)
+    harness = _RunnerHarness(tmp_path, fake_nav)
+    try:
+        raw_input = fake_nav.storage_roots[0].path / "sample_ro"
+        raw_input.mkdir(parents=True, exist_ok=True)
+        run_rec = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "inspect_demo",
+                "mode": "verify",
+                "input_path": str(raw_input),
+                "params": {},
+                "output_root": "platform_nas",
+                "target_dir": "unused",
+                "ingest_mode": "none",
+                "auto_ingest": False,
+            },
         )
-        _assert_conflict_rename_and_cleanup(harness, resumed.job_id)
+        assert run_rec.summary is not None
+        assert run_rec.summary.outcome is JobOutcome.SUCCEEDED
+        assert run_rec.summary.warning_count == 0
+        assert harness.queued_jobs_of(TOOL_INGEST_TYPE) == []
+        state = read_run_state(harness.paths, run_rec.job_id)
+        assert state is not None and state.staging_cleaned is True
+        assert state.mode_id == "verify" and state.ingest_mode == "none"
     finally:
         harness.close()

@@ -1,30 +1,107 @@
-# 样例清单：agibot2026（放到 /mnt/datasets/工具/_manifests/agibot2026.toml，不改动原工具目录）
+# 样例清单：agibot2026（建议放到 /mnt/datasets/工具/_manifests/agibot2026.toml，不改动原工具目录）
 schema_version = 1
 id = "agibot2026"
 name = "AgiBot World 2026 (agibot2026)"
 version = "0.1.0"
-description = "AgiBot World 2026 (G2) 解压、去深度、重命名与三层漏斗清洗流水线"
+description = "AgiBot World 2026 (G2 / LeRobot v2.1) 解压、去深度、重命名与三层多模态清洗工具"
 tool_dir = "../agibot2026"
 executable = "bin/agibot2026"
-requires_gpu = true
+requires_gpu = false
 allow_network = false
 timeout_s = 259200
 formats = ["archives", "lerobot"]
 robot_models = ["AgiBot G2"]
 output_format = "lerobot"
-output_layout = "multi_subdir"
+output_version = "2.1"
+default_ingest_mode = "new_dataset"
 
-[preflight]
+[[modes]]
+id = "pipeline"
+label = "一键全流程（解压 → 去深度 → 重命名 → 检测）"
+description = "读取源归档并输出完整目录树到目标区，退出码 0 后默认整包登记为 1 个新数据集"
+default_ingest_mode = "new_dataset"
+
+[modes.preflight]
 args = ["pipeline", "--src", "{input_path}", "--dst", "{scratch_dir}"]
 timeout_s = 3600
+append_flags = true
 
-[run]
-args = [
-  "pipeline",
-  "--src", "{input_path}",
-  "--dst", "{output_dir}",
-  "--apply",
-]
+[modes.run]
+args = ["pipeline", "--src", "{input_path}", "--dst", "{output_dir}", "--apply"]
+
+[[modes]]
+id = "extract"
+label = "仅解压归档（extract）"
+description = "断点续跑解压 .tar.gz 与分卷归档到输出目录，默认不动数据集列表"
+default_ingest_mode = "none"
+
+[modes.preflight]
+args = ["extract", "--src", "{input_path}", "--dst", "{scratch_dir}", "--dry-run"]
+timeout_s = 3600
+append_flags = true
+
+[modes.run]
+args = ["extract", "--src", "{input_path}", "--dst", "{output_dir}"]
+
+[[modes]]
+id = "clean"
+label = "单子集三层静止帧裁剪（clean）"
+description = "只读源 v2.1 子集并按三层漏斗规则裁剪静止帧，输出干净子集并默认整包登记为 1 个新数据集"
+default_ingest_mode = "new_dataset"
+
+[modes.preflight]
+args = ["verify", "{input_path}", "-v", "--trim-scope", "{param.trim_scope}"]
+timeout_s = 3600
+
+[modes.run]
+args = ["clean", "{input_path}", "-o", "{output_dir}", "--format", "v2.1"]
+
+[[modes]]
+id = "verify"
+label = "只读三层清洗检测（verify）"
+description = "只读检查单个子集或总目录，输出可裁静止区间与复核项，不修改任何文件"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["verify", "{input_path}"]
+
+[[modes]]
+id = "info"
+label = "只读查看概要信息（info）"
+description = "查看单个子集或总目录的概要信息，不写磁盘"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["info", "{input_path}"]
+
+[[modes]]
+id = "remove_depth_preview"
+label = "只读预览深度剔除计划（remove-depth）"
+description = "扫描总目录下可剔除的深度视频与预计释放空间，仅预览不修改源目录"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["remove-depth", "--batch", "{input_path}"]
+
+[[modes]]
+id = "rename_tasks_preview"
+label = "只读预览任务重命名（rename-tasks）"
+description = "按 meta/tasks.jsonl 打印 task_<ID> 重命名对照表，仅预览不修改源目录"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["rename-tasks", "{input_path}"]
+
+# ---------- 常用参数 ----------
+
+[[params]]
+key = "skip_extract"
+label = "跳过第一步解压"
+kind = "bool"
+flag = "--skip-extract"
+default = false
+modes = ["pipeline"]
+help = "续跑且目标目录已解压完成时可勾选"
 
 [[params]]
 key = "skip_depth"
@@ -32,7 +109,16 @@ label = "跳过深度剔除"
 kind = "bool"
 flag = "--skip-depth"
 default = false
-required = false
+modes = ["pipeline", "extract"]
+help = "pipeline 跳过深度剔除阶段；extract 流式解压时跳过深度 MP4 落盘"
+
+[[params]]
+key = "skip_rename"
+label = "跳过任务目录重命名"
+kind = "bool"
+flag = "--skip-rename"
+default = false
+modes = ["pipeline"]
 
 [[params]]
 key = "with_verify"
@@ -40,7 +126,25 @@ label = "完成后运行三层清洗检测"
 kind = "bool"
 flag = "--with-verify"
 default = true
+modes = ["pipeline"]
+
+[[params]]
+key = "category"
+label = "仅解压指定大类（可选）"
+kind = "select"
+flag = "--category"
+options = ["ImitationLearning", "ReinforcementLearning", "RichInteraction", "simulation"]
 required = false
+modes = ["extract"]
+help = "留空表示解压全部四大类"
+
+[[params]]
+key = "skip_depth_patch"
+label = "跳过仿真深度补包归档"
+kind = "bool"
+flag = "--skip-depth-patch"
+default = false
+modes = ["extract"]
 
 [[params]]
 key = "trim_scope"
@@ -50,3 +154,190 @@ flag = "--trim-scope"
 default = "head-tail"
 options = ["head-tail", "all"]
 required = false
+modes = ["pipeline", "verify", "clean"]
+help = "head-tail 只裁首尾静止段；all 同时裁剪段中静止"
+
+[[params]]
+key = "verbose"
+label = "打印逐集删除明细 (-v)"
+kind = "bool"
+flag = "-v"
+default = true
+modes = ["verify"]
+
+[[params]]
+key = "max_episodes"
+label = "每子集最多抽检集数（可选）"
+kind = "int"
+flag = "--max-episodes"
+required = false
+modes = ["verify"]
+help = "留空表示检查全部集"
+
+[[params]]
+key = "skip_blocked"
+label = "跳过受阻目录"
+kind = "bool"
+flag = "--skip-blocked"
+default = true
+modes = ["remove_depth_preview"]
+
+[[params]]
+key = "task_rename_mode"
+label = "重命名策略"
+kind = "select"
+flag = "--mode"
+default = "conflict-id"
+options = ["conflict-id", "always-id", "merge"]
+modes = ["rename_tasks_preview"]
+
+# ---------- 重命名与高级选项 ----------
+
+[[params]]
+key = "rename_mode"
+label = "第三步重命名策略"
+kind = "select"
+flag = "--rename-mode"
+default = "conflict-id"
+options = ["conflict-id", "always-id", "merge"]
+group = "重命名与高级"
+modes = ["pipeline"]
+help = "conflict-id 仅重名加 task_ID；always-id 全部保留后缀；merge 合并同名子集"
+
+[[params]]
+key = "no_spaces"
+label = "目录名空格替换为下划线"
+kind = "bool"
+flag = "--no-spaces"
+default = false
+group = "重命名与高级"
+modes = ["pipeline", "rename_tasks_preview"]
+
+[[params]]
+key = "skip_mount_check"
+label = "跳过挂载点检查"
+kind = "bool"
+flag = "--skip-mount-check"
+default = false
+group = "重命名与高级"
+modes = ["extract"]
+
+[[params]]
+key = "force"
+label = "允许覆盖已存在的输出目录"
+kind = "bool"
+flag = "--force"
+default = false
+group = "重命名与高级"
+modes = ["clean"]
+
+# ---------- 三层漏斗清洗规则 ----------
+
+[[params]]
+key = "long_static_s"
+label = "候选长静止最短时长（秒）"
+kind = "float"
+flag = "--long-static-s"
+default = 3.0
+group = "三层清洗规则"
+modes = ["pipeline", "verify", "clean"]
+
+[[params]]
+key = "min_delete_s"
+label = "净删除区间最短时长（秒）"
+kind = "float"
+flag = "--min-delete-s"
+default = 3.0
+group = "三层清洗规则"
+modes = ["pipeline", "verify", "clean"]
+
+[[params]]
+key = "buffer_frames"
+label = "动作边界安全缓冲帧数"
+kind = "int"
+flag = "--buffer-frames"
+default = 15
+group = "三层清洗规则"
+modes = ["pipeline", "verify", "clean"]
+
+[[params]]
+key = "min_episode_frames"
+label = "裁剪后单集最少保留帧数"
+kind = "int"
+flag = "--min-episode-frames"
+default = 30
+group = "三层清洗规则"
+modes = ["pipeline", "verify", "clean"]
+
+[[params]]
+key = "step_threshold"
+label = "第一层单步最大变化阈值"
+kind = "float"
+flag = "--step-threshold"
+default = 0.001
+group = "三层清洗规则"
+modes = ["pipeline", "verify", "clean"]
+
+[[params]]
+key = "window_span_threshold"
+label = "第一层 1 秒滑窗最大极差阈值"
+kind = "float"
+flag = "--window-span-threshold"
+default = 0.003
+group = "三层清洗规则"
+modes = ["pipeline", "verify", "clean"]
+
+[[params]]
+key = "segment_span_threshold"
+label = "第一层整段最大极差阈值"
+kind = "float"
+flag = "--segment-span-threshold"
+default = 0.005
+group = "三层清洗规则"
+modes = ["pipeline", "verify", "clean"]
+
+[[params]]
+key = "visual_global_threshold"
+label = "第二层全画面平均像素差阈值"
+kind = "float"
+flag = "--visual-global-threshold"
+default = 2.0
+group = "三层清洗规则"
+modes = ["pipeline", "verify", "clean"]
+
+[[params]]
+key = "visual_patch_threshold"
+label = "第二层局部网格最大块像素差阈值"
+kind = "float"
+flag = "--visual-patch-threshold"
+default = 6.0
+group = "三层清洗规则"
+modes = ["pipeline", "verify", "clean"]
+
+[[params]]
+key = "visual_confirm_steps"
+label = "第二层连续确认采样步数"
+kind = "int"
+flag = "--visual-confirm-steps"
+default = 2
+group = "三层清洗规则"
+modes = ["pipeline", "verify", "clean"]
+
+[[params]]
+key = "no_visual"
+label = "跳过第二层视觉视频抽帧定界"
+kind = "bool"
+flag = "--no-visual"
+default = false
+group = "三层清洗规则"
+modes = ["pipeline", "verify", "clean"]
+help = "仅用第一层数值与事件门做快速扫描"
+
+[[params]]
+key = "allow_unobservable_base"
+label = "允许裁剪缺位姿的固定点位子集"
+kind = "bool"
+flag = "--allow-unobservable-base"
+default = false
+group = "三层清洗规则"
+modes = ["pipeline", "verify", "clean"]

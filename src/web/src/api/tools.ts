@@ -9,6 +9,8 @@ import type { components } from "./schema";
 export type ToolList = components["schemas"]["ToolListResponse"];
 /** 单个工具清单摘要。 */
 export type ToolSummary = components["schemas"]["ToolSummaryResponse"];
+/** 多模式工具的单个模式摘要。 */
+export type ToolMode = components["schemas"]["ToolModeResponse"];
 /** 清单中声明的一条参数定义。 */
 export type ToolParam = components["schemas"]["ToolParamResponse"];
 /** 提交只读预检请求体。 */

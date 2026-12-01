@@ -1,11 +1,12 @@
 import "./tools.css";
-// 极简通用工具库页面（ADR 0013）：动态扫描清单、按声明渲染表单、提交预检或运行并直跳实时流式日志。
+// 极简通用工具库页面（ADR 0013）：动态扫描清单、支持多模式与分组全量参数编辑、实时预览命令并直跳流式日志。
 import { useEffect, useState, type ReactElement } from "react";
 import {
   Alert,
   Breadcrumb,
   Button,
   Card,
+  Collapse,
   Empty,
   Flex,
   Form,
@@ -26,11 +27,13 @@ import {
   listTools,
   submitToolPreflight,
   submitToolRun,
+  type ToolMode,
   type ToolParam,
   type ToolSummary,
 } from "../api/tools";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { useStorageRoots } from "../storage/queries";
+import { buildCommandPreview } from "./commandPreview";
 
 const toolsRoute = getRouteApi("/tools");
 
@@ -170,6 +173,7 @@ function ToolListCard(props: {
 }): ReactElement {
   const { tool, active, onSelect } = props;
   const className = active ? "tools-item-btn tools-item-active" : "tools-item-btn";
+  const modeCount = tool.modes.length;
   return (
     <button type="button" className={className} onClick={onSelect}>
       <Flex justify="space-between" align="center" gap="small" wrap>
@@ -179,6 +183,7 @@ function ToolListCard(props: {
       <Typography.Text className="tools-item-meta">
         {tool.tool_id} · v{tool.version}
         {tool.requires_gpu ? " · GPU" : ""}
+        {modeCount > 1 ? ` · ${String(modeCount)} 种模式` : ""}
       </Typography.Text>
       {tool.description && <Typography.Text type="secondary">{tool.description}</Typography.Text>}
     </button>
@@ -191,57 +196,61 @@ function ToolStatusTag(props: { status: ToolSummary["status"] }): ReactElement {
   return <Tag color="error">清单无效</Tag>;
 }
 
+type IngestMode = "new_dataset" | "none";
+
 interface LaunchFormValues {
+  mode?: string;
   inputMode: "dataset" | "path";
   dataset_id?: string;
   input_path?: string;
   output_root?: string;
-  target_dir: string;
+  target_dir?: string;
   dataset_name?: string;
-  auto_ingest: boolean;
+  ingest_mode: IngestMode;
   params: Record<string, string | number | boolean | undefined>;
+}
+
+interface EffectiveModeView {
+  modeId: string | null;
+  description: string;
+  requiresGpu: boolean;
+  outputFormat: string;
+  defaultIngestMode: IngestMode;
+  hasPreflight: boolean;
+  usesOutputDir: boolean;
+  runArgs: readonly string[];
+}
+
+function resolveActiveMode(tool: ToolSummary, selectedModeId?: string): EffectiveModeView {
+  const matched = tool.modes.find((item) => item.id === selectedModeId) ?? tool.modes[0];
+  if (matched) return fromModeSummary(tool, matched);
+  return {
+    modeId: null,
+    description: tool.description,
+    requiresGpu: tool.requires_gpu,
+    outputFormat: tool.output_format,
+    defaultIngestMode: tool.default_ingest_mode,
+    hasPreflight: tool.has_preflight,
+    usesOutputDir: tool.uses_output_dir,
+    runArgs: tool.run_args,
+  };
+}
+
+function fromModeSummary(tool: ToolSummary, mode: ToolMode): EffectiveModeView {
+  return {
+    modeId: mode.id,
+    description: mode.description || tool.description,
+    requiresGpu: mode.requires_gpu,
+    outputFormat: mode.output_format,
+    defaultIngestMode: mode.default_ingest_mode,
+    hasPreflight: mode.has_preflight,
+    usesOutputDir: mode.uses_output_dir,
+    runArgs: mode.run_args,
+  };
 }
 
 function ToolLaunchCard(props: { tool: ToolSummary; initialDatasetId?: string }): ReactElement {
   const { tool, initialDatasetId } = props;
-  const client = useAccountClient();
-  const navigate = useNavigate();
-  const [form] = Form.useForm<LaunchFormValues>();
-  const [inputMode, setInputMode] = useState<"dataset" | "path">("dataset");
-  const roots = useStorageRoots();
-  const datasets = useQuery({
-    queryKey: ["tools", "dataset-options"],
-    queryFn: ({ signal }) => listDatasets({ client, payload: { limit: 100, offset: 0 }, signal }),
-    retry: false,
-    staleTime: 0,
-  });
-  const writableRoots = (roots.data?.items ?? []).filter((item) => item.writable);
-  const defaultWritableRoot = pickDefaultWritableRoot(writableRoots);
-  useDefaultOutputRoot(form, defaultWritableRoot);
-  const runMutation = useMutation({
-    mutationFn: (values: LaunchFormValues) =>
-      submitToolRun({
-        client,
-        toolId: tool.tool_id,
-        payload: buildRunPayload(values),
-        signal: new AbortController().signal,
-      }),
-    onSuccess: (job) => {
-      void navigate({ to: "/jobs/$jobId", params: { jobId: job.job_id } });
-    },
-  });
-  const preflightMutation = useMutation({
-    mutationFn: (values: LaunchFormValues) =>
-      submitToolPreflight({
-        client,
-        toolId: tool.tool_id,
-        payload: buildPreflightPayload(values),
-        signal: new AbortController().signal,
-      }),
-    onSuccess: (job) => {
-      void navigate({ to: "/jobs/$jobId", params: { jobId: job.job_id } });
-    },
-  });
   if (tool.status !== "ready") {
     return (
       <Card title={`${tool.name}（${tool.tool_id}）`}>
@@ -253,46 +262,105 @@ function ToolLaunchCard(props: { tool: ToolSummary; initialDatasetId?: string })
       </Card>
     );
   }
-  const datasetOptions = (datasets.data?.items ?? [])
-    .filter((item) => Boolean(item.dataset_id))
-    .map((item) => ({
-      value: item.dataset_id ?? "",
-      label: `${item.name}（${item.dataset_id ?? ""}）`,
-    }));
+  return <ReadyToolLaunchCard tool={tool} initialDatasetId={initialDatasetId} />;
+}
+
+function ReadyToolLaunchCard(props: {
+  tool: ToolSummary;
+  initialDatasetId?: string;
+}): ReactElement {
+  const { tool, initialDatasetId } = props;
+  const client = useAccountClient();
+  const navigate = useNavigate();
+  const [form] = Form.useForm<LaunchFormValues>();
+  const [inputMode, setInputMode] = useState<"dataset" | "path">("dataset");
+  const [activeModeId, setActiveModeId] = useState<string | undefined>(tool.modes[0]?.id);
+  const activeMode = resolveActiveMode(tool, activeModeId);
+  const activeParams = filterModeParams(tool.params, activeMode.modeId);
+  const roots = useStorageRoots();
+  const datasets = useQuery({
+    queryKey: ["tools", "dataset-options"],
+    queryFn: ({ signal }) => listDatasets({ client, payload: { limit: 100, offset: 0 }, signal }),
+    retry: false,
+    staleTime: 0,
+  });
+  const writableRoots = (roots.data?.items ?? []).filter((item) => item.writable);
+  const defaultWritableRoot = pickDefaultWritableRoot(writableRoots);
+  useDefaultOutputRoot(form, defaultWritableRoot);
+  const watchedValues = Form.useWatch([], form) as Partial<LaunchFormValues> | undefined;
+  const runMutation = useMutation({
+    mutationFn: (values: LaunchFormValues) =>
+      submitToolRun({
+        client,
+        toolId: tool.tool_id,
+        payload: buildRunPayload(values, activeMode, activeParams),
+        signal: new AbortController().signal,
+      }),
+    onSuccess: (job) => {
+      void navigate({ to: "/jobs/$jobId", params: { jobId: job.job_id } });
+    },
+  });
+  const preflightMutation = useMutation({
+    mutationFn: (values: LaunchFormValues) =>
+      submitToolPreflight({
+        client,
+        toolId: tool.tool_id,
+        payload: buildPreflightPayload(values, activeMode, activeParams),
+        signal: new AbortController().signal,
+      }),
+    onSuccess: (job) => {
+      void navigate({ to: "/jobs/$jobId", params: { jobId: job.job_id } });
+    },
+  });
+  const datasetOptions = buildDatasetOptions(datasets.data?.items ?? []);
+  const currentIngestMode = watchedValues?.ingest_mode ?? activeMode.defaultIngestMode;
+  const commandPreview = buildLivePreview(tool, activeMode, activeParams, watchedValues);
   return (
     <Card title={`${tool.name}（${tool.tool_id}）`}>
       <Form<LaunchFormValues>
         form={form}
         layout="vertical"
         initialValues={{
+          mode: activeMode.modeId ?? undefined,
           inputMode: "dataset",
           dataset_id: initialDatasetId,
           output_root: defaultWritableRoot,
           target_dir: "转换",
-          auto_ingest: true,
+          ingest_mode: activeMode.defaultIngestMode,
           params: defaultParamValues(tool.params),
         }}
         onFinish={(values) => {
           runMutation.mutate(values);
         }}
       >
-        <ToolMetaTags tool={tool} />
+        <ToolMetaTags tool={tool} activeMode={activeMode} />
+        <ToolModeSelector
+          modes={tool.modes}
+          description={activeMode.description}
+          onModeChange={(nextModeId) => {
+            setActiveModeId(nextModeId);
+            form.setFieldValue(
+              "ingest_mode",
+              resolveActiveMode(tool, nextModeId).defaultIngestMode,
+            );
+          }}
+        />
         <ToolInputFields
           inputMode={inputMode}
           onInputModeChange={setInputMode}
           datasetLoading={datasets.isPending}
           datasetOptions={datasetOptions}
         />
-        {tool.params.map((param) => (
-          <DynamicParamField key={param.key} param={param} />
-        ))}
+        <ToolParamFields params={activeParams} />
         <ToolOutputFields
-          layout={tool.output_layout}
+          usesOutputDir={activeMode.usesOutputDir}
+          ingestMode={currentIngestMode}
           rootsLoading={roots.isPending}
           writableRoots={writableRoots}
         />
+        <ToolCommandPreview preview={commandPreview} />
         <ToolLaunchActions
-          hasPreflight={tool.has_preflight}
+          hasPreflight={activeMode.hasPreflight}
           runMutation={runMutation}
           preflightMutation={preflightMutation}
           onPreflight={() => {
@@ -302,6 +370,22 @@ function ToolLaunchCard(props: { tool: ToolSummary; initialDatasetId?: string })
       </Form>
     </Card>
   );
+}
+
+function buildDatasetOptions(
+  items: readonly { dataset_id?: string | null; name: string }[],
+): { value: string; label: string }[] {
+  return items
+    .filter((item) => Boolean(item.dataset_id))
+    .map((item) => ({
+      value: item.dataset_id ?? "",
+      label: `${item.name}（${item.dataset_id ?? ""}）`,
+    }));
+}
+
+function filterModeParams(params: readonly ToolParam[], modeId: string | null): ToolParam[] {
+  if (!modeId) return [...params];
+  return params.filter((param) => param.modes.length === 0 || param.modes.includes(modeId));
 }
 
 function pickDefaultWritableRoot(
@@ -322,40 +406,158 @@ function useDefaultOutputRoot(
   }, [defaultRoot, form]);
 }
 
-function buildRunPayload(values: LaunchFormValues) {
+function extractInputSource(values: LaunchFormValues): {
+  dataset_id: string | null;
+  input_path: string | null;
+} {
+  if (values.inputMode === "dataset") {
+    return { dataset_id: values.dataset_id ?? null, input_path: null };
+  }
+  return { dataset_id: null, input_path: values.input_path?.trim() ?? null };
+}
+
+function buildRunPayload(
+  values: LaunchFormValues,
+  activeMode: EffectiveModeView,
+  activeParams: readonly ToolParam[],
+) {
+  const source = extractInputSource(values);
+  const ingestMode = values.ingest_mode;
+  const targetName = values.dataset_name?.trim() || null;
   return {
-    dataset_id: values.inputMode === "dataset" ? (values.dataset_id ?? null) : null,
+    mode: activeMode.modeId,
+    dataset_id: source.dataset_id,
     link_name: null,
-    input_path: values.inputMode === "path" ? (values.input_path?.trim() ?? null) : null,
-    params: cleanParams(values.params),
+    input_path: source.input_path,
+    params: cleanParams(values.params, activeParams),
     output_root: values.output_root ?? "",
-    target_dir: values.target_dir.trim() || "转换",
-    dataset_name: values.dataset_name?.trim() || null,
-    auto_ingest: values.auto_ingest,
+    target_dir: values.target_dir?.trim() || "转换",
+    dataset_name: ingestMode === "new_dataset" ? targetName : null,
+    ingest_mode: ingestMode,
+    auto_ingest: ingestMode === "new_dataset",
   };
 }
 
-function buildPreflightPayload(values: LaunchFormValues) {
+function buildPreflightPayload(
+  values: LaunchFormValues,
+  activeMode: EffectiveModeView,
+  activeParams: readonly ToolParam[],
+) {
+  const source = extractInputSource(values);
   return {
-    dataset_id: values.inputMode === "dataset" ? (values.dataset_id ?? null) : null,
+    mode: activeMode.modeId,
+    dataset_id: source.dataset_id,
     link_name: null,
-    input_path: values.inputMode === "path" ? (values.input_path?.trim() ?? null) : null,
-    params: cleanParams(values.params),
+    input_path: source.input_path,
+    params: cleanParams(values.params, activeParams),
   };
 }
 
-function ToolMetaTags(props: { tool: ToolSummary }): ReactElement {
+function resolveInputPlaceholder(values: Partial<LaunchFormValues> | undefined): string {
+  if (values?.inputMode === "path") {
+    return values.input_path?.trim() || "<输入路径>";
+  }
+  if (values?.dataset_id) {
+    return `<数据集:${values.dataset_id}>`;
+  }
+  return "<输入数据路径>";
+}
+
+function buildLivePreview(
+  tool: ToolSummary,
+  activeMode: EffectiveModeView,
+  activeParams: readonly ToolParam[],
+  values: Partial<LaunchFormValues> | undefined,
+): string | null {
+  if (!tool.executable_path || activeMode.runArgs.length === 0) return null;
+  const rootPart = values?.output_root || "<可写存储根>";
+  return buildCommandPreview({
+    executable: tool.executable_path,
+    toolDir: tool.tool_dir ?? "<工具目录>",
+    args: activeMode.runArgs,
+    params: activeParams,
+    values: values?.params ?? defaultParamValues(activeParams),
+    inputPlaceholder: resolveInputPlaceholder(values),
+    outputPlaceholder: `${rootPart}/暂存/工具/<作业号>/out`,
+    appendFlags: true,
+  });
+}
+
+function ToolMetaTags(props: { tool: ToolSummary; activeMode: EffectiveModeView }): ReactElement {
+  const { tool, activeMode } = props;
   return (
-    <Flex gap="small" wrap>
-      {props.tool.formats.map((fmt) => (
+    <Flex gap="small" wrap className="tools-meta-tags">
+      {tool.formats.map((fmt) => (
         <Tag key={fmt}>格式：{fmt}</Tag>
       ))}
-      {props.tool.robot_models.map((model) => (
+      {tool.robot_models.map((model) => (
         <Tag key={model}>型号：{model}</Tag>
       ))}
-      <Tag>{props.tool.output_layout === "multi_subdir" ? "多子目录产物" : "单数据集产物"}</Tag>
+      {activeMode.requiresGpu && <Tag color="processing">使用 GPU</Tag>}
+      <Tag>{activeMode.usesOutputDir ? "整包输出（1 个数据集）" : "只读检查模式"}</Tag>
     </Flex>
   );
+}
+
+function ToolModeSelector(props: {
+  modes: readonly ToolMode[];
+  description: string;
+  onModeChange: (modeId: string) => void;
+}): ReactElement | null {
+  if (props.modes.length === 0) return null;
+  return (
+    <Form.Item name="mode" label="运行模式" extra={props.description || undefined}>
+      <Select
+        onChange={(value: string) => {
+          props.onModeChange(value);
+        }}
+        options={props.modes.map((item) => ({
+          value: item.id,
+          label: item.label,
+        }))}
+      />
+    </Form.Item>
+  );
+}
+
+function ToolParamFields(props: { params: readonly ToolParam[] }): ReactElement {
+  const basic = props.params.filter((item) => !item.group);
+  const groups = groupAdvancedParams(props.params);
+  return (
+    <>
+      {basic.map((param) => (
+        <DynamicParamField key={param.key} param={param} />
+      ))}
+      {groups.length > 0 && (
+        <Collapse
+          className="tools-param-groups"
+          items={groups.map(([groupName, groupParams]) => ({
+            key: groupName,
+            label: `${groupName}（${String(groupParams.length)} 项参数，展开可编辑）`,
+            forceRender: true,
+            children: (
+              <>
+                {groupParams.map((param) => (
+                  <DynamicParamField key={param.key} param={param} />
+                ))}
+              </>
+            ),
+          }))}
+        />
+      )}
+    </>
+  );
+}
+
+function groupAdvancedParams(params: readonly ToolParam[]): [string, ToolParam[]][] {
+  const map = new Map<string, ToolParam[]>();
+  for (const param of params) {
+    if (!param.group) continue;
+    const list = map.get(param.group) ?? [];
+    list.push(param);
+    map.set(param.group, list);
+  }
+  return [...map.entries()];
 }
 
 function ToolInputFields(props: {
@@ -404,15 +606,17 @@ function ToolInputFields(props: {
 }
 
 function ToolOutputFields(props: {
-  layout: "single" | "multi_subdir";
+  usesOutputDir: boolean;
+  ingestMode: IngestMode;
   rootsLoading: boolean;
   writableRoots: { name: string; path: string; online: boolean }[];
 }): ReactElement {
+  const showRegisterFields = props.ingestMode === "new_dataset";
   return (
     <>
       <Form.Item
         name="output_root"
-        label="输出可写存储根"
+        label={props.usesOutputDir ? "输出可写存储根" : "作业暂存存储根"}
         rules={[{ required: true, message: "请选择可写存储根" }]}
       >
         <Select
@@ -424,22 +628,41 @@ function ToolOutputFields(props: {
           }))}
         />
       </Form.Item>
-      <Form.Item
-        name="target_dir"
-        label="正式入库相对目录"
-        rules={[{ required: true, message: "请输入目标相对目录" }]}
-      >
-        <Input placeholder="例如：转换 或 agibot_world_alpha" />
+      <Form.Item name="ingest_mode" label="完成后结果登记方式">
+        <Radio.Group
+          options={[
+            { value: "new_dataset", label: "自动整包登记为 1 个新数据集" },
+            { value: "none", label: "仅运行输出（暂不动数据集列表）" },
+          ]}
+        />
       </Form.Item>
-      {props.layout === "single" && (
-        <Form.Item name="dataset_name" label="入库数据集名称（可选）">
-          <Input placeholder="留空则按源名称自动生成" />
-        </Form.Item>
+      {showRegisterFields && (
+        <>
+          <Form.Item
+            name="target_dir"
+            label="正式输出相对目录"
+            rules={[{ required: true, message: "请输入目标相对目录" }]}
+          >
+            <Input placeholder="例如：转换 或 agibot_world_alpha" />
+          </Form.Item>
+          <Form.Item name="dataset_name" label="新数据集名称（可选）">
+            <Input placeholder="留空则按源名称与工具名自动生成" />
+          </Form.Item>
+        </>
       )}
-      <Form.Item name="auto_ingest" label="退出码为 0 后自动入库" valuePropName="checked">
-        <Switch />
-      </Form.Item>
     </>
+  );
+}
+
+function ToolCommandPreview(props: { preview: string | null }): ReactElement | null {
+  if (!props.preview) return null;
+  return (
+    <div className="tools-preview-section">
+      <Typography.Text strong>命令行预览</Typography.Text>
+      <pre className="tools-command-box" aria-label="命令行预览">
+        {props.preview}
+      </pre>
+    </div>
   );
 }
 
@@ -515,7 +738,7 @@ function renderParamControl(param: ToolParam): ReactElement {
 }
 
 function defaultParamValues(
-  params: ToolParam[],
+  params: readonly ToolParam[],
 ): Record<string, string | number | boolean | undefined> {
   const values: Record<string, string | number | boolean | undefined> = {};
   for (const param of params) {
@@ -530,11 +753,15 @@ function defaultParamValues(
 
 function cleanParams(
   raw: Record<string, string | number | boolean | undefined> | undefined,
+  activeParams: readonly ToolParam[],
 ): Record<string, string | number | boolean> {
+  const allowedKeys = new Set(activeParams.map((item) => item.key));
   const cleaned: Record<string, string | number | boolean> = {};
   if (!raw) return cleaned;
   for (const [key, value] of Object.entries(raw)) {
-    if (value !== undefined && value !== "") cleaned[key] = value;
+    if (allowedKeys.has(key) && value !== undefined && value !== "") {
+      cleaned[key] = value;
+    }
   }
   return cleaned;
 }

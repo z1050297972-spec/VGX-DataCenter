@@ -4156,19 +4156,19 @@ export interface paths {
         put?: never;
         /**
          * Submit Tool Run
-         * @description 校验参数并提交独立工具运行作业（按清单 requires_gpu 自动选队列）。
+         * @description 校验参数并提交独立工具运行作业（按所选模式 requires_gpu 自动选队列）。
          *
          *     Args:
          *         request: 当前 HTTP 请求。
          *         context: 已认证作业上下文。
          *         tool_id: 目标工具标识。
-         *         body: 输入来源、参数、输出存储根与目标相对路径。
+         *         body: 模式、输入来源、参数、输出存储根、目标相对路径与登记方式。
          *
          *     Returns:
          *         HTTP 201，新建的 tool_run 或 tool_run_gpu 排队作业记录。
          *
          *     Raises:
-         *         InputError: 工具不存在、不可用或参数不合法。
+         *         InputError: 工具不存在、不可用、模式未知或参数不合法。
          *         ExternalError: 工具或作业服务未装配。
          *         DefectError: 工具清单状态异常。
          *
@@ -5956,6 +5956,8 @@ export interface components {
             /** Preview Job Id */
             preview_job_id: string;
         };
+        /** @enum {string} */
+        IngestMode: "new_dataset" | "none";
         /**
          * IngestOptions
          * @description 手动入库的预览输入，路径和名字的默认值由固定下载回执推导。
@@ -7639,13 +7641,15 @@ export interface components {
          * @description 暂存输出目录中发现的一个待入库或已入库产物。
          *
          *     Attributes:
-         *         relative_name: 相对暂存输出目录的名字（单数据集为 `.`，多子目录为子目录名）。
+         *         relative_name: 相对暂存输出目录的名字（整包登记统一为 `.`，兼容历史多子目录条目）。
          *         suggested_name: 默认入库数据集名。
          *         status: pending（待入库）、ingested（已入库）、conflict（重名冲突）、failed（入库失败）。
          *         dataset_id: 已入库后的永久数据集编号，未入库为 None。
          *         entry_path: 已入库后的按任务入口相对路径（如 `按任务/xxx`），未入库为 None。
          *         target_path: 移入正式区后的绝对路径，未入库为 None。
          *         error: conflict 或 failed 时的中文原因说明。
+         *         subdir_count: 输出根目录内一级可见子目录数量（便于多任务产物概览，不递归扫描）。
+         *         preview_subdirs: 最多前 50 个一级可见子目录名称元组，用于作业详情页展示结构概览。
          */
         StagedItem: {
             /** Dataset Id */
@@ -7654,6 +7658,11 @@ export interface components {
             entry_path?: string | null;
             /** Error */
             error?: string | null;
+            /**
+             * Preview Subdirs
+             * @default []
+             */
+            preview_subdirs: string[];
             /** Relative Name */
             relative_name: string;
             /**
@@ -7662,6 +7671,11 @@ export interface components {
              * @enum {string}
              */
             status: "pending" | "ingested" | "conflict" | "failed";
+            /**
+             * Subdir Count
+             * @default 0
+             */
+            subdir_count: number;
             /** Suggested Name */
             suggested_name: string;
             /** Target Path */
@@ -7811,6 +7825,7 @@ export interface components {
          * @description 提交只读工具预检作业的请求体。
          *
          *     Attributes:
+         *         mode: 可选多模式工具的子命令模式标识。
          *         dataset_id: 可选输入数据集编号，与 input_path 二选一。
          *         link_name: 可选数据集内链接名。
          *         input_path: 可选存储根内绝对路径，与 dataset_id 二选一。
@@ -7823,6 +7838,8 @@ export interface components {
             input_path?: string | null;
             /** Link Name */
             link_name?: string | null;
+            /** Mode */
+            mode?: string | null;
             /** Params */
             params?: {
                 [key: string]: components["schemas"]["ParamValue"];
@@ -7833,29 +7850,31 @@ export interface components {
          * @description 提交工具运行作业的请求体。
          *
          *     Attributes:
+         *         mode: 可选多模式工具的子命令模式标识。
          *         dataset_id: 可选输入数据集编号，与 input_path 二选一。
          *         link_name: 可选数据集内链接名。
          *         input_path: 可选存储根内绝对路径，与 dataset_id 二选一。
          *         params: 工具参数键值映射。
          *         output_root: 已登记可写存储根名称。
          *         target_dir: 正式入库相对目录，默认 `转换`。
-         *         dataset_name: 单数据集工具可选指定数据集名。
-         *         auto_ingest: 退出码为 0 时是否自动提交入库作业，默认 True。
+         *         dataset_name: 整包新建 1 个数据集时的可选名称。
+         *         ingest_mode: 退出码 0 后的登记方式（new_dataset 或 none）；未传时回退 auto_ingest 或模式默认。
+         *         auto_ingest: 兼容字段；未传 ingest_mode 时 True 等价 new_dataset、False 等价 none。
          */
         SubmitToolRunPayload: {
-            /**
-             * Auto Ingest
-             * @default true
-             */
-            auto_ingest: boolean;
+            /** Auto Ingest */
+            auto_ingest?: boolean | null;
             /** Dataset Id */
             dataset_id?: string | null;
             /** Dataset Name */
             dataset_name?: string | null;
+            ingest_mode?: components["schemas"]["IngestMode"] | null;
             /** Input Path */
             input_path?: string | null;
             /** Link Name */
             link_name?: string | null;
+            /** Mode */
+            mode?: string | null;
             /** Output Root */
             output_root: string;
             /** Params */
@@ -7916,6 +7935,77 @@ export interface components {
             tools_dir: string;
         };
         /**
+         * ToolModeResponse
+         * @description 前端切换多子命令/多模式时展示的单个模式摘要。
+         *
+         *     Attributes:
+         *         id: 模式稳定标识。
+         *         label: 中文展示名。
+         *         description: 模式用途说明。
+         *         requires_gpu: 该模式是否申请 GPU。
+         *         timeout_s: 该模式默认超时秒数。
+         *         output_format: 产物登记格式键。
+         *         output_version: 产物格式版本或模板（如 `2.1` 或 `{param.format}`）。
+         *         default_ingest_mode: 该模式默认登记方式（new_dataset 或 none）。
+         *         has_preflight: 该模式是否声明只读预检命令。
+         *         uses_output_dir: 该模式命令模板是否写入 `{output_dir}`。
+         *         run_args: 执行命令参数模板元组（供前端实时预览完整命令）。
+         *         preflight_args: 预检命令参数模板元组；无预检时为 None。
+         *         preflight_append_flags: 预检命令是否自动追加 flag 参数。
+         */
+        ToolModeResponse: {
+            /** @default new_dataset */
+            default_ingest_mode: components["schemas"]["IngestMode"];
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Has Preflight
+             * @default false
+             */
+            has_preflight: boolean;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /**
+             * Output Format
+             * @default lerobot
+             */
+            output_format: string;
+            /** Output Version */
+            output_version?: string | null;
+            /**
+             * Preflight Append Flags
+             * @default false
+             */
+            preflight_append_flags: boolean;
+            /** Preflight Args */
+            preflight_args?: string[] | null;
+            /**
+             * Requires Gpu
+             * @default false
+             */
+            requires_gpu: boolean;
+            /**
+             * Run Args
+             * @default []
+             */
+            run_args: string[];
+            /**
+             * Timeout S
+             * @default 86400
+             */
+            timeout_s: number;
+            /**
+             * Uses Output Dir
+             * @default true
+             */
+            uses_output_dir: boolean;
+        };
+        /**
          * ToolParamResponse
          * @description 前端动态表单使用的单条工具参数定义。
          *
@@ -7925,14 +8015,21 @@ export interface components {
          *         kind: 参数控件类型。
          *         default: 默认值，可为 None。
          *         options: select 候选列表。
-         *         flag: CLI 标志名（说明用途）。
+         *         flag: CLI 正向标志名。
+         *         false_flag: bool 参数取 False 时的反向 CLI 标志名。
+         *         group: 可选前端分组名；None 表示常用参数。
+         *         modes: 适用模式标识元组；空表示全部模式适用。
          *         required: 是否必填。
          *         help: 参数帮助说明。
          */
         ToolParamResponse: {
             default?: components["schemas"]["ParamValue"] | null;
+            /** False Flag */
+            false_flag?: string | null;
             /** Flag */
             flag?: string | null;
+            /** Group */
+            group?: string | null;
             /** Help */
             help?: string | null;
             /** Key */
@@ -7940,6 +8037,11 @@ export interface components {
             kind: components["schemas"]["ParamKind"];
             /** Label */
             label: string;
+            /**
+             * Modes
+             * @default []
+             */
+            modes: string[];
             /**
              * Options
              * @default []
@@ -7972,6 +8074,8 @@ export interface components {
          *         job_id: 本次工具运行作业编号。
          *         run_dir_id: 暂存与本机临时目录的稳定目录编号（续跑时沿用首次运行的编号）。
          *         tool: 运行时自动记录的工具溯源信息。
+         *         mode_id: 多模式工具本次选择的模式标识；单模式工具为 None。
+         *         mode_label: 多模式工具本次选择的模式展示名；单模式工具为 None。
          *         argv: 实际传给子进程的完整参数数组。
          *         command_line: 可直接复制到终端复现的 shell 安全命令字符串。
          *         input_dataset_id: 输入数据集编号（来自路径输入时为 None）。
@@ -7980,7 +8084,9 @@ export interface components {
          *         output_root: 可写存储根名称。
          *         target_dir: 正式入库相对目录。
          *         output_format: 登记的产物格式键。
-         *         output_layout: single 或 multi_subdir。
+         *         output_version: 可选解析后的产物格式版本号（如 `2.1`），供无顶层 info.json 时建按格式入口。
+         *         output_layout: 兼容历史状态文件的布局字段。
+         *         ingest_mode: 本次运行选定的完成后登记方式（new_dataset 或 none）。
          *         staging_dir: 暂存根目录绝对路径（其下 `out/` 传给工具）。
          *         scratch_dir: 本机高速临时目录绝对路径。
          *         staging_cleaned: 暂存与临时目录是否已被清理。
@@ -7992,6 +8098,12 @@ export interface components {
             argv: string[];
             /** Command Line */
             command_line: string;
+            /**
+             * Ingest Mode
+             * @default new_dataset
+             * @enum {string}
+             */
+            ingest_mode: "new_dataset" | "none";
             /** Input Dataset Id */
             input_dataset_id?: string | null;
             /** Input Path */
@@ -8005,15 +8117,22 @@ export interface components {
             items: components["schemas"]["StagedItem"][];
             /** Job Id */
             job_id: number;
+            /** Mode Id */
+            mode_id?: string | null;
+            /** Mode Label */
+            mode_label?: string | null;
             /** Output Format */
             output_format: string;
             /**
              * Output Layout
+             * @default single
              * @enum {string}
              */
             output_layout: "single" | "multi_subdir";
             /** Output Root */
             output_root: string;
+            /** Output Version */
+            output_version?: string | null;
             /** Run Dir Id */
             run_dir_id: string;
             /** Scratch Dir */
@@ -8043,6 +8162,7 @@ export interface components {
          *         status: ready / missing_executable / invalid。
          *         error: 非 ready 时的中文原因。
          *         manifest_path: 清单文件路径。
+         *         tool_dir: 解析后的工具目录绝对路径（无效清单为 None）。
          *         executable_path: 可执行文件路径（无效清单为 None）。
          *         requires_gpu: 是否需要分配 GPU。
          *         allow_network: 是否允许联网。
@@ -8050,8 +8170,15 @@ export interface components {
          *         formats: 适用输入格式提示。
          *         robot_models: 适用机器人型号提示。
          *         output_format: 产物登记格式。
-         *         output_layout: single 或 multi_subdir。
-         *         has_preflight: 是否声明了只读预检命令。
+         *         output_version: 可选产物格式版本或模板。
+         *         output_layout: 兼容历史清单的布局字段。
+         *         default_ingest_mode: 默认登记方式（new_dataset 或 none）。
+         *         has_preflight: 默认模式是否声明了只读预检命令。
+         *         uses_output_dir: 默认模式命令模板是否写入 `{output_dir}`。
+         *         run_args: 默认模式执行命令参数模板元组（供前端命令行预览）。
+         *         preflight_args: 默认模式预检命令参数模板元组；无预检时为 None。
+         *         preflight_append_flags: 默认模式预检是否自动追加 flag 参数。
+         *         modes: 多模式工具的模式摘要元组；单模式工具为空元组。
          *         params: 参数表单定义元组。
          */
         ToolSummaryResponse: {
@@ -8060,6 +8187,8 @@ export interface components {
              * @default false
              */
             allow_network: boolean;
+            /** @default new_dataset */
+            default_ingest_mode: components["schemas"]["IngestMode"];
             /** Description */
             description: string;
             /** Error */
@@ -8078,6 +8207,11 @@ export interface components {
             has_preflight: boolean;
             /** Manifest Path */
             manifest_path: string;
+            /**
+             * Modes
+             * @default []
+             */
+            modes: components["schemas"]["ToolModeResponse"][];
             /** Name */
             name: string;
             /**
@@ -8091,11 +8225,20 @@ export interface components {
              * @enum {string}
              */
             output_layout: "single" | "multi_subdir";
+            /** Output Version */
+            output_version?: string | null;
             /**
              * Params
              * @default []
              */
             params: components["schemas"]["ToolParamResponse"][];
+            /**
+             * Preflight Append Flags
+             * @default false
+             */
+            preflight_append_flags: boolean;
+            /** Preflight Args */
+            preflight_args?: string[] | null;
             /**
              * Requires Gpu
              * @default false
@@ -8107,6 +8250,11 @@ export interface components {
              */
             robot_models: string[];
             /**
+             * Run Args
+             * @default []
+             */
+            run_args: string[];
+            /**
              * Status
              * @enum {string}
              */
@@ -8116,8 +8264,15 @@ export interface components {
              * @default 86400
              */
             timeout_s: number;
+            /** Tool Dir */
+            tool_dir?: string | null;
             /** Tool Id */
             tool_id: string;
+            /**
+             * Uses Output Dir
+             * @default true
+             */
+            uses_output_dir: boolean;
             /** Version */
             version: string;
         };

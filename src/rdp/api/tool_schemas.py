@@ -8,7 +8,12 @@ from rdp.api.account_schemas import AccountId
 from rdp.infra.ids import JOB_TYPE_KEY_PATTERN
 from rdp.jobs.dataset_browser.schemas import DatasetId
 from rdp.jobs.navwrite.create_models import EntryName
-from rdp.jobs.tool_runner.manifest import ParamKind, ParamValue
+from rdp.jobs.tool_runner.manifest import (
+    PARAM_KEY_PATTERN,
+    IngestMode,
+    ParamKind,
+    ParamValue,
+)
 from rdp.jobs.tool_runner.parameters import ToolIngestItem
 from rdp.jobs.tool_runner.state import ToolRunState
 
@@ -31,7 +36,10 @@ class ToolParamResponse(_ToolApiModel):
         kind: 参数控件类型。
         default: 默认值，可为 None。
         options: select 候选列表。
-        flag: CLI 标志名（说明用途）。
+        flag: CLI 正向标志名。
+        false_flag: bool 参数取 False 时的反向 CLI 标志名。
+        group: 可选前端分组名；None 表示常用参数。
+        modes: 适用模式标识元组；空表示全部模式适用。
         required: 是否必填。
         help: 参数帮助说明。
     """
@@ -42,8 +50,45 @@ class ToolParamResponse(_ToolApiModel):
     default: ParamValue | None = None
     options: tuple[str, ...] = ()
     flag: str | None = None
+    false_flag: str | None = None
+    group: str | None = None
+    modes: tuple[str, ...] = ()
     required: bool = False
     help: str | None = None
+
+
+class ToolModeResponse(_ToolApiModel):
+    """前端切换多子命令/多模式时展示的单个模式摘要。
+
+    Attributes:
+        id: 模式稳定标识。
+        label: 中文展示名。
+        description: 模式用途说明。
+        requires_gpu: 该模式是否申请 GPU。
+        timeout_s: 该模式默认超时秒数。
+        output_format: 产物登记格式键。
+        output_version: 产物格式版本或模板（如 `2.1` 或 `{param.format}`）。
+        default_ingest_mode: 该模式默认登记方式（new_dataset 或 none）。
+        has_preflight: 该模式是否声明只读预检命令。
+        uses_output_dir: 该模式命令模板是否写入 `{output_dir}`。
+        run_args: 执行命令参数模板元组（供前端实时预览完整命令）。
+        preflight_args: 预检命令参数模板元组；无预检时为 None。
+        preflight_append_flags: 预检命令是否自动追加 flag 参数。
+    """
+
+    id: str
+    label: str
+    description: str = ""
+    requires_gpu: bool = False
+    timeout_s: int = 86_400
+    output_format: str = "lerobot"
+    output_version: str | None = None
+    default_ingest_mode: IngestMode = "new_dataset"
+    has_preflight: bool = False
+    uses_output_dir: bool = True
+    run_args: tuple[str, ...] = ()
+    preflight_args: tuple[str, ...] | None = None
+    preflight_append_flags: bool = False
 
 
 class ToolSummaryResponse(_ToolApiModel):
@@ -57,6 +102,7 @@ class ToolSummaryResponse(_ToolApiModel):
         status: ready / missing_executable / invalid。
         error: 非 ready 时的中文原因。
         manifest_path: 清单文件路径。
+        tool_dir: 解析后的工具目录绝对路径（无效清单为 None）。
         executable_path: 可执行文件路径（无效清单为 None）。
         requires_gpu: 是否需要分配 GPU。
         allow_network: 是否允许联网。
@@ -64,8 +110,15 @@ class ToolSummaryResponse(_ToolApiModel):
         formats: 适用输入格式提示。
         robot_models: 适用机器人型号提示。
         output_format: 产物登记格式。
-        output_layout: single 或 multi_subdir。
-        has_preflight: 是否声明了只读预检命令。
+        output_version: 可选产物格式版本或模板。
+        output_layout: 兼容历史清单的布局字段。
+        default_ingest_mode: 默认登记方式（new_dataset 或 none）。
+        has_preflight: 默认模式是否声明了只读预检命令。
+        uses_output_dir: 默认模式命令模板是否写入 `{output_dir}`。
+        run_args: 默认模式执行命令参数模板元组（供前端命令行预览）。
+        preflight_args: 默认模式预检命令参数模板元组；无预检时为 None。
+        preflight_append_flags: 默认模式预检是否自动追加 flag 参数。
+        modes: 多模式工具的模式摘要元组；单模式工具为空元组。
         params: 参数表单定义元组。
     """
 
@@ -76,6 +129,7 @@ class ToolSummaryResponse(_ToolApiModel):
     status: Literal["ready", "missing_executable", "invalid"]
     error: str | None = None
     manifest_path: str
+    tool_dir: str | None = None
     executable_path: str | None = None
     requires_gpu: bool = False
     allow_network: bool = False
@@ -83,8 +137,15 @@ class ToolSummaryResponse(_ToolApiModel):
     formats: tuple[str, ...] = ()
     robot_models: tuple[str, ...] = ()
     output_format: str = "lerobot"
+    output_version: str | None = None
     output_layout: Literal["single", "multi_subdir"] = "single"
+    default_ingest_mode: IngestMode = "new_dataset"
     has_preflight: bool = False
+    uses_output_dir: bool = True
+    run_args: tuple[str, ...] = ()
+    preflight_args: tuple[str, ...] | None = None
+    preflight_append_flags: bool = False
+    modes: tuple[ToolModeResponse, ...] = ()
     params: tuple[ToolParamResponse, ...] = ()
 
 
@@ -104,12 +165,14 @@ class SubmitToolPreflightPayload(_ToolApiModel):
     """提交只读工具预检作业的请求体。
 
     Attributes:
+        mode: 可选多模式工具的子命令模式标识。
         dataset_id: 可选输入数据集编号，与 input_path 二选一。
         link_name: 可选数据集内链接名。
         input_path: 可选存储根内绝对路径，与 dataset_id 二选一。
         params: 工具参数键值映射。
     """
 
+    mode: str | None = Field(default=None, pattern=PARAM_KEY_PATTERN)
     dataset_id: DatasetId | None = None
     link_name: EntryName | None = None
     input_path: str | None = Field(
@@ -122,16 +185,19 @@ class SubmitToolRunPayload(_ToolApiModel):
     """提交工具运行作业的请求体。
 
     Attributes:
+        mode: 可选多模式工具的子命令模式标识。
         dataset_id: 可选输入数据集编号，与 input_path 二选一。
         link_name: 可选数据集内链接名。
         input_path: 可选存储根内绝对路径，与 dataset_id 二选一。
         params: 工具参数键值映射。
         output_root: 已登记可写存储根名称。
         target_dir: 正式入库相对目录，默认 `转换`。
-        dataset_name: 单数据集工具可选指定数据集名。
-        auto_ingest: 退出码为 0 时是否自动提交入库作业，默认 True。
+        dataset_name: 整包新建 1 个数据集时的可选名称。
+        ingest_mode: 退出码 0 后的登记方式（new_dataset 或 none）；未传时回退 auto_ingest 或模式默认。
+        auto_ingest: 兼容字段；未传 ingest_mode 时 True 等价 new_dataset、False 等价 none。
     """
 
+    mode: str | None = Field(default=None, pattern=PARAM_KEY_PATTERN)
     dataset_id: DatasetId | None = None
     link_name: EntryName | None = None
     input_path: str | None = Field(
@@ -141,7 +207,8 @@ class SubmitToolRunPayload(_ToolApiModel):
     output_root: str = Field(pattern=f"^{JOB_TYPE_KEY_PATTERN}$")
     target_dir: str = Field(default="转换", min_length=1, max_length=512)
     dataset_name: EntryName | None = None
-    auto_ingest: bool = True
+    ingest_mode: IngestMode | None = None
+    auto_ingest: bool | None = None
 
 
 class SubmitToolIngestPayload(_ToolApiModel):

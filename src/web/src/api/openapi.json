@@ -3554,6 +3554,13 @@
         "title": "IngestConfirmation",
         "type": "object"
       },
+      "IngestMode": {
+        "enum": [
+          "new_dataset",
+          "none"
+        ],
+        "type": "string"
+      },
       "IngestOptions": {
         "additionalProperties": false,
         "description": "手动入库的预览输入，路径和名字的默认值由固定下载回执推导。\n\nAttributes:\n    dataset_name: M1 安全单层数据集名；None 使用仓库名。\n    target_subdir: 同一个可写根内的相对路径；None 使用 下载/命名空间/仓库@短提交。\n    format_entries: 勾选的 M1 格式入口；None 默认 lerobot/数据版本，空元组表示不建格式入口。\n    auto_apply: 预览无冲突时是否自动提交入库写作业，默认 False。",
@@ -7199,7 +7206,7 @@
       },
       "StagedItem": {
         "additionalProperties": false,
-        "description": "暂存输出目录中发现的一个待入库或已入库产物。\n\nAttributes:\n    relative_name: 相对暂存输出目录的名字（单数据集为 `.`，多子目录为子目录名）。\n    suggested_name: 默认入库数据集名。\n    status: pending（待入库）、ingested（已入库）、conflict（重名冲突）、failed（入库失败）。\n    dataset_id: 已入库后的永久数据集编号，未入库为 None。\n    entry_path: 已入库后的按任务入口相对路径（如 `按任务/xxx`），未入库为 None。\n    target_path: 移入正式区后的绝对路径，未入库为 None。\n    error: conflict 或 failed 时的中文原因说明。",
+        "description": "暂存输出目录中发现的一个待入库或已入库产物。\n\nAttributes:\n    relative_name: 相对暂存输出目录的名字（整包登记统一为 `.`，兼容历史多子目录条目）。\n    suggested_name: 默认入库数据集名。\n    status: pending（待入库）、ingested（已入库）、conflict（重名冲突）、failed（入库失败）。\n    dataset_id: 已入库后的永久数据集编号，未入库为 None。\n    entry_path: 已入库后的按任务入口相对路径（如 `按任务/xxx`），未入库为 None。\n    target_path: 移入正式区后的绝对路径，未入库为 None。\n    error: conflict 或 failed 时的中文原因说明。\n    subdir_count: 输出根目录内一级可见子目录数量（便于多任务产物概览，不递归扫描）。\n    preview_subdirs: 最多前 50 个一级可见子目录名称元组，用于作业详情页展示结构概览。",
         "properties": {
           "dataset_id": {
             "anyOf": [
@@ -7234,6 +7241,14 @@
             ],
             "title": "Error"
           },
+          "preview_subdirs": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Preview Subdirs",
+            "type": "array"
+          },
           "relative_name": {
             "minLength": 1,
             "title": "Relative Name",
@@ -7249,6 +7264,12 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "subdir_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Subdir Count",
+            "type": "integer"
           },
           "suggested_name": {
             "minLength": 1,
@@ -7524,7 +7545,7 @@
       },
       "SubmitToolPreflightPayload": {
         "additionalProperties": false,
-        "description": "提交只读工具预检作业的请求体。\n\nAttributes:\n    dataset_id: 可选输入数据集编号，与 input_path 二选一。\n    link_name: 可选数据集内链接名。\n    input_path: 可选存储根内绝对路径，与 dataset_id 二选一。\n    params: 工具参数键值映射。",
+        "description": "提交只读工具预检作业的请求体。\n\nAttributes:\n    mode: 可选多模式工具的子命令模式标识。\n    dataset_id: 可选输入数据集编号，与 input_path 二选一。\n    link_name: 可选数据集内链接名。\n    input_path: 可选存储根内绝对路径，与 dataset_id 二选一。\n    params: 工具参数键值映射。",
         "properties": {
           "dataset_id": {
             "anyOf": [
@@ -7566,6 +7587,18 @@
             ],
             "title": "Link Name"
           },
+          "mode": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
           "params": {
             "additionalProperties": {
               "$ref": "#/components/schemas/ParamValue"
@@ -7579,12 +7612,18 @@
       },
       "SubmitToolRunPayload": {
         "additionalProperties": false,
-        "description": "提交工具运行作业的请求体。\n\nAttributes:\n    dataset_id: 可选输入数据集编号，与 input_path 二选一。\n    link_name: 可选数据集内链接名。\n    input_path: 可选存储根内绝对路径，与 dataset_id 二选一。\n    params: 工具参数键值映射。\n    output_root: 已登记可写存储根名称。\n    target_dir: 正式入库相对目录，默认 `转换`。\n    dataset_name: 单数据集工具可选指定数据集名。\n    auto_ingest: 退出码为 0 时是否自动提交入库作业，默认 True。",
+        "description": "提交工具运行作业的请求体。\n\nAttributes:\n    mode: 可选多模式工具的子命令模式标识。\n    dataset_id: 可选输入数据集编号，与 input_path 二选一。\n    link_name: 可选数据集内链接名。\n    input_path: 可选存储根内绝对路径，与 dataset_id 二选一。\n    params: 工具参数键值映射。\n    output_root: 已登记可写存储根名称。\n    target_dir: 正式入库相对目录，默认 `转换`。\n    dataset_name: 整包新建 1 个数据集时的可选名称。\n    ingest_mode: 退出码 0 后的登记方式（new_dataset 或 none）；未传时回退 auto_ingest 或模式默认。\n    auto_ingest: 兼容字段；未传 ingest_mode 时 True 等价 new_dataset、False 等价 none。",
         "properties": {
           "auto_ingest": {
-            "default": true,
-            "title": "Auto Ingest",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Ingest"
           },
           "dataset_id": {
             "anyOf": [
@@ -7612,6 +7651,16 @@
             ],
             "title": "Dataset Name"
           },
+          "ingest_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IngestMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "input_path": {
             "anyOf": [
               {
@@ -7637,6 +7686,18 @@
               }
             ],
             "title": "Link Name"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
           },
           "output_root": {
             "pattern": "^[a-z][a-z0-9_]{0,63}$",
@@ -7747,9 +7808,101 @@
         "title": "ToolListResponse",
         "type": "object"
       },
+      "ToolModeResponse": {
+        "additionalProperties": false,
+        "description": "前端切换多子命令/多模式时展示的单个模式摘要。\n\nAttributes:\n    id: 模式稳定标识。\n    label: 中文展示名。\n    description: 模式用途说明。\n    requires_gpu: 该模式是否申请 GPU。\n    timeout_s: 该模式默认超时秒数。\n    output_format: 产物登记格式键。\n    output_version: 产物格式版本或模板（如 `2.1` 或 `{param.format}`）。\n    default_ingest_mode: 该模式默认登记方式（new_dataset 或 none）。\n    has_preflight: 该模式是否声明只读预检命令。\n    uses_output_dir: 该模式命令模板是否写入 `{output_dir}`。\n    run_args: 执行命令参数模板元组（供前端实时预览完整命令）。\n    preflight_args: 预检命令参数模板元组；无预检时为 None。\n    preflight_append_flags: 预检命令是否自动追加 flag 参数。",
+        "properties": {
+          "default_ingest_mode": {
+            "$ref": "#/components/schemas/IngestMode",
+            "default": "new_dataset"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "has_preflight": {
+            "default": false,
+            "title": "Has Preflight",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "output_format": {
+            "default": "lerobot",
+            "title": "Output Format",
+            "type": "string"
+          },
+          "output_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Version"
+          },
+          "preflight_append_flags": {
+            "default": false,
+            "title": "Preflight Append Flags",
+            "type": "boolean"
+          },
+          "preflight_args": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preflight Args"
+          },
+          "requires_gpu": {
+            "default": false,
+            "title": "Requires Gpu",
+            "type": "boolean"
+          },
+          "run_args": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Run Args",
+            "type": "array"
+          },
+          "timeout_s": {
+            "default": 86400,
+            "title": "Timeout S",
+            "type": "integer"
+          },
+          "uses_output_dir": {
+            "default": true,
+            "title": "Uses Output Dir",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "ToolModeResponse",
+        "type": "object"
+      },
       "ToolParamResponse": {
         "additionalProperties": false,
-        "description": "前端动态表单使用的单条工具参数定义。\n\nAttributes:\n    key: 参数稳定键。\n    label: 中文展示名。\n    kind: 参数控件类型。\n    default: 默认值，可为 None。\n    options: select 候选列表。\n    flag: CLI 标志名（说明用途）。\n    required: 是否必填。\n    help: 参数帮助说明。",
+        "description": "前端动态表单使用的单条工具参数定义。\n\nAttributes:\n    key: 参数稳定键。\n    label: 中文展示名。\n    kind: 参数控件类型。\n    default: 默认值，可为 None。\n    options: select 候选列表。\n    flag: CLI 正向标志名。\n    false_flag: bool 参数取 False 时的反向 CLI 标志名。\n    group: 可选前端分组名；None 表示常用参数。\n    modes: 适用模式标识元组；空表示全部模式适用。\n    required: 是否必填。\n    help: 参数帮助说明。",
         "properties": {
           "default": {
             "anyOf": [
@@ -7761,6 +7914,17 @@
               }
             ]
           },
+          "false_flag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "False Flag"
+          },
           "flag": {
             "anyOf": [
               {
@@ -7771,6 +7935,17 @@
               }
             ],
             "title": "Flag"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group"
           },
           "help": {
             "anyOf": [
@@ -7793,6 +7968,14 @@
           "label": {
             "title": "Label",
             "type": "string"
+          },
+          "modes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Modes",
+            "type": "array"
           },
           "options": {
             "default": [],
@@ -7845,7 +8028,7 @@
       },
       "ToolRunState": {
         "additionalProperties": false,
-        "description": "一次工具运行作业的轻量持久化状态，供 /jobs/{id} 展示命令、入库与续跑入口。\n\nAttributes:\n    job_id: 本次工具运行作业编号。\n    run_dir_id: 暂存与本机临时目录的稳定目录编号（续跑时沿用首次运行的编号）。\n    tool: 运行时自动记录的工具溯源信息。\n    argv: 实际传给子进程的完整参数数组。\n    command_line: 可直接复制到终端复现的 shell 安全命令字符串。\n    input_dataset_id: 输入数据集编号（来自路径输入时为 None）。\n    input_source_id: 输入数据块编号（可定位时记录，否则 None）。\n    input_path: 实际传给工具的输入绝对路径。\n    output_root: 可写存储根名称。\n    target_dir: 正式入库相对目录。\n    output_format: 登记的产物格式键。\n    output_layout: single 或 multi_subdir。\n    staging_dir: 暂存根目录绝对路径（其下 `out/` 传给工具）。\n    scratch_dir: 本机高速临时目录绝对路径。\n    staging_cleaned: 暂存与临时目录是否已被清理。\n    items: 发现的暂存/已入库产物列表。\n    updated_at: 最近一次写入状态的 UTC ISO 时刻文本。",
+        "description": "一次工具运行作业的轻量持久化状态，供 /jobs/{id} 展示命令、入库与续跑入口。\n\nAttributes:\n    job_id: 本次工具运行作业编号。\n    run_dir_id: 暂存与本机临时目录的稳定目录编号（续跑时沿用首次运行的编号）。\n    tool: 运行时自动记录的工具溯源信息。\n    mode_id: 多模式工具本次选择的模式标识；单模式工具为 None。\n    mode_label: 多模式工具本次选择的模式展示名；单模式工具为 None。\n    argv: 实际传给子进程的完整参数数组。\n    command_line: 可直接复制到终端复现的 shell 安全命令字符串。\n    input_dataset_id: 输入数据集编号（来自路径输入时为 None）。\n    input_source_id: 输入数据块编号（可定位时记录，否则 None）。\n    input_path: 实际传给工具的输入绝对路径。\n    output_root: 可写存储根名称。\n    target_dir: 正式入库相对目录。\n    output_format: 登记的产物格式键。\n    output_version: 可选解析后的产物格式版本号（如 `2.1`），供无顶层 info.json 时建按格式入口。\n    output_layout: 兼容历史状态文件的布局字段。\n    ingest_mode: 本次运行选定的完成后登记方式（new_dataset 或 none）。\n    staging_dir: 暂存根目录绝对路径（其下 `out/` 传给工具）。\n    scratch_dir: 本机高速临时目录绝对路径。\n    staging_cleaned: 暂存与临时目录是否已被清理。\n    items: 发现的暂存/已入库产物列表。\n    updated_at: 最近一次写入状态的 UTC ISO 时刻文本。",
         "properties": {
           "argv": {
             "items": {
@@ -7856,6 +8039,15 @@
           },
           "command_line": {
             "title": "Command Line",
+            "type": "string"
+          },
+          "ingest_mode": {
+            "default": "new_dataset",
+            "enum": [
+              "new_dataset",
+              "none"
+            ],
+            "title": "Ingest Mode",
             "type": "string"
           },
           "input_dataset_id": {
@@ -7897,11 +8089,34 @@
             "title": "Job Id",
             "type": "integer"
           },
+          "mode_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode Id"
+          },
+          "mode_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode Label"
+          },
           "output_format": {
             "title": "Output Format",
             "type": "string"
           },
           "output_layout": {
+            "default": "single",
             "enum": [
               "single",
               "multi_subdir"
@@ -7912,6 +8127,17 @@
           "output_root": {
             "title": "Output Root",
             "type": "string"
+          },
+          "output_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Version"
           },
           "run_dir_id": {
             "minLength": 1,
@@ -7953,7 +8179,6 @@
           "output_root",
           "target_dir",
           "output_format",
-          "output_layout",
           "staging_dir",
           "scratch_dir",
           "updated_at"
@@ -7963,12 +8188,16 @@
       },
       "ToolSummaryResponse": {
         "additionalProperties": false,
-        "description": "动态扫描得到的一条工具清单摘要。\n\nAttributes:\n    tool_id: 稳定工具标识。\n    name: 展示名。\n    version: 说明性版本（只记录不阻断）。\n    description: 简短说明。\n    status: ready / missing_executable / invalid。\n    error: 非 ready 时的中文原因。\n    manifest_path: 清单文件路径。\n    executable_path: 可执行文件路径（无效清单为 None）。\n    requires_gpu: 是否需要分配 GPU。\n    allow_network: 是否允许联网。\n    timeout_s: 超时秒数。\n    formats: 适用输入格式提示。\n    robot_models: 适用机器人型号提示。\n    output_format: 产物登记格式。\n    output_layout: single 或 multi_subdir。\n    has_preflight: 是否声明了只读预检命令。\n    params: 参数表单定义元组。",
+        "description": "动态扫描得到的一条工具清单摘要。\n\nAttributes:\n    tool_id: 稳定工具标识。\n    name: 展示名。\n    version: 说明性版本（只记录不阻断）。\n    description: 简短说明。\n    status: ready / missing_executable / invalid。\n    error: 非 ready 时的中文原因。\n    manifest_path: 清单文件路径。\n    tool_dir: 解析后的工具目录绝对路径（无效清单为 None）。\n    executable_path: 可执行文件路径（无效清单为 None）。\n    requires_gpu: 是否需要分配 GPU。\n    allow_network: 是否允许联网。\n    timeout_s: 超时秒数。\n    formats: 适用输入格式提示。\n    robot_models: 适用机器人型号提示。\n    output_format: 产物登记格式。\n    output_version: 可选产物格式版本或模板。\n    output_layout: 兼容历史清单的布局字段。\n    default_ingest_mode: 默认登记方式（new_dataset 或 none）。\n    has_preflight: 默认模式是否声明了只读预检命令。\n    uses_output_dir: 默认模式命令模板是否写入 `{output_dir}`。\n    run_args: 默认模式执行命令参数模板元组（供前端命令行预览）。\n    preflight_args: 默认模式预检命令参数模板元组；无预检时为 None。\n    preflight_append_flags: 默认模式预检是否自动追加 flag 参数。\n    modes: 多模式工具的模式摘要元组；单模式工具为空元组。\n    params: 参数表单定义元组。",
         "properties": {
           "allow_network": {
             "default": false,
             "title": "Allow Network",
             "type": "boolean"
+          },
+          "default_ingest_mode": {
+            "$ref": "#/components/schemas/IngestMode",
+            "default": "new_dataset"
           },
           "description": {
             "title": "Description",
@@ -8013,6 +8242,14 @@
             "title": "Manifest Path",
             "type": "string"
           },
+          "modes": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ToolModeResponse"
+            },
+            "title": "Modes",
+            "type": "array"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -8031,6 +8268,17 @@
             "title": "Output Layout",
             "type": "string"
           },
+          "output_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Version"
+          },
           "params": {
             "default": [],
             "items": {
@@ -8038,6 +8286,25 @@
             },
             "title": "Params",
             "type": "array"
+          },
+          "preflight_append_flags": {
+            "default": false,
+            "title": "Preflight Append Flags",
+            "type": "boolean"
+          },
+          "preflight_args": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preflight Args"
           },
           "requires_gpu": {
             "default": false,
@@ -8050,6 +8317,14 @@
               "type": "string"
             },
             "title": "Robot Models",
+            "type": "array"
+          },
+          "run_args": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Run Args",
             "type": "array"
           },
           "status": {
@@ -8066,9 +8341,25 @@
             "title": "Timeout S",
             "type": "integer"
           },
+          "tool_dir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Dir"
+          },
           "tool_id": {
             "title": "Tool Id",
             "type": "string"
+          },
+          "uses_output_dir": {
+            "default": true,
+            "title": "Uses Output Dir",
+            "type": "boolean"
           },
           "version": {
             "title": "Version",
@@ -24095,7 +24386,7 @@
     },
     "/api/tools/{tool_id}/run": {
       "post": {
-        "description": "校验参数并提交独立工具运行作业（按清单 requires_gpu 自动选队列）。\n\nArgs:\n    request: 当前 HTTP 请求。\n    context: 已认证作业上下文。\n    tool_id: 目标工具标识。\n    body: 输入来源、参数、输出存储根与目标相对路径。\n\nReturns:\n    HTTP 201，新建的 tool_run 或 tool_run_gpu 排队作业记录。\n\nRaises:\n    InputError: 工具不存在、不可用或参数不合法。\n    ExternalError: 工具或作业服务未装配。\n    DefectError: 工具清单状态异常。\n\nSide Effects:\n    写入作业队列与操作日志；实际子进程与暂存操作在 worker 执行。\n\nTime Semantics:\n    提交后立即返回，前端跳至 `/jobs/{id}` 观看实时流式输出。",
+        "description": "校验参数并提交独立工具运行作业（按所选模式 requires_gpu 自动选队列）。\n\nArgs:\n    request: 当前 HTTP 请求。\n    context: 已认证作业上下文。\n    tool_id: 目标工具标识。\n    body: 模式、输入来源、参数、输出存储根、目标相对路径与登记方式。\n\nReturns:\n    HTTP 201，新建的 tool_run 或 tool_run_gpu 排队作业记录。\n\nRaises:\n    InputError: 工具不存在、不可用、模式未知或参数不合法。\n    ExternalError: 工具或作业服务未装配。\n    DefectError: 工具清单状态异常。\n\nSide Effects:\n    写入作业队列与操作日志；实际子进程与暂存操作在 worker 执行。\n\nTime Semantics:\n    提交后立即返回，前端跳至 `/jobs/{id}` 观看实时流式输出。",
         "operationId": "submit_tool_run",
         "parameters": [
           {

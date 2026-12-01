@@ -20,6 +20,7 @@ from rdp.api.tool_schemas import (
     SubmitToolPreflightPayload,
     SubmitToolRunPayload,
     ToolListResponse,
+    ToolModeResponse,
     ToolParamResponse,
     ToolRunDetailResponse,
     ToolSummaryResponse,
@@ -43,11 +44,14 @@ from rdp.jobs.tool_runner import (
     TOOL_RUN_GPU_TYPE,
     TOOL_RUN_TYPE,
     DiscoveredTool,
+    IngestMode,
+    ToolManifest,
     ToolRunParameters,
     discover_tools,
     find_tool,
     normalize_params,
     read_run_state,
+    resolve_tool_mode,
     tools_library_root,
 )
 from rdp.jobs.types import JobRecord, JobState
@@ -149,17 +153,19 @@ def submit_tool_preflight(
     tool = find_tool(nav_root, tool_id)
     if tool.manifest is None:
         raise DefectError()
-    if tool.manifest.preflight is None:
+    resolved_mode = resolve_tool_mode(tool.manifest, body.mode)
+    if resolved_mode.preflight is None:
         failure = JobInputError(
-            invalid_field("tool_id", "已声明 [preflight] 预检命令的工具").diagnostics
+            invalid_field("tool_id", "已声明只读预检命令的工具或模式").diagnostics
         )
         raise failure
-    normalized = normalize_params(tool.manifest, body.params)
+    normalized = normalize_params(tool.manifest, body.params, mode_id=resolved_mode.mode_id)
     record = context.service.submit(
         _job_request(context),
         TOOL_PREFLIGHT_TYPE,
         {
             "tool_id": tool.manifest.id,
+            "mode": resolved_mode.mode_id,
             "dataset_id": body.dataset_id,
             "link_name": body.link_name,
             "input_path": body.input_path,
@@ -181,19 +187,19 @@ def submit_tool_run(
     tool_id: str,
     body: SubmitToolRunPayload,
 ) -> JobResponse:
-    """校验参数并提交独立工具运行作业（按清单 requires_gpu 自动选队列）。
+    """校验参数并提交独立工具运行作业（按所选模式 requires_gpu 自动选队列）。
 
     Args:
         request: 当前 HTTP 请求。
         context: 已认证作业上下文。
         tool_id: 目标工具标识。
-        body: 输入来源、参数、输出存储根与目标相对路径。
+        body: 模式、输入来源、参数、输出存储根、目标相对路径与登记方式。
 
     Returns:
         HTTP 201，新建的 tool_run 或 tool_run_gpu 排队作业记录。
 
     Raises:
-        InputError: 工具不存在、不可用或参数不合法。
+        InputError: 工具不存在、不可用、模式未知或参数不合法。
         ExternalError: 工具或作业服务未装配。
         DefectError: 工具清单状态异常。
 
@@ -207,13 +213,16 @@ def submit_tool_run(
     tool = find_tool(nav_root, tool_id)
     if tool.manifest is None:
         raise DefectError()
-    normalized = normalize_params(tool.manifest, body.params)
-    job_type = TOOL_RUN_GPU_TYPE if tool.manifest.requires_gpu else TOOL_RUN_TYPE
+    resolved_mode = resolve_tool_mode(tool.manifest, body.mode)
+    normalized = normalize_params(tool.manifest, body.params, mode_id=resolved_mode.mode_id)
+    ingest_mode = _resolve_submit_ingest_mode(body, resolved_mode.default_ingest_mode)
+    job_type = TOOL_RUN_GPU_TYPE if resolved_mode.requires_gpu else TOOL_RUN_TYPE
     record = context.service.submit(
         _job_request(context),
         job_type,
         {
             "tool_id": tool.manifest.id,
+            "mode": resolved_mode.mode_id,
             "dataset_id": body.dataset_id,
             "link_name": body.link_name,
             "input_path": body.input_path,
@@ -221,7 +230,8 @@ def submit_tool_run(
             "output_root": body.output_root,
             "target_dir": body.target_dir,
             "dataset_name": body.dataset_name,
-            "auto_ingest": body.auto_ingest,
+            "ingest_mode": ingest_mode,
+            "auto_ingest": ingest_mode == "new_dataset",
             "resume_from_job_id": None,
         },
     )
@@ -411,6 +421,41 @@ def _require_nav_root(request: Request) -> Path:
     return nav_root
 
 
+def _resolve_submit_ingest_mode(body: SubmitToolRunPayload, default_mode: IngestMode) -> IngestMode:
+    """按显式 ingest_mode、兼容字段 auto_ingest、模式默认值的顺序确定登记方式。"""
+    if body.ingest_mode is not None:
+        return body.ingest_mode
+    if body.auto_ingest is not None:
+        return "new_dataset" if body.auto_ingest else "none"
+    return default_mode
+
+
+def _mode_responses(manifest: ToolManifest) -> tuple[ToolModeResponse, ...]:
+    """把多模式清单的所有 mode 投影为前端摘要元组。"""
+    responses: list[ToolModeResponse] = []
+    for item in manifest.modes:
+        resolved = resolve_tool_mode(manifest, item.id)
+        preflight = resolved.preflight
+        responses.append(
+            ToolModeResponse(
+                id=item.id,
+                label=item.label,
+                description=resolved.description,
+                requires_gpu=resolved.requires_gpu,
+                timeout_s=resolved.timeout_s,
+                output_format=resolved.output_format,
+                output_version=resolved.output_version,
+                default_ingest_mode=resolved.default_ingest_mode,
+                has_preflight=preflight is not None,
+                uses_output_dir=resolved.uses_output_dir,
+                run_args=resolved.run.args,
+                preflight_args=None if preflight is None else preflight.args,
+                preflight_append_flags=bool(preflight and preflight.append_flags),
+            )
+        )
+    return tuple(responses)
+
+
 def _to_summary(item: DiscoveredTool) -> ToolSummaryResponse:
     """把领域 DiscoveredTool 投影为 HTTP 响应模型。"""
     manifest = item.manifest
@@ -423,8 +468,11 @@ def _to_summary(item: DiscoveredTool) -> ToolSummaryResponse:
             status=item.status,
             error=item.error,
             manifest_path=str(item.manifest_path),
+            tool_dir=None,
             executable_path=None,
         )
+    default_mode = resolve_tool_mode(manifest)
+    preflight = default_mode.preflight
     return ToolSummaryResponse(
         tool_id=manifest.id,
         name=manifest.name,
@@ -433,15 +481,23 @@ def _to_summary(item: DiscoveredTool) -> ToolSummaryResponse:
         status=item.status,
         error=item.error,
         manifest_path=str(item.manifest_path),
+        tool_dir=None if item.tool_dir is None else str(item.tool_dir),
         executable_path=None if item.executable_path is None else str(item.executable_path),
-        requires_gpu=manifest.requires_gpu,
+        requires_gpu=default_mode.requires_gpu,
         allow_network=manifest.allow_network,
-        timeout_s=manifest.timeout_s,
+        timeout_s=default_mode.timeout_s,
         formats=manifest.formats,
         robot_models=manifest.robot_models,
-        output_format=manifest.output_format,
+        output_format=default_mode.output_format,
+        output_version=default_mode.output_version,
         output_layout=manifest.output_layout,
-        has_preflight=manifest.preflight is not None,
+        default_ingest_mode=default_mode.default_ingest_mode,
+        has_preflight=preflight is not None,
+        uses_output_dir=default_mode.uses_output_dir,
+        run_args=default_mode.run.args,
+        preflight_args=None if preflight is None else preflight.args,
+        preflight_append_flags=bool(preflight and preflight.append_flags),
+        modes=_mode_responses(manifest),
         params=tuple(
             ToolParamResponse(
                 key=param.key,
@@ -450,6 +506,9 @@ def _to_summary(item: DiscoveredTool) -> ToolSummaryResponse:
                 default=param.default,
                 options=param.options,
                 flag=param.flag,
+                false_flag=param.false_flag,
+                group=param.group,
+                modes=param.modes,
                 required=param.required,
                 help=param.help,
             )

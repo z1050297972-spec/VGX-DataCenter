@@ -211,6 +211,30 @@ def _read_optional_meta_info(directory: Path) -> JsonObject:
         return {}
 
 
+def _resolve_versions(
+    metadata: JsonObject,
+    has_versions: bool,
+    fallback_version: str | None,
+) -> tuple[str, str | None]:
+    """优先取顶层 meta/info.json 版本，缺失时回退清单/参数声明版本，再回退 3.0。"""
+    raw_version = metadata.get("codebase_version")
+    if isinstance(raw_version, str) and raw_version:
+        codebase_version = raw_version
+    elif fallback_version:
+        cleaned = fallback_version.removeprefix("v")
+        codebase_version = f"v{cleaned}"
+    else:
+        codebase_version = "unknown"
+    if not has_versions:
+        return codebase_version, None
+    candidate = codebase_version.removeprefix("v") if codebase_version != "unknown" else "3.0"
+    try:
+        format_version = validate_entry_name(candidate)
+    except ValueError:
+        format_version = "3.0"
+    return codebase_version, format_version
+
+
 def _build_nav_creation(
     deps: NavWriteDependencies,
     context: ExecutionContext,
@@ -219,17 +243,11 @@ def _build_nav_creation(
     """构造复用 M1 导航写入流水线的创建计划与 `来源.json` 转换血缘。"""
     state, final_path, dataset_name = spec.state, spec.final_path, spec.dataset_name
     metadata, data_origin, now_iso = spec.metadata, spec.data_origin, spec.now_iso
-    raw_version = metadata.get("codebase_version")
-    codebase_version = raw_version if isinstance(raw_version, str) and raw_version else "unknown"
     format_key = state.output_format
     format_def = next(item for item in FORMAT_DIRECTORIES if item.format == format_key)
-    format_version: str | None = None
-    if format_def.has_versions:
-        candidate = codebase_version.removeprefix("v") if codebase_version != "unknown" else "3.0"
-        try:
-            format_version = validate_entry_name(candidate)
-        except ValueError:
-            format_version = "3.0"
+    codebase_version, format_version = _resolve_versions(
+        metadata, format_def.has_versions, state.output_version
+    )
     fields: dict[str, str] = (
         metadata_fields(metadata, 0) if metadata else dict.fromkeys(INFORMATION_FIELD_NAMES, "")
     )
@@ -244,6 +262,14 @@ def _build_nav_creation(
         if state.input_source_id is not None:
             entry["source_id"] = state.input_source_id
         inputs = (entry,)
+    lineage_params: dict[str, str | int | float | bool | None] = {
+        "tool_run_job_id": state.job_id,
+        "ingest_job_id": context.job_id,
+        "command": state.command_line,
+        "input_path": state.input_path,
+    }
+    if state.mode_id is not None:
+        lineage_params["mode"] = state.mode_id
     lineage = LineageRecord(
         record_id=1,
         kind="转换",
@@ -259,12 +285,7 @@ def _build_nav_creation(
         },
         config=None,
         robot_profile=None,
-        parameters={
-            "tool_run_job_id": state.job_id,
-            "ingest_job_id": context.job_id,
-            "command": state.command_line,
-            "input_path": state.input_path,
-        },
+        parameters=lineage_params,
         job_id=state.job_id,
         started_at=state.updated_at,
         finished_at=now_iso,

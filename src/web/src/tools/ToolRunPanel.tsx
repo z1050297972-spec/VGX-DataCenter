@@ -136,6 +136,7 @@ export function ToolRunPanel(props: ToolRunPanelProps): ReactElement {
         <ToolRunActions
           canOperate={canOperate}
           hasPending={state.items.some((item) => item.status !== "ingested")}
+          isSinglePackage={isSinglePackageState(state.items)}
           resume={resume}
           ingest={ingest}
           cleanup={cleanup}
@@ -147,11 +148,21 @@ export function ToolRunPanel(props: ToolRunPanelProps): ReactElement {
 
 function ToolTraceSummary(props: { state: NonNullable<ToolRunDetail["state"]> }): ReactElement {
   const { state } = props;
+  const formatText = state.output_version
+    ? `${state.output_format} ${state.output_version}`
+    : state.output_format;
+  const ingestLabel =
+    state.ingest_mode === "none" ? "仅运行输出（不自动改列表）" : "自动整包登记为 1 个新数据集";
   return (
     <Descriptions size="small" column={{ xs: 1, sm: 2 }}>
       <Descriptions.Item label="工具">
         {state.tool.name}（{state.tool.version}）
       </Descriptions.Item>
+      {(state.mode_label ?? state.mode_id) && (
+        <Descriptions.Item label="运行模式">{state.mode_label ?? state.mode_id}</Descriptions.Item>
+      )}
+      <Descriptions.Item label="登记方式">{ingestLabel}</Descriptions.Item>
+      <Descriptions.Item label="输出格式">{formatText}</Descriptions.Item>
       <Descriptions.Item label="Git 提交">
         {state.tool.git_commit ? state.tool.git_commit.slice(0, 10) : "非 Git 仓库"}
       </Descriptions.Item>
@@ -161,6 +172,9 @@ function ToolTraceSummary(props: { state: NonNullable<ToolRunDetail["state"]> })
       <Descriptions.Item label="输出目标">
         {state.output_root} / {state.target_dir}
       </Descriptions.Item>
+      {!state.staging_cleaned && (
+        <Descriptions.Item label="暂存输出路径">{state.staging_dir}/out</Descriptions.Item>
+      )}
     </Descriptions>
   );
 }
@@ -191,6 +205,7 @@ function ToolCommandBox(props: {
 function ToolRunActions(props: {
   canOperate: boolean;
   hasPending: boolean;
+  isSinglePackage: boolean;
   resume: { isPending: boolean; isError: boolean; error: unknown; mutate: () => void };
   ingest: {
     isPending: boolean;
@@ -220,7 +235,7 @@ function ToolRunActions(props: {
                 props.ingest.mutate({ items: [], target_dir: null });
               }}
             >
-              入库全部未入库项
+              {props.isSinglePackage ? "整包登记为新数据集" : "入库全部未入库项"}
             </Button>
           )}
           <Button
@@ -257,7 +272,10 @@ function StagedItemsTable(props: {
       scroll={{ x: "max-content" }}
       dataSource={props.items}
       columns={[
-        { title: "暂存项", dataIndex: "relative_name" },
+        {
+          title: "输出产物",
+          render: (_value: unknown, item) => renderStagedLabel(item),
+        },
         {
           title: "状态",
           render: (_value: unknown, item) => renderStatusTag(item.status),
@@ -303,12 +321,33 @@ function StagedItemsTable(props: {
                   props.onIngestOne(item, raw || null);
                 }}
               >
-                入库此项
+                登记为新数据集
               </Button>
             ),
         },
       ]}
     />
+  );
+}
+
+function isSinglePackageState(items: readonly ToolStagedItem[]): boolean {
+  return items.length === 1 && items[0]?.relative_name === ".";
+}
+
+function renderStagedLabel(item: ToolStagedItem): ReactElement {
+  const title = item.relative_name === "." ? "整包输出目录" : item.relative_name;
+  const count = item.subdir_count;
+  const preview = item.preview_subdirs;
+  if (count <= 0) return <Typography.Text>{title}</Typography.Text>;
+  const head = preview.slice(0, 6).join("、");
+  const suffix = count > 6 ? "…" : "";
+  return (
+    <div className="tools-staged-label">
+      <Typography.Text strong>{title}</Typography.Text>
+      <Typography.Text type="secondary" className="tools-subdir-hint">
+        含 {String(count)} 个一级子目录{head ? `：${head}${suffix}` : ""}
+      </Typography.Text>
+    </div>
   );
 }
 

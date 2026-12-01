@@ -39,6 +39,8 @@ _GIT_PROBE_TIMEOUT_S = 2.0
 _HASH_CHUNK_BYTES = 65_536
 # 暂存子目录前缀，所有工具运行暂存均位于 `<可写存储根>/暂存/工具/<run_dir_id>/`。
 TOOL_STAGING_SUBDIR = ("暂存", "工具")
+# 作业详情页展示整包产物一级子目录概览的名称条数上限，防大目录膨胀元数据（规范 2.7）。
+MAX_PREVIEW_SUBDIRS = 50
 
 
 @dataclass(frozen=True)
@@ -160,37 +162,41 @@ def scan_staged_items(
     default_single_name: str,
     previous_items: tuple[StagedItem, ...] = (),
 ) -> tuple[StagedItem, ...]:
-    """扫描暂存输出目录中的非空产物，并保留先前已入库条目的状态。"""
+    """扫描暂存输出目录并按整包登记为单个产物条目，同时保留先前已入库条目。"""
+    # 无论工具输出单目录还是多任务子目录树，一律按整包登记为 1 个新数据集（方式 B），
+    # 避免按第一层子目录拆出几十个平级数据集；layout 参数仅保留兼容历史调用签名。
+    _ = layout
     prev_by_rel = {item.relative_name: item for item in previous_items}
     preserved = [item for item in previous_items if item.status == "ingested"]
     ingested_names = {item.relative_name for item in preserved}
     refresh_directory_cache(output_dir)
-    if not output_dir.is_dir():
+    if not output_dir.is_dir() or "." in ingested_names or not _has_visible_content(output_dir):
         return tuple(preserved)
-    if layout == "single":
-        if "." in ingested_names:
-            return tuple(preserved)
-        if _has_visible_content(output_dir):
-            existing = prev_by_rel.get(".")
-            name = existing.suggested_name if existing is not None else default_single_name
-            return (*preserved, StagedItem(relative_name=".", suggested_name=_safe_name(name)))
-        return tuple(preserved)
-    found: list[StagedItem] = list(preserved)
+    existing = prev_by_rel.get(".")
+    name = existing.suggested_name if existing is not None else default_single_name
+    subdir_count, preview_subdirs = _summarize_subdirs(output_dir)
+    return (
+        *preserved,
+        StagedItem(
+            relative_name=".",
+            suggested_name=_safe_name(name),
+            subdir_count=subdir_count,
+            preview_subdirs=preview_subdirs,
+        ),
+    )
+
+
+def _summarize_subdirs(output_dir: Path) -> tuple[int, tuple[str, ...]]:
+    """只读统计输出目录内一级可见子目录数量与前 N 个名称，不递归扫描媒体文件。"""
     try:
-        children = sorted(output_dir.iterdir(), key=lambda item: item.name)
+        names = sorted(
+            entry.name
+            for entry in output_dir.iterdir()
+            if not entry.name.startswith(".") and not entry.is_symlink() and entry.is_dir()
+        )
     except OSError:
-        return tuple(found)
-    for child in children:
-        if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
-            continue
-        if child.name in ingested_names:
-            continue
-        refresh_directory_cache(child)
-        if _has_visible_content(child):
-            found.append(
-                StagedItem(relative_name=child.name, suggested_name=_safe_name(child.name))
-            )
-    return tuple(found)
+        return 0, ()
+    return len(names), tuple(names[:MAX_PREVIEW_SUBDIRS])
 
 
 def cleanup_run_dirs(root: StorageRootConfig, paths: StatePaths, run_dir_id: str) -> None:

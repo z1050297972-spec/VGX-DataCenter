@@ -10,7 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rdp.infra.ids import JOB_TYPE_KEY_PATTERN
 from rdp.jobs.dataset_browser.schemas import DatasetId
 from rdp.jobs.navwrite.create_models import EntryName
-from rdp.jobs.tool_runner.manifest import PARAM_KEY_PATTERN, TOOL_ID_PATTERN, ParamValue
+from rdp.jobs.tool_runner.manifest import (
+    PARAM_KEY_PATTERN,
+    TOOL_ID_PATTERN,
+    IngestMode,
+    ParamValue,
+)
 
 # 五个通用作业类型键，新增任何独立工具都不需要增删作业类型。
 TOOL_PREFLIGHT_TYPE = "tool_preflight"
@@ -40,6 +45,7 @@ class ToolPreflightParameters(_ToolParamModel):
 
     Attributes:
         tool_id: 目标工具标识。
+        mode: 可选多模式工具的子命令模式标识；None 时取工具默认模式。
         dataset_id: 可选输入数据集永久编号；与 input_path 二选一。
         link_name: 可选数据集内链接名；留空时默认取第一条链接。
         input_path: 可选绝对输入路径（须位于已登记存储根内）；与 dataset_id 二选一。
@@ -47,6 +53,7 @@ class ToolPreflightParameters(_ToolParamModel):
     """
 
     tool_id: str = Field(pattern=TOOL_ID_PATTERN)
+    mode: str | None = Field(default=None, pattern=PARAM_KEY_PATTERN)
     dataset_id: DatasetId | None = None
     link_name: EntryName | None = None
     input_path: str | None = Field(
@@ -79,22 +86,25 @@ class ToolPreflightParameters(_ToolParamModel):
 
 
 class ToolRunParameters(_ToolParamModel):
-    """运行独立工具并可选自动入库的参数。
+    """运行独立工具并可选整包自动入库的参数。
 
     Attributes:
         tool_id: 目标工具标识。
+        mode: 可选多模式工具的子命令模式标识；None 时取工具默认模式。
         dataset_id: 可选输入数据集永久编号；与 input_path 二选一。
         link_name: 可选数据集内链接名；留空默认取第一条链接。
         input_path: 可选绝对输入路径（须位于已登记存储根内）；与 dataset_id 二选一。
         params: 传给工具的参数键值映射。
         output_root: 已登记可写存储根名称，暂存与正式落盘均在该根内完成。
         target_dir: 正式入库相对目录（位于 output_root 下，禁止进入暂存/），默认 `转换`。
-        dataset_name: 单数据集工具可选指定入库数据集名；留空时自动派生。
-        auto_ingest: True 表示退出码为 0 后自动改名入库并写血缘；False 留在暂存待确认。
+        dataset_name: 整包登记为 1 个新数据集时的可选名称；留空时自动派生。
+        ingest_mode: 退出码为 0 后的登记方式：new_dataset（整包新建 1 个数据集）或 none（仅输出不改列表）；None 时兼容 auto_ingest。
+        auto_ingest: 兼容历史作业记录的自动入库布尔开关，未显式指定 ingest_mode 时生效。
         resume_from_job_id: 可选原运行作业编号；指定时复用其暂存与临时目录原地续跑。
     """
 
     tool_id: str = Field(pattern=TOOL_ID_PATTERN)
+    mode: str | None = Field(default=None, pattern=PARAM_KEY_PATTERN)
     dataset_id: DatasetId | None = None
     link_name: EntryName | None = None
     input_path: str | None = Field(
@@ -104,6 +114,7 @@ class ToolRunParameters(_ToolParamModel):
     output_root: str = Field(pattern=f"^{JOB_TYPE_KEY_PATTERN}$")
     target_dir: str = Field(default="转换", min_length=1, max_length=512)
     dataset_name: EntryName | None = None
+    ingest_mode: IngestMode | None = None
     auto_ingest: bool = True
     resume_from_job_id: int | None = Field(default=None, strict=True, ge=1)
 

@@ -112,6 +112,29 @@
   width: var(--rdp-width-origin-select);
 }
 
+.tools-meta-tags {
+  margin-bottom: var(--rdp-space-4);
+}
+
+.tools-param-groups {
+  margin-bottom: var(--rdp-space-4);
+}
+
+.tools-preview-section {
+  display: grid;
+  gap: var(--rdp-space-2);
+  margin-bottom: var(--rdp-space-4);
+}
+
+.tools-staged-label {
+  display: grid;
+  gap: var(--rdp-space-1);
+}
+
+.tools-subdir-hint {
+  font-size: var(--rdp-font-caption);
+}
+
 @media (max-width: 860px) {
   .tools-layout {
     grid-template-columns: minmax(0, 1fr);

@@ -1,17 +1,22 @@
 """极简工具清单动态发现与命令组装契约测试（ADR 0012 / ADR 0013）。"""
 
 import stat
+import tomllib
 from pathlib import Path
 
 import pytest
 
 from rdp.infra.diagnostics import InputError
 from rdp.jobs.tool_runner import (
+    DiscoveredTool,
     ToolContext,
+    ToolManifest,
     build_command_argv,
     discover_tools,
     find_tool,
     normalize_params,
+    resolve_output_version,
+    resolve_tool_mode,
 )
 
 
@@ -206,3 +211,211 @@ flag = "--note"
         normalize_params(tool.manifest, {"unknown_key": "1"})
     with pytest.raises(InputError):
         normalize_params(tool.manifest, {"format": "v9.9"})
+
+
+def test_bool_false_flag_multimode_preflight_and_output_version(tmp_path: Path) -> None:
+    """验证契约：支持 bool 反向 false_flag、多模式参数作用域、preflight 传参与格式版本模板解析。"""
+    tools_root = tmp_path / "工具"
+    script = _make_executable(tools_root / "multi" / "cli.sh")
+    (tools_root / "multi" / "rdp-tool.toml").write_text(
+        """
+schema_version = 1
+id = "multi"
+name = "多模式工具"
+executable = "cli.sh"
+requires_gpu = true
+output_format = "lerobot"
+output_version = "{param.format}"
+
+[[modes]]
+id = "convert"
+label = "转换"
+default_ingest_mode = "new_dataset"
+
+[modes.preflight]
+args = ["inspect", "--raw-root", "{input_path}", "--task-id", "{param.task_ids}"]
+
+[modes.run]
+args = ["convert", "--in", "{input_path}", "--out", "{output_dir}", "--format", "{param.format}"]
+
+[[modes]]
+id = "verify"
+label = "只读校验"
+requires_gpu = false
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["verify", "{input_path}"]
+
+[[params]]
+key = "task_ids"
+label = "任务列表"
+kind = "tokens"
+flag = "--task-id"
+default = "all"
+required = true
+modes = ["convert"]
+
+[[params]]
+key = "format"
+label = "版本"
+kind = "select"
+default = "v2.1"
+options = ["v2.1", "v3.0"]
+required = true
+modes = ["convert"]
+
+[[params]]
+key = "skip_depth"
+label = "跳过深度图"
+kind = "bool"
+flag = "--skip-depth"
+false_flag = "--with-depth"
+default = true
+modes = ["convert"]
+
+[[params]]
+key = "verbose"
+label = "详细日志"
+kind = "bool"
+flag = "-v"
+default = false
+group = "高级"
+modes = ["verify"]
+""",
+        encoding="utf-8",
+    )
+    tool = find_tool(tmp_path, "multi")
+    assert tool.manifest is not None
+
+    convert_mode = resolve_tool_mode(tool.manifest, "convert")
+    assert convert_mode.requires_gpu is True
+    assert convert_mode.default_ingest_mode == "new_dataset"
+    assert convert_mode.uses_output_dir is True
+
+    verify_mode = resolve_tool_mode(tool.manifest, "verify")
+    assert verify_mode.requires_gpu is False
+    assert verify_mode.default_ingest_mode == "none"
+    assert verify_mode.uses_output_dir is False
+
+    # 关闭 skip_depth 必须输出反向 flag --with-depth，而 preflight 正确展开 --task-id tokens。
+    params = normalize_params(
+        tool.manifest,
+        {"task_ids": "365 368", "format": "v2.1", "skip_depth": False},
+        mode_id="convert",
+    )
+    assert resolve_output_version(convert_mode, params) == "2.1"
+    ctx = ToolContext(
+        tool=tool,
+        input_path=tmp_path / "raw",
+        output_dir=tmp_path / "out",
+        scratch_dir=tmp_path / "tmp",
+        params=params,
+        mode_id="convert",
+    )
+    assert build_command_argv(ctx, mode="preflight") == (
+        str(script.resolve()),
+        "inspect",
+        "--raw-root",
+        str(tmp_path / "raw"),
+        "--task-id",
+        "365",
+        "368",
+    )
+    run_argv = build_command_argv(ctx, mode="run")
+    assert "--with-depth" in run_argv and "--skip-depth" not in run_argv
+    assert "--task-id" in run_argv and "365" in run_argv and "368" in run_argv
+
+    # 跨模式参数与未知模式均被拒绝。
+    with pytest.raises(InputError):
+        normalize_params(tool.manifest, {"verbose": True}, mode_id="convert")
+    with pytest.raises(InputError):
+        normalize_params(tool.manifest, {}, mode_id="no_such_mode")
+
+
+def test_example_manifests_validate_and_render_cli_flags(tmp_path: Path) -> None:
+    """验证契约：docs/tools/examples 下的四份样例清单全部合法且能正确组装各工具真实 CLI 参数。"""
+    examples_dir = Path(__file__).resolve().parents[2] / "docs" / "tools" / "examples"
+    expected_files = (
+        "agibot2026.toml",
+        "agibot2lerobot.toml",
+        "mcap2lerobot.toml",
+        "pika2lerobot.toml",
+    )
+    loaded: dict[str, ToolManifest] = {}
+    for filename in expected_files:
+        raw = tomllib.loads((examples_dir / filename).read_text(encoding="utf-8"))
+        manifest = ToolManifest.model_validate(raw)
+        loaded[manifest.id] = manifest
+
+    # agibot2026 不应全局强占 GPU，且提供 pipeline/extract/clean/verify 等完整模式和清洗参数。
+    g2 = loaded["agibot2026"]
+    assert g2.requires_gpu is False
+    g2_tool = DiscoveredTool(
+        g2.id,
+        examples_dir / "agibot2026.toml",
+        tmp_path,
+        tmp_path / "agibot2026",
+        "ready",
+        None,
+        g2,
+    )
+    g2_params = normalize_params(
+        g2, {"long_static_s": 2.5, "no_visual": True, "no_spaces": True}, mode_id="pipeline"
+    )
+    g2_argv = build_command_argv(
+        ToolContext(
+            g2_tool, tmp_path / "in", tmp_path / "out", tmp_path / "tmp", g2_params, "pipeline"
+        ),
+        mode="run",
+    )
+    assert "--long-static-s" in g2_argv and "2.5" in g2_argv and "--no-visual" in g2_argv
+    assert "--no-spaces" in g2_argv
+    assert resolve_output_version(resolve_tool_mode(g2, "pipeline"), g2_params) == "2.1"
+    assert resolve_tool_mode(g2, "verify").default_ingest_mode == "none"
+
+    # agibot2lerobot 关闭 skip_depth 传 --with-depth，preflight 传 --task-id。
+    alpha = loaded["agibot2lerobot"]
+    alpha_tool = DiscoveredTool(
+        alpha.id,
+        examples_dir / "agibot2lerobot.toml",
+        tmp_path,
+        tmp_path / "agibot2lerobot",
+        "ready",
+        None,
+        alpha,
+    )
+    alpha_params = normalize_params(
+        alpha,
+        {"task_ids": "365 368", "skip_depth": False, "with_subtask_index": False},
+        mode_id="stream",
+    )
+    alpha_ctx = ToolContext(
+        alpha_tool, tmp_path / "in", tmp_path / "out", tmp_path / "tmp", alpha_params, "stream"
+    )
+    assert "--task-id" in build_command_argv(alpha_ctx, mode="preflight")
+    alpha_run = build_command_argv(alpha_ctx, mode="run")
+    assert "--with-depth" in alpha_run and "--no-subtask-index" in alpha_run
+
+    # mcap2lerobot 的 verify/info 模式不申请 GPU；pika2lerobot 支持关闭 convert_to_pose6d。
+    mcap = loaded["mcap2lerobot"]
+    assert resolve_tool_mode(mcap, "convert").requires_gpu is True
+    assert resolve_tool_mode(mcap, "verify").requires_gpu is False
+    assert resolve_tool_mode(mcap, "info").requires_gpu is False
+
+    pika = loaded["pika2lerobot"]
+    pika_tool = DiscoveredTool(
+        pika.id,
+        examples_dir / "pika2lerobot.toml",
+        tmp_path,
+        tmp_path / "pika",
+        "ready",
+        None,
+        pika,
+    )
+    pika_params = normalize_params(pika, {"convert_to_pose6d": False, "overwrite": True})
+    pika_argv = build_command_argv(
+        ToolContext(pika_tool, tmp_path / "in", tmp_path / "out", tmp_path / "tmp", pika_params),
+        mode="run",
+    )
+    assert "--convert_to_pose6d=false" in pika_argv and "--overwrite" in pika_argv

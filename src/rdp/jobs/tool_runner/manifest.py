@@ -16,6 +16,7 @@ from typing import Literal, Self, cast
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from rdp.infra.diagnostics import (
+    DefectError,
     Diagnostic,
     DiagnosticCategory,
     DiagnosticLevel,
@@ -42,6 +43,7 @@ _VALID_FORMATS = frozenset(item.format for item in FORMAT_DIRECTORIES)
 _FROZEN = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 type ParamValue = str | int | float | bool
 type ParamKind = Literal["string", "text", "select", "int", "float", "bool", "tokens"]
+type IngestMode = Literal["new_dataset", "none"]
 
 
 class ToolParamSpec(BaseModel):
@@ -54,6 +56,9 @@ class ToolParamSpec(BaseModel):
         default: 默认值，类型需与 kind 相符；None 表示无默认值。
         options: kind 为 select 时的候选字符串元组。
         flag: 可选 CLI 选项名（如 `--episodes`、`--skip-depth`）；设值时由平台自动追加。
+        false_flag: 仅 bool 参数可用，取 False 时追加的反向 CLI 选项名（如 `--with-depth`）。
+        group: 可选前端分组名（如 `三层清洗规则`）；None 表示常用参数直接展开显示。
+        modes: 适用模式标识元组；为空表示对全部模式生效。
         required: True 表示运行前必须提供非空值。
         help: 可选参数说明文字。
     """
@@ -65,12 +70,15 @@ class ToolParamSpec(BaseModel):
     default: ParamValue | None = None
     options: tuple[str, ...] = ()
     flag: str | None = Field(default=None, min_length=1, max_length=64)
+    false_flag: str | None = Field(default=None, min_length=1, max_length=64)
+    group: str | None = Field(default=None, min_length=1, max_length=32)
+    modes: tuple[str, ...] = ()
     required: bool = False
     help: str | None = Field(default=None, max_length=256)
 
     @model_validator(mode="after")
     def validate_spec(self) -> Self:
-        """核对 select 候选与 flag 合法性。
+        """核对 select 候选、flag/false_flag、模式归属与默认值合法性。
 
         Args:
             无。
@@ -79,7 +87,7 @@ class ToolParamSpec(BaseModel):
             校验通过的参数定义。
 
         Raises:
-            ValueError: select 缺候选、flag 含空白/NUL，或 default 与 kind 冲突。
+            ValueError: 选项非法、非 bool 使用 false_flag、模式名不合法或 default 与 kind 冲突。
 
         Side Effects:
             无。
@@ -89,8 +97,16 @@ class ToolParamSpec(BaseModel):
         """
         if self.kind == "select" and not self.options:
             raise ValueError("select 参数必须提供非空 options")
-        if self.flag is not None and (any(ch.isspace() for ch in self.flag) or "\0" in self.flag):
-            raise ValueError("flag 不得包含空白或 NUL 字符")
+        _validate_cli_flag(self.flag, "flag")
+        if self.false_flag is not None:
+            if self.kind != "bool":
+                raise ValueError("仅 bool 参数支持 false_flag")
+            _validate_cli_flag(self.false_flag, "false_flag")
+        if len(self.modes) != len(set(self.modes)):
+            raise ValueError("参数 modes 中存在重复模式标识")
+        for mode_id in self.modes:
+            if re.fullmatch(PARAM_KEY_PATTERN, mode_id) is None:
+                raise ValueError(f"参数 modes 含非法模式标识 {mode_id!r}")
         if self.default is not None:
             _validate_param_value(self, self.default)
         return self
@@ -101,12 +117,68 @@ class ToolCommandSpec(BaseModel):
 
     Attributes:
         args: 传给可执行文件的参数模板元组，不含可执行文件本身，至少 1 项。
-        timeout_s: 可选超时覆盖秒数，1 至 MAX_TOOL_TIMEOUT_S；None 沿用清单默认值。
+        timeout_s: 可选超时覆盖秒数，1 至 MAX_TOOL_TIMEOUT_S；None 沿用清单或模式默认值。
+        append_flags: 是否自动追加未在 args 中显式引用的 flag 参数；None 时 run/resume 为 True、preflight 为 False。
     """
 
     model_config = _FROZEN
     args: tuple[str, ...] = Field(min_length=1)
     timeout_s: int | None = Field(default=None, ge=1, le=MAX_TOOL_TIMEOUT_S)
+    append_flags: bool | None = None
+
+
+class ToolModeSpec(BaseModel):
+    """单个工具下的一个运行模式（对应 CLI 子命令或独立用途）。
+
+    Attributes:
+        id: 模式英文标识，匹配 PARAM_KEY_PATTERN（如 `pipeline`、`verify`、`extract`）。
+        label: 前端展示的中文名称，1-64 字符。
+        description: 一句话用途说明，最多 256 字符。
+        run: 该模式对应的执行命令模板。
+        resume: 可选原地续跑命令模板；None 时复用该模式的 run。
+        preflight: 可选该模式专属的只读预检命令；None 时该模式无预检入口。
+        requires_gpu: 可选覆盖工具级 requires_gpu；None 沿用工具级配置。
+        timeout_s: 可选覆盖工具级 timeout_s；None 沿用工具级配置。
+        output_format: 可选覆盖产物格式键；None 沿用工具级配置。
+        output_version: 可选覆盖产物格式版本或模板（如 `2.1` 或 `{param.format}`）；None 沿用工具级配置。
+        default_ingest_mode: 可选覆盖该模式默认登记方式；None 沿用工具级 default_ingest_mode。
+    """
+
+    model_config = _FROZEN
+    id: str = Field(pattern=PARAM_KEY_PATTERN)
+    label: str = Field(min_length=1, max_length=64)
+    description: str = Field(default="", max_length=256)
+    run: ToolCommandSpec
+    resume: ToolCommandSpec | None = None
+    preflight: ToolCommandSpec | None = None
+    requires_gpu: bool | None = None
+    timeout_s: int | None = Field(default=None, ge=1, le=MAX_TOOL_TIMEOUT_S)
+    output_format: str | None = None
+    output_version: str | None = Field(default=None, min_length=1, max_length=64)
+    default_ingest_mode: IngestMode | None = None
+
+    @model_validator(mode="after")
+    def validate_mode(self) -> Self:
+        """核对模式覆盖的输出格式已登记。
+
+        Args:
+            无。
+
+        Returns:
+            校验通过的不可变模式定义。
+
+        Raises:
+            ValueError: output_format 不在 FORMAT_DIRECTORIES 中。
+
+        Side Effects:
+            无。
+
+        Time Semantics:
+            清单解析期同步校验。
+        """
+        if self.output_format is not None and self.output_format not in _VALID_FORMATS:
+            raise ValueError(f"模式 {self.id} 的 output_format={self.output_format!r} 未登记")
+        return self
 
 
 class ToolManifest(BaseModel):
@@ -126,10 +198,13 @@ class ToolManifest(BaseModel):
         formats: 适用输入格式提示元组（空表示不限）。
         robot_models: 适用机器人型号提示元组（空表示不限）。
         output_format: 产出数据集入库时使用的已登记格式键，默认 lerobot。
-        output_layout: 产物扫描布局：single（输出目录本身）或 multi_subdir（其下各子目录）。
-        preflight: 可选只读预检命令；省略时前端不显示预检按钮。
-        run: 必填执行命令模板。
-        resume: 可选原地续跑命令模板；省略时直接复用 run。
+        output_version: 可选产物格式版本或模板（如 `2.1` 或 `{param.format}`），用于无顶层 info.json 时准确归类按格式视图。
+        output_layout: 兼容历史清单的布局提示（平台统一按整包登记为 1 个数据集，不再拆平级子集）。
+        default_ingest_mode: 退出码为 0 时的默认登记方式：new_dataset（整包新建 1 个数据集）或 none（不动列表）。
+        preflight: 单模式工具的可选只读预检命令；多模式工具请在各 mode 下声明。
+        run: 单模式工具的执行命令模板；声明 modes 时可省略。
+        resume: 单模式工具的可选原地续跑命令模板；省略时复用 run。
+        modes: 可选多子命令/多模式定义元组；非空时优先按模式解析。
         params: 参数表单与选项定义元组，键不可重复。
     """
 
@@ -147,15 +222,18 @@ class ToolManifest(BaseModel):
     formats: tuple[str, ...] = ()
     robot_models: tuple[str, ...] = ()
     output_format: str = "lerobot"
+    output_version: str | None = Field(default=None, min_length=1, max_length=64)
     output_layout: Literal["single", "multi_subdir"] = "single"
+    default_ingest_mode: IngestMode = "new_dataset"
     preflight: ToolCommandSpec | None = None
-    run: ToolCommandSpec
+    run: ToolCommandSpec | None = None
     resume: ToolCommandSpec | None = None
+    modes: tuple[ToolModeSpec, ...] = ()
     params: tuple[ToolParamSpec, ...] = ()
 
     @model_validator(mode="after")
     def validate_manifest(self) -> Self:
-        """核对参数键唯一性与输出格式已登记。
+        """核对参数键唯一性、模式引用关系、命令段及输出格式已登记。
 
         Args:
             无。
@@ -164,7 +242,7 @@ class ToolManifest(BaseModel):
             校验通过的不可变清单。
 
         Raises:
-            ValueError: 参数键重复或 output_format 不在 FORMAT_DIRECTORIES 中。
+            ValueError: 参数键或模式标识重复、缺少 run/modes、参数引用未知模式或 output_format 未登记。
 
         Side Effects:
             无。
@@ -177,6 +255,16 @@ class ToolManifest(BaseModel):
             raise ValueError("params 中存在重复的参数 key")
         if self.output_format not in _VALID_FORMATS:
             raise ValueError(f"output_format={self.output_format!r} 未在导航格式表中登记")
+        if self.run is None and not self.modes:
+            raise ValueError("必须配置 [run] 或至少一个 [[modes]]")
+        mode_ids = [item.id for item in self.modes]
+        if len(mode_ids) != len(set(mode_ids)):
+            raise ValueError("modes 中存在重复的模式 id")
+        known_modes = set(mode_ids)
+        for param in self.params:
+            unknown = [mid for mid in param.modes if mid not in known_modes]
+            if unknown:
+                raise ValueError(f"参数 {param.key} 引用了未声明的模式：{', '.join(unknown)}")
         return self
 
 
@@ -204,6 +292,41 @@ class DiscoveredTool:
 
 
 @dataclass(frozen=True)
+class ResolvedToolMode:
+    """解析后的当前运行模式配置，统一封装单模式与多模式工具的有效字段。
+
+    Attributes:
+        mode_id: 模式标识；单模式工具为 None。
+        label: 模式展示名；单模式工具为 None。
+        description: 模式说明文本。
+        run: 当前模式执行命令模板。
+        resume: 当前模式续跑命令模板；None 时复用 run。
+        preflight: 当前模式只读预检命令模板；None 表示不支持预检。
+        requires_gpu: 当前模式是否需要 GPU。
+        timeout_s: 当前模式默认超时秒数。
+        output_format: 当前模式登记格式键。
+        output_version: 当前模式格式版本模板或字面量；None 表示自动推断。
+        default_ingest_mode: 当前模式默认登记方式。
+        params: 当前模式适用的参数定义元组。
+        uses_output_dir: 当前模式执行命令是否引用 `{output_dir}` 占位符。
+    """
+
+    mode_id: str | None
+    label: str | None
+    description: str
+    run: ToolCommandSpec
+    resume: ToolCommandSpec | None
+    preflight: ToolCommandSpec | None
+    requires_gpu: bool
+    timeout_s: int
+    output_format: str
+    output_version: str | None
+    default_ingest_mode: IngestMode
+    params: tuple[ToolParamSpec, ...]
+    uses_output_dir: bool
+
+
+@dataclass(frozen=True)
 class ToolContext:
     """组装一次工具命令行 argv 所需的全部显式路径和参数值。
 
@@ -213,6 +336,7 @@ class ToolContext:
         output_dir: 暂存输出目录绝对路径（预检时可传本机临时目录）。
         scratch_dir: 本机高速临时目录绝对路径。
         params: 经 normalize_params 校验过的参数值映射。
+        mode_id: 可选多模式工具的目标模式标识；None 时取默认模式。
     """
 
     tool: DiscoveredTool
@@ -220,6 +344,7 @@ class ToolContext:
     output_dir: Path
     scratch_dir: Path
     params: Mapping[str, ParamValue]
+    mode_id: str | None = None
 
 
 def tools_library_root(nav_root: Path) -> Path:
@@ -315,20 +440,139 @@ def find_tool(nav_root: Path, tool_id: str) -> DiscoveredTool:
     return matched
 
 
+def resolve_tool_mode(manifest: ToolManifest, mode_id: str | None = None) -> ResolvedToolMode:
+    """解析工具清单当前生效的模式配置（兼容无 modes 的单模式清单）。
+
+    Args:
+        manifest: 已校验的工具清单。
+        mode_id: 可选目标模式标识；None 时对多模式工具默认取首个模式。
+
+    Returns:
+        合并工具级默认值与模式覆盖项后的 ResolvedToolMode。
+
+    Raises:
+        InputError: 指定的 mode_id 不存在，或单模式工具传入了非空 mode_id（422）。
+        DefectError: 单模式清单缺少必需的 run 命令定义。
+
+    Side Effects:
+        无（纯计算）。
+
+    Time Semantics:
+        同步纯函数。
+    """
+    if not manifest.modes:
+        if mode_id is not None:
+            failure = _tool_input_error(
+                "TOOL_MODE_UNKNOWN",
+                f"工具 {manifest.id} 未声明多模式，不支持指定 mode={mode_id!r}",
+                expected="省略 mode 字段",
+                tool_id=manifest.id,
+                status_code=422,
+            )
+            raise failure
+        if manifest.run is None:
+            raise DefectError()
+        return ResolvedToolMode(
+            mode_id=None,
+            label=None,
+            description=manifest.description,
+            run=manifest.run,
+            resume=manifest.resume,
+            preflight=manifest.preflight,
+            requires_gpu=manifest.requires_gpu,
+            timeout_s=manifest.timeout_s,
+            output_format=manifest.output_format,
+            output_version=manifest.output_version,
+            default_ingest_mode=manifest.default_ingest_mode,
+            params=manifest.params,
+            uses_output_dir=_uses_output_dir(manifest.run.args),
+        )
+    chosen = _find_mode_spec(manifest, mode_id)
+    scoped_params = tuple(
+        spec for spec in manifest.params if not spec.modes or chosen.id in spec.modes
+    )
+    return ResolvedToolMode(
+        mode_id=chosen.id,
+        label=chosen.label,
+        description=chosen.description or manifest.description,
+        run=chosen.run,
+        resume=chosen.resume,
+        preflight=chosen.preflight,
+        requires_gpu=(
+            manifest.requires_gpu if chosen.requires_gpu is None else chosen.requires_gpu
+        ),
+        timeout_s=manifest.timeout_s if chosen.timeout_s is None else chosen.timeout_s,
+        output_format=chosen.output_format or manifest.output_format,
+        output_version=(
+            chosen.output_version if chosen.output_version is not None else manifest.output_version
+        ),
+        default_ingest_mode=chosen.default_ingest_mode or manifest.default_ingest_mode,
+        params=scoped_params,
+        uses_output_dir=_uses_output_dir(chosen.run.args),
+    )
+
+
+def resolve_output_version(
+    resolved: ResolvedToolMode, params: Mapping[str, ParamValue]
+) -> str | None:
+    """结合运行参数解析清单声明的产物格式版本号（如 v2.1 归一为 2.1）。
+
+    Args:
+        resolved: 当前已解析的工具模式。
+        params: 经 normalize_params 校验过的运行参数映射。
+
+    Returns:
+        去掉前导 v 的版本号文本（如 `2.1`、`3.0`）；未声明或占位符未填时返回 None。
+
+    Raises:
+        无。
+
+    Side Effects:
+        无（纯计算）。
+
+    Time Semantics:
+        同步纯函数。
+    """
+    template = resolved.output_version
+    if not template:
+        return None
+    missing = False
+
+    def replace(match: re.Match[str]) -> str:
+        nonlocal missing
+        name = match.group(1)
+        if name.startswith("param."):
+            key = name.removeprefix("param.")
+            if key in params:
+                return str(params[key])
+        missing = True
+        return ""
+
+    rendered = _PLACEHOLDER_RE.sub(replace, template).strip()
+    if missing or not rendered:
+        return None
+    cleaned = rendered.removeprefix("v").strip()
+    return cleaned or None
+
+
 def normalize_params(
-    manifest: ToolManifest, raw_params: Mapping[str, object]
+    manifest: ToolManifest,
+    raw_params: Mapping[str, object],
+    *,
+    mode_id: str | None = None,
 ) -> dict[str, ParamValue]:
-    """依据清单 `[[params]]` 校验并补齐默认值，返回干净的参数映射。
+    """依据清单及当前模式适用的 `[[params]]` 校验并补齐默认值，返回干净的参数映射。
 
     Args:
         manifest: 已校验的工具清单。
         raw_params: 客户端提交的参数键值映射。
+        mode_id: 可选目标模式标识；多模式工具按该模式过滤适用参数。
 
     Returns:
-        仅含已声明参数键、类型严格的字典（省略未填且无默认值的可选参数）。
+        仅含当前模式已声明参数键、类型严格的字典（省略未填且无默认值的可选参数）。
 
     Raises:
-        InputError: 传入未知参数键、缺少必填项、值类型不符、不在候选内或含 NUL 字节。
+        InputError: 模式不存在、传入未知参数键、缺少必填项、值类型不符、不在候选内或含 NUL 字节。
 
     Side Effects:
         无（纯校验）。
@@ -336,19 +580,20 @@ def normalize_params(
     Time Semantics:
         同步纯函数。
     """
-    specs = {spec.key: spec for spec in manifest.params}
+    resolved = resolve_tool_mode(manifest, mode_id)
+    specs = {spec.key: spec for spec in resolved.params}
     unknown = sorted(set(raw_params) - set(specs))
     if unknown:
         failure = _tool_input_error(
             "TOOL_PARAM_UNKNOWN",
             f"存在未声明的工具参数：{', '.join(unknown)}",
-            expected="仅提交工具清单 params 中声明的参数键",
+            expected="仅提交当前工具模式 params 中声明的参数键",
             tool_id=manifest.id,
             status_code=422,
         )
         raise failure
     normalized: dict[str, ParamValue] = {}
-    for spec in manifest.params:
+    for spec in resolved.params:
         value = raw_params.get(spec.key, spec.default)
         if value is None or (isinstance(value, str) and value == "" and not spec.required):
             if spec.required:
@@ -381,14 +626,14 @@ def build_command_argv(
     """把清单命令模板与显式路径/参数组装为非 shell 的绝对 argv 元组。
 
     Args:
-        context: 包含就绪工具、输入路径、暂存输出目录、临时目录及已校验参数的上下文。
+        context: 包含就绪工具、输入路径、暂存输出目录、临时目录、模式及已校验参数的上下文。
         mode: preflight（只读预检）、run（首次运行）或 resume（原地续跑，无专用段时复用 run）。
 
     Returns:
         以可执行文件绝对路径开头的非空 argv 字符串元组；所有项不含 NUL 字节。
 
     Raises:
-        InputError: 请求 preflight 但清单未配置、引用未提供参数或占位符非法。
+        InputError: 请求 preflight 但模式未配置、模式不存在、引用未提供参数或占位符非法。
 
     Side Effects:
         无（纯函数，不访问文件系统或执行子进程）。
@@ -408,14 +653,16 @@ def build_command_argv(
             status_code=400,
         )
         raise failure
-    spec = _select_command_spec(manifest, mode)
+    resolved = resolve_tool_mode(manifest, context.mode_id)
+    spec = _select_command_spec(manifest.id, resolved, mode)
     variables = _template_variables(context, tool_dir)
     used_params: set[str] = set()
     argv: list[str] = [str(executable)]
     for token in spec.args:
-        argv.extend(_expand_token(token, variables, manifest, used_params))
-    if mode != "preflight":
-        _append_flag_params(argv, manifest, context.params, used_params)
+        argv.extend(_expand_token(token, variables, manifest.id, resolved.params, used_params))
+    should_append = spec.append_flags if spec.append_flags is not None else (mode != "preflight")
+    if should_append:
+        _append_flag_params(argv, resolved.params, context.params, used_params)
     return tuple(argv)
 
 
@@ -523,23 +770,53 @@ def _validate_text_param(spec: ToolParamSpec, value: object) -> str:
     return value
 
 
+def _validate_cli_flag(value: str | None, field_name: str) -> None:
+    """确认 CLI 选项名不包含空白或 NUL 字符。"""
+    if value is not None and (any(ch.isspace() for ch in value) or "\0" in value):
+        raise ValueError(f"{field_name} 不得包含空白或 NUL 字符")
+
+
+def _uses_output_dir(args: tuple[str, ...]) -> bool:
+    """判断命令参数模板是否引用 `{output_dir}` 占位符。"""
+    return any("{output_dir}" in token for token in args)
+
+
+def _find_mode_spec(manifest: ToolManifest, mode_id: str | None) -> ToolModeSpec:
+    """从多模式清单中查找目标模式，未传时默认取第一项。"""
+    if mode_id is None:
+        return manifest.modes[0]
+    matched = next((item for item in manifest.modes if item.id == mode_id), None)
+    if matched is None:
+        known = ", ".join(item.id for item in manifest.modes)
+        raise _tool_input_error(
+            "TOOL_MODE_UNKNOWN",
+            f"工具 {manifest.id} 不存在模式 {mode_id!r}",
+            expected=f"选择以下模式之一：{known}",
+            tool_id=manifest.id,
+            status_code=422,
+        )
+    return matched
+
+
 def _select_command_spec(
-    manifest: ToolManifest, mode: Literal["preflight", "run", "resume"]
+    tool_id: str,
+    resolved: ResolvedToolMode,
+    mode: Literal["preflight", "run", "resume"],
 ) -> ToolCommandSpec:
-    """根据运行模式选取对应命令段，resume 缺省时直接复用 run。"""
+    """根据运行阶段选取对应命令段，resume 缺省时直接复用 run。"""
     if mode == "preflight":
-        if manifest.preflight is None:
+        if resolved.preflight is None:
             raise _tool_input_error(
                 "TOOL_PREFLIGHT_UNSUPPORTED",
-                "该工具未声明只读预检命令",
-                expected="在 rdp-tool.toml 中配置 [preflight] 段，或直接执行运行",
-                tool_id=manifest.id,
+                "当前工具模式未声明只读预检命令",
+                expected="在 rdp-tool.toml 中配置预检命令，或直接执行运行",
+                tool_id=tool_id,
                 status_code=400,
             )
-        return manifest.preflight
-    if mode == "resume" and manifest.resume is not None:
-        return manifest.resume
-    return manifest.run
+        return resolved.preflight
+    if mode == "resume" and resolved.resume is not None:
+        return resolved.resume
+    return resolved.run
 
 
 def _template_variables(context: ToolContext, tool_dir: Path) -> dict[str, str]:
@@ -558,25 +835,26 @@ def _template_variables(context: ToolContext, tool_dir: Path) -> dict[str, str]:
 def _expand_token(
     token: str,
     variables: Mapping[str, str],
-    manifest: ToolManifest,
+    tool_id: str,
+    param_specs: tuple[ToolParamSpec, ...],
     used_params: set[str],
 ) -> list[str]:
     """展开单个模板参数；若整项指向 tokens 类型参数则拆分为多个独立 argv 项。"""
-    specs = {item.key: item for item in manifest.params}
+    specs = {item.key: item for item in param_specs}
     exact = _PLACEHOLDER_RE.fullmatch(token)
     if exact and exact.group(1).startswith("param."):
         key = exact.group(1).removeprefix("param.")
         if key in specs and specs[key].kind == "tokens":
             raw = variables.get(f"param.{key}")
             if raw is None:
-                raise _missing_placeholder(manifest.id, exact.group(1))
+                raise _missing_placeholder(tool_id, exact.group(1))
             used_params.add(key)
             return shlex.split(raw)
 
     def replace(match: re.Match[str]) -> str:
         name = match.group(1)
         if name not in variables:
-            raise _missing_placeholder(manifest.id, name)
+            raise _missing_placeholder(tool_id, name)
         if name.startswith("param."):
             used_params.add(name.removeprefix("param."))
         return variables[name]
@@ -587,7 +865,7 @@ def _expand_token(
             "TOOL_ARGV_INVALID",
             "展开后的命令行包含非法 NUL 字节",
             expected="参数不含控制字符",
-            tool_id=manifest.id,
+            tool_id=tool_id,
             status_code=422,
         )
     return [rendered]
@@ -595,18 +873,19 @@ def _expand_token(
 
 def _append_flag_params(
     argv: list[str],
-    manifest: ToolManifest,
+    param_specs: tuple[ToolParamSpec, ...],
     params: Mapping[str, ParamValue],
     used_params: set[str],
 ) -> None:
-    """把带有 flag 且未在模板位置显式引用的已填参数追加到 argv 尾部。"""
-    for spec in manifest.params:
-        if spec.flag is None or spec.key in used_params or spec.key not in params:
+    """把带有 flag/false_flag 且未在模板位置显式引用的已填参数追加到 argv 尾部。"""
+    for spec in param_specs:
+        if spec.key in used_params or spec.key not in params:
             continue
         value = params[spec.key]
         if spec.kind == "bool":
-            if value is True:
-                argv.append(spec.flag)
+            _append_bool_flag(argv, spec, value is True)
+            continue
+        if spec.flag is None:
             continue
         if spec.kind == "tokens":
             tokens = shlex.split(cast(str, value))
@@ -617,6 +896,14 @@ def _append_flag_params(
         text = str(value)
         if text:
             argv.extend((spec.flag, text))
+
+
+def _append_bool_flag(argv: list[str], spec: ToolParamSpec, enabled: bool) -> None:
+    """按布尔参数真假追加正向 flag 或反向 false_flag。"""
+    if enabled and spec.flag is not None:
+        argv.append(spec.flag)
+    elif not enabled and spec.false_flag is not None:
+        argv.append(spec.false_flag)
 
 
 def _missing_placeholder(tool_id: str, placeholder: str) -> InputError:

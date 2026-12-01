@@ -17,6 +17,7 @@ const SAMPLE_TOOL = {
   status: "ready" as const,
   error: null,
   manifest_path: "/mnt/datasets/工具/_manifests/mcap2lerobot.toml",
+  tool_dir: "/mnt/datasets/工具/mcap2lerobot",
   executable_path: "/mnt/datasets/工具/mcap2lerobot/target/release/mcap2lerobot",
   requires_gpu: true,
   allow_network: false,
@@ -24,8 +25,46 @@ const SAMPLE_TOOL = {
   formats: ["mcap"],
   robot_models: ["R1 Lite"],
   output_format: "lerobot",
+  output_version: "{param.format}",
   output_layout: "single" as const,
+  default_ingest_mode: "new_dataset" as const,
   has_preflight: true,
+  uses_output_dir: true,
+  run_args: ["convert", "--format", "{param.format}", "-o", "{output_dir}", "{input_path}"],
+  preflight_args: ["verify", "{input_path}"],
+  preflight_append_flags: false,
+  modes: [
+    {
+      id: "convert",
+      label: "转换为 LeRobot",
+      description: "转换 MCAP 并默认整包登记为 1 个新数据集",
+      requires_gpu: true,
+      timeout_s: 86400,
+      output_format: "lerobot",
+      output_version: "{param.format}",
+      default_ingest_mode: "new_dataset" as const,
+      has_preflight: true,
+      uses_output_dir: true,
+      run_args: ["convert", "--format", "{param.format}", "-o", "{output_dir}", "{input_path}"],
+      preflight_args: ["verify", "{input_path}"],
+      preflight_append_flags: false,
+    },
+    {
+      id: "verify",
+      label: "只读检查",
+      description: "只读检查 topic 与编码",
+      requires_gpu: false,
+      timeout_s: 3600,
+      output_format: "lerobot",
+      output_version: null,
+      default_ingest_mode: "none" as const,
+      has_preflight: false,
+      uses_output_dir: false,
+      run_args: ["verify", "{input_path}"],
+      preflight_args: null,
+      preflight_append_flags: false,
+    },
+  ],
   params: [
     {
       key: "format",
@@ -34,7 +73,23 @@ const SAMPLE_TOOL = {
       default: "v3.0",
       options: ["v3.0", "v2.1"],
       flag: null,
+      false_flag: null,
+      group: null,
+      modes: ["convert"],
       required: true,
+      help: null,
+    },
+    {
+      key: "skip_depth",
+      label: "跳过深度图",
+      kind: "bool" as const,
+      default: true,
+      options: [],
+      flag: "--skip-depth",
+      false_flag: "--with-depth",
+      group: "高级",
+      modes: ["convert"],
+      required: false,
       help: null,
     },
   ],
@@ -153,6 +208,8 @@ const STATIC_JSON_RESPONSES: Record<string, unknown> = {
         git_commit: "abcdef123456",
         executable_sha256: "0123456789abcdef",
       },
+      mode_id: "convert",
+      mode_label: "转换为 LeRobot",
       argv: ["/mnt/datasets/工具/mcap2lerobot/target/release/mcap2lerobot", "convert"],
       command_line: "/mnt/datasets/工具/mcap2lerobot/target/release/mcap2lerobot convert",
       input_dataset_id: "dataset-1",
@@ -161,7 +218,9 @@ const STATIC_JSON_RESPONSES: Record<string, unknown> = {
       output_root: "nas_platform",
       target_dir: "转换",
       output_format: "lerobot",
+      output_version: "3.0",
       output_layout: "single",
+      ingest_mode: "new_dataset",
       staging_dir: "/mnt/nas_platform/暂存/工具/88",
       scratch_dir: "/tmp/scratch/88",
       staging_cleaned: false,
@@ -174,6 +233,8 @@ const STATIC_JSON_RESPONSES: Record<string, unknown> = {
           entry_path: null,
           target_path: null,
           error: null,
+          subdir_count: 2,
+          preview_subdirs: ["task_a", "task_b"],
         },
       ],
       updated_at: "2026-11-26T00:00:10Z",
@@ -214,21 +275,81 @@ it("验证契约：/tools 动态加载清单表单，提交运行后跳转到 /j
   );
   expect(await screen.findByRole("heading", { name: "工具库" })).toBeTruthy();
   const runButton = await screen.findByRole("button", { name: "运行工具" });
-  // 等待可写存储根异步加载并自动填入表单后再提交。
-  expect(await screen.findByText(/nas_platform/)).toBeTruthy();
+  // 等待可写存储根异步加载并自动填入表单后，实时命令行预览应包含 nas_platform 与默认参数。
+  const previewBox = await screen.findByLabelText("命令行预览");
+  await waitFor(() => {
+    expect(previewBox.textContent).toContain("nas_platform/暂存/工具/");
+  });
+  expect(previewBox.textContent).toContain("--format v3.0");
+  expect(previewBox.textContent).toContain("--skip-depth");
+
+  // 展开高级参数并关闭“跳过深度图”，命令行预览应实时切换为反向 flag --with-depth。
+  fireEvent.click(await screen.findByText(/高级（1 项参数/));
+  const skipDepthSwitch = await screen.findByRole("switch", { name: "跳过深度图" });
+  fireEvent.click(skipDepthSwitch);
+  await waitFor(() => {
+    expect(previewBox.textContent).toContain("--with-depth");
+  });
+
   fireEvent.click(runButton);
   await waitFor(() => {
     expect(submittedBody).not.toBeNull();
   });
   expect(submittedBody).toMatchObject({
+    mode: "convert",
     dataset_id: "dataset-1",
     output_root: "nas_platform",
     target_dir: "转换",
-    params: { format: "v3.0" },
+    ingest_mode: "new_dataset",
+    auto_ingest: true,
+    params: { format: "v3.0", skip_depth: false },
   });
   expect(await screen.findByText(/streaming output ok/)).toBeTruthy();
   expect(await screen.findByText(/progress 100%/)).toBeTruthy();
+  expect(await screen.findByText(/整包输出目录/)).toBeTruthy();
+  expect(await screen.findByText(/含 2 个一级子目录：task_a、task_b/)).toBeTruthy();
   expect(await screen.findByRole("button", { name: "原地续跑" })).toBeTruthy();
-  expect(await screen.findByRole("button", { name: "入库全部未入库项" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "整包登记为新数据集" })).toBeTruthy();
   expect(await screen.findByRole("button", { name: "清理暂存" })).toBeTruthy();
+});
+
+it("验证契约：切换只读模式自动切为不登记并实时更新命令行预览", async () => {
+  let submittedBody: Record<string, unknown> | null = null;
+  const fetchImpl = createMockFetch((body) => {
+    submittedBody = body;
+  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/tools?datasetId=dataset-1"] }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  const previewBox = await screen.findByLabelText("命令行预览");
+  await waitFor(() => {
+    expect(previewBox.textContent).toContain("nas_platform/暂存/工具/");
+  });
+  // 切换到“只读检查”模式：自动切为不自动登记，隐藏新数据集名输入框，命令行切为 verify。
+  const modeSelect = screen.getByLabelText("运行模式");
+  fireEvent.mouseDown(modeSelect);
+  fireEvent.click(await screen.findByText("只读检查"));
+  await waitFor(() => {
+    expect(previewBox.textContent).toContain("verify '<数据集:dataset-1>'");
+  });
+  expect(screen.queryByLabelText("新数据集名称（可选）")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "运行工具" }));
+  await waitFor(() => {
+    expect(submittedBody).not.toBeNull();
+  });
+  expect(submittedBody).toMatchObject({
+    mode: "verify",
+    ingest_mode: "none",
+    auto_ingest: false,
+    params: {},
+  });
 });

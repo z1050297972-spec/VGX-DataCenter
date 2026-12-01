@@ -1,4 +1,4 @@
-# 样例清单：agibot2lerobot（放到 /mnt/datasets/工具/_manifests/agibot2lerobot.toml，不改动原工具目录）
+# 样例清单：agibot2lerobot（建议放到 /mnt/datasets/工具/_manifests/agibot2lerobot.toml，不改动原工具目录）
 schema_version = 1
 id = "agibot2lerobot"
 name = "AgiBot World Alpha (agibot2lerobot)"
@@ -12,13 +12,20 @@ timeout_s = 259200
 formats = ["archives"]
 robot_models = ["AgiBot G1"]
 output_format = "lerobot"
-output_layout = "multi_subdir"
+output_version = "{param.format}"
+default_ingest_mode = "new_dataset"
 
-[preflight]
-args = ["inspect", "--raw-root", "{input_path}"]
+[[modes]]
+id = "stream"
+label = "逐集流式转换与清洗（stream）"
+description = "逐集本地解压转换并写入目标区，退出码 0 后默认整包登记为 1 个新数据集"
+default_ingest_mode = "new_dataset"
+
+[modes.preflight]
+args = ["inspect", "--raw-root", "{input_path}", "--task-id", "{param.task_ids}"]
 timeout_s = 3600
 
-[run]
+[modes.run]
 args = [
   "stream",
   "--raw-root", "{input_path}",
@@ -27,6 +34,45 @@ args = [
   "--format", "{param.format}",
 ]
 
+[[modes]]
+id = "convert"
+label = "本地目录转换（convert）"
+description = "将原生或已解压任务直接转换为 LeRobot 目录，退出码 0 后默认整包登记为 1 个新数据集"
+default_ingest_mode = "new_dataset"
+
+[modes.preflight]
+args = ["inspect", "--raw-root", "{input_path}", "--task-id", "{param.task_ids}"]
+timeout_s = 3600
+
+[modes.run]
+args = [
+  "convert",
+  "--raw-root", "{input_path}",
+  "--work-root", "{scratch_dir}",
+  "--output-root", "{output_dir}",
+  "--format", "{param.format}",
+]
+
+[[modes]]
+id = "inspect"
+label = "只读查看任务现状（inspect）"
+description = "检查各任务归档、解压进度与 RGB 完整性，不写磁盘"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["inspect", "--raw-root", "{input_path}", "--task-id", "{param.task_ids}"]
+
+[[modes]]
+id = "verify"
+label = "只读校验已转换产物（verify）"
+description = "校验已生成的 LeRobot 数据集结构与可读性，不写磁盘"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["verify", "--dataset", "{input_path}"]
+
+# ---------- 常用参数 ----------
+
 [[params]]
 key = "task_ids"
 label = "任务 ID 列表"
@@ -34,6 +80,7 @@ kind = "tokens"
 flag = "--task-id"
 default = "all"
 required = true
+modes = ["stream", "convert", "inspect"]
 help = "填写 all 表示全部任务，或用空格分隔多个任务 ID（如 365 368）"
 
 [[params]]
@@ -43,6 +90,7 @@ kind = "select"
 default = "v2.1"
 options = ["v2.1", "v3.0"]
 required = true
+modes = ["stream", "convert"]
 
 [[params]]
 key = "workers"
@@ -51,12 +99,191 @@ kind = "int"
 flag = "--workers"
 default = 4
 required = false
-help = "编码 worker 并发数"
+modes = ["stream", "convert"]
+help = "编码 worker 并发进程数"
 
 [[params]]
 key = "skip_depth"
 label = "跳过深度图（仅保留 RGB）"
 kind = "bool"
 flag = "--skip-depth"
+false_flag = "--with-depth"
 default = true
+modes = ["stream", "convert"]
+help = "关闭时显式传 --with-depth 保留深度图"
+
+[[params]]
+key = "naming_mode"
+label = "子任务目录命名策略"
+kind = "select"
+flag = "--naming-mode"
+default = "conflict-id"
+options = ["conflict-id", "always-id", "plain"]
+modes = ["stream", "convert"]
+help = "conflict-id 仅重名加 __task_ID；always-id 全部加后缀；plain 仅用任务名"
+
+[[params]]
+key = "trim_scope"
+label = "三层静止帧裁剪范围"
+kind = "select"
+flag = "--trim-scope"
+default = "head-tail"
+options = ["head-tail", "all", "none"]
+modes = ["stream", "convert"]
+help = "head-tail 只裁首尾；all 含段中；none 关闭裁剪"
+
+[[params]]
+key = "max_episodes"
+label = "每任务最多转换集数（试跑可选）"
+kind = "int"
+flag = "--max-episodes"
 required = false
+modes = ["stream", "convert"]
+help = "留空表示转换全部集"
+
+[[params]]
+key = "read_archives"
+label = "同时统计共用归档内本体感知"
+kind = "bool"
+flag = "--read-archives"
+default = false
+modes = ["inspect"]
+help = "首次需扫描几十 GB 归档包头"
+
+[[params]]
+key = "verify_episodes"
+label = "除首尾外随机抽检集数"
+kind = "int"
+flag = "--episodes"
+default = 3
+modes = ["verify"]
+
+[[params]]
+key = "no_load"
+label = "跳过 LeRobot 加载检查"
+kind = "bool"
+flag = "--no-load"
+default = false
+modes = ["verify"]
+
+# ---------- 三层清洗规则 ----------
+
+[[params]]
+key = "long_static_s"
+label = "候选长静止最短时长（秒）"
+kind = "float"
+flag = "--long-static-s"
+default = 3.0
+group = "三层清洗规则"
+modes = ["stream", "convert"]
+
+[[params]]
+key = "min_delete_s"
+label = "净删除区间最短时长（秒）"
+kind = "float"
+flag = "--min-delete-s"
+default = 3.0
+group = "三层清洗规则"
+modes = ["stream", "convert"]
+
+[[params]]
+key = "buffer_frames"
+label = "动作边界安全缓冲帧数"
+kind = "int"
+flag = "--buffer-frames"
+default = 15
+group = "三层清洗规则"
+modes = ["stream", "convert"]
+
+[[params]]
+key = "visual_global_threshold"
+label = "第二层全局平均像素差阈值"
+kind = "float"
+flag = "--visual-global-threshold"
+default = 2.0
+group = "三层清洗规则"
+modes = ["stream", "convert"]
+
+[[params]]
+key = "visual_patch_threshold"
+label = "第二层局部网格最大块像素差阈值"
+kind = "float"
+flag = "--visual-patch-threshold"
+default = 6.0
+group = "三层清洗规则"
+modes = ["stream", "convert"]
+
+[[params]]
+key = "visual_confirm_steps"
+label = "第二层连续确认步数"
+kind = "int"
+flag = "--visual-confirm-steps"
+default = 2
+group = "三层清洗规则"
+modes = ["stream", "convert"]
+
+# ---------- 编码与高级选项 ----------
+
+[[params]]
+key = "with_subtask_index"
+label = "写入 subtask_index 列与 subtasks.jsonl"
+kind = "bool"
+flag = "--with-subtask-index"
+false_flag = "--no-subtask-index"
+default = true
+group = "编码与高级"
+modes = ["stream", "convert"]
+
+[[params]]
+key = "stats_frames"
+label = "图像统计每集抽帧数"
+kind = "int"
+flag = "--stats-frames"
+default = 100
+group = "编码与高级"
+modes = ["stream", "convert"]
+
+[[params]]
+key = "data_file_size_in_mb"
+label = "v3.0 数据分片上限 (MB)"
+kind = "int"
+flag = "--data-file-size-in-mb"
+default = 100
+group = "编码与高级"
+modes = ["stream", "convert"]
+
+[[params]]
+key = "video_file_size_in_mb"
+label = "v3.0 视频分片上限 (MB)"
+kind = "int"
+flag = "--video-file-size-in-mb"
+default = 500
+group = "编码与高级"
+modes = ["stream", "convert"]
+
+[[params]]
+key = "no_archive_proprio"
+label = "本体感知不直读共用归档"
+kind = "bool"
+flag = "--no-archive-proprio"
+default = false
+group = "编码与高级"
+modes = ["stream", "convert", "inspect"]
+
+[[params]]
+key = "no_verify_hash"
+label = "上传后仅核对文件大小（不回读 SHA-256）"
+kind = "bool"
+flag = "--no-verify-hash"
+default = false
+group = "编码与高级"
+modes = ["stream"]
+
+[[params]]
+key = "stop_on_error"
+label = "单个任务失败立即停止"
+kind = "bool"
+flag = "--stop-on-error"
+default = false
+group = "编码与高级"
+modes = ["stream"]

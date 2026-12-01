@@ -50,13 +50,15 @@ class StagedItem(BaseModel):
     """暂存输出目录中发现的一个待入库或已入库产物。
 
     Attributes:
-        relative_name: 相对暂存输出目录的名字（单数据集为 `.`，多子目录为子目录名）。
+        relative_name: 相对暂存输出目录的名字（整包登记统一为 `.`，兼容历史多子目录条目）。
         suggested_name: 默认入库数据集名。
         status: pending（待入库）、ingested（已入库）、conflict（重名冲突）、failed（入库失败）。
         dataset_id: 已入库后的永久数据集编号，未入库为 None。
         entry_path: 已入库后的按任务入口相对路径（如 `按任务/xxx`），未入库为 None。
         target_path: 移入正式区后的绝对路径，未入库为 None。
         error: conflict 或 failed 时的中文原因说明。
+        subdir_count: 输出根目录内一级可见子目录数量（便于多任务产物概览，不递归扫描）。
+        preview_subdirs: 最多前 50 个一级可见子目录名称元组，用于作业详情页展示结构概览。
     """
 
     model_config = _FROZEN
@@ -67,6 +69,8 @@ class StagedItem(BaseModel):
     entry_path: str | None = None
     target_path: str | None = None
     error: str | None = None
+    subdir_count: int = Field(default=0, ge=0)
+    preview_subdirs: tuple[str, ...] = ()
 
 
 class ToolRunState(BaseModel):
@@ -76,6 +80,8 @@ class ToolRunState(BaseModel):
         job_id: 本次工具运行作业编号。
         run_dir_id: 暂存与本机临时目录的稳定目录编号（续跑时沿用首次运行的编号）。
         tool: 运行时自动记录的工具溯源信息。
+        mode_id: 多模式工具本次选择的模式标识；单模式工具为 None。
+        mode_label: 多模式工具本次选择的模式展示名；单模式工具为 None。
         argv: 实际传给子进程的完整参数数组。
         command_line: 可直接复制到终端复现的 shell 安全命令字符串。
         input_dataset_id: 输入数据集编号（来自路径输入时为 None）。
@@ -84,7 +90,9 @@ class ToolRunState(BaseModel):
         output_root: 可写存储根名称。
         target_dir: 正式入库相对目录。
         output_format: 登记的产物格式键。
-        output_layout: single 或 multi_subdir。
+        output_version: 可选解析后的产物格式版本号（如 `2.1`），供无顶层 info.json 时建按格式入口。
+        output_layout: 兼容历史状态文件的布局字段。
+        ingest_mode: 本次运行选定的完成后登记方式（new_dataset 或 none）。
         staging_dir: 暂存根目录绝对路径（其下 `out/` 传给工具）。
         scratch_dir: 本机高速临时目录绝对路径。
         staging_cleaned: 暂存与临时目录是否已被清理。
@@ -96,6 +104,8 @@ class ToolRunState(BaseModel):
     job_id: int = Field(strict=True, ge=1)
     run_dir_id: str = Field(min_length=1)
     tool: ToolTrace
+    mode_id: str | None = None
+    mode_label: str | None = None
     argv: tuple[str, ...]
     command_line: str
     input_dataset_id: str | None = None
@@ -104,7 +114,9 @@ class ToolRunState(BaseModel):
     output_root: str
     target_dir: str
     output_format: str
-    output_layout: Literal["single", "multi_subdir"]
+    output_version: str | None = None
+    output_layout: Literal["single", "multi_subdir"] = "single"
+    ingest_mode: Literal["new_dataset", "none"] = "new_dataset"
     staging_dir: str
     scratch_dir: str
     staging_cleaned: bool = False
