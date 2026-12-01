@@ -230,23 +230,33 @@ def test_root_offline_identity_timeout(tmp_path: Path, fake_nav: FakeNavigation)
                 build_link_preview(deps, link_parameters(h), checkpoint=noop)
 
 
-def test_nas_is_out_of_scope(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证契约：工单不做项：NAS 目标明确拒绝，不自行批准 1B。"""
+def test_online_nas_link_is_allowed(tmp_path: Path, fake_nav: FakeNavigation) -> None:
+    """验证已登记且在线的只读 NAS 根可建链，预览不修改导航或目标。"""
     from dataclasses import replace
 
-    from rdp.infra.diagnostics import InputError
     from rdp.jobs.navwrite.create_builders import build_link_preview
     from tests.navwrite.creation_support import creation_case, link_parameters
-    from tests.navwrite.navwrite_support import noop
+    from tests.navwrite.navwrite_support import noop, tree_state
 
     with creation_case(tmp_path, fake_nav) as h:
         root = h.case.scanning.roots[0].model_copy(
             update={"uuid": None, "nfs_export": "server:/export"}
         )
-        with pytest.raises(InputError):
-            build_link_preview(
-                replace(h.case.scanning, roots=(root,)), link_parameters(h), checkpoint=noop
-            )
+        checker = h.case.scanning.storage
+        assert checker is not None
+        mounts = replace(
+            checker.mounts,
+            roots=(root,),
+            read_mountinfo=lambda: f"1 0 0:1 / {root.path} rw - nfs server:/export rw",
+        )
+        deps = replace(h.case.scanning, roots=(root,), storage=replace(checker, mounts=mounts))
+        params = link_parameters(h)
+        before = tree_state(h.nav), tree_state(root.path)
+        build = build_link_preview(deps, params, checkpoint=noop)
+        links = [step for step in build.plan.steps if step.op == "set_link"]
+        assert len(links) == 1
+        assert links[0].after_target == params.link.target_path
+        assert (tree_state(h.nav), tree_state(root.path)) == before
 
 
 def test_meta_info_is_authoritative(tmp_path: Path, fake_nav: FakeNavigation) -> None:

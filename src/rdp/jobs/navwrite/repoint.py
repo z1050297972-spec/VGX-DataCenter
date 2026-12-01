@@ -46,7 +46,7 @@ def build_repoint_preview(
     """构造单个数据集两个视图的前缀替换计划。
 
     Args:
-        dependencies: worker 的受管扫描依赖，导航根为绝对路径；目标只允许登记本地根。
+        dependencies: worker 的受管扫描依赖，导航根为绝对路径；目标只允许登记的本地或 NAS 根。
         parameters: 数据集编号及不带结尾斜杠的绝对新旧前缀。
         checkpoint: 必填取消/停止检查点，每个入口及字符串遍历间调用。
 
@@ -56,7 +56,7 @@ def build_repoint_preview(
         report 给出分字段计数、Markdown/notes 逐处差异和 L9 遗漏。
 
     Raises:
-        InputError: 无唯一规范入口、三份 JSON 无法读取、目标越界或为 NAS，
+        InputError: 无唯一规范入口、三份 JSON 无法读取、目标越界，
             或旧路径存在但任一新路径缺失、完整正文差异超预算；整批拒绝。
         ExternalError: 导航读取失败或存储根离线、身份不符、访问超时。
         ConflictError: 构造期间导航状态变化。

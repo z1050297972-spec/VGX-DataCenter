@@ -61,8 +61,6 @@ def target(
     if not path.is_absolute() or path.is_relative_to(deps.nav_root) or not roots:
         raise nav_input_error(_RULE, "目标必须在登记根下且不能在导航层内")
     root = max(roots, key=lambda item: len(item.path.parts))
-    if root.nfs_export is not None:
-        raise nav_input_error(_RULE, "NAS 目标尚不在本操作范围内")
     found: list[Target] = []
     problems: list[InputError] = []
 

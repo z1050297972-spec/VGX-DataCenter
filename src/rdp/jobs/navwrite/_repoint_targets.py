@@ -44,15 +44,13 @@ def check_targets(
 
 
 def _root(deps: RescanDependencies, path: Path) -> StorageRootConfig:
-    """拒绝根外和导航层内部路径；NAS 等待 12 的 1B。"""
+    """选择已登记的本地或 NAS 根，拒绝根外和导航层内部路径。"""
     roots = [root for root in deps.roots if path.is_relative_to(root.path)]
     if not roots or path.is_relative_to(deps.nav_root):
         raise nav_input_error(
             _RULE, "路径必须在登记根下且不能在导航层内", objects=(("path", str(path)),)
         )
     root = max(roots, key=lambda item: len(item.path.parts))
-    if root.nfs_export is not None:
-        raise nav_input_error(_RULE, "NAS 改指向尚不在本操作范围内", objects=(("path", str(path)),))
     return root
 
 
