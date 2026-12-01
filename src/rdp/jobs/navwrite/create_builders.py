@@ -1,6 +1,6 @@
 """建链和新增数据集的预览构造（worker 领域层，M1-08、ADR 0009）。
 
-只读导航与已登记本地存储根，返回第 07 张 PreviewBuild；不写导航、不实现 apply。
+只读导航与已登记存储根，返回第 07 张 PreviewBuild；不写导航、不实现 apply。
 复用 reading、capture_preview_state、allocation、jsonio、replica、new_provenance；
 目标检查使用已批准的 StorageAccessChecker 超时访问能力，不递归扫描真实数据。
 """
@@ -36,7 +36,7 @@ def build_link_preview(
 
     Args:
         dependencies: worker 扫描依赖，导航根为绝对路径、存储检查器必需；
-            仅支持登记的本地根，根可只读，NAS 在 12 的 1B 决定前拒绝。
+            支持登记的本地或 NAS 根，根可只读，沿用挂载身份和访问超时检查。
         parameters: 已校验名称、目标及去重格式位置；dataset_id 必须对应唯一规范入口。
         checkpoint: 必填取消与停止检查点，每个入口、文件读块及存储调用之间触发。
 
@@ -60,7 +60,7 @@ def build_link_preview(
 
     Raises:
         InputError: 无唯一规范入口、JSON 不可用、格式位置重复或非法、目标非绝对/不存在/
-            是软链接/在导航层内/原路径或 realpath 不属于登记根、目标为 NAS，或缺元信息
+            是软链接/在导航层内/原路径或 realpath 不属于登记根，或缺元信息
             未选格式、元信息损坏、不支持的格式版本；目的已存在且不满足 L2 时提示改走改指向。
             名称与四份 JSON 同名、格式入口冲突、源编号碰撞或读取超预算也拒绝。
         ExternalError: 存储根离线、挂载源不符、超时，或导航读取失败；不降级成目标不存在。
@@ -149,7 +149,7 @@ def build_dataset_preview(
     """构造新增数据集全套入口及可选第一条链接的预览计划。
 
     Args:
-        dependencies: worker 扫描依赖，具有只读本地目标检查能力；不允许客户端覆盖导航根。
+        dependencies: worker 扫描依赖，具有只读目标检查能力；不允许客户端覆盖导航根。
         parameters: 数据集名、必填来源、可选第一条链接、information、collection及格式位置；
             无链接仅适用于填写第 2 项地址的计划中采集任务，不含dataset_id。
         set_by: 从预览作业提交人生成的人工标注印记，包含账号编号、名字及注入的 UTC 时刻；
@@ -176,14 +176,14 @@ def build_dataset_preview(
             格式选择重复/版本层不符、格式目的被占、来源不在 DATA_ORIGINS、编号扫描有坏入口，
             或元信息缺失未选格式、损坏及读取预算超限；无元信息时固定 version=None。
             采集编号不存在或选中停用项也拒绝。
-        ExternalError: 本地根离线/超时、挂载身份不符或导航读取失败。
+        ExternalError: 存储根离线/超时、挂载身份不符或导航读取失败。
         ConflictError: 构造期间目的或最大编号发生变化，不能组合不一致的预览。
         JobCancelledError: 用户取消预览，返回前的检查点终止构造。
         WorkerStoppingError: worker 停止，预览由 RESTART 从头构造。
         DefectError: 缺只读检查器、身份印记或生成结果违反模型约束。
 
     Side Effects:
-        无（只读导航、已登记本地存储目标和 meta/info.json；不预建目录、不预占编号）。
+        无（只读导航、已登记存储目标和 meta/info.json；不预建目录、不预占编号）。
         步骤的前像/后像交第 07 张日志与恢复流程，失败时构造不留下导航产物。
 
     Time Semantics:

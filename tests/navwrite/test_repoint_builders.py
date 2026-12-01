@@ -271,11 +271,11 @@ def test_json_values_notes_and_original_path_boundaries(
         assert len(listed) == 2
 
 
-@pytest.mark.parametrize("fault", ["offline", "escape", "nas"])
+@pytest.mark.parametrize("fault", ["offline", "escape", "nas_mismatch"])
 def test_target_failures_are_explicit_and_read_only(
     tmp_path: Path, fake_nav: FakeNavigation, fault: str
 ) -> None:
-    """验证 L19：根离线、realpath 越界和 NAS 均明确拒绝，不降级为旧路径缺失，不写导航。"""
+    """验证 L19：根离线、realpath 越界和 NAS 挂载身份不符仍拒绝，不写导航。"""
     from dataclasses import replace
 
     from rdp.infra.config import StorageRootConfig
@@ -298,6 +298,11 @@ def test_target_failures_are_explicit_and_read_only(
                 name=deps.roots[0].name, path=deps.roots[0].path, nfs_export="fake:/export"
             )
             deps = replace(deps, roots=(root, deps.roots[1]))
+            checker = deps.storage
+            assert checker is not None
+            deps = replace(
+                deps, storage=replace(checker, mounts=replace(checker.mounts, roots=deps.roots))
+            )
         before = tree_state(h.nav)
         with pytest.raises((ExternalError, InputError)) as caught:
             build_repoint_preview(
@@ -309,10 +314,59 @@ def test_target_failures_are_explicit_and_read_only(
         assert diagnostic.rule == "NAV_REPOINT_TARGET"
         assert (
             isinstance(caught.value, ExternalError)
-            if fault == "offline"
+            if fault != "escape"
             else isinstance(caught.value, InputError)
         )
         assert tree_state(h.nav) == before
+
+
+@pytest.mark.parametrize("old_missing", [False, True])
+def test_online_nas_repoint_is_allowed(
+    tmp_path: Path, fake_nav: FakeNavigation, old_missing: bool
+) -> None:
+    """验证在线 NAS 可改指向，也可修复旧目标缺失的链接，预览不改导航或数据。"""
+    from dataclasses import replace
+
+    from rdp.jobs.navwrite.repoint import build_repoint_preview
+    from rdp.jobs.navwrite.repoint_models import RepointParameters
+
+    with creation_case(tmp_path, fake_nav) as h:
+        deps = h.case.scanning
+        roots = tuple(
+            root.model_copy(update={"uuid": None, "nfs_export": f"server:/export{index}"})
+            for index, root in enumerate(deps.roots)
+        )
+        table = "\n".join(
+            f"{index + 1} 0 0:{index + 1} / {root.path} rw - nfs {root.nfs_export} rw"
+            for index, root in enumerate(roots)
+        )
+        checker = deps.storage
+        assert checker is not None
+        mounts = replace(checker.mounts, roots=roots, read_mountinfo=lambda: table)
+        deps = replace(deps, roots=roots, storage=replace(checker, mounts=mounts))
+        old = roots[1].path / "EgoProDemo"
+        new = roots[0].path / "mirror"
+        shutil.copytree(old, new)
+        if old_missing:
+            shutil.rmtree(old)
+        before = tree_state(h.nav), tree_state(roots[0].path), tree_state(roots[1].path)
+        build = build_repoint_preview(
+            deps,
+            RepointParameters(dataset_id=h.dataset, old_prefix=str(old), new_prefix=str(new)),
+            checkpoint=noop,
+        )
+        links = [step for step in build.plan.steps if step.op == "set_link"]
+        assert len(links) == 2
+        missing_paths = {
+            dict(notice.objects)["old_path"]
+            for notice in build.report.notices
+            if notice.code == "old_path_missing"
+        }
+        for step in links:
+            assert step.before_target is not None
+            assert Path(step.after_target) == new / Path(step.before_target).relative_to(old)
+            assert (step.before_target in missing_paths) == old_missing
+        assert (tree_state(h.nav), tree_state(roots[0].path), tree_state(roots[1].path)) == before
 
 
 def test_notes_array_replaces_and_lists_each_occurrence(
