@@ -339,8 +339,8 @@ def run_write_plan(
             (),
         )
         progress.stage(3)
-        # 仅当写入涉及建数据集、建链或改指向时才触发大小统计；纯字段/分类/血缘文本编辑不再空跑统计。
-        needs_sizing = (
+        # 仅当写入涉及建数据集、建链、改指向或归并任务产物时才触发大小统计；纯字段/分类/血缘文本编辑不再空跑统计。
+        needs_sizing = plan.operation is NavOperation.CONSOLIDATE_TASK_DATASETS or (
             plan.operation
             in (NavOperation.CREATE_DATASET, NavOperation.CREATE_LINK, NavOperation.REPOINT_DATASET)
             and locked.link_count > 0

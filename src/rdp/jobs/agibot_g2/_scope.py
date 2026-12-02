@@ -62,8 +62,13 @@ def key(relative: PurePosixPath | None) -> str | None:
 
 
 def dataset_names(session: Session) -> frozenset[str]:
-    """读取索引中已登记的全部数据集名称，用于 G2 拟名防撞名消歧。"""
-    return frozenset(session.scalars(select(DatasetRow.name)))
+    """读取已登记数据集名称及默认输出目录「转换」下已有任务目录名，用于 G2 拟名防撞名消歧。"""
+    names = set(session.scalars(select(DatasetRow.name)))
+    for direct in session.scalars(select(SourceRow.direct_path)):
+        path = PurePosixPath(direct)
+        if len(path.parts) >= 2 and path.parent.name == "转换":
+            names.add(path.name)
+    return frozenset(names)
 
 
 def output_subset_dir(relative_dir: str) -> str:

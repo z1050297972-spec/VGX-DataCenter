@@ -80,6 +80,57 @@ def confirmed(session: Session, identifier: int) -> bool:
     return row is not None and ("children" in row.report or "confirmed" in row.report)
 
 
+def batch_dataset_id(session: Session, identifier: int) -> str | None:
+    """读取本批次此前已创建的共享派生数据集永久编号；首个任务入库前为 None。"""
+    row = session.get(CleaningPreviewRow, identifier)
+    if row is None:
+        return None
+    raw = row.report.get("batch_dataset_id")
+    return raw if isinstance(raw, str) and raw else None
+
+
+def ingested_source(
+    session: Session, preview_job_id: int, conversion_job_id: int
+) -> tuple[str, str] | None:
+    """读取某子转换作业在批次派生数据集里已登记的 (dataset_id, source_id)。"""
+    row = session.get(CleaningPreviewRow, preview_job_id)
+    if row is None:
+        return None
+    raw_mapping = row.report.get("ingested_sources")
+    if not isinstance(raw_mapping, dict):
+        return None
+    mapping = cast(dict[str, object], raw_mapping)
+    raw_item = mapping.get(str(conversion_job_id))
+    if not isinstance(raw_item, dict):
+        return None
+    item = cast(dict[str, object], raw_item)
+    dataset_id, source_id = item.get("dataset_id"), item.get("source_id")
+    if isinstance(dataset_id, str) and dataset_id and isinstance(source_id, str) and source_id:
+        return dataset_id, source_id
+    return None
+
+
+def record_ingested(
+    session: Session,
+    preview_job_id: int,
+    conversion_job_id: int,
+    dataset_id: str,
+    source_id: str,
+) -> None:
+    """在入库成功事务内持久化本批次共享派生数据集编号与单任务 source_id 映射。"""
+    row = session.get(CleaningPreviewRow, preview_job_id)
+    if row is None:
+        return
+    raw_existing = row.report.get("ingested_sources")
+    existing = dict(cast(dict[str, object], raw_existing)) if isinstance(raw_existing, dict) else {}
+    existing[str(conversion_job_id)] = {"dataset_id": dataset_id, "source_id": source_id}
+    row.report = {
+        **row.report,
+        "batch_dataset_id": row.report.get("batch_dataset_id") or dataset_id,
+        "ingested_sources": existing,
+    }
+
+
 def reserve(session: Session, preview: int, digest: str, job: int) -> None:
     """同一预览的编辑和确认共用一个操作名额；终态作业的名额可以直接重用。"""
     _, current = read(session, preview)

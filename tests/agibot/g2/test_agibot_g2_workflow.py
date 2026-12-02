@@ -545,7 +545,7 @@ def test_g10_lossy(tmp_path: Path, episode: EpisodeOutput) -> None:
 
 
 def test_g11_isolation(tmp_path: Path, episode: EpisodeOutput) -> None:
-    """G11：一任务预阻断，确认另两任务后第一项 clean 失败；后一项仍完整检查、独立入库并有源任务/子集/原集和真实产物血缘。"""
+    """G11：一任务预阻断，确认另两任务后第一项 clean 失败；成功任务完整检查、合并入库到单一批次派生数据集并保留各自子任务与血缘。"""
     with g2_case(tmp_path, episode.source.root) as case:
         base = tmp_path / "input/agibot_world_2026/category"
         for i in (2, 3, 4):
@@ -568,8 +568,30 @@ def test_g11_isolation(tmp_path: Path, episode: EpisodeOutput) -> None:
         )
         assert results[0]["ingest_preview_id"] is None
         assert results[1]["dataset_id"] is None and results[2]["dataset_id"]
-        assert results[2]["dataset_id"] != results[3]["dataset_id"]
+        # 同批次成功任务共享单一派生数据集，不再按任务拆出平级导航条目。
+        assert results[2]["dataset_id"] == results[3]["dataset_id"]
         assert len(list((tmp_path / "writable/转换").iterdir())) == 2
+        nav_root = case.nav.rescan.nav_root
+        batch_entry = nav_root / "按任务/World 2026_lerobot"
+        assert batch_entry.is_dir()
+        for task in report["tasks"][2:]:
+            assert not (nav_root / "按任务" / task["proposed_dir"]).exists()
+        manifest = json.loads((batch_entry / "原始路径.json").read_bytes())
+        assert [link["source_path"] for link in manifest["links"]] == [
+            str(tmp_path / "writable/转换")
+        ]
+        assert len(manifest["sources"]) == 2
+        subtasks = json.loads((batch_entry / "子任务.json").read_bytes())
+        assert subtasks["task_count"] == 2
+        assert {item["task_key"] for item in subtasks["tasks"]} == {
+            "category/task_3",
+            "category/task_4",
+        }
+        lineage = json.loads((batch_entry / "来源.json").read_bytes())["lineage"]
+        assert [item["record_id"] for item in lineage] == [1, 2]
+        replica = nav_root / "按格式/lerobot/2.1/World 2026_lerobot"
+        assert len(json.loads((replica / "原始路径.json").read_bytes())["sources"]) == 2
+        assert json.loads((replica / "子任务.json").read_bytes())["task_count"] == 2
 
 
 def test_g11_no_confirmation(tmp_path: Path, episode: EpisodeOutput) -> None:
@@ -670,9 +692,16 @@ def test_worker_roundtrip(tmp_path: Path, episode: EpisodeOutput) -> None:
         assert info(dest)["key_frame"]["0"]["single"] == [30, {"frame": 30, "score": 130}]
         assert not (tmp_path / "writable/暂存/G2" / report["preview_id"]).exists()
         assert list((tmp_path / "writable/暂存/转换").glob("*")) == []
-        record = json.loads(
-            (case.nav.rescan.nav_root / "按任务" / name / "来源.json").read_bytes()
-        )["lineage"][0]
+        assert not (case.nav.rescan.nav_root / "按任务" / name).exists()
+        batch_entry = case.nav.rescan.nav_root / "按任务/World 2026_lerobot"
+        manifest = json.loads((batch_entry / "原始路径.json").read_bytes())
+        assert [link["source_path"] for link in manifest["links"]] == [
+            str(tmp_path / "writable/转换")
+        ]
+        assert [s["direct_path"] for s in manifest["sources"]] == [
+            str(tmp_path / "writable/转换" / name)
+        ]
+        record = json.loads((batch_entry / "来源.json").read_bytes())["lineage"][0]
         assert json.loads(record["parameters"]["g2"])["report"] == report["digest"]
         (source,) = json.loads(record["parameters"]["conversion_inputs"])
         assert source["subset"] == "sub/data" and source["episodes"][0]["kept"] == list(
@@ -955,8 +984,9 @@ def test_task_scope_restore_and_simulation_components(tmp_path: Path) -> None:
         assert [r["status"] for r in results] == ["blocked", "ingested", "blocked"], results
         assert not (tmp_path / "writable/暂存/G2" / report["preview_id"]).exists()
         assert list((tmp_path / "writable/暂存/转换").glob("*")) == []
+        assert not (case.nav.rescan.nav_root / "按任务" / good["proposed_dir"]).exists()
         lineage = json.loads(
-            (case.nav.rescan.nav_root / "按任务" / good["proposed_dir"] / "来源.json").read_bytes()
+            (case.nav.rescan.nav_root / "按任务/World 2026_lerobot/来源.json").read_bytes()
         )["lineage"][0]
         assert {r["source_id"] for r in json.loads(lineage["parameters"]["conversion_inputs"])} == (
             ids
@@ -1217,6 +1247,16 @@ def test_custom_destination_flattens_data_and_cleans_staging(
         assert not (tmp_path / "writable/转换").exists()
         assert not (nas2 / "暂存/G2" / report["preview_id"]).exists()
         assert list((nas2 / "暂存/转换").glob("*")) == []
+        # 自定义目标目录作为整批唯一派生数据集名称，软链接指向共用父目录，不按任务平铺。
+        nav_root = case.nav.rescan.nav_root
+        assert not (nav_root / "按任务" / name).exists()
+        batch_entry = nav_root / "按任务/agibot_world_2026"
+        assert (batch_entry / "原始数据").readlink() == nas2 / "agibot_world_2026"
+        manifest = json.loads((batch_entry / "原始路径.json").read_bytes())
+        assert [s["direct_path"] for s in manifest["sources"]] == [
+            str(nas2 / "agibot_world_2026" / name)
+        ]
+        assert (nav_root / "按格式/lerobot/2.1/agibot_world_2026/原始路径.json").is_file()
 
 
 def test_archive_remove_skips_depth_video_payload_extraction(
@@ -1842,6 +1882,13 @@ def test_occupied_dataset_name_disambiguates_with_task_id(
         assert second_task["proposed_dir"] == f"{first_name} (task_1)"
         (second_result,) = case.finish(second_report)
         assert second_result["status"] == "ingested", second_result
+        # 两轮独立运行各自创建独立批次派生数据集，后一轮自动按预览编号消歧而不互相覆盖。
+        assert first_result["dataset_id"] != second_result["dataset_id"]
+        nav_root = case.nav.rescan.nav_root
+        assert (nav_root / "按任务/World 2026_lerobot/来源.json").is_file()
+        assert (
+            nav_root / f"按任务/World 2026_lerobot_{second_report['preview_id']}/来源.json"
+        ).is_file()
 
 
 def test_aria2_incomplete_archive_skipped_when_task_has_complete_subsets(

@@ -26,8 +26,8 @@ from rdp.jobs.downloads.ingest import _rollback_move  # pyright: ignore[reportPr
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite._ingest_creation import with_ingest_date
 from rdp.jobs.navwrite.errors import nav_input_error
-from rdp.jobs.navwrite.jobs import NavApplyParameters, run_preview
-from rdp.jobs.navwrite.models import NavPreview
+from rdp.jobs.navwrite.jobs import NavApplyParameters, PreviewBuild, run_preview
+from rdp.jobs.navwrite.models import NavOperation, NavPreview
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies, run_write_plan
 from rdp.jobs.navwrite.preview_state import diff_preview_state
 from rdp.jobs.navwrite.previews import preview_path, read_preview
@@ -58,11 +58,22 @@ def _execute_check(deps: NavWriteDependencies | None, context: ExecutionContext)
         _report(context, facts, report, ready=False)
         ready = False
         if report.result != "不通过":
-            preview = run_preview(
-                context,
-                deps,
-                lambda checkpoint: _ingest_build.build(deps, parameters, value, facts, checkpoint),
-            )
+            if value.record.type_name == "convert_agibot_workflow_task":
+                preview = run_preview(
+                    context,
+                    deps,
+                    lambda checkpoint: _build_alpha_preview(
+                        deps, parameters, value, facts, checkpoint
+                    ),
+                )
+            else:
+                preview = run_preview(
+                    context,
+                    deps,
+                    lambda checkpoint: _ingest_build.build(
+                        deps, parameters, value, facts, checkpoint
+                    ),
+                )
             # 四层检查无硬错误（通过或仅有非阻断警告）且目标空闲时默认自动入库，警告仍完整落盘；硬错误继续拦截。
             ready = parameters.automatic and not preview.parameters["default_occupied"]
         _report(context, facts, report, ready=ready)
@@ -128,25 +139,99 @@ def _execute_apply(deps: NavWriteDependencies | None, context: ExecutionContext)
         _apply_plan(deps, context, value, preview)
 
 
+def _alpha_batch_target(
+    deps: NavWriteDependencies, value: _ingest_read.Conversion
+) -> _ingest_build.BatchTarget:
+    """读取 Alpha 子任务所属批次的共享派生数据集上下文。"""
+    from rdp.jobs.agibot_workflow import _record
+
+    params = value.record.parameters
+    preview_id = int(str(params["preview_job_id"]))
+    task_id = str(params["task_id"])
+    display_name = str(params["dataset_name"])
+    with session_scope(deps.rescan.engine, read_only=True) as session:
+        existing_id = _record.batch_dataset_id(session, preview_id)
+    return _ingest_build.BatchTarget(
+        preview_id=preview_id,
+        task_key=f"task_{task_id}",
+        task_display_name=display_name,
+        existing_dataset_id=existing_id,
+    )
+
+
+def _build_alpha_preview(
+    deps: NavWriteDependencies,
+    parameters: ConversionIngestParameters,
+    value: _ingest_read.Conversion,
+    facts: JsonObject,
+    checkpoint: object,
+) -> PreviewBuild:
+    """为 Alpha 子任务构造整批共享派生数据集的创建或追加计划。"""
+    from collections.abc import Callable
+
+    batch = _alpha_batch_target(deps, value)
+    return _ingest_build.build_batch(
+        deps, parameters, (value, facts), batch, cast(Callable[[], None], checkpoint)
+    )
+
+
 def _allocate_workflow_id(
     deps: NavWriteDependencies,
     context: ExecutionContext,
     value: _ingest_read.Conversion,
     preview: NavPreview,
 ) -> NavPreview:
-    """同批任务可先各自完成检查；兄弟先入库时只允许重新分配平台编号。"""
+    """同批 Alpha 任务共用单一派生数据集；先有兄弟入库时自动切换为追加，否则按需重算编号。"""
+    from sqlalchemy.orm import Session
+
+    from rdp.jobs.agibot_workflow import _record
+
     checkpoint = context.reporter.check_cancelled
+    batch = _alpha_batch_target(deps, value)
     changes = diff_preview_state(deps.rescan.nav_root, preview.plan.state, checkpoint=checkpoint)
-    if [change.kind for change in changes] != ["max_number_changed"]:
-        return preview
-    # 仅刷新导航创建计划，仍受全套指纹、四层结论、移动身份、目标未占用和写锁核验约束。
-    parameters = ConversionIngestParameters.model_validate(preview.parameters["input"])
-    facts = _ingest_read.inspect(value)
-    facts["checked_at"] = preview.created_at.strftime("%Y-%m-%dT%H:%M:%SZ")
-    current = _ingest_build.build(deps, parameters, value, facts, checkpoint)
-    if current.parameters != preview.parameters:
-        raise nav_input_error("ALPHA_HANDOFF", "入库检查或落点已变化，请重新预览")
-    return preview.model_copy(update={"plan": current.plan})
+    existing_id = batch.existing_dataset_id
+    needs_rebuild = (
+        "batch_source_id" not in preview.parameters
+        or (
+            existing_id is not None
+            and (
+                preview.plan.operation is not NavOperation.CONSOLIDATE_TASK_DATASETS
+                or preview.plan.dataset_ids != (existing_id,)
+                or bool(changes)
+            )
+        )
+        or (existing_id is None and bool(changes))
+    )
+    if needs_rebuild:
+        parameters = ConversionIngestParameters.model_validate(preview.parameters["input"])
+        facts = _ingest_read.inspect(value)
+        facts["checked_at"] = preview.created_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+        current = _ingest_build.build_batch(deps, parameters, (value, facts), batch, checkpoint)
+        if any(current.parameters[k] != preview.parameters[k] for k in ("move", "input", "check")):
+            raise nav_input_error("ALPHA_HANDOFF", "入库检查或落点已变化，请重新预览")
+        preview = preview.model_copy(
+            update={
+                "plan": current.plan,
+                "report": current.report,
+                "parameters": {
+                    **preview.parameters,
+                    "fields": current.parameters["fields"],
+                    "batch_source_id": current.parameters["batch_source_id"],
+                    "batch_dataset_id": current.parameters["batch_dataset_id"],
+                    "batch_dataset_name": current.parameters["batch_dataset_name"],
+                },
+            }
+        )
+    dataset_id = preview.plan.dataset_ids[0]
+    source_id = str(preview.parameters["batch_source_id"])
+
+    def saved(session: Session) -> None:
+        _record.record_ingested(
+            session, batch.preview_id, value.record.job_id, dataset_id, source_id
+        )
+
+    context.save_on_success(saved)
+    return preview
 
 
 def _apply_plan(

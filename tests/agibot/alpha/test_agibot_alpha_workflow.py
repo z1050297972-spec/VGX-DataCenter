@@ -49,7 +49,7 @@ def test_a1_detail_requires_depth_and_rejects_overrides() -> None:
 
 @pytest.mark.parametrize("depth", ["keep", "remove"])
 def test_a1_real_worker_tool_to_independent_lineage(depth: str, managed: Managed) -> None:
-    """两策略分别从登记微型归档的详情/API 经真实 worker、真实工具、检查到独立入库和血缘。
+    """两策略分别从登记微型归档的详情/API 经真实 worker、真实工具、检查到整批单一派生数据集与逐任务血缘。
 
     以原夹具的 RGB、H5 与 16 位深度像素为独立对照，观察实际准备成员、产物特征及内容。
     """
@@ -62,21 +62,39 @@ def test_a1_real_worker_tool_to_independent_lineage(depth: str, managed: Managed
         managed.run(job)
     for job in managed.queued(APPLY_TYPE):
         managed.run(job)
+    nav_root = managed.deps.rescan.nav_root
+    batch_entry = nav_root / "按任务/agibot_world_alpha_lerobot"
+    assert batch_entry.is_dir()
+    lineage_records = json.loads((batch_entry / "来源.json").read_bytes())["lineage"]
+    assert len(lineage_records) == 2
+    by_task = {
+        json.loads(item["parameters"]["workflow"])["task_id"]: item for item in lineage_records
+    }
     for task, outcome in managed.statuses(identifier).items():
         assert outcome["status"] == "ingested", outcome
         root = managed.output / "转换" / f"move__task_{task}"
         info = json.loads((root / "meta/info.json").read_bytes())
         assert ("observation.images.cam_top_depth" in info["features"]) == (depth == "keep")
         assert info["codebase_version"] == "v2.1"
-        lineage = json.loads(
-            (managed.deps.rescan.nav_root / "按任务" / root.name / "来源.json").read_bytes()
-        )["lineage"][0]
-        binding = json.loads(lineage["parameters"]["workflow"])
+        assert not (nav_root / "按任务" / root.name).exists()
+        binding = json.loads(by_task[task]["parameters"]["workflow"])
         assert (binding["report_sha256"], binding["task_id"], binding["depth"]) == (
             view["report_sha256"],
             task,
             depth,
         )
+    manifest = json.loads((batch_entry / "原始路径.json").read_bytes())
+    assert [link["source_path"] for link in manifest["links"]] == [str(managed.output / "转换")]
+    assert {s["direct_path"] for s in manifest["sources"]} == {
+        str(managed.output / "转换/move__task_327"),
+        str(managed.output / "转换/move__task_475"),
+    }
+    subtasks = json.loads((batch_entry / "子任务.json").read_bytes())
+    assert subtasks["task_count"] == 2
+    assert {item["task_key"] for item in subtasks["tasks"]} == {"task_327", "task_475"}
+    replica = nav_root / "按格式/lerobot/2.1/agibot_world_alpha_lerobot"
+    assert len(json.loads((replica / "原始路径.json").read_bytes())["sources"]) == 2
+    assert json.loads((replica / "子任务.json").read_bytes())["task_count"] == 2
 
     # 普通成员能读同一份结果，但不能经专用写接口提交任何作业。
     add_actor(managed.api)
@@ -292,7 +310,15 @@ def test_a9_task_block_failure_success_are_isolated(managed: Managed) -> None:
     assert [tasks[t]["status"] for t in ("327", "328", "475")] == ["failed", "blocked", "ingested"]
     assert (stage / "已有证据").is_file()
     assert list((managed.output / "转换").iterdir()) == [managed.output / "转换/move__task_475"]
-    assert (managed.deps.rescan.nav_root / "按任务/move__task_475/来源.json").is_file()
+    nav_root = managed.deps.rescan.nav_root
+    assert not (nav_root / "按任务/move__task_475").exists()
+    assert not (nav_root / "按任务/move__task_327").exists()
+    batch_entry = nav_root / "按任务/agibot_world_alpha_lerobot"
+    lineage = json.loads((batch_entry / "来源.json").read_bytes())["lineage"]
+    assert len(lineage) == 1
+    assert json.loads(lineage[0]["parameters"]["workflow"])["task_id"] == "475"
+    subtasks = json.loads((batch_entry / "子任务.json").read_bytes())
+    assert subtasks["task_count"] == 1 and subtasks["tasks"][0]["task_key"] == "task_475"
     # 移除微型夹具中的观测（仍保留标注），下一份全阻断报告也必须可读。
     shutil.rmtree(managed.raw / "observations")
     (managed.raw / "observations").mkdir()
@@ -365,9 +391,16 @@ def test_partial_missing_observations_excludes_bad_episodes_and_ingests_healthy(
     root = managed.output / "转换/move__task_327"
     info = json.loads((root / "meta/info.json").read_bytes())
     assert info["total_episodes"] == 2 and info["total_frames"] == 261
-    lineage = json.loads(
-        (managed.deps.rescan.nav_root / "按任务/move__task_327/来源.json").read_bytes()
-    )["lineage"][0]
+    nav_root = managed.deps.rescan.nav_root
+    assert not (nav_root / "按任务/move__task_327").exists()
+    lineage_records = json.loads(
+        (nav_root / "按任务/agibot_world_alpha_lerobot/来源.json").read_bytes()
+    )["lineage"]
+    lineage = next(
+        item
+        for item in lineage_records
+        if json.loads(item["parameters"]["workflow"])["task_id"] == "327"
+    )
     binding = json.loads(lineage["parameters"]["workflow"])
     assert binding["original_episodes"] == ["2", "3"]
     assert binding["excluded_episodes"] == ["1"]
@@ -501,3 +534,14 @@ def test_alpha_custom_target_dir_and_staging_cleanup(managed: Managed) -> None:
     assert not (managed.output / "转换").exists()
     assert not (managed.output / "暂存/工作流" / str(identifier)).exists()
     assert list((managed.output / "暂存/转换").glob("*")) == []
+    # 自定义目录名与原输入数据集 agibot_world_alpha 同名时自动加 _lerobot，不动原集且整批合入单一派生数据集。
+    nav_root = managed.deps.rescan.nav_root
+    assert not (nav_root / "按任务/move__task_327").exists()
+    assert not (nav_root / "按任务/move__task_475").exists()
+    batch_entry = nav_root / "按任务/agibot_world_alpha_lerobot"
+    assert (batch_entry / "原始数据").readlink() == managed.output / "agibot_world_alpha"
+    manifest = json.loads((batch_entry / "原始路径.json").read_bytes())
+    assert len(manifest["sources"]) == 2
+    subtasks = json.loads((batch_entry / "子任务.json").read_bytes())
+    assert subtasks["task_count"] == 2
+    assert (nav_root / "按格式/lerobot/2.1/agibot_world_alpha_lerobot/原始路径.json").is_file()

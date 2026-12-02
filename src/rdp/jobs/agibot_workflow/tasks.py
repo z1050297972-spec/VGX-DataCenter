@@ -19,7 +19,7 @@ from rdp.jobs.conversion.check_models import CheckReport
 from rdp.jobs.conversion.ingest_models import APPLY_TYPE, CHECK_TYPE
 from rdp.jobs.conversion.job import ConversionDependencies
 from rdp.jobs.conversion.staging import related
-from rdp.jobs.datasets.models import SourceRow
+from rdp.jobs.datasets.models import DatasetRow, SourceRow
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite.errors import nav_conflict_error
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
@@ -195,6 +195,29 @@ def _guard(deps: NavWriteDependencies, ref: ReportRef, task: str, job_id: int) -
     return outcome
 
 
+def _resolve_ingested_source_id(
+    session: Session, report: WorkflowReport, task_id: str, job_id: int
+) -> str | None:
+    """优先按批次记录在索引中核对单任务 source_id，缺记录时兼容历史逐任务入口。"""
+    recorded = _record.ingested_source(session, int(report.preview_job_id), job_id)
+    if recorded is not None:
+        batch_id, saved_source_id = recorded
+        dataset = session.get(DatasetRow, batch_id)
+        entry_path = dataset.canonical_entry_path if dataset is not None else None
+        if entry_path is None:
+            return None
+        return session.scalar(
+            select(SourceRow.source_id).where(
+                SourceRow.entry_path == entry_path,
+                SourceRow.source_id == saved_source_id,
+            )
+        )
+    name = next(t.output_dir for t in report.tasks if t.task_id == task_id)
+    return session.scalar(
+        select(SourceRow.source_id).where(SourceRow.entry_path == f"按任务/{name}")
+    )
+
+
 def task_status(session: Session, report: WorkflowReport, task_id: str, job_id: int) -> TaskOutcome:
     """展示终态以真实检查及入库作业为准；仅有确认或路径存在不算入库。
 
@@ -234,10 +257,7 @@ def task_status(session: Session, report: WorkflowReport, task_id: str, job_id: 
         if row.type_name == APPLY_TYPE:
             ingest_id = row.job_id
             if row.outcome in ("succeeded", "succeeded_with_warnings"):
-                name = next(t.output_dir for t in report.tasks if t.task_id == task_id)
-                source_id = session.scalar(
-                    select(SourceRow.source_id).where(SourceRow.entry_path == f"按任务/{name}")
-                )
+                source_id = _resolve_ingested_source_id(session, report, task_id, job_id)
                 if source_id:
                     status = "ingested"
         if row.outcome == "failed" or row.state in ("cancelled", "interrupted"):

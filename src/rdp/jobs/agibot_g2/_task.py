@@ -47,8 +47,9 @@ from rdp.jobs.downloads._ingest_receipt import atomic_json
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite.allocation import scan_max_dataset_number
 from rdp.jobs.navwrite.jobs import PreviewBuild, run_preview
-from rdp.jobs.navwrite.models import NavPreview
+from rdp.jobs.navwrite.models import NavOperation, NavPreview
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
+from rdp.jobs.navwrite.preview_state import diff_preview_state
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import JobProgress, RecoveryMode
 from rdp.tools.registry import source_tree_sha256
@@ -376,9 +377,18 @@ def _finish(
     saved_preview: NavPreview | None = None
     if report.result != "不通过":
         digest = tree_digest(output, version=4)
+        with session_scope(nav.rescan.engine, read_only=True) as session:
+            exec_state = _execution.task_state(session, job_params, ctx.job_id, seed=False)
+        existing_id = next(iter(exec_state.datasets.values()), None)
+        batch = _ingest_build.BatchTarget(
+            preview_id=job_params.preview_id,
+            task_key=task.task_key,
+            task_display_name=task.proposed_dir or task.task_key,
+            existing_dataset_id=existing_id,
+        )
 
         def build(checkpoint: Callable[[], None]) -> PreviewBuild:
-            result = _ingest_build.build(nav, params, value, facts, checkpoint)
+            result = _ingest_build.build_batch(nav, params, (value, facts), batch, checkpoint)
             return replace(
                 result,
                 parameters={
@@ -429,7 +439,7 @@ def prepare_ingest(
     value: _ingest_read.Conversion,
     preview: NavPreview,
 ) -> NavPreview:
-    """写入前复验内容；同批其他任务先入库时仅重新分配导航编号，所有业务条件仍绑定原计划。"""
+    """写入前复验产物；同批先有兄弟入库时自动切换为追加到同一派生数据集，否则仅按需重算编号。"""
     output = value.root.path / _ingest_read.staging_relative(value)
     version = preview.parameters.get("output_digest_version", 1)
     if (
@@ -438,19 +448,51 @@ def prepare_ingest(
         or tree_digest(output, version=version) != preview.parameters.get("output_digest")
     ):
         raise InputError((diagnostic("任务产物与检查时不同，请重新预览"),))
-    state = preview.plan.state.new_dataset
-    if state is None:
-        raise DefectError()
-    if state.max_number != scan_max_dataset_number(nav.rescan.nav_root):
+    task_params = TaskJob.model_validate(value.record.parameters)
+    with session_scope(nav.rescan.engine, read_only=True) as session:
+        exec_state = _execution.task_state(session, task_params, value.record.job_id, seed=False)
+    existing_id = next(iter(exec_state.datasets.values()), None)
+    checkpoint = ctx.reporter.check_cancelled
+    changes = diff_preview_state(nav.rescan.nav_root, preview.plan.state, checkpoint=checkpoint)
+    needs_rebuild = False
+    if existing_id is not None:
+        needs_rebuild = (
+            preview.plan.operation is not NavOperation.CONSOLIDATE_TASK_DATASETS
+            or preview.plan.dataset_ids != (existing_id,)
+            or bool(changes)
+        )
+    else:
+        state = preview.plan.state.new_dataset
+        needs_rebuild = (
+            state is None
+            or state.max_number != scan_max_dataset_number(nav.rescan.nav_root)
+            or bool(changes)
+        )
+    if needs_rebuild:
         options = ConversionIngestParameters.model_validate(preview.parameters["input"])
         facts = cast(JsonObject, preview.parameters["g2_facts"])
-        built = _ingest_build.build(nav, options, value, facts, ctx.reporter.check_cancelled)
-        if any(
-            built.parameters[k] != preview.parameters[k]
-            for k in ("move", "input", "fields", "check")
-        ):
+        batch = _ingest_build.BatchTarget(
+            preview_id=task_params.preview_id,
+            task_key=task_params.task_key,
+            task_display_name=options.dataset_name or task_params.task_key,
+            existing_dataset_id=existing_id,
+        )
+        built = _ingest_build.build_batch(nav, options, (value, facts), batch, checkpoint)
+        if any(built.parameters[k] != preview.parameters[k] for k in ("move", "input", "check")):
             raise ConflictError((diagnostic("入库预览状态变化", DiagnosticCategory.CONFLICT),))
-        preview = preview.model_copy(update={"plan": built.plan, "report": built.report})
+        preview = preview.model_copy(
+            update={
+                "plan": built.plan,
+                "report": built.report,
+                "parameters": {
+                    **preview.parameters,
+                    "fields": built.parameters["fields"],
+                    "batch_source_id": built.parameters["batch_source_id"],
+                    "batch_dataset_id": built.parameters["batch_dataset_id"],
+                    "batch_dataset_name": built.parameters["batch_dataset_name"],
+                },
+            }
+        )
 
     def saved(session: Session) -> None:
         params = TaskJob.model_validate(value.record.parameters)

@@ -2,7 +2,8 @@
 
 import json
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from pathlib import Path, PurePosixPath
 from typing import cast
 
 from rdp.jobs.conversion._ingest_read import Conversion, staging_relative
@@ -13,6 +14,7 @@ from rdp.jobs.datasets.types import JsonObject
 from rdp.jobs.downloads._ingest_access import access
 from rdp.jobs.downloads._ingest_information import metadata_fields
 from rdp.jobs.downloads.plan import _target_parts  # pyright: ignore[reportPrivateUsage] # 理由：工单要求沿用M2同根目标路径规则。
+from rdp.jobs.navwrite import _create_plan as plans
 from rdp.jobs.navwrite import _ingest_creation as shared
 from rdp.jobs.navwrite._create_read import Target
 from rdp.jobs.navwrite.create_models import (
@@ -20,11 +22,29 @@ from rdp.jobs.navwrite.create_models import (
     DatasetPreviewParameters,
     FirstLink,
     FormatEntrySelection,
+    validate_entry_name,
 )
 from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.jobs import PreviewBuild
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.navwrite.provenance import ActorStamp, LineageRecord
+
+
+@dataclass(frozen=True)
+class BatchTarget:
+    """多任务 AgiBot 批次共用单一派生数据集的上下文。
+
+    Attributes:
+        preview_id: 所属批次预览作业正编号，用于多轮转换撞名消歧与批次追溯。
+        task_key: 本次任务在子任务清单中的唯一键。
+        task_display_name: 本次任务的可读展示名称。
+        existing_dataset_id: 同批次此前已建好的派生数据集永久编号；首个入库任务为 None。
+    """
+
+    preview_id: int
+    task_key: str
+    task_display_name: str
+    existing_dataset_id: str | None = None
 
 
 def lineage(value: Conversion, facts: JsonObject, stamp: ActorStamp) -> LineageRecord:
@@ -216,6 +236,183 @@ def _creation(
                 "dev": facts["dev"],
                 "ino": facts["ino"],
             },
+        },
+    )
+
+
+def _is_entry_free(
+    nav_root: Path, name: str, format_entries: tuple[FormatEntrySelection, ...]
+) -> bool:
+    """检查按任务及所选按格式视图下该数据集名称是否均未被占用。"""
+    task_entry = nav_root / "按任务" / name
+    if task_entry.exists() or task_entry.is_symlink():
+        return False
+    for location in plans.format_locations(name, format_entries):
+        candidate = nav_root / location.path
+        if candidate.exists() or candidate.is_symlink():
+            return False
+    return True
+
+
+def resolve_batch_dataset_name(
+    nav_root: Path,
+    value: Conversion,
+    parent_rel: str,
+    preview_id: int,
+    format_entries: tuple[FormatEntrySelection, ...],
+) -> str:
+    """为多任务批次挑选无冲突的单一派生数据集名称；撞名原输入时追加 _lerobot 或预览编号。"""
+    input_name = value.input_name
+    job_id = value.record.job_id
+    if parent_rel != "转换":
+        leaf = PurePosixPath(parent_rel).name
+        try:
+            base = validate_entry_name(leaf)
+        except Exception:
+            base = default_dataset_name(input_name)
+    else:
+        base = default_dataset_name(input_name)
+    candidates: list[str] = [base]
+    # 若自定义目录名与原输入数据集同名（例如默认 agibot_world_alpha），优先用 _lerobot 区分派生结果。
+    if base == input_name and not base.endswith("_lerobot"):
+        lerobot_name = f"{base}_lerobot"
+        candidates.append(lerobot_name)
+        candidates.append(f"{lerobot_name}_{preview_id}")
+        candidates.append(f"{lerobot_name}_{preview_id}_{job_id}")
+    else:
+        candidates.append(f"{base}_{preview_id}")
+        candidates.append(f"{base}_{preview_id}_{job_id}")
+    for candidate in candidates:
+        if _is_entry_free(nav_root, candidate, format_entries):
+            return candidate
+    raise nav_input_error("CONVERSION_INGEST", "批次派生数据集名称已被占用")
+
+
+def _optional_int(value: object) -> int | None:
+    """提取合法非负整数计数，忽略布尔值与非数字。"""
+    if type(value) is int and value >= 0:
+        return value
+    return None
+
+
+def build_batch(
+    deps: NavWriteDependencies,
+    parameters: ConversionIngestParameters,
+    observed: tuple[Conversion, JsonObject],
+    batch: BatchTarget,
+    checkpoint: Callable[[], None],
+) -> PreviewBuild:
+    """为 AgiBot 多任务批次组装单一派生数据集的创建或追加计划，避免按任务拆出平级条目。"""
+    value, facts = observed
+    metadata = cast(JsonObject, facts["metadata"])
+    version = str(metadata["codebase_version"]).removeprefix("v")
+    target = parameters.target_subdir
+    if not target:
+        raise nav_input_error("CONVERSION_INGEST", "批次任务入库缺少目标子路径")
+    parts = _target_parts(target)
+    if len(parts) < 2 or parts[0] == "暂存":
+        raise nav_input_error("CONVERSION_INGEST", "正式位置必须在暂存之外且包含批次父目录")
+    parent_rel = "/".join(parts[:-1])
+    target_rel = "/".join(parts)
+    format_entries = (
+        parameters.format_entries
+        if parameters.format_entries is not None
+        else (FormatEntrySelection(format="lerobot", version=version),)
+    )
+    normalized = parameters.model_copy(
+        update={
+            "target_subdir": target_rel,
+            "format_entries": format_entries,
+        }
+    )
+    probe = access(
+        "probe",
+        value.root,
+        staging_relative(value),
+        target_rel,
+        deps.paths.root,
+    )
+    if probe["target_exists"]:
+        raise nav_input_error("CONVERSION_INGEST", "正式位置已被占用")
+    stamp = ActorStamp(
+        kind="worker", account_id=None, account_name=None, at=str(facts["checked_at"])
+    )
+    information = json.loads(
+        (deps.rescan.nav_root / value.input_entry / "数据集信息.json").read_text()
+    )
+    batch_root_path = str(value.root.path / parent_rel)
+    task_abs_path = str(value.root.path / target_rel)
+    batch_name = (
+        resolve_batch_dataset_name(
+            deps.rescan.nav_root,
+            value,
+            parent_rel,
+            batch.preview_id,
+            format_entries,
+        )
+        if batch.existing_dataset_id is None
+        else default_dataset_name(value.input_name)
+    )
+    creation = DatasetPreviewParameters(
+        dataset_name=batch_name,
+        data_origin=information.get("data_origin", "未知"),
+        information=DatasetInformation(
+            robot_model=information.get("robot_model", ""),
+            scene=information.get("scene", ()),
+            tasks=information.get("tasks", ()),
+            fps=cast(int, metadata["fps"]),
+        ),
+        link=FirstLink(name="原始数据", target_path=batch_root_path),
+        format_entries=format_entries,
+    )
+    size_bytes = int(str(facts["size_bytes"]))
+    fields = metadata_fields(metadata, size_bytes)
+    tool_name = str(cast(JsonObject, cast(JsonObject, facts["receipt"])["tool"])["name"])
+    fields.update(
+        {
+            "数据集标识": batch_name,
+            "地址": batch_root_path,
+            "信息来源与核验日期": f"{tool_name} 转换自 {value.input_name}，批次预览 {batch.preview_id}，{stamp.at[:10]}",
+        }
+    )
+    batch_facts = shared.BatchCreationFacts(
+        root_target=Target(batch_root_path, "directory", "lerobot", version, "meta_info"),
+        task=shared.BatchTaskEntry(
+            task_key=batch.task_key,
+            display_name=batch.task_display_name,
+            source_target=Target(task_abs_path, "directory", "lerobot", version, "meta_info"),
+        ),
+        fields=fields,
+        lineage=lineage(value, facts, stamp),
+        codebase_version=str(metadata["codebase_version"]),
+        check_detail="LeRobot 四层入库检查完成",
+        episodes=_optional_int(metadata.get("total_episodes")),
+        frames=_optional_int(metadata.get("total_frames")),
+        size_bytes=size_bytes,
+    )
+    if batch.existing_dataset_id is None:
+        result = shared.build_batch_creation(deps, creation, batch_facts, checkpoint)
+    else:
+        result = shared.build_batch_append(
+            deps, batch.existing_dataset_id, creation, batch_facts, checkpoint
+        )
+    return replace(
+        result,
+        parameters={
+            "input": normalized.model_dump(mode="json"),
+            "fields": result.parameters["fields"],
+            "check": facts["report"],
+            "move": {
+                "storage_root": value.root.name,
+                "stage": staging_relative(value),
+                "target": target_rel,
+                "dev": facts["dev"],
+                "ino": facts["ino"],
+            },
+            "default_occupied": False,
+            "batch_source_id": result.parameters["batch_source_id"],
+            "batch_dataset_id": result.parameters["batch_dataset_id"],
+            "batch_dataset_name": result.parameters["batch_dataset_name"],
         },
     )
 
