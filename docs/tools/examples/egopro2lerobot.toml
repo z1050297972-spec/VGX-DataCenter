@@ -1,0 +1,250 @@
+# 外置清单：egopro2lerobot（放到 /mnt/datasets/工具/_manifests/egopro2lerobot.toml，不改动原工具目录）
+schema_version = 1
+id = "egopro2lerobot"
+name = "光轮 EgoSuite (egopro2lerobot)"
+version = "0.1.0"
+description = "光轮 EgoSuite（EgoProStandard / EgoProDemo）MCAP 单遍无损转官方 LeRobot v3.0 工具（支持逐集流式上传 NAS 与断点续跑）"
+tool_dir = "../egopro2lerobot"
+executable = "bin/egopro2lerobot"
+requires_gpu = false
+allow_network = false
+timeout_s = 604800
+formats = ["mcap"]
+robot_models = ["EgoProStandard", "EgoProDemo"]
+output_format = "lerobot"
+output_version = "3.0"
+default_ingest_mode = "new_dataset"
+
+[[modes]]
+id = "stream"
+label = "逐集流式转换与上传（stream）"
+description = "本地 NVMe 逐集无损封装转换并原子上传到目标目录（支持多进程轮换、内存背压与 WAL 断点续跑），退出码 0 后默认整包登记为 1 个新数据集"
+default_ingest_mode = "new_dataset"
+
+[modes.preflight]
+args = ["inspect", "--raw-root", "{input_path}"]
+timeout_s = 3600
+
+[modes.run]
+args = [
+  "stream",
+  "--raw-root", "{input_path}",
+  "--work-root", "{scratch_dir}",
+  "--publish-root", "{output_dir}",
+]
+
+[[modes]]
+id = "convert"
+label = "单集/目录直接转换（convert）"
+description = "将单个 .mcap、单任务目录或根目录直接无损转换为官方 LeRobot v3.0 单集目录结构，退出码 0 后默认整包登记为 1 个新数据集"
+default_ingest_mode = "new_dataset"
+
+[modes.preflight]
+args = ["inspect", "--raw-root", "{input_path}"]
+timeout_s = 3600
+
+[modes.run]
+args = ["convert", "-o", "{output_dir}", "{input_path}"]
+
+[[modes]]
+id = "inspect"
+label = "只读巡检源盘规模与摘要（inspect）"
+description = "只读扫描源盘任务数、MCAP 数量、体积与磁盘分布，可选抽检 MCAP summary，不写磁盘"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["inspect", "--raw-root", "{input_path}"]
+
+[[modes]]
+id = "verify"
+label = "只读四层校验已转换产物（verify）"
+description = "校验已生成的 LeRobot v3.0 单集或总目录（结构 + 4 路 MP4 ffprobe + Parquet 内容 + LeRobotDataset 抽帧加载），不写磁盘"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["verify", "{input_path}"]
+
+# ---------- 常用参数 ----------
+
+[[params]]
+key = "extra_raw_root"
+label = "附加第二源盘根目录（可选）"
+kind = "string"
+flag = "--raw-root"
+required = false
+modes = ["stream", "inspect"]
+help = "跨双盘合并扫描时填写第二块源盘路径（如 /mnt/dataset2/EgoProStandard/mcap）"
+
+[[params]]
+key = "task"
+label = "仅处理指定任务目录名（可选）"
+kind = "string"
+flag = "--task"
+required = false
+modes = ["stream", "inspect"]
+help = "精确匹配任务目录名（如 Adjust Shelf Labels）；留空表示全部任务"
+
+[[params]]
+key = "tasks_file"
+label = "任务列表文件路径（可选）"
+kind = "string"
+flag = "--tasks-file"
+required = false
+modes = ["stream", "inspect"]
+help = "按行指定多个任务目录名的 UTF-8 文本文件绝对路径"
+
+[[params]]
+key = "workers"
+label = "并发 worker 进程数"
+kind = "int"
+flag = "--workers"
+default = 2
+required = false
+modes = ["stream"]
+help = "默认 2（每处理 20 集自动轮换子进程防 C 堆膨胀）；与其他 NAS 写入并发时建议设为 1"
+
+[[params]]
+key = "max_episodes"
+label = "本次最多转换集数（试跑可选）"
+kind = "int"
+flag = "--max-episodes"
+required = false
+modes = ["stream"]
+help = "留空表示转换全部未完成集"
+
+[[params]]
+key = "probe_summary"
+label = "抽检 MCAP summary 数量"
+kind = "int"
+flag = "--probe-summary"
+default = 0
+required = false
+modes = ["inspect"]
+help = "0 表示仅统计目录与体积；大于 0 时均匀抽检 N 条 MCAP 尾部索引"
+
+[[params]]
+key = "publish_root_check"
+label = "对照已发布目录（可选）"
+kind = "string"
+flag = "--publish-root"
+required = false
+modes = ["inspect"]
+help = "填写已有目标输出目录（如 /mnt/nas_platform/EgoSuite-LightWheel）以统计已完成集数"
+
+[[params]]
+key = "sample"
+label = "抽检集数（0 表示全部）"
+kind = "int"
+flag = "--sample"
+default = 20
+required = false
+modes = ["verify"]
+help = "校验大规模目录时均匀抽检 N 集；填 0 表示全量逐集校验"
+
+[[params]]
+key = "no_load"
+label = "跳过 LeRobotDataset 加载抽帧"
+kind = "bool"
+flag = "--no-load"
+default = false
+modes = ["verify"]
+help = "勾选后仅做结构、4 路 MP4 ffprobe 与 Parquet 数值检查"
+
+[[params]]
+key = "extra_lerobot_python"
+label = "附加 LeRobot 校验环境 Python（可选）"
+kind = "string"
+flag = "--extra-lerobot-python"
+default = "/home/shawn/miniconda3/envs/lerobot/bin/python"
+required = false
+modes = ["verify"]
+help = "额外使用 lerobot 0.6.2 环境同时验证 pyav 与 torchcodec 双后端"
+
+# ---------- 内存、磁盘与校验高级选项 ----------
+
+[[params]]
+key = "max_per_disk"
+label = "单块物理源盘最大并发数"
+kind = "int"
+flag = "--max-per-disk"
+default = 0
+group = "内存、磁盘与高级"
+modes = ["stream"]
+help = "0 表示自动（双盘每盘 1 并发，单盘跟随 workers 最高 2）"
+
+[[params]]
+key = "min_free_mem_mb"
+label = "主机可用内存背压阈值 (MiB)"
+kind = "float"
+flag = "--min-free-mem-mb"
+default = 4096.0
+group = "内存、磁盘与高级"
+modes = ["stream"]
+help = "主机 MemAvailable 低于该值时暂停派发新集，防止 OOM"
+
+[[params]]
+key = "min_local_free_gb"
+label = "本地暂存盘最低保留余量 (GiB)"
+kind = "float"
+flag = "--min-local-free-gb"
+default = 4.0
+group = "内存、磁盘与高级"
+modes = ["stream"]
+
+[[params]]
+key = "min_nas_free_gb"
+label = "目标盘最低保留余量 (GiB)"
+kind = "float"
+flag = "--min-nas-free-gb"
+default = 10.0
+group = "内存、磁盘与高级"
+modes = ["stream"]
+
+[[params]]
+key = "verify_hash"
+label = "上传后读回整文件校验 SHA-256"
+kind = "bool"
+flag = "--verify-hash"
+default = false
+group = "内存、磁盘与高级"
+modes = ["stream"]
+help = "默认关闭（已做 fsync + 远端字节数核对）；开启后将额外产生一倍读回流量"
+
+[[params]]
+key = "fail_fast"
+label = "遇到单条坏 MCAP 立即中止"
+kind = "bool"
+flag = "--fail-fast"
+default = false
+group = "内存、磁盘与高级"
+modes = ["stream"]
+help = "默认关闭（坏集记录到 journal.jsonl 后继续转换其余集）"
+
+[[params]]
+key = "overwrite"
+label = "允许覆盖已存在的输出目录"
+kind = "bool"
+flag = "--overwrite"
+default = false
+group = "内存、磁盘与高级"
+modes = ["convert"]
+
+[[params]]
+key = "max_hand_bad_ratio"
+label = "手部坏帧占比上限（可选）"
+kind = "float"
+flag = "--max-hand-bad-ratio"
+required = false
+group = "坏帧可选过滤"
+modes = ["stream", "convert"]
+help = "留空则按官方标准全帧保留；如填 0.05 表示超过 5% 坏帧整集跳过"
+
+[[params]]
+key = "max_hand_bad_streak"
+label = "最长连续手部坏帧上限（可选）"
+kind = "int"
+flag = "--max-hand-bad-streak"
+required = false
+group = "坏帧可选过滤"
+modes = ["stream", "convert"]
+help = "留空则按官方标准全帧保留；如填 30 表示连续超过 30 帧坏帧整集跳过"

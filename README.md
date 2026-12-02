@@ -101,6 +101,7 @@ $ curl --noproxy '*' -fsS http://127.0.0.1:8600/api/health
 <details>
 <summary>展开更新记录：功能、修复与历史变更</summary>
 
+- **[2026-12-02]** **共享工具库整理、移除旧版 Pika 样例清单并接入 `egopro2lerobot` 参考清单**：整理 `/mnt/datasets/工具/`（顶层仅保留 4 个正式转换工具与 `_manifests/`，6 个人体重建实验目录迁至 `实验/人体重建/`）；移除旧版 `pika2lerobot`（改用系统终端命令 `pika`）及 `docs/tools/examples/pika2lerobot.toml`，补齐 `docs/tools/examples/egopro2lerobot.toml` 与对应契约测试，同步更新[2026-12-02 环境事实更新](docs/brief/0020-环境事实更新-工具库整理与Pika停用.md)及各手册。
 - **[2026-11-27 – 2026-11-28]** **极简外部工具库接入架构重构与纯 CLI 流式输出（ADR 0012 / ADR 0013）**：废除硬编码指纹准入锁与专用二次清洗对齐/逐帧区间编辑逻辑，建立统一的独立 CLI 工具声明式清单接入规范（支持 `工具/<工具名>/rdp-tool.toml` 与 `工具/_manifests/<工具名>.toml` 动态扫描）；提供按字节增量读取的实时流式日志查看器、可复制终端复现命令行、只记录不阻断的工具版本/Git HEAD/SHA-256 血缘追踪，以及同根 O(1) 改名入库与原地断点续跑支持。同步部署 8601 端口独立多实例用于新特性安全演练。
 - **[2026-11-22]** **M4.7 松灵 Pika 原生托管转换接入**：合并 `t/m4.7-01-pika-integration`，新增 `pika_native` 格式登记、`pika2lerobot` 预检/选集/转换到 LeRobot v3.0（20 维双臂位姿+夹爪、4 路 RGB H.264 + 2 路 uint16 mm 深度、逐集 `hdf5_sha256` 溯源与前缀移动入库）及 `src/rdp/tools/pika_managed/`；管理员按 `src/rdp/tools/pika_managed/README.md` 制作托管副本并完成 `tools/pika2lerobot/` 登记后可用。
 - **[2026-11-22]** **AgiBot 自定义目标路径、G2 扁平输出、自动清理暂存与测试目录重构**：Alpha 与 G2 抽屉开启时自动扫描 `/api/storage-roots` 可写存储根并允许填写相对目标路径（G2 默认 `agibot_world_2026`，Alpha 默认 `agibot_world_alpha`，预览前与确认前均可改）；G2 自动剥离末尾多余 `/data`，直接输出为 `<存储根>/<目标路径>/<任务名称>/<episode_id>/{data, meta, videos}`；单任务入库后清理 `暂存/转换/<job_id>`，全批入库或预览取消后清理 `暂存/工作流` / `暂存/G2`。同步将 170 个后端测试按功能模块整理到 `tests/<模块>/`（详见 [tests/README.md](tests/README.md)）。

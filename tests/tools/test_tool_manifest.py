@@ -339,8 +339,8 @@ def test_example_manifests_validate_and_render_cli_flags(tmp_path: Path) -> None
     expected_files = (
         "agibot2026.toml",
         "agibot2lerobot.toml",
+        "egopro2lerobot.toml",
         "mcap2lerobot.toml",
-        "pika2lerobot.toml",
     )
     loaded: dict[str, ToolManifest] = {}
     for filename in expected_files:
@@ -397,25 +397,38 @@ def test_example_manifests_validate_and_render_cli_flags(tmp_path: Path) -> None
     alpha_run = build_command_argv(alpha_ctx, mode="run")
     assert "--with-depth" in alpha_run and "--no-subtask-index" in alpha_run
 
-    # mcap2lerobot 的 verify/info 模式不申请 GPU；pika2lerobot 支持关闭 convert_to_pose6d。
+    # mcap2lerobot 的 verify/info 模式不申请 GPU；egopro2lerobot 支持多模式参数与只读校验。
     mcap = loaded["mcap2lerobot"]
     assert resolve_tool_mode(mcap, "convert").requires_gpu is True
     assert resolve_tool_mode(mcap, "verify").requires_gpu is False
     assert resolve_tool_mode(mcap, "info").requires_gpu is False
 
-    pika = loaded["pika2lerobot"]
-    pika_tool = DiscoveredTool(
-        pika.id,
-        examples_dir / "pika2lerobot.toml",
+    ego = loaded["egopro2lerobot"]
+    assert ego.requires_gpu is False
+    ego_tool = DiscoveredTool(
+        ego.id,
+        examples_dir / "egopro2lerobot.toml",
         tmp_path,
-        tmp_path / "pika",
+        tmp_path / "egopro2lerobot",
         "ready",
         None,
-        pika,
+        ego,
     )
-    pika_params = normalize_params(pika, {"convert_to_pose6d": False, "overwrite": True})
-    pika_argv = build_command_argv(
-        ToolContext(pika_tool, tmp_path / "in", tmp_path / "out", tmp_path / "tmp", pika_params),
-        mode="run",
+    extra_raw = str(tmp_path / "extra_raw")
+    ego_params = normalize_params(
+        ego,
+        {
+            "extra_raw_root": extra_raw,
+            "workers": 1,
+            "verify_hash": True,
+        },
+        mode_id="stream",
     )
-    assert "--convert_to_pose6d=false" in pika_argv and "--overwrite" in pika_argv
+    ego_ctx = ToolContext(
+        ego_tool, tmp_path / "in", tmp_path / "out", tmp_path / "tmp", ego_params, "stream"
+    )
+    assert build_command_argv(ego_ctx, mode="preflight")[1:3] == ("inspect", "--raw-root")
+    ego_run = build_command_argv(ego_ctx, mode="run")
+    assert extra_raw in ego_run and "--workers" in ego_run and "1" in ego_run
+    assert "--verify-hash" in ego_run
+    assert resolve_tool_mode(ego, "verify").default_ingest_mode == "none"

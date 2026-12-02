@@ -165,7 +165,7 @@ M3 起不再使用：采集任务就是数据集，结束后把采集信息的�
 _Avoid_: 关闭、删除
 
 **Tool 工具**：
-工具库里的一个外部独立 CLI 程序（例如 `mcap2lerobot`、`agibot2lerobot`、`agibot2026`、`pika2lerobot`）。平台以普通受控子进程（非 shell、独立进程组、按需 GPU 隔离）直接执行它并实时流式展示 stdout/stderr（ADR 0013）；数据清洗、切段、断点续跑与内部校验全部留在工具自身完成，平台不做算法复制。
+工具库里的一个外部独立 CLI 程序（例如 `mcap2lerobot`、`agibot2lerobot`、`agibot2026`、`egopro2lerobot`）。平台以普通受控子进程（非 shell、独立进程组、按需 GPU 隔离）直接执行它并实时流式展示 stdout/stderr（ADR 0013）；数据清洗、切段、断点续跑与内部校验全部留在工具自身完成，平台不做算法复制。
 _Avoid_: 脚本、插件
 
 **Tool Library 工具库**：
