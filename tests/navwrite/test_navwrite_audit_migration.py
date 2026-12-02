@@ -50,6 +50,7 @@ NAV_CODES = {
     "repoint_dataset",
     "set_data_origin",
     "edit_dataset_fields",
+    "consolidate_task_datasets",
     "revert_change",
     "rollback_navigation_write",
     "confirm_navigation_recovery",
