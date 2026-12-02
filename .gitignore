@@ -1,0 +1,16 @@
+# Python 虚拟环境与缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# 构建产物、日志与临时文件
+target/
+*.log
+*.tmp
+*.part
+.DS_Store

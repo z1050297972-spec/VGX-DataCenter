@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# 启动器：用工具自带的 .venv（基于 conda env lerobot，只多装了 h5py），从任意目录都能调用。
+set -euo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+# 不在工具目录里留 __pycache__（平台按源码目录算指纹，沙箱里目录也是只读的）
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
+exec "$HERE/.venv/bin/python" -m agibot2lerobot "$@"

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# egopro2lerobot 启动器：复用本机 lerobot_conv 环境，不改动任何系统环境。
+# 强制关闭字节码写入并限制 glibc/BLAS 线程与内存池，防止 32 核主机下内存膨胀。
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+export PYTHONDONTWRITEBYTECODE=1
+export MALLOC_ARENA_MAX=2
+export OPENBLAS_NUM_THREADS=1
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export NUMEXPR_NUM_THREADS=1
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+
+PYTHON_BIN="${EGOPRO2LEROBOT_PYTHON:-/home/shawn/miniconda3/envs/lerobot_conv/bin/python}"
+exec "${PYTHON_BIN}" -B -m egopro2lerobot "$@"

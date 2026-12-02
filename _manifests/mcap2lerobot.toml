@@ -1,0 +1,121 @@
+# 样例清单：mcap2lerobot（建议放到 /mnt/datasets/工具/_manifests/mcap2lerobot.toml，不改动原工具目录）
+schema_version = 1
+id = "mcap2lerobot"
+name = "mcap2lerobot"
+version = "0.1.0"
+description = "将 ROS 2 MCAP 原始采集数据转换为 LeRobot 数据集（Rust CLI）"
+tool_dir = "../mcap2lerobot"
+executable = "target/release/mcap2lerobot"
+requires_gpu = true
+allow_network = false
+timeout_s = 86400
+formats = ["mcap"]
+robot_models = ["R1 Lite"]
+output_format = "lerobot"
+output_version = "{param.format}"
+default_ingest_mode = "new_dataset"
+
+[[modes]]
+id = "convert"
+label = "转换为 LeRobot（convert）"
+description = "解码并转换 MCAP 为 LeRobot 数据集，退出码 0 后默认整包登记为 1 个新数据集"
+requires_gpu = true
+default_ingest_mode = "new_dataset"
+
+[modes.preflight]
+args = ["verify", "-c", "{tool_dir}/{param.config}", "-v", "{input_path}"]
+timeout_s = 3600
+
+[modes.run]
+args = [
+  "convert",
+  "-c", "{tool_dir}/{param.config}",
+  "-o", "{output_dir}",
+  "--format", "{param.format}",
+  "-y",
+  "{input_path}",
+]
+
+[[modes]]
+id = "verify"
+label = "只读检查 topic 与编码（verify）"
+description = "检查配置引用的 topic、图像编码与时间间隔，不占 GPU 且不写磁盘"
+requires_gpu = false
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["verify", "-c", "{tool_dir}/{param.config}", "{input_path}"]
+
+[[modes]]
+id = "info"
+label = "查看 MCAP 概要信息（info）"
+description = "读取 MCAP 文件的消息数、时间范围与 channel 列表，不占 GPU 且不写磁盘"
+requires_gpu = false
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["info", "{input_path}"]
+
+[[params]]
+key = "config"
+label = "机器人配置"
+kind = "select"
+default = "configs/r1lite.toml"
+options = ["configs/r1lite.toml"]
+required = true
+modes = ["convert", "verify"]
+help = "工具 configs/ 下的 topic 映射配置文件"
+
+[[params]]
+key = "format"
+label = "输出格式版本"
+kind = "select"
+default = "v3.0"
+options = ["v3.0", "v2.1"]
+required = true
+modes = ["convert"]
+help = "LeRobot 输出版本"
+
+[[params]]
+key = "fps"
+label = "目标帧率覆盖 (FPS)"
+kind = "int"
+flag = "--fps"
+required = false
+modes = ["convert"]
+help = "留空沿用配置文件中的默认帧率"
+
+[[params]]
+key = "task"
+label = "任务描述覆盖"
+kind = "string"
+flag = "--task"
+required = false
+modes = ["convert"]
+help = "留空则沿用配置文件里的默认任务描述"
+
+[[params]]
+key = "force"
+label = "允许覆盖已存在的输出目录"
+kind = "bool"
+flag = "--force"
+default = false
+group = "高级"
+modes = ["convert"]
+
+[[params]]
+key = "verbose"
+label = "输出更详细的日志 (-v)"
+kind = "bool"
+flag = "-v"
+default = false
+group = "高级"
+modes = ["convert", "verify"]
+
+[[params]]
+key = "messages"
+label = "逐条打印消息"
+kind = "bool"
+flag = "--messages"
+default = false
+modes = ["info"]

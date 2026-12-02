@@ -1,0 +1,78 @@
+# AgiBot World 2026 (G2 / g2a) 双模型共识三层漏斗清洗规则配置
+# 由 Gemini 4 Argon 与 GPT-6.2-Astra 经全库 328 子集数值排查与六路相机多模态联审达成共识
+schema_version = 2
+robot_type = "g2a"
+fps = 30
+
+[trim]
+# head-tail (默认): 只自动裁剪贴着集首或集尾的净静止段，保持集内时间轴与状态转移严格连续
+# all:             同时裁剪集内中段静止，并在 meta/cleaning_provenance.json 中记录 cut_boundaries
+scope = "head-tail"
+long_static_s = 3.0          # 30fps 下对应 90 步 (91 帧)
+min_delete_s = 3.0           # 留出动作/交互缓冲后，净删除区间仍需满足的最短时长 (90 步)
+buffer_frames = 15           # 靠近动作或任务交互边界保留的缓冲帧数 (0.5 秒)
+min_episode_frames = 30      # 裁剪后单集最少保留帧数 (1.0 秒)；若不足则自动撤回该集的静止裁剪
+
+[layer1_numeric]
+# 第一层：全身位姿 (observation.state) + 控制目标 (action) + 段内滑窗与整段跨度门
+step_threshold = 0.001           # 单步 (frame i -> i+1) 各受检位置/目标/底盘速度的最大绝对变化阈值
+window_frames = 30               # 候选段内部滑动窗口长度 (1.0 秒)
+window_span_threshold = 0.003    # 候选段内任意 30 帧窗口的最大极差阈值 (拦截慢漂)
+segment_span_threshold = 0.005   # 候选段整段的最大极差 / 底盘欧氏位移 / 四元数最短转角阈值 (拦截长时慢速蠕动)
+action_jump_threshold = 0.5      # 关节动作相邻帧跳变报告阈值 (仅报告，不自动删单帧)
+strict_base_observability = true # 缺底盘位姿 (37 个子集) 或四元数无效时默认转入视觉复核队列
+
+# 受检的 observation.state 位姿字段（按子集 meta/info.json 的 field_descriptions 动态解析 indices）
+state_position_fields = [
+  "state/left_effector/position",
+  "state/right_effector/position",
+  "state/joint/position",
+  "state/head/position",
+  "state/waist/position",
+  "state/robot/position",
+]
+state_orientation_field = "state/robot/orientation"
+
+# 受检的 action 控制目标与底盘速度字段
+action_position_fields = [
+  "action/left_effector/position",
+  "action/right_effector/position",
+  "action/joint/position",
+  "action/head/position",
+  "action/waist/position",
+]
+action_velocity_field = "action/robot/velocity"
+action_jump_field = "action/joint/position"
+
+[layer2_visual]
+# 第二层：工作区多相机 0.1s 密集连续帧 + 8x8 局部网格 ROI 视觉定界门
+enabled = true
+sample_step_frames = 3           # 每 3 帧 (0.1 秒) 取一帧构造密集比较帧对 (f_k, f_{k+1})
+resize_width = 160
+resize_height = 96
+grid_rows = 8
+grid_cols = 8
+global_mean_threshold = 2.0      # 全画面平均像素差阈值 (0~255 量纲，排除底盘未停稳)
+max_patch_threshold = 6.0        # 8x8 网格最大块平均像素差阈值 (捕捉远处顾客走近、夹爪/衣物余摆)
+confirm_steps = 2                # 连续 2 个 0.1s 采样步超限才认定为真实视觉运动/交互（防单帧噪点/灯光闪烁打断）
+
+# 只在工作区前向与手腕相机上计算视觉静止门（排除拍身后遥操员的 head_back_fisheye）
+workspace_cameras = [
+  "observation.images.top_head",
+  "observation.images.hand_left",
+  "observation.images.hand_right",
+]
+# 导出六路联审拼图时展示的完整相机顺序
+all_cameras = [
+  "observation.images.top_head",
+  "observation.images.hand_left",
+  "observation.images.hand_right",
+  "observation.images.head_left_fisheye",
+  "observation.images.head_right_fisheye",
+  "observation.images.head_back_fisheye",
+]
+
+[protection]
+# 受保护事件优先级高于一切静止裁剪与短集判断
+ignore_dual_frame_types = ["Task Frame"]
+rl_terminal_columns = ["done", "succeed", "truncated", "intervened"]
