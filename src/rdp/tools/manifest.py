@@ -108,7 +108,7 @@ class ToolRuntime(_ManifestModel):
 
     Attributes:
         needs_gpu: 是否必须分配 GPU，布尔值。
-        progress: 已知进度解析器名，支持 MCAP 终端或 AgiBot 事件。
+        progress: 已知进度解析器名，支持 MCAP 终端、AgiBot/Pika 事件，或仅在工具库展示的 standalone-cli。
         external_programs: 工具运行时依赖的系统程序名，按清单顺序，可为空。
         space_ratio_percent: 产物空间估算默认百分比，严格整数 0 至 1000，默认 25。
     """
@@ -119,6 +119,7 @@ class ToolRuntime(_ManifestModel):
         "agibot2lerobot-events",
         "agibot2lerobot-g2-events",
         "pika2lerobot-events",
+        "standalone-cli",
     ]
     external_programs: tuple[str, ...]
     space_ratio_percent: int = Field(default=25, strict=True, ge=0, le=1000)
@@ -139,14 +140,7 @@ class ToolCommands(_ManifestModel):
 
     @model_validator(mode="after")
     def _templates(self) -> Self:
-        """限制占位符出现次数并保证多输入展开为独立参数，不允许覆盖产物。"""
-        required = ("{config}", "{output}", "{format}", "{inputs}")
-        if any(sum(arg.count(key) for arg in self.convert) != 1 for key in required):
-            raise ValueError("command.convert 必须含 config、output、format、inputs 各一次")
-        if self.verify and any(
-            not any(key in arg for arg in self.verify) for key in ("{config}", "{inputs}")
-        ):
-            raise ValueError("command.verify 必须含 config、inputs")
+        """限制危险参数与占位符写法，不允许通过模板强制覆盖产物。"""
         if any(arg == "--force" or arg.startswith("--force=") for arg in self.convert):
             raise ValueError("command.convert 不允许 --force")
         commands = (self.verify, self.convert)
@@ -208,7 +202,11 @@ class ToolManifest(_ManifestModel):
 
     @model_validator(mode="after")
     def _preview_contract(self) -> Self:
-        """只有 Pika 用定向预检代替 verify，并且没有独立清洗规则。"""
+        """按工具运行模式核对命令占位符契约；standalone-cli 仅在工具库展示说明与命令。"""
+        if self.runtime.progress == "standalone-cli":
+            self._standalone_cli_contract()
+            return self
+        self._managed_command_contract()
         if (
             self.tool.name == "pika2lerobot"
             or self.io.input_format == "pika_native"
@@ -219,15 +217,38 @@ class ToolManifest(_ManifestModel):
         if not self.command.verify:
             raise ValueError("command.verify 必须含 config、inputs")
         if self.command.preview is not None:
-            required = ("{config}", "{rules}", "{result}", "{inputs}")
-            if any(sum(arg.count(key) for arg in self.command.preview) != 1 for key in required):
-                raise ValueError("command.preview 必须含 config、rules、result、inputs 各一次")
-            if self.runtime.progress == "agibot2lerobot-g2-events":
-                if self.io.input_format != "archives":
-                    raise ValueError("G2 预览只支持 archives")
-            elif sum(arg.count("{cache}") for arg in self.command.preview) != 1:
-                raise ValueError("Alpha command.preview 必须含 cache 一次")
+            self._preview_template_contract(self.command.preview)
         return self
+
+    def _standalone_cli_contract(self) -> None:
+        """独立 CLI 工具仅在工具库展示说明与推荐命令，不挂接旧版平台清洗或预览流程。"""
+        if not self.command.convert:
+            raise ValueError("standalone-cli 的 command.convert 不能为空")
+        if self.cleaning or self.command.preview is not None:
+            raise ValueError("standalone-cli 不支持登记平台清洗规则或 preview 命令")
+
+    def _managed_command_contract(self) -> None:
+        """托管转换工具要求 convert/verify 模板具备标准占位符。"""
+        required_convert = ("{config}", "{output}", "{format}", "{inputs}")
+        if any(
+            sum(arg.count(key) for arg in self.command.convert) != 1 for key in required_convert
+        ):
+            raise ValueError("command.convert 必须含 config、output、format、inputs 各一次")
+        if self.command.verify and any(
+            not any(key in arg for arg in self.command.verify) for key in ("{config}", "{inputs}")
+        ):
+            raise ValueError("command.verify 必须含 config、inputs")
+
+    def _preview_template_contract(self, preview: tuple[str, ...]) -> None:
+        """校验由工具执行的预览命令模板占位符。"""
+        required = ("{config}", "{rules}", "{result}", "{inputs}")
+        if any(sum(arg.count(key) for arg in preview) != 1 for key in required):
+            raise ValueError("command.preview 必须含 config、rules、result、inputs 各一次")
+        if self.runtime.progress == "agibot2lerobot-g2-events":
+            if self.io.input_format != "archives":
+                raise ValueError("G2 预览只支持 archives")
+        elif sum(arg.count("{cache}") for arg in preview) != 1:
+            raise ValueError("Alpha command.preview 必须含 cache 一次")
 
     def _pika_contract(self) -> None:
         """锁定托管 ABI，仍由清单指定参数顺序；既不允许旧入口，也不允许覆盖。"""

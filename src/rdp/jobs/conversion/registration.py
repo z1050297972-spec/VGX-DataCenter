@@ -30,7 +30,7 @@ def register_conversion_jobs(
         dependencies: worker执行能力；Web必须传None。
 
     Returns:
-        无；有效清单各增加一个convert_类型。
+        无；有效且非 standalone-cli 的清单各增加一个 convert_ 类型。
 
     Raises:
         OSError: 登记包目录或文件不能读取。
@@ -58,7 +58,8 @@ def register_conversion_jobs(
         if not package.is_dir():
             continue
         manifest = read_package_manifest(package, tools.registry_dir)
-        if manifest is None:
+        # standalone-cli 仅用于工具库展示说明与命令，不向旧版 worker 注册托管转换作业。
+        if manifest is None or manifest.runtime.progress == "standalone-cli":
             continue
         registry.register(
             JobDefinition(

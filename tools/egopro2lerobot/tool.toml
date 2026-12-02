@@ -1,0 +1,58 @@
+# 工具登记清单：egopro2lerobot（光轮 EgoSuite MCAP 转官方 LeRobot v3.0 独立 CLI 工具）
+# 工具本体位于 /mnt/datasets/工具/egopro2lerobot；在 8600 端口以 standalone-cli 展示说明与推荐命令，
+# 不注册旧版平台托管转换作业；在 8601 端口通过 _manifests/egopro2lerobot.toml 直接在线运行。
+schema_version = 1
+
+[tool]
+name = "egopro2lerobot"
+version = "0.1.0"
+summary = "光轮 EgoSuite（EgoProStandard / EgoProDemo）MCAP 单遍无损转官方 LeRobot v3.0 独立工具（支持逐集流式上传 NAS 与断点续跑）"
+directory = "egopro2lerobot"
+source_note = "独立 CLI 工具（无损 H.264 remux、精确分数帧率、NFSv3 抗抖动、spawn 子进程轮换与内存背压）；详情点击「说明」查看 README.md"
+
+[program]
+path = "bin/egopro2lerobot"
+size = 689
+sha256 = "d949d60a50aec2003645ab9536595112a608f0f1d82e74d2dc6217e5543d0fa0"
+tree = "egopro2lerobot"
+tree_sha256 = "932f29812bc5a177a8dbe11306b70cbd3381a58be1adc4a6b78ac0e8293bb048"
+
+[io]
+input_format = "mcap"
+output_format = "lerobot"
+output_versions = ["v3.0"]
+
+[models]
+"光轮 EgoProStandard / EgoProDemo" = "configs/egopro2lerobot.toml"
+
+[runtime]
+needs_gpu = false
+progress = "standalone-cli"
+external_programs = ["ffmpeg", "ffprobe"]
+space_ratio_percent = 100
+
+[command]
+verify = [
+    "inspect",
+    "--raw-root",
+    "/mnt/dataset1/EgoProStandard/mcap",
+    "--raw-root",
+    "/mnt/dataset2/EgoProStandard/mcap",
+    "--publish-root",
+    "/mnt/nas_platform/EgoSuite-LightWheel",
+]
+convert = [
+    "stream",
+    "--raw-root",
+    "/mnt/dataset1/EgoProStandard/mcap",
+    "--raw-root",
+    "/mnt/dataset2/EgoProStandard/mcap",
+    "--publish-root",
+    "/mnt/nas_platform/EgoSuite-LightWheel",
+    "--work-root",
+    "~/.cache/egopro2lerobot",
+    "--workers",
+    "2",
+    "--min-free-mem-mb",
+    "4096",
+]

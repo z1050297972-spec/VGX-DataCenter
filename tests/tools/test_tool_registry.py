@@ -47,6 +47,40 @@ def test_real_manifest_is_valid() -> None:
     assert manifest.io.output_versions == ("v3.0", "v2.1")
 
 
+def test_real_egopro2lerobot_standalone_manifest_is_valid_and_skips_jobs(tmp_path: Path) -> None:
+    """独立 CLI 登记包通过清单校验，但不向旧版转换或清洗作业表注册可执行作业。"""
+    from rdp.infra.config import StorageRootConfig, ToolsConfig
+    from rdp.jobs.cleaning.registration import register_cleaning_jobs
+    from rdp.jobs.conversion.registration import register_conversion_jobs
+    from rdp.jobs.registry import JobRegistry
+
+    package = REPO_ROOT / "tools" / "egopro2lerobot"
+    manifest = ToolManifest.model_validate(
+        tomllib.loads((package / "tool.toml").read_text(encoding="utf-8")),
+        context={"package_dir": package},
+    )
+    assert manifest.tool.name == "egopro2lerobot"
+    assert manifest.runtime.progress == "standalone-cli"
+    assert manifest.io.output_versions == ("v3.0",)
+
+    # standalone-cli 不允许声明平台清洗规则或 preview 命令。
+    bad_data = tomllib.loads((package / "tool.toml").read_text(encoding="utf-8"))
+    bad_data["command"]["preview"] = ["inspect", "{inputs}"]
+    with pytest.raises(ValidationError):
+        ToolManifest.model_validate(bad_data, context={"package_dir": package})
+
+    registry_dir = tmp_path / "tools"
+    shutil.copytree(package, registry_dir / "egopro2lerobot")
+    tools_cfg = ToolsConfig(registry_dir=registry_dir, library_root=tmp_path / "lib")
+    roots = (StorageRootConfig(name="nas", path=tmp_path / "nas", writable=True),)
+
+    job_registry = JobRegistry()
+    register_conversion_jobs(job_registry, tools_cfg, roots, None)
+    register_cleaning_jobs(job_registry, tools_cfg, None)
+    assert job_registry.lookup("convert_egopro2lerobot") is None
+    assert job_registry.lookup("cleaning_preview_egopro2lerobot") is None
+
+
 def test_program_changes_and_removal_change_status(tmp_path: Path) -> None:
     """验收 1：程序可用、同大小改一字节后指纹不符、删除后找不到；诊断给出独立指纹。"""
     files = tool_files(tmp_path)

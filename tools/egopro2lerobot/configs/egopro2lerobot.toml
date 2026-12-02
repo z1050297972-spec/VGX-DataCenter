@@ -1,0 +1,30 @@
+# egopro2lerobot 独立工具参考参数说明（纯文档快照，工具直接通过 CLI 参数控制）
+schema_version = 1
+tool = "egopro2lerobot"
+version = "0.1.0"
+format = "lerobot_v3.0"
+video_remux = "h264_stream_copy_lossless"
+
+[paths]
+launcher = "/mnt/datasets/工具/egopro2lerobot/bin/egopro2lerobot"
+raw_root_1 = "/mnt/dataset1/EgoProStandard/mcap"
+raw_root_2 = "/mnt/dataset2/EgoProStandard/mcap"
+publish_root = "/mnt/nas_platform/EgoSuite-LightWheel"
+work_root = "~/.cache/egopro2lerobot"
+
+[stream_defaults]
+workers = 2
+max_per_disk = 0             # 0=自动：双盘每盘 1 并发，单盘跟随 workers（最高 2）
+worker_max_tasks_per_child = 20
+min_free_mem_mb = 4096.0
+min_local_free_gb = 4.0
+min_nas_free_gb = 10.0
+verify_hash = false          # 默认 fsync + 远端字节数核对；需 SHA-256 读回时传 --verify-hash
+allow_tmpfs_work = false     # 默认拦截内存盘 /tmp 防 OOM
+
+[subcommands]
+inspect = "只读巡检双盘规模、设备分布、已发布进度与可选 summary 抽检"
+convert = "单集或单目录本地直接无损转换"
+stream = "本地 NVMe 逐集转换 -> 原子上传 NAS -> 立即清暂存（支持 WAL 断点续跑）"
+verify = "四层校验（结构 + 4 路 MP4 ffprobe + Parquet/无损像素 + LeRobot 0.5.1/0.6.2 加载）"
+publish = "将已转换的本地单集原子发布到 NAS（拒绝覆盖）"
