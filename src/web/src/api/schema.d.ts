@@ -6669,11 +6669,12 @@ export interface components {
          *         CREATE_DATASET: create_dataset，新增数据集（M1-08，L5、L6）。
          *         REPOINT_DATASET: repoint_dataset，改指向（M1-09，L17-L19）。
          *         EDIT_DATASET_FIELDS: edit_dataset_fields，编辑导航层字段（M1.5-02）。
+         *         CONSOLIDATE_TASK_DATASETS: consolidate_task_datasets，把任务产物归并到父数据集；兼容已写入的导航变更与操作日志。
          *         SET_DATA_ORIGIN: set_data_origin，历史来源标注变更；仅为读取历史变更保留。
          *         REVERT_CHANGE: revert_change，历史撤回操作码，仅为解析已有日志和变更记录保留。
          * @enum {string}
          */
-        NavOperation: "create_link" | "create_dataset" | "repoint_dataset" | "edit_dataset_fields" | "set_data_origin" | "revert_change";
+        NavOperation: "create_link" | "create_dataset" | "repoint_dataset" | "edit_dataset_fields" | "consolidate_task_datasets" | "set_data_origin" | "revert_change";
         /**
          * NavigationDocument
          * @description 导航文件原文；非UTF-8或不可读时content为空并附诊断，坏JSON文本仍可查看。
@@ -6885,7 +6886,7 @@ export interface components {
          * @description 稳定的操作码；新增操作用新增枚举值，不改历史值（第 8 张可增加作业操作）。
          * @enum {string}
          */
-        OperationType: "create_robot" | "update_robot" | "retire_robot" | "restore_robot" | "delete_robot" | "create_collection_term" | "update_collection_term" | "retire_collection_term" | "restore_collection_term" | "delete_collection_term" | "create_account" | "set_role" | "disable_account" | "enable_account" | "reset_password" | "reset_password_from_ops" | "delete_account" | "change_password" | "create_first_admin" | "set_retention" | "set_download_token" | "clear_download_token" | "submit_job" | "cancel_job" | "rebuild_index" | "create_link" | "create_dataset" | "repoint_dataset" | "edit_dataset_fields" | "set_data_origin" | "revert_change" | "rollback_navigation_write" | "confirm_navigation_recovery";
+        OperationType: "create_robot" | "update_robot" | "retire_robot" | "restore_robot" | "delete_robot" | "create_collection_term" | "update_collection_term" | "retire_collection_term" | "restore_collection_term" | "delete_collection_term" | "create_account" | "set_role" | "disable_account" | "enable_account" | "reset_password" | "reset_password_from_ops" | "delete_account" | "change_password" | "create_first_admin" | "set_retention" | "set_download_token" | "clear_download_token" | "submit_job" | "cancel_job" | "rebuild_index" | "create_link" | "create_dataset" | "repoint_dataset" | "edit_dataset_fields" | "consolidate_task_datasets" | "set_data_origin" | "revert_change" | "rollback_navigation_write" | "confirm_navigation_recovery";
         /**
          * PanelGroup
          * @description 面板四组；存储相关两组由扫描第二段提供。

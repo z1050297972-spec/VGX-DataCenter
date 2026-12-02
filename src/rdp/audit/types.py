@@ -57,6 +57,7 @@ class OperationType(StrEnum):
     CREATE_DATASET = "create_dataset"
     REPOINT_DATASET = "repoint_dataset"
     EDIT_DATASET_FIELDS = "edit_dataset_fields"
+    CONSOLIDATE_TASK_DATASETS = "consolidate_task_datasets"
     SET_DATA_ORIGIN = "set_data_origin"
     REVERT_CHANGE = "revert_change"
     ROLLBACK_NAVIGATION_WRITE = "rollback_navigation_write"
@@ -192,6 +193,7 @@ NAVIGATION_OPERATIONS = frozenset(
         OperationType.REPOINT_DATASET,
         OperationType.SET_DATA_ORIGIN,
         OperationType.EDIT_DATASET_FIELDS,
+        OperationType.CONSOLIDATE_TASK_DATASETS,
         OperationType.REVERT_CHANGE,
         OperationType.ROLLBACK_NAVIGATION_WRITE,
         OperationType.CONFIRM_NAVIGATION_RECOVERY,
@@ -208,6 +210,7 @@ OPERATION_DETAIL_FIELDS.update(
         OperationType.REPOINT_DATASET: _NAVIGATION_DETAIL_FIELDS,
         OperationType.SET_DATA_ORIGIN: _NAVIGATION_DETAIL_FIELDS,
         OperationType.EDIT_DATASET_FIELDS: _NAVIGATION_DETAIL_FIELDS,
+        OperationType.CONSOLIDATE_TASK_DATASETS: _NAVIGATION_DETAIL_FIELDS,
         OperationType.REVERT_CHANGE: _NAVIGATION_DETAIL_FIELDS | {"reverts_job_id"},
         OperationType.ROLLBACK_NAVIGATION_WRITE: _NAVIGATION_DETAIL_FIELDS,
         OperationType.CONFIRM_NAVIGATION_RECOVERY: _NAVIGATION_DETAIL_FIELDS,
