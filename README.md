@@ -2,11 +2,12 @@
 
 机器人数据管理平台，面向工作站与 NAS 上的数据管理，通过 Web 界面逐步整合数据集浏览、开源数据下载、机器人登记、格式转换、实时预览和采集录制。
 
-**已支持**：数据集管理、开源下载、机器人登记、MCAP 与 AgiBot（Alpha/G2）清洗转换与独立入库、松灵 Pika 托管转换适配、R1 Lite 实时预览。采集录制仍在规划中。
+**已支持**：数据集管理、开源下载、机器人登记、MCAP 与 AgiBot（Alpha/G2）清洗转换与整批入库、光轮 EgoSuite（`egopro2lerobot`）工具库独立 CLI 说明展示、R1 Lite 实时预览。采集录制仍在规划中。
 
-**AgiBot 与 Pika（2026-11-22 主分支状态）**：
-- **AgiBot Alpha（G1）与 World 2026（G2）**：完整网页工作流均已并入本地 `main`，支持开启抽屉自动扫描在线可写存储根并填写自定义目标路径（默认 `agibot_world_alpha` / `agibot_world_2026`）、按任务勾选（默认全量）、确认前安全编辑区间、深度保留/去除校验，以及单任务四层入库与暂存自动清理。Alpha 输出 `<存储根>/<目标路径>/<任务名称>/{data, meta, videos}`；G2 自动剥离多余 `/data`，直接输出 `<存储根>/<目标路径>/<任务名称>/<episode_id>/{data, meta, videos}`。
-- **松灵 Pika（M4.7）**：原生目录（`pika_native`）→ LeRobot `v3.0` 托管适配已并入本地 `main`；管理员按 `src/rdp/tools/pika_managed/README.md` 完成 `/mnt/datasets/工具/pika2lerobot-managed` 副本与 `tools/pika2lerobot/tool.toml` 登记后即可在网页使用。详见[使用手册 11.4–11.5](docs/manual/使用手册.md#114-agibot-数据的清洗与转换)及[2026-11-22 环境更新](docs/brief/0017-环境事实更新-AgiBot完整工作流与松灵Pika接入.md)。
+**工具与工作流（2026-12-02 主分支状态）**：
+- **AgiBot Alpha（G1）与 World 2026（G2）**：完整网页工作流均已并入本地 `main`，支持开启抽屉自动扫描在线可写存储根并填写自定义目标路径（默认 `agibot_world_alpha` / `agibot_world_2026`）、按任务勾选（默认全量）、确认前安全编辑区间、深度保留/去除校验，以及**整批任务合并入库到单一派生数据集**与暂存自动清理。Alpha 输出 `<存储根>/<目标路径>/<任务名称>/{data, meta, videos}`；G2 自动剥离多余 `/data`，直接输出 `<存储根>/<目标路径>/<任务名称>/<episode_id>/{data, meta, videos}`。
+- **光轮 EgoSuite（`egopro2lerobot`）**：以 `standalone-cli` 模式登记在 `tools/egopro2lerobot/`，在 8600 网页工具库展示说明与推荐命令（不注册旧版托管转换作业）；在线运行统一由 `rdp-tools-optimization`（8601）的纯 CLI 清单接口承担。
+- **松灵 Pika**：旧版 `pika2lerobot` / `pika2lerobot-managed` 工具目录与 `tools/pika2lerobot/` 登记已于 2026-12-02 移除，采集、同步与转换改用本机集成的官方终端工作台命令 `pika`（`pika-studio`）。详见[使用手册 11.1–11.5](docs/manual/使用手册.md#11-工具库与格式转换)及[2026-12-02 环境更新](docs/brief/0020-环境事实更新-工具库整理与Pika停用.md)。
 
 Python + React，原生运行于 Linux；Python 包、运维命令和服务名沿用 `rdp`。
 
@@ -132,7 +133,8 @@ $ curl --noproxy '*' -fsS http://127.0.0.1:8600/api/health
 <details>
 <summary>展开更新记录：功能、修复与历史变更</summary>
 
-- **[2026-11-22]** **M4.7 松灵 Pika 原生托管转换接入**：合并 `t/m4.7-01-pika-integration`，新增 `pika_native` 格式登记、`pika2lerobot` 预检/选集/转换到 LeRobot v3.0（20 维双臂位姿+夹爪、4 路 RGB H.264 + 2 路 uint16 mm 深度、逐集 `hdf5_sha256` 溯源与前缀移动入库）及 `src/rdp/tools/pika_managed/`；管理员按 `src/rdp/tools/pika_managed/README.md` 制作托管副本并完成 `tools/pika2lerobot/` 登记后可用。
+- **[2026-12-02]** **共享工具库整理、移除旧版 Pika 登记、接入 `egopro2lerobot` 展示与 AgiBot 整批合并入库**：整理 `/mnt/datasets/工具/`（实验性人体重建目录统一迁入 `实验/人体重建/` 并同步内部路径）；移除旧版 `pika2lerobot` / `pika2lerobot-managed` 及 `tools/pika2lerobot/` 登记，Pika 改用系统终端命令 `pika`（`pika-studio`）；`main` 合并 `standalone-cli` 工具模式与 `tools/egopro2lerobot/` 展示登记，并更新 AgiBot G2/Alpha 整批转换合并入库到单一派生数据集（`f9c83ab`）与[2026-12-02 环境事实更新](docs/brief/0020-环境事实更新-工具库整理与Pika停用.md)。
+- **[2026-11-22]** **M4.7 松灵 Pika 原生托管转换接入（历史，已于 2026-12-02 停用登记）**：合并 `t/m4.7-01-pika-integration`，新增 `pika_native` 格式登记、`pika2lerobot` 预检/选集/转换到 LeRobot v3.0 与 `src/rdp/tools/pika_managed/`；2026-12-02 起移除 `tools/pika2lerobot/` 登记，改用终端 `pika` 命令。
 - **[2026-11-22]** **AgiBot 自定义目标路径、G2 扁平输出、自动清理暂存与测试目录重构**：Alpha 与 G2 抽屉开启时自动扫描 `/api/storage-roots` 可写存储根并允许填写相对目标路径（G2 默认 `agibot_world_2026`，Alpha 默认 `agibot_world_alpha`，预览前与确认前均可改）；G2 自动剥离末尾多余 `/data`，直接输出为 `<存储根>/<目标路径>/<任务名称>/<episode_id>/{data, meta, videos}`；单任务入库后清理 `暂存/转换/<job_id>`，全批入库或预览取消后清理 `暂存/工作流` / `暂存/G2`。同步将 170 个后端测试按功能模块整理到 `tests/<模块>/`（详见 [tests/README.md](tests/README.md)）。
 - **[2026-11-21 – 2026-11-22]** **M4.6 工单 01–04（Alpha 与 G2 完整受管工作流）**：接通 Alpha（`agibot2lerobot` v0.4.0）与 G2（`agibot2lerobot-2026` v0.1.0）网页预览、可选任务勾选、确认前安全区间编辑与事件/关键帧重映射（含 G2 130→30 单点关键帧重建与 `depth=keep` 禁裁防线）、无拷贝分卷归档 bwrap 挂载、TB 级分层指纹优化与 NFSv3 `O_NOATIME`/`_rename_noreplace` 兼容修复；移除遗留 `tools/agibot2lerobot-g2/`。
 - **[2026-11-20，本机]** Alpha v0.4.0 和 G2 2026 v0.1.0 的工具本体与部署登记已核对。见[历史核对记录](docs/brief/0016-环境事实更新-AgiBot工具与部署.md)。
@@ -261,8 +263,9 @@ bash scripts/setup.sh
 | M3 | 机器人登记、采集方式/用途词表、采集信息、新建采集任务及人工转换关系 | 6 张工单完成并合并；真实机器人与数据集关联由负责人在页面维护 |
 | M4 | 工具库、格式转换、空间预检、入库检查和血缘记录 | 7 张工单完成，含既有端到端演练；第 07 张新增逻辑待真实演练，LeRobot v3.0 → v2.1 再导出暂不做 |
 | M4.5 | MCAP 转换前数据清洗：清洗预览报告、文件/episode 剔除、LeRobot 删段 | 第 01–08、10 张完成并合并；真实样本对照和副本环境端到端演练已做，真实存储上的转换验收仍需另行确认 |
-| M4.6 | AgiBot Alpha/G2 完整受管工作流（深度策略、任务勾选、区间编辑、可选存储根与目标路径、独立入库与自动清理暂存） | 完整工作流工单 01–04 及后续定制路径与清理改动已并入本地 `main`；升级生产部署实例 `~/.local/opt/rdp` 后生效 |
-| M4.7 | 松灵 Pika 原生数据托管转换（`pika_native` → LeRobot `v3.0`） | 已并入本地 `main`；管理员按 `src/rdp/tools/pika_managed/README.md` 完成托管副本与 `tools/pika2lerobot/` 登记后可用 |
+| M4.6 | AgiBot Alpha/G2 完整受管工作流（深度策略、任务勾选、区间编辑、可选存储根与目标路径、整批合并入库与自动清理暂存） | 完整工作流工单 01–04 及整批合并入库修复（`f9c83ab`）已并入 `main` |
+| M4.7 | 松灵 Pika 原生数据托管转换（`pika_native` → LeRobot `v3.0`） | 2026-12-02 已停用并移除 `tools/pika2lerobot/` 登记，改用系统终端 `pika`（`pika-studio`）；历史契约代码保留 |
+| 独立 CLI 展示 | 光轮 EgoSuite `egopro2lerobot`（`standalone-cli`） | 已在 `main` 工具库登记展示说明与推荐命令；网页直接运行由 `rdp-tools-optimization` 分支提供 |
 | M5 | 机器人连接与实时预览 | 第 01–04、06、08–12 张完成并合并；R1 Lite 真机和按钮启停已有演练，手册已补；第 12 张数据流尚未真机实测，AutoLife 接入待补 |
 | M6 | 采集录制 | 规划中 |
 
@@ -369,10 +372,10 @@ bash scripts/setup.sh
 - **区间编辑与逐帧核验**：确认前可编辑裁切闭区间并提交受管重冻结作业；G2 在 `keep` 深度下阻止破坏性删帧。执行时严格按报告保留原帧序列与事件/关键帧重映射，按 `<存储根>/<目标路径>/<任务名称>/` 独立入库；G2 自动剥离末尾多余 `/data`，落盘 `<存储根>/<目标路径>/<任务名称>/<episode_id>/{data, meta, videos}`。
 - **暂存自动清理与大盘兼容**：单任务入库后自动删掉 `暂存/转换/<job_id>`，全部可执行任务入库或预览取消后清理 `暂存/工作流` / `暂存/G2`；G2 分卷归档通过 bwrap 只读视图流式解压，适应 NFSv3 权限及大归档性能约束。
 
-#### M4.7：松灵 Pika 原生数据托管转换
+#### M4.7：松灵 Pika 原生数据托管转换（2026-12-02 已停用登记）
 
-- **适用输入与契约**：支持 `pika_native` 格式（目录下直含 `episodeN/data.hdf5` 及六路相机文件），由 `pika2lerobot` 在只读/断网 bwrap 沙箱中完成预检，按集选择保留或剔除（仅 CPU 作业，输出固定 LeRobot `v3.0`，30 fps、20 维双臂位姿/夹爪、4 路 RGB H.264 + 2 路 `uint16` mm 深度）并通过四层检查与溯源指纹核验后入库。
-- **登记边界**：平台代码中已含 `src/rdp/tools/pika_managed/`，上线前需管理员参照其 `README.md` 在工具库建立 `pika2lerobot-managed` 只读副本并补充 `tools/pika2lerobot/tool.toml`。
+- **现行替代方式**：本机已集成官方工作台命令 `pika`（`pika-studio`，终端直接运行 `pika` 启动），原 `/mnt/datasets/工具/pika2lerobot`、`pika2lerobot-managed` 及仓库 `tools/pika2lerobot/` 登记已移除。
+- **历史契约保留**：代码中保留 `pika_native` 格式登记与 `src/rdp/tools/pika_managed/` 契约代码以兼容历史作业记录，不再作为现网登记工具使用。
 
 #### M5：机器人连接与实时预览
 
