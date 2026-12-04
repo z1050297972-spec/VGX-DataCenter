@@ -12,11 +12,11 @@ const DARK_QUERY = "(prefers-color-scheme: dark)";
 // antd 预计算派生色必须使用字面量种子；以下值与 shell.css 的 --rdp-* 同步
 // （结构沿用 ui-style 08；浅色取值为 ui-style 09「暖色有机」，深色仍是 08）。
 // 字体、圆角和动效为两种主题共用；CSS 变量继续承担系统偏好与 plain 的即时降级。
-// 圆角与 shell.css 保持一致：控件 8px、小控件 6px、卡片/弹层 12px。
+// 圆角对应 --rdp-radius-control / -small / -popup；卡片和弹窗的 24px 在组件 token 里单独给。
 const STUDIO_THEME_TOKEN = {
-  borderRadius: 8,
+  borderRadius: 12,
   borderRadiusSM: 6,
-  borderRadiusLG: 12,
+  borderRadiusLG: 16,
   fontFamily:
     '"Inter Tight", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif',
   fontFamilyCode: '"JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace',
@@ -28,8 +28,8 @@ const STUDIO_THEME_TOKEN = {
   motionEaseOutQuint: "cubic-bezier(0.22, 1, 0.36, 1)",
   motionEaseOutCirc: "cubic-bezier(0.22, 1, 0.36, 1)",
   motionEaseInOutCirc: "cubic-bezier(0.22, 1, 0.36, 1)",
-  motionDurationFast: "0.16s",
-  motionDurationMid: "0.18s",
+  motionDurationFast: "0.22s",
+  motionDurationMid: "0.22s",
   motionDurationSlow: "0.22s",
 };
 const LIGHT_THEME_TOKEN = {
@@ -97,9 +97,9 @@ const STUDIO_COMPONENTS: ThemeConfig["components"] = {
     primaryShadow: "none",
     dangerShadow: "none",
   },
-  // 卡片与弹窗收敛至 12px 圆角，卡片标题字号 15px 与 24px 页面主标题保持均衡层级。
-  Card: { headerFontSize: 15, headerFontSizeSM: 14, borderRadiusLG: 12 },
-  Modal: { borderRadiusLG: 12 },
+  // 卡片和弹窗用 --rdp-radius-card 的 24px；全局 borderRadiusLG 留给下拉、气泡等弹层。
+  Card: { headerFontSize: 12, headerFontSizeSM: 12, borderRadiusLG: 24 },
+  Modal: { borderRadiusLG: 24 },
   // 状态徽章仅去掉填充，Success/Error/Warning 的文字和边框 token 保持不变。
   Tag: {
     defaultBg: "transparent",

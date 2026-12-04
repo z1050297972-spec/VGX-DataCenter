@@ -1,7 +1,46 @@
 /* 工具登记页面只补布局和只读配置排版，颜色、间距、字体沿用全局变量。 */
 .tools-page {
+  /* 表格宽度只决定自身滚动范围，不能反向撑宽页面轨道。 */
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-5);
+  min-width: 0;
+}
+
+.tools-table-card {
+  min-width: 0;
+}
+
+.tools-table .ant-table-cell {
+  padding-inline: var(--rdp-space-3);
+  vertical-align: top;
+}
+
+.tools-name-button.ant-btn {
+  padding: 0;
+  height: auto;
+  white-space: nowrap;
+}
+
+.tools-nowrap {
+  white-space: nowrap;
+}
+
+/* 限制长说明和型号列在表格中的自然宽度，避免 scroll={{ x: "max-content" }} 将整行撑成超宽单行。 */
+.tools-summary-cell {
+  min-width: 180px;
+  max-width: 240px;
+  white-space: normal;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.tools-models-cell {
+  min-width: 96px;
+  max-width: 140px;
+  white-space: normal;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .tools-details {

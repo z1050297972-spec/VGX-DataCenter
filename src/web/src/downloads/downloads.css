@@ -1,6 +1,7 @@
 /* 下载表单、预览与暂存区各自分组，避免相互嵌套。 */
 .downloads-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-5);
   min-width: 0;
 }

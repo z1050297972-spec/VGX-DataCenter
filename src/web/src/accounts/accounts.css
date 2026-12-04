@@ -1,224 +1,23 @@
-/* 顶部粘性导航栏、分组下拉菜单、登录卡片与账号管理页布局样式。 */
-.app-header {
-  position: sticky;
-  top: 0;
-  z-index: var(--rdp-z-header);
-  margin-inline: calc(-1 * var(--rdp-shell-gutter));
-  padding: var(--rdp-space-2) var(--rdp-shell-gutter);
-  border-bottom: var(--rdp-line) solid var(--rdp-border);
-  background: var(--rdp-glass);
-  -webkit-backdrop-filter: blur(var(--rdp-blur)) saturate(var(--rdp-saturation));
-  backdrop-filter: blur(var(--rdp-blur)) saturate(var(--rdp-saturation));
-}
-
-.app-header-inner {
-  box-sizing: border-box;
+/* 账号顶栏与主内容沿用「暖色有机」原有布局，左侧字标可点击返回首页，底部导航由 shell.css 的胶囊停靠栏呈现。 */
+.accounts-menu-row {
   display: flex;
-  align-items: center;
+  justify-content: flex-end;
   gap: var(--rdp-space-4);
+  align-items: center;
   flex-wrap: wrap;
-  max-width: var(--rdp-content-width);
-  margin: 0 auto;
-  min-height: 44px;
 }
 
-.app-brand {
+.accounts-brand {
   flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--rdp-space-2);
-  color: var(--rdp-text);
-  font-family: var(--rdp-mono);
-  font-size: var(--rdp-font-brand);
-  font-weight: 700;
+  margin-right: auto;
+  font: 600 var(--rdp-font-brand) / 1 var(--rdp-mono);
   letter-spacing: var(--rdp-tracking-brand);
+  color: var(--rdp-text);
   text-decoration: none;
-  white-space: nowrap;
-  padding: var(--rdp-space-1) var(--rdp-space-2);
-  border-radius: var(--rdp-radius-control);
-  transition:
-    background-color var(--rdp-transition),
-    color var(--rdp-transition);
+  transition: color var(--rdp-transition);
 }
-.app-brand:hover {
+.accounts-brand:hover {
   color: var(--rdp-accent);
-  background: var(--rdp-hover);
-}
-
-.app-nav {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  gap: var(--rdp-space-1);
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.app-nav-link,
-.app-nav-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--rdp-space-1);
-  padding: var(--rdp-space-2) var(--rdp-space-3);
-  border: 0;
-  border-radius: var(--rdp-radius-control);
-  background: var(--rdp-transparent);
-  color: var(--rdp-text);
-  font-family: var(--rdp-font);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1.4;
-  text-decoration: none;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color var(--rdp-transition),
-    color var(--rdp-transition);
-}
-.app-nav-link:hover,
-.app-nav-trigger:hover {
-  color: var(--rdp-accent-hover);
-  background: var(--rdp-hover);
-}
-.app-nav-link[aria-current="page"],
-.app-nav-trigger[data-active="true"] {
-  background: var(--rdp-accent-soft);
-  color: var(--rdp-accent-on-soft);
-  font-weight: 600;
-}
-
-.app-nav-group {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.app-nav-chevron {
-  width: 12px;
-  height: 12px;
-  flex: 0 0 auto;
-  color: var(--rdp-muted);
-  transition: transform var(--rdp-transition);
-}
-.app-nav-group[data-open="true"] .app-nav-chevron {
-  transform: rotate(180deg);
-}
-
-/* 顶部透明桥接区避免鼠标从按钮移向面板时丢失悬停；关闭态零高度且不拦截指针。 */
-.app-nav-dropdown-wrap {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  z-index: var(--rdp-z-dropdown);
-  min-width: 168px;
-  padding-top: 0;
-  max-height: 0;
-  overflow: hidden;
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(-4px);
-  transition:
-    opacity var(--rdp-transition),
-    transform var(--rdp-transition);
-}
-.app-nav-dropdown-end {
-  left: auto;
-  right: 0;
-}
-.app-nav-group[data-open="true"] .app-nav-dropdown-wrap {
-  padding-top: 6px;
-  max-height: 360px;
-  overflow: visible;
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateY(0);
-}
-
-.app-nav-dropdown {
-  display: grid;
-  gap: 2px;
-  padding: var(--rdp-space-2);
-  border: var(--rdp-line) solid var(--rdp-border);
-  border-radius: var(--rdp-radius-popup);
-  background: var(--rdp-elevated);
-  box-shadow: var(--rdp-dropdown-shadow);
-}
-
-.app-nav-item {
-  display: block;
-  padding: var(--rdp-space-2) var(--rdp-space-3);
-  border-radius: var(--rdp-radius-small);
-  color: var(--rdp-text);
-  font-size: 14px;
-  font-weight: 500;
-  text-decoration: none;
-  white-space: nowrap;
-  transition:
-    background-color var(--rdp-transition),
-    color var(--rdp-transition);
-}
-.app-nav-item:hover {
-  background: var(--rdp-hover);
-  color: var(--rdp-accent-hover);
-}
-.app-nav-item[aria-current="page"] {
-  background: var(--rdp-accent-soft);
-  color: var(--rdp-accent-on-soft);
-  font-weight: 600;
-}
-
-.app-nav-divider {
-  height: var(--rdp-line);
-  margin: var(--rdp-space-1) 0;
-  background: var(--rdp-border);
-}
-
-.app-user-group {
-  margin-left: auto;
-}
-
-.app-user-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--rdp-space-2);
-  padding: var(--rdp-space-1) var(--rdp-space-2) var(--rdp-space-1) var(--rdp-space-3);
-  border: var(--rdp-line) solid var(--rdp-border);
-  border-radius: var(--rdp-radius-pill);
-  background: var(--rdp-surface);
-  color: var(--rdp-text);
-  font-family: var(--rdp-font);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    border-color var(--rdp-transition),
-    background-color var(--rdp-transition);
-}
-.app-user-trigger:hover {
-  border-color: var(--rdp-border-strong);
-  background: var(--rdp-hover);
-}
-
-.app-user-name {
-  max-width: 140px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.app-user-role {
-  margin-inline-end: 0;
-}
-
-.app-user-logout {
-  text-align: left;
-  justify-content: flex-start;
-  padding-inline: var(--rdp-space-3);
-}
-
-.app-header-feedback {
-  display: grid;
-  gap: var(--rdp-space-2);
 }
 
 .accounts-main {
@@ -246,38 +45,6 @@
   gap: var(--rdp-space-4);
 }
 
-.login-page {
-  display: flex;
-  justify-content: center;
-  padding: max(var(--rdp-login-offset), var(--rdp-space-5)) var(--rdp-space-4);
-}
-
-.login-card {
-  width: min(var(--rdp-login-width), 100%);
-}
-
-.login-brand {
-  margin-bottom: var(--rdp-space-4);
-  font-family: var(--rdp-mono);
-  font-size: var(--rdp-font-caption);
-  font-weight: 600;
-  letter-spacing: var(--rdp-tracking-brand);
-  color: var(--rdp-muted);
-}
-
-/* 窄屏导航自动换行，品牌与用户菜单保持清晰不溢出。 */
-@media (max-width: 900px) {
-  .app-header-inner {
-    gap: var(--rdp-space-2);
-  }
-  .app-nav {
-    order: 3;
-    flex-basis: 100%;
-    padding-top: var(--rdp-space-1);
-    border-top: var(--rdp-line) solid var(--rdp-border);
-  }
-}
-
 /* 小屏标题和操作分行，避免按钮挤压标题。 */
 @media (max-width: 640px) {
   /* 两次类名覆盖 antd 的运行时 Flex 对齐规则。 */
@@ -285,8 +52,5 @@
     align-items: flex-start;
     flex-direction: column;
     gap: var(--rdp-space-2);
-  }
-  .app-user-name {
-    max-width: 96px;
   }
 }

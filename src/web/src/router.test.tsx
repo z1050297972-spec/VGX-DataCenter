@@ -84,7 +84,7 @@ it("验证契约：子页面分包加载失败时保留顶部导航栏并提供�
     expect(await screen.findByRole("button", { name: "重新加载页面" })).toBeTruthy();
     expect(screen.getByText("页面资源加载失败")).toBeTruthy();
     expect(screen.getByRole("navigation", { name: "主菜单" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("link", { name: "VGX-DataCenter" }));
+    fireEvent.click(screen.getByRole("link", { name: "VGX / DATA" }));
     expect(await screen.findByText("后端正常")).toBeTruthy();
   } finally {
     consoleError.mockRestore();

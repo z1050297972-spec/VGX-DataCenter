@@ -1,7 +1,9 @@
 /* 网格间距与其他页面卡片一致，列宽由 antd 的响应式栅格管理。 */
 .monitoring-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-5);
+  min-width: 0;
 }
 .monitoring-card {
   height: 100%;

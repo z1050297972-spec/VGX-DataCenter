@@ -381,7 +381,7 @@ it("验证契约：AccountsPage成功操作刷新列表，密码输入结束后�
   expect(view.queryClient.getMutationCache().getAll()).toHaveLength(0);
 });
 
-it("验证契约：AccountMenu顶部展示可点击品牌、核心分组导航和右侧用户菜单，只有管理员有系统管理入口", async () => {
+it("验证契约：AccountMenu顶部展示可点击品牌字标与账号信息，底部胶囊主菜单按角色隔离管理员入口", async () => {
   for (const role of ["administrator", "member"] as const) {
     const displayName = role === "administrator" ? "平台管理员" : "普通成员";
     const transport = vi.fn<FetchImplementation>((request) =>
@@ -393,29 +393,19 @@ it("验证契约：AccountMenu顶部展示可点击品牌、核心分组导航�
     );
     const view = mount("/", transport);
     expect(await screen.findByText("后端正常")).toBeTruthy();
-    const brand = screen.getByRole("link", { name: "VGX-DataCenter" });
+    const brand = screen.getByRole("link", { name: "VGX / DATA" });
     expect(brand.getAttribute("href")).toBe("/");
-    const menu = within(screen.getByRole("navigation", { name: "主菜单" }));
-    expect(menu.getByRole("button", { name: "设备与采集" })).toBeTruthy();
-    expect(menu.getByRole("button", { name: "工具与资源" })).toBeTruthy();
-    expect(Boolean(menu.queryByRole("button", { name: "系统管理" }))).toBe(
-      role === "administrator",
-    );
-    // 打开分组下拉与用户菜单，验证受控展开状态与角色权限隔离。
-    const devicesTrigger = menu.getByRole("button", { name: "设备与采集" });
-    expect(devicesTrigger.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(devicesTrigger);
-    expect(devicesTrigger.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(devicesTrigger.getAttribute("aria-expanded")).toBe("false");
-
-    const userTrigger = screen.getByRole("button", { name: new RegExp(displayName) });
-    expect(userTrigger.textContent).toContain(role === "administrator" ? "管理员" : "成员");
-    fireEvent.click(userTrigger);
-    expect(userTrigger.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByRole("link", { name: "修改密码" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "登出" })).toBeTruthy();
+    expect(screen.getByText(displayName)).toBeTruthy();
+    expect(screen.getByText(`角色：${role === "administrator" ? "管理员" : "成员"}`)).toBeTruthy();
+    const nav = screen.getByRole("navigation", { name: "主菜单" });
+    expect(nav.className).toContain("app-menu");
+    const menu = within(nav);
+    expect(menu.getByRole("link", { name: "修改密码" })).toBeTruthy();
+    expect(menu.getByRole("link", { name: "工具库" })).toBeTruthy();
     expect(Boolean(menu.queryByRole("link", { name: "账号管理" }))).toBe(role === "administrator");
+    expect(Boolean(menu.queryByRole("link", { name: "操作日志" }))).toBe(role === "administrator");
+    expect(Boolean(menu.queryByRole("link", { name: "登录日志" }))).toBe(role === "administrator");
+    expect(screen.getByRole("button", { name: "登出" })).toBeTruthy();
     view.unmount();
   }
 });
@@ -437,7 +427,6 @@ it("验证契约：AccountMenu登出成功或401清缓存跳登录，网络失�
     });
     const view = mount("/", transport);
     await screen.findByText("后端正常");
-    fireEvent.click(screen.getByRole("button", { name: /管理员/ }));
     fireEvent.click(screen.getByRole("button", { name: "登出" }));
     if (status === 502) {
       expect(await screen.findByText("密码核验资源繁忙")).toBeTruthy();
@@ -762,19 +751,19 @@ it.each(["administrator", "member"] as const)(
     expect(screen.getByText("至少 4 个字符")).toBeTruthy();
     const menu = within(screen.getByRole("navigation", { name: "主菜单" }));
     expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([
-      "数据集",
-      "下载",
-      "转换暂存",
+      "修改密码",
       "作业",
+      "转换暂存",
+      "下载",
+      "网络与资源",
+      "调度",
+      "数据集",
       "机器人",
       "采集词表",
-      "工具库",
       "存储根",
-      "调度",
-      "网络与资源",
+      "工具库",
       ...(role === "administrator" ? ["账号管理", "操作日志", "登录日志"] : []),
     ]);
-    expect(screen.getByRole("link", { name: "修改密码" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "登出" })).toBeTruthy();
   },
 );
@@ -790,19 +779,19 @@ it.each(["administrator", "member"] as const)(
     expect(screen.queryByRole("alert")).toBeNull();
     const menu = within(screen.getByRole("navigation", { name: "主菜单" }));
     expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([
-      "数据集",
-      "下载",
-      "转换暂存",
+      "修改密码",
       "作业",
+      "转换暂存",
+      "下载",
+      "网络与资源",
+      "调度",
+      "数据集",
       "机器人",
       "采集词表",
-      "工具库",
       "存储根",
-      "调度",
-      "网络与资源",
+      "工具库",
       ...(role === "administrator" ? ["账号管理", "操作日志", "登录日志"] : []),
     ]);
-    expect(screen.getByRole("link", { name: "修改密码" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "登出" })).toBeTruthy();
   },
 );
@@ -828,21 +817,21 @@ it("验证验收14：改密码成功后回到 returnTo 目标页并保持完整�
   expect(screen.queryByRole("alert")).toBeNull();
   const menu = within(screen.getByRole("navigation", { name: "主菜单" }));
   expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([
-    "数据集",
-    "下载",
-    "转换暂存",
+    "修改密码",
     "作业",
+    "转换暂存",
+    "下载",
+    "网络与资源",
+    "调度",
+    "数据集",
     "机器人",
     "采集词表",
-    "工具库",
     "存储根",
-    "调度",
-    "网络与资源",
+    "工具库",
     "账号管理",
     "操作日志",
     "登录日志",
   ]);
-  expect(screen.getByRole("link", { name: "修改密码" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "登出" })).toBeTruthy();
 });
 

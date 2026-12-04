@@ -58,8 +58,10 @@ export function ToolsPage(): ReactElement {
       </header>
       {query.error && <DiagnosticCard failure={toFailureView(query.error)} />}
       {query.data && <EnvironmentStatus environment={query.data.lerobot_environment} />}
-      <Card>
+      <Card className="tools-table-card">
         <Table<ToolSummary>
+          className="tools-table"
+          size="middle"
           rowKey="name"
           pagination={false}
           loading={query.isFetching}
@@ -74,9 +76,11 @@ export function ToolsPage(): ReactElement {
           columns={[
             {
               title: "名称",
+              className: "tools-nowrap",
               render: (_, tool) => (
                 <Button
                   type="link"
+                  className="tools-name-button"
                   onClick={() => {
                     setSelected(tool.name);
                   }}
@@ -85,22 +89,48 @@ export function ToolsPage(): ReactElement {
                 </Button>
               ),
             },
-            { title: "版本", render: (_, tool) => displayText(tool.version) },
-            { title: "说明", render: (_, tool) => displayText(tool.summary) },
+            {
+              title: "版本",
+              className: "tools-nowrap",
+              render: (_, tool) => displayText(tool.version),
+            },
+            {
+              title: "说明",
+              render: (_, tool) => (
+                <div className="tools-summary-cell">{displayText(tool.summary)}</div>
+              ),
+            },
             {
               title: "输入 → 输出",
+              className: "tools-nowrap",
               render: (_, tool) =>
                 `${displayText(tool.input_format)} → ${displayText(tool.output_format)}`,
             },
-            { title: "适用型号", render: (_, tool) => tool.robot_models.join("、") || "—" },
+            {
+              title: "适用型号",
+              render: (_, tool) => (
+                <div className="tools-models-cell">{tool.robot_models.join("、") || "—"}</div>
+              ),
+            },
             {
               title: "有清洗规则的型号",
-              render: (_, tool) => tool.cleaning_models.join("、") || "无",
+              render: (_, tool) => (
+                <div className="tools-models-cell">{tool.cleaning_models.join("、") || "无"}</div>
+              ),
             },
-            { title: "需要 GPU", render: (_, tool) => gpuLabel(tool.needs_gpu) },
-            { title: "状态", render: (_, tool) => <ToolStatus tool={tool} /> },
+            {
+              title: "需要 GPU",
+              className: "tools-nowrap",
+              render: (_, tool) => gpuLabel(tool.needs_gpu),
+            },
+            {
+              title: "状态",
+              className: "tools-nowrap",
+              render: (_, tool) => <ToolStatus tool={tool} />,
+            },
             {
               title: "操作",
+              className: "tools-nowrap",
               render: (_, tool) => (
                 <Space
                   orientation="vertical"
