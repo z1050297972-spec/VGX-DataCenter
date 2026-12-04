@@ -11,8 +11,10 @@ import pytest
 
 from rdp.jobs.datasets import vocabulary
 from rdp.jobs.datasets.reading import read_entry
+from tests.accounts.account_api_support import ApiCase
 from tests.datasets.dataset_api_support import browser_case
 from tests.datasets.datasets_support import checkpoint, location
+from tests.navwrite.data_origin_support import run_submitted
 from tests.support.nav_manifest import FakeNavigation
 
 SCENE_CODES = (
@@ -262,3 +264,148 @@ def test_scene_tree_paths_are_browsable(
             response = case.client.get("/api/datasets", params={"entry_path": path})
             assert response.status_code == 200, response.text
             assert [item["name"] for item in response.json()["items"]] == ["libero_10"]
+
+
+def _run_auto_apply_rename(
+    case: ApiCase, nav: FakeNavigation, *, kind: str, value: str, target_value: str
+) -> None:
+    """提交 auto_apply=True 的分类重命名预览，并驱动预览与自动入队的写入作业完成。"""
+    submitted = case.client.post(
+        "/api/navigation/classification/rename/preview",
+        json={
+            "kind": kind,
+            "value": value,
+            "target_value": target_value,
+            "auto_apply": True,
+        },
+    )
+    assert submitted.status_code == 201, submitted.text
+    preview_id = int(submitted.json()["job_id"])
+    preview_result = run_submitted(case, nav, preview_id)
+    assert preview_result.summary is not None and not preview_result.summary.aborted
+    jobs = case.client.get("/api/jobs").json()["items"]
+    apply_job = next(
+        item
+        for item in jobs
+        if item["type_name"] == "nav_write_apply"
+        and item["state"] == "queued"
+        and item["parameters"] == {"preview_job_id": preview_id}
+    )
+    apply_result = run_submitted(case, nav, int(apply_job["job_id"]))
+    assert apply_result.summary is not None and not apply_result.summary.aborted
+
+
+def test_rename_classification_auto_apply_syncs_replicas_and_index(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """契约：auto_apply=True 重命名自定义场景与任务时自动入队写入，同步规范副本、格式副本与索引。"""
+    label(fake_nav, "EgoProDemo", scene=" 旧实验室 ", tasks=["抓杯子", "保留任务"])
+    label(fake_nav, "libero_10", scene=["旧实验室", "tabletop"], tasks=["抓杯子"])
+    with browser_case(tmp_path / "state", fake_nav) as case:
+        _run_auto_apply_rename(
+            case, fake_nav, kind="scene", value="旧实验室", target_value="  新实验室  "
+        )
+        _run_auto_apply_rename(
+            case, fake_nav, kind="tasks", value="抓杯子", target_value="拿取水杯"
+        )
+
+        expected = {
+            "EgoProDemo": (["新实验室"], ["拿取水杯", "保留任务"]),
+            "libero_10": (["新实验室", "tabletop"], ["拿取水杯"]),
+        }
+        for name, (expected_scene, expected_tasks) in expected.items():
+            canonical_path = fake_nav.nav_root / "按任务" / name / "数据集信息.json"
+            canonical_bytes = canonical_path.read_bytes()
+            canonical_data = json.loads(canonical_bytes)
+            assert canonical_data["scene"] == expected_scene
+            assert canonical_data["tasks"] == expected_tasks
+            dataset_id = canonical_data["dataset_id"]
+            format_entries = [
+                entry
+                for entry in fake_nav.manifest.entries
+                if entry.dataset_id == dataset_id and entry.path.startswith("按格式/")
+            ]
+            assert format_entries
+            for entry in format_entries:
+                replica_bytes = (fake_nav.nav_root / entry.path / "数据集信息.json").read_bytes()
+                assert replica_bytes == canonical_bytes
+
+        rows = {row["name"]: row for row in case.client.get("/api/datasets").json()["items"]}
+        assert (rows["EgoProDemo"]["scene"], rows["EgoProDemo"]["tasks"]) == (
+            ["新实验室"],
+            ["拿取水杯", "保留任务"],
+        )
+        assert (rows["libero_10"]["scene"], rows["libero_10"]["tasks"]) == (
+            ["新实验室", "tabletop"],
+            ["拿取水杯"],
+        )
+        filters = case.client.get("/api/datasets/filters").json()
+        scenes = {item["value"]: item["count"] for item in filters["scenes"]}
+        tasks = {item["value"]: item["count"] for item in filters["tasks"]}
+        assert "旧实验室" not in scenes and scenes["新实验室"] == 2
+        assert "抓杯子" not in tasks and tasks["拿取水杯"] == 2
+
+
+def test_rename_classification_into_existing_tag_deduplicates_on_auto_apply(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """契约：auto_apply=True 重命名到同一数据集已有标签时自动去重合并，保留顺序且不重复计数。"""
+    label(
+        fake_nav,
+        "libero_10",
+        scene=["桌面实验", "tabletop", "kitchen"],
+        tasks=["整理桌面", "tidy", "pick_place"],
+    )
+    label(
+        fake_nav,
+        "EgoProDemo",
+        scene=["kitchen", "桌面实验"],
+        tasks=["pick_place", "整理桌面"],
+    )
+    with browser_case(tmp_path / "state", fake_nav) as case:
+        same_rejected = case.client.post(
+            "/api/navigation/classification/rename/preview",
+            json={
+                "kind": "scene",
+                "value": "桌面实验",
+                "target_value": "桌面实验",
+                "auto_apply": True,
+            },
+        )
+        assert same_rejected.status_code == 422
+
+        _run_auto_apply_rename(
+            case, fake_nav, kind="scene", value="桌面实验", target_value="tabletop"
+        )
+        _run_auto_apply_rename(case, fake_nav, kind="tasks", value="整理桌面", target_value="tidy")
+
+        libero_canonical = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+        libero_data = json.loads(libero_canonical.read_bytes())
+        assert libero_data["scene"] == ["tabletop", "kitchen"]
+        assert libero_data["tasks"] == ["tidy", "pick_place"]
+        assert (
+            fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/数据集信息.json"
+        ).read_bytes() == libero_canonical.read_bytes()
+
+        ego_canonical = fake_nav.nav_root / "按任务/EgoProDemo/数据集信息.json"
+        ego_data = json.loads(ego_canonical.read_bytes())
+        assert ego_data["scene"] == ["kitchen", "tabletop"]
+        assert ego_data["tasks"] == ["pick_place", "tidy"]
+        assert (
+            fake_nav.nav_root / "按格式/lerobot/3.0/EgoProDemo/数据集信息.json"
+        ).read_bytes() == ego_canonical.read_bytes()
+
+        rows = {row["name"]: row for row in case.client.get("/api/datasets").json()["items"]}
+        assert (rows["libero_10"]["scene"], rows["libero_10"]["tasks"]) == (
+            ["tabletop", "kitchen"],
+            ["tidy", "pick_place"],
+        )
+        assert (rows["EgoProDemo"]["scene"], rows["EgoProDemo"]["tasks"]) == (
+            ["kitchen", "tabletop"],
+            ["pick_place", "tidy"],
+        )
+        filters = case.client.get("/api/datasets/filters").json()
+        scenes = {item["value"]: item["count"] for item in filters["scenes"]}
+        tasks = {item["value"]: item["count"] for item in filters["tasks"]}
+        assert "桌面实验" not in scenes and scenes["tabletop"] == 2
+        assert "整理桌面" not in tasks and tasks["tidy"] == 2

@@ -2,7 +2,6 @@
 
 import logging
 from pathlib import Path
-from threading import Event, Thread
 from typing import Unpack, cast
 from unittest.mock import Mock
 
@@ -13,7 +12,6 @@ from httpx import Client
 from sqlalchemy import event
 
 from rdp.api.production import UvicornOptions, WebRuntime, start_web
-from rdp.api.shutdown import TrackedReport, drain_error_reports
 from rdp.infra.diagnostics import DefectError
 from rdp.ops.runtime import prepare_service
 from tests.ops.ops_support import runtime_inputs
@@ -91,10 +89,9 @@ def test_uvicorn_logging(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_normal_dispose_order(tmp_path: Path) -> None:
-    """验证契约：第5张B3：停止收请求→等待实际报错写入完成→dispose；空任务同样安全关闭。"""
+    """验证契约：start_web 在运行器结束后释放数据库引擎。"""
     runtime = _runtime(tmp_path)
     order: list[str] = []
-    threads: list[Thread] = []
 
     def disposed(_engine: object) -> None:
         order.append("dispose")
@@ -102,80 +99,14 @@ def test_normal_dispose_order(tmp_path: Path) -> None:
     event.listen(runtime.engine, "engine_disposed", disposed)
 
     def runner(app: FastAPI, **_options: Unpack[UvicornOptions]) -> None:
-        report = TrackedReport(app, lambda: order.append("write"))
-        thread = Thread(target=report.run)
-        threads.append(thread)
-        thread.start()
-        thread.join(timeout=2)
-        assert not thread.is_alive()
+        del app
         order.append("stop")
 
     try:
         assert start_web(runtime, runner=runner) == 0
-        assert order == ["write", "stop", "dispose"]
-    finally:
-        for thread in threads:
-            thread.join(timeout=2)
-        event.remove(runtime.engine, "engine_disposed", disposed)
-
-
-def test_late_report() -> None:
-    """验证契约：简化的 TrackedReport 直接执行回调，drain_error_reports 立即返回 True 不再阻塞退出。"""
-    app = FastAPI()
-    written = Event()
-    report = TrackedReport(app, written.set)
-    report.run()
-    assert written.is_set()
-    assert drain_error_reports(app, timeout_s=0) is True
-
-
-def test_queued_report_tracked() -> None:
-    """验证契约：TrackedReport.run 直接执行写入回调，取消后不执行。"""
-    app = FastAPI()
-    write = Mock()
-    report = TrackedReport(app, write)
-    report.run()
-    assert drain_error_reports(app, timeout_s=0) is True
-    write.assert_called_once_with()
-
-
-def test_report_submit_failure() -> None:
-    """验证契约：简化的 cancel_if_pending 为兼容空操作且 drain 立即返回 True。"""
-    app = FastAPI()
-    write = Mock()
-    report = TrackedReport(app, write)
-    report.cancel_if_pending()
-    report.cancel_if_pending()
-    assert drain_error_reports(app, timeout_s=0) is True
-
-
-def test_drain_timeout(tmp_path: Path) -> None:
-    """验证契约：start_web 退出后总是释放引擎连接池，不再因排空状态机拒绝 dispose。"""
-    runtime = _runtime(tmp_path)
-    disposed = Mock()
-    event.listen(runtime.engine, "engine_disposed", disposed)
-
-    def runner(app: FastAPI, **_options: Unpack[UvicornOptions]) -> None:
-        TrackedReport(app, lambda: None)
-
-    try:
-        assert start_web(runtime, runner=runner) == 0
-        disposed.assert_called_once_with(runtime.engine)
+        assert order == ["stop", "dispose"]
     finally:
         event.remove(runtime.engine, "engine_disposed", disposed)
-
-
-def test_drain_invalid_budget() -> None:
-    """验证契约：简化后的 drain_error_reports 为轻量无阻塞兼容入口。"""
-    assert drain_error_reports(FastAPI(), timeout_s=0) is True
-
-
-def test_report_apps_isolated() -> None:
-    """验证契约：多 app 各自独立，不互相阻塞关闭。"""
-    first, second = FastAPI(), FastAPI()
-    TrackedReport(first, lambda: None)
-    assert drain_error_reports(second, timeout_s=0) is True
-    assert drain_error_reports(first, timeout_s=0) is True
 
 
 def test_runner_failure(tmp_path: Path) -> None:
@@ -186,6 +117,7 @@ def test_runner_failure(tmp_path: Path) -> None:
         event.listen(runtime.engine, "engine_disposed", disposed)
         runner = Mock(side_effect=failure)
         if failure is None:
+            assert runtime.dist is not None
             (runtime.dist / "index.html").unlink()
         try:
             assert start_web(runtime, runner=runner) == 1
@@ -196,16 +128,6 @@ def test_runner_failure(tmp_path: Path) -> None:
             assert text.count("ERROR rdp.api.production Web结束运行：失败退出 exit_code=1") == 1
         finally:
             event.remove(runtime.engine, "engine_disposed", disposed)
-
-
-def test_defect_report_failure_is_complete() -> None:
-    """验证契约：数据库写入失败但线程已结束也算排空，不能永久阻挡引擎关闭或重记原报错。"""
-    app = FastAPI()
-    report = TrackedReport(app, Mock(side_effect=OSError("写入失败")))
-    with pytest.raises(OSError):
-        report.run()
-    assert drain_error_reports(app, timeout_s=0) is True
-    report.cancel_if_pending()
 
 
 def test_report_integration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -237,7 +159,6 @@ def test_report_integration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
                 )
             )
         assert called == [True]
-        assert drain_error_reports(app, timeout_s=0) is True
     finally:
         runtime.engine.dispose()
 

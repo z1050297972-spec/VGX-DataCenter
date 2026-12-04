@@ -1,6 +1,6 @@
 // 直接通过同步接口展示下载暂存目录；占用状态由后端实时计算，删除前仍重新核对占用。
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import { Alert, Button, Modal, Table, Typography } from "antd";
+import { Alert, Button, Modal, Space, Table, Typography } from "antd";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
@@ -8,6 +8,7 @@ import { listStagingLive, submitStagingDelete, type DownloadStaging } from "../a
 import { JOB_GC_TIME_MS, JOB_STALE_TIME_MS } from "../api/jobs";
 import { toFailureView, type RequestFailureView } from "../api/problems";
 import { DiagnosticCard } from "../DiagnosticCard";
+import { exactBytes, formatBytes } from "../datasets/formatBytes";
 import { formatDateTime } from "../time";
 
 /**
@@ -57,13 +58,20 @@ export function Staging(): ReactElement {
 
 type StagingRow = DownloadStaging["items"][number];
 
+function stagingRowKey(row: StagingRow): string {
+  return JSON.stringify([row.storage_root, row.repo_type, row.repo_id, row.commit_prefix]);
+}
+
 function StagingTable({ data }: { data: DownloadStaging }): ReactElement {
   const identity = useCurrentAccount();
   const client = useAccountClient();
   const [selected, setSelected] = useState<StagingRow | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [submittingKey, setSubmittingKey] = useState<string | null>(null);
   const [failure, setFailure] = useState<RequestFailureView | null>(null);
-  const [submitted, setSubmitted] = useState<string | null>(null);
+  // 按暂存行主键独立记录已提交的清理作业，避免单行提交清理后锁死整张表其它目录的删除入口。
+  const [submittedByKey, setSubmittedByKey] = useState<Record<string, string>>({});
+  const [latestSubmitted, setLatestSubmitted] = useState<string | null>(null);
+  const busy = submittingKey !== null;
   const active = useRef<AbortController | null>(null);
   useEffect(
     () => () => {
@@ -73,9 +81,10 @@ function StagingTable({ data }: { data: DownloadStaging }): ReactElement {
   );
   async function confirm(): Promise<void> {
     if (!selected || active.current) return;
+    const targetKey = stagingRowKey(selected);
     const controller = new AbortController();
     active.current = controller;
-    setBusy(true);
+    setSubmittingKey(targetKey);
     setFailure(null);
     try {
       const job = await submitStagingDelete(
@@ -89,7 +98,8 @@ function StagingTable({ data }: { data: DownloadStaging }): ReactElement {
         controller.signal,
       );
       if (!controller.signal.aborted) {
-        setSubmitted(job.job_id);
+        setSubmittedByKey((previous) => ({ ...previous, [targetKey]: job.job_id }));
+        setLatestSubmitted(job.job_id);
         setSelected(null);
       }
     } catch (error) {
@@ -99,28 +109,26 @@ function StagingTable({ data }: { data: DownloadStaging }): ReactElement {
       }
     } finally {
       active.current = null;
-      if (!controller.signal.aborted) setBusy(false);
+      if (!controller.signal.aborted) setSubmittingKey(null);
     }
   }
   return (
     <div>
       <div>生成时间：{formatDateTime(data.created_at)}</div>
       {failure && <DiagnosticCard failure={failure} />}
-      {submitted && (
+      {latestSubmitted && (
         <Alert
           type="info"
           title="已提交清理作业，目录是否删除以作业结果为准。"
           description={
-            <Link to="/jobs/$jobId" params={{ jobId: submitted }}>
-              查看清理作业 #{submitted}
+            <Link to="/jobs/$jobId" params={{ jobId: latestSubmitted }}>
+              查看清理作业 #{latestSubmitted}
             </Link>
           }
         />
       )}
       <Table<StagingRow>
-        rowKey={(row) =>
-          JSON.stringify([row.storage_root, row.repo_type, row.repo_id, row.commit_prefix])
-        }
+        rowKey={stagingRowKey}
         pagination={false}
         scroll={{ x: "max-content" }}
         dataSource={data.items}
@@ -133,7 +141,11 @@ function StagingTable({ data }: { data: DownloadStaging }): ReactElement {
           },
           { title: "仓库", dataIndex: "repo_id" },
           { title: "commit", dataIndex: "commit_prefix" },
-          { title: "大小（B）", dataIndex: "size_bytes" },
+          {
+            title: "大小",
+            dataIndex: "size_bytes",
+            render: (value: number) => <span title={exactBytes(value)}>{formatBytes(value)}</span>,
+          },
           {
             title: "修改时间",
             dataIndex: "modified_at",
@@ -142,19 +154,30 @@ function StagingTable({ data }: { data: DownloadStaging }): ReactElement {
           { title: "占用", render: (_, row) => (row.in_use ? "使用中" : "未使用") },
           {
             title: "操作",
-            render: (_, row) =>
-              identity.data?.role === "administrator" ? (
-                <Button
-                  aria-label={`删除 ${row.repo_id}`}
-                  disabled={row.in_use || busy || submitted !== null}
-                  danger
-                  onClick={() => {
-                    setSelected(row);
-                  }}
-                >
-                  删除
-                </Button>
-              ) : null,
+            render: (_, row) => {
+              const rowKey = stagingRowKey(row);
+              return (
+                <Space size="small" wrap>
+                  <Link to="/jobs" search={{ type_name: "download", q: row.repo_id }}>
+                    关联作业
+                  </Link>
+                  {identity.data?.role === "administrator" && (
+                    <Button
+                      aria-label={`删除 ${row.repo_id}`}
+                      disabled={
+                        row.in_use || submittingKey === rowKey || Boolean(submittedByKey[rowKey])
+                      }
+                      danger
+                      onClick={() => {
+                        setSelected(row);
+                      }}
+                    >
+                      删除
+                    </Button>
+                  )}
+                </Space>
+              );
+            },
           },
         ]}
       />

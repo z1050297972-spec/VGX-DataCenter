@@ -12,7 +12,6 @@ from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from sqlite3 import dbapi2
-from typing import cast
 
 from sqlalchemy import URL, Connection, Engine, create_engine, event
 from sqlalchemy.exc import SQLAlchemyError, StatementError
@@ -76,7 +75,6 @@ def create_database_engine(database: Path) -> Engine:
         engine = create_engine(
             URL.create("sqlite", database=str(database)),
             creator=lambda: _open_database(database),
-            execution_options={"rdp_managed": True},
         )
         wal_ready = [False]
 
@@ -113,6 +111,8 @@ def _initialize_connection(
                 if cursor.fetchone() != ("wal",):
                     raise sqlite3.OperationalError("无法启用 WAL")
                 wal_ready[0] = True
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA temp_store=MEMORY")
             cursor.execute("PRAGMA foreign_keys=ON")
         finally:
             cursor.close()
@@ -201,11 +201,7 @@ def session_scope_with_lock_timeout(
         指定值约束 BEGIN 的 SQLite 忙等待，配置在发出 BEGIN 前完成，不能在 Session 已开启后再改。
         不是整个连接初始化、文件 I/O 或业务 SQL 的硬实时期限；没有自动重试，也不读取业务墙钟。
     """
-    if (
-        not isinstance(cast(object, engine), Engine)
-        or engine.dialect.name != "sqlite"
-        or not engine.get_execution_options().get("rdp_managed")
-    ):
+    if engine.dialect.name != "sqlite":
         raise DefectError()
     timeout = _checked_lock_timeout(busy_timeout_ms)
     return _work_unit(engine.execution_options(rdp_lock_timeout_ms=timeout), False)

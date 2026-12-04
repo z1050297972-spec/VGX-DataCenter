@@ -2,9 +2,8 @@
 import { it, expect, vi } from "vitest";
 import { createAccountClient } from "./accounts";
 import { defaultFetch, type FetchImplementation } from "./client";
-import { getScheduling, submitGpuJob, submitNavigationJob } from "./scheduling";
+import { getScheduling } from "./scheduling";
 import { scheduling } from "../scheduling/testSupport";
-import { job } from "../jobs/testSupport";
 import { problemResponse } from "../accounts/testSupport";
 
 it("getScheduling 使用账号客户端的相对GET路径、生成类型和AbortSignal，单次十秒上限", async () => {
@@ -40,26 +39,6 @@ it("401、403、409、502走统一问题处理，不返回伪造空资源", asyn
   await expect(
     getScheduling({ client, payload: undefined, signal: new AbortController().signal }),
   ).rejects.toThrow();
-});
-
-it("GPU/写锁示例POST使用各自生成载荷，成功返回新记录，无操作者或命令路径", async () => {
-  const transport = vi
-    .fn<FetchImplementation>()
-    .mockImplementation(() => Promise.resolve(Response.json(job, { status: 201 })));
-  const client = createAccountClient({ fetchImpl: transport, onUnauthorized: vi.fn() });
-  const signal = new AbortController().signal;
-  expect(await submitGpuJob({ client, payload: { hold_s: 600 }, signal })).toEqual(job);
-  expect(
-    await submitNavigationJob({ client, payload: { expected_value: "", pause_s: 10 }, signal }),
-  ).toEqual(job);
-  expect(
-    transport.mock.calls.map(([request]) => [request.method, new URL(request.url).pathname]),
-  ).toEqual([
-    ["POST", "/api/jobs/example/gpu"],
-    ["POST", "/api/jobs/example/navigation"],
-  ]);
-  expect(await transport.mock.calls[0]?.[0].json()).toEqual({ hold_s: 600 });
-  expect(await transport.mock.calls[1]?.[0].json()).toEqual({ expected_value: "", pause_s: 10 });
 });
 
 it("请求超时/取消不重试，默认传输保持浏览器原生fetch的this调用语义", async () => {

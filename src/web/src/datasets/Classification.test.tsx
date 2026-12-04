@@ -1,9 +1,13 @@
 // 分类通过真实 Router、Query 与 HTTP 边界验证，期望编码独立取自工单词表。
-import { it, expect } from "vitest";
+import { beforeEach, it, expect } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { mountPage } from "../scheduling/pageTestSupport";
 import { datasetFetch, detail } from "./testSupport";
 import { originFetch } from "./originTestSupport";
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
 
 // 契约：场景单选、任务多选显示计数；URL 恢复任务数组，列表和树都按重复参数传任务交集。
 it("分类条件往返 URL 并同时传给列表与树", async () => {
@@ -45,25 +49,21 @@ it("分类条件往返 URL 并同时传给列表与树", async () => {
   }
 });
 
-// 契约：三种布局都可进入场景组；入口仍打开规范路径，虚拟路径只用于浏览分组。
-it.each(["A", "B", "C"] as const)("布局 %s 按场景分组浏览", async (layout) => {
-  const page = mountPage("/datasets", datasetFetch([], { layout, updated_at: null }));
+// 契约：A/B 双布局都可进入场景组；入口仍打开规范路径，虚拟路径只用于浏览分组。
+it.each(["A", "B"] as const)("布局 %s 按场景分组浏览", async (layout) => {
+  window.localStorage.setItem("rdp.datasetLayout", layout);
+  const page = mountPage("/datasets", datasetFetch());
   try {
     if (layout === "A") {
       fireEvent.click(await screen.findByRole("tab", { name: "按场景" }));
       const tree = screen.getByRole("complementary", { name: "视图树" });
       expect(await within(tree).findByText("桌面")).toBeTruthy();
       fireEvent.click(within(tree).getByText("libero_10"));
-    } else if (layout === "B") {
+    } else {
       fireEvent.click(await screen.findByRole("radio", { name: "按场景" }));
       const table = screen.getByRole("region", { name: "树形表格" });
       expect(await within(table).findByText("桌面")).toBeTruthy();
       fireEvent.click(within(table).getByRole("button", { name: "打开 libero_10" }));
-    } else {
-      const columns = await screen.findByRole("region", { name: "目录分栏" });
-      fireEvent.click(await within(columns).findByRole("button", { name: "进入 按场景" }));
-      fireEvent.click(await within(columns).findByRole("button", { name: "进入 桌面" }));
-      fireEvent.click(await within(columns).findByRole("button", { name: "打开 libero_10" }));
     }
     await waitFor(() => {
       expect(page.router.state.location.search).toMatchObject({

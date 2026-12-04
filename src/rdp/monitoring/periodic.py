@@ -1,7 +1,9 @@
-"""worker 私有周期监控，不提交作业；用单行序号承接手动请求。"""
+"""worker 私有周期监控，不提交作业；用单行序号承接手动镜像探测，用戳文件承接按需资源采集。"""
 
 import logging
+import stat
 from collections.abc import Callable
+from pathlib import Path
 from threading import Event
 
 from sqlalchemy import text
@@ -9,11 +11,11 @@ from sqlalchemy.engine import Engine
 
 from rdp.jobs.downloads.plan import HttpTransport
 from rdp.jobs.types import JobClock
-from rdp.monitoring.mirror import MIRROR_CHECK_INTERVAL_S, check_mirror
+from rdp.monitoring.mirror import check_mirror
 
 logger = logging.getLogger(__name__)
-# 按需响应手动检查请求，空载时每 5 秒检查一次序号，不再 7x24 后台自动探网和扫 GPU。
-MONITOR_POLL_INTERVAL_S = 5.0
+# 按需响应手动镜像检查与监控页资源唤醒；空闲仅做本地 stat 与单行查询，2 秒间隔确保开页快速出图。
+MONITOR_POLL_INTERVAL_S = 2.0
 
 
 class _StoppedError(Exception):
@@ -30,14 +32,16 @@ class MirrorMonitor:
         clock: JobClock,
         *,
         collect: Callable[[Callable[[], None]], None],
+        resource_request_path: Path | None = None,
     ) -> None:
-        """绑定周期线程依赖，初始化时不访问网络。
+        """绑定周期线程依赖，初始化时不访问网络或存储根。
 
         Args:
             engine: 已迁移数据库。
             transport: 无代理、不跟随跳转的镜像传输。
             clock: worker 的墙钟及单调时钟。
             collect: 资源采集回调，接收取消检查点。
+            resource_request_path: 可选的资源采集请求戳文件路径；为 None 时仅随镜像检查采集。
 
         Returns:
             无。
@@ -46,46 +50,59 @@ class MirrorMonitor:
             无。
 
         Side Effects:
-            仅保存依赖和空节拍，不创建线程。
+            仅保存依赖和空戳记，不创建线程。
 
         Time Semantics:
-            首次 tick 即检查，随后按单调时间计时。
+            仅按单行请求序号或请求戳文件的 (st_mtime_ns, st_ino) 变化触发，不与虚拟时钟比较文件时间。
         """
         self._engine = engine
         self._transport = transport
         self._clock = clock
         self._collect = collect
-        self._next: float | None = None
-        self._latest = 0.0
+        self._resource_request_path = resource_request_path
+        # 只对比内核 inode 与纳秒修改时间是否变化，避免与冻结测试时钟或 NTP 跳变比较产生误判。
+        self._last_resource_stamp: tuple[int, int] | None = None
+
+    def _read_resource_stamp(self) -> tuple[int, int] | None:
+        """读取按需资源请求戳的 (st_mtime_ns, st_ino)；缺失、软链接或不可读时返回 None。"""
+        if self._resource_request_path is None:
+            return None
+        try:
+            info = self._resource_request_path.stat(follow_symlinks=False)
+        except OSError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        return (info.st_mtime_ns, info.st_ino)
 
     def tick(self, stop: Event) -> bool:
-        """到期或收到手动请求时执行一次检查。
+        """收到手动镜像检查请求或资源唤醒信号时执行对应检查。
 
         Args:
             stop: worker 的停止事件，等待时用于中止。
 
         Returns:
-            本轮检查过返回 True，否则返回 False。
+            本轮执行过镜像检查或资源采集返回 True，否则返回 False。
 
         Raises:
             SQLAlchemyError: 数据库读取或更新失败。
             Exception: 停止检查或资源采集失败。
 
         Side Effects:
-            只访问镜像和 worker 资源，覆盖状态表，不创建作业。
+            有镜像请求时探测镜像并采集资源；仅有资源唤醒信号时只采集资源，绝不联网探测镜像。
 
         Time Semantics:
-            周期为 MIRROR_CHECK_INTERVAL_S；检查期间到达的新请求留待下一轮。
+            检查期间到达的新序号或新文件戳留待下一轮观察。
         """
-        now = max(self._latest, self._clock.monotonic())
-        self._latest = now
         with self._engine.connect() as connection:
             row = connection.execute(
                 text("SELECT requested_seq, completed_seq FROM monitoring_mirror WHERE id=1")
             ).first()
         requested = row.requested_seq if row else 0
         pending = row is not None and requested > row.completed_seq
-        if not pending:
+        stamp = self._read_resource_stamp()
+        need_resource = stamp is not None and stamp != self._last_resource_stamp
+        if not pending and not need_resource:
             return False
 
         def checkpoint() -> None:
@@ -96,18 +113,20 @@ class MirrorMonitor:
             if stop.wait(seconds):
                 raise _StoppedError()
 
-        checkpoint()
-        check_mirror(self._engine, self._transport, now=self._clock.now(), sleep=wait)
-        with self._engine.begin() as connection:
-            connection.execute(
-                text(
-                    "UPDATE monitoring_mirror SET completed_seq = max(completed_seq, :seq) WHERE id=1"
-                ),
-                {"seq": requested},
-            )
-        self._next = now + MIRROR_CHECK_INTERVAL_S
+        if pending:
+            checkpoint()
+            check_mirror(self._engine, self._transport, now=self._clock.now(), sleep=wait)
+            with self._engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "UPDATE monitoring_mirror SET completed_seq = max(completed_seq, :seq) WHERE id=1"
+                    ),
+                    {"seq": requested},
+                )
         checkpoint()
         self._collect(checkpoint)
+        if stamp is not None:
+            self._last_resource_stamp = stamp
         return True
 
     def run(self, stop: Event) -> None:

@@ -1,7 +1,7 @@
-// 原文件查看器（M1.5-01）：目录与预览分栏，复用Query取消、统一诊断、时间/大小和JSON Worker。
-import { useState, type ReactElement } from "react";
+// 原文件查看器（M1.5-01）：自动选中首条有效链接，目录短缓存配合面包屑跳回祖先目录，右侧只读预览。
+import { useRef, useState, type ReactElement } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Button, Select, Slider } from "antd";
+import { Breadcrumb, Button, Flex, Select, Slider } from "antd";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import {
   listFiles,
@@ -22,11 +22,27 @@ import { formatDateTime } from "../time";
 import { formatBytes } from "./formatBytes";
 import { ParquetPreview } from "./ParquetPreview";
 import { JsonViewer } from "./JsonViewer";
-import type { FileViewerProps } from "./FileViewerEntry";
 import "./fileViewer.css";
 
-// 离开立即释放目录/大文本；禁用后台刷新，避免媒体播放时反复加载目录。
-const options = {
+export interface FileViewerProps {
+  /** 已知永久编号。 */ datasetId: string | null;
+  /** 当前规范登记链接名，不是文件系统路径。 */ linkNames: string[];
+}
+
+/** 目录列表保留 15 秒新鲜度与 60 秒内存回收，消除点上一级或面包屑返回时的重复白屏转圈；手动刷新仍立即重取。 */
+const DIRECTORY_STALE_TIME_MS = 15_000;
+const DIRECTORY_GC_TIME_MS = 60_000;
+
+const directoryOptions = {
+  retry: false,
+  staleTime: DIRECTORY_STALE_TIME_MS,
+  gcTime: DIRECTORY_GC_TIME_MS,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+} as const;
+
+// 大文本与流媒体探针离开即释放，避免长期占用内存。
+const fileOptions = {
   retry: false,
   staleTime: 0,
   gcTime: 0,
@@ -35,28 +51,28 @@ const options = {
 } as const;
 
 /**
- * 在已登记链接目标内逐级浏览并预览文件。
- * @param props - 数据集永久编号与登记链接名。
- * @returns 链接选择、目录列表、分页与右侧只读预览。
- * @throws 无；请求失败展示五段诊断。
- * @sideEffects 仅GET目录和文件；切换链接、目录或关闭时取消旧请求，不修改URL或存储。
- * @timeSemantics 每次选择读取现场目录；不轮询，mtime只作展示，时刻显示浏览器本地时区。
+ * 在已登记链接目标内逐级浏览并预览文件；存在登记链接时默认选中第一条立即加载根目录。
  */
 export function FileViewer(props: FileViewerProps & { datasetId: string }): ReactElement {
-  const [linkName, setLinkName] = useState("");
+  const uniqueLinks = [...new Set(props.linkNames)];
+  const [selectedLink, setSelectedLink] = useState<string>(() => uniqueLinks[0] ?? "");
+  const linkName =
+    selectedLink && uniqueLinks.includes(selectedLink) ? selectedLink : (uniqueLinks[0] ?? "");
   const [path, setPath] = useState("");
+  const activePath = selectedLink === linkName ? path : "";
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<FileItem | null>(null);
   const client = useAccountClient();
   const identity = useCurrentAccount();
-  const location = { datasetId: props.datasetId, linkName, path };
+  const location = { datasetId: props.datasetId, linkName, path: activePath };
   const query = useQuery({
-    ...options,
+    ...directoryOptions,
     enabled: !!linkName,
     queryKey: ["datasets", identity.data?.account_id, "files", location, offset],
     queryFn: ({ signal }) => listFiles({ client, payload: { ...location, offset }, signal }),
   });
   function go(next: string): void {
+    setSelectedLink(linkName);
     setPath(next);
     setOffset(0);
     setSelected(null);
@@ -70,36 +86,52 @@ export function FileViewer(props: FileViewerProps & { datasetId: string }): Reac
         placeholder="请选择链接"
         value={linkName || undefined}
         className="file-viewer-select-full"
-        options={[...new Set(props.linkNames)].map((name) => ({ value: name, label: name }))}
+        options={uniqueLinks.map((name) => ({ value: name, label: name }))}
         onChange={(name: string) => {
-          setLinkName(name);
-          go("");
+          setSelectedLink(name);
+          setPath("");
+          setOffset(0);
+          setSelected(null);
         }}
       />
-      {!props.linkNames.length && <p>没有已登记链接，请重新扫描后查看。</p>}
+      {!uniqueLinks.length && <p>没有已登记链接，请重新扫描后查看。</p>}
       {linkName && (
         <>
-          <p className="file-viewer-path" title={path || "/"}>
-            当前位置：{path || "/"}
-          </p>
-          <Button
-            aria-label="原文件上一级"
-            disabled={!path}
-            onClick={() => {
-              go(path.split("/").slice(0, -1).join("/"));
-            }}
+          <Flex
+            justify="space-between"
+            align="center"
+            gap="small"
+            wrap
+            className="file-viewer-toolbar"
           >
-            上一级
-          </Button>
-          <Button
-            aria-label="刷新原文件目录"
-            onClick={() => {
-              void query.refetch();
-            }}
-          >
-            刷新
-          </Button>
-          {query.isFetching && <p role="status">正在读取目录</p>}
+            <Flex align="center" gap="small" wrap className="file-viewer-breadcrumb">
+              <span>当前位置：</span>
+              <Breadcrumb
+                aria-label="原文件路径导航"
+                items={buildBreadcrumbItems(activePath, go)}
+              />
+            </Flex>
+            <Flex gap="small">
+              <Button
+                aria-label="原文件上一级"
+                disabled={!activePath}
+                onClick={() => {
+                  go(activePath.split("/").slice(0, -1).join("/"));
+                }}
+              >
+                上一级
+              </Button>
+              <Button
+                aria-label="刷新原文件目录"
+                onClick={() => {
+                  void query.refetch();
+                }}
+              >
+                刷新
+              </Button>
+            </Flex>
+          </Flex>
+          {query.isFetching && !query.data && <p role="status">正在读取目录</p>}
           {query.error && <DiagnosticCard failure={toFailureView(query.error)} />}
           <div className="file-viewer-columns">
             <div className="file-viewer-directory" aria-label="原文件目录">
@@ -109,7 +141,8 @@ export function FileViewer(props: FileViewerProps & { datasetId: string }): Reac
                 offset={offset}
                 onPage={setOffset}
                 onOpen={(item) => {
-                  if (item.kind === "directory") go([path, item.name].filter(Boolean).join("/"));
+                  if (item.kind === "directory")
+                    go([activePath, item.name].filter(Boolean).join("/"));
                   else setSelected(item);
                 }}
               />
@@ -117,8 +150,11 @@ export function FileViewer(props: FileViewerProps & { datasetId: string }): Reac
             <div className="file-viewer-preview" aria-label="原文件预览">
               {selected ? (
                 <Preview
-                  key={`${linkName}/${path}/${selected.name}`}
-                  location={{ ...location, path: [path, selected.name].filter(Boolean).join("/") }}
+                  key={`${linkName}/${activePath}/${selected.name}`}
+                  location={{
+                    ...location,
+                    path: [activePath, selected.name].filter(Boolean).join("/"),
+                  }}
                   name={selected.name}
                 />
               ) : (
@@ -130,6 +166,49 @@ export function FileViewer(props: FileViewerProps & { datasetId: string }): Reac
       )}
     </section>
   );
+}
+
+function buildBreadcrumbItems(path: string, go: (next: string) => void) {
+  const segments = path ? path.split("/") : [];
+  const rootItem = !segments.length
+    ? { key: "__root__", title: "根目录 /" }
+    : {
+        key: "__root__",
+        title: (
+          <Button
+            type="link"
+            size="small"
+            className="file-viewer-crumb"
+            onClick={() => {
+              go("");
+            }}
+          >
+            根目录 /
+          </Button>
+        ),
+      };
+  return [
+    rootItem,
+    ...segments.map((segment, index) => {
+      const target = segments.slice(0, index + 1).join("/");
+      if (index === segments.length - 1) return { key: target, title: segment };
+      return {
+        key: target,
+        title: (
+          <Button
+            type="link"
+            size="small"
+            className="file-viewer-crumb"
+            onClick={() => {
+              go(target);
+            }}
+          >
+            {segment}
+          </Button>
+        ),
+      };
+    }),
+  ];
 }
 
 function Directory(props: {
@@ -211,7 +290,7 @@ function Preview({ location, name }: { location: FileLocation; name: string }): 
   const client = useAccountClient();
   const identity = useCurrentAccount();
   const query = useQuery({
-    ...options,
+    ...fileOptions,
     enabled: text,
     queryKey: ["datasets", identity.data?.account_id, "file-text", location],
     queryFn: ({ signal }) => readFileText({ client, payload: location, signal }),
@@ -228,7 +307,7 @@ function Preview({ location, name }: { location: FileLocation; name: string }): 
       )}
       {text && query.isPending && <p role="status">正在读取文件</p>}
       {query.error && <DiagnosticCard failure={toFailureView(query.error)} />}
-      {query.data !== undefined && <TextContent kind={kind} content={query.data} />}
+      {query.data !== undefined && <TextContent kind={kind} name={name} content={query.data} />}
       {kind === "parquet" && <ParquetPreview location={location} />}
       {kind === "other" && <p>此格式不支持在线预览，请下载工具查看。</p>}
     </>
@@ -249,7 +328,7 @@ function MediaPreview({
   const client = useAccountClient();
   const identity = useCurrentAccount();
   const diagnostic = useQuery({
-    ...options,
+    ...fileOptions,
     enabled: failed,
     queryKey: ["datasets", identity.data?.account_id, "file-media-error", location],
     queryFn: ({ signal }) => probeFile({ client, payload: location, signal }),
@@ -272,13 +351,14 @@ function MediaPreview({
 }
 
 function VideoPreview({ location }: { location: FileLocation }): ReactElement {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const [nativeFailed, setNativeFailed] = useState(false);
   const [failedSource, setFailedSource] = useState("");
   const [startS, setStartS] = useState(0);
   const client = useAccountClient();
   const identity = useCurrentAccount();
   const info = useQuery({
-    ...options,
+    ...fileOptions,
     queryKey: ["datasets", identity.data?.account_id, "video-info", location],
     queryFn: ({ signal }) => readVideoInfo({ client, payload: location, signal }),
   });
@@ -287,7 +367,7 @@ function VideoPreview({ location }: { location: FileLocation }): ReactElement {
   const transcoded = nativeFailed || unsupported;
   const source = transcoded ? videoUrl({ ...location, startS }) : fileUrl(location);
   const diagnostic = useQuery({
-    ...options,
+    ...fileOptions,
     enabled: failedSource === source,
     queryKey: ["datasets", identity.data?.account_id, "video-error", source],
     queryFn: ({ signal }) => probeVideo({ client, payload: { ...location, startS }, signal }),
@@ -295,13 +375,17 @@ function VideoPreview({ location }: { location: FileLocation }): ReactElement {
   const durationS = info.data?.duration_s ?? 0;
   function seek(value: number): void {
     setStartS(value);
-    setNativeFailed(true);
+    // 原文件健康播放时直接复用后端 HTTP 206 Range 秒拖，仅转码态才按段重载转码流。
+    if (!transcoded && videoRef.current) {
+      videoRef.current.currentTime = value;
+    }
   }
   return (
     <>
       <VideoStatus info={info.data} infoError={info.error} error={diagnostic.error} />
       <p>{transcoded ? "转码播放 · H.264 · 每段60秒" : "原文件播放"}</p>
       <video
+        ref={videoRef}
         key={source}
         aria-label="原文件视频"
         src={source}
@@ -393,9 +477,23 @@ function VideoStatus({
   );
 }
 
-function TextContent({ kind, content }: { kind: PreviewKind; content: string }): ReactElement {
+function TextContent({
+  kind,
+  name,
+  content,
+}: {
+  kind: PreviewKind;
+  name: string;
+  content: string;
+}): ReactElement {
+  const isJsonl = /\.jsonl$/i.test(name);
   return kind === "json" ? (
-    <JsonViewer content={content} label="原文件 JSON" format />
+    <JsonViewer
+      content={content}
+      label="原文件 JSON"
+      format
+      {...(isJsonl ? { jsonl: true } : {})}
+    />
   ) : (
     <pre className="file-viewer-text">{content}</pre>
   );

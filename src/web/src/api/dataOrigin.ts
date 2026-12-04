@@ -1,7 +1,7 @@
 // 导航预览报告与通用确认的 HTTP 边界；来源编辑使用普通字段接口。
 import type { components } from "./schema";
 import type { AccountCall } from "./accounts";
-import { boundedRequest } from "./_request";
+import { requestData } from "./_request";
 import { JOB_REQUEST_TIMEOUT_MS, type Job } from "./jobs";
 
 /** 服务端生成的同一份计划报告；页面不重新计算旧值或改动文件。 */
@@ -15,33 +15,31 @@ export type NavigationPreview = components["schemas"]["NavigationPreviewResponse
  * @sideEffects 一次 GET，只读状态目录；不获取计划中的文件正文。
  * @timeSemantics 最多 JOB_REQUEST_TIMEOUT_MS，无重试；报告不会在页面上重新计算。
  */
-export function getNavigationPreview(input: AccountCall<string>): Promise<NavigationPreview> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.GET("/api/navigation/previews/{job_id}", {
+export async function getNavigationPreview(input: AccountCall<string>): Promise<NavigationPreview> {
+  const data = await requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/navigation/previews/{job_id}", {
       params: { path: { job_id: input.payload } },
       signal,
-    });
-    if (!response.data) throw new Error("预览报告不可用");
-    const data = response.data;
-    return {
-      ...data,
-      report: {
-        ...data.report,
-        // openapi-fetch 把嵌套元组拓宽成数组；按生成契约恢复二元组，不用断言掩盖长度错误。
-        notices: data.report.notices.map((notice) => ({
-          ...notice,
-          objects: notice.objects.map<
-            NavigationPreview["report"]["notices"][number]["objects"][number]
-          >((object) => {
-            const [key, value] = object;
-            if (object.length !== 2 || key === undefined || value === undefined)
-              throw new Error("预览提示对象不符合二元组契约");
-            return [key, value];
-          }),
-        })),
-      },
-    };
-  });
+    }),
+  );
+  return {
+    ...data,
+    report: {
+      ...data.report,
+      // openapi-fetch 把嵌套元组拓宽成数组；按生成契约恢复二元组，不用断言掩盖长度错误。
+      notices: data.report.notices.map((notice) => ({
+        ...notice,
+        objects: notice.objects.map<
+          NavigationPreview["report"]["notices"][number]["objects"][number]
+        >((object) => {
+          const [key, value] = object;
+          if (object.length !== 2 || key === undefined || value === undefined)
+            throw new Error("预览提示对象不符合二元组契约");
+          return [key, value];
+        }),
+      })),
+    },
+  };
 }
 
 /**
@@ -57,12 +55,10 @@ export function applyNavigationPreview(input: AccountCall<string>): Promise<Job>
   // 后端通用参数是 JSON 整数；超过安全范围就拒绝，避免把另一份预览的编号提交出去。
   if (!/^[1-9][0-9]*$/.test(input.payload) || !Number.isSafeInteger(identifier))
     return Promise.reject(new Error("预览编号超出浏览器安全整数范围，请联系管理员处理。"));
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.POST("/api/jobs", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/jobs", {
       body: { type_name: "nav_write_apply", parameters: { preview_job_id: identifier } },
       signal,
-    });
-    if (!response.data) throw new Error("确认写入未返回作业");
-    return response.data;
-  });
+    }),
+  );
 }

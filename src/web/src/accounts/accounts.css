@@ -1,4 +1,4 @@
-/* 账号菜单与主内容沿用原有间距，不改变导航交互。 */
+/* 账号顶栏与主内容沿用「暖色有机」原有布局，左侧字标可点击返回首页，底部导航由 shell.css 的胶囊停靠栏呈现。 */
 .accounts-menu-row {
   display: flex;
   justify-content: flex-end;
@@ -6,6 +6,20 @@
   align-items: center;
   flex-wrap: wrap;
 }
+
+.accounts-brand {
+  flex: 0 0 auto;
+  margin-right: auto;
+  font: 600 var(--rdp-font-brand) / 1 var(--rdp-mono);
+  letter-spacing: var(--rdp-tracking-brand);
+  color: var(--rdp-text);
+  text-decoration: none;
+  transition: color var(--rdp-transition);
+}
+.accounts-brand:hover {
+  color: var(--rdp-accent);
+}
+
 .accounts-main {
   margin-top: var(--rdp-space-5);
 }
@@ -17,10 +31,12 @@
   gap: var(--rdp-space-5);
   min-width: 0;
 }
+
 .accounts-password {
   width: 100%;
   max-width: 720px;
 }
+
 /* token 的请求错误与表单卡并列，避免诊断卡嵌套。 */
 .accounts-token {
   display: grid;

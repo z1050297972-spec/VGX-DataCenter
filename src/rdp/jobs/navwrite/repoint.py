@@ -4,18 +4,23 @@
 前缀替换是本票的业务规则，标准库 re 负责匹配；不读取来源文件正文或改 source_id。
 """
 
+import re
+from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
 from typing import cast
 
+from rdp.infra.config import StorageRootConfig
+from rdp.infra.diagnostics import DefectError, InputError
+from rdp.jobs.datasets._storage_paths import inspect_path, locate_path
 from rdp.jobs.datasets.catalog import REQUIRED_DOCUMENTS
 from rdp.jobs.datasets.reading import discover_entries
 from rdp.jobs.datasets.rescan import RescanDependencies
-from rdp.jobs.datasets.types import EntrySnapshot, JsonObject, View
+from rdp.jobs.datasets.types import EntrySnapshot, JsonObject, JsonValue, View
 from rdp.jobs.navwrite import _create_plan as plans
 from rdp.jobs.navwrite import _create_read as reads
-from rdp.jobs.navwrite._repoint_targets import check_targets
-from rdp.jobs.navwrite._repoint_text import Replacements
-from rdp.jobs.navwrite.errors import nav_input_error
+from rdp.jobs.navwrite.errors import nav_external_error, nav_input_error
 from rdp.jobs.navwrite.jobs import PreviewBuild
 from rdp.jobs.navwrite.jsonio import (
     dump_navigation_json,
@@ -26,15 +31,23 @@ from rdp.jobs.navwrite.models import (
     CheckNote,
     CheckScope,
     FieldChangeCount,
+    ListedChange,
     NavOperation,
     NavWritePlan,
     PlanReport,
     PreviewNotice,
     SetLinkStep,
 )
+from rdp.jobs.navwrite.policy import PREVIEW_LISTED_CHANGE_LIMIT, REPOINT_LISTED_CHANGE_LIMIT
 from rdp.jobs.navwrite.preview_state import capture_preview_state, verify_preview_state
 from rdp.jobs.navwrite.replica import generate_format_entry
 from rdp.jobs.navwrite.repoint_models import RepointParameters
+
+_TARGET_RULE = "NAV_REPOINT_TARGET"
+# 正文结束字符直接来自 L17；普通字符串只认斜杠或串尾。
+_PROSE_END = r"[\s`\"')\]>，。；：）」]"
+# 片段两边各保留 40 个字符，避免一处替换带出整篇 Markdown。
+_CONTEXT_CHARS = 40
 
 
 def build_repoint_preview(
@@ -222,3 +235,188 @@ class _Planning:
             ),
             notices=notices,
         )
+
+
+class Replacements:
+    """一次预览内的替换累积器；不跨请求共享状态。"""
+
+    def __init__(self, old: str, new: str, checkpoint: Callable[[], None]) -> None:
+        """保存显式前缀、检查点和有界逐处样例。"""
+        self.old = old
+        self.new = new
+        self.checkpoint = checkpoint
+        self.path_pattern = re.compile(re.escape(old) + r"(?=/|$)")
+        self.prose_pattern = re.compile(re.escape(old) + r"(?=/|$|" + _PROSE_END + ")")
+        self.counts: Counter[tuple[str, str]] = Counter()
+        self.listed: list[ListedChange] = []
+        self.listed_total = 0
+        self.complete: list[ListedChange] = []
+        self.paths: dict[str, str] = {}
+
+    def transform(
+        self, value: JsonValue, file: str, path: str = "", *, record: bool = True
+    ) -> JsonValue:
+        """遍历所有字符串值但跳过 original_path 子树，保持键顺序和未知值。"""
+        self.checkpoint()
+        if isinstance(value, dict):
+            return {
+                key: item
+                if key == "original_path"
+                else self.transform(item, file, f"{path}.{key}" if path else key, record=record)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [
+                self.transform(item, file, f"{path}[{index}]", record=record)
+                for index, item in enumerate(value)
+            ]
+        if not isinstance(value, str):
+            return value
+        return self._string(value, file, path, record=record)
+
+    def _string(self, value: str, file: str, path: str, *, record: bool) -> str:
+        """同一份匹配同时驱动替换、数量、路径检查与逐处报告。"""
+        group = re.sub(r"\[\d+\]", "[]", path)
+        # notes 在真实文档里是字符串数组；下标不能让正文边界和逐处报告失效。
+        prose = any(
+            field.endswith("markdown") or field == "notes"
+            for field in group.replace("[]", "").split(".")
+        )
+        matcher = self.prose_pattern if prose else self.path_pattern
+        updated, count = matcher.subn(lambda _match: self.new, value)
+        if count and record:
+            self.counts[file, group] += count
+            for match in matcher.finditer(value):
+                old = self._path(value, match, prose=prose)
+                self.paths[old] = self.new + old[len(self.old) :]
+                if prose:
+                    self._list(value, match, file, path)
+        return updated
+
+    def _path(self, value: str, match: re.Match[str], *, prose: bool) -> str:
+        """定位被替换的完整路径；带引号或尖括号的 Markdown 路径可包含空格。"""
+        end = len(value)
+        if prose:
+            opening = value[match.start() - 1 : match.start()] if match.start() else ""
+            closing = {"`": "`", "<": ">", "'": "'", '"': '"'}.get(opening)
+            if closing is not None:
+                found = value.find(closing, match.end())
+                end = found if found >= 0 else len(value)
+            else:
+                tail = re.search(_PROSE_END, value[match.end() :])
+                if tail is not None:
+                    end = match.end() + tail.start()
+        return value[match.start() : end]
+
+    def _list(self, value: str, match: re.Match[str], file: str, path: str) -> None:
+        """完整差异有明确预算；通用样例字段保持500条，超过完整预算则拒绝预览。"""
+        self.listed_total += 1
+        if self.listed_total > REPOINT_LISTED_CHANGE_LIMIT:
+            raise nav_input_error(
+                "NAV_REPOINT_REPORT",
+                "完整正文差异超过预览预算，请缩小替换前缀范围",
+                objects=(("limit", str(REPOINT_LISTED_CHANGE_LIMIT)),),
+            )
+        start = max(0, match.start() - _CONTEXT_CHARS)
+        end = min(len(value), match.end() + _CONTEXT_CHARS)
+        item = ListedChange(
+            file=file,
+            json_path=path,
+            before=value[start:end],
+            after=value[start : match.start()] + self.new + value[match.end() : end],
+        )
+        self.complete.append(item)
+        if len(self.listed) < PREVIEW_LISTED_CHANGE_LIMIT:
+            self.listed.append(item)
+
+
+def check_targets(
+    deps: RescanDependencies, replacements: dict[str, str], checkpoint: Callable[[], None]
+) -> tuple[PreviewNotice, ...]:
+    """先检查全部旧位置，只对存在的旧位置要求新位置存在。"""
+    old = _observe_targets(deps, tuple(replacements), checkpoint)
+    # 缺失旧路径只豁免“新位置必须存在”，不豁免登记根、在线和 realpath 边界。
+    new = _observe_targets(deps, tuple(replacements.values()), checkpoint)
+    required = {replacements[path] for path, exists in old.items() if exists}
+    for path, exists in new.items():
+        if path in required and not exists:
+            raise nav_input_error(
+                _TARGET_RULE,
+                "旧位置存在，但新位置缺失，整批拒绝",
+                objects=(("new_path", path),),
+            )
+    return tuple(
+        PreviewNotice(
+            code="old_path_missing",
+            message="旧位置原本就不存在，仍按前缀替换",
+            objects=(("old_path", path), ("new_path", replacements[path])),
+        )
+        for path, exists in old.items()
+        if not exists
+    )
+
+
+def _target_root(deps: RescanDependencies, path: Path) -> StorageRootConfig:
+    """选择已登记的本地或 NAS 根，拒绝根外和导航层内部路径。"""
+    roots = [root for root in deps.roots if path.is_relative_to(root.path)]
+    if not roots or path.is_relative_to(deps.nav_root):
+        raise nav_input_error(
+            _TARGET_RULE, "路径必须在登记根下且不能在导航层内", objects=(("path", str(path)),)
+        )
+    return max(roots, key=lambda item: len(item.path.parts))
+
+
+def _observe_targets(
+    deps: RescanDependencies, paths: tuple[str, ...], checkpoint: Callable[[], None]
+) -> dict[str, bool]:
+    """每个根在同一次总预算内只读观察，离线与读失败不得伪装成不存在。"""
+    if deps.storage is None:
+        raise DefectError()
+    grouped: dict[str, tuple[StorageRootConfig, list[tuple[str, Path]]]] = {}
+    for text in dict.fromkeys(paths):
+        checkpoint()
+        path = locate_path(Path(text), tuple(root.path for root in deps.roots))
+        root = _target_root(deps, path)
+        grouped.setdefault(root.name, (root, []))[1].append((text, path))
+    result: dict[str, bool] = {}
+    for root, candidates in grouped.values():
+        result.update(_observe_target_root(deps, root, candidates, checkpoint))
+    return result
+
+
+def _observe_target_root(
+    deps: RescanDependencies,
+    root: StorageRootConfig,
+    candidates: list[tuple[str, Path]],
+    checkpoint: Callable[[], None],
+) -> dict[str, bool]:
+    """回调闭包属于本次根检查，超时后的迟到线程不会写入下一轮的结果槽。"""
+    if deps.storage is None:
+        raise DefectError()
+    checkpoint()
+    observed: dict[str, bool] = {}
+    problems: list[InputError] = []
+
+    def access(_path: Path) -> None:
+        # checker 将回调异常视为适配器缺陷；业务拒绝通过结果槽返回调用线程。
+        for text, path in candidates:
+            item = inspect_path(path, root.path)
+            if item.exists is None or not item.resolved.is_relative_to(root.path):
+                problems.append(
+                    nav_input_error(
+                        _TARGET_RULE, "realpath 越过登记根边界", objects=(("path", text),)
+                    )
+                )
+                return
+            observed[text] = item.exists
+
+    status = replace(deps.storage, access=access).check(root.name, checkpoint=checkpoint)
+    if not status.online:
+        raise nav_external_error(
+            _TARGET_RULE,
+            f"存储根离线或检查失败：{status.reason}",
+            objects=(("storage_root", root.name),),
+        )
+    if problems:
+        raise problems[0]
+    return observed

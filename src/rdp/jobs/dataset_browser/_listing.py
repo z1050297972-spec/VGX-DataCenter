@@ -46,6 +46,15 @@ def entry(row: EntryRow) -> EntrySummary:
 def items(index: _index.Index) -> tuple[DatasetListItem, ...]:
     """永久编号去重，未知身份按入口独立占位。"""
     moments = {scan.scan_id: scan.committed_at for scan in index.scans}
+    # 预先按 dataset_id 分桶入口摘要，把列表合成复杂度从 O(D*E) 降为 O(D+E)。
+    entries_by_dataset: dict[str, list[EntrySummary]] = {}
+    orphan_entries: list[tuple[EntryRow, EntrySummary]] = []
+    for row in index.entries:
+        summary = entry(row)
+        if row.dataset_id is None:
+            orphan_entries.append((row, summary))
+        else:
+            entries_by_dataset.setdefault(row.dataset_id, []).append(summary)
     result: list[DatasetListItem] = []
     for dataset in index.datasets:
         result.append(
@@ -53,9 +62,7 @@ def items(index: _index.Index) -> tuple[DatasetListItem, ...]:
                 dataset_id=dataset.dataset_id,
                 name=dataset.name,
                 canonical_entry_path=dataset.canonical_entry_path,
-                entries=tuple(
-                    entry(row) for row in index.entries if row.dataset_id == dataset.dataset_id
-                ),
+                entries=tuple(entries_by_dataset.get(dataset.dataset_id, ())),
                 fps=(dataset.fps,),
                 data_origin=DataOrigin(dataset.data_origin),
                 scene=tuple(dataset.scene),
@@ -65,20 +72,19 @@ def items(index: _index.Index) -> tuple[DatasetListItem, ...]:
                 indexed_at=moments[dataset.scan_id],
             )
         )
-    for row in index.entries:
-        if row.dataset_id is None:
-            result.append(
-                DatasetListItem(
-                    dataset_id=None,
-                    name=row.name,
-                    canonical_entry_path=None,
-                    entries=(entry(row),),
-                    fps=(None,),
-                    data_origin=DataOrigin.UNKNOWN,
-                    size=size(None),
-                    indexed_at=moments[row.scan_id],
-                )
+    for row, summary in orphan_entries:
+        result.append(
+            DatasetListItem(
+                dataset_id=None,
+                name=row.name,
+                canonical_entry_path=None,
+                entries=(summary,),
+                fps=(None,),
+                data_origin=DataOrigin.UNKNOWN,
+                size=size(None),
+                indexed_at=moments[row.scan_id],
             )
+        )
     return tuple(
         sorted(
             result,
@@ -91,10 +97,31 @@ def items(index: _index.Index) -> tuple[DatasetListItem, ...]:
     )
 
 
+def _matches_keyword(item: DatasetListItem, keyword: str | None) -> bool:
+    """按不区分大小写子串匹配名称、编号、入口路径、型号、场景或任务。"""
+    if keyword is None:
+        return True
+    needle = keyword.strip().lower()
+    if not needle:
+        return True
+    candidates = [
+        item.name,
+        item.dataset_id or "",
+        item.canonical_entry_path or "",
+        item.robot_model or "",
+        *(row.entry_path for row in item.entries),
+        *item.scene,
+        *item.tasks,
+    ]
+    return any(needle in value.lower() for value in candidates)
+
+
 def matches(
     item: DatasetListItem, filters: DatasetFilters, collection: CollectionInformation | None = None
 ) -> bool:
-    """不同维度取交集，五个字段仅匹配规范信息索引。"""
+    """不同维度取交集，五个字段仅匹配规范信息索引，并支持关键词模糊检索。"""
+    if not _matches_keyword(item, filters.q):
+        return False
     values = (
         (filters.collection_status, (collection.status,) if collection else ()),
         (

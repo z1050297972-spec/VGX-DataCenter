@@ -9,31 +9,62 @@ import type { HealthClient } from "../api/client";
 import type { components } from "../api/schema";
 import { toFailureView } from "../api/problems";
 import { DiagnosticCard } from "../DiagnosticCard";
+import { exactBytes, formatBytes } from "../datasets/formatBytes";
 import { formatDateTime } from "../time";
 
-// 与后端采样间隔一致；历史保存在 Web 进程内而不是浏览器数据库。
-const REFRESH_INTERVAL_MS = 2_000;
+// 高频资源（磁盘/GPU/网速/CPU，配合后端 P0-1 按需唤醒）保持 2 秒刷新；
+// 镜像与 VPN（后端会扫描进程表）默认降频至 15 秒，仅手动点击“立即检查”等待结果期间临时切回 2 秒。
+const RESOURCE_REFRESH_INTERVAL_MS = 2_000;
+const NETWORK_STATUS_IDLE_INTERVAL_MS = 15_000;
+const MIRROR_CHECK_POLL_INTERVAL_MS = 2_000;
 const REQUEST_TIMEOUT_MS = 10_000;
-const MIB = 1024 * 1024;
+type Mirror = components["schemas"]["MirrorResponse"];
 type Vpn = components["schemas"]["VpnResponse"];
 type Resources = components["schemas"]["ResourceResponse"];
 
-type Snapshot = {
-  mirror: components["schemas"]["MirrorResponse"];
+interface NetworkStatusSnapshot {
+  mirror: Mirror;
   vpn: Vpn;
-  resources: Resources;
-};
+}
 
-async function getSnapshot(client: HealthClient, signal: AbortSignal): Promise<Snapshot> {
+interface MirrorCheckAttempt {
+  baseline: string | null;
+  accepted: boolean;
+}
+
+async function getNetworkStatus(
+  client: HealthClient,
+  signal: AbortSignal,
+): Promise<NetworkStatusSnapshot> {
   return boundedRequest(signal, REQUEST_TIMEOUT_MS, async (requestSignal) => {
-    const [mirror, vpn, resources] = await Promise.all([
+    const [mirror, vpn] = await Promise.all([
       client.GET("/api/monitoring/mirror", { signal: requestSignal }),
       client.GET("/api/monitoring/vpn", { signal: requestSignal }),
-      client.GET("/api/monitoring/resources", { signal: requestSignal }),
     ]);
-    if (!mirror.data || !vpn.data || !resources.data) throw new Error("监控数据不可用");
-    return { mirror: mirror.data, vpn: vpn.data, resources: resources.data };
+    if (!mirror.data || !vpn.data) throw new Error("监控数据不可用");
+    return { mirror: mirror.data, vpn: vpn.data };
   });
+}
+
+async function getResources(client: HealthClient, signal: AbortSignal): Promise<Resources> {
+  return boundedRequest(signal, REQUEST_TIMEOUT_MS, async (requestSignal) => {
+    const resources = await client.GET("/api/monitoring/resources", { signal: requestSignal });
+    if (!resources.data) throw new Error("监控数据不可用");
+    return resources.data;
+  });
+}
+
+function isMirrorCheckDone(
+  attempt: MirrorCheckAttempt | null,
+  checkedAt: string | null | undefined,
+): boolean {
+  return (
+    attempt !== null &&
+    attempt.accepted &&
+    checkedAt !== null &&
+    checkedAt !== undefined &&
+    checkedAt !== attempt.baseline
+  );
 }
 
 function vpnConclusion(vpn: Vpn): string {
@@ -43,56 +74,47 @@ function vpnConclusion(vpn: Vpn): string {
   return "未发现 VPN/代理迹象";
 }
 
-function mirrorLabel(status: Snapshot["mirror"]["status"]): string {
+function mirrorLabel(status: Mirror["status"]): string {
   if (status === "effective") return "镜像生效";
   if (status === "ineffective") return "镜像不生效";
   return "镜像状态未知";
 }
 
-// 手动请求镜像检查；以点击时的 checked_at 为基准，worker 写回新时间后显示结论。
-function MirrorCheckButton({ mirror }: { mirror: Snapshot["mirror"] }): ReactElement {
-  const client = useAccountClient();
-  const active = useRef<AbortController | null>(null);
-  const [baseline, setBaseline] = useState<string | null | undefined>(undefined);
-  useEffect(() => () => active.current?.abort(), []);
-  const mutation = useMutation({
-    mutationFn: async () => {
-      const controller = new AbortController();
-      active.current = controller;
-      return boundedRequest(controller.signal, REQUEST_TIMEOUT_MS, async (signal) => {
-        const result = await client.POST("/api/monitoring/mirror/check", { signal });
-        if (!result.data) throw new Error("提交失败");
-        return result.data;
-      });
-    },
-    retry: false,
-  });
-  const done = mutation.isSuccess && mirror.checked_at !== null && mirror.checked_at !== baseline;
+// 手动请求镜像检查；以点击时的 checked_at 为基准，worker 写回新时间后显示结论并恢复低频轮询。
+function MirrorCheckButton({
+  mirror,
+  attempt,
+  isSubmitting,
+  error,
+  onTrigger,
+}: {
+  mirror: Mirror;
+  attempt: MirrorCheckAttempt | null;
+  isSubmitting: boolean;
+  error: Error | null;
+  onTrigger: () => void;
+}): ReactElement {
+  const done = isMirrorCheckDone(attempt, mirror.checked_at);
+  const waitingWorker = attempt !== null && attempt.accepted && !done;
   return (
     <div>
-      <Button
-        loading={mutation.isPending || (mutation.isSuccess && !done)}
-        onClick={() => {
-          setBaseline(mirror.checked_at);
-          mutation.mutate();
-        }}
-      >
+      <Button aria-label="立即检查" loading={isSubmitting || waitingWorker} onClick={onTrigger}>
         立即检查
       </Button>
-      {mutation.isSuccess && !done && <p>镜像检查已请求，等待 worker 执行</p>}
+      {waitingWorker && <p>镜像检查已请求，等待 worker 执行</p>}
       {done && mirror.checked_at !== null && (
         <p>
           检查完成（{formatDateTime(mirror.checked_at)}）：{mirrorLabel(mirror.status)}
         </p>
       )}
-      {mutation.isError && <DiagnosticCard failure={toFailureView(mutation.error)} />}
+      {error && <DiagnosticCard failure={toFailureView(error)} />}
     </div>
   );
 }
 
 function diskDescription(space: components["schemas"]["DiskSpace"]): string {
   if (space.total_bytes === null || space.free_bytes === null) return "未知";
-  return `可用 ${(space.free_bytes / MIB).toFixed(1)} / ${(space.total_bytes / MIB).toFixed(1)} MiB`;
+  return `可用 ${formatBytes(space.free_bytes)} / ${formatBytes(space.total_bytes)}`;
 }
 
 function WorkerResources({ worker }: { worker: Resources["worker"] }): ReactElement {
@@ -112,15 +134,24 @@ function WorkerResources({ worker }: { worker: Resources["worker"] }): ReactElem
       ) : (
         worker.gpu.map((gpu) => (
           <p key={gpu.index}>
-            GPU {gpu.index}：{gpu.utilization_percent}%；显存{" "}
-            {(gpu.memory_used_bytes / MIB).toFixed(1)} / {(gpu.memory_total_bytes / MIB).toFixed(1)}{" "}
-            MiB
+            GPU {gpu.index}：{gpu.utilization_percent}%；显存 {formatBytes(gpu.memory_used_bytes)} /{" "}
+            {formatBytes(gpu.memory_total_bytes)}
           </p>
         ))
       )}
-      <p>磁盘及 GPU 检查时间：{worker.checked_at}</p>
+      <p>磁盘及 GPU 检查时间：{formatDateTime(worker.checked_at)}</p>
     </div>
   );
+}
+
+function formatSpeed(bytesPerSec: number | null | undefined): string {
+  const text = formatBytes(bytesPerSec);
+  return text === "未知" ? text : `${text}/s`;
+}
+
+function exactSpeed(bytesPerSec: number | null | undefined): string | undefined {
+  const exact = exactBytes(bytesPerSec);
+  return exact ? `${exact}/s` : undefined;
 }
 
 function NetworkChart({ history }: { history: Resources["history"] }): ReactElement {
@@ -146,8 +177,14 @@ function NetworkChart({ history }: { history: Resources["history"] }): ReactElem
           <p className="monitoring-rate" key={name}>
             <span>{name}：</span>
             <span>
-              接收 {rate.receive_bytes_per_s.toFixed(0)} B/s；发送{" "}
-              {rate.send_bytes_per_s.toFixed(0)} B/s
+              接收{" "}
+              <span title={exactSpeed(rate.receive_bytes_per_s)}>
+                {formatSpeed(rate.receive_bytes_per_s)}
+              </span>
+              ；发送{" "}
+              <span title={exactSpeed(rate.send_bytes_per_s)}>
+                {formatSpeed(rate.send_bytes_per_s)}
+              </span>
             </span>
           </p>
         ))
@@ -168,20 +205,60 @@ function NetworkChart({ history }: { history: Resources["history"] }): ReactElem
  * @returns 网络和资源状态页面。
  * @throws Error 缺少账号客户端提供器。
  * @sideEffects 可取消地读取监控接口，手动检查请求 worker 周期线程，不在 Web 直接探测镜像或访问存储根。
- * @timeSemantics 页面可见期间每两秒刷新，失败不重试，离页取消请求。
+ * @timeSemantics 资源每 2 秒刷新；镜像与 VPN 默认每 15 秒刷新，手动检查等待新 checked_at 期间临时按 2 秒轮询，失败不重试，离页取消请求。
  */
 export function MonitoringPage(): ReactElement {
   const client = useAccountClient();
-  const query = useQuery({
-    queryKey: ["network-resources"],
-    queryFn: ({ signal }) => getSnapshot(client, signal),
+  const activeCheck = useRef<AbortController | null>(null);
+  const [checkAttempt, setCheckAttempt] = useState<MirrorCheckAttempt | null>(null);
+  useEffect(() => () => activeCheck.current?.abort(), []);
+  const checkMutation = useMutation({
+    mutationFn: async () => {
+      const controller = new AbortController();
+      activeCheck.current = controller;
+      try {
+        return await boundedRequest(controller.signal, REQUEST_TIMEOUT_MS, async (signal) => {
+          const result = await client.POST("/api/monitoring/mirror/check", { signal });
+          if (!result.data) throw new Error("提交失败");
+          return result.data;
+        });
+      } finally {
+        activeCheck.current = null;
+      }
+    },
+    onSuccess: () => {
+      setCheckAttempt((previous) => (previous ? { ...previous, accepted: true } : null));
+    },
+    onError: () => {
+      setCheckAttempt(null);
+    },
     retry: false,
-    gcTime: 0,
-    refetchInterval: REFRESH_INTERVAL_MS,
   });
-  if (query.isPending) return <p>正在读取网络与资源状态…</p>;
-  if (query.isError) return <DiagnosticCard failure={toFailureView(query.error)} />;
-  const { mirror, vpn, resources } = query.data;
+  const resourcesQuery = useQuery({
+    queryKey: ["network-resources", "resources"],
+    queryFn: ({ signal }) => getResources(client, signal),
+    retry: false,
+    refetchInterval: RESOURCE_REFRESH_INTERVAL_MS,
+  });
+  const networkQuery = useQuery({
+    queryKey: ["network-resources", "network"],
+    queryFn: ({ signal }) => getNetworkStatus(client, signal),
+    retry: false,
+    refetchInterval: (query) => {
+      if (!checkAttempt) return NETWORK_STATUS_IDLE_INTERVAL_MS;
+      return isMirrorCheckDone(checkAttempt, query.state.data?.mirror.checked_at)
+        ? NETWORK_STATUS_IDLE_INTERVAL_MS
+        : MIRROR_CHECK_POLL_INTERVAL_MS;
+    },
+  });
+  if (resourcesQuery.isPending || networkQuery.isPending) {
+    return <p>正在读取网络与资源状态…</p>;
+  }
+  if (resourcesQuery.isError)
+    return <DiagnosticCard failure={toFailureView(resourcesQuery.error)} />;
+  if (networkQuery.isError) return <DiagnosticCard failure={toFailureView(networkQuery.error)} />;
+  const { mirror, vpn } = networkQuery.data;
+  const resources = resourcesQuery.data;
   const mirrorText = mirrorLabel(mirror.status);
   const usedMemory = resources.memory_total_bytes - resources.memory_available_bytes;
   return (
@@ -196,7 +273,16 @@ export function MonitoringPage(): ReactElement {
         <Card title="镜像状态" className="monitoring-card">
           <p>{mirrorText}</p>
           <p>检查时间：{mirror.checked_at ? formatDateTime(mirror.checked_at) : "尚未检查"}</p>
-          <MirrorCheckButton mirror={mirror} />
+          <MirrorCheckButton
+            mirror={mirror}
+            attempt={checkAttempt}
+            isSubmitting={checkMutation.isPending}
+            error={checkMutation.error}
+            onTrigger={() => {
+              setCheckAttempt({ baseline: mirror.checked_at, accepted: false });
+              checkMutation.mutate();
+            }}
+          />
         </Card>
 
         <Card title="VPN 与代理" className="monitoring-card">
@@ -215,7 +301,12 @@ export function MonitoringPage(): ReactElement {
         </Card>
 
         <Card title="网速" className="monitoring-card">
-          <p>下载作业速度：{resources.download_speed_bytes_per_s} B/s</p>
+          <p>
+            下载作业速度：
+            <span title={exactSpeed(resources.download_speed_bytes_per_s)}>
+              {formatSpeed(resources.download_speed_bytes_per_s)}
+            </span>
+          </p>
           <NetworkChart history={resources.history} />
         </Card>
 
@@ -226,12 +317,11 @@ export function MonitoringPage(): ReactElement {
             {resources.cpu_percent === null ? "等待采样" : `${resources.cpu_percent.toFixed(1)}%`}
           </p>
           <p>
-            内存：{(usedMemory / MIB).toFixed(1)} /{" "}
-            {(resources.memory_total_bytes / MIB).toFixed(1)} MiB
+            内存：{formatBytes(usedMemory)} / {formatBytes(resources.memory_total_bytes)}
           </p>
           <p>
-            交换区：{((resources.swap_total_bytes - resources.swap_free_bytes) / MIB).toFixed(1)} /{" "}
-            {(resources.swap_total_bytes / MIB).toFixed(1)} MiB
+            交换区：{formatBytes(resources.swap_total_bytes - resources.swap_free_bytes)} /{" "}
+            {formatBytes(resources.swap_total_bytes)}
           </p>
         </Card>
       </div>

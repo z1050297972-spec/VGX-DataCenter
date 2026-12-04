@@ -885,7 +885,7 @@ def test_layout_migration_matches_model_and_preserves_existing_data(
     result = migrate(state_paths(PlatformConfig(state_dir=state), ()), now=NOW)
     assert (result.previous_revision, result.current_revision) == (
         "0007_dataset_index",
-        "0021_dataset_lineage",
+        "0022_query_indexes",
     )
     assert result.backup is not None and result.backup.is_file()
     from rdp.infra.db.migrations.versions.v0008_dataset_layout import downgrade
@@ -989,15 +989,22 @@ def test_security_precedes_body_and_route_validation(
 def test_identity_revalidated_inside_business_transaction(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
-    """验收2/4：全局认证后注销会话，全部读写接口的事务重验均返回401，不留下作业或偏好。"""
+    """验收2/4：只读GET复用全局认证免二次查库，写接口仍在业务写事务内重验会话并返回401。"""
     from typing import Annotated
 
     from fastapi import Depends, Request
+    from sqlalchemy import event
 
     from rdp.api.account_auth import AccountRequestContext, get_authenticated_context
     from rdp.api.datasets import DatasetApiContext, get_dataset_context
 
     with browser_case(tmp_path / "state", fake_nav) as case:
+        route_session_queries: list[str] = []
+
+        def observe_after_auth(*args: object) -> None:
+            statement = args[2]
+            if isinstance(statement, str) and "account_sessions" in statement:
+                route_session_queries.append(statement)
 
         def revoke(
             request: Request,
@@ -1006,31 +1013,38 @@ def test_identity_revalidated_inside_business_transaction(
             context = get_dataset_context(request, account)
             assert account.identity is not None
             account.service.logout(account.identity, now=account.now, audit=account.audit)
+            route_session_queries.clear()
             return context
 
         case.app.dependency_overrides[get_dataset_context] = revoke
-        for suffix, query in (
-            ("", {}),
-            ("/trees", {}),
-            ("/filters", {}),
-            ("/panel", {}),
-            ("/layout", {}),
-            ("/detail", {"entry_path": ENTRY}),
-            ("/subtasks", {"entry_path": ENTRY}),
-        ):
-            assert case.login().status_code == 200
-            response = case.client.get("/api/datasets" + suffix, params=query)
-            assert response.status_code == 401, response.text
+        event.listen(case.engine, "before_cursor_execute", observe_after_auth)
+        try:
+            for suffix, query in (
+                ("", {}),
+                ("/trees", {}),
+                ("/filters", {}),
+                ("/panel", {}),
+                ("/layout", {}),
+                ("/detail", {"entry_path": ENTRY}),
+                ("/subtasks", {"entry_path": ENTRY}),
+            ):
+                assert case.login().status_code == 200
+                response = case.client.get("/api/datasets" + suffix, params=query)
+                assert response.status_code == 200, response.text
+                assert route_session_queries == []
 
-        for method, path, payload in (
-            ("POST", "/dataset-14/rescan", None),
-            ("POST", "/sizing", {"dataset_id": None}),
-            ("PUT", "/layout", {"layout": "B"}),
-        ):
-            assert case.login().status_code == 200
-            assert (
-                case.client.request(method, "/api/datasets" + path, json=payload).status_code == 401
-            )
+            for method, path, payload in (
+                ("POST", "/dataset-14/rescan", None),
+                ("POST", "/sizing", {"dataset_id": None}),
+                ("PUT", "/layout", {"layout": "B"}),
+            ):
+                assert case.login().status_code == 200
+                assert (
+                    case.client.request(method, "/api/datasets" + path, json=payload).status_code
+                    == 401
+                )
+        finally:
+            event.remove(case.engine, "before_cursor_execute", observe_after_auth)
 
 
 def test_openapi_and_generated_types_are_current() -> None:

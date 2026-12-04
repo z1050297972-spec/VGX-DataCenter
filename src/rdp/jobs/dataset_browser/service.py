@@ -90,7 +90,7 @@ class DatasetBrowserService:
             单个读事务保证本次树聚合一致；沿用BUSY_TIMEOUT_MS，不重试。
             大小时间是原统计时间范围，不改成请求时刻；不同请求间允许扫描发布变化。
         """
-        return self.queries.trees(_access(request), filters)
+        return self.queries.trees(_read_access(request), filters)
 
     def list(self, request: JobRequest, query: DatasetListQuery) -> DatasetListResponse:
         """按规范入口的索引信息筛选并分页返回数据集和损坏入口。
@@ -123,7 +123,7 @@ class DatasetBrowserService:
             行保留自身索引代次时间；分页跨请求不承诺固定快照，扫描发布后前端重新取首页。
             同步查询，数据库锁最多BUSY_TIMEOUT_MS，无无限等待或自动重试。
         """
-        return self.queries.list(_access(request), query)
+        return self.queries.list(_read_access(request), query)
 
     def filter_options(self, request: JobRequest) -> DatasetFilterOptions:
         """返回三个布局共用的五个筛选候选及计数。
@@ -149,7 +149,7 @@ class DatasetBrowserService:
         Time Semantics:
             每次读同一事务快照；重新扫描发布后下一请求生效。
         """
-        return self.queries.filter_options(_access(request))
+        return self.queries.filter_options(_read_access(request))
 
     def panel(self, request: JobRequest, dataset_id: str | None) -> DatasetPanelResponse:
         """读取四组两级聚合发现以及最近扫描的存储根顶部提示。
@@ -179,7 +179,7 @@ class DatasetBrowserService:
         Time Semantics:
             发现可能来自各数据集不同代次；只在下次扫描发布后变化，不宣称实时检查。
         """
-        return self.queries.panel(_access(request), dataset_id)
+        return self.queries.panel(_read_access(request), dataset_id)
 
     def detail(self, request: JobRequest, entry_path: str) -> DatasetDetailResponse:
         """读取选中入口及规范信息，复用原始路径原文投影数据块。
@@ -213,7 +213,7 @@ class DatasetBrowserService:
             文件I/O不占数据库事务；沿用单文件MAX_DOCUMENT_BYTES预算。
             不重试，无法保证多个文件原子快照；读期间改变按该文档不可用处理。
         """
-        return self.queries.detail(_access(request), entry_path)
+        return self.queries.detail(_read_access(request), entry_path)
 
     def subtasks(self, request: JobRequest, entry_path: str) -> SubtasksDocument:
         """独立读取子任务原字节，提供有界的大文件传输内容和过期标记。
@@ -245,7 +245,7 @@ class DatasetBrowserService:
             同步读取在FastAPI线程池，单文件预算32MiB来自第01张，约14MB不是新上限。
             无压缩、后台任务或自动重试；客户端收到text/plain后在工作线程解析。
         """
-        return self.queries.subtasks(_access(request), entry_path)
+        return self.queries.subtasks(_read_access(request), entry_path)
 
     def submit_rescan(self, request: JobRequest, dataset_id: str) -> JobRecord:
         """为当前账号提交一个单数据集重新扫描作业。
@@ -331,7 +331,7 @@ class DatasetBrowserService:
         Time Semantics:
             换会话下一次读取立即可见已提交选择；读锁沿用BUSY_TIMEOUT_MS，不缓存会话副本。
         """
-        return self.queries.get_layout(_access(request))
+        return self.queries.get_layout(_read_access(request))
 
     def set_layout(self, request: JobRequest, layout: Layout) -> LayoutResponse:
         """原子保存当前账号的个人布局偏好，不写操作日志。
@@ -360,11 +360,17 @@ class DatasetBrowserService:
             最后成功串行提交者生效，不按客户端时刻排序；UTC墙钟回拨时updated_at保留原值最大值。
             普通锁5秒；不跨请求持Session，不在事务内做文件I/O。
         """
-        return self.queries.set_layout(_access(request), layout)
+        return self.queries.set_layout(_write_access(request), layout)
 
 
-def _access(request: JobRequest) -> QueryAccess:
-    """只传入当前身份的事务授权回调，不把M0作业服务交给查询层。"""
+def _read_access(request: JobRequest) -> QueryAccess:
+    """只读查询复用入口已认证身份，省去在业务读事务内二次查库核验会话。"""
+    account_id = request.identity.account.account_id
+    return QueryAccess(request.now, lambda _session: account_id)
+
+
+def _write_access(request: JobRequest) -> QueryAccess:
+    """写操作仍在业务写事务内重验当前会话和启用状态。"""
 
     def authorize(session: Session) -> int:
         actor = authorize_job_actor(session, request.identity, now=request.now)

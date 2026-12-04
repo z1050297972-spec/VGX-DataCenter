@@ -14,9 +14,7 @@ from rdp.jobs.datasets.types import EntrySnapshot, JsonObject, View
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite import _create_plan as plans
 from rdp.jobs.navwrite import _create_read as reads
-from rdp.jobs.navwrite import _field_collection
-from rdp.jobs.navwrite._field_diff import differences
-from rdp.jobs.navwrite._field_rules import apply_edit, source_references
+from rdp.jobs.navwrite._field_rules import apply_edit, prepare_collection, source_references
 from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.field_models import FIELD_PREVIEW_TYPE, FieldEditParameters
 from rdp.jobs.navwrite.jobs import PreviewBuild, run_preview
@@ -31,6 +29,7 @@ from rdp.jobs.navwrite.models import (
 )
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.navwrite.preview_state import capture_preview_state, verify_preview_state
+from rdp.jobs.navwrite.previews import preview_differences
 from rdp.jobs.navwrite.replica import generate_format_entry
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import RecoveryMode
@@ -117,7 +116,7 @@ def _build(
             _write(
                 steps, str(snapshot.location.path / file.name), previous[file.name], file.content
             )
-    listed, total = differences(
+    listed, total = preview_differences(
         steps,
         {
             str(snapshot.location.path / name): content
@@ -160,7 +159,7 @@ def _edit_payloads(
 ) -> None:
     """验证登记约束，再修改内存副本供同一预览报告使用。"""
     known = source_references(payloads["原始路径.json"], payloads["子任务.json"])
-    _field_collection.prepare(deps.rescan.engine, payloads["数据集信息.json"], parameters)
+    prepare_collection(deps.rescan.engine, payloads["数据集信息.json"], parameters)
     for edit in parameters.changes:
         checkpoint()
         try:

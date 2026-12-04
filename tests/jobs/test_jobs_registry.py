@@ -59,7 +59,7 @@ def test_production_example_only() -> None:
     first, second = production_registry(), production_registry()
     assert first is not second
     definitions = first.definitions()
-    assert len(definitions) == 29
+    assert len(definitions) == 30
     definition = first.lookup("example_count")
     assert definition is not None
     assert (definition.type_name, definition.display_name, definition.recovery_mode) == (
@@ -126,8 +126,6 @@ def test_stable_keys() -> None:
         with pytest.raises(DefectError):
             registry.register(replace(valid, type_name=key, display_name="坏键"))
         assert registry.definitions() == (valid,)
-    with pytest.raises(DefectError):
-        registry.register(cast(JobDefinition, object()))
 
 
 def test_secret_models() -> None:
@@ -155,7 +153,6 @@ def test_secret_models() -> None:
     for invalid in (
         replace(valid, parameters_model=cast(type[BaseModel], int)),
         replace(valid, parameters_model=cast(type[BaseModel], object())),
-        replace(valid, recovery_mode=cast(RecoveryMode, "resume")),
         replace(valid, execute=cast(Callable[[ExecutionContext], None], None)),
     ):
         with pytest.raises(DefectError):

@@ -28,7 +28,7 @@ from rdp.infra.diagnostics import (
 )
 
 # 同包下载适配器共用隔离子进程；暂不移动旧计划模块的内部边界，以保留现有替身和默认行为。
-from rdp.jobs.downloads._context import adjustment, current, recheck
+from rdp.jobs.downloads.coordination import adjustment, current, recheck
 from rdp.jobs.downloads.job import (
     MAX_REDIRECT_HOPS,
     DownloadAdjustment,
@@ -43,7 +43,7 @@ from rdp.jobs.downloads.plan import (
     MIRROR_ENDPOINT,
     HttpResponse,
     HubFile,
-    _bounded_request,  # pyright: ignore[reportPrivateUsage]
+    bounded_request,
 )
 from rdp.jobs.processes import ManagedExternalProcess, ToolCommand
 
@@ -179,7 +179,7 @@ class RedirectHttpTransport:
             ):
                 failure = ValueError("unsafe url")
                 raise failure
-            return _bounded_request(
+            return bounded_request(
                 "GET", url, {"Range": "bytes=0-0"}, timeout_s, first_byte_only=True
             )
         except (ValueError, OSError) as error:
@@ -220,7 +220,7 @@ class _IsolatedRequest(Protocol):
 class MirrorRangeHttpTransport:
     """只对镜像执行首跳 Range 请求，不改变计划的公开传输。"""
 
-    def __init__(self, *, send: _IsolatedRequest = _bounded_request) -> None:
+    def __init__(self, *, send: _IsolatedRequest = bounded_request) -> None:
         """绑定隔离请求能力，不读取配置和网络。
 
         Args:

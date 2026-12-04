@@ -1,12 +1,11 @@
 // 转换关系只展示索引投影；人工记录按 record_id 删除，写入复用已有预览、确认和作业卡片。
-import { useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import { Link } from "@tanstack/react-router";
-import { Alert, Button, Flex, Input, Modal, Select, Typography } from "antd";
+import { Button, Flex, Input, Modal, Select, Typography } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import {
   DATASET_GC_TIME_MS,
-  DATASET_PAGE_SIZE,
   DATASET_STALE_TIME_MS,
   listDatasets,
   type DatasetDetail,
@@ -16,8 +15,7 @@ import { applyNavigationPreview } from "../api/dataOrigin";
 import { toFailureView } from "../api/problems";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { useJobAction } from "../jobs/_actions";
-import { useRecoveryBlock } from "../navigation/queries";
-import { recoveryReason } from "../navwrites/recoveryGate";
+import { AutoApplyStatus, useAutoApplyTracker } from "../navwrites/Preview";
 import { FieldReview } from "./FieldReview";
 
 /** 人工登记最多 8 个输入、说明最多 500 字符，见 M3-05 契约。 */
@@ -104,7 +102,14 @@ export function DatasetLineage(props: Props): ReactElement {
         }}
       >
         {action !== null && props.datasetId && (
-          <LineageForm key={action} datasetId={props.datasetId} action={action} />
+          <LineageForm
+            key={action}
+            datasetId={props.datasetId}
+            action={action}
+            onClose={() => {
+              setAction(null);
+            }}
+          />
         )}
       </Modal>
     </section>
@@ -128,15 +133,17 @@ function RelatedDataset({
 function LineageForm({
   datasetId,
   action,
+  onClose,
 }: {
   datasetId: string;
   action: "add" | number;
+  onClose: () => void;
 }): ReactElement {
   const client = useAccountClient();
-  const recovery = useRecoveryBlock();
-  const reason = recoveryReason(recovery, "提交");
   const [inputs, setInputs] = useState<string[]>([]);
   const [note, setNote] = useState("");
+  const [autoMode, setAutoMode] = useState(false);
+  const [autoJobId, setAutoJobId] = useState<string | undefined>(undefined);
   const preview = useJobAction<LineageParameters>(
     (payload, signal) => previewLineage({ client, payload, signal }),
     false,
@@ -145,19 +152,42 @@ function LineageForm({
     (payload, signal) => applyNavigationPreview({ client, payload, signal }),
     { cardTitle: actionTitle(action) },
   );
-  const busy = preview.isPending || confirm.isPending;
+  const autoTracker = useAutoApplyTracker({
+    previewJobId: autoJobId,
+    cardTitle: actionTitle(action),
+    onSuccess: onClose,
+  });
+  const busy = preview.isPending || confirm.isPending || autoTracker.running;
   const locked = busy || confirm.isSuccess;
-  const blocked = !!reason || locked;
   const emptyInputs = action === "add" && inputs.length === 0;
-  const allowed = !blocked && !confirm.isError;
+  // 瞬时网络报错不锁死按钮，保留确认资格供用户直接重试。
+  const allowed = !locked;
   function edit(): void {
+    setAutoMode(false);
+    setAutoJobId(undefined);
     preview.reset();
     confirm.reset();
   }
+  function buildPayload(autoApply: boolean): LineageParameters {
+    const base: LineageParameters =
+      action === "add"
+        ? {
+            dataset_id: datasetId,
+            action: "add",
+            input_dataset_ids: inputs,
+            note: note.trim() || null,
+          }
+        : {
+            dataset_id: datasetId,
+            action: "remove",
+            record_id: action,
+            input_dataset_ids: [],
+          };
+    return autoApply ? { ...base, auto_apply: true } : base;
+  }
   return (
     <Flex vertical gap="middle">
-      {reason && <Alert type="warning" title={reason} />}
-      {[recovery.error, preview.error, confirm.error].map((error, index) =>
+      {[preview.error, confirm.error].map((error, index) =>
         error ? <DiagnosticCard key={index} failure={toFailureView(error)} /> : null,
       )}
       {action === "add" ? (
@@ -188,48 +218,66 @@ function LineageForm({
         </>
       ) : (
         <Typography.Paragraph>
-          删除记录 {action} 会移除该记录的全部转换来源。请先核对预览，再确认写入。
+          删除记录 {action} 会移除该记录的全部转换来源。可直接保存并立即生效，或先生成预览核对差异。
         </Typography.Paragraph>
       )}
-      <Button
-        disabled={blocked || emptyInputs}
-        loading={preview.isPending}
-        onClick={() => {
-          if (blocked || emptyInputs) return;
-          confirm.reset();
-          preview.mutate(
-            action === "add"
-              ? {
-                  dataset_id: datasetId,
-                  action: "add",
-                  input_dataset_ids: inputs,
-                  note: note.trim() || null,
-                }
-              : {
-                  dataset_id: datasetId,
-                  action: "remove",
-                  record_id: action,
-                  input_dataset_ids: [],
-                },
-          );
-        }}
-      >
-        生成转换关系预览
-      </Button>
-      {preview.data && (
-        <FieldReview
-          key={preview.data.job_id}
-          jobId={preview.data.job_id}
-          allowed={allowed}
-          pending={confirm.isPending}
-          onConfirm={(identifier) => {
-            if (allowed) confirm.mutate(identifier);
+      <Flex gap="small" wrap>
+        <Button
+          type="primary"
+          disabled={locked || emptyInputs}
+          loading={preview.isPending && autoMode}
+          onClick={() => {
+            if (locked || emptyInputs) return;
+            setAutoMode(true);
+            setAutoJobId(undefined);
+            confirm.reset();
+            preview.mutate(buildPayload(true), {
+              onSuccess: (job) => {
+                setAutoJobId(job.job_id);
+              },
+            });
           }}
-        />
+        >
+          保存并立即生效
+        </Button>
+        <Button
+          disabled={locked || emptyInputs}
+          loading={preview.isPending && !autoMode}
+          onClick={() => {
+            if (locked || emptyInputs) return;
+            setAutoMode(false);
+            setAutoJobId(undefined);
+            confirm.reset();
+            preview.mutate(buildPayload(false));
+          }}
+        >
+          生成转换关系预览
+        </Button>
+        <Button disabled={busy} onClick={onClose}>
+          取消
+        </Button>
+      </Flex>
+      {autoMode ? (
+        <AutoApplyStatus tracker={autoTracker} />
+      ) : (
+        preview.data && (
+          <FieldReview
+            key={preview.data.job_id}
+            jobId={preview.data.job_id}
+            allowed={allowed}
+            pending={confirm.isPending}
+            onConfirm={(identifier) => {
+              if (allowed) confirm.mutate(identifier);
+            }}
+          />
+        )
       )}
     </Flex>
   );
 }
+
+const LINEAGE_SEARCH_DEBOUNCE_MS = 200;
+const LINEAGE_SEARCH_LIMIT = 50;
 
 function LineageInputs(props: {
   datasetId: string;
@@ -239,17 +287,43 @@ function LineageInputs(props: {
 }): ReactElement {
   const client = useAccountClient();
   const account = useCurrentAccount();
-  const [offset, setOffset] = useState(0);
+  const [keyword, setKeyword] = useState("");
+  const [knownLabels, setKnownLabels] = useState<Record<string, string>>({});
+  const timerRef = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
   const candidates = useQuery({
-    queryKey: ["datasets", account.data?.account_id, "lineage-inputs", offset],
+    queryKey: ["datasets", account.data?.account_id, "lineage-inputs", keyword],
     queryFn: ({ signal }) =>
-      listDatasets({ client, payload: { offset, limit: DATASET_PAGE_SIZE }, signal }),
+      listDatasets({
+        client,
+        payload: { q: keyword || undefined, offset: 0, limit: LINEAGE_SEARCH_LIMIT },
+        signal,
+      }),
+    placeholderData: (previous) => previous,
     retry: false,
     staleTime: DATASET_STALE_TIME_MS,
     gcTime: DATASET_GC_TIME_MS,
     refetchOnWindowFocus: false,
   });
-  const unavailable = props.disabled || candidates.isPending || candidates.isError;
+
+  function handleSearch(raw: string): void {
+    window.clearTimeout(timerRef.current);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setKeyword("");
+      return;
+    }
+    timerRef.current = window.setTimeout(() => {
+      setKeyword(trimmed);
+    }, LINEAGE_SEARCH_DEBOUNCE_MS);
+  }
+
   const options = (candidates.data?.items ?? []).flatMap((item) =>
     item.dataset_id && item.dataset_id !== props.datasetId
       ? [{ value: item.dataset_id, label: `${item.name}（${item.dataset_id}）` }]
@@ -263,37 +337,34 @@ function LineageInputs(props: {
         mode="multiple"
         aria-label="来源数据集"
         virtual={false}
-        disabled={unavailable}
-        loading={candidates.isPending}
+        showSearch={{
+          filterOption: false,
+          onSearch: handleSearch,
+        }}
+        placeholder="输入名称、编号或关键词搜索来源数据集"
+        notFoundContent={candidates.isFetching ? "正在搜索…" : "未找到匹配的数据集"}
+        disabled={props.disabled || candidates.isError}
+        loading={candidates.isFetching}
         value={props.value}
         maxCount={MAX_INPUTS}
         options={[
-          // 翻页不能丢失已选项；未在本页的编号仍可移除，不全量加载索引。
+          // 远程搜索切换结果时保留已选标签，避免已选项退回裸编号或丢失。
           ...props.value
             .filter((value) => !options.some((item) => item.value === value))
-            .map((value) => ({ value, label: value })),
+            .map((value) => ({ value, label: knownLabels[value] ?? value })),
           ...options,
         ]}
-        onChange={props.onChange}
+        onChange={(nextValues) => {
+          const updates: Record<string, string> = {};
+          for (const option of options) {
+            if (nextValues.includes(option.value)) updates[option.value] = option.label;
+          }
+          if (Object.keys(updates).length > 0) {
+            setKnownLabels((prev) => ({ ...prev, ...updates }));
+          }
+          props.onChange(nextValues);
+        }}
       />
-      <Flex gap="small">
-        <Button
-          disabled={unavailable || offset === 0}
-          onClick={() => {
-            setOffset(Math.max(0, offset - DATASET_PAGE_SIZE));
-          }}
-        >
-          上一页来源
-        </Button>
-        <Button
-          disabled={unavailable || offset + DATASET_PAGE_SIZE >= candidates.data.total}
-          onClick={() => {
-            setOffset(offset + DATASET_PAGE_SIZE);
-          }}
-        >
-          下一页来源
-        </Button>
-      </Flex>
     </Flex>
   );
 }

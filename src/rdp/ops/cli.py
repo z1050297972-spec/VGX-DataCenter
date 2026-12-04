@@ -5,21 +5,27 @@
 """
 
 import argparse
+import inspect
 import logging
+import socket
+import sqlite3
 import sys
 import time
 from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, closing
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from threading import Event
-from typing import Literal, TextIO, override
+from typing import Literal, TextIO, cast, override
+
+from alembic.script import ScriptDirectory
 
 from rdp.accounts.security import PasswordCodec
 from rdp.accounts.service import AccountService
-from rdp.infra.config import load_config
-from rdp.infra.db.connection import create_database_engine
-from rdp.infra.db.migration import check_database_version, migrate
+from rdp.infra.config import LoadedConfig, WebConfig, load_config
+from rdp.infra.db.connection import BUSY_TIMEOUT_MS, create_database_engine
+from rdp.infra.db.migration import check_database_version, migrate, migration_config
 from rdp.infra.diagnostics import (
     ConflictError,
     DefectError,
@@ -27,9 +33,11 @@ from rdp.infra.diagnostics import (
     InputError,
     render_diagnostic,
 )
-from rdp.infra.state import initialize_state, state_paths
+from rdp.infra.state import StatePaths, initialize_state, state_paths
 from rdp.infra.timeutil import ensure_utc
 from rdp.infra.version import read_platform_version
+from rdp.jobs._storage import heartbeat_is_online
+from rdp.jobs.types import WorkerHeartbeat
 from rdp.ops.accounts import create_first_admin, reset_account_password
 from rdp.ops.lichtblick import install_lichtblick
 from rdp.ops.lifecycle import start_worker
@@ -51,10 +59,11 @@ class Command:
         login_name: 账号命令的登录名；其他命令为 None，领域函数负责账号字段校验。
         display_name: create-admin 的显示名，其他命令为 None。
         package: 离线安装命令的本地 tar.gz 或 whl 路径；其他命令为 None。
-        status_check: status 必须选择 active-jobs、port 或 worker-stopped；其他命令为 None。
+        status_check: status 可选 active-jobs、port 或 worker-stopped；省略时输出可读诊断摘要。
         drain_clear: drain 是否清除排空标记；其他命令为 False。
         drain_wait: drain 是否阻塞等待运行中作业结束且 worker 释放锁；其他命令为 False。
         drain_timeout: drain --wait 的最长等待秒数；None 表示不限时长。
+        api_only: 仅适用于 web，True 时不挂载前端构建产物而直接提供纯 API 服务。
     """
 
     name: Literal[
@@ -78,6 +87,7 @@ class Command:
     drain_clear: bool = False
     drain_wait: bool = False
     drain_timeout: float | None = None
+    api_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -144,6 +154,7 @@ def parse_command(argv: Sequence[str], *, console: Console) -> Command:
         getattr(arguments, "drain_clear", False),
         drain_wait,
         drain_timeout,
+        getattr(arguments, "api_only", False),
     )
 
 
@@ -198,10 +209,12 @@ def run_cli(
         if command.name in ("web", "worker"):
             runtime = prepare_service(command.name, no_stderr=command.no_stderr, inputs=inputs)
             if command.name == "web":
+                if "api_only" in inspect.signature(web).parameters:
+                    return cast(Callable[..., int], web)(runtime, api_only=command.api_only)
                 return web(runtime)
             return start_worker(runtime, inputs=inputs, signals=signals)
         if command.name == "status":
-            return _status(command, inputs)
+            return _status(command, inputs, console=console)
         return _run_local_command(command, inputs=inputs, console=console)
     except SystemExit as error:
         return error.code if isinstance(error.code, int) else 1
@@ -345,6 +358,13 @@ def _parser(console: Console) -> _Parser:
         child.console = console
         if name in ("web", "worker"):
             child.add_argument("--no-stderr", action="store_true", help="只写日志文件")
+        if name == "web":
+            child.add_argument(
+                "--api-only",
+                dest="api_only",
+                action="store_true",
+                help="仅启动 API 服务，不要求前端构建产物存在",
+            )
         if name in ("create-admin", "reset-password"):
             child.add_argument("login_name", help="登录名")
         if name == "create-admin":
@@ -378,8 +398,8 @@ def _parser(console: Console) -> _Parser:
                 help="配合 --wait 的最长等待秒数；默认不限时长",
             )
         if name == "status":
-            child.epilog = "退出码 1：检查失败；2：参数错误。检查失败不能当作可安全维护。"
-            group = child.add_mutually_exclusive_group(required=True)
+            child.epilog = "无选项时输出可读状态摘要并返回 0；退出码 1：检查失败；2：参数错误。检查失败不能当作可安全维护。"
+            group = child.add_mutually_exclusive_group(required=False)
             for option, value, help_text in (
                 (
                     "--active-jobs",
@@ -415,9 +435,10 @@ def _failure_text(error: Exception) -> str:
     return f"程序缺陷（{type(error).__name__}），请检查配置与运行日志"
 
 
-def _status(command: Command, inputs: RuntimeInputs) -> int:
+def _status(command: Command, inputs: RuntimeInputs, *, console: Console) -> int:
     """状态命令只解析配置与路径，不初始化目录、日志或迁移数据库。"""
-    config = load_config(environ=inputs.environ, home=inputs.home).config
+    loaded = load_config(environ=inputs.environ, home=inputs.home)
+    config = loaded.config
     paths = state_paths(config, ())
     if command.status_check == "active-jobs":
         return 3 if has_active_jobs(paths.database) else 0
@@ -426,7 +447,156 @@ def _status(command: Command, inputs: RuntimeInputs) -> int:
     if command.status_check == "port":
         check_web_port(config.web)
         return 0
+    if command.status_check is None:
+        _write_status_summary(inputs, loaded=loaded, paths=paths, console=console)
+        return 0
     raise DefectError
+
+
+def _write_status_summary(
+    inputs: RuntimeInputs,
+    *,
+    loaded: LoadedConfig,
+    paths: StatePaths,
+    console: Console,
+) -> None:
+    """只读收集并输出平台版本、配置、数据库迁移、端口可达性、worker 心跳、活跃作业及最近报错。"""
+    now = ensure_utc(inputs.clock.now())
+    version = read_platform_version(inputs.layout, package_version=inputs.package_version)
+    config_text = (
+        f"{loaded.source}（未找到文件，使用默认配置）"
+        if loaded.used_defaults
+        else str(loaded.source)
+    )
+    web_text = _probe_web_reachability(loaded.config.web)
+    lock_free = check_worker_stopped(paths.worker_lock).allowed
+    db_text, worker_text, active_count_text, recent_errors = _inspect_readonly_database(
+        paths.database, lock_free=lock_free, now=now
+    )
+    logs_text = f"{paths.logs}（{'已存在' if paths.logs.is_dir() else '尚未创建'}）"
+    lines = [
+        f"平台版本：{version}",
+        f"配置文件：{config_text}",
+        f"数据库迁移：{db_text}",
+        f"Web 监听：{web_text}",
+        f"Worker 状态：{worker_text}",
+        f"活跃作业数：{active_count_text}",
+        f"日志目录：{logs_text}",
+    ]
+    if recent_errors:
+        lines.append("最近报错（最多 3 条）：")
+        for error_id, occurred_at, category, summary in recent_errors:
+            lines.append(f"  - {error_id} | {occurred_at} | [{category}] {summary}")
+    else:
+        lines.append("最近报错：无")
+    console.stdout.write("\n".join(lines) + "\n")
+
+
+def _probe_web_reachability(web: WebConfig) -> str:
+    """短超时探测配置监听地址是否有服务响应，或端口当前空闲可用。"""
+    probe_host = (
+        "127.0.0.1" if web.host == "0.0.0.0" else ("::1" if web.host == "::" else web.host)  # noqa: S104 # 理由：仅比较配置字符串以换算本机回环探测目标，不绑定全接口。
+    )
+    try:
+        with socket.create_connection((probe_host, web.port), timeout=0.5):
+            return f"{web.host}:{web.port}（可达，服务正在监听）"
+    except OSError:
+        pass
+    try:
+        check_web_port(web)
+    except (ConflictError, ExternalError):
+        return f"{web.host}:{web.port}（不可达，且端口已被占用或无法绑定）"
+    return f"{web.host}:{web.port}（未监听，端口空闲可用）"
+
+
+def _inspect_readonly_database(
+    database: Path, *, lock_free: bool, now: datetime
+) -> tuple[str, str, str, list[tuple[str, str, str, str]]]:
+    """以只读 URI 检查数据库迁移版本、worker 心跳、活跃作业计数及最近 3 条报错记录。"""
+    script_dir = ScriptDirectory.from_config(migration_config())
+    head = cast(str, script_dir.get_current_head())
+    known_revisions = {rev.revision for rev in script_dir.walk_revisions()}
+    lock_label = "未持有" if lock_free else "已持有"
+    if not database.exists():
+        return (
+            f"未创建（期望版本：{head}，路径：{database}）",
+            f"离线（单实例锁{lock_label}，数据库未创建）",
+            "0",
+            [],
+        )
+    try:
+        uri = database.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT_MS / 1000)) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            tables = {
+                cast(str, row[0])
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            revisions = (
+                [
+                    cast(str, row[0])
+                    for row in conn.execute("SELECT version_num FROM alembic_version LIMIT 2")
+                ]
+                if "alembic_version" in tables
+                else []
+            )
+            current = revisions[0] if len(revisions) == 1 else None
+            if len(revisions) > 1:
+                db_text = f"多版本异常（期望：{head}，路径：{database}）"
+            elif current == head:
+                db_text = f"已最新（{current}，路径：{database}）"
+            elif current is None or current in known_revisions:
+                db_text = f"待迁移（当前：{current or 'base'}，期望：{head}，路径：{database}）"
+            else:
+                db_text = f"版本未知（当前：{current}，期望：{head}，路径：{database}）"
+
+            worker_text = f"离线（无心跳记录，单实例锁{lock_label}）"
+            if "worker_heartbeat" in tables:
+                hb_row = conn.execute(
+                    "SELECT instance_id, pid, started_at, last_seen_at "
+                    "FROM worker_heartbeat LIMIT 1"
+                ).fetchone()
+                if hb_row is not None:
+                    instance_id, pid, started_raw, seen_raw = hb_row
+                    try:
+                        hb = WorkerHeartbeat(
+                            str(instance_id),
+                            int(pid),
+                            ensure_utc(datetime.fromisoformat(str(started_raw))),
+                            ensure_utc(datetime.fromisoformat(str(seen_raw))),
+                        )
+                        online = heartbeat_is_online(hb, now)
+                    except Exception:
+                        online = False
+                    state_word = "在线" if online else "离线"
+                    worker_text = (
+                        f"{state_word}（PID {pid}，最后心跳 {seen_raw}，单实例锁{lock_label}）"
+                    )
+
+            active_count = 0
+            if "jobs" in tables:
+                count_row = conn.execute(
+                    "SELECT COUNT(*) FROM jobs WHERE state IN ('running', 'cancelling')"
+                ).fetchone()
+                active_count = int(count_row[0]) if count_row is not None else 0
+
+            errors: list[tuple[str, str, str, str]] = []
+            if "error_reports" in tables:
+                for row in conn.execute(
+                    "SELECT error_id, occurred_at, category, summary "
+                    "FROM error_reports ORDER BY occurred_at DESC, error_id DESC LIMIT 3"
+                ).fetchall():
+                    errors.append((str(row[0]), str(row[1]), str(row[2]), str(row[3])))
+            return db_text, worker_text, str(active_count), errors
+    except sqlite3.Error as error:
+        return (
+            f"读取失败（{error}，路径：{database}）",
+            f"未知（单实例锁{lock_label}）",
+            "未知",
+            [],
+        )
 
 
 def _drain(command: Command, *, inputs: RuntimeInputs, console: Console) -> int:

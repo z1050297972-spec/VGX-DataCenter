@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast, get_args
+from typing import TYPE_CHECKING, get_args
 
 from pydantic import AliasChoices, AliasPath, BaseModel, SecretBytes, SecretStr
 
@@ -132,23 +132,18 @@ class JobRegistry:
         Time Semantics:
             启动期同步操作，不接受与 lookup 并发注册；无锁等待。
         """
-        if not isinstance(cast(object, definition), JobDefinition) or not _valid_key(
-            definition.type_name
-        ):
+        if not _valid_key(definition.type_name):
             raise DefectError()
         validate_storage_uses(definition.storage)
         if (
             type(definition.concurrency) is not int
             or not 1 <= definition.concurrency <= MAX_JOB_CONCURRENCY
             or type(definition.requires_gpu) is not bool
-            or not isinstance(cast(object, definition.submission_role), Role)
         ):
             raise DefectError()
         if definition.type_name in self._definitions:
             raise DefectError()
-        if not isinstance(cast(object, definition.recovery_mode), RecoveryMode) or not callable(
-            definition.execute
-        ):
+        if not callable(definition.execute):
             raise DefectError()
         _check_model(definition.parameters_model, set())
         name = definition.display_name
@@ -182,9 +177,7 @@ class JobRegistry:
         Time Semantics:
             Web/worker 在全部 register 完成后、接受提交或领取前调用一次；随后不再登记类型。
         """
-        if type(roots) is not tuple or any(
-            not isinstance(cast(object, root), StorageRootConfig) for root in roots
-        ):
+        if type(roots) is not tuple:
             raise DefectError()
         names = {root.name for root in roots}
         for definition in self.definitions():
@@ -285,7 +278,10 @@ def production_registry(
     from rdp.jobs.downloads.staging import ScanParameters, StagingScanner
     from rdp.jobs.example import CountParameters, execute_count
     from rdp.jobs.maintenance import PurgeParameters, execute_purge_errors, execute_purge_logs
-    from rdp.jobs.navwrite.classification_remove import build_classification_remove_definition
+    from rdp.jobs.navwrite.classification_remove import (
+        build_classification_remove_definition,
+        build_classification_rename_definition,
+    )
     from rdp.jobs.navwrite.create_jobs import build_creation_definitions
     from rdp.jobs.navwrite.field_jobs import build_field_edit_definition
     from rdp.jobs.navwrite.jobs import build_navwrite_definitions
@@ -403,6 +399,7 @@ def production_registry(
     registry.register(build_repoint_definition(nav_write_dependencies))
     registry.register(build_field_edit_definition(nav_write_dependencies))
     registry.register(build_classification_remove_definition(nav_write_dependencies))
+    registry.register(build_classification_rename_definition(nav_write_dependencies))
     registry.register(build_lineage_definition(nav_write_dependencies))
     registry.register(build_size_sync_definition(nav_write_dependencies))
     tool_deps = (

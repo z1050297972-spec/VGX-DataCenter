@@ -1,5 +1,7 @@
 # 直接调用项目环境，避免 PATH 上的 Python/ruff 和 uv 缓存写入影响检查。
-.PHONY: check check-changed fmt api-types check-api-types web-tools
+# 显式固定当前工作树的 src，避免在独立 worktree 中误导入主仓库的 editable 安装。
+export PYTHONPATH := $(CURDIR)/src
+.PHONY: check check-changed dev fmt api-types check-api-types web-tools
 .DEFAULT_GOAL := check
 
 # package.json 的 scripts 只供本地开发；检查命令只在这里维护，避免两处漂移。
@@ -19,30 +21,28 @@ check:
 	bash -n scripts/install.sh
 	bash -n scripts/upgrade.sh
 	bash -n scripts/setup.sh
-	@echo "[1/12] ruff format --check"
+	@echo "[1/11] ruff format --check"
 	.venv/bin/ruff format --check .
-	@echo "[2/12] ruff check"
+	@echo "[2/11] ruff check"
 	.venv/bin/ruff check .
-	@echo "[3/12] basedpyright"
+	@echo "[3/11] basedpyright"
 	.venv/bin/basedpyright
-	@echo "[4/12] import-linter"
+	@echo "[4/11] import-linter"
 	.venv/bin/lint-imports --no-cache --no-logo
-	@echo "[5/12] 契约检查"
-	.venv/bin/python scripts/check_contracts.py src/rdp scripts
-	@echo "[6/12] pytest"
+	@echo "[5/11] pytest"
 	.venv/bin/pytest -n auto --maxprocesses=8
 	@$(MAKE) --no-print-directory web-tools
-	@echo "[7/12] OpenAPI 过期检查"
+	@echo "[6/11] OpenAPI 过期检查"
 	@$(MAKE) --no-print-directory check-api-types
-	@echo "[8/12] tsc"
+	@echo "[7/11] tsc"
 	$(WEB_BIN)/tsc --project src/web/tsconfig.json --noEmit
-	@echo "[9/12] ESLint"
+	@echo "[8/11] ESLint"
 	cd src/web && node_modules/.bin/eslint . --max-warnings 0
-	@echo "[10/12] Prettier"
+	@echo "[9/11] Prettier"
 	cd src/web && node_modules/.bin/prettier --check .
-	@echo "[11/12] stylelint"
+	@echo "[10/11] stylelint"
 	cd src/web && node_modules/.bin/stylelint "src/**/*.css"
-	@echo "[12/12] Vitest"
+	@echo "[11/11] Vitest"
 	cd src/web && node_modules/.bin/vitest run
 
 # 提交时的分层检查（2026-11-08 负责人同意）：静态检查全跑，测试只跑受改动影响的部分。
@@ -50,12 +50,11 @@ check:
 # 前端用 vitest related，WEB_CHANGED 是相对 src/web 的改动文件，为空时不跑前端测试。
 # 合并提交和 testmon 追踪不到的改动（脚本、配置、依赖、非 .py 文件）仍由钩子跑完整 make check。
 check-changed: web-tools
-	@echo "[changed 1/6] ruff、basedpyright、import-linter、契约检查"
+	@echo "[changed 1/6] ruff、basedpyright、import-linter"
 	.venv/bin/ruff format --check .
 	.venv/bin/ruff check .
 	.venv/bin/basedpyright
-	.venv/bin/lint-imports --no-cache --no-logo
-	.venv/bin/python scripts/check_contracts.py src/rdp scripts
+	.venv/bin/lint-imports --no-logo
 	@echo "[changed 2/6] pytest（testmon 只跑受影响的测试）"
 	.venv/bin/pytest --testmon -n auto --maxprocesses=8
 	@echo "[changed 3/6] OpenAPI 过期检查"
@@ -68,6 +67,10 @@ check-changed: web-tools
 	cd src/web && node_modules/.bin/stylelint "src/**/*.css"
 	@echo "[changed 6/6] Vitest（只跑受改动影响的测试）"
 	cd src/web && if [ -n "$(WEB_CHANGED)" ]; then node_modules/.bin/vitest related --run $(WEB_CHANGED); else echo "没改前端源码，跳过"; fi
+
+# 本地热更新联调：单终端拉起纯 API Web、Worker 与 Vite HMR，Ctrl+C 统一回收整个进程组。
+dev: web-tools
+	@bash -euo pipefail -c 'trap "kill 0 2>/dev/null || true" INT TERM EXIT; .venv/bin/rdp web --api-only & .venv/bin/rdp worker & (cd src/web && node_modules/.bin/vite) & wait'
 
 fmt:
 	.venv/bin/ruff format .

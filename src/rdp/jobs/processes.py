@@ -497,7 +497,7 @@ def _validate_command(command: ToolCommand) -> None:
     if (
         not command.argv
         or not Path(command.argv[0]).is_absolute()
-        or any(not isinstance(cast(object, arg), str) or "\0" in arg for arg in command.argv)
+        or any("\0" in arg for arg in command.argv)
     ):
         raise DefectError()
     if not command.cwd.is_absolute():

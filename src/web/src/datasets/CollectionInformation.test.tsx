@@ -1,5 +1,5 @@
 // M3-03 关键页面契约：只替换 HTTP 边界，真实 Router、Query 和字段预览链共同验证。
-import { expect, it } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { mountPage } from "../scheduling/pageTestSupport";
 import type { CollectionValue, CollectionDetail } from "../api/collection";
@@ -7,6 +7,10 @@ import type { EditablePage } from "../api/fieldEditing";
 import type { Method, Purpose, Robot } from "../api/collection";
 import { detail, filters } from "./testSupport";
 import { originFetch, originUrl, type OriginHandlers } from "./originTestSupport";
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
 
 const metadata = {
   status: "active" as const,
@@ -259,14 +263,14 @@ it("详情展示采集信息和缺失引用", async () => {
   }
 });
 
-// 契约：三种布局共用四个筛选；真实 URL 的数字编号转十进制文本，改选后清分页并传到列表和树。
-it.each(["A", "B", "C"])("布局 %s 恢复并提交四个采集筛选", async (layout) => {
+// 契约：A/B 双布局共用四个筛选；真实 URL 的数字编号转十进制文本，改选后清分页并传到树（及布局 A 的列表）。
+it.each(["A", "B"] as const)("布局 %s 恢复并提交四个采集筛选", async (layout) => {
+  window.localStorage.setItem("rdp.datasetLayout", layout);
   const requests: Request[] = [];
   const unlabeled = { value: "unlabeled", label: "无采集信息", count: 1 };
   const page = mountPage(
     "/datasets?collection_status=planned&collection_method=1&collection_purpose=2&collection_robot=99&offset=20",
     originFetch(requests, {
-      "/api/datasets/layout": () => Response.json({ layout, updated_at: null }),
       "/api/datasets/filters": () =>
         Response.json({
           ...filters,
@@ -290,7 +294,9 @@ it.each(["A", "B", "C"])("布局 %s 恢复并提交四个采集筛选", async (l
         collection_robot: "99",
       });
       expect(page.router.state.location.search.offset).toBeUndefined();
-      for (const path of ["/api/datasets", "/api/datasets/trees"])
+      const expectedPaths =
+        layout === "A" ? ["/api/datasets", "/api/datasets/trees"] : ["/api/datasets/trees"];
+      for (const path of expectedPaths)
         expect(
           requests.some((request) => {
             const url = new URL(request.url);

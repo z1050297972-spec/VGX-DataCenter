@@ -4,21 +4,31 @@
 不在写事务内读取导航或存储根；失败由现有 session_scope 回滚，绝不先清空再分批提交。
 """
 
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
+from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from rdp.jobs.datasets import _index_write, _plan
-from rdp.jobs.datasets._index_read import baseline
-from rdp.jobs.datasets.fingerprint import DatasetFingerprint
+from rdp.infra.diagnostics import DefectError
+from rdp.jobs import _storage
+from rdp.jobs.datasets import _index_write
+from rdp.jobs.datasets._issues import finding, input_error
+from rdp.jobs.datasets.catalog import MAX_SCAN_ENTRIES
+from rdp.jobs.datasets.fingerprint import DatasetFingerprint, EntryFingerprint
+from rdp.jobs.datasets.models import DatasetRow, EntryRow
+from rdp.jobs.datasets.panel import NavigationRule, aggregate_findings
 from rdp.jobs.datasets.scan_types import (
+    DatasetObservation,
     IndexedDataset,
     IndexReplacement,
     NavigationScan,
     ScanPublication,
     StorageScan,
 )
+from rdp.jobs.datasets.types import Finding
 
 
 def read_index_baseline(
@@ -48,7 +58,41 @@ def read_index_baseline(
     Time Semantics:
         第一段拿到导航锁后调用，使用单个读事务快照，读完关闭再扫文件；不重试。
     """
-    return baseline(session, requested_dataset_id, nav_root)
+    query = select(DatasetRow).order_by(DatasetRow.dataset_id).limit(MAX_SCAN_ENTRIES + 1)
+    if requested_dataset_id is not None:
+        if not requested_dataset_id.strip():
+            raise input_error("索引", "数据集编号为空")
+        query = query.where(DatasetRow.dataset_id == requested_dataset_id)
+    result: list[IndexedDataset] = []
+    try:
+        for row in session.scalars(query):
+            fingerprint = DatasetFingerprint.model_validate(row.fingerprint)
+            paths = tuple(
+                session.scalars(
+                    select(EntryRow.path)
+                    .where(EntryRow.dataset_id == row.dataset_id)
+                    .order_by(EntryRow.path)
+                )
+            )
+            result.append(IndexedDataset(row.dataset_id, paths, fingerprint))
+        if requested_dataset_id is None:
+            for row in session.scalars(
+                select(EntryRow).where(EntryRow.dataset_id.is_(None)).limit(MAX_SCAN_ENTRIES + 1)
+            ):
+                if nav_root is None:
+                    raise DefectError()
+                fingerprint = DatasetFingerprint(
+                    nav_root=str(nav_root),
+                    dataset_id=None,
+                    entries=(EntryFingerprint.model_validate(row.fingerprint),),
+                    verifiable=False,
+                )
+                result.append(IndexedDataset(None, (row.path,), fingerprint))
+    except ValidationError as error:
+        raise input_error("索引", "持久化指纹损坏") from error
+    if len(result) > MAX_SCAN_ENTRIES:
+        raise input_error("索引", "基线入口超过预算")
+    return tuple(result)
 
 
 def plan_index_replacement(
@@ -81,7 +125,90 @@ def plan_index_replacement(
     Time Semantics:
         调用方在导航写锁保护段计算计划并立即执行；不重新读取或哈希导航文件。
     """
-    return _plan.plan(navigation, storage, current, committed_at)
+    now = _storage.moment(committed_at)
+    _validate_storage(navigation, storage)
+    if len(current) != len(navigation.datasets):
+        raise DefectError()
+    accepted: list[DatasetObservation] = []
+    skipped: list[DatasetObservation] = []
+    removed: list[str] = []
+    removed_entries: list[str] = []
+    unreadable = {
+        str(entry.location.path)
+        for item in navigation.datasets
+        for entry in item.entries
+        if not entry.navigation_readable
+        or any(issue.diagnostic.rule == NavigationRule.JSON_UNREADABLE for issue in entry.findings)
+    }
+    protected = {
+        path
+        for prior in navigation.baseline
+        if unreadable.intersection(prior.entry_paths)
+        for path in prior.entry_paths
+    }
+    for item, captured in zip(navigation.datasets, current, strict=True):
+        if captured.dataset_id != item.dataset_id or captured.nav_root != item.fingerprint.nav_root:
+            raise DefectError()
+        # 只按本次明确的I/O失败保护旧归属；合法内容变化或JSON语法错误不触发保留。
+        if any(entry.path in protected for entry in item.fingerprint.entries):
+            skipped.append(item)
+            continue
+        # 发现枚举失败已在采集阶段抛出；未发现且没有读取故障的旧入口才可删除。
+        if not item.entries:
+            if item.dataset_id is not None:
+                removed.append(item.dataset_id)
+            else:
+                removed_entries.extend(entry.path for entry in item.fingerprint.entries)
+        else:
+            accepted.append(item)
+    return IndexReplacement(
+        navigation,
+        storage,
+        tuple(accepted),
+        tuple(removed),
+        tuple(removed_entries),
+        tuple(skipped),
+        aggregate_findings(_read_notice(item) for item in skipped),
+        now,
+    )
+
+
+def _read_notice(item: DatasetObservation) -> Finding:
+    """明确告知用户本次读取失败保留旧值，不将正常内容变化误称为冲突。"""
+    issue = finding(
+        item.dataset_id or item.fingerprint.entries[0].path,
+        "NAV_READ_FAILED",
+        "导航文件或入口目录无法读取，本次观察未发布",
+        notice=True,
+    )
+    return replace(
+        issue,
+        diagnostic=issue.diagnostic.model_copy(
+            update={
+                "consequence": "保留该数据集上次可用索引和统计，不将读取失败当成入口消失",
+                "next_step": "恢复文件或目录读取后重新扫描",
+            }
+        ),
+    )
+
+
+def _validate_storage(navigation: NavigationScan, storage: StorageScan) -> None:
+    """阶段结果只能引用同一次导航快照里的入口和数组序号，不能静默丢弃坏交接。"""
+    entries = {
+        str(entry.location.path): entry for item in navigation.datasets for entry in item.entries
+    }
+    seen: set[tuple[str, str, int]] = set()
+    for kind, observations in (("links", storage.links), ("sources", storage.sources)):
+        for observed in observations:
+            entry = entries.get(observed.entry_path)
+            identity = kind, observed.entry_path, observed.ordinal
+            if entry is None or identity in seen:
+                raise DefectError()
+            limit = len(entry.links) if kind == "links" else len(entry.sources)
+            if not 0 <= observed.ordinal < limit:
+                raise DefectError()
+            _storage.moment(observed.checked_at)
+            seen.add(identity)
 
 
 def replace_index(session: Session, plan: IndexReplacement) -> ScanPublication:

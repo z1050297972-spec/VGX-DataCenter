@@ -5,20 +5,21 @@
 """
 
 import json
+import os
+import stat
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import cast
 
 from rdp.collection.information import read_collection
 from rdp.infra.diagnostics import InputError
-from rdp.jobs.datasets import _fingerprints, _io, _json
-from rdp.jobs.datasets._discovery import discover
+from rdp.jobs.datasets import _io, _json, catalog, fingerprint
 from rdp.jobs.datasets._issues import external_error, finding, input_error
 from rdp.jobs.datasets.catalog import MAX_DOCUMENT_BYTES, REQUIRED_DOCUMENTS
-from rdp.jobs.datasets.origins import ORIGIN_CODES
 from rdp.jobs.datasets.types import (
     EntryLocation,
     EntrySnapshot,
+    Finding,
     JsonDocument,
     JsonObject,
     LineageInput,
@@ -26,8 +27,19 @@ from rdp.jobs.datasets.types import (
     NavigationCatalog,
     ProvenanceState,
     Source,
+    View,
 )
 from rdp.jobs.navwrite.provenance import read_provenance
+
+# 文件取值沿用第 07 张，索引编码沿用第 03 张；必须按此映射而非自行翻译。
+ORIGIN_CODES = {
+    "真机采集": "real",
+    "UMI 采集": "umi",
+    "ego 采集": "ego",
+    "仿真生成": "simulation",
+    "开源下载": "open_source",
+    "未知": "unknown",
+}
 
 
 def discover_entries(nav_root: Path) -> NavigationCatalog:
@@ -51,7 +63,66 @@ def discover_entries(nav_root: Path) -> NavigationCatalog:
     Time Semantics:
         同步一次枚举，不等待目录出现、不重试；worker 第一段持写锁调用，Web只读调用允许观察漂移。
     """
-    return discover(nav_root)
+    entries: list[EntryLocation] = []
+    issues: list[Finding] = []
+    try:
+        with _io.directory(nav_root) as descriptor:
+            for name in _io.names(descriptor):
+                if name not in {"按任务", "按格式"} | catalog.NON_DATASET_DIRECTORIES:
+                    issues.append(finding(name, "TOP_LEVEL_UNREGISTERED", "顶层条目未登记"))
+        for name in _directories(nav_root / "按任务", issues):
+            entries.append(
+                EntryLocation(PurePosixPath("按任务", name), View.TASK, None, None, name)
+            )
+        formats = {item.directory: item for item in catalog.FORMAT_DIRECTORIES}
+        for name in _directories(nav_root / "按格式", issues):
+            if name not in formats:
+                issues.append(
+                    finding(
+                        str(PurePosixPath("按格式", name)), "FORMAT_UNREGISTERED", "格式目录未登记"
+                    )
+                )
+                continue
+            definition = formats[name]
+            base = nav_root / "按格式" / name
+            versions: tuple[str | None, ...] = (
+                _directories(base, issues) if definition.has_versions else (None,)
+            )
+            for version in versions:
+                parent = base if version is None else base / version
+                for dataset in _directories(parent, issues):
+                    path = PurePosixPath((parent / dataset).relative_to(nav_root))
+                    entries.append(
+                        EntryLocation(path, View.FORMAT, definition.format, version, dataset)
+                    )
+                    _check_entry_count(nav_root, entries)
+    except OSError as error:
+        problem = external_error(str(nav_root), "导航目录无法完整枚举")
+        raise problem from error
+    if len(entries) > catalog.MAX_SCAN_ENTRIES:
+        raise input_error(str(nav_root), "入口数超过预算")
+    return NavigationCatalog(tuple(sorted(entries, key=lambda item: str(item.path))), tuple(issues))
+
+
+def _directories(path: Path, issues: list[Finding]) -> tuple[str, ...]:
+    """不把软链接目录当入口；普通文件同样不能形成一个导航层级。"""
+    result: list[str] = []
+    with _io.directory(path) as descriptor:
+        for name in _io.names(descriptor):
+            mode = os.stat(name, dir_fd=descriptor, follow_symlinks=False).st_mode
+            if stat.S_ISDIR(mode):
+                result.append(name)
+            else:
+                issues.append(
+                    finding(str(path / name), "NAV_UNSAFE_DIRECTORY", "该层条目不是普通目录")
+                )
+    return tuple(result)
+
+
+def _check_entry_count(root: Path, entries: list[EntryLocation]) -> None:
+    """每增加入口即检查上界，不等完成遍历才分配巨大清单。"""
+    if len(entries) > catalog.MAX_SCAN_ENTRIES:
+        raise input_error(str(root), "入口数超过预算")
 
 
 def parse_document(location: EntryLocation, name: str, content: bytes) -> JsonDocument:
@@ -157,7 +228,7 @@ def read_entry(
     try:
         with _io.directory(nav_root / location.path) as descriptor:
             names = _io.names(descriptor)
-            observed_links = _fingerprints.links(descriptor, names)
+            observed_links = fingerprint.links(descriptor, names)
             documents = tuple(
                 _read_document(descriptor, location, name, checkpoint, raw_documents)
                 for name in REQUIRED_DOCUMENTS

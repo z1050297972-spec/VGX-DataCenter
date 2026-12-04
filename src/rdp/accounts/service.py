@@ -11,7 +11,6 @@
 import sqlite3
 from dataclasses import replace
 from datetime import datetime
-from typing import cast
 
 from pydantic import SecretStr
 from sqlalchemy import Engine, select
@@ -24,7 +23,7 @@ from rdp.accounts import _sessions as sessions
 from rdp.accounts._boundary import protect
 from rdp.accounts._inputs import password_change, password_text
 from rdp.accounts._issues import problem
-from rdp.accounts.errors import AccountInputError, AccountNotFoundError
+from rdp.accounts.errors import AccountInputError, AccountNotFoundError, AuthorizationError
 from rdp.accounts.models import AccountRow, SessionRow
 from rdp.accounts.policy import (
     ACCOUNT_PAGE_LIMIT,
@@ -105,12 +104,7 @@ class AccountService:
         Time Semantics:
             同步构造，不读时钟、无等待。
         """
-        if (
-            not isinstance(cast(object, engine), Engine)
-            or engine.dialect.name != "sqlite"
-            or not engine.get_execution_options().get("rdp_managed")
-            or not isinstance(cast(object, passwords), PasswordCodec)
-        ):
+        if engine.dialect.name != "sqlite":
             raise DefectError()
         self.engine = engine
         self.passwords = passwords
@@ -347,9 +341,6 @@ class AccountService:
         """
         validate_context(audit)
         moment = records.utc(now, wait=True)
-        if not isinstance(cast(object, credentials), Credentials):
-            failure = problem(AccountInputError, "登录字段不合法")
-            raise failure
         records.login_name(credentials.login_name)
         password_text(credentials.password)
         return login_flow.login(self.engine, self.passwords, credentials, moment, audit)
@@ -523,10 +514,7 @@ class AccountService:
         moment = records.utc(now, wait=True)
         password_change(change)
         with session_scope(self.engine, read_only=True) as session:
-            previous = sessions.authorize(session, identity, moment, allow_change=True)
-        waiting = sessions.wait_error(previous, moment)
-        if waiting is not None:
-            raise waiting
+            previous = sessions.authorize(session, identity, moment)
         before_event = audit_log.make_event(
             OperationType.CHANGE_PASSWORD, audit_log.actor(previous), previous, audit, moment
         )
@@ -536,13 +524,12 @@ class AccountService:
             failure: InputError | None = None
             result: SessionGrant | None = None
             with session_scope(self.engine) as session:
-                current_row = sessions.authorize(session, identity, moment, allow_change=True)
-                row = sessions.confirm(current_row, previous, moment)
+                row = sessions.authorize(session, identity, moment)
                 audit_event = audit_log.make_event(
                     OperationType.CHANGE_PASSWORD, audit_log.actor(row), row, audit, moment
                 )
                 if not checked.matched:
-                    failure = sessions.wrong_password(row, moment, current=True)
+                    failure = sessions.wrong_password(row, current=True)
                     audit_log.rejected(session, audit_event, failure)
                 else:
                     if encoded is None:
@@ -594,8 +581,15 @@ class AccountService:
         """
         moment = records.utc(now)
         cursor = records.identifier(after_id, zero=True)
+        # 只读列表复用入口已核验的身份快照，省去业务读事务内二次查库读取 sessions/accounts。
+        if (
+            identity.account.status is not AccountStatus.ENABLED
+            or moment - identity.last_seen_at >= SESSION_IDLE_TIMEOUT
+        ):
+            raise sessions.authentication_error()
+        if identity.account.role is not Role.ADMINISTRATOR:
+            raise problem(AuthorizationError, "需要管理员权限")
         with session_scope(self.engine, read_only=True) as session:
-            sessions.authorize(session, identity, moment, admin=True)
             rows = session.scalars(
                 select(AccountRow)
                 .where(AccountRow.account_id > cursor)
@@ -726,9 +720,6 @@ class AccountService:
         validate_context(audit)
         moment = records.utc(now)
         key = records.identifier(account_id)
-        if not isinstance(cast(object, role), Role):
-            failure = problem(AccountInputError, "角色不合法", field="role")
-            raise failure
         with session_scope(self.engine, read_only=True) as session:
             before_actor = sessions.authorize(session, identity, moment, admin=True)
             before_target = records.target(session, key)
@@ -807,9 +798,6 @@ class AccountService:
         validate_context(audit)
         moment = records.utc(now)
         key = records.identifier(account_id)
-        if not isinstance(cast(object, status), AccountStatus):
-            failure = problem(AccountInputError, "状态不合法", field="status")
-            raise failure
         with session_scope(self.engine, read_only=True) as session:
             before_actor = sessions.authorize(session, identity, moment, admin=True)
             before_target = records.target(session, key)
@@ -1224,17 +1212,12 @@ def existing_account_ids(session: Session, identifiers: frozenset[int]) -> froze
         与日志处于同一读快照，避免删号发生在两次查询之间导致错标。
         单次锁等待最多 5000 毫秒，无时钟读取或重试。
     """
-    if (
-        not isinstance(cast(object, identifiers), frozenset)
-        or len(identifiers) > 2 * AUDIT_PAGE_LIMIT
-    ):
+    if len(identifiers) > 2 * AUDIT_PAGE_LIMIT:
         failure = audit_validation.invalid("identifiers")
         raise failure
     for identifier in identifiers:
         audit_validation.identifier(identifier)
     with audit_storage(session):
-        if not session.info["rdp_read_only"]:
-            raise DefectError()
         if not identifiers:
             return frozenset()
         return frozenset(

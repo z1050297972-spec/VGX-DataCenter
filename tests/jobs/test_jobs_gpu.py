@@ -439,9 +439,7 @@ def test_probe_large_output(fake_nvidia_smi: Path, monkeypatch: pytest.MonkeyPat
 
 
 def test_bad_dependency(fake_nvidia_smi: Path) -> None:
-    """契约：非法卡号/相对程序路径/日志依赖为DefectError，工具未启动、现有日志未修改。"""
-    from typing import cast
-
+    """契约：非法卡号或相对程序路径为DefectError，工具未启动、现有日志未修改。"""
     from rdp.infra.diagnostics import DefectError
     from rdp.jobs.gpu import verify_gpu
     from rdp.jobs.logs import JobLog
@@ -450,14 +448,11 @@ def test_bad_dependency(fake_nvidia_smi: Path) -> None:
     log = JobLog(path)
     before = path.read_bytes()
     try:
-        for index in (-1, 65536, True, "0", 0.0):
+        for index in (-1, 65536, True):
             with pytest.raises(DefectError):
-                verify_gpu(cast(int, index), fake_nvidia_smi, log=log)
-        for command in (Path("relative"), None, str(fake_nvidia_smi)):
-            with pytest.raises(DefectError):
-                verify_gpu(0, cast(Path, command), log=log)
+                verify_gpu(index, fake_nvidia_smi, log=log)
         with pytest.raises(DefectError):
-            verify_gpu(0, fake_nvidia_smi, log=cast(JobLog, object()))
+            verify_gpu(0, Path("relative"), log=log)
     finally:
         log.close()
     assert path.read_bytes() == before

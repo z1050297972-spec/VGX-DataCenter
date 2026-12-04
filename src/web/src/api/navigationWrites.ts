@@ -1,7 +1,7 @@
 // M1-09 HTTP 边界：载荷只取生成契约，不在浏览器重算路径。
 import type { AccountCall } from "./accounts";
 import type { components } from "./schema";
-import { boundedRequest } from "./_request";
+import { requestData } from "./_request";
 import { JOB_REQUEST_TIMEOUT_MS, type Job } from "./jobs";
 
 /** 单数据集改指向输入，路径存在性由 worker 核对。 */
@@ -18,14 +18,12 @@ export type WriteConfirmation = components["schemas"]["ConfirmCreationRequest"];
  * @timeSemantics 上限 JOB_REQUEST_TIMEOUT_MS，无 POST 重试。
  */
 export function previewRepoint(input: AccountCall<RepointInput>): Promise<Job> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.POST("/api/datasets/repoint-previews", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/datasets/repoint-previews", {
       body: input.payload,
       signal,
-    });
-    if (!response.data) throw new Error("改指向预览未返回作业");
-    return response.data;
-  });
+    }),
+  );
 }
 
 /**
@@ -37,12 +35,10 @@ export function previewRepoint(input: AccountCall<RepointInput>): Promise<Job> {
  * @timeSemantics 使用 JOB_REQUEST_TIMEOUT_MS，返回不代表写入完成。
  */
 export function confirmNavigationWrite(input: AccountCall<WriteConfirmation>): Promise<Job> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.POST("/api/navigation/writes", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/navigation/writes", {
       body: input.payload,
       signal,
-    });
-    if (!response.data) throw new Error("导航写入未返回作业");
-    return response.data;
-  });
+    }),
+  );
 }

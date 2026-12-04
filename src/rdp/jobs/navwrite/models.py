@@ -11,8 +11,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from rdp.jobs.datasets.catalog import MAX_SCAN_ENTRIES
 from rdp.jobs.datasets.fingerprint import DatasetFingerprint
-from rdp.jobs.navwrite.create_details import CreationDetails
 from rdp.jobs.navwrite.policy import REPOINT_LISTED_CHANGE_LIMIT
 
 _FROZEN = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
@@ -287,6 +287,47 @@ class PreviewNotice(BaseModel):
     code: str = Field(min_length=1)
     message: str = Field(min_length=1)
     objects: tuple[tuple[str, str], ...]
+
+
+class CreationDetailValue(BaseModel):
+    """冻结且拒绝多余字段的预览差异。"""
+
+    model_config = _FROZEN
+
+
+class LinkAddition(CreationDetailValue):
+    """计划创建的一条绝对目标软链接。"""
+
+    path: str
+    target_path: str
+
+
+class SourceAddition(CreationDetailValue):
+    """规范副本 sources[] 新增的数据块；已有 source_id 永不重算。"""
+
+    source_id: str = Field(pattern=r"^src_[0-9a-f]{12}$")
+    original_path: str
+    direct_path: str
+    format: str
+    version: str | None
+    validation_status: Literal["path_exists_only"] = "path_exists_only"
+
+
+class CreationDetails(CreationDetailValue):
+    """两种创建操作共享的展示差异，各路径清单完整且受既有扫描预算限制。"""
+
+    canonical_entry_path: str
+    format_entry_paths: tuple[str, ...] = Field(max_length=MAX_SCAN_ENTRIES)
+    selected_format_entry_paths: tuple[str, ...] = Field(max_length=MAX_SCAN_ENTRIES)
+    file_paths: tuple[str, ...]
+    directory_paths: tuple[str, ...]
+    links: tuple[LinkAddition, ...]
+    sources_added: tuple[SourceAddition, ...] = Field(max_length=1)
+    dataset_roots_added: tuple[str, ...] = Field(max_length=1)
+    resolved_format: str | None
+    resolved_version: str | None
+    metadata_source: Literal["meta_info", "selected_format", "not_checked"]
+    noop: bool
 
 
 class PlanReport(BaseModel):

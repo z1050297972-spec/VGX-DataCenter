@@ -1,8 +1,7 @@
 // 极简工具接口 HTTP 边界（ADR 0013）；全部类型来自 OpenAPI 生成契约。
-import { boundedRequest } from "./_request";
+import { requestData } from "./_request";
 import type { AccountCall } from "./accounts";
 import { JOB_REQUEST_TIMEOUT_MS, type Job } from "./jobs";
-import { toFailureView } from "./problems";
 import type { components } from "./schema";
 
 /** 动态扫描到的工具库清单响应。 */
@@ -45,10 +44,9 @@ export interface ToolSubmitCall<T> extends AccountCall<T> {
  * @timeSemantics 单次最多 JOB_REQUEST_TIMEOUT_MS，无自动重试。
  */
 export function listTools(input: AccountCall): Promise<ToolList> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.GET("/api/tools", { signal });
-    return required(response.data);
-  });
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/tools", { signal }),
+  );
 }
 
 /**
@@ -60,14 +58,13 @@ export function listTools(input: AccountCall): Promise<ToolList> {
  * @timeSemantics 最多 JOB_REQUEST_TIMEOUT_MS，不等待工具结束。
  */
 export function submitToolPreflight(input: ToolSubmitCall<SubmitToolPreflightInput>): Promise<Job> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.POST("/api/tools/{tool_id}/preflight", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/tools/{tool_id}/preflight", {
       params: { path: { tool_id: input.toolId } },
       body: input.payload,
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -79,14 +76,13 @@ export function submitToolPreflight(input: ToolSubmitCall<SubmitToolPreflightInp
  * @timeSemantics 最多 JOB_REQUEST_TIMEOUT_MS，不等待工具结束。
  */
 export function submitToolRun(input: ToolSubmitCall<SubmitToolRunInput>): Promise<Job> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.POST("/api/tools/{tool_id}/run", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/tools/{tool_id}/run", {
       params: { path: { tool_id: input.toolId } },
       body: input.payload,
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -98,13 +94,12 @@ export function submitToolRun(input: ToolSubmitCall<SubmitToolRunInput>): Promis
  * @timeSemantics 最多 JOB_REQUEST_TIMEOUT_MS，无自动重试。
  */
 export function getToolRun(input: ToolJobCall): Promise<ToolRunDetail> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.GET("/api/tools/runs/{job_id}", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/tools/runs/{job_id}", {
       params: { path: { job_id: input.jobId } },
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -116,13 +111,12 @@ export function getToolRun(input: ToolJobCall): Promise<ToolRunDetail> {
  * @timeSemantics 最多 JOB_REQUEST_TIMEOUT_MS，不自动重试。
  */
 export function resumeToolRun(input: ToolJobCall): Promise<Job> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.POST("/api/tools/runs/{job_id}/resume", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/tools/runs/{job_id}/resume", {
       params: { path: { job_id: input.jobId } },
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -134,14 +128,13 @@ export function resumeToolRun(input: ToolJobCall): Promise<Job> {
  * @timeSemantics 最多 JOB_REQUEST_TIMEOUT_MS，不自动重试。
  */
 export function ingestToolRun(input: ToolJobCall<SubmitToolIngestInput>): Promise<Job> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.POST("/api/tools/runs/{job_id}/ingest", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/tools/runs/{job_id}/ingest", {
       params: { path: { job_id: input.jobId } },
       body: input.payload,
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -153,17 +146,10 @@ export function ingestToolRun(input: ToolJobCall<SubmitToolIngestInput>): Promis
  * @timeSemantics 最多 JOB_REQUEST_TIMEOUT_MS，不自动重试。
  */
 export function cleanupToolRun(input: ToolJobCall): Promise<Job> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.POST("/api/tools/runs/{job_id}/cleanup", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/tools/runs/{job_id}/cleanup", {
       params: { path: { job_id: input.jobId } },
       signal,
-    });
-    return required(response.data);
-  });
-}
-
-function required<T>(value: T | undefined | null): T {
-  if (value === undefined || value === null)
-    throw new Error("请求失败", { cause: toFailureView(null) });
-  return value;
+    }),
+  );
 }

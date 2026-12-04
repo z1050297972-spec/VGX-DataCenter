@@ -64,6 +64,15 @@ class OperationLogRow(Base):
         ),
         Index("ix_operation_logs_time_id", "occurred_at", "log_id"),
         Index("ix_operation_logs_actor_time_id", "actor_id", "occurred_at", "log_id"),
+        Index("ix_operation_logs_operation_time_id", "operation", "occurred_at", "log_id"),
+        Index("ix_operation_logs_result_time_id", "result", "occurred_at", "log_id"),
+        Index(
+            "ix_operation_logs_object_time_id",
+            "object_kind",
+            "object_id",
+            "occurred_at",
+            "log_id",
+        ),
         {"sqlite_autoincrement": True},
     )
 

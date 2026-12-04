@@ -11,8 +11,10 @@ import {
   type RouterHistory,
 } from "@tanstack/react-router";
 import { Result } from "antd";
-// M1-04：鉴权外壳和轻量首页保持同步，业务页面按路由加载，离开页面时立即释放查询。
-import { AccountLayout, AccountsPage, LoginPage, PasswordPage } from "./accounts/Pages";
+// M1-04：鉴权外壳和轻量首页保持同步，业务页面（含改密与管理员账号管理）按路由按需加载。
+import { AccountLayout, LoginPage, RoutePageErrorFallback } from "./accounts/AccountLayout";
+const AccountsPage = lazyRouteComponent(() => import("./accounts/Pages"), "AccountsPage");
+const PasswordPage = lazyRouteComponent(() => import("./accounts/Pages"), "PasswordPage");
 import { JobCardsProvider } from "./jobs/Cards";
 import { AccountClientProvider } from "./accounts/runtime";
 import {
@@ -112,6 +114,7 @@ export function createAppRouter(options: AppRouterOptions) {
       if (location.pathname !== "/login")
         await guardAccountRoute({
           client,
+          queryClient: options.queryClient,
           destination: location.href,
           administratorOnly: ADMINISTRATOR_PAGE_PATHS.has(location.pathname),
           signal: abortController.signal,
@@ -124,7 +127,12 @@ export function createAppRouter(options: AppRouterOptions) {
     path: "/",
     component: () => <HealthPage client={client} />,
   });
-  const login = createRoute({ getParentRoute: () => root, path: "/login", component: LoginPage });
+  const login = createRoute({
+    getParentRoute: () => root,
+    path: "/login",
+    component: LoginPage,
+    errorComponent: ({ error }) => <DiagnosticCard failure={toFailureView(error)} />,
+  });
   const password = createRoute({
     getParentRoute: () => root,
     path: "/change-password",
@@ -259,7 +267,10 @@ export function createAppRouter(options: AppRouterOptions) {
       navigationRecovery,
     ]),
     history: options.history,
-    defaultPreload: false,
+    defaultPreload: "intent",
+    defaultErrorComponent: ({ error, reset }) => (
+      <RoutePageErrorFallback error={error} reset={reset} />
+    ),
   });
   return instance;
 }
@@ -282,8 +293,17 @@ function auditSearch<T>(validate: () => T): T | { invalidAuditSearch: true } {
   }
 }
 
-/** 页面应用的唯一内存缓存，不持久化任何查询或 mutation。 */
-export const appQueryClient = new QueryClient();
+/** 页面应用的唯一内存缓存，统一默认缓存与聚焦策略，不持久化任何查询或 mutation。 */
+export const appQueryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 5_000,
+      gcTime: 5 * 60_000,
+      retry: false,
+      refetchOnWindowFocus: false,
+    },
+  },
+});
 /** 浏览器路由实例；测试通过 createAppRouter 创建隔离实例。 */
 export const router = createAppRouter({ queryClient: appQueryClient, fetchImpl: defaultFetch });
 

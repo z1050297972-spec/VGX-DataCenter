@@ -572,6 +572,50 @@
         "title": "ClassificationRemoveParameters",
         "type": "object"
       },
+      "ClassificationRenameParameters": {
+        "additionalProperties": false,
+        "description": "全局重命名或合并指定场景/任务值（目标值已存在时自动去重合并）。",
+        "properties": {
+          "auto_apply": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Apply"
+          },
+          "kind": {
+            "enum": [
+              "scene",
+              "tasks"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "target_value": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Target Value",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "value",
+          "target_value"
+        ],
+        "title": "ClassificationRenameParameters",
+        "type": "object"
+      },
       "CollectionIdentifier": {
         "maximum": 9.223372036854776e+18,
         "minimum": 1.0,
@@ -887,7 +931,7 @@
       },
       "CreationDetails": {
         "additionalProperties": false,
-        "description": "两种创建操作共享的展示差异，各路径清单完整且受既有扫描预算限制。\n\nAttributes:\n    canonical_entry_path: 按任务入口的导航相对路径。\n    format_entry_paths: 实际重生成的全部按格式入口路径，按路径排序；含未勾选的已有入口。\n    selected_format_entry_paths: 用户本次勾选的入口路径；有目标时加入链接，可为空。\n    file_paths: 所有 WriteFileStep 的路径，按执行顺序；不含文件全文。\n    directory_paths: 所有 MakeDirStep 的路径，按父目录到子目录顺序；可为空。\n    links: 所有 SetLinkStep 的位置和目标，按执行顺序；no-op 时为空。\n    sources_added: 规范副本新增的数据块，至多一条；覆盖已有数据块时为空。\n    dataset_roots_added: 要追加的绝对根路径，至多一条；已覆盖时为空。\n    resolved_format: 本条目标的格式稳定键；noop 或无链接时为 None。\n    resolved_version: 本条目标的版本，无 meta/info.json 时为 None。\n    metadata_source: meta_info 表示使用文件；selected_format 表示缺文件后用用户选择；\n        not_checked 用于 noop 或无链接，不强迫无变化请求补选格式。\n    noop: L2 已有同目标且已登记时为 True，所有写入步骤及差异清单为空。",
+        "description": "两种创建操作共享的展示差异，各路径清单完整且受既有扫描预算限制。",
         "properties": {
           "canonical_entry_path": {
             "title": "Canonical Entry Path",
@@ -3310,23 +3354,6 @@
         "title": "GpuAvailability",
         "type": "string"
       },
-      "GpuExampleParameters": {
-        "additionalProperties": false,
-        "description": "示例占卡参数，不能指定物理卡号或命令路径。\n\nAttributes:\n    hold_s: 严格整数秒数，0 至 GPU_EXAMPLE_MAX_HOLD_S=600；必填。",
-        "properties": {
-          "hold_s": {
-            "maximum": 600.0,
-            "minimum": 0.0,
-            "title": "Hold S",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "hold_s"
-        ],
-        "title": "GpuExampleParameters",
-        "type": "object"
-      },
       "GpuUsage": {
         "description": "一个 GPU 的利用率和显存快照。\n\nAttributes:\n    index: GPU 序号。\n    utilization_percent: GPU 利用率百分比。\n    memory_used_bytes: 显存已使用字节。\n    memory_total_bytes: 显存总字节。",
         "properties": {
@@ -4599,7 +4626,7 @@
       },
       "LinkAddition": {
         "additionalProperties": false,
-        "description": "计划创建的一条绝对目标软链接。\n\nAttributes:\n    path: 相对导航根的完整链接位置。\n    target_path: 通过 L1 校验的绝对目标路径。",
+        "description": "计划创建的一条绝对目标软链接。",
         "properties": {
           "path": {
             "title": "Path",
@@ -5223,29 +5250,6 @@
           "diagnostics"
         ],
         "title": "NavigationDocument",
-        "type": "object"
-      },
-      "NavigationExampleParameters": {
-        "additionalProperties": false,
-        "description": "写锁演示的预览值和有界暂停。\n\nAttributes:\n    expected_value: 预览看到的最后一条 value，0-256 码点；文件不存在时必须为空字符串。\n    pause_s: 核对通过后、追加前的暂停，严格整数秒数 0-10，默认零；持锁期间不响应取消。",
-        "properties": {
-          "expected_value": {
-            "maxLength": 256,
-            "title": "Expected Value",
-            "type": "string"
-          },
-          "pause_s": {
-            "default": 0,
-            "maximum": 10.0,
-            "minimum": 0.0,
-            "title": "Pause S",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "expected_value"
-        ],
-        "title": "NavigationExampleParameters",
         "type": "object"
       },
       "NavigationPreviewResponse": {
@@ -7125,7 +7129,7 @@
       },
       "SourceAddition": {
         "additionalProperties": false,
-        "description": "规范副本 sources[] 新增的数据块；已有 source_id 永不重算。\n\nAttributes:\n    source_id: 导航层手册第 2 节的 src_ 加 original_path 的 UTF-8 字节 sha256 前 12 位。\n    original_path: 首次登记的绝对路径，与新增时 direct_path 相同。\n    direct_path: 当前目标绝对路径。\n    format: 元信息或用户选择得到的登记格式稳定键。\n    version: 元信息里的格式版本；缺文件时明确为 None。\n    validation_status: 固定 path_exists_only；预览不声称完成深度质检。",
+        "description": "规范副本 sources[] 新增的数据块；已有 source_id 永不重算。",
         "properties": {
           "direct_path": {
             "title": "Direct Path",
@@ -12631,6 +12635,25 @@
         "operationId": "list_datasets",
         "parameters": [
           {
+            "description": "关键词搜索：不区分大小写匹配数据集名称、编号、路径、型号、场景或任务",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "关键词搜索：不区分大小写匹配数据集名称、编号、路径、型号、场景或任务",
+              "title": "Q"
+            }
+          },
+          {
             "description": "机器人型号文本；unlabeled 表示未标注",
             "in": "query",
             "name": "robot_model",
@@ -14834,6 +14857,25 @@
         "description": "返回共用筛选条件的按任务、按格式和按场景三棵树。\n\nArgs:\n    context: 当前已登录且完成改密的账号及浏览服务。\n    filters: 型号文本、正整数FPS/unknown、来源、场景、任务交集和视图路径筛选；未提供表示不限。\n\nReturns:\n    200，nodes平铺节点及indexed_at；每节点含数量、大小来源计数和原统计时间范围。\n\nRaises:\n    DatasetQueryError: 路径、FPS或筛选组合非法，422。\n    InputError: 索引损坏或树超过扫描预算，400。\n    AuthenticationError: 读事务重验失败，401。\n    PasswordChangeRequiredError: 账号须改密，403。\n    ConflictError: 树读取锁超时，409。\n    ExternalError: 索引数据库不可读，502。\n    DefectError: 聚合或响应模型非法，500；状态映射以规范6.2为准。\n\nSide Effects:\n    只调用service.trees，不读导航或挂载表，不在请求中测量大小。\n\nTime Semantics:\n    同步查询在工作线程；单次事务快照，数据库等待使用BUSY_TIMEOUT_MS。",
         "operationId": "get_dataset_trees",
         "parameters": [
+          {
+            "description": "关键词搜索：不区分大小写匹配数据集名称、编号、路径、型号、场景或任务",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "关键词搜索：不区分大小写匹配数据集名称、编号、路径、型号、场景或任务",
+              "title": "Q"
+            }
+          },
           {
             "description": "机器人型号文本；unlabeled 表示未标注",
             "in": "query",
@@ -17131,6 +17173,41 @@
           },
           {
             "in": "query",
+            "name": "type_name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Type Name"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
             "name": "cursor",
             "required": false,
             "schema": {
@@ -18499,280 +18576,6 @@
           }
         ],
         "summary": "Submit Count Job",
-        "tags": [
-          "jobs"
-        ]
-      }
-    },
-    "/api/jobs/example/gpu": {
-      "post": {
-        "description": "提交示例占卡作业，不在请求进程访问 GPU。\n\nArgs:\n    context: 完成全局 Origin/认证/改密检查的管理员上下文。\n    body: 占用秒数 0 至 GPU_EXAMPLE_MAX_HOLD_S，不接受卡号或命令路径。\n\nReturns:\n    HTTP 201，新 example_gpu queued 记录；提交人是当前账号。\n\nRaises:\n    JobInputError: 占用时长非法或类型未登记，422。\n    AuthenticationError: 会话无效，401。\n    AuthorizationError: 非管理员提交，403，先于参数校验。\n    PasswordChangeRequiredError: 必须改密码，403。\n    ConflictError: 提交/审计事务竞争，409。\n    InputError: 数据库损坏，400。\n    ExternalError: 持久化失败，502。\n    DefectError: 装配、时钟或响应映射错误，500；状态码以规范 6.2 为准。\n\nSide Effects:\n    调 JobService.submit，共享提交审计和参数校验；无 nvidia-smi 子进程或资源预留。\n\nTime Semantics:\n    用请求唯一 UTC 时刻，普通写锁 5 秒；执行时长只作用于 worker，不在 HTTP 等待。",
-        "operationId": "submit_gpu_job",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/GpuExampleParameters"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Request Entity Too Large"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "429": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "502": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Bad Gateway"
-          }
-        },
-        "security": [
-          {
-            "SessionCookie": []
-          }
-        ],
-        "summary": "Submit Gpu Job",
-        "tags": [
-          "jobs"
-        ]
-      }
-    },
-    "/api/jobs/example/navigation": {
-      "post": {
-        "description": "提交带预览期望值的写锁演示，不在 Web 核对或写示例文件。\n\nArgs:\n    context: 已登录且完成改密的管理员与审计来源，Origin 已通过全局检查。\n    body: 期望字符串 0-256 码点、锁内暂停 0-10 秒，拒绝文件路径和操作者声明。\n\nReturns:\n    HTTP 201，新 example_navigation queued 记录；期待值是否匹配交 worker 锁内核对。\n\nRaises:\n    JobInputError: 参数不合格或类型未登记，422；不以当前文件状态拒绝提交。\n    AuthenticationError: 事务内身份失效，401。\n    AuthorizationError: 当前账号不是管理员，403。\n    PasswordChangeRequiredError: 账号须改密码，403。\n    ConflictError: 提交写锁/约束冲突，409。\n    InputError: 数据库损坏，400。\n    ExternalError: 新作业或审计事务失败，502。\n    DefectError: 类型/时钟/响应转换缺陷，500。\n\nSide Effects:\n    仅经 JobService.submit 新增作业及操作日志；不读取导航层、数据盘或示例文件，不持写锁。\n\nTime Semantics:\n    本请求单次普通事务，无重试；pause_s 在后台持锁阶段才生效。",
-        "operationId": "submit_navigation_job",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/NavigationExampleParameters"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Request Entity Too Large"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "429": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "502": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Bad Gateway"
-          }
-        },
-        "security": [
-          {
-            "SessionCookie": []
-          }
-        ],
-        "summary": "Submit Navigation Job",
         "tags": [
           "jobs"
         ]
@@ -20593,7 +20396,7 @@
     },
     "/api/monitoring/resources": {
       "get": {
-        "description": "读取本机 CPU、内存及网卡速率。\n\nArgs:\n    request: 当前 Web 请求，提供应用级采样器。\n    account: 已认证账号。\n    session: 只读数据库会话，用于读取运行中下载作业速度。\n\nReturns:\n    本次采样与内存中最近网速历史。\n\nRaises:\n    OSError: 内核文件不可读。\n    ValueError: 内核计数格式非法。\n\nSide Effects:\n    只读本机内核文件并更新内存，不访问存储根。\n\nTime Semantics:\n    按请求触发采样，间隔和历史上限由具名常量限定。",
+        "description": "读取本机 CPU、内存及网卡速率。\n\nArgs:\n    request: 当前 Web 请求，提供应用级采样器。\n    account: 已认证账号。\n    session: 只读数据库会话，用于读取运行中下载作业速度。\n\nReturns:\n    本次采样与内存中最近网速历史。\n\nRaises:\n    OSError: 内核文件不可读。\n    ValueError: 内核计数格式非法。\n\nSide Effects:\n    只读本机内核文件并更新内存，装配了状态路径时节流更新监控请求戳文件；不访问存储根或 GPU。\n\nTime Semantics:\n    按请求触发采样，采样与唤醒节流间隔及历史上限由具名常量限定。",
         "operationId": "get_monitoring_resources",
         "responses": {
           "200": {
@@ -20977,6 +20780,143 @@
           }
         ],
         "summary": "Preview Classification Remove",
+        "tags": [
+          "navigation"
+        ]
+      }
+    },
+    "/api/navigation/classification/rename/preview": {
+      "post": {
+        "description": "提交指定场景或任务值的全局重命名或合并（支持 auto_apply 一键生效）。",
+        "operationId": "preview_classification_rename",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClassificationRenameParameters"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Preview Classification Rename",
         "tags": [
           "navigation"
         ]

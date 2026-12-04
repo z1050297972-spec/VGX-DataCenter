@@ -1,17 +1,14 @@
 // 账号 HTTP 边界（06）：仅使用生成类型和统一 openapi-fetch；不把秘密放 URL、日志或持久缓存。
-import { boundedRequest } from "./_request";
+import { boundedRequest, requestData } from "./_request";
 import type { FetchImplementation, HealthClient } from "./client";
 import { createHealthClient } from "./client";
 import type { components } from "./schema";
 import { toFailureView } from "./problems";
-import apiSchema from "./openapi.json";
 
-/** 新密码最小字符数，取后端 PASSWORD_MIN_CHARS 生成的约束，避免提示与服务端校验漂移。 */
-export const PASSWORD_MIN_CHARS =
-  apiSchema.components.schemas.ChangePasswordRequest.properties.new_password.minLength;
-/** 新密码最大字符数，与最小长度共用后端生成的同一字段约束。 */
-export const PASSWORD_MAX_CHARS =
-  apiSchema.components.schemas.ChangePasswordRequest.properties.new_password.maxLength;
+/** 新密码最小字符数，与后端 ChangePasswordRequest 保持一致（测试与 openapi.json 对账防漂移）。 */
+export const PASSWORD_MIN_CHARS = 4;
+/** 新密码最大字符数，与后端 ChangePasswordRequest 保持一致（测试与 openapi.json 对账防漂移）。 */
+export const PASSWORD_MAX_CHARS = 128;
 
 /** 安全账号快照；编号为文本，禁止 Number 转换以免丢失 64 位精度。 */
 export type Account = components["schemas"]["AccountResponse"];
@@ -95,10 +92,9 @@ export function createAccountClient(options: AccountClientOptions): HealthClient
  * @timeSemantics 最多 ACCOUNT_TIMEOUT_MS 毫秒；失败不自动重试，取消不保证服务端撤销。
  */
 export function login(input: AccountCall<LoginInput>): Promise<Account> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.POST("/api/auth/login", { body: input.payload, signal });
-    return required(result.data);
-  });
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/auth/login", { body: input.payload, signal }),
+  );
 }
 
 /**
@@ -127,10 +123,9 @@ export function logout(input: AccountCall): Promise<void> {
  * @timeSemantics 10 秒上限；遵守传入的 AbortSignal，忽略取消后的迟到结果；路由等待与窗口聚焦重查由调用方负责。
  */
 export function fetchCurrentAccount(input: AccountCall): Promise<Account> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.GET("/api/auth/me", { signal });
-    return required(result.data);
-  });
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/auth/me", { signal }),
+  );
 }
 
 /**
@@ -143,10 +138,9 @@ export function fetchCurrentAccount(input: AccountCall): Promise<Account> {
  * @timeSemantics 10 秒上限，写请求不自动重试。
  */
 export function changePassword(input: AccountCall<PasswordInput>): Promise<Account> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.POST("/api/auth/password", { body: input.payload, signal });
-    return required(result.data);
-  });
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/auth/password", { body: input.payload, signal }),
+  );
 }
 
 /**
@@ -159,13 +153,12 @@ export function changePassword(input: AccountCall<PasswordInput>): Promise<Accou
  * @timeSemantics 10 秒上限；遵守传入信号并忽略取消后结果；旧分页请求由账号管理页取消，无轮询。
  */
 export function listAccounts(input: ListAccountCall): Promise<AccountList> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.GET("/api/accounts", {
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/accounts", {
       params: { query: { after_id: input.afterId } },
       signal,
-    });
-    return required(result.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -178,10 +171,9 @@ export function listAccounts(input: ListAccountCall): Promise<AccountList> {
  * @timeSemantics 10 秒上限，无自动重试；账号管理页负责禁止重复提交。
  */
 export function createAccount(input: AccountCall<NewAccountInput>): Promise<Account> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.POST("/api/accounts", { body: input.payload, signal });
-    return required(result.data);
-  });
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/accounts", { body: input.payload, signal }),
+  );
 }
 
 /**
@@ -194,14 +186,13 @@ export function createAccount(input: AccountCall<NewAccountInput>): Promise<Acco
  * @timeSemantics 10 秒上限，不乐观确认、不自动重试。
  */
 export function setAccountRole(input: TargetAccountCall<RoleInput>): Promise<Account> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.PATCH("/api/accounts/{account_id}/role", {
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.PATCH("/api/accounts/{account_id}/role", {
       body: input.payload,
       params: { path: { account_id: input.accountId } },
       signal,
-    });
-    return required(result.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -214,14 +205,13 @@ export function setAccountRole(input: TargetAccountCall<RoleInput>): Promise<Acc
  * @timeSemantics 10 秒上限，不自动重试。
  */
 export function setAccountStatus(input: TargetAccountCall<StatusInput>): Promise<Account> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.PATCH("/api/accounts/{account_id}/status", {
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.PATCH("/api/accounts/{account_id}/status", {
       body: input.payload,
       params: { path: { account_id: input.accountId } },
       signal,
-    });
-    return required(result.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -234,14 +224,13 @@ export function setAccountStatus(input: TargetAccountCall<StatusInput>): Promise
  * @timeSemantics 10 秒上限，不自动重试。
  */
 export function resetAccountPassword(input: TargetAccountCall<ResetInput>): Promise<Account> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.POST("/api/accounts/{account_id}/password", {
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/accounts/{account_id}/password", {
       body: input.payload,
       params: { path: { account_id: input.accountId } },
       signal,
-    });
-    return required(result.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -261,10 +250,4 @@ export function deleteAccount(input: TargetAccountCall): Promise<void> {
     });
     if (result.response.status !== 204) throw new Error("请求失败", { cause: toFailureView(null) });
   });
-}
-
-function required<T>(data: T | undefined): T {
-  if (data === undefined || data === null)
-    throw new Error("请求失败", { cause: toFailureView(null) });
-  return data;
 }

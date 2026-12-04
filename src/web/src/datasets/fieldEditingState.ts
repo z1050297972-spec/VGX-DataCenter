@@ -11,7 +11,19 @@ import {
 } from "../api/fieldEditing";
 import { DATASET_GC_TIME_MS, DATASET_STALE_TIME_MS } from "../api/datasets";
 import { useJobAction } from "../jobs/_actions";
-import { useRecoveryBlock } from "../navigation/queries";
+
+/** 兼容 FieldEditing 展示层读取的恢复门禁状态签名；前端恢复自锁已移除，由全局顶栏横幅与后端 409 兜底。 */
+interface UnblockedRecoveryState {
+  error: Error | null;
+  isError: boolean;
+  data: { blocked: boolean } | undefined;
+}
+
+const UNBLOCKED_RECOVERY: UnblockedRecoveryState = {
+  error: null,
+  isError: false,
+  data: { blocked: false },
+};
 
 /** 草稿只含改动项，不保存文件全文。 */
 export type FieldChange = FieldEdits["changes"][number];
@@ -40,7 +52,7 @@ export function useFieldEditing(datasetId: string) {
     (payload, signal) => confirmFieldEdits({ client, payload, signal }),
     { cardTitle: "修改字段" },
   );
-  const block = useRecoveryBlock();
+  const block = UNBLOCKED_RECOVERY;
   const busy = preview.isPending || confirm.isPending || confirm.isSuccess;
   const allowed = !block.isError && block.data?.blocked === false;
   // 就地编辑只读取数据集信息，草稿哈希用于检测编辑期间的文件变化。
@@ -107,7 +119,7 @@ export function useFieldEditing(datasetId: string) {
     preview.mutate({ dataset_id: datasetId, changes: Object.values(changes), auto_apply: true });
   }
   function submitWrite(identifier: string): void {
-    if (allowed && !busy && !stale && !confirm.isError) confirm.mutate(identifier);
+    if (allowed && !busy && !stale) confirm.mutate(identifier);
   }
   return {
     changes,

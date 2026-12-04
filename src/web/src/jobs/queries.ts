@@ -73,19 +73,20 @@ export function useJob(_jobId: string): UseQueryResult<Job> {
 /**
  * 跟随详情状态读取最后几十行日志。
  * @param _job - 当前详情 Job；日志路径仅供服务端使用，不作为请求路径。
+ * @param _paused - 是否暂停自动刷新；暂停期间停止轮询与窗口聚焦重取。
  * @returns JobLog 查询状态，cleared 与 not_started 各有明确页面提示。
  * @throws Error Provider 缺失；文件/API 失败进入 error。
  * @sideEffects 调 getJobLog，进入终态再读一次最终尾部后停止，卸载取消并忽略迟到响应。
- * @timeSemantics 进行中每秒，终态最后请求完成后停止；单次 10 秒上限，不重试。
+ * @timeSemantics 进行中每 2.5 秒轮询，暂停或终态停止；单次 10 秒上限，不重试。
  */
-export function useJobLog(_job: Job): UseQueryResult<JobLog> {
+export function useJobLog(_job: Job, _paused = false): UseQueryResult<JobLog> {
   const client = useAccountClient();
   const terminal = isJobTerminal(_job);
   return useQuery({
     queryKey: ["jobs", "log", _job.job_id, terminal ? _job.state : "active"],
     queryFn: ({ signal }) => getJobLog({ client, jobId: _job.job_id, payload: undefined, signal }),
-    refetchInterval: terminal ? false : JOB_POLL_INTERVAL_MS,
-    refetchOnWindowFocus: !terminal,
+    refetchInterval: terminal || _paused ? false : JOB_POLL_INTERVAL_MS,
+    refetchOnWindowFocus: !terminal && !_paused,
     retry: false,
     staleTime: JOB_STALE_TIME_MS,
     gcTime: JOB_GC_TIME_MS,

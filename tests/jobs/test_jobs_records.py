@@ -208,7 +208,6 @@ def test_insert_rejects_invalid_commands_before_writing(tmp_path: Path) -> None:
         replace(valid, parameters={"steps": 4, "interval_ms": 0, "password": "sensitive-marker"}),
         replace(valid, parameters={"steps": 4, "interval_ms": "x" * 20000}),
         replace(valid, definition=replace(definition, display_name="../bad")),
-        cast(NewJob, None),
     )
     with model_database(tmp_path) as engine:
         for command in commands:

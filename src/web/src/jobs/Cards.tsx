@@ -1,5 +1,5 @@
-// M1.5-05 全局作业卡片；复用 antd Card 和 useJob，不自建通知、轮询或持久化体系。
-import { useCallback, useState, type ReactElement, type ReactNode } from "react";
+// 全局活动作业浮层卡片；复用 antd Card 和 useJob，已成功的短作业延迟自动收起，避免遮挡右侧抽屉按钮。
+import { useCallback, useEffect, useState, type ReactElement, type ReactNode } from "react";
 import { createLink } from "@tanstack/react-router";
 import { Button, Card, Flex, Progress, Typography } from "antd";
 import { useCurrentAccount } from "../accounts/runtime";
@@ -10,6 +10,9 @@ import { JobCardContext, type ShowJobCard } from "./cardContext";
 import { jobStatusLabel } from "./progress";
 import { useJob } from "./queries";
 import "./cards.css";
+
+/** 已成功完成的作业卡片自动收起延时（毫秒）；失败/警告/取消等需人工关注的结果不自动关闭。 */
+export const AUTO_CLOSE_SUCCEEDED_MS = 6_000;
 
 // Router 注入类型化链接属性，实际锚点由 antd 渲染，避免嵌套两个交互元素。
 const JobDetailsLink = createLink(Typography.Link);
@@ -25,15 +28,6 @@ interface CardEntry {
   title: string;
 }
 
-/**
- * 为登录页面提供可关闭的作业卡片。
- * @param props - 页面子树，沿用外层账号、Query 和 Router 上下文。
- * @param props.children - 已登录路由内容，清理卡片不重新挂载业务页。
- * @returns 页面内容与右下角卡片栈，空栈不占空间。
- * @throws 无；单张卡片请求失败使用统一诊断展示。
- * @sideEffects 每张卡片复用 useJob 请求和终态刷新；关闭仅卸载观察者，不调用取消 API。
- * @timeSemantics 每秒轮询至终态；终态保留到手动关闭，身份切换、退出或刷新清空全部卡片。
- */
 export function JobCardsProvider({ children }: ProviderProps): ReactElement {
   const account = useCurrentAccount();
   const accountId = account.data?.account_id;
@@ -51,21 +45,16 @@ export function JobCardsProvider({ children }: ProviderProps): ReactElement {
         : [...current, { job, title }],
     );
   }, []);
+  const close = useCallback((jobId: string) => {
+    setCards((current) => current.filter((item) => item.job.job_id !== jobId));
+  }, []);
   return (
     <JobCardContext.Provider value={show}>
       {children}
       {!!cards.length && (
         <Flex className="jobs-card-stack" role="region" aria-label="已提交作业">
           {cards.map((entry) => (
-            <JobCard
-              key={entry.job.job_id}
-              entry={entry}
-              onClose={() => {
-                setCards((current) =>
-                  current.filter((item) => item.job.job_id !== entry.job.job_id),
-                );
-              }}
-            />
+            <JobCard key={entry.job.job_id} entry={entry} onClose={close} />
           ))}
         </Flex>
       )}
@@ -74,11 +63,27 @@ export function JobCardsProvider({ children }: ProviderProps): ReactElement {
 }
 
 // 每张卡片单独持有查询观察者，移除卡片即可交由 Query 回收轮询与在途读取。
-function JobCard({ entry, onClose }: { entry: CardEntry; onClose: () => void }): ReactElement {
+function JobCard({
+  entry,
+  onClose,
+}: {
+  entry: CardEntry;
+  onClose: (jobId: string) => void;
+}): ReactElement {
   const query = useJob(entry.job.job_id);
   const job = query.data ?? entry.job;
   const title = `${entry.title} #${job.job_id}`;
   const reason = failureReason(job);
+  const succeeded = job.state === "completed" && job.summary?.outcome === "succeeded";
+  useEffect(() => {
+    if (!succeeded) return;
+    const timer = setTimeout(() => {
+      onClose(entry.job.job_id);
+    }, AUTO_CLOSE_SUCCEEDED_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [succeeded, entry.job.job_id, onClose]);
   return (
     <Card
       size="small"
@@ -87,7 +92,13 @@ function JobCard({ entry, onClose }: { entry: CardEntry; onClose: () => void }):
       aria-label={title}
       title={<Typography.Text className="jobs-card-title">{title}</Typography.Text>}
       extra={
-        <Button type="text" aria-label={`关闭作业卡片 #${job.job_id}`} onClick={onClose}>
+        <Button
+          type="text"
+          aria-label={`关闭作业卡片 #${job.job_id}`}
+          onClick={() => {
+            onClose(entry.job.job_id);
+          }}
+        >
           ×
         </Button>
       }
@@ -101,9 +112,16 @@ function JobCard({ entry, onClose }: { entry: CardEntry; onClose: () => void }):
           </Typography.Text>
         )}
         {query.error && <DiagnosticCard failure={toFailureView(query.error)} />}
-        <JobDetailsLink to="/jobs/$jobId" params={{ jobId: job.job_id }}>
-          查看详情
-        </JobDetailsLink>
+        <Flex justify="space-between" align="center" gap="small">
+          <JobDetailsLink to="/jobs/$jobId" params={{ jobId: job.job_id }}>
+            查看详情
+          </JobDetailsLink>
+          {succeeded && (
+            <Typography.Text type="secondary" className="jobs-card-autoclose">
+              即将自动收起
+            </Typography.Text>
+          )}
+        </Flex>
       </Flex>
     </Card>
   );

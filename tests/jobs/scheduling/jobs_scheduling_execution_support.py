@@ -52,7 +52,7 @@ class SchedulingCase:
 
 
 @contextmanager
-def scheduling_case(  # noqa: PLR0913  # 理由：测试夹具的关键字选项；写导航层选项是 M1-07 追加的第六个。
+def scheduling_case(
     root: Path,
     *,
     concurrency: int = 1,

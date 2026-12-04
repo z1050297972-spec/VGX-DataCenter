@@ -1,6 +1,6 @@
 // 预览的 HTTP 边界复用生成类型和已有超时；端口来自与 relay 共用的受评审静态资源。
 import channels from "../../../rdp/collection/preview_channels.json";
-import { boundedRequest } from "./_request";
+import { requestData } from "./_request";
 import { ACCOUNT_TIMEOUT_MS, type AccountCall } from "./accounts";
 import type { components } from "./schema";
 
@@ -20,11 +20,9 @@ export const PREVIEW_PORT = channels.port;
 export function listPreviewProfiles(
   input: AccountCall,
 ): Promise<components["schemas"]["RobotProfileList"]> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.GET("/api/robot-profiles", { signal });
-    if (!response.data) throw new Error("请求失败");
-    return response.data;
-  });
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/robot-profiles", { signal }),
+  );
 }
 
 /**
@@ -40,12 +38,10 @@ export function submitPreviewJob(
   input: AccountCall<components["schemas"]["RobotResponse"]["robot_id"]>,
   action: "start" | "stop",
 ): Promise<components["schemas"]["JobResponse"]> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.POST("/api/jobs", {
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/jobs", {
       body: { type_name: `robot_preview_${action}`, parameters: { robot_id: input.payload } },
       signal,
-    });
-    if (!response.data) throw new Error("请求失败");
-    return response.data;
-  });
+    }),
+  );
 }

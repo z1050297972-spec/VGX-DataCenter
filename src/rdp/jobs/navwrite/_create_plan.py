@@ -14,20 +14,22 @@ from rdp.jobs.datasets.catalog import FORMAT_DIRECTORIES, REQUIRED_DOCUMENTS
 from rdp.jobs.datasets.reading import parse_document
 from rdp.jobs.datasets.types import EntryLocation, EntrySnapshot, JsonObject, View
 from rdp.jobs.navwrite._create_read import Target, present
-from rdp.jobs.navwrite.create_details import CreationDetails, LinkAddition, SourceAddition
 from rdp.jobs.navwrite.create_models import DatasetInformation, FirstLink, FormatEntrySelection
 from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.jsonio import dump_navigation_json
 from rdp.jobs.navwrite.models import (
     CheckNote,
     CheckScope,
+    CreationDetails,
     FieldChangeCount,
     FileImage,
+    LinkAddition,
     MakeDirStep,
     NavWritePlan,
     PlanReport,
     PreviewNotice,
     SetLinkStep,
+    SourceAddition,
     Step,
     WriteFileStep,
 )

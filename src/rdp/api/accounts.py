@@ -8,7 +8,7 @@
 
 from collections.abc import Callable
 from functools import partial
-from typing import Annotated, cast
+from typing import Annotated
 
 import anyio
 from fastapi import APIRouter, Depends, Path, Query
@@ -518,13 +518,7 @@ def delete_account(account_id: TargetId, context: AdminContext) -> Response:
 def _identifier(value: str, *, cursor: bool = False) -> int:
     """在转换前限制十进制文本长度与规范形状，避免64位编号精度丢失。"""
     field = "after_id" if cursor else "account_id"
-    if (
-        not isinstance(cast(object, value), str)
-        or len(value) > 19
-        or not value.isascii()
-        or not value.isdecimal()
-        or str(int(value)) != value
-    ):
+    if len(value) > 19 or not value.isascii() or not value.isdecimal() or str(int(value)) != value:
         raise problem(AccountInputError, "编号必须为规范十进制文本", field=field)
     number = int(value)
     if not (0 if cursor else 1) <= number <= MAX_SQLITE_INTEGER:

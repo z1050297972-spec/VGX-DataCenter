@@ -1,4 +1,109 @@
-/* 只在作业诊断区域覆盖普通 antd 卡片，保留告警卡片的醒目程度。 */
+/* 友好诊断提示与技术详情折叠样式，所有色值来自 shell.css 变量。 */
+.diagnostic-alert {
+  min-width: 0;
+}
+
+.diagnostic-friendly-body {
+  display: grid;
+  gap: var(--rdp-space-2);
+  margin-top: var(--rdp-space-1);
+}
+
+.diagnostic-next-step {
+  color: var(--rdp-text);
+}
+
+.diagnostic-retry-after {
+  padding: var(--rdp-space-1) var(--rdp-space-2);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-warning-bg);
+  border: var(--rdp-line) solid var(--rdp-warning-border);
+  color: var(--rdp-text);
+  font-weight: 600;
+}
+
+.diagnostic-summary-list {
+  margin: 0;
+  padding-left: var(--rdp-space-4);
+  display: grid;
+  gap: var(--rdp-space-1);
+}
+
+.diagnostic-summary-actual {
+  font-weight: 500;
+}
+
+.diagnostic-details-collapse {
+  margin-left: calc(-1 * var(--rdp-space-3));
+}
+
+.diagnostic-error-id {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+  overflow-wrap: anywhere;
+}
+
+.diagnostic-defect-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--rdp-space-3);
+}
+
+.diagnostic-defect-report {
+  margin: 0;
+  padding: var(--rdp-space-3);
+  background: var(--rdp-subtle);
+  border: var(--rdp-line) solid var(--rdp-border);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diagnostic-entries {
+  display: grid;
+  gap: var(--rdp-space-2);
+}
+
+.diagnostic-entry-meta {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+  margin-bottom: var(--rdp-space-2);
+}
+
+.diagnostic-fields {
+  display: grid;
+  gap: var(--rdp-space-1);
+  overflow-wrap: anywhere;
+}
+
+.diagnostic-field-actual {
+  color: var(--rdp-text);
+  font-weight: 600;
+}
+
+.diagnostic-field-action {
+  padding: var(--rdp-space-1) var(--rdp-space-2);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-accent-soft);
+  border: var(--rdp-line) solid var(--rdp-accent-border);
+  color: var(--rdp-text);
+  font-weight: 500;
+}
+
+.diagnostic-field-secondary {
+  color: var(--rdp-muted);
+  font-size: var(--rdp-font-caption);
+}
+
+.diagnostic-error-chain {
+  margin: 0;
+  padding-left: var(--rdp-space-4);
+}
+
+/* 作业诊断区域覆盖普通 antd 卡片，保留告警提示的醒目程度。 */
 .jobs-diagnostics .ant-card:not([role="alert"]) {
   background: var(--rdp-subtle);
   border: 0;
@@ -12,10 +117,12 @@
 .jobs-diagnostics .diagnostic-group-title {
   font-weight: 600;
 }
-/* 共用诊断内容只在作业页分成两列，字段文本和可访问性保持不变。 */
+/* 共用诊断内容在作业页主结论占满整行，次级排障字段分成两列，文本与可访问性不变。 */
 .jobs-page .diagnostic-fields {
-  display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--rdp-space-1) var(--rdp-space-4);
-  overflow-wrap: anywhere;
+}
+.jobs-page .diagnostic-field-actual,
+.jobs-page .diagnostic-field-action {
+  grid-column: 1 / -1;
 }

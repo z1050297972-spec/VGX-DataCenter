@@ -47,6 +47,11 @@ class DatasetFilters(BrowserValue):
     无唯一规范入口时不从格式副本补值，不读取原数据或解析 Markdown。
     """
 
+    q: str | None = Field(
+        default=None,
+        max_length=200,
+        description="关键词搜索：不区分大小写匹配数据集名称、编号、路径、型号、场景或任务",
+    )
     robot_model: str | None = Field(
         default=None, min_length=1, description="机器人型号文本；unlabeled 表示未标注"
     )

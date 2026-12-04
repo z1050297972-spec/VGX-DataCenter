@@ -1,6 +1,6 @@
 // M5-04 页面验收：HTTP 和 WebSocket 都在浏览器边界替换，地址只用回环。
 import { expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { mountPage, pageFetch } from "../scheduling/pageTestSupport";
 import type { FetchImplementation } from "../api/client";
 import { completedJob } from "../jobs/testSupport";
@@ -84,6 +84,19 @@ it("安全来源先握手再嵌入正确的查看器地址", async () => {
       "/lichtblick/?openIn=web&ds=foxglove-websocket&ds.url=ws%3A%2F%2F127.0.0.1%3A8765&layoutUrl=" +
         encodeURIComponent(`${window.location.origin}/api/robots/7/preview-layout`),
     );
+    // 已连接状态下默认折叠顶部说明与登记信息，点击可按需展开或收起。
+    expect(screen.queryByText("RobotProfile 版本")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "展开预览说明" }));
+    expect(screen.getByText("RobotProfile 版本")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "收起预览说明" }));
+    expect(screen.queryByText("RobotProfile 版本")).toBeNull();
+    // 面包屑使用 SPA Router Link 导航，不触发整页硬刷新。
+    const header = document.querySelector("header.app-page-header");
+    if (!(header instanceof HTMLElement)) throw new Error("缺少页面头部");
+    fireEvent.click(within(header).getByRole("link", { name: "机器人" }));
+    await waitFor(() => {
+      expect(page.router.state.location.pathname).toBe("/robots");
+    });
   } finally {
     page.close();
   }
@@ -174,6 +187,12 @@ it("人工启停预览并在启动成功后自动连接", async () => {
     });
     expect(requests[1]).toEqual({ type_name: "robot_preview_stop", parameters: { robot_id: 7 } });
     expect(screen.queryByTitle("Lichtblick 实时预览")).toBeNull();
+    // 停止后自动恢复展示作业反馈卡片，作业链接走 SPA 路由跳转。
+    const jobLink = await screen.findByRole("link", { name: "作业 #2" });
+    fireEvent.click(jobLink);
+    await waitFor(() => {
+      expect(page.router.state.location.pathname).toBe("/jobs/2");
+    });
   } finally {
     page.close();
   }

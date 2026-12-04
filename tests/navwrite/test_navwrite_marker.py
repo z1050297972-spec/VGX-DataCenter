@@ -1,6 +1,6 @@
 """全局标记"导航层恢复失败"的契约测试（M1-07，ADR 0005 修订）。
 
-用真实 SQLite 临时库（表由 rdp.jobs.navwrite.rows 的声明建出，迁移 v0010 的冻结 DDL 另有测试对齐）。
+用真实 SQLite 临时库（表由 rdp.jobs.navwrite.marker 的声明建出，迁移 v0010 的冻结 DDL 另有测试对齐）。
 """
 
 import subprocess

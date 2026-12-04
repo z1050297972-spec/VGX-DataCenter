@@ -4,8 +4,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { HealthClient } from "./client";
 import type { components } from "./schema";
 import type { DiagnosticCardProps } from "../DiagnosticCard";
-import apiSchema from "./openapi.json";
-import { toFailureView } from "./problems";
+import { DIAGNOSTIC_CATEGORIES, toFailureView } from "./problems";
 import { formatDateTime } from "../time";
 
 /** 报错详情结构只引用 OpenAPI；编号包含请求 uuid4 hex 或作业规范整数文本。 */
@@ -53,10 +52,21 @@ function sourceKind(identifier: string): "request" | "job" | undefined {
   return undefined;
 }
 
-// 字段名、类别和长度直接来自生成 schema；运行时不依赖类型断言验证不可信 JSON。
-const detailProperties = apiSchema.components.schemas.ErrorRecord.properties;
-const detailKeys = Object.keys(detailProperties);
-const categories: readonly string[] = apiSchema.components.schemas.DiagnosticCategory.enum;
+// 字段名、类别与字符上限由编译期类型与测试期 openapi.json 对账共同约束，零运行时 schema 体积。
+const errorRecordKeyMap: Record<keyof ErrorDetails, true> = {
+  category: true,
+  error_id: true,
+  occurred_at: true,
+  report: true,
+  source_kind: true,
+  summary: true,
+};
+/** ErrorRecord 允许的字段名集合；单测与 openapi.json 对账防止漂移。 */
+export const ERROR_RECORD_KEYS: readonly string[] = Object.keys(errorRecordKeyMap);
+/** ErrorRecord.summary 最大 Unicode 字符数；单测与 openapi.json 对账。 */
+export const ERROR_SUMMARY_MAX_CHARS = 512;
+/** ErrorRecord.report 最大 Unicode 字符数；单测与 openapi.json 对账。 */
+export const ERROR_REPORT_MAX_CHARS = 262144;
 
 function boundedText(value: unknown, maximum: number): value is string {
   if (typeof value !== "string" || value.length === 0) return false;
@@ -83,7 +93,10 @@ function utcMoment(value: unknown): value is string {
 function validDetails(value: unknown, identifier: string): value is ErrorDetails {
   if (typeof value !== "object" || value === null) return false;
   const keys = Object.keys(value);
-  if (keys.length !== detailKeys.length || !keys.every((key) => detailKeys.includes(key)))
+  if (
+    keys.length !== ERROR_RECORD_KEYS.length ||
+    !keys.every((key) => ERROR_RECORD_KEYS.includes(key))
+  )
     return false;
   return validMetadata(value, identifier) && validReport(value);
 }
@@ -98,18 +111,18 @@ function validMetadata(value: object, identifier: string): boolean {
     utcMoment(value.occurred_at) &&
     "category" in value &&
     typeof value.category === "string" &&
-    categories.includes(value.category)
+    DIAGNOSTIC_CATEGORIES.includes(value.category)
   );
 }
 
 function validReport(value: object): boolean {
   return (
     "summary" in value &&
-    boundedText(value.summary, detailProperties.summary.maxLength) &&
+    boundedText(value.summary, ERROR_SUMMARY_MAX_CHARS) &&
     value.summary.trim().length > 0 &&
     !/[\r\n\v\f\u0085\u2028\u2029]/u.test(value.summary) &&
     "report" in value &&
-    boundedText(value.report, detailProperties.report.maxLength)
+    boundedText(value.report, ERROR_REPORT_MAX_CHARS)
   );
 }
 

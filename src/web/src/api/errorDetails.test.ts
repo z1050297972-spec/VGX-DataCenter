@@ -5,9 +5,17 @@ import { QueryClient } from "@tanstack/react-query";
 import { createElement } from "react";
 import { render, screen, cleanup, fireEvent, act, waitFor } from "@testing-library/react";
 import { createHealthClient, type FetchImplementation } from "./client";
-import { fetchErrorDetails, createErrorDetailsLoader, type ErrorDetails } from "./errorDetails";
+import {
+  fetchErrorDetails,
+  createErrorDetailsLoader,
+  ERROR_RECORD_KEYS,
+  ERROR_SUMMARY_MAX_CHARS,
+  ERROR_REPORT_MAX_CHARS,
+  type ErrorDetails,
+} from "./errorDetails";
 import { DiagnosticCard } from "../DiagnosticCard";
-import type { RequestFailureView } from "./problems";
+import { DIAGNOSTIC_CATEGORIES, type RequestFailureView } from "./problems";
+import apiSchema from "./openapi.json";
 
 const id = "123456789abc4def8abc123456789abc";
 const clients: QueryClient[] = [];
@@ -308,4 +316,12 @@ it("验证契约：回调请求失败拒绝 Promise，卡片不展示异常原�
     ),
   ).rejects.toMatchObject({ message: "请求失败" });
   expect(transport).toHaveBeenCalledTimes(1);
+});
+
+it("验证契约：内联 ErrorRecord 字段名、长度上限与类别枚举和 openapi.json 完全一致", () => {
+  const errorSchema = apiSchema.components.schemas.ErrorRecord;
+  expect([...ERROR_RECORD_KEYS].sort()).toEqual(Object.keys(errorSchema.properties).sort());
+  expect(ERROR_SUMMARY_MAX_CHARS).toBe(errorSchema.properties.summary.maxLength);
+  expect(ERROR_REPORT_MAX_CHARS).toBe(errorSchema.properties.report.maxLength);
+  expect(DIAGNOSTIC_CATEGORIES).toEqual(apiSchema.components.schemas.DiagnosticCategory.enum);
 });

@@ -4,7 +4,6 @@ import logging
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
 
 from rdp.infra.config import MAX_GPU_INDEX
 from rdp.infra.diagnostics import (
@@ -45,9 +44,7 @@ def verify_gpu(gpu_index: int, nvidia_smi: Path, *, log: JobLog | None) -> None:
     if (
         type(gpu_index) is not int
         or not 0 <= gpu_index <= MAX_GPU_INDEX
-        or not isinstance(cast(object, nvidia_smi), Path)
         or not nvidia_smi.is_absolute()
-        or (log is not None and not isinstance(cast(object, log), JobLog))
     ):
         raise DefectError()
     argv = (str(nvidia_smi), "--query-gpu=index", "--format=csv,noheader,nounits")

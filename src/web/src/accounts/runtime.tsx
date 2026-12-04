@@ -8,10 +8,10 @@ import {
   ACCOUNT_STALE_TIME_MS,
   type Account,
 } from "../api/accounts";
+import { ACCOUNT_QUERY_KEY, syncGuardAccountCache } from "./navigation";
 
 const ClientContext = createContext<HealthClient | null>(null);
-/** 当前应用的身份查询键；登出清空整个 QueryClient，不能跨账号复用。 */
-export const ACCOUNT_QUERY_KEY = ["current-account"] as const;
+export { ACCOUNT_QUERY_KEY };
 
 /** 页面依赖属性，不含 cookie 或密码。 */
 interface ClientProviderProps {
@@ -54,7 +54,11 @@ export function useCurrentAccount(): UseQueryResult<Account> {
   const client = useAccountClient();
   return useQuery({
     queryKey: ACCOUNT_QUERY_KEY,
-    queryFn: ({ signal }) => fetchCurrentAccount({ client, signal, payload: undefined }),
+    queryFn: async ({ signal }) => {
+      const account = await fetchCurrentAccount({ client, signal, payload: undefined });
+      syncGuardAccountCache(client, account);
+      return account;
+    },
     staleTime: ACCOUNT_STALE_TIME_MS,
     gcTime: ACCOUNT_GC_TIME_MS,
     retry: false,

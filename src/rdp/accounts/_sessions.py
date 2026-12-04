@@ -1,8 +1,6 @@
 """账号领域的会话与G2状态转换；只操作调用者给定会话，绝不调用 Argon2。"""
 
-import hmac
 from datetime import datetime
-from typing import cast
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -13,7 +11,6 @@ from rdp.accounts.errors import (
     AuthenticationError,
     AuthorizationError,
     CurrentPasswordError,
-    LoginWaitError,
 )
 from rdp.accounts.models import AccountRow, SessionRow
 from rdp.accounts.policy import ACCOUNT_SESSION_LIMIT, SESSION_IDLE_TIMEOUT
@@ -27,23 +24,8 @@ def authentication_error() -> AuthenticationError:
     return problem(AuthenticationError, "账号或密码错误")
 
 
-def wait_error(row: AccountRow, now: datetime) -> LoginWaitError | None:
-    """内部平台已取消登录连续错误冷却锁定，始终返回 None。"""
-    del row, now
-    return None
-
-
-def confirm(row: AccountRow | None, previous: AccountRow, now: datetime) -> AccountRow:
-    """写锁内确认账号仍处于启用状态即可，不再因并发计数变动报 409 冲突。"""
-    del previous, now
-    if row is None or row.status != AccountStatus.ENABLED.value:
-        raise authentication_error()
-    return row
-
-
-def wrong_password(row: AccountRow, now: datetime, *, current: bool = False) -> InputError:
+def wrong_password(row: AccountRow, *, current: bool = False) -> InputError:
     """密码错误时直接返回认证拒绝，不再触发 60 秒冷却锁定。"""
-    del now
     row.failed_attempts = 0
     row.blocked_until = None
     if current:
@@ -74,7 +56,7 @@ def grant(session: Session, row: AccountRow, now: datetime) -> SessionGrant:
 def load(session: Session, digest: str) -> tuple[AccountRow, SessionRow]:
     """每次重新读取账号状态，不把旧身份快照当成权限缓存。"""
     saved = session.get(SessionRow, digest)
-    if saved is None or not hmac.compare_digest(saved.token_digest, digest):
+    if saved is None:
         raise authentication_error()
     account = session.get(AccountRow, saved.account_id)
     if account is None or account.status != AccountStatus.ENABLED.value:
@@ -94,18 +76,14 @@ def authorize(
     now: datetime,
     *,
     admin: bool = False,
-    allow_change: bool = False,
 ) -> AccountRow:
     """业务事务重新认证和授权，不信任调用者快照中的角色或强制改密标志。"""
-    if not isinstance(cast(object, previous), SessionIdentity):
-        raise authentication_error()
     account, saved = load(session, previous.token_digest)
     if (
         account.account_id != previous.account.account_id
         or now - saved.last_seen_at >= SESSION_IDLE_TIMEOUT
     ):
         raise authentication_error()
-    del allow_change
     if admin and account.role != Role.ADMINISTRATOR.value:
         raise problem(AuthorizationError, "需要管理员权限")
     return account

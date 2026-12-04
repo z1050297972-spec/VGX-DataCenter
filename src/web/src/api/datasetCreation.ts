@@ -1,5 +1,5 @@
 // M1-08 创建操作的 HTTP 边界；载荷来自 OpenAPI，复用账号客户端及既有请求超时。
-import { boundedRequest } from "./_request";
+import { requestData } from "./_request";
 import { JOB_REQUEST_TIMEOUT_MS } from "./jobs";
 import { toFailureView } from "./problems";
 import type { AccountCall } from "./accounts";
@@ -41,10 +41,9 @@ export interface CreationPreviewCall extends AccountCall {
  * @timeSemantics 使用 JOB_REQUEST_TIMEOUT_MS，无重试，无后台轮询。
  */
 export function getCreationOptions(_input: AccountCall): Promise<CreationOptions> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.GET("/api/datasets/creation-options", { signal });
-    return required(response.data);
-  });
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.GET("/api/datasets/creation-options", { signal }),
+  );
 }
 
 /**
@@ -56,13 +55,12 @@ export function getCreationOptions(_input: AccountCall): Promise<CreationOptions
  * @timeSemantics JOB_REQUEST_TIMEOUT_MS，不重试 POST；取消 HTTP 不等于取消已提交作业。
  */
 export function submitLinkPreview(_input: AccountCall<LinkPreviewInput>): Promise<Job> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.POST("/api/datasets/link-previews", {
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.POST("/api/datasets/link-previews", {
       body: _input.payload,
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -74,13 +72,12 @@ export function submitLinkPreview(_input: AccountCall<LinkPreviewInput>): Promis
  * @timeSemantics 请求上限 JOB_REQUEST_TIMEOUT_MS，无重试；等待预览走作业轮询节奏。
  */
 export function submitDatasetPreview(_input: AccountCall<DatasetPreviewInput>): Promise<Job> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.POST("/api/datasets/creation-previews", {
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.POST("/api/datasets/creation-previews", {
       body: _input.payload,
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -91,25 +88,24 @@ export function submitDatasetPreview(_input: AccountCall<DatasetPreviewInput>): 
  * @sideEffects 一次 GET，只读已保存计划投影；不重新计算预览或写导航。
  * @timeSemantics 保留 created_at；使用 JOB_REQUEST_TIMEOUT_MS，确认前再读取，不自动轮询此接口。
  */
-export function getCreationPreview(_input: CreationPreviewCall): Promise<CreationPreview> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.GET("/api/datasets/creation-previews/{preview_job_id}", {
+export async function getCreationPreview(_input: CreationPreviewCall): Promise<CreationPreview> {
+  const value = await requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.GET("/api/datasets/creation-previews/{preview_job_id}", {
       params: { path: { preview_job_id: _input.previewJobId } },
       signal,
-    });
-    const value = required(response.data);
-    // 客户端的可写类型会把固定二元组展开成数组，边界核对长度后恢复协议中的键值对。
-    return {
-      ...value,
-      report: {
-        ...value.report,
-        notices: value.report.notices.map((notice) => ({
-          ...notice,
-          objects: notice.objects.map(objectPair),
-        })),
-      },
-    };
-  });
+    }),
+  );
+  // 客户端的可写类型会把固定二元组展开成数组，边界核对长度后恢复协议中的键值对。
+  return {
+    ...value,
+    report: {
+      ...value.report,
+      notices: value.report.notices.map((notice) => ({
+        ...notice,
+        objects: notice.objects.map(objectPair),
+      })),
+    },
+  };
 }
 
 /**
@@ -123,19 +119,12 @@ export function getCreationPreview(_input: CreationPreviewCall): Promise<Creatio
 export function confirmCreation(
   _input: AccountCall<ConfirmCreationInput>,
 ): Promise<CreationSubmit> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.POST("/api/datasets/creation-writes", {
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.POST("/api/datasets/creation-writes", {
       body: _input.payload,
       signal,
-    });
-    return required(response.data);
-  });
-}
-
-function required<T>(value: T | undefined): T {
-  if (value === undefined || value === null)
-    throw new Error("请求失败", { cause: toFailureView(null) });
-  return value;
+    }),
+  );
 }
 
 function objectPair(value: string[]): [string, string] {

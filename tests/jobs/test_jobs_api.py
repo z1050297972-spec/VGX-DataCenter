@@ -334,3 +334,103 @@ def test_batch_cancel_jobs_cancels_active_and_skips_terminal(tmp_path: Path) -> 
         assert [item["job_id"] for item in payload["cancelled"]] == [j1["job_id"], j2["job_id"]]
         assert all(item["state"] == "cancelled" for item in payload["cancelled"])
         assert [item["job_id"] for item in payload["skipped"]] == [j3["job_id"], "99999"]
+
+
+def test_real_app_type_and_keyword_filters(tmp_path: Path) -> None:
+    """验证契约：GET /api/jobs 支持 type_name 精确筛选、q 模糊检索（含 #编号 与 % 转义）及游标条件绑定，只读请求不二次查会话表。"""
+    from sqlalchemy import event
+
+    with job_api_case(tmp_path) as fixture:
+        fixture.login()
+        first_count = fixture.client.post(
+            "/api/jobs",
+            json={"type_name": "example_count", "parameters": {"steps": 3, "interval_ms": 0}},
+        ).json()
+        purge_job = fixture.client.post(
+            "/api/jobs",
+            json={"type_name": "purge_errors", "parameters": {}},
+        ).json()
+        second_count = fixture.client.post(
+            "/api/jobs",
+            json={"type_name": "example_count", "parameters": {"steps": 7, "interval_ms": 500}},
+        ).json()
+
+        by_type = fixture.client.get("/api/jobs", params={"type_name": "purge_errors"})
+        assert by_type.status_code == 200
+        assert [item["job_id"] for item in by_type.json()["items"]] == [purge_job["job_id"]]
+        assert (
+            fixture.client.get("/api/jobs", params={"type_name": "example"}).json()["items"] == []
+        )
+
+        by_name = fixture.client.get("/api/jobs", params={"q": "过期报错"})
+        assert [item["job_id"] for item in by_name.json()["items"]] == [purge_job["job_id"]]
+
+        by_upper_type = fixture.client.get("/api/jobs", params={"q": "EXAMPLE_COUNT"})
+        assert [item["job_id"] for item in by_upper_type.json()["items"]] == [
+            second_count["job_id"],
+            first_count["job_id"],
+        ]
+
+        by_param = fixture.client.get("/api/jobs", params={"q": "500"})
+        assert [item["job_id"] for item in by_param.json()["items"]] == [second_count["job_id"]]
+
+        by_hash_id = fixture.client.get("/api/jobs", params={"q": f"#{purge_job['job_id']}"})
+        assert [item["job_id"] for item in by_hash_id.json()["items"]] == [purge_job["job_id"]]
+
+        assert fixture.client.get("/api/jobs", params={"q": "%"}).json()["items"] == []
+
+        page1 = fixture.client.get(
+            "/api/jobs",
+            params={"type_name": "example_count", "q": "INTERVAL_MS", "limit": 1},
+        )
+        assert page1.status_code == 200
+        assert [item["job_id"] for item in page1.json()["items"]] == [second_count["job_id"]]
+        cursor = page1.json()["next_cursor"]
+        assert cursor is not None
+
+        page2 = fixture.client.get(
+            "/api/jobs",
+            params={
+                "type_name": "example_count",
+                "q": "  INTERVAL_MS  ",
+                "limit": 1,
+                "cursor": cursor,
+            },
+        )
+        assert page2.status_code == 200
+        assert [item["job_id"] for item in page2.json()["items"]] == [first_count["job_id"]]
+        assert page2.json()["next_cursor"] is None
+
+        for mismatched in (
+            {"type_name": "purge_errors", "q": "INTERVAL_MS", "limit": 1, "cursor": cursor},
+            {"q": "INTERVAL_MS", "limit": 1, "cursor": cursor},
+            {"type_name": "example_count", "q": "500", "limit": 1, "cursor": cursor},
+            {"type_name": "example_count", "limit": 1, "cursor": cursor},
+        ):
+            assert fixture.client.get("/api/jobs", params=mismatched).status_code == 422
+
+        session_selects: list[str] = []
+
+        def count_session_sql(*args: object) -> None:
+            statement = args[2]
+            if (
+                isinstance(statement, str)
+                and "SELECT" in statement
+                and "account_sessions" in statement
+            ):
+                session_selects.append(statement)
+
+        event.listen(fixture.engine, "before_cursor_execute", count_session_sql)
+        try:
+            for path in (
+                "/api/jobs",
+                f"/api/jobs/{first_count['job_id']}",
+                "/api/worker/status",
+                "/api/worker/scheduling",
+            ):
+                session_selects.clear()
+                assert fixture.client.get(path).status_code == 200
+                # 仅中间件做一次会话查询，业务只读事务不再二次查库。
+                assert len(session_selects) == 1
+        finally:
+            event.remove(fixture.engine, "before_cursor_execute", count_session_sql)

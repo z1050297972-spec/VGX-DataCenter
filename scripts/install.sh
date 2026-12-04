@@ -6,10 +6,11 @@ set -euo pipefail
 # 帮助输出是手册的参数与失败处理依据，只维护这一份文字。
 usage() {
     cat <<'HELP'
-用法：bash scripts/install.sh [--deploy-dir DIR] [--commit REF] [--no-systemd] [--help]
+用法：bash scripts/install.sh [--deploy-dir DIR] [--commit REF] [--no-systemd] [--force] [--help]
 --deploy-dir：默认 $HOME/.local/opt/rdp；必须是不存在的绝对目录，允许中文和空格。
 --help：显示帮助后退出，不修改部署或服务。
 --commit：默认本地 main；解析为完整提交号，不 fetch、不 pull。相对调用目录不参与布局推导。
+--force：仅安装模式可用；目标部署目录已存在时先清理残留目录与 worktree 登记再重新创建。
 --no-systemd：只构建、迁移、查端口，不复制单元，不调用 systemctl；完成后输出以下前台命令：
   <部署目录>/.venv/bin/rdp create-admin <登录名> <显示名>
   <部署目录>/.venv/bin/rdp web
@@ -18,8 +19,8 @@ usage() {
 默认模式复制本项目两个用户单元并 enable --now；不更改 linger，不操作无关单元。
 先准备好 uv、pnpm、git；脚本不安装这些工具。配置只走 RDP_CONFIG/load_config。
 失败保留已建 worktree、构建产物和迁移备份，并输出失败阶段；不自动恢复数据库。
-已有部署目录不能直接重新安装：先检查失败现场，可改用新目录重试；
-只有人工确认目录无须保留后，才由操作者清理该 worktree。部分启动失败会停止本项目两个服务。
+已有部署目录默认不能直接重新安装：先检查失败现场，可改用新目录或显式加 --force 清理重装。
+部分启动失败会停止本项目两个服务。
 HELP
 }
 
@@ -30,6 +31,7 @@ validate_inputs() {
     _check_absolute "$deploy_dir"
     deploy_dir=$(readlink -m -- "$deploy_dir")
     _resolve_release
+    [[ $deploy_dir != "$(readlink -m -- "$source_root")" ]] || _die '部署目录不能是当前源码目录'
     if [[ -e $deploy_dir || -L $deploy_dir ]]; then
         if $force_install; then
             rm -rf -- "$deploy_dir"
@@ -248,7 +250,13 @@ _parse_arguments() {
                 shift 2
                 ;;
             --no-systemd) no_systemd=true; shift ;;
-            --force) force_install=true; shift ;;
+            --force)
+                if [[ $operation != install ]]; then
+                    printf '未知选项：%s\n' "$1" >&2
+                    exit 2
+                fi
+                force_install=true; shift
+                ;;
             --yes)
                 if [[ $operation != upgrade ]]; then printf '安装不接受 --yes\n' >&2; exit 2; fi
                 assume_yes=true; shift

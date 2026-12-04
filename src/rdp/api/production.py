@@ -43,7 +43,7 @@ class WebRuntime:
     """生产Web资源；原文件查看器独立取得只读访问预算，其余浏览查询仍只读导航。
 
     Attributes:
-        dist: <部署目录>/src/web/dist 绝对路径，包含普通 index.html。
+        dist: <部署目录>/src/web/dist 绝对路径，包含普通 index.html；None 表示纯 API 模式。
         settings: 配置的监听地址和端口，端口 1-65535。
         engine: 必填受管数据库引擎；本入口接管释放责任。
         paths: 已初始化状态目录，用于读取作业日志。
@@ -56,7 +56,7 @@ class WebRuntime:
         nav_root: 显式绝对导航根；生产CLI必传，None仅兼容不使用数据集接口的独立装配。
     """
 
-    dist: Path
+    dist: Path | None
     settings: WebConfig
     engine: Engine
     paths: StatePaths

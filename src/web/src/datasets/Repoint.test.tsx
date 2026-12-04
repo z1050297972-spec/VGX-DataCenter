@@ -1,10 +1,9 @@
 // M1-09 页面验收：真实路由和 HTTP 边界验证。
 import { describe, it, expect } from "vitest";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { mountPage } from "../scheduling/pageTestSupport";
-import { account } from "../accounts/testSupport";
-import { queueConflict } from "./creationTestSupport";
-import { repointFetch, oldPrefix, newPrefix } from "./repointTestSupport";
+import { account, problemResponse } from "../accounts/testSupport";
+import { repointFetch, repointPreview, oldPrefix, newPrefix } from "./repointTestSupport";
 
 describe("改指向与移除撤回入口的页面契约", () => {
   // 验证详情入口、前缀表单和逐处替换预览，确认前不提交写入。
@@ -39,15 +38,26 @@ describe("改指向与移除撤回入口的页面契约", () => {
       page.close();
     }
   });
-  // 验证创建同款的明确确认及新排队作业 409 再确认流程。
-  it("确认改指向后留在原页显示卡片，同数据集新排队项必须逐项确认", async () => {
+  // 验证存在并发排队作业时展示非阻塞警告，无需逐条勾选即可直接点击确认，且瞬时报错后可直接重试。
+  it("确认改指向在有排队作业时展示非阻塞提示并可直接提交，瞬时报错后可重试", async () => {
     const requests: Request[] = [];
     let writes = 0;
     const page = mountPage(
       '/datasets?selected="按任务/libero_10"',
       repointFetch(requests, (request) => {
-        if (new URL(request.url).pathname === "/api/navigation/writes" && writes++ === 0)
-          return queueConflict(["501", "502"]);
+        const path = new URL(request.url).pathname;
+        if (path === "/api/navigation/previews/301") {
+          return Response.json({
+            ...repointPreview,
+            queued_jobs: [
+              { job_id: "501", dataset_ids: ["dataset-14"] },
+              { job_id: "502", dataset_ids: ["dataset-14"] },
+            ],
+          });
+        }
+        if (path === "/api/navigation/writes" && writes++ === 0) {
+          return problemResponse(502);
+        }
         return undefined;
       }),
     );
@@ -57,12 +67,23 @@ describe("改指向与移除撤回入口的页面契约", () => {
         target: { value: newPrefix },
       });
       fireEvent.click(screen.getByRole("button", { name: "预览改指向" }));
-      fireEvent.click(await screen.findByRole("button", { name: "确认导航写入" }));
-      const confirm = await screen.findByRole("button", { name: "确认排队并提交导航写入" });
-      expect(confirm).toHaveProperty("disabled", true);
-      fireEvent.click(screen.getByRole("checkbox", { name: "确认排队作业 501" }));
-      expect(confirm).toHaveProperty("disabled", true);
-      fireEvent.click(screen.getByRole("checkbox", { name: "确认排队作业 502" }));
+      const confirm = await screen.findByRole("button", { name: "确认导航写入" });
+      expect(screen.getByText("当前有相关作业在队列中，提交后将按顺序排队执行")).toBeTruthy();
+      expect(screen.getByRole("link", { name: "作业 #501" }).getAttribute("href")).toBe(
+        "/jobs/501",
+      );
+      expect(screen.getByRole("link", { name: "作业 #502" }).getAttribute("href")).toBe(
+        "/jobs/502",
+      );
+      expect(screen.queryByRole("checkbox", { name: /确认排队作业/ })).toBeNull();
+      expect(confirm).toHaveProperty("disabled", false);
+
+      // 第一次提交遇到 502 后不锁死按钮，再次点击可直接成功。
+      fireEvent.click(confirm);
+      await waitFor(() => {
+        expect(writes).toBe(1);
+        expect(confirm).toHaveProperty("disabled", false);
+      });
       fireEvent.click(confirm);
       expect(await screen.findByRole("region", { name: "修改指向 #402" })).toBeTruthy();
       expect(page.router.state.location.pathname).toBe("/datasets");
@@ -148,24 +169,38 @@ describe("改指向与移除撤回入口的页面契约", () => {
   });
 });
 
-// 验证契约：移除撤回后仍保留改指向的恢复门禁，恢复失败时不得提交写入。
-it("恢复失败时改指向禁用并说明原因", async () => {
+// 验证契约（P0-6）：auto_apply 预览完成后若未查到后继 nav_write_apply 作业，禁止静默关闭弹窗谎报成功，必须展示红色错误 Alert 与作业列表链接，且按 limit=50 查询。
+it("自动生效未查到后继写作业时保持弹窗打开并展示明确错误与作业列表入口", async () => {
   const requests: Request[] = [];
-  const transport = repointFetch(requests, (request) =>
-    new URL(request.url).pathname === "/api/navigation/recovery-block"
-      ? Response.json({ blocked: true })
-      : undefined,
+  const page = mountPage(
+    '/datasets?selected="按任务/libero_10"',
+    repointFetch(requests, (request) => {
+      if (new URL(request.url).pathname === "/api/jobs") {
+        return Response.json({ items: [], next_cursor: null });
+      }
+      return undefined;
+    }),
   );
-  const details = mountPage('/datasets?selected="按任务/libero_10"', transport);
   try {
-    const button = await screen.findByRole("button", { name: "改指向" });
-    expect(button).toHaveProperty("disabled", true);
+    fireEvent.click(await screen.findByRole("button", { name: "改指向" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "新前缀" }), {
+      target: { value: newPrefix },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存并立即生效" }));
     expect(
-      within(screen.getByRole("region", { name: "数据集改指向" })).getByText(/恢复失败/),
+      await within(dialog).findByText(
+        "预览已完成，但未找到自动派发的导航写入作业，请前往作业列表核查或手动确认写入",
+      ),
     ).toBeTruthy();
-    expect(requests.filter((request) => request.method === "POST")).toHaveLength(0);
+    expect(within(dialog).getByRole("link", { name: "前往作业列表" }).getAttribute("href")).toBe(
+      "/jobs",
+    );
+    expect(dialog.className).not.toContain("ant-zoom-leave");
+    const followupReq = requests.find((r) => new URL(r.url).pathname === "/api/jobs");
+    expect(new URL(followupReq?.url ?? "").searchParams.get("limit")).toBe("50");
   } finally {
-    details.close();
+    page.close();
   }
 });
 
@@ -192,8 +227,8 @@ it("修改前缀立即取消旧预览确认资格", async () => {
   }
 });
 
-// 验证按格式入口只是子集，默认和候选必须来自该数据集唯一规范入口。
-it("按格式详情从规范入口加载链接目标", async () => {
+// 验证按格式入口不提前发规范入口请求，点击改指向打开弹窗后才按需加载，且可关闭重置表单。
+it("按格式详情打开改指向弹窗时才从规范入口加载链接目标，取消关闭后重置状态", async () => {
   const { detail, formatEntry } = await import("./testSupport");
   const requests: Request[] = [];
   const page = mountPage(
@@ -209,8 +244,24 @@ it("按格式详情从规范入口加载链接目标", async () => {
     }),
   );
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "改指向" }));
-    expect(screen.getByRole("textbox", { name: "旧前缀" })).toHaveProperty("value", oldPrefix);
+    const openButton = await screen.findByRole("button", { name: "改指向" });
+    // 未打开弹窗时不提前请求规范入口，也不在详情页头闪加载 Alert。
+    expect(screen.queryByText("正在读取规范入口的链接目标")).toBeNull();
+    expect(
+      requests.some((request) => {
+        const url = new URL(request.url);
+        return (
+          url.pathname === "/api/datasets/detail" &&
+          url.searchParams.get("entry_path") === "按任务/libero_10"
+        );
+      }),
+    ).toBe(false);
+    fireEvent.click(openButton);
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByRole("textbox", { name: "旧前缀" })).toHaveProperty(
+      "value",
+      oldPrefix,
+    );
     expect(
       requests.some((request) => {
         const url = new URL(request.url);
@@ -220,6 +271,61 @@ it("按格式详情从规范入口加载链接目标", async () => {
         );
       }),
     ).toBe(true);
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "新前缀" }), {
+      target: { value: newPrefix },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => {
+      expect(dialog.className).toContain("ant-zoom-leave");
+    });
+    // 再次打开弹窗，新前缀已重置为空。
+    fireEvent.click(openButton);
+    const reopened = await screen.findByRole("dialog");
+    await waitFor(() => {
+      expect(within(reopened).getByRole("textbox", { name: "新前缀" })).toHaveProperty("value", "");
+    });
+  } finally {
+    page.close();
+  }
+});
+
+// 验证契约：改指向弹窗主按钮“保存并立即生效”提交 auto_apply: true，后台写入终态后自动刷新详情并关闭弹窗。
+it("点击保存并立即生效提交 auto_apply: true，写入完成后刷新详情并关闭弹窗", async () => {
+  const { writeJob } = await import("./repointTestSupport");
+  const requests: Request[] = [];
+  let applied = false;
+  const page = mountPage(
+    '/datasets?selected="按任务/libero_10"',
+    repointFetch(requests, (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/jobs") {
+        return Response.json({ items: [writeJob], next_cursor: null });
+      }
+      if (path === "/api/jobs/401") {
+        applied = true;
+        return Response.json(writeJob);
+      }
+      return undefined;
+    }),
+  );
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "改指向" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "新前缀" }), {
+      target: { value: newPrefix },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存并立即生效" }));
+    await waitFor(() => {
+      expect(applied).toBe(true);
+      expect(dialog.className).toContain("ant-zoom-leave");
+    });
+    const sent = requests.find((r) => new URL(r.url).pathname === "/api/datasets/repoint-previews");
+    expect(await sent?.clone().json()).toEqual({
+      dataset_id: "dataset-14",
+      old_prefix: oldPrefix,
+      new_prefix: newPrefix,
+      auto_apply: true,
+    });
   } finally {
     page.close();
   }

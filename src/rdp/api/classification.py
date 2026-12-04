@@ -9,7 +9,9 @@ from rdp.api.job_schemas import JobResponse
 from rdp.api.jobs import JobContext
 from rdp.jobs.navwrite.classification_parameters import (
     CLASSIFICATION_REMOVE_PREVIEW_TYPE,
+    CLASSIFICATION_RENAME_PREVIEW_TYPE,
     ClassificationRemoveParameters,
+    ClassificationRenameParameters,
 )
 from rdp.jobs.navwrite.classification_read import classification_dataset_ids
 from rdp.jobs.service import JobRequest
@@ -57,5 +59,24 @@ def preview_classification_remove(
     return response(
         context.service.submit(
             request, CLASSIFICATION_REMOVE_PREVIEW_TYPE, body.model_dump(mode="json")
+        )
+    )
+
+
+@router.post(
+    "/classification/rename/preview",
+    response_model=JobResponse,
+    status_code=201,
+    operation_id="preview_classification_rename",
+)
+def preview_classification_rename(
+    context: JobContext, datasets: DatasetContext, body: ClassificationRenameParameters
+) -> JobResponse:
+    """提交指定场景或任务值的全局重命名或合并（支持 auto_apply 一键生效）。"""
+    classification_dataset_ids(datasets.service.queries.nav_root, body, checkpoint=lambda: None)
+    request = JobRequest(identity(context.account), context.account.now, context.account.audit)
+    return response(
+        context.service.submit(
+            request, CLASSIFICATION_RENAME_PREVIEW_TYPE, body.model_dump(mode="json")
         )
     )

@@ -4,8 +4,6 @@
 手动提交仍走JobService.submit及RescanParameters，不共享系统身份入口。
 """
 
-from typing import cast
-
 from rdp.infra.diagnostics import ConflictError, DefectError
 from rdp.jobs import _storage
 from rdp.jobs.datasets.catalog import RESCAN_TYPE
@@ -35,10 +33,6 @@ class RescanTrigger:
         Time Semantics:
             worker取得单实例锁并完成恢复准备后使用；每次进程启动有一个新触发器。
         """
-        if not isinstance(cast(object, service), JobService) or not isinstance(
-            cast(object, clock), JobClock
-        ):
-            raise DefectError()
         if service.registry.lookup(RESCAN_TYPE) is None:
             raise DefectError()
         _storage.moment(clock.now())

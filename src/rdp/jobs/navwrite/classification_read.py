@@ -9,13 +9,16 @@ from pathlib import Path
 from rdp.jobs.datasets.reading import discover_entries, read_entry
 from rdp.jobs.datasets.types import View
 from rdp.jobs.errors import JobInputError
-from rdp.jobs.navwrite.classification_parameters import ClassificationRemoveParameters
+from rdp.jobs.navwrite.classification_parameters import (
+    ClassificationRemoveParameters,
+    ClassificationRenameParameters,
+)
 from rdp.jobs.navwrite.errors import nav_input_error
 
 
 def classification_dataset_ids(
     nav_root: Path,
-    parameters: ClassificationRemoveParameters,
+    parameters: ClassificationRemoveParameters | ClassificationRenameParameters,
     *,
     checkpoint: Callable[[], None],
 ) -> tuple[str, ...]:

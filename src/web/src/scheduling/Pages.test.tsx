@@ -7,8 +7,8 @@ import { scheduling } from "./testSupport";
 import { account, problemResponse } from "../accounts/testSupport";
 import type { Scheduling } from "../api/scheduling";
 
-it("调度页显示原文说明，定时作业每行的做什么取自接口规则说明", async () => {
-  // 验证第 14 票：三块说明和页头逐字展示，自定义规则也显示接口给出的用途。
+it("调度页默认折叠长说明，展开后可查看完整说明，定时作业每行的做什么取自接口规则说明", async () => {
+  // 默认隐藏冗长科普段以突出状态与表格，点击折叠项可查看完整说明；自定义规则也显示接口给出的用途。
   const schedules = [
     ...scheduling.schedules,
     {
@@ -36,29 +36,7 @@ it("调度页显示原文说明，定时作业每行的做什么取自接口规�
   );
   try {
     await screen.findByRole("heading", { name: "调度" });
-    expect(
-      screen.getByText(
-        "这里只读，显示后台 worker 现在在忙什么、资源被谁占着、定时任务的运行情况。作业一直排队或显示在等待时，来这里看卡在哪。",
-      ),
-    ).toBeTruthy();
-    for (const [section, explanation] of [
-      [
-        "GPU 名额",
-        '两张显卡各在给哪个作业用。worker 启动时会核对每张卡，核对不过的卡显示"已移出名额池"和原因，之后不再分配。需要 GPU 的作业领到卡才开始运行，领不到就排队。',
-      ],
-      [
-        "导航层写锁",
-        '导航层是数据集的唯一事实来源，同一时间只允许一个作业修改，例如建链、改字段、改指向，避免两个作业同时改坏同一份文件。某个作业一直显示"等待导航层写锁"时，在这里可以看到锁在谁手里。',
-      ],
-      [
-        "定时作业",
-        'worker 每天自动提交的作业，提交人显示为"系统"。机器关着错过了时间，下次 worker 启动时会补跑一次。另外，worker 每 10 分钟会自动重新扫描一次导航层，扫描作业出现在作业列表里，不列在这里。',
-      ],
-    ] as const) {
-      expect(
-        within(screen.getByRole("region", { name: section })).getByText(explanation),
-      ).toBeTruthy();
-    }
+    expect(screen.queryByText(/导航层同一时间只允许一个作业修改/)).toBeNull();
     const table = within(screen.getByRole("region", { name: "定时作业" }));
     expect(table.getByRole("columnheader", { name: "做什么" })).toBeTruthy();
     for (const [name, description] of [
@@ -71,6 +49,10 @@ it("调度页显示原文说明，定时作业每行的做什么取自接口规�
       expect(row).not.toBeNull();
       if (row) expect(within(row).getByRole("cell", { name: description })).toBeTruthy();
     }
+    fireEvent.click(screen.getByText("查看调度与资源说明"));
+    expect(await screen.findByText(/导航层同一时间只允许一个作业修改/)).toBeTruthy();
+    expect(screen.getByText(/核对不过的卡显示"已移出名额池"/)).toBeTruthy();
+    expect(screen.getByText(/每 10 分钟的导航层自动扫描出现在作业列表/)).toBeTruthy();
   } finally {
     view.close();
   }
@@ -410,6 +392,51 @@ it("被移出池的卡显示移出状态、原因和核对时间，修复后提�
     expect(screen.getByText("修复后需重启 worker 重新核对")).toBeTruthy();
     expect(screen.getByText(formatDateTime("2026-10-26T12:00:00Z"))).toBeTruthy();
     expect(screen.queryByText("空闲")).toBeNull();
+  } finally {
+    view.close();
+  }
+});
+
+it("调度页存在活跃占用时按 2.5s 轮询，全部空闲后退避至 10s 轮询", async () => {
+  // 验证契约（P1-6）：对齐 jobs/queries.ts，无运行作业、无持卡、无写锁且无排队/运行定时作业时降为 10s。
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let current: Scheduling = scheduling;
+  let calls = 0;
+  const view = mountPage("/scheduling", (request) => {
+    if (new URL(request.url).pathname === "/api/worker/scheduling") {
+      calls += 1;
+    }
+    return pageFetch(() => current)(request);
+  });
+  try {
+    expect(await screen.findByText("清除过期报错")).toBeTruthy();
+    expect(calls).toBe(1);
+
+    // 切换为全空闲快照后，当前 2.5s 定时器触发最后一次快轮询并切入 10s 退避。
+    current = {
+      ...scheduling,
+      types: scheduling.types.map((item) => ({ ...item, running_count: 0 })),
+      gpus: scheduling.gpus.map((card) => ({ ...card, job_id: null })),
+      navigation_job_id: null,
+    };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_500);
+    });
+    await waitFor(() => {
+      expect(calls).toBe(2);
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(calls).toBe(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    await waitFor(() => {
+      expect(calls).toBe(3);
+    });
   } finally {
     view.close();
   }

@@ -471,11 +471,7 @@ def _render_fields(fields: object) -> str:
 
 def _local_time(source: LogTime) -> datetime:
     """验证注入依赖后换算本地时刻，不把 naive 值交给 astimezone 猜时区。"""
-    moment = ensure_utc(source.now())
-    zone = cast(object, source.timezone())
-    if not isinstance(zone, tzinfo):
-        raise ValueError("日志时钟和时区必须提供有效 aware 时刻")
-    return moment.astimezone(zone)
+    return ensure_utc(source.now()).astimezone(source.timezone())
 
 
 @contextmanager

@@ -1,5 +1,6 @@
 /* 极简工具库与流式输出面板样式（ADR 0013），严格复用 --rdp-* 主题变量。 */
 .tools-page {
+  /* 表单或产物表格宽度只决定自身滚动范围，不能反向撑宽页面轨道。 */
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-5);
@@ -78,6 +79,7 @@
 
 .tools-stream-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-3);
   min-width: 0;
 }
@@ -103,7 +105,9 @@
 }
 
 .tools-run-section {
+  /* 内嵌产物表格与长命令行只决定自身滚动范围，避免撑宽父级卡片轨道。 */
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-4);
   min-width: 0;
 }

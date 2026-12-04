@@ -15,7 +15,6 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute, RouteContext, iter_route_contexts
 from fastapi.security import APIKeyCookie
 from pydantic import SecretStr
-from starlette.routing import BaseRoute
 
 from rdp.accounts._issues import problem
 from rdp.accounts.errors import AuthenticationError, AuthorizationError
@@ -388,11 +387,7 @@ def set_session_cookie(response: Response, grant: SessionGrant) -> None:
         同步设置；Max-Age 为相对秒数，不依赖浏览器与服务端墙钟一致；无等待。
     """
     try:
-        if (
-            not isinstance(cast(object, response), Response)
-            or not isinstance(cast(object, grant), SessionGrant)
-            or session_digest(grant.token) != grant.identity.token_digest
-        ):
+        if session_digest(grant.token) != grant.identity.token_digest:
             raise DefectError()
         response.set_cookie(
             SESSION_COOKIE_NAME,
@@ -425,8 +420,6 @@ def clear_session_cookie(response: Response) -> None:
     Time Semantics:
         登出事务提交后或 401 响应时执行，同步无等待。
     """
-    if not isinstance(cast(object, response), Response):
-        raise DefectError()
     try:
         response.delete_cookie(
             SESSION_COOKIE_NAME, path="/", httponly=True, samesite="lax", secure=False
@@ -504,8 +497,6 @@ def _matched_routes(request: Request) -> list[RouteContext]:
     try:
         routes: list[RouteContext] = []
         for route in iter_route_contexts(request.app.routes):
-            if not isinstance(cast(object, route.original_route), BaseRoute):
-                raise DefectError()
             if not isinstance(route.original_route, APIRoute) or route.path in {
                 "/api",
                 "/api/{unknown:path}",

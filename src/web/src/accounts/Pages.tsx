@@ -1,49 +1,52 @@
 import "./accounts.css";
-// 账号页面（06/14）：采用 antd 与 TanStack Router/Query；本地输入错误由表单提示，服务端错误用 DiagnosticCard，秘密只在表单内存。
-import type { HealthClient } from "../api/client";
-import { changeToken, getTokenState } from "../api/downloadToken";
-import { VersionFooter } from "../VersionFooter";
-import { WorkerStatusBanner } from "../jobs/WorkerStatusBanner";
-import { RecoveryBlockBanner } from "../navigation/RecoveryBlockBanner";
-import type { ReactElement } from "react";
-import { useEffect, useRef, useState } from "react";
+// 账号业务页面（06/14）：本人改密与管理员账号管理表按路由懒加载，与首屏顶栏壳层分离。
+import { useState, type ReactElement } from "react";
 import {
+  Alert,
   Breadcrumb,
+  Button,
   Card,
   Flex,
   Form,
   Input,
-  Button,
-  Typography,
-  Alert,
-  Table,
   Modal,
   Select,
   Space,
+  Table,
+  Typography,
 } from "antd";
-import { useLocation, useNavigate, Link, Outlet } from "@tanstack/react-router";
-import { useQueryClient, useQuery } from "@tanstack/react-query";
+import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { changeToken, getTokenState } from "../api/downloadToken";
 import {
-  login,
-  fetchCurrentAccount,
-  logout,
   changePassword,
-  listAccounts,
   createAccount,
+  deleteAccount,
+  listAccounts,
+  PASSWORD_MAX_CHARS,
+  PASSWORD_MIN_CHARS,
+  resetAccountPassword,
   setAccountRole,
   setAccountStatus,
-  resetAccountPassword,
-  deleteAccount,
-  PASSWORD_MIN_CHARS,
-  PASSWORD_MAX_CHARS,
+  type Account,
+  type NewAccountInput,
+  type PasswordInput,
 } from "../api/accounts";
-import type { Account, LoginInput, PasswordInput, NewAccountInput } from "../api/accounts";
-import { toFailureView, type RequestFailureView } from "../api/problems";
+import { toFailureView } from "../api/problems";
 import { DiagnosticCard } from "../DiagnosticCard";
-import { ADMINISTRATOR_PAGE_PATHS, invalidateAccountGuardCache, safeReturnTo } from "./navigation";
-import { useAccountClient, useCurrentAccount, ACCOUNT_QUERY_KEY } from "./runtime";
+import { cacheAuthenticatedAccount, invalidateAccountGuardCache } from "./navigation";
+import { ACCOUNT_QUERY_KEY, useAccountClient, useCurrentAccount } from "./runtime";
+import {
+  AccountLayout,
+  AccountMenu,
+  ActionFailure,
+  LoginPage,
+  returnTarget,
+  useAccountAction,
+} from "./AccountLayout";
 import { formatDateTime } from "../time";
-import "../shell.css";
+
+export { AccountLayout, AccountMenu, LoginPage };
 
 // 三处设置新密码的表单共用长度规则；按 Unicode 码点计数，与后端一致，不增加复杂度要求。
 const NEW_PASSWORD_RULES = [
@@ -62,106 +65,12 @@ const NEW_PASSWORD_RULES = [
 ];
 
 /**
- * 登录名和密码表单；成功后按必须改密标记转改密页，否则回 safeReturnTo；已登录者不重复显示登录表单。401/403/422/429/网络失败均显示 DiagnosticCard，429 展示安全倒计时，不区分未知账号与错密码。
- *
- * @returns 使用 antd 的表单、状态或诊断视图；仅身份明确且权限满足时显示受保护内容。
- * @throws 无。请求错误经 toFailureView/DiagnosticCard 呈现，不展示原始异常或执行服务端 HTML。
- * @sideEffects 仅提交时调用 login；未登录不加载受保护内容；密码在任何结束路径清空，不进入 URL、日志、缓存或浏览器存储。
- * @timeSemantics 请求上限 ACCOUNT_TIMEOUT_MS；切页/卸载取消请求和倒计时，忽略迟到结果，无自动重试。
- */
-export function LoginPage(): ReactElement {
-  const client = useAccountClient();
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
-  const search = useLocation({ select: (location) => location.searchStr });
-  const target = returnTarget(search);
-  const [form] = Form.useForm<LoginInput>();
-  const action = useAccountAction();
-  const [checking, setChecking] = useState(true);
-  const [checkError, setCheckError] = useState<unknown>();
-  function complete(): void {
-    invalidateAccountGuardCache();
-    queryClient.clear();
-    void navigate({ href: target, replace: true });
-  }
-  useEffect(() => {
-    const controller = new AbortController();
-    void fetchCurrentAccount({ client, payload: undefined, signal: controller.signal })
-      .then(() => {
-        if (!controller.signal.aborted) {
-          void navigate({ href: target, replace: true });
-        }
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        const failure = toFailureView(error);
-        if (!(failure.kind === "problem" && failure.problem.status === 401)) setCheckError(error);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setChecking(false);
-      });
-    return () => {
-      controller.abort();
-    };
-  }, [client, navigate, target]);
-  return (
-    <Card title="登录">
-      {checking ? (
-        <Typography.Text>正在确认登录状态…</Typography.Text>
-      ) : (
-        <>
-          {checkError !== undefined && <DiagnosticCard failure={toFailureView(checkError)} />}
-          <ActionFailure action={action} />
-          <Form
-            form={form}
-            layout="vertical"
-            onFinish={(payload: LoginInput) => {
-              void action.run(
-                (signal) => login({ client, payload, signal }),
-                complete,
-                () => {
-                  form.resetFields(["password"]);
-                },
-              );
-            }}
-          >
-            <Form.Item
-              name="login_name"
-              label="登录名"
-              rules={[{ required: true, message: "请输入登录名" }]}
-            >
-              <Input autoComplete="username" />
-            </Form.Item>
-            <Form.Item
-              name="password"
-              label="密码"
-              rules={[{ required: true, message: "请输入密码" }]}
-            >
-              <Input.Password autoComplete="current-password" />
-            </Form.Item>
-            <Button
-              aria-label="登录"
-              htmlType="submit"
-              type="primary"
-              loading={action.busy}
-              disabled={action.waiting > 0}
-            >
-              登录
-            </Button>
-          </Form>
-        </>
-      )}
-    </Card>
-  );
-}
-
-/**
- * 本人当前/新密码与确认表单；新密码长度或确认不一致时只显示字段提示，不提交请求。强制改密时说明原因、操作与回跳结果，成功后回安全目的地；旧密码错误400提示“当前密码不正确”并留在本页，第五次429；真实401仍跳登录，服务端错误用 DiagnosticCard。
+ * 本人当前/新密码与确认表单；新密码长度或确认不一致时只显示字段提示，不提交请求。强制改密时说明原因、操作与回跳结果，成功后回安全目的地；旧密码错误400提示“当前密码不正确”并留在本页；真实401仍跳登录，服务端错误用 DiagnosticCard。
  *
  * @returns 使用 antd 的表单、状态或诊断视图；仅身份明确且权限满足时显示受保护内容。
  * @throws 无。请求错误经 toFailureView/DiagnosticCard 呈现，不展示原始异常或执行服务端 HTML。
  * @sideEffects 提交 changePassword，成功刷新身份；任何结束路径清空秘密；不因超时声称服务端已回滚。
- * @timeSemantics 请求上限 ACCOUNT_TIMEOUT_MS；切页/卸载取消请求和倒计时，忽略迟到结果，无自动重试。
+ * @timeSemantics 请求上限 ACCOUNT_TIMEOUT_MS；切页/卸载取消请求，忽略迟到结果，无自动重试。
  */
 export function PasswordPage(): ReactElement {
   const client = useAccountClient();
@@ -201,11 +110,7 @@ export function PasswordPage(): ReactElement {
               (signal) => changePassword({ client, payload, signal }),
               (account) => {
                 invalidateAccountGuardCache();
-                queryClient.setQueryData(ACCOUNT_QUERY_KEY, account);
-                void queryClient.invalidateQueries({
-                  queryKey: ACCOUNT_QUERY_KEY,
-                  refetchType: "none",
-                });
+                cacheAuthenticatedAccount(client, queryClient, account);
                 void navigate({ href: returnTarget(search), replace: true });
               },
               () => {
@@ -252,7 +157,7 @@ export function PasswordPage(): ReactElement {
             htmlType="submit"
             type="primary"
             loading={action.busy}
-            disabled={action.waiting > 0}
+            disabled={action.busy}
           >
             保存密码
           </Button>
@@ -268,7 +173,7 @@ export function PasswordPage(): ReactElement {
  * @returns 使用 antd 的表单、状态或诊断视图；仅身份明确且权限满足时显示受保护内容。
  * @throws 无。请求错误经 toFailureView/DiagnosticCard 呈现，不展示原始异常或执行服务端 HTML。
  * @sideEffects 通过生成类型的 accounts API 操作；写成功才刷新列表，不乐观删除；新建/重置密码只在表单内存，结束后清除。
- * @timeSemantics 请求上限 ACCOUNT_TIMEOUT_MS；切页/卸载取消请求和倒计时，忽略迟到结果，无自动重试。
+ * @timeSemantics 请求上限 ACCOUNT_TIMEOUT_MS；切页/卸载取消请求，忽略迟到结果，无自动重试。
  */
 export function AccountsPage(): ReactElement {
   const client = useAccountClient();
@@ -538,114 +443,6 @@ export function AccountsPage(): ReactElement {
   );
 }
 
-/**
- * 在右上角显示当前显示名、角色与菜单；强制改密时仅保留修改密码和登出，改密入口保留回跳目标；完成后恢复对应角色的完整菜单。
- *
- * @returns 强制改密期间的精简菜单，或完成改密后含“调度”等业务入口的菜单；管理员额外显示账号管理及日志入口。
- * @throws 无。请求错误经 toFailureView/DiagnosticCard 呈现，不展示原始异常或执行服务端 HTML。
- * @sideEffects 订阅共享的内存身份查询，设置 refetchOnWindowFocus: true、staleTime: 0；切回窗口重新查 /api/auth/me，401 统一清缓存并跳登录；登出成功或 401 才清缓存去登录页，网络失败显示 DiagnosticCard，不假装退出。
- * @timeSemantics 请求上限 ACCOUNT_TIMEOUT_MS；切页/卸载取消请求和倒计时，忽略迟到结果，无自动重试。
- */
-export function AccountMenu(): ReactElement {
-  const identity = useCurrentAccount();
-  const client = useAccountClient();
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
-  const action = useAccountAction();
-  if (!identity.data) return <></>;
-  return (
-    <div className="accounts-menu-row">
-      <Typography.Text>{identity.data.display_name}</Typography.Text>
-      <Typography.Text>
-        角色：{identity.data.role === "administrator" ? "管理员" : "成员"}
-      </Typography.Text>
-      <nav aria-label="主菜单" className="app-menu">
-        <Link to="/change-password">修改密码</Link>
-        <Link to="/jobs">作业</Link>
-        <Link to="/downloads">下载</Link>
-        <Link to="/monitoring">网络与资源</Link>
-        <Link to="/scheduling">调度</Link>
-        <Link to="/datasets">数据集</Link>
-        <Link to="/tools">工具库</Link>
-        <Link to="/robots">机器人</Link>
-        <Link to="/collection-vocabulary" search={{ tab: "methods" }}>
-          采集词表
-        </Link>
-        <Link to="/storage-roots">存储根</Link>
-        {identity.data.role === "administrator" && <Link to="/accounts">账号管理</Link>}
-        {identity.data.role === "administrator" && (
-          <>
-            <Link to="/audit/operations">操作日志</Link>
-            <Link to="/audit/logins">登录日志</Link>
-          </>
-        )}
-      </nav>
-      <Button
-        aria-label="登出"
-        loading={action.busy}
-        onClick={() => {
-          void action.run(
-            (signal) => logout({ client, signal, payload: undefined }),
-            () => {
-              invalidateAccountGuardCache();
-              queryClient.clear();
-              void navigate({ href: "/login", replace: true });
-            },
-          );
-        }}
-      >
-        登出
-      </Button>
-      <ActionFailure action={action} />
-    </div>
-  );
-}
-
-/**
- * 提供右上角 AccountMenu 和受保护页面 Outlet；身份未知时显示加载状态，不闪现受保护内容。
- *
- * @returns 使用 antd 的表单、状态或诊断视图；仅身份明确且权限满足时显示受保护内容。
- * @throws 无。请求错误经 toFailureView/DiagnosticCard 呈现，不展示原始异常或执行服务端 HTML。
- * @sideEffects 由 guardAccountRoute 完成进入前鉴权，并保持一份活跃身份 Query（refetchOnWindowFocus: true、staleTime: 0）；
- * 成员被停用后，切回窗口立即重新查 /api/auth/me，收到 401 就清缓存并跳登录；任何其他 API 的 401 同样统一 handleUnauthorized。
- * 身份查询不使用定时轮询；worker 状态通过顶部横幅每秒查询，任意接口401均触发既有身份清理。根布局统一保护页面内容。
- * @timeSemantics 请求上限 ACCOUNT_TIMEOUT_MS；切页/卸载取消请求和倒计时，忽略迟到结果，无自动重试。
- */
-export function AccountLayout(): ReactElement {
-  const client = useAccountClient();
-  const identity = useCurrentAccount();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const denied =
-    identity.data?.role === "member" && ADMINISTRATOR_PAGE_PATHS.has(location.pathname);
-  useEffect(() => {
-    if (denied) void navigate({ href: "/?permission=denied", replace: true });
-  }, [denied, navigate]);
-  if (identity.isPending) return <Typography.Text>正在确认身份…</Typography.Text>;
-  if (identity.isError) return <DiagnosticCard failure={toFailureView(identity.error)} />;
-  if (denied) return <Typography.Text>正在跳转…</Typography.Text>;
-  return (
-    <div className="app-shell">
-      <AccountMenu />
-      <WorkerStatusBanner />
-      <RecoveryBlockBanner />
-      {new URLSearchParams(location.searchStr).get("permission") === "denied" && (
-        <Alert type="warning" title="需要管理员权限" />
-      )}
-      <main className="accounts-main">
-        <Outlet />
-      </main>
-      {renderVersionFooter(location.pathname, client)}
-    </div>
-  );
-}
-
-// 回跳值每次使用前都校验，重复参数不能被 URLSearchParams.get 静默忽略。
-function returnTarget(search: string): string {
-  const values = new URLSearchParams(search).getAll("returnTo");
-  return safeReturnTo(values.length === 1 ? values[0] : values);
-}
-
 // 复用账号页短期写请求生命周期；token 不放入 Query mutation 缓存。
 function DownloadTokenSection(): ReactElement {
   const client = useAccountClient();
@@ -707,70 +504,4 @@ function DownloadTokenSection(): ReactElement {
       </Card>
     </section>
   );
-}
-
-// 写操作不进 Query mutation 缓存，密码只由提交闭包短暂持有，退出必须取消并清理。
-function useAccountAction() {
-  const active = useRef<AbortController | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<RequestFailureView | null>(null);
-  const [waiting, setWaiting] = useState(0);
-  useEffect(
-    () => () => {
-      active.current?.abort();
-    },
-    [],
-  );
-  useEffect(() => {
-    if (waiting <= 0) return;
-    const timer = setTimeout(() => {
-      setWaiting((value) => Math.max(0, value - 1));
-    }, 1000);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [waiting]);
-  async function run<T>(
-    work: (signal: AbortSignal) => Promise<T>,
-    success: (value: T) => void,
-    clear: () => void = () => undefined,
-  ): Promise<void> {
-    if (active.current || waiting > 0) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setBusy(true);
-    setFailure(null);
-    try {
-      const result = await work(controller.signal);
-      if (!controller.signal.aborted) success(result);
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        const view = toFailureView(error);
-        setFailure(view);
-        if (view.kind === "problem") setWaiting(view.retryAfterSeconds ?? 0);
-      }
-    } finally {
-      clear();
-      active.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-  return { busy, failure, waiting, run };
-}
-
-function ActionFailure({ action }: { action: ReturnType<typeof useAccountAction> }): ReactElement {
-  return (
-    <>
-      {action.failure && <DiagnosticCard failure={action.failure} />}
-      {action.waiting > 0 && (
-        <Alert type="warning" title={`请等待 ${String(action.waiting)} 秒后重试`} />
-      )}
-    </>
-  );
-}
-
-// 在已登录的业务页面底部显示受保护版本。
-function renderVersionFooter(pathname: string, client: HealthClient): ReactElement | null {
-  if (pathname === "/change-password") return null;
-  return <VersionFooter client={client} />;
 }

@@ -35,15 +35,11 @@ class SubmitJobPayload(JobPayload):
 
 
 class JobFilters(JobPayload):
-    """作业列表的状态筛选和游标字段。
-
-    Attributes:
-        state: 六态之一；默认 None 查全部。
-        cursor: 绑定筛选的 opaque 文本；默认 None 首页，最多 512 字符。
-        limit: 1-100 整数，默认 JOB_PAGE_LIMIT。
-    """
+    """作业列表的状态、类型、关键词筛选和游标字段。"""
 
     state: JobState | None = None
+    type_name: str | None = Field(default=None, min_length=1, max_length=JOB_TYPE_MAX_CHARS)
+    q: str | None = Field(default=None, max_length=200)
     cursor: str | None = Field(default=None, min_length=1, max_length=JOB_CURSOR_MAX_CHARS)
     limit: int = Field(default=JOB_PAGE_LIMIT, ge=1, le=JOB_PAGE_LIMIT)
 

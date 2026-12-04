@@ -95,8 +95,9 @@ class JobRow(JobSchedulingColumns):
             "(state IN ('completed','cancelled','interrupted') AND ended_at IS NOT NULL AND summary IS NOT NULL) OR (state IN ('queued','running','cancelling') AND ended_at IS NULL AND summary IS NULL)",
             name="terminal",
         ),
-        # job_id自增即提交顺序；state前缀支持领取/状态过滤，不用会回拨的墙钟排序。
+        # job_id自增即提交顺序；state前缀支持领取/状态过滤，type_name前缀支持按类型检索与暂存关联查询。
         Index("ix_jobs_state_id", "state", "job_id"),
+        Index("ix_jobs_type_id", "type_name", "job_id"),
         # 全状态job_id游标直接复用INTEGER主键索引，不另建重复索引。
         {"sqlite_autoincrement": True},
     )

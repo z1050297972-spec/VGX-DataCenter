@@ -178,18 +178,22 @@ def test_sizing_progress_allows_long_walk(
     """持续有进展的遍历可超过单次访问预算，不能把长数据集误判成存储超时。"""
     root = fake_nav.storage_roots[0].path / "libero_v3/libero_10"
     for index in range(12):
-        (root / f"slow-{index}").touch()
-    original = Path.lstat
+        (root / f"slow-{index}").mkdir()
+    original = os.open
     with dataset_case(tmp_path / "state", fake_nav) as case:
         enable_storage(case)
         case.run()
 
-        def slow(path: Path) -> os.stat_result:
-            if path.parent == root and path.name.startswith("slow-"):
+        def slow(path: Any, *args: Any, **kwargs: Any) -> int:
+            if (
+                isinstance(path, (str, Path))
+                and Path(path).parent == root
+                and Path(path).name.startswith("slow-")
+            ):
                 time.sleep(0.1)
-            return original(path)
+            return original(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "lstat", slow)
+        monkeypatch.setattr(os, "open", slow)
         definition = production_registry(case.scanning).lookup("dataset_sizing")
         assert definition is not None
         result = case.run("dataset-14", definition=definition)

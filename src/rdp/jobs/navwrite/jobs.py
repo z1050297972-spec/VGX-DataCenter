@@ -15,15 +15,21 @@ from dataclasses import dataclass
 from functools import partial
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from sqlalchemy import Engine
 
 from rdp.accounts.types import Role
+from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError
+from rdp.infra.timeutil import ensure_utc
 from rdp.jobs.execution import ExecutionContext
-from rdp.jobs.navwrite import _lineage_apply
-from rdp.jobs.navwrite.models import NavPreview, NavWritePlan, PlanReport
+from rdp.jobs.navwrite import _create_plan as plans
+from rdp.jobs.navwrite.jsonio import dump_navigation_json, load_navigation_json
+from rdp.jobs.navwrite.lineage_parameters import LINEAGE_PREVIEW_TYPE, LineageParameters
+from rdp.jobs.navwrite.models import NavPreview, NavWritePlan, PlanReport, WriteFileStep
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies, run_write_plan
 from rdp.jobs.navwrite.policy import NAV_APPLY_TYPE as NAV_APPLY_TYPE
 from rdp.jobs.navwrite.previews import preview_path, write_preview
+from rdp.jobs.records import find_job
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import ExecutionMode, RecoveryMode
 
@@ -138,7 +144,43 @@ def execute_apply(dependencies: NavWriteDependencies | None, context: ExecutionC
         context,
         dependencies,
         context.parameters.preview_job_id,
-        prepare_locked=partial(_lineage_apply.prepare, dependencies.rescan.engine, context),
+        prepare_locked=partial(_prepare_lineage_apply, dependencies.rescan.engine, context),
+    )
+
+
+def _prepare_lineage_apply(
+    engine: Engine, context: ExecutionContext, preview: NavPreview
+) -> NavPreview:
+    """按持久作业类型识别人工登记，落恢复日志前补齐实际写作业编号、提交人与 UTC 时刻。"""
+    with session_scope(engine, read_only=True) as session:
+        source = find_job(session, preview.preview_job_id)
+        if source.type_name != LINEAGE_PREVIEW_TYPE:
+            return preview
+        actor = find_job(session, context.job_id).submitted_by
+    parameters = LineageParameters.model_validate(preview.parameters)
+    if parameters.action == "remove":
+        return preview
+    if len(preview.plan.steps) != 1 or not isinstance(preview.plan.steps[0], WriteFileStep):
+        raise DefectError()
+    step = preview.plan.steps[0]
+    payload = load_navigation_json(step.after_content.encode("utf-8"))
+    lineage = payload["lineage"]
+    if not isinstance(lineage, list) or not lineage or not isinstance(lineage[-1], dict):
+        raise DefectError()
+    record = lineage[-1]
+    record["job_id"] = context.job_id
+    record["recorded_by"] = {
+        "kind": "人工补录",
+        "account_id": actor.account_id,
+        "account_name": actor.name,
+        "at": ensure_utc(context.clock.now()).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    content = dump_navigation_json(payload)
+    stamped = step.model_copy(
+        update={"after": plans.image(content), "after_content": content.decode("utf-8")}
+    )
+    return preview.model_copy(
+        update={"plan": preview.plan.model_copy(update={"steps": (stamped,)})}
     )
 
 
@@ -164,10 +206,7 @@ def build_navwrite_definitions(
     Time Semantics:
         Web 与 worker 各在启动登记期构造一次；参数模型和恢复方式不受提交人覆盖。
     """
-    if dependencies is not None and (
-        not dependencies.rescan.engine.get_execution_options().get("rdp_managed")
-        or not dependencies.rescan.nav_root.is_absolute()
-    ):
+    if dependencies is not None and not dependencies.rescan.nav_root.is_absolute():
         raise DefectError()
     return (
         JobDefinition(

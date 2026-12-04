@@ -1,7 +1,7 @@
 // 原文件只读HTTP边界（M1.5-01）；路径只能由已选链接和相对目录生成，不携带系统绝对路径。
 import type { components, operations } from "./schema";
 import type { AccountCall } from "./accounts";
-import { boundedRequest } from "./_request";
+import { boundedRequest, requestData } from "./_request";
 import { DATASET_REQUEST_TIMEOUT_MS } from "./datasets";
 
 export type FilePage = components["schemas"]["FilePage"];
@@ -24,18 +24,16 @@ export interface FileListing extends FileLocation {
  * @timeSemantics 单次最多60秒；存储实际预算由后端配置控制，不重试。
  */
 export function listFiles(input: AccountCall<FileListing>): Promise<FilePage> {
-  return boundedRequest(input.signal, DATASET_REQUEST_TIMEOUT_MS, async (signal) => {
-    const value = input.payload;
-    const result = await input.client.GET("/api/datasets/{dataset_id}/files", {
+  const value = input.payload;
+  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/datasets/{dataset_id}/files", {
       params: {
         path: { dataset_id: value.datasetId },
         query: { link_name: value.linkName, path: value.path, offset: value.offset, limit: 100 },
       },
       signal,
-    });
-    if (!result.data) throw new Error("目录响应缺失");
-    return result.data;
-  });
+    }),
+  );
 }
 /**
  * 读取文本原字节的UTF-8解码结果，交给文本或Worker预览。
@@ -109,18 +107,16 @@ export interface VideoLocation extends FileLocation {
  * @timeSemantics 最多60秒，不轮询，离开预览取消。
  */
 export function readVideoInfo(input: AccountCall<FileLocation>): Promise<VideoInfo> {
-  return boundedRequest(input.signal, DATASET_REQUEST_TIMEOUT_MS, async (signal) => {
-    const value = input.payload;
-    const result = await input.client.GET("/api/datasets/{dataset_id}/video-info", {
+  const value = input.payload;
+  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/datasets/{dataset_id}/video-info", {
       params: {
         path: { dataset_id: value.datasetId },
         query: { link_name: value.linkName, path: value.path },
       },
       signal,
-    });
-    if (!result.data) throw new Error("视频探测响应缺失");
-    return result.data;
-  });
+    }),
+  );
 }
 
 /**
@@ -178,16 +174,14 @@ export interface ParquetLocation extends FileLocation {
  * @timeSemantics 每次选择或翻页读取，不轮询，最多60秒，切换文件取消。
  */
 export function readParquet(input: AccountCall<ParquetLocation>): Promise<ParquetPage> {
-  return boundedRequest(input.signal, DATASET_REQUEST_TIMEOUT_MS, async (signal) => {
-    const value = input.payload;
-    const result = await input.client.GET("/api/datasets/{dataset_id}/parquet", {
+  const value = input.payload;
+  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/datasets/{dataset_id}/parquet", {
       params: {
         path: { dataset_id: value.datasetId },
         query: { link_name: value.linkName, path: value.path, offset: value.offset, limit: 200 },
       },
       signal,
-    });
-    if (!result.data) throw new Error("parquet响应缺失");
-    return result.data;
-  });
+    }),
+  );
 }

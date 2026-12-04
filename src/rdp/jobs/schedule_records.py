@@ -1,7 +1,6 @@
 """定时提交去重记录（领域层，09）；调用方拥有事务，不绕过 JobService 提交作业。"""
 
 from datetime import date
-from typing import cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -122,11 +121,7 @@ def insert_submission(session: Session, submission: ScheduleSubmission) -> None:
     Time Semantics:
         时刻完全使用 submission.submitted_at，不二次取钟；不在事务内等待定时点或重试。
     """
-    if (
-        not isinstance(cast(object, submission), ScheduleSubmission)
-        or not is_display_name(submission.schedule_name)
-        or type(submission.local_date) is not date
-    ):
+    if not is_display_name(submission.schedule_name) or type(submission.local_date) is not date:
         raise DefectError()
     number = _storage.identifier(submission.job_id, internal=True)
     moment = _storage.moment(submission.submitted_at)

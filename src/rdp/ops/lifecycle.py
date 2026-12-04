@@ -106,7 +106,13 @@ def start_worker(
             """只在 worker 监控线程采集磁盘和 GPU。"""
             collect_resources(runtime.engine, storage, now=inputs.clock.now, checkpoint=checkpoint)
 
-        monitor = MirrorMonitor(runtime.engine, UrllibTransport(), inputs.clock, collect=collect)
+        monitor = MirrorMonitor(
+            runtime.engine,
+            UrllibTransport(),
+            inputs.clock,
+            collect=collect,
+            resource_request_path=runtime.paths.monitoring_resource_request,
+        )
         dependencies = ExecutorDependencies(
             runtime.engine,
             runtime.registry,

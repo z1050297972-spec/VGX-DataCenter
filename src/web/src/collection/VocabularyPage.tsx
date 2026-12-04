@@ -69,7 +69,6 @@ function VocabularyTable({ kind }: { kind: VocabularyKind }): ReactElement {
     queryKey: ["collection-vocabulary"],
     queryFn: ({ signal }) => listVocabulary({ client, signal, payload: undefined }),
     retry: false,
-    gcTime: 0,
   });
   const action = useRegistryAction("collection-vocabulary");
   const [editor, setEditor] = useState<Term | "create" | null>(null);

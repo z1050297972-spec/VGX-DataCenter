@@ -17,12 +17,12 @@ from rdp.api.jobs import configure_jobs
 from rdp.audit.types import OPS_AUDIT_CONTEXT
 from rdp.infra.config import PlatformConfig
 from rdp.infra.db.connection import create_database_engine
-from rdp.infra.db.migration import migrate
 from rdp.infra.state import initialize_state, state_paths
 from rdp.jobs.registry import JobRegistry, production_registry
 from rdp.jobs.scheduling_types import SchedulingCatalog
 from tests.accounts.account_api_support import ApiCase, Clock
 from tests.accounts.accounts_support import EXAMPLE_SECRET, NOW
+from tests.conftest import seed_migrated_database
 from tests.jobs.scheduling.jobs_scheduling_support import catalog_fixture
 
 
@@ -33,7 +33,7 @@ def job_api_case(
     """真实应用与临时迁移库，HTTP请求通过ASGI传输，不启动网络监听。"""
     paths = state_paths(PlatformConfig(state_dir=root), ("示例：数数",))
     initialize_state(paths)
-    migrate(paths, now=NOW)
+    seed_migrated_database(paths, now=NOW)
     engine = create_database_engine(paths.database)
     try:
         service = AccountService(

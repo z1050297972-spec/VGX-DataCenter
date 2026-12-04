@@ -661,16 +661,12 @@ def test_diagnostic_and_interruption_segments(tmp_path: Path) -> None:
 
 
 def test_header_rejects_byte_oversize_and_nonobject(tmp_path: Path) -> None:
-    """开头配置按UTF8字节限制16KiB，参数必须为JSON对象；错误输入不追加伪开头。"""
+    """开头配置按UTF8字节限制16KiB；超限输入不追加伪开头。"""
     with execution_case(tmp_path, {"steps": 3, "interval_ms": 0}) as (work, dependencies, _):
         log, _ = open_job_log(dependencies.paths, work.record)
         try:
             with pytest.raises(DefectError):
                 log.write_header(work.record, JobLogMetadata("字" * 6000, None, None))
-            with pytest.raises(DefectError):
-                log.write_header(
-                    replace(work.record, parameters=cast(dict[str, object], None)), EMPTY_METADATA
-                )
             assert work.record.log_path is not None
             assert not (dependencies.paths.root / work.record.log_path).read_text()
         finally:

@@ -137,25 +137,22 @@ it("验证契约：LoginPage的401/403/422/429/网络错误均用DiagnosticCard�
   }
 });
 
-it("验证契约：LoginPage展示429剩余倒计时并禁用重复提交，不自动重试或在URL存密码", async () => {
+it("验证契约：LoginPage遇429直接展示限流等待秒数与诊断且不设倒计时锁定，不自动重试或在URL存密码", async () => {
   const transport = vi.fn<FetchImplementation>((request) =>
     Promise.resolve(problemResponse(new URL(request.url).pathname === "/api/auth/me" ? 401 : 429)),
   );
-  mount("/login", transport);
-  await screen.findByLabelText("登录名");
-  vi.useFakeTimers();
-  await act(async () => {
+  const view = mount("/login", transport);
+  try {
+    await screen.findByLabelText("登录名");
     credentials();
-    await vi.advanceTimersByTimeAsync(10);
-  });
-  expect(screen.getByText("请等待 12 秒后重试")).toBeTruthy();
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "登录" }).disabled).toBe(true);
-  const count = transport.mock.calls.length;
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(1000);
-  });
-  expect(screen.getByText("请等待 11 秒后重试")).toBeTruthy();
-  expect(transport).toHaveBeenCalledTimes(count);
+    expect(await screen.findByText("请求被拒绝")).toBeTruthy();
+    expect(screen.getByText("请等待 12 秒后重试")).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "登录" }).disabled).toBe(false);
+    expect(view.router.state.location.href).not.toContain("private-credential");
+    expect(transport.mock.calls.filter(([req]) => req.method === "POST")).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
 });
 
 it("验证契约：PasswordPage强制改密不能绕过，成功清标记后回跳；旧密码400留在当前页、第五次429及新旧相同422可展示，真实401仍跳登录", async () => {
@@ -384,23 +381,31 @@ it("验证契约：AccountsPage成功操作刷新列表，密码输入结束后�
   expect(view.queryClient.getMutationCache().getAll()).toHaveLength(0);
 });
 
-it("验证契约：AccountMenu右上角显示名字角色和登出/改密，只有管理员有账号管理入口", async () => {
+it("验证契约：AccountMenu顶部展示可点击品牌字标与账号信息，底部胶囊主菜单按角色隔离管理员入口", async () => {
   for (const role of ["administrator", "member"] as const) {
+    const displayName = role === "administrator" ? "平台管理员" : "普通成员";
     const transport = vi.fn<FetchImplementation>((request) =>
       Promise.resolve(
         new URL(request.url).pathname === "/api/auth/me"
-          ? Response.json({ ...account, role })
+          ? Response.json({ ...account, display_name: displayName, role })
           : Response.json({ status: "ok" }),
       ),
     );
     const view = mount("/", transport);
     expect(await screen.findByText("后端正常")).toBeTruthy();
-    expect(screen.getByText("管理员", { selector: "span" })).toBeTruthy();
+    const brand = screen.getByRole("link", { name: "VGX / DATA" });
+    expect(brand.getAttribute("href")).toBe("/");
+    expect(screen.getByText(displayName)).toBeTruthy();
+    expect(screen.getByText(`角色：${role === "administrator" ? "管理员" : "成员"}`)).toBeTruthy();
+    const nav = screen.getByRole("navigation", { name: "主菜单" });
+    expect(nav.className).toContain("app-menu");
+    const menu = within(nav);
+    expect(menu.getByRole("link", { name: "修改密码" })).toBeTruthy();
+    expect(menu.getByRole("link", { name: "工具库" })).toBeTruthy();
+    expect(Boolean(menu.queryByRole("link", { name: "账号管理" }))).toBe(role === "administrator");
+    expect(Boolean(menu.queryByRole("link", { name: "操作日志" }))).toBe(role === "administrator");
+    expect(Boolean(menu.queryByRole("link", { name: "登录日志" }))).toBe(role === "administrator");
     expect(screen.getByRole("button", { name: "登出" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "修改密码" })).toBeTruthy();
-    expect(Boolean(screen.queryByRole("link", { name: "账号管理" }))).toBe(
-      role === "administrator",
-    );
     view.unmount();
   }
 });
@@ -503,7 +508,7 @@ it("验证契约：各页用户和服务端文本按React文本渲染，恶意HT
   expect(document.querySelector('img[src="x"]')).toBeNull();
 });
 
-it("验证契约：所有页面卸载清理请求/倒计时，Query不持久化秘密，默认无自动重试", async () => {
+it("验证契约：所有页面卸载清理请求，Query不持久化秘密，默认无自动重试", async () => {
   for (const path of ["/login", "/change-password", "/accounts"]) {
     const signals: AbortSignal[] = [];
     const transport = vi.fn<FetchImplementation>((request) => {
@@ -629,7 +634,7 @@ it("验证契约：管理员停用、删除、降级自己后下一请求401，�
   }
 });
 
-it("验证契约：改密页旧密码前四次错误400展示当前密码不正确并留在当前页，不清身份；第五次429显示G2等待，真实401才跳登录", async () => {
+it("验证契约：改密页旧密码前四次错误400展示当前密码不正确并留在当前页，不清身份；429展示统一诊断且无倒计时锁定，真实401才跳登录", async () => {
   let attempts = 0,
     expired = false;
   const transport = vi.fn<FetchImplementation>((request) => {
@@ -653,7 +658,8 @@ it("验证契约：改密页旧密码前四次错误400展示当前密码不正�
     expect(view.queryClient.getQueryData(["current-account"])).toBeTruthy();
   }
   passwordFields();
-  expect(await screen.findByText("请等待 12 秒后重试")).toBeTruthy();
+  expect(await screen.findByText("请求被拒绝")).toBeTruthy();
+  expect(screen.getByText("请等待 12 秒后重试")).toBeTruthy();
   expired = true;
   await act(async () => {
     await view.queryClient.invalidateQueries({ queryKey: ["current-account"] });
@@ -751,10 +757,10 @@ it.each(["administrator", "member"] as const)(
       "网络与资源",
       "调度",
       "数据集",
-      "工具库",
       "机器人",
       "采集词表",
       "存储根",
+      "工具库",
       ...(role === "administrator" ? ["账号管理", "操作日志", "登录日志"] : []),
     ]);
     expect(screen.getByRole("button", { name: "登出" })).toBeTruthy();
@@ -778,10 +784,10 @@ it.each(["administrator", "member"] as const)(
       "网络与资源",
       "调度",
       "数据集",
-      "工具库",
       "机器人",
       "采集词表",
       "存储根",
+      "工具库",
       ...(role === "administrator" ? ["账号管理", "操作日志", "登录日志"] : []),
     ]);
     expect(screen.getByRole("button", { name: "登出" })).toBeTruthy();
@@ -815,13 +821,33 @@ it("验证验收14：改密码成功后回到 returnTo 目标页并保持完整�
     "网络与资源",
     "调度",
     "数据集",
-    "工具库",
     "机器人",
     "采集词表",
     "存储根",
+    "工具库",
     "账号管理",
     "操作日志",
     "登录日志",
   ]);
   expect(screen.getByRole("button", { name: "登出" })).toBeTruthy();
+});
+
+it("验证契约：普通成员访问管理员页面被拦截回首页时显示带图标与明确指引的权限告警", async () => {
+  const transport = vi.fn<FetchImplementation>((request) =>
+    Promise.resolve(
+      new URL(request.url).pathname === "/api/auth/me"
+        ? Response.json({ ...account, role: "member", display_name: "普通成员" })
+        : Response.json({ status: "ok" }),
+    ),
+  );
+  const view = mount("/accounts", transport);
+  try {
+    expect(await screen.findByText("需要管理员权限")).toBeTruthy();
+    expect(
+      screen.getByText("当前账号为普通成员，无法访问系统管理页面；如需执行管理操作请联系管理员。"),
+    ).toBeTruthy();
+    expect(view.router.state.location.pathname).toBe("/");
+  } finally {
+    view.unmount();
+  }
 });

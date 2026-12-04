@@ -5,10 +5,9 @@ from itertools import chain
 from pathlib import Path
 
 from rdp.infra.diagnostics import ExternalError
-from rdp.jobs.datasets import _fingerprints
 from rdp.jobs.datasets._issues import finding, input_error
 from rdp.jobs.datasets.catalog import REQUIRED_DOCUMENTS
-from rdp.jobs.datasets.fingerprint import EntryFingerprint, FileState, LinkFingerprint
+from rdp.jobs.datasets.fingerprint import EntryFingerprint, FileState, LinkFingerprint, select
 from rdp.jobs.datasets.panel import NavigationRule, aggregate_findings, inspect_entry, inspect_views
 from rdp.jobs.datasets.reading import discover_entries, read_entry
 from rdp.jobs.datasets.scan_types import DatasetObservation, IndexedDataset
@@ -81,7 +80,7 @@ def observe(
         prior = previous.get(key)
         dataset_id = prior.dataset_id if prior else selected[0].dataset_id if selected else None
         known = prior.entry_paths if prior else tuple(str(item.location.path) for item in selected)
-        fp = _fingerprints.select(root, dataset_id, known, captured, checkpoint)
+        fp = select(root, dataset_id, known, captured, checkpoint)
         # 旧归属只用于故障保留；身份未读出的入口不能参加跨视图身份比较。
         comparable = tuple(item for item in selected if item.dataset_id == dataset_id)
         issues = aggregate_findings(

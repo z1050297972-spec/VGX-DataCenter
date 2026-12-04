@@ -1,15 +1,69 @@
 """测试公共边界的清理，保证日志配置不会污染后续测试或遗留打开的文件。"""
 
 import logging
+import os
+import sqlite3
+import tempfile
 from collections.abc import Iterator
+from contextlib import closing
+from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import cast
 
 import pytest
 
 from rdp.infra import logging as runtime_logging
+from rdp.infra.config import PlatformConfig
+from rdp.infra.db import migration as db_migration
+from rdp.infra.db._constants import BACKUPS_DIRECTORY_NAME
+from rdp.infra.state import STATE_DIRECTORY_MODE, StatePaths, initialize_state, state_paths
 from tests._paths import FIXTURES_DIR
 from tests.support.nav_manifest import FakeNavigation, expand_fake_nav
+
+_TEMPLATE_MIGRATION_TIME = datetime(2026, 10, 28, 12, tzinfo=UTC)
+_DEFAULT_MIGRATION_FILE = Path(db_migration.__file__).resolve()
+
+
+@lru_cache(maxsize=1)
+def migrated_database_bytes() -> bytes:
+    """在隔离临时目录执行一次真实 Alembic 全量迁移并截断 WAL，返回可复用的单文件空库字节。"""
+    with tempfile.TemporaryDirectory(prefix="rdp-migrated-template-") as raw_dir:
+        paths = state_paths(PlatformConfig(state_dir=Path(raw_dir) / "state"), ())
+        initialize_state(paths)
+        db_migration.migrate(paths, now=_TEMPLATE_MIGRATION_TIME)
+        with closing(sqlite3.connect(paths.database)) as connection:
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return paths.database.read_bytes()
+
+
+def seed_migrated_database(paths: StatePaths, *, now: datetime) -> None:
+    """为非迁移专项测试快速写入已迁移到最新 head 的 0600 空 SQLite 数据库文件。"""
+    if (
+        paths.database.exists()
+        or paths.database.is_symlink()
+        or Path(db_migration.__file__).resolve() != _DEFAULT_MIGRATION_FILE
+    ):
+        db_migration.migrate(paths, now=now)
+        return
+    backups = paths.root / BACKUPS_DIRECTORY_NAME
+    if not backups.exists():
+        backups.mkdir(mode=STATE_DIRECTORY_MODE)
+        backups.chmod(STATE_DIRECTORY_MODE)
+    payload = migrated_database_bytes()
+    descriptor = os.open(
+        paths.database,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        0o600,
+    )
+    try:
+        os.fchmod(descriptor, 0o600)
+        view = memoryview(payload)
+        written = 0
+        while written < len(view):
+            written += os.write(descriptor, view[written:])
+    finally:
+        os.close(descriptor)
 
 
 @pytest.fixture

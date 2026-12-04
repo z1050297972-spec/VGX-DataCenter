@@ -37,8 +37,7 @@
   --rdp-hover: rgb(166 75 8 / 6%);
   --rdp-shadow: none;
   /* 停靠栏独立于顶栏的透明底色，降级后仍保留浅字对比度。
-   * 工单给的字色 rgb(255 248 242 / 86%) 在珊瑚红底上只有 3.6:1，浅色下改用不透明白字（4.54:1）；
-   * 悬停用墨色叠层压暗底色，不用白色叠层，免得对比度再降。 */
+   * 浅色下采用不透明白字（4.54:1）；悬停用墨色叠层压暗底色，避免对比度下降。 */
   --rdp-dock-bg: rgb(200 64 43 / 94%);
   --rdp-dock-opaque: #c8402b;
   --rdp-dock-text: #fff;
@@ -47,9 +46,12 @@
   --rdp-dock-active-bg: #fff8f2;
   --rdp-dock-active-text: #c8402b;
   --rdp-dock-shadow: 0 12px 36px rgb(200 64 43 / 24%);
-  /* 全局警告保留原有文字与图标，错误语义色由 antd 管理。 */
+  /* 全局警告与健康状态语义色。 */
   --rdp-warning-bg: #fff3dc;
   --rdp-warning-border: #f6d9a0;
+  --rdp-status-ok: #1f7a4c;
+  --rdp-status-ok-bg: #eaf7ef;
+  --rdp-status-ok-border: #b7e4c7;
   /* 卡片标题前的圆点，纯装饰。 */
   --rdp-marker: #ffa62b;
   --rdp-radius-card: 24px;
@@ -83,16 +85,16 @@
   --rdp-width-filter-scene: 210px;
   --rdp-width-filter-tasks: 280px;
   --rdp-width-origin-table: 640px;
-  /* 内容与顶栏、状态横幅共用的最大宽度。 */
+  /* 内容与顶栏、状态横幅共用的最大宽度，为两侧暖色有机背景色块留出空间。 */
   --rdp-content-width: 1280px;
   /* 停靠菜单滚动轨道保持透明，不遮住玻璃背景。 */
   --rdp-scrollbar-track: transparent;
-  /* 停靠栏留白包含安全区域，避免最后的内容被遮挡。 */
+  /* 停靠栏留白包含安全区域，避免最后的内容被底部胶囊菜单遮挡。 */
   --rdp-dock-clearance: calc(100px + env(safe-area-inset-bottom));
   /* 顶栏和停靠栏均低于 antd 弹层。 */
   --rdp-z-header: 10;
   --rdp-z-dock: 20;
-  /* 玻璃层放在 sticky 顶栏自身层叠上下文的底层，不能遮住 order 为负的字标。 */
+  /* 玻璃层放在 sticky 顶栏自身层叠上下文的底层，不能遮住字标与控件。 */
   --rdp-z-header-glass: -1;
   /* 装饰色块在根层叠上下文的最底层：高于画布底色，低于所有内容。 */
   --rdp-z-blob: -1;
@@ -104,8 +106,7 @@
     "Inter Tight", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei", system-ui,
     sans-serif;
   --rdp-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  /* 页面大标题和登录标题用系统自带的中文衬线字体，不打包新字体。
-   * 末尾接无衬线栈而不写通用族 serif：没装衬线字体的机器落回现在的字体，不落到系统默认宋体。 */
+  /* 页面大标题和登录标题用系统自带的中文衬线字体，不打包新字体。 */
   --rdp-font-display:
     "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "STSong", var(--rdp-font);
   /* 工单 08 的字级、行高与装饰尺寸；标题字距和标题圆点按工单 09 调整。 */
@@ -152,9 +153,8 @@
   --rdp-blob-bottom-size: 140px 280px;
   --rdp-blob-top-reach: 120px;
   --rdp-blob-bottom-reach: 140px;
-  /* 色块可以探进视口的宽度：内容区外侧留白减去 16px 余量（留白的一半用 100vw 估算，
-   * 有滚动条时会多算约 8px），最少 12px（窄于内容宽度时留白固定为 24px）。
-   * 图片按 reach 减去这个宽度移出视口，所以色块只落在留白里，不压内容区的按钮、输入框和文字。 */
+  /* 色块可以探进视口的宽度：内容区外侧留白减去 16px 余量，最少 12px，
+   * 使色块只落在留白里，不压内容区的按钮、输入框和文字。 */
   --rdp-blob-peek: max(
     var(--rdp-space-3),
     calc((100vw - var(--rdp-content-width)) / 2 - var(--rdp-space-4))
@@ -163,9 +163,7 @@
   --rdp-blob-opacity: 1;
 }
 
-/* 深色保持 ui-style 08 的取值（工单 09 只换浅色）；填充强调色由 mountWeb.tsx 中种子 #5b74f0
- * 经 antd 深色算法推导。浅色里改过、08 深色原先靠继承的几项在这里写回 08 的值；
- * 背景色块深色下不显示。 */
+/* 深色保持 ui-style 08 的取值（工单 09 只换浅色）；背景色块深色下不显示。 */
 @media (prefers-color-scheme: dark) {
   :root {
     --rdp-page: #0b0b0c;
@@ -204,6 +202,9 @@
     --rdp-blob-display: none;
     --rdp-warning-bg: #221c0c;
     --rdp-warning-border: #4a3d16;
+    --rdp-status-ok: #52c48c;
+    --rdp-status-ok-bg: #132a1d;
+    --rdp-status-ok-border: #214d34;
   }
 }
 
@@ -254,16 +255,14 @@
 }
 
 /* 外壳：登录与已登录页面共用底色和字体。
- * 页面底色只画在这一层（html 没有背景，body 的背景会铺到整个画布），外壳和内容容器都不画底色，
- * 色块才能从卡片之间透出来。 */
+ * 页面底色只画在这一层，外壳和内容容器都不画底色，色块才能从卡片之间透出来。 */
 body {
   margin: 0;
   background: var(--rdp-page);
   color: var(--rdp-text);
   font-family: var(--rdp-font);
 }
-/* 背景色块：固定在视口右上、左下两角，不随内容滚动，不接收指针事件，没有动画。
- * 用伪元素而不是 body 的背景图，是为了能用变量整体开关和调透明度。 */
+/* 背景色块：固定在视口右上、左下两角，不随内容滚动，不接收指针事件，没有动画。 */
 body::before {
   content: "";
   position: fixed;
@@ -279,8 +278,7 @@ body::before {
   background-size: var(--rdp-blob-top-size), var(--rdp-blob-bottom-size);
   opacity: var(--rdp-blob-opacity);
 }
-/* 登录页只有居中的登录卡片（入口容器的直接子卡片，既有结构没有类名），
- * 留白按卡片宽度算，色块可以完整露出，并放大到 1.5 倍。 */
+/* 登录页只有居中的登录卡片，留白按卡片宽度算，色块可以完整露出，并放大到 1.5 倍。 */
 body:has(> [id="root"] > .ant-card) {
   --rdp-blob-peek: calc((100vw - var(--rdp-login-width)) / 2 - var(--rdp-space-5));
   --rdp-blob-top-size: 420px 330px;
@@ -294,6 +292,7 @@ body:has(> [id="root"] > .ant-card) {
     --rdp-blob-display: none;
   }
 }
+
 /* 普通链接也遵循主题色；停靠菜单以更高优先级保留自身样式。 */
 a {
   color: var(--rdp-accent);
@@ -307,7 +306,7 @@ a:hover {
   min-width: 0;
   padding: 0 var(--rdp-shell-gutter) var(--rdp-dock-clearance);
 }
-/* 顶栏和无类名的状态横幅使用与内容区一致的宽度；正文的顶部间距由既有内联样式提供。 */
+/* 顶栏和无类名的状态横幅使用与内容区一致的宽度。 */
 .app-shell > :not(main):not(footer) {
   box-sizing: border-box;
   max-width: var(--rdp-content-width);
@@ -345,12 +344,12 @@ a:hover {
   -webkit-backdrop-filter: blur(var(--rdp-blur)) saturate(var(--rdp-saturation));
   backdrop-filter: blur(var(--rdp-blur)) saturate(var(--rdp-saturation));
 }
-/* 既有用户名、按钮和错误提示没有统一类名，放在玻璃伪元素之上。 */
+/* 顶栏内品牌链接、用户名、按钮和错误提示放在玻璃伪元素之上。 */
 .app-shell > .accounts-menu-row > :not(.app-menu) {
   position: relative;
 }
 
-/* 停靠菜单只滚动自身，当前页同时用胶囊形状和字重区分。 */
+/* 底部悬浮胶囊菜单栏：只滚动自身，当前页用浅色胶囊和字重区分。 */
 .app-menu {
   position: fixed;
   z-index: var(--rdp-z-dock);
@@ -379,7 +378,6 @@ a:hover {
 .app-menu::-webkit-scrollbar-track {
   background: var(--rdp-scrollbar-track);
 }
-/* 既有菜单链接没有类名，限定在菜单内选取。 */
 .app-menu a {
   flex: 0 0 auto;
   padding: var(--rdp-space-2) var(--rdp-space-3);
@@ -416,7 +414,7 @@ a:hover {
   }
 }
 
-/* 内容：既有 JSX 缺少内容、登录卡片和诊断详情类名，因此使用限定结构选择器。 */
+/* 内容：限定主体与登录卡片结构。 */
 .app-shell > main {
   min-width: 0;
   max-width: var(--rdp-content-width);
@@ -430,13 +428,13 @@ a:hover {
   color: var(--rdp-muted);
   font-size: var(--rdp-font-caption);
 }
-/* 登录卡片没有业务类名，限定入口容器的直接子卡片。 */
+/* 登录卡片直接作为入口容器子元素，保持原有 32px 圆角与居中留白。 */
 [id="root"] > .ant-card {
   border-radius: var(--rdp-radius-login);
   width: min(var(--rdp-login-width), calc(100% - 2 * var(--rdp-space-5)));
   margin: max(var(--rdp-login-offset), var(--rdp-space-5)) auto;
 }
-/* antd 的运行时变量具有同类优先级，双类只用于统一主题变量入口。 */
+/* 统一 antd 运行时字体与动效变量入口。 */
 .css-var-root.css-var-root {
   --ant-font-family: var(--rdp-font);
   --ant-font-family-code: var(--rdp-mono);
@@ -449,29 +447,17 @@ a:hover {
   --ant-motion-ease-in-out-circ: var(--rdp-ease);
 }
 
-/* 空替代文本让字标只作装饰；不支持替代文本语法时不生成文字。
- * 放入既有 flex 流并排到左侧，窄屏和长用户名可以换行，不遮挡登出按钮。 */
-.accounts-menu-row::after,
+/* 登录卡片顶部品牌字标。 */
 [id="root"] > .ant-card::before {
   content: "VGX / DATA" / "";
+  display: block;
+  padding: var(--rdp-space-5) var(--rdp-space-5) 0;
   font: 600 var(--rdp-font-brand) / 1 var(--rdp-mono);
   letter-spacing: var(--rdp-tracking-brand);
   color: var(--rdp-text);
   pointer-events: none;
 }
-.accounts-menu-row::after {
-  position: relative;
-  order: -1;
-  flex: 0 0 auto;
-  margin-right: auto;
-}
-/* 登录卡片没有专用类，字标只放在入口下的卡片顶部。 */
-[id="root"] > .ant-card::before {
-  display: block;
-  padding: var(--rdp-space-5) var(--rdp-space-5) 0;
-}
-/* 登录卡片的标题来自 antd Card 的 title，没有业务类名；只在它自己的标题栏里把卡片标题
- * 换成衬线标题字（圆点保留），卡片正文里嵌套的卡片不受影响。 */
+/* 登录卡片的标题栏使用衬线大字（圆点保留），卡片正文里嵌套的卡片不受影响。 */
 [id="root"] > .ant-card > .ant-card-head {
   --rdp-card-title-font: var(--rdp-font-display);
   --rdp-card-title-size: var(--rdp-font-login-title);
@@ -550,7 +536,6 @@ a:hover {
   transition: background-color var(--rdp-transition);
 }
 
-/* 按钮颜色和阴影由 mountWeb.tsx 的 Button token 提供，危险态保持语义色。 */
 .ant-btn {
   transition:
     background-color var(--rdp-transition),
@@ -562,7 +547,6 @@ a:hover {
   transform: scale(var(--rdp-button-scale));
 }
 
-/* Tag 仅改字体、透明底与圆角，文字和描边继续沿用 antd 的语义色。 */
 .ant-tag {
   font-family: var(--rdp-mono);
   font-size: var(--rdp-font-table);
@@ -574,7 +558,6 @@ a:hover {
 .ant-segmented .ant-segmented-thumb {
   border-radius: var(--rdp-radius-pill);
 }
-/* antd 页签横向和纵向的墨条分别控制厚度，避免改变纵向墨条长度。 */
 .ant-tabs-top > .ant-tabs-nav .ant-tabs-ink-bar,
 .ant-tabs-bottom > .ant-tabs-nav .ant-tabs-ink-bar {
   height: var(--rdp-tab-line);
@@ -593,18 +576,17 @@ a:hover {
 .ant-alert {
   border-radius: var(--rdp-radius-control);
 }
-/* 仅全局 warning 横幅换柔和底色；保留 warning 图标、文字与所有错误颜色。 */
 .app-shell > .ant-alert-warning {
   background: var(--rdp-warning-bg);
   border-color: var(--rdp-warning-border);
 }
-/* antd 6 的进度填充节点是 track；只过渡宽度和背景，不覆盖成功/失败颜色。 */
 .ant-progress .ant-progress-track {
   transition:
     width var(--rdp-progress-duration) var(--rdp-ease),
     background-color var(--rdp-transition);
 }
-/* 诊断卡内部既有 pre/code 没有类名，仅统一代码排版。 */
+.diagnostic-alert pre,
+.diagnostic-alert code,
 .ant-card[role="alert"] pre,
 .ant-card[role="alert"] code {
   font-family: var(--rdp-mono);
@@ -613,8 +595,7 @@ a:hover {
   border-radius: var(--rdp-radius-control);
 }
 
-/* 页面根元素没有统一类名，限定 main 的孙级内容块，不选择轮询更新的表格行。
- * 只在 DOM 挂载时进场；不用 forwards，完成后释放 transform/opacity 的层叠上下文。 */
+/* 页面内容挂载时错峰上浮进场；不用 forwards，完成后释放层叠上下文。 */
 @keyframes rdp-rise {
   from {
     opacity: 0;

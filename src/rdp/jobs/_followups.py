@@ -31,6 +31,7 @@ _NAV_PREVIEW_TYPES = frozenset(
         "nav_create_link_preview",
         "nav_repoint_preview",
         "nav_classification_remove_preview",
+        "nav_classification_rename_preview",
         "nav_lineage_preview",
     }
 )

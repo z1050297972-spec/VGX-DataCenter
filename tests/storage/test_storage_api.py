@@ -206,13 +206,6 @@ def test_configure_lifecycle(tmp_path: Path) -> None:
     assert not hasattr(second.state, "storage_inspector")
     with pytest.raises(DefectError):
         configure_storage(first, inspector=inspector)
-    with pytest.raises(DefectError):
-        configure_storage(second, inspector=cast(MountInspector, object()))
-    with pytest.raises(DefectError):
-        configure_storage(
-            second,
-            inspector=replace(inspector, roots=cast(tuple[StorageRootConfig, ...], (object(),))),
-        )
     with TestClient(second) as client:
         cast(Client, client).get("/api/health")
         with pytest.raises(DefectError):

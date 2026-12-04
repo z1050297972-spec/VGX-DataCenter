@@ -9,7 +9,6 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -289,7 +288,7 @@ def _file_diagnostic(path: Path, category: DiagnosticCategory, actual: str) -> D
 
 def _check_example_path(path: Path) -> None:
     """可信状态路径也拒绝链接和特殊文件，避免把示例变成对外部目标的追加入口。"""
-    if not isinstance(cast(object, path), Path) or not path.is_absolute() or ".." in path.parts:
+    if not path.is_absolute() or ".." in path.parts:
         raise DefectError()
     for component in (*reversed(path.parents), path):
         if component.is_symlink():

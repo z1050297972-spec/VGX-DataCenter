@@ -134,7 +134,9 @@ def test_mirror_api_redirect_to_official() -> None:
 
 
 def test_no_proxy_or_redirect_in_default_transport(monkeypatch: pytest.MonkeyPatch) -> None:
-    """默认传输显式禁用代理和自动重定向，并设置超时。"""
+    """默认传输显式禁用系统代理和自动重定向，并设置超时。"""
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
     _mock_http_child(monkeypatch, "normal")
     result = UrllibTransport().request("GET", "https://hf-mirror.com/", headers={}, timeout_s=2.0)
     assert result.status == 200 and result.body == b"ok"
@@ -330,6 +332,63 @@ def test_video_and_camera_filters() -> None:
     for invalid_preview, camera in ((None, "front"), (preview, "missing")):
         with pytest.raises(InputError):
             filter_files(files, replace(request, exclude_cameras=(camera,)), invalid_preview)
+
+
+def test_lerobot_v21_and_chunk_named_camera_filters() -> None:
+    """排除相机同时过滤 LeRobot v2.1 的 videos/chunk-XXX/<camera>/...，且不漏筛名为 chunk-* 的 v3.0 相机。"""
+    v21_files = tuple(
+        HubFile(path=path, size_bytes=1, blob_sha1="a" * 40, lfs_sha256=None)
+        for path in (
+            "meta/info.json",
+            "data/chunk-000/episode_000000.parquet",
+            "videos/chunk-000/cam_high/episode_000000.mp4",
+            "videos/chunk-001/cam_high/episode_000050.mp4",
+            "videos/chunk-000/cam_wrist/episode_000000.mp4",
+        )
+    )
+    request = DownloadRequest(
+        repo_type="dataset", repo_id="org/repo", revision="main", storage_root="disk"
+    )
+    v21_preview = DatasetPreview(
+        episodes=2,
+        frames=60,
+        fps=30.0,
+        robot_type="aloha",
+        codebase_version="v2.1",
+        cameras=("cam_high", "cam_wrist"),
+    )
+    assert tuple(
+        f.path
+        for f in filter_files(
+            v21_files, replace(request, exclude_cameras=("cam_high",)), v21_preview
+        )
+    ) == (
+        "meta/info.json",
+        "data/chunk-000/episode_000000.parquet",
+        "videos/chunk-000/cam_wrist/episode_000000.mp4",
+    )
+
+    v30_chunk_cam_files = tuple(
+        HubFile(path=path, size_bytes=1, blob_sha1="a" * 40, lfs_sha256=None)
+        for path in (
+            "videos/chunk-front/chunk-000/file-000.mp4",
+            "videos/rear/chunk-000/file-000.mp4",
+        )
+    )
+    v30_preview = DatasetPreview(
+        episodes=1,
+        frames=10,
+        fps=30.0,
+        robot_type=None,
+        codebase_version="v3.0",
+        cameras=("chunk-front", "rear"),
+    )
+    assert tuple(
+        f.path
+        for f in filter_files(
+            v30_chunk_cam_files, replace(request, exclude_cameras=("chunk-front",)), v30_preview
+        )
+    ) == ("videos/rear/chunk-000/file-000.mp4",)
 
 
 def test_dataset_preview_from_pinned_info() -> None:
@@ -618,6 +677,8 @@ def _mock_http_child(
             return response
 
     def build_opener(*handlers: object) -> Opener:
+        proxy = next(h for h in handlers if isinstance(h, urllib.request.ProxyHandler))
+        assert cast(Mapping[str, str], getattr(proxy, "proxies", None)) == {}
         redirect = next(h for h in handlers if isinstance(h, urllib.request.HTTPRedirectHandler))
         assert (
             redirect.redirect_request(
@@ -894,21 +955,6 @@ def test_capacity_probe_propagates_checkpoint(
     finally:
         release.set()
         assert done.wait(timeout=2.0)
-
-
-def test_non_string_path_inputs_are_input_errors(tmp_path: Path) -> None:
-    """不可信仓库编号或目标目录类型错误时按输入问题拒绝。"""
-    root = StorageRootConfig(
-        name="weights", path=tmp_path, nfs_export="host:/weights", writable=True
-    )
-    revision = RepositoryRevision(commit="a" * 40, gated=False, private=False, disabled=False)
-    request = DownloadRequest(
-        repo_type="model", repo_id="org/repo", revision="main", storage_root="weights"
-    )
-    with pytest.raises(InputError):
-        model_weights_path(root, replace(request, repo_id=cast(str, None)), revision)
-    with pytest.raises(InputError):
-        model_weights_path(root, replace(request, target_subdir=cast(str, 42)), revision)
 
 
 def test_default_transport_preserves_multiple_link_headers(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -45,6 +45,7 @@ it("从工具栏新建计划中的采集任务，无链接预览后确认", asyn
     });
     await choose("采集方式", "VR 遥操作（真机采集）");
     expect(screen.getByText("真机采集", { selector: ".ant-select-content" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "预览无冲突时自动生效" }));
     fireEvent.click(screen.getByRole("button", { name: "生成预览" }));
     await screen.findByRole("heading", { name: "预览差异" });
     expect(await previewRequests(requests)[0]?.clone().json()).toMatchObject({
@@ -81,11 +82,14 @@ it("采集地址不能省略或仅为空白，带出的来源可改", async () =
     expect(address.hasAttribute("required")).toBe(true);
     for (const value of ["", "   "]) {
       fireEvent.change(address, { target: { value } });
-      expect(screen.getByRole("button", { name: "生成预览" }).hasAttribute("disabled")).toBe(true);
+      expect(screen.getByRole("button", { name: "创建数据集" }).hasAttribute("disabled")).toBe(
+        true,
+      );
     }
     expect(previewRequests(requests)).toHaveLength(0);
     fireEvent.change(address, { target: { value: "/fake/collection/planned" } });
     await choose("数据来源", "仿真生成");
+    fireEvent.click(screen.getByRole("checkbox", { name: "预览无冲突时自动生效" }));
     fireEvent.click(screen.getByRole("button", { name: "生成预览" }));
     await screen.findByRole("heading", { name: "预览差异" });
     expect(await previewRequests(requests)[0]?.clone().json()).toMatchObject({
@@ -110,6 +114,7 @@ it.each(["采集中", "已完成", "无采集信息"])("%s 不能省略第一条
     await choose("采集状态", status);
     expect(screen.getByLabelText("链接名").hasAttribute("required")).toBe(true);
     expect(screen.getByLabelText("目标路径").hasAttribute("required")).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: "预览无冲突时自动生效" }));
     fireEvent.click(screen.getByRole("button", { name: "生成预览" }));
     fireEvent.change(screen.getByLabelText("链接名"), { target: { value: "第一批" } });
     fireEvent.click(screen.getByRole("button", { name: "生成预览" }));

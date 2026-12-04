@@ -10,7 +10,6 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
-from pathlib import Path
 from typing import cast
 
 from rdp.accounts.types import Role
@@ -19,22 +18,33 @@ from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError
 from rdp.infra.state import StatePaths
 from rdp.infra.storage import StorageAccessChecker
+from rdp.jobs._staged_ingest import (
+    MOVE_MARKERS_DIR,
+    atomic_bytes,
+    atomic_json,
+    check_root,
+    committed,
+    move_marker_path,
+    rollback_move,
+    staging_access,
+    staging_guard,
+    target_parts,
+)
 from rdp.jobs.datasets.types import JsonObject
-from rdp.jobs.downloads._ingest_access import access, check_files, check_root, committed
-from rdp.jobs.downloads._ingest_build import CreationFacts, build_creation
-from rdp.jobs.downloads._ingest_receipt import Receipt, atomic_bytes, atomic_json, read_receipt
-from rdp.jobs.downloads.coordination import download_guard
+from rdp.jobs.downloads._ingest_build import (
+    CreationFacts,
+    Receipt,
+    build_creation,
+    check_files,
+    read_receipt,
+)
 from rdp.jobs.downloads.ingest_models import (
     INGEST_APPLY_TYPE,
     INGEST_PREVIEW_TYPE,
     IngestParameters,
 )
 from rdp.jobs.downloads.job import DownloadParameters, request_from_parameters
-from rdp.jobs.downloads.plan import (
-    RepositoryRevision,
-    _target_parts,  # pyright: ignore[reportPrivateUsage]  # 理由：工单要求复用现有 target_subdir 规则，保持旧契约。
-    staging_path,
-)
+from rdp.jobs.downloads.plan import RepositoryRevision, staging_path
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite._create_plan import image
 from rdp.jobs.navwrite._create_read import Target
@@ -43,7 +53,6 @@ from rdp.jobs.navwrite.create_models import FormatEntrySelection, validate_entry
 from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.jobs import NavApplyParameters, PreviewBuild, run_preview
 from rdp.jobs.navwrite.jsonio import dump_navigation_json
-from rdp.jobs.navwrite.marker import is_navigation_write_blocked
 from rdp.jobs.navwrite.models import NavPreview, Step, WriteFileStep
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies, run_write_plan
 from rdp.jobs.navwrite.previews import preview_path, read_preview
@@ -97,7 +106,7 @@ def _paths(
     revision = RepositoryRevision(receipt.commit, False, False, False)
     stage = str(staging_path(root, request, revision).relative_to(root.path))
     target = parameters.target_subdir or f"下载/{request.repo_id}@{receipt.commit[:12]}"
-    parts = _target_parts(target)
+    parts = target_parts(target)
     if parts[0] == "暂存":
         raise nav_input_error("DOWNLOAD_INGEST", "正式位置必须在暂存目录之外")
     return root, stage, "/".join(parts)
@@ -192,7 +201,7 @@ def _execute_preview(deps: NavWriteDependencies | None, context: ExecutionContex
         account_name=actor.name,
         at=_time(context.clock.now()) or "",
     )
-    with download_guard(deps.paths.root, context):
+    with staging_guard(deps.paths.root, context):
         parameters = context.parameters
         run_preview(
             context,
@@ -246,27 +255,6 @@ def _finalize(preview: NavPreview, context: ExecutionContext, started_at: str) -
     )
 
 
-def _rollback_move(
-    deps: NavWriteDependencies,
-    job_id: int,
-    locations: tuple[StorageRootConfig, str, str],
-    marker: Path,
-) -> None:
-    """导航已提交就保留正式目录；回滚失败则保留移动意图与目录供启动恢复。"""
-    if not committed(deps.paths, job_id):
-        with session_scope(deps.rescan.engine, read_only=True) as session:
-            blocked = is_navigation_write_blocked(session)
-        if blocked:
-            from rdp.jobs.navwrite.errors import nav_external_error
-
-            raise nav_external_error(
-                "DOWNLOAD_INGEST_RECOVERY", "导航层回滚失败，保留正式目录和移动记录"
-            )
-        root, stage, target = locations
-        access("restore", root, stage, target, marker)
-    marker.unlink()
-
-
 def execute_ingest_apply(
     dependencies: NavWriteDependencies | None, context: ExecutionContext
 ) -> None:
@@ -304,7 +292,7 @@ def execute_ingest_apply(
     deps = dependencies
     started_at = _time(context.clock.now()) or ""
     identifier = context.parameters.preview_job_id
-    with download_guard(deps.paths.root, context):
+    with staging_guard(deps.paths.root, context):
         preview = read_preview(deps.paths, identifier)
         with session_scope(deps.rescan.engine, read_only=True) as session:
             record = find_job(session, identifier)
@@ -325,14 +313,14 @@ def execute_ingest_apply(
         check_root(root, checker, context.reporter.check_cancelled)
         facts = check_files(deps.paths, parameters.download_job_id, root, stage, target)
         context.reporter.check_cancelled()
-        marker = deps.paths.root / "download-ingest-moves" / f"{context.job_id}.json"
+        marker = move_marker_path(deps.paths, context.job_id)
         move = cast(JsonObject, preview.parameters["move"])
         if (facts["dev"], facts["ino"]) != (move["dev"], move["ino"]):
             problem = nav_input_error("DOWNLOAD_INGEST", "暂存目录在预览后被替换，请重新预览")
             raise problem
         atomic_json(marker, json.dumps(move))
         try:
-            access("move", root, stage, target, marker)
+            staging_access("move", root, stage, target, marker)
             # 只补执行编号和起止时间；用户确认的业务计划不重新计算。
             finalized = _finalize(preview, context, started_at)
             atomic_bytes(
@@ -341,7 +329,7 @@ def execute_ingest_apply(
             )
             run_write_plan(context, deps, identifier)
         except BaseException:
-            _rollback_move(deps, context.job_id, (root, stage, target), marker)
+            rollback_move(deps, context.job_id, (root, stage, target), marker)
             raise
         marker.unlink()
 
@@ -410,7 +398,7 @@ def recover_ingest_moves(
     Time Semantics:
         启动时单次运行，各次文件系统操作最多 30 秒；必须先完成 M1 导航日志恢复。
     """
-    for marker in sorted((paths.root / "download-ingest-moves").glob("*.json")):
+    for marker in sorted((paths.root / MOVE_MARKERS_DIR).glob("*.json")):
         if not committed(paths, int(marker.stem)):
             move = cast(JsonObject, json.loads(marker.read_bytes()))
             matching = [
@@ -421,5 +409,5 @@ def recover_ingest_moves(
                 raise problem
             root = matching[0]
             check_root(root, checker, lambda: None)
-            access("restore", root, str(move["stage"]), str(move["target"]), marker)
+            staging_access("restore", root, str(move["stage"]), str(move["target"]), marker)
         marker.unlink()

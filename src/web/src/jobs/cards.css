@@ -1,4 +1,4 @@
-/* 作业卡片停在右下角；新卡片向上叠，过多时栈内滚动，不撑宽页面。 */
+/* 作业卡片停在右下角；新卡片向上叠，过多时栈内滚动，留出底部胶囊停靠栏高度。 */
 .jobs-card-stack {
   position: fixed;
   right: var(--rdp-space-4);
@@ -24,4 +24,8 @@
 .jobs-card-title {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.jobs-card-autoclose {
+  font-size: var(--rdp-font-caption);
 }

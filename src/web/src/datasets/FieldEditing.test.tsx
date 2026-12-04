@@ -83,24 +83,35 @@ function inlinePage(requests: Request[] = []) {
   );
 }
 
-// 契约：14项紧跟页头；编辑模式只替换原行，第4项只读且说明平台会自动写入统计值。
-it("14项位于最上方且第6项原地编辑", async () => {
+// 契约：顶部结构化元数据在只读态和编辑态始终保持顶部同一位置；14项整理说明默认折叠，展开后只编辑 Markdown 正文，不再叠罗汉嵌套结构化控件；第4项只读。
+it("结构化元数据固定顶部直接编辑，14项面板默认收起且展开后不堆叠结构化控件", async () => {
   const page = inlinePage();
   try {
-    const informationSection = await screen.findByRole("region", { name: "14 项数据集信息" });
+    const summarySection = await screen.findByRole("region", { name: "导航层结构化信息" });
     const detailSection = screen.getByRole("region", { name: "数据集详情" });
-    expect(detailSection.querySelector("header")?.nextElementSibling).toBe(
-      informationSection.parentElement,
-    );
+    expect(detailSection.contains(summarySection)).toBe(true);
+    const collapseButton = screen.getByRole("button", { name: /14 项数据集信息（原始整理说明）/ });
+    expect(collapseButton.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("region", { name: "14 项数据集信息" })).toBeNull();
     expect(screen.queryByRole("button", { name: "编辑导航层字段" })).toBeNull();
+
     fireEvent.click(within(detailSection).getByRole("button", { name: "编辑" }));
+    const editingSummary = await screen.findByRole("region", { name: "导航层结构化信息" });
+    expect(await within(editingSummary).findByRole("textbox", { name: "标题" })).toBeTruthy();
+    expect(within(editingSummary).getByRole("combobox", { name: "机器人型号" })).toBeTruthy();
+    expect(within(editingSummary).getByRole("spinbutton", { name: "FPS" })).toBeTruthy();
+    expect(within(editingSummary).getByRole("combobox", { name: "数据来源" })).toBeTruthy();
+    expect(within(editingSummary).getByRole("combobox", { name: "场景" })).toBeTruthy();
+    expect(within(editingSummary).getByRole("combobox", { name: "任务" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /14 项数据集信息（原始整理说明）/ }));
     await screen.findByRole("textbox", { name: "第 6 项：任务与场景" });
     const row = within(screen.getByRole("region", { name: "14 项数据集信息" })).getByRole("row", {
       name: /任务与场景/,
     });
     expect(within(row).getByRole("textbox", { name: "第 6 项：任务与场景" })).toBeTruthy();
-    expect(within(row).getByRole("combobox", { name: "场景" })).toBeTruthy();
-    expect(within(row).getByRole("combobox", { name: "任务" })).toBeTruthy();
+    expect(within(row).queryByRole("combobox", { name: "场景" })).toBeNull();
+    expect(within(row).queryByRole("combobox", { name: "任务" })).toBeNull();
     expect(screen.getAllByRole("region", { name: "14 项数据集信息" })).toHaveLength(1);
     expect(screen.queryByRole("combobox", { name: "选择编辑文件" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: /第 4 项/ })).toBeNull();
@@ -115,7 +126,7 @@ it("编辑模式只读取数据集信息且没有数据块字段", async () => {
   const page = inlinePage(requests);
   try {
     fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
-    await screen.findByRole("textbox", { name: "第 6 项：任务与场景" });
+    await screen.findByRole("textbox", { name: "标题" });
     expect(
       requests
         .filter((request) => new URL(request.url).pathname.endsWith("/editable-fields"))
@@ -128,29 +139,33 @@ it("编辑模式只读取数据集信息且没有数据块字段", async () => {
   }
 });
 
-// 契约：第3、8项的来源与FPS保留文字框，和第6项分类一起按顶层路径提交；替代独立来源编辑测试。
-it("来源FPS与分类并入字段编辑并按原路径提交", async () => {
+// 契约：顶部结构化控件（场景、FPS、数据来源）与折叠面板中的 14 项 Markdown 一并按原路径提交。
+it("顶部结构化控件与展开后的 14 项说明并入同一份字段编辑提交", async () => {
   const requests: Request[] = [];
   const page = inlinePage(requests);
   try {
     fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const summary = within(await screen.findByRole("region", { name: "导航层结构化信息" }));
+    await summary.findByRole("textbox", { name: "标题" });
+
+    fireEvent.click(screen.getByRole("button", { name: /14 项数据集信息（原始整理说明）/ }));
     fireEvent.change(await screen.findByRole("textbox", { name: "第 6 项：任务与场景" }), {
       target: { value: "新的说明" },
     });
-    fireEvent.mouseDown(screen.getByRole("combobox", { name: "场景" }));
+
+    fireEvent.mouseDown(summary.getByRole("combobox", { name: "场景" }));
     fireEvent.click(await screen.findByRole("option", { name: "桌面" }));
-    fireEvent.mouseDown(screen.getByRole("combobox", { name: "场景" }));
+    fireEvent.mouseDown(summary.getByRole("combobox", { name: "场景" }));
     fireEvent.click(await screen.findByRole("option", { name: "家居-厨房" }));
-    const section = within(screen.getByRole("region", { name: "14 项数据集信息" }));
-    const fpsRow = within(section.getByRole("row", { name: /原文件 fps/ }));
-    expect(fpsRow.getByRole("textbox", { name: "第 8 项：FPS" })).toBeTruthy();
-    expect(fpsRow.getByText("原文件 fps（索引参考）：30")).toBeTruthy();
-    fireEvent.change(fpsRow.getByRole("spinbutton", { name: "FPS" }), { target: { value: "50" } });
-    const originRow = within(section.getByRole("row", { name: /类型与组成/ }));
-    expect(originRow.getByRole("textbox", { name: "第 3 项：类型与组成" })).toBeTruthy();
-    fireEvent.mouseDown(originRow.getByRole("combobox", { name: "数据来源" }));
+
+    expect(summary.getByText("原文件 fps（索引参考）：30")).toBeTruthy();
+    fireEvent.change(summary.getByRole("spinbutton", { name: "FPS" }), {
+      target: { value: "50" },
+    });
+    fireEvent.mouseDown(summary.getByRole("combobox", { name: "数据来源" }));
     fireEvent.click(await screen.findByRole("option", { name: "仿真生成" }));
     expect(screen.queryByRole("region", { name: "数据来源标注" })).toBeNull();
+
     fireEvent.click(screen.getByRole("button", { name: "预览改动" }));
     await waitFor(() => {
       expect(
@@ -196,12 +211,13 @@ it("来源FPS与分类并入字段编辑并按原路径提交", async () => {
   }
 });
 
-// 契约：取消只丢弃草稿，返回原只读内容，不提交导航写入。
+// 契约：取消只丢弃草稿，返回原只读内容，不提交导航写入，且保持已展开的 14 项面板状态。
 it("取消就地编辑恢复原只读值", async () => {
   const requests: Request[] = [];
   const page = inlinePage(requests);
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    fireEvent.click(await screen.findByRole("button", { name: /14 项数据集信息（原始整理说明）/ }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
     fireEvent.change(await screen.findByRole("textbox", { name: "第 6 项：任务与场景" }), {
       target: { value: "不要保存的说明" },
     });
@@ -272,22 +288,89 @@ it.each(["抓取杯子\n放到桌上\n  保留缩进", "", undefined])(
           .textContent,
       ).toBe(notes || "未填写");
       expect(screen.queryByRole("button", { name: "打开 子任务.json" })).toBeNull();
-      expect(within(section).getByRole("link", { name: "编辑子任务" }).getAttribute("href")).toBe(
-        "#dataset-subtask-notes",
-      );
+      expect(within(section).getByRole("button", { name: "编辑子任务" })).toBeTruthy();
     } finally {
       page.close();
     }
   },
 );
 
+// 契约：点击“编辑子任务”仅在子任务卡片内切换为本地编辑并提交单字段 auto_apply: true，不触发整页编辑态。
+it("编辑子任务仅局部切换并提交单字段 auto_apply: true", async () => {
+  const { writtenJob } = await import("./originTestSupport");
+  const requests: Request[] = [];
+  let savedNotes = "初始子任务";
+  const page = mountPage(
+    originUrl,
+    originFetch(requests, {
+      "/api/datasets/detail": () =>
+        Response.json({
+          ...detail,
+          canonical_information: {
+            ...detail.information,
+            sha256: "b".repeat(64),
+            content: JSON.stringify({
+              title: "只读标题",
+              fields: [],
+              subtask_notes: savedNotes,
+            }),
+          },
+        }),
+      "/api/jobs": () => Response.json({ items: [writtenJob], next_cursor: null }),
+      "/api/jobs/302": () => {
+        savedNotes = "更新后的子任务\n第二步";
+        return Response.json(writtenJob);
+      },
+    }),
+  );
+  try {
+    const section = await screen.findByRole("region", { name: "子任务" });
+    fireEvent.click(within(section).getByRole("button", { name: "编辑子任务" }));
+    // 不进入整页编辑态：无底部吸底操作栏，顶部标题仍为只读展示。
+    expect(screen.queryByRole("region", { name: "编辑操作栏" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "标题" })).toBeNull();
+    expect(screen.getByText("只读标题")).toBeTruthy();
+
+    const textarea = within(section).getByRole("textbox", { name: "子任务" });
+    fireEvent.change(textarea, { target: { value: "更新后的子任务\n第二步" } });
+    fireEvent.click(within(section).getByRole("button", { name: "保存子任务" }));
+
+    await waitFor(() => {
+      expect(within(section).queryByRole("textbox", { name: "子任务" })).toBeNull();
+      expect(
+        within(section).getByText("更新后的子任务\n第二步", {
+          exact: true,
+          normalizer: (text) => text,
+        }),
+      ).toBeTruthy();
+    });
+    const post = requests.find(
+      (request) => new URL(request.url).pathname === "/api/navigation/fields/preview",
+    );
+    expect(await post?.clone().json()).toEqual({
+      dataset_id: "dataset-14",
+      auto_apply: true,
+      changes: [
+        {
+          document: "数据集信息.json",
+          expected_sha256: "b".repeat(64),
+          path: ["subtask_notes"],
+          value: "更新后的子任务\n第二步",
+        },
+      ],
+    });
+  } finally {
+    page.close();
+  }
+});
+
 it("点击保存并立即生效时提交 auto_apply: true，无需二次确认", async () => {
   const requests: Request[] = [];
   const page = inlinePage(requests);
   try {
     fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
-    const input = await screen.findByRole("textbox", { name: "第 6 项：任务与场景" });
-    fireEvent.change(input, { target: { value: "更新后的说明" } });
+    const input = await screen.findByRole("textbox", { name: "标题" });
+    fireEvent.change(input, { target: { value: "更新后的标题" } });
     fireEvent.click(screen.getByRole("button", { name: "保存并立即生效" }));
     await waitFor(() => {
       expect(
@@ -301,6 +384,26 @@ it("点击保存并立即生效时提交 auto_apply: true，无需二次确认",
       dataset_id: "dataset-14",
       auto_apply: true,
     });
+  } finally {
+    page.close();
+  }
+});
+
+// 契约：编辑操作栏以吸底栏形式直挂详情容器，且编辑态按 Escape 可直接取消并恢复只读值。
+it("编辑态展示吸底操作栏且支持按 Escape 取消编辑", async () => {
+  const requests: Request[] = [];
+  const page = inlinePage(requests);
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const input = await screen.findByRole("textbox", { name: "标题" });
+    const bar = screen.getByRole("region", { name: "编辑操作栏" });
+    expect(bar.classList.contains("field-edit-sticky-bar")).toBe(true);
+    expect(bar.parentElement).toBe(screen.getByRole("region", { name: "数据集详情" }));
+    fireEvent.change(input, { target: { value: "按 Esc 丢弃的草稿" } });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(await screen.findByText("原来的标题")).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "标题" })).toBeNull();
+    expect(requests.filter((request) => request.method === "POST")).toHaveLength(0);
   } finally {
     page.close();
   }

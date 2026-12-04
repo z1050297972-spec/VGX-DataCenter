@@ -14,8 +14,7 @@ from rdp.jobs.datasets.rescan import RescanDependencies
 from rdp.jobs.datasets.types import EntryLocation, View
 from rdp.jobs.navwrite import _create_plan as plans
 from rdp.jobs.navwrite import _create_read as reads
-from rdp.jobs.navwrite._field_collection import prepare_value
-from rdp.jobs.navwrite._field_diff import differences
+from rdp.jobs.navwrite._field_rules import prepare_collection_value
 from rdp.jobs.navwrite.allocation import allocate_dataset_id
 from rdp.jobs.navwrite.create_models import DatasetPreviewParameters, LinkPreviewParameters
 from rdp.jobs.navwrite.errors import nav_input_error
@@ -23,6 +22,7 @@ from rdp.jobs.navwrite.jobs import PreviewBuild
 from rdp.jobs.navwrite.jsonio import dump_navigation_json, regenerate_derived_fields
 from rdp.jobs.navwrite.models import NavOperation, NavWritePlan
 from rdp.jobs.navwrite.preview_state import capture_preview_state, verify_preview_state
+from rdp.jobs.navwrite.previews import preview_differences
 from rdp.jobs.navwrite.provenance import ActorStamp, dump_provenance, new_provenance
 
 
@@ -211,7 +211,7 @@ def build_dataset_preview(
     information["data_origin"] = parameters.data_origin
     if parameters.collection is not None:
         # 新建没有历史引用；必须先校验，再写入 collection，避免误放行停用编号。
-        prepare_value(
+        prepare_collection_value(
             dependencies.engine,
             information,
             parameters.collection,
@@ -268,6 +268,8 @@ def build_dataset_preview(
             for step in plan.steps
             if step.op == "write_file" and step.path.endswith("/数据集信息.json")
         ]
-        listed, total = differences(steps, {step.path: baseline for step in steps}, checkpoint)
+        listed, total = preview_differences(
+            steps, {step.path: baseline for step in steps}, checkpoint
+        )
         report = report.model_copy(update={"listed_changes": listed, "listed_total": total})
     return PreviewBuild(plan, report, parameters.model_dump(mode="json"))

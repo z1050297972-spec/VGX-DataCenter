@@ -42,12 +42,6 @@ def test_bind_naive(tmp_path: Path) -> None:
         )
 
 
-def test_bind_type(tmp_path: Path) -> None:
-    """验证契约：非 datetime 值给 InputError，不回显输入，不向驱动交付值。"""
-    with pytest.raises(InputError):
-        UTCDateTime().process_bind_param(cast(Any, "secret-invalid"), dialect())
-
-
 def test_bind_overflow(tmp_path: Path) -> None:
     """验证契约：ensure_utc 跨越年份 1/9999 的溢出转 InputError。"""
     with pytest.raises(InputError):

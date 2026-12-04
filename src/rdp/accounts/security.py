@@ -17,7 +17,6 @@ import hashlib
 import re
 import secrets
 from dataclasses import dataclass, field
-from typing import cast
 
 from argon2 import PasswordHasher, Type, extract_parameters
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
@@ -84,10 +83,7 @@ class PasswordCodec:
         """
         try:
             self.hasher = PasswordHasher() if hasher is None else hasher
-            if (
-                not isinstance(cast(object, self.hasher), PasswordHasher)
-                or self.hasher.type is not Type.ID
-            ):
+            if self.hasher.type is not Type.ID:
                 raise DefectError()
             # 内部平台无需防计时侧信道，启动时不再预计算耗时的假密码哈希。
             self.dummy_hash = ""
@@ -200,11 +196,8 @@ def session_digest(token: SecretStr) -> str:
         无；仅内存转换，不读数据库，不记日志。
 
     Time Semantics:
-        同步、无时钟；查库后还须 hmac.compare_digest 复核固定长度摘要，避免普通字符串比较。
+        同步、无时钟。
     """
-    if not isinstance(cast(object, token), SecretStr):
-        failure = problem(AuthenticationError, "会话无效", field="session")
-        raise failure
     raw = token.get_secret_value()
     if re.fullmatch(SESSION_TOKEN_PATTERN, raw) is None:
         failure = problem(AuthenticationError, "会话无效", field="session")

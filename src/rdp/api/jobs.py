@@ -6,9 +6,11 @@
 
 import json
 import re
+from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
+from threading import Lock
 from typing import Annotated, cast
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
@@ -60,11 +62,10 @@ from rdp.jobs.downloads.staging import (
 )
 from rdp.jobs.errors import JobInputError
 from rdp.jobs.example import CountParameters
-from rdp.jobs.logs import LogChunk, LogTail, read_log_chunk, read_log_tail
+from rdp.jobs.logs import LogChunk, LogTail, read_log_chunk, read_log_tail, safe_log_path
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.policy import JOB_LOG_TAIL_MAX_BYTES
-from rdp.jobs.registry import EXAMPLE_GPU_TYPE, EXAMPLE_NAVIGATION_TYPE, JobRegistry
-from rdp.jobs.resource_examples import GpuExampleParameters, NavigationExampleParameters
+from rdp.jobs.registry import JobRegistry
 from rdp.jobs.scheduling_service import SchedulingService
 from rdp.jobs.scheduling_types import SchedulingCatalog
 from rdp.jobs.service import JobRequest, JobService
@@ -75,6 +76,10 @@ from rdp.jobs.worker import heartbeat_online
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 worker_router = APIRouter(prefix="/api/worker", tags=["worker"])
 AuthenticatedContext = Annotated[AccountRequestContext, Depends(get_authenticated_context)]
+_LOG_TAIL_CACHE_LIMIT = 128
+type _LogTailCacheKey = tuple[str, str, bool, int, int]
+_LOG_TAIL_CACHE: OrderedDict[_LogTailCacheKey, LogTail] = OrderedDict()
+_LOG_TAIL_LOCK = Lock()
 
 
 @dataclass(frozen=True)
@@ -128,11 +133,7 @@ def configure_jobs(
     if engine is None:
         failure = _unavailable()
         raise failure
-    if (
-        not isinstance(engine, Engine)
-        or not isinstance(cast(object, paths), StatePaths)
-        or not isinstance(cast(object, registry), JobRegistry)
-    ):
+    if not isinstance(engine, Engine):
         raise DefectError()
     if (
         app.middleware_stack is not None
@@ -236,7 +237,14 @@ def list_jobs(context: JobContext, filters: Annotated[JobFilters, Query()]) -> J
         单次读锁最多 BUSY_TIMEOUT_MS；轮询由前端每秒发起，接口无等待循环。
     """
     page = context.service.list(
-        _request(context), JobQuery(filters.state, filters.cursor, filters.limit)
+        _request(context),
+        JobQuery(
+            filters.state,
+            filters.cursor,
+            filters.limit,
+            type_name=filters.type_name,
+            q=filters.q,
+        ),
     )
     return JobListResponse(
         items=tuple(_response(context, record) for record in page.items),
@@ -554,86 +562,6 @@ def submit_count_job(context: JobContext, body: CountParameters) -> JobResponse:
     return _response(context, record)
 
 
-@router.post(
-    "/example/gpu",
-    response_model=JobResponse,
-    status_code=201,
-    operation_id="submit_gpu_job",
-    dependencies=[Depends(get_admin_context)],
-)
-def submit_gpu_job(context: JobContext, body: GpuExampleParameters) -> JobResponse:
-    """提交示例占卡作业，不在请求进程访问 GPU。
-
-    Args:
-        context: 完成全局 Origin/认证/改密检查的管理员上下文。
-        body: 占用秒数 0 至 GPU_EXAMPLE_MAX_HOLD_S，不接受卡号或命令路径。
-
-    Returns:
-        HTTP 201，新 example_gpu queued 记录；提交人是当前账号。
-
-    Raises:
-        JobInputError: 占用时长非法或类型未登记，422。
-        AuthenticationError: 会话无效，401。
-        AuthorizationError: 非管理员提交，403，先于参数校验。
-        PasswordChangeRequiredError: 必须改密码，403。
-        ConflictError: 提交/审计事务竞争，409。
-        InputError: 数据库损坏，400。
-        ExternalError: 持久化失败，502。
-        DefectError: 装配、时钟或响应映射错误，500；状态码以规范 6.2 为准。
-
-    Side Effects:
-        调 JobService.submit，共享提交审计和参数校验；无 nvidia-smi 子进程或资源预留。
-
-    Time Semantics:
-        用请求唯一 UTC 时刻，普通写锁 5 秒；执行时长只作用于 worker，不在 HTTP 等待。
-    """
-    return _response(
-        context,
-        context.service.submit(_request(context), EXAMPLE_GPU_TYPE, body.model_dump(mode="json")),
-    )
-
-
-@router.post(
-    "/example/navigation",
-    response_model=JobResponse,
-    status_code=201,
-    operation_id="submit_navigation_job",
-    dependencies=[Depends(get_admin_context)],
-)
-def submit_navigation_job(context: JobContext, body: NavigationExampleParameters) -> JobResponse:
-    """提交带预览期望值的写锁演示，不在 Web 核对或写示例文件。
-
-    Args:
-        context: 已登录且完成改密的管理员与审计来源，Origin 已通过全局检查。
-        body: 期望字符串 0-256 码点、锁内暂停 0-10 秒，拒绝文件路径和操作者声明。
-
-    Returns:
-        HTTP 201，新 example_navigation queued 记录；期待值是否匹配交 worker 锁内核对。
-
-    Raises:
-        JobInputError: 参数不合格或类型未登记，422；不以当前文件状态拒绝提交。
-        AuthenticationError: 事务内身份失效，401。
-        AuthorizationError: 当前账号不是管理员，403。
-        PasswordChangeRequiredError: 账号须改密码，403。
-        ConflictError: 提交写锁/约束冲突，409。
-        InputError: 数据库损坏，400。
-        ExternalError: 新作业或审计事务失败，502。
-        DefectError: 类型/时钟/响应转换缺陷，500。
-
-    Side Effects:
-        仅经 JobService.submit 新增作业及操作日志；不读取导航层、数据盘或示例文件，不持写锁。
-
-    Time Semantics:
-        本请求单次普通事务，无重试；pause_s 在后台持锁阶段才生效。
-    """
-    return _response(
-        context,
-        context.service.submit(
-            _request(context), EXAMPLE_NAVIGATION_TYPE, body.model_dump(mode="json")
-        ),
-    )
-
-
 @router.get(
     "/{job_id}/download-adjustment",
     response_model=DownloadStatus,
@@ -860,10 +788,40 @@ def get_job_log(context: JobContext, job_id: str) -> JobLogResponse:
     Time Semantics:
         返回当次末尾完整行，终态后页面停止轮询；不等待新输出或锁住 worker。
     """
-    record = context.service.get(_request(context), _identifier(job_id))
-    tail = read_log_tail(context.paths, record.log_path)
-    if identity(context.account).account.role is Role.MEMBER:
+    relative_path = context.service.log_path(_request(context), _identifier(job_id))
+    if relative_path is None:
+        return JobLogResponse(tail=LogTail("not_started", (), False))
+    is_member = identity(context.account).account.role is Role.MEMBER
+    path = safe_log_path(context.paths, relative_path)
+    cache_key: _LogTailCacheKey | None = None
+    try:
+        metadata = path.stat()
+    except FileNotFoundError:
+        return JobLogResponse(tail=LogTail("cleared", (), False))
+    except OSError:
+        metadata = None
+    if metadata is not None:
+        cache_key = (
+            str(context.paths.root),
+            relative_path,
+            is_member,
+            metadata.st_size,
+            metadata.st_mtime_ns,
+        )
+        with _LOG_TAIL_LOCK:
+            cached = _LOG_TAIL_CACHE.get(cache_key)
+            if cached is not None:
+                _LOG_TAIL_CACHE.move_to_end(cache_key)
+                return JobLogResponse(tail=cached)
+    tail = read_log_tail(context.paths, relative_path)
+    if is_member:
         tail = member_log_tail(tail)
+    if cache_key is not None and tail.status == "available":
+        with _LOG_TAIL_LOCK:
+            _LOG_TAIL_CACHE[cache_key] = tail
+            _LOG_TAIL_CACHE.move_to_end(cache_key)
+            while len(_LOG_TAIL_CACHE) > _LOG_TAIL_CACHE_LIMIT:
+                _LOG_TAIL_CACHE.popitem(last=False)
     return JobLogResponse(tail=tail)
 
 

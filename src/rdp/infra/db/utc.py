@@ -5,7 +5,7 @@
 
 import re
 from datetime import UTC, datetime
-from typing import cast, override
+from typing import override
 
 from sqlalchemy import Text
 from sqlalchemy.engine import Dialect
@@ -51,9 +51,6 @@ class UTCDateTime(TypeDecorator[datetime]):
         """
         if value is None:
             return None
-        if not isinstance(cast(object, value), datetime):
-            problem = invalid_field("datetime", "带有效时区的 datetime")
-            raise problem
         try:
             return format_utc_text(value)
         except (ValueError, OverflowError) as error:
@@ -61,7 +58,7 @@ class UTCDateTime(TypeDecorator[datetime]):
             raise problem from error
 
     @override
-    def process_result_value(self, value: str | None, dialect: Dialect) -> datetime | None:
+    def process_result_value(self, value: object, dialect: Dialect) -> datetime | None:
         """将数据库里的严格 UTC 文本恢复为带 UTC 时区的时刻。
 
         Args:
@@ -85,7 +82,7 @@ class UTCDateTime(TypeDecorator[datetime]):
         if value is None:
             return None
         # fromisoformat 接受空格和可变精度，必须先限定 F3 的唯一存储形式。
-        if not isinstance(cast(object, value), str) or not re.fullmatch(
+        if not isinstance(value, str) or not re.fullmatch(
             r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z", value
         ):
             problem = invalid_field("datetime", "27 字符、六位微秒、Z 结尾的 UTC 文本")

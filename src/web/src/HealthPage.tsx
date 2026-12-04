@@ -1,8 +1,9 @@
-// 健康展示组件（工单 02）；不包含传输实现、业务权限或数据库状态。
+// 平台概览工作台（/ 落地页）：顶部展示后端健康状态，主体提供常用业务模块快捷入口。
 import type { ReactElement } from "react";
-import { useState, useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Breadcrumb, Card, Typography } from "antd";
+import { Link, useNavigate, useRouter } from "@tanstack/react-router";
+import { Breadcrumb, Button, Card, Flex, Space, Tag, Typography } from "antd";
 import "./health.css";
 import type { HealthClient } from "./api/client";
 import { createHealthClient } from "./api/client";
@@ -13,26 +14,83 @@ import { createErrorDetailsLoader } from "./api/errorDetails";
 
 /** 页面输入不含物理量；依赖可注入，避免测试修改全局 fetch。 */
 export interface HealthPageProps {
-  /** 可选的稳定客户端，无单位；未提供时页面创建并复用默认客户端。 */
+  /** 可选的稳定客户端；未提供时页面创建并复用默认客户端。 */
   client?: HealthClient;
 }
 
-/**
- * 用 Ant Design 展示后端健康查询结果。
- *
- * @param props - 页面属性，无单位；可为空对象，字段约束见 HealthPageProps。
- * @returns 加载提示、成功文字“后端正常”或请求失败的诊断卡片；失败时不保留成功提示。
- * @throws 无。请求错误经 useHealth 转为诊断卡片；必须在 QueryClientProvider 内渲染。
- * @sideEffects 经 useHealth 请求 /api/health，不修改 URL、浏览器存储或全局 fetch。
- * 工单 05：用当前客户端和 useQueryClient，经 createErrorDetailsLoader 创建稳定回调，
- * 传给 DiagnosticCard.loadDetails；客户端未变时回调身份不变，避免重渲染重复查询。
- * 首次展开程序缺陷才请求详情；404、失败、超时显示卡片既有的固定不可用提示。
- * @timeSemantics 沿用 HEALTH_STALE_TIME_MS 的缓存和 HEALTH_TIMEOUT_MS 的超时，无额外轮询。
- */
+type WorkbenchPath =
+  | "/datasets"
+  | "/downloads"
+  | "/jobs"
+  | "/storage-roots"
+  | "/robots"
+  | "/tools"
+  | "/monitoring"
+  | "/scheduling";
+
+interface WorkbenchEntry {
+  to: WorkbenchPath;
+  title: string;
+  tag: string;
+  description: string;
+}
+
+const WORKBENCH_ENTRIES: readonly WorkbenchEntry[] = [
+  {
+    to: "/datasets",
+    title: "数据集浏览",
+    tag: "核心数据",
+    description: "按场景与任务浏览目录树、筛选检索、查看详情及管理导航层。",
+  },
+  {
+    to: "/downloads",
+    title: "开源下载",
+    tag: "数据入库",
+    description: "从 Hugging Face 预览并批量下载开源数据集到目标存储根。",
+  },
+  {
+    to: "/jobs",
+    title: "作业队列",
+    tag: "任务追踪",
+    description: "查看下载、清洗、转换与入库作业的实时进度、日志及诊断记录。",
+  },
+  {
+    to: "/storage-roots",
+    title: "存储根",
+    tag: "存储管理",
+    description: "查看已登记的数据盘与 NAS 存储根挂载状态及可写配置。",
+  },
+  {
+    to: "/robots",
+    title: "机器人与预览",
+    tag: "设备采集",
+    description: "管理采集机器人档案、连接状态检测与实时采集预览入口。",
+  },
+  {
+    to: "/tools",
+    title: "工具库",
+    tag: "运行环境",
+    description: "查看已登记的转换与清洗工具、支持机型及 LeRobot 环境状态。",
+  },
+  {
+    to: "/monitoring",
+    title: "网络与资源",
+    tag: "状态监控",
+    description: "查看磁盘容量、GPU 占用与外部镜像连通性状态。",
+  },
+  {
+    to: "/scheduling",
+    title: "并发与调度",
+    tag: "队列配置",
+    description: "查看作业并发上限与导航层定时巡检任务状态。",
+  },
+];
+
 export function HealthPage(props: HealthPageProps = {}): ReactElement {
   const [defaultClient] = useState(createHealthClient);
   const client = props.client ?? defaultClient;
   const queryClient = useQueryClient();
+  const hasRouter = Boolean(useRouter({ warn: false }) as unknown);
   const loadDetails = useMemo(
     () => createErrorDetailsLoader(client, queryClient),
     [client, queryClient],
@@ -42,17 +100,110 @@ export function HealthPage(props: HealthPageProps = {}): ReactElement {
     <section className="health-page">
       <header className="app-page-header">
         <Breadcrumb items={[{ title: "概览" }]} />
-        <Typography.Title level={2} className="app-page-title">
-          概览
-        </Typography.Title>
+        <Flex justify="space-between" align="center" gap="small" wrap>
+          <Typography.Title level={2} className="app-page-title">
+            平台概览
+          </Typography.Title>
+          {hasRouter && <HeaderQuickActions />}
+        </Flex>
       </header>
       {health.isError ? (
         <DiagnosticCard failure={toFailureView(health.error)} loadDetails={loadDetails} />
       ) : (
-        <Card className="health-status">
-          <Typography.Text>{health.isSuccess ? "后端正常" : "正在检查后端…"}</Typography.Text>
+        <Card className="health-status" size="small">
+          <div className="health-status-row">
+            <span
+              className={
+                health.isSuccess
+                  ? "health-status-dot health-status-ok"
+                  : "health-status-dot health-status-pending"
+              }
+              aria-hidden="true"
+            />
+            <Typography.Text strong>
+              {health.isSuccess ? "后端正常" : "正在检查后端…"}
+            </Typography.Text>
+            {health.isSuccess && (
+              <Typography.Text type="secondary" className="health-status-hint">
+                API 服务与作业调度接口运行正常
+              </Typography.Text>
+            )}
+          </div>
         </Card>
       )}
+      <section className="health-workbench" aria-label="快捷入口">
+        <Typography.Title level={3} className="health-section-title">
+          快捷入口
+        </Typography.Title>
+        <div className="health-shortcut-grid">
+          {WORKBENCH_ENTRIES.map((entry) => (
+            <WorkbenchCardLink key={entry.to} entry={entry} hasRouter={hasRouter} />
+          ))}
+        </div>
+      </section>
     </section>
+  );
+}
+
+function HeaderQuickActions(): ReactElement {
+  const navigate = useNavigate();
+  return (
+    <Space wrap>
+      <Button
+        type="primary"
+        onClick={() => {
+          void navigate({ to: "/datasets" });
+        }}
+      >
+        浏览数据集
+      </Button>
+      <Button
+        onClick={() => {
+          void navigate({ to: "/downloads" });
+        }}
+      >
+        新建下载
+      </Button>
+      <Button
+        onClick={() => {
+          void navigate({ to: "/jobs" });
+        }}
+      >
+        查看作业
+      </Button>
+    </Space>
+  );
+}
+
+function WorkbenchCardLink({
+  entry,
+  hasRouter,
+}: {
+  entry: WorkbenchEntry;
+  hasRouter: boolean;
+}): ReactElement {
+  const content = (
+    <>
+      <div className="health-shortcut-head">
+        <span className="health-shortcut-title">{entry.title}</span>
+        <Tag className="health-shortcut-tag">{entry.tag}</Tag>
+      </div>
+      <p className="health-shortcut-desc">{entry.description}</p>
+      <span className="health-shortcut-action" aria-hidden="true">
+        前往 →
+      </span>
+    </>
+  );
+  if (hasRouter) {
+    return (
+      <Link to={entry.to} className="health-shortcut-card">
+        {content}
+      </Link>
+    );
+  }
+  return (
+    <a href={entry.to} className="health-shortcut-card">
+      {content}
+    </a>
   );
 }

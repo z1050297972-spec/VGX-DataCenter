@@ -6,18 +6,28 @@
 """
 
 import logging
+import os
 import shutil
+import sqlite3
+import stat
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import closing
 from contextvars import copy_context
 from pathlib import Path
-from threading import Event, Lock, Thread, get_native_id
+from threading import Event, Thread, get_native_id
 
-from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, DiagnosticLevel, ExternalError
+from rdp.infra.diagnostics import (
+    DIAGNOSTIC_SAMPLE_LIMIT,
+    Diagnostic,
+    DiagnosticCategory,
+    DiagnosticLevel,
+    ExternalError,
+)
 from rdp.infra.storage import STORAGE_CHECKPOINT_INTERVAL_S, StorageAccessChecker
-from rdp.jobs.datasets._size_walk import walk
-from rdp.jobs.datasets._sizing_types import SizeSource, SizeValue
+from rdp.jobs.datasets._readonly import scan_directory
+from rdp.jobs.datasets._sizing_index import SizeSource, SizeValue
 from rdp.jobs.datasets._storage_paths import MAX_SYMLINKS, inspect_path, locate_path
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.policy import PROCESS_STDERR_TAIL_MAX_BYTES
@@ -26,6 +36,10 @@ logger = logging.getLogger(__name__)
 
 # ionice是本地短命令，五秒仍未结束视为外部失败；不会退回普通IO优先级继续读取。
 PRIORITY_TIMEOUT_S = 5.0
+# 限制同时打开的目录描述符及Python调用深度，不限制目录内文件数量。
+MAX_DIRECTORY_DEPTH = 256
+# 临时inode表的页缓存上限，单位KiB；大规模硬链接去重不占用无界Python集合。
+INODE_CACHE_KIB = 2048
 
 
 def measure(
@@ -33,18 +47,20 @@ def measure(
     checker: StorageAccessChecker,
     context: ExecutionContext,
     sources: tuple[SizeSource, ...],
+    *,
+    root_checked: bool = False,
 ) -> SizeValue | None:
     """在独立低优先级线程遍历；访问停滞返回None，取消原样传播并禁止迟到发布。"""
     completed, abandoned = Event(), Event()
-    guard = Lock()
-    last = [time.monotonic()]
+    # CPython 单值引用赋值原子，省去百万文件遍历中每个文件两次互斥锁获取与释放。
+    last_pulse = time.monotonic()
     result: list[SizeValue | Exception] = []
 
     def pulse() -> None:
+        nonlocal last_pulse
         if abandoned.is_set():
             raise InterruptedError("统计已放弃")
-        with guard:
-            last[0] = time.monotonic()
+        last_pulse = time.monotonic()
 
     def read() -> None:
         try:
@@ -60,7 +76,9 @@ def measure(
                 },
             )
             pulse()
-            result.append(walk(_resolve(path, checker, pulse), pulse, sources))
+            result.append(
+                walk(_resolve(path, checker, pulse, root_checked=root_checked), pulse, sources)
+            )
         except Exception as error:
             result.append(error)
         finally:
@@ -72,9 +90,7 @@ def measure(
     try:
         while not completed.wait(STORAGE_CHECKPOINT_INTERVAL_S):
             context.reporter.check_cancelled()
-            with guard:
-                stalled = time.monotonic() - last[0] >= checker.options.access_timeout_s
-            if stalled:
+            if time.monotonic() - last_pulse >= checker.options.access_timeout_s:
                 return None
         context.reporter.check_cancelled()
         value = result[0]
@@ -117,13 +133,22 @@ def _idle_priority() -> None:
         ) from error
 
 
-def _resolve(path: Path, checker: StorageAccessChecker, pulse: Callable[[], None]) -> Path:
+def _resolve(
+    path: Path,
+    checker: StorageAccessChecker,
+    pulse: Callable[[], None],
+    *,
+    root_checked: bool = False,
+) -> Path:
     """目标软链接按realpath解析，每次跨根都核对挂载，内部链接则由walk保持不跟随。"""
-    for _ in range(MAX_SYMLINKS):
+    roots = tuple(root.path for root in checker.mounts.roots)
+    for hop in range(MAX_SYMLINKS):
         pulse()
-        path = locate_path(path, tuple(root.path for root in checker.mounts.roots))
+        path = locate_path(path, roots)
         root = next((root for root in checker.mounts.roots if path.is_relative_to(root.path)), None)
-        if root is None or not checker.check(root.name, checkpoint=pulse).online:
+        if root is None:
+            raise OSError("目标根未登记或离线")
+        if (hop > 0 or not root_checked) and not checker.check(root.name, checkpoint=pulse).online:
             raise OSError("目标根未登记或离线")
         observed = inspect_path(path, root.path)
         if observed.exists is False:
@@ -143,3 +168,89 @@ def _priority_failure(error: OSError | subprocess.SubprocessError) -> str:
         )
         return f"ionice exit_code={error.returncode}; stderr={tail}"
     return f"ionice {type(error).__name__}: {error}"
+
+
+def walk(path: Path, checkpoint: Callable[[], None], sources: tuple[SizeSource, ...]) -> SizeValue:
+    """流式累计各块的有效字节和全量下载残留；没有数据块才回退为统计整个目标。"""
+    size_bytes = aria2 = incomplete = 0
+    samples: list[Path] = []
+    formats = {path / source.relative_path: source.format for source in sources}
+    # None 表示尚未进入任何块；(path, None) 表示已覆盖但格式未知，两者不能混同。
+    scope = None if sources else (path, None)
+    # 硬链接去重与du一致；SQLite临时数据库自动删除，2MiB页缓存避免百万inode驻留内存。
+    with closing(sqlite3.connect("")) as seen:
+        seen.execute(f"PRAGMA cache_size=-{INODE_CACHE_KIB}")
+        seen.execute(
+            "CREATE TABLE inodes (device TEXT, inode TEXT, PRIMARY KEY(device, inode)) WITHOUT ROWID"
+        )
+        for current, info, counted in _entries(path, checkpoint, 0, formats, scope):
+            duplicate = False
+            if counted and info.st_nlink > 1:
+                duplicate = (
+                    seen.execute(
+                        "INSERT OR IGNORE INTO inodes VALUES (?, ?)",
+                        (str(info.st_dev), str(info.st_ino)),
+                    ).rowcount
+                    == 0
+                )
+            # M1-02评审第1轮：目录只负责遍历，排除其st_size以对齐真实数据核对口径。
+            if counted and not duplicate:
+                size_bytes += info.st_size
+            if stat.S_ISREG(info.st_mode):
+                aria2 += current.name.endswith(".aria2")
+                incomplete += current.name.endswith(".incomplete")
+                if (
+                    current.name.endswith((".aria2", ".incomplete"))
+                    and len(samples) < DIAGNOSTIC_SAMPLE_LIMIT
+                ):
+                    samples.append(current)
+    return SizeValue(size_bytes, aria2, incomplete, tuple(samples))
+
+
+def _entries(
+    path: Path,
+    checkpoint: Callable[[], None],
+    depth: int,
+    formats: dict[Path, str | None],
+    scope: tuple[Path, str | None] | None,
+    info: os.stat_result | None = None,
+) -> Iterator[tuple[Path, os.stat_result, bool]]:
+    """进入块时覆盖继承状态，以最深块为准；返回父目录后不影响兄弟块。"""
+    checkpoint()
+    if info is None:
+        info = path.lstat()
+        checkpoint()
+    # 单文件数据块也可能是边界；每个路径只做一次字典查找，不做全量前缀匹配。
+    if path in formats:
+        scope = (path, formats[path])
+    counted = scope is not None and _counted(path.relative_to(scope[0]), info, scope[1])
+    yield path, info, counted
+    if not stat.S_ISDIR(info.st_mode):
+        return
+    if depth >= MAX_DIRECTORY_DEPTH:
+        raise OSError("目录深度超过统计上限")
+    with scan_directory(path) as entries:
+        checkpoint()
+        for entry in entries:
+            checkpoint()
+            # 复用 DirEntry.stat(follow_symlinks=False)，避免对子项再走一次完整路径解析与 lstat。
+            entry_info = entry.stat(follow_symlinks=False)
+            yield from _entries(
+                path / entry.name, checkpoint, depth + 1, formats, scope, entry_info
+            )
+
+
+def _counted(relative: Path, info: os.stat_result, data_format: str | None) -> bool:
+    """仅对有效文件去重，防止被排除的硬链接先出现时吞掉有效副本。"""
+    if data_format != "lerobot":
+        return stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
+    directories = relative.parts[:-1]
+    if not stat.S_ISREG(info.st_mode) or any(part.startswith(".") for part in directories):
+        return False
+    return (
+        "meta" in directories
+        or "data" in directories
+        and relative.suffix == ".parquet"
+        or "videos" in directories
+        and relative.suffix == ".mp4"
+    )

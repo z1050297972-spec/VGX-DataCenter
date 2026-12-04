@@ -3,7 +3,6 @@
 // 只在此层选择网络/代理失败的固定文案；组件不拼接服务器错误或展示 HTML。
 import type { FetchImplementation } from "./client";
 import type { components } from "./schema";
-import apiSchema from "./openapi.json";
 
 /** RFC 9457 载荷只取生成的 OpenAPI 类型，不另写字段结构。 */
 export type ProblemResponse = components["schemas"]["ProblemResponse"];
@@ -128,14 +127,50 @@ export function toFailureView(error: unknown): RequestFailureView {
   return unavailable();
 }
 
-// 结构名和枚举来自生成的 OpenAPI，避免增加字段后漏改手写的字段清单。
+// 字段集合与枚举值由生成类型在编译期约束、单测与 openapi.json 对账，避免将整份 schema 打入生产包。
 type Diagnostic = components["schemas"]["Diagnostic"];
 type DiagnosticInput = Omit<Diagnostic, "expected" | "error_chain"> &
   Partial<Pick<Diagnostic, "expected" | "error_chain">>;
-const diagnosticKeys = Object.keys(apiSchema.components.schemas.Diagnostic.properties);
-const problemKeys = Object.keys(apiSchema.components.schemas.ProblemResponse.properties);
-const categories: readonly string[] = apiSchema.components.schemas.DiagnosticCategory.enum;
-const levels: readonly string[] = apiSchema.components.schemas.DiagnosticLevel.enum;
+const diagnosticKeyRecord: Record<keyof Diagnostic, true> = {
+  actual: true,
+  category: true,
+  consequence: true,
+  error_chain: true,
+  expected: true,
+  level: true,
+  next_step: true,
+  objects: true,
+  rule: true,
+  source: true,
+  stage: true,
+};
+const problemKeyRecord: Record<keyof ProblemResponse, true> = {
+  category: true,
+  detail: true,
+  diagnostics: true,
+  error_id: true,
+  status: true,
+  title: true,
+  type: true,
+};
+const categoryRecord: Record<Diagnostic["category"], true> = {
+  input: true,
+  conflict: true,
+  external: true,
+  defect: true,
+};
+const levelRecord: Record<Diagnostic["level"], true> = {
+  error: true,
+  warning: true,
+};
+/** Diagnostic 允许的字段名集合；单测与 openapi.json 对账防止漂移。 */
+export const PROBLEM_DIAGNOSTIC_KEYS: readonly string[] = Object.keys(diagnosticKeyRecord);
+/** ProblemResponse 允许的字段名集合；单测与 openapi.json 对账防止漂移。 */
+export const PROBLEM_RESPONSE_KEYS: readonly string[] = Object.keys(problemKeyRecord);
+/** 诊断四类枚举；单测与 openapi.json 对账防止漂移。 */
+export const DIAGNOSTIC_CATEGORIES: readonly string[] = Object.keys(categoryRecord);
+/** 诊断级别枚举；单测与 openapi.json 对账防止漂移。 */
+export const DIAGNOSTIC_LEVELS: readonly string[] = Object.keys(levelRecord);
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -158,8 +193,9 @@ function optionalChain(value: unknown): boolean {
 }
 
 function diagnosticMetadata(value: Record<string, unknown>): boolean {
-  if (typeof value.level !== "string" || !levels.includes(value.level)) return false;
-  if (typeof value.category !== "string" || !categories.includes(value.category)) return false;
+  if (typeof value.level !== "string" || !DIAGNOSTIC_LEVELS.includes(value.level)) return false;
+  if (typeof value.category !== "string" || !DIAGNOSTIC_CATEGORIES.includes(value.category))
+    return false;
   if (value.category === "conflict" && value.source !== "平台") return false;
   return ["stage", "source", "rule", "actual", "consequence", "next_step"].every((key) =>
     text(value[key]),
@@ -183,7 +219,7 @@ function diagnosticObjects(value: unknown): boolean {
 }
 
 function validDiagnostic(value: unknown): value is DiagnosticInput {
-  if (!shape(value, diagnosticKeys)) return false;
+  if (!shape(value, PROBLEM_DIAGNOSTIC_KEYS)) return false;
   return (
     diagnosticMetadata(value) &&
     optionalText(value.expected) &&
@@ -223,7 +259,7 @@ function problemHeader(
 }
 
 function parseProblem(input: unknown, httpStatus?: number): ProblemResponse | null {
-  if (!shape(input, problemKeys)) return null;
+  if (!shape(input, PROBLEM_RESPONSE_KEYS)) return null;
   const header = problemHeader(input, httpStatus);
   const diagnostics: unknown = input.diagnostics === undefined ? [] : input.diagnostics;
   if (!header || !Array.isArray(diagnostics) || !diagnostics.every(validDiagnostic)) return null;

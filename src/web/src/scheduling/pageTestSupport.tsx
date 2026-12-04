@@ -13,16 +13,6 @@ import type { Scheduling } from "../api/scheduling";
 import type { FetchImplementation } from "../api/client";
 
 beforeEach(() => {
-  const computed = window.getComputedStyle.bind(window);
-  vi.spyOn(window, "getComputedStyle").mockImplementation((element) => computed(element));
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    },
-  );
   vi.stubGlobal("matchMedia", () => ({
     matches: false,
     addListener: () => undefined,

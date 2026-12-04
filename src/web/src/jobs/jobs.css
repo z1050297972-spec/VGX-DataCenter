@@ -22,8 +22,27 @@
   min-width: 0;
   gap: var(--rdp-space-4);
 }
+.jobs-wait-alert {
+  margin-bottom: var(--rdp-space-3);
+}
 .jobs-filter {
   width: var(--rdp-width-filter-wide);
+}
+.jobs-target-cell {
+  max-width: var(--rdp-width-filter-tasks);
+}
+.jobs-log-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+.jobs-log-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--rdp-space-2);
 }
 .jobs-log {
   white-space: pre-wrap;

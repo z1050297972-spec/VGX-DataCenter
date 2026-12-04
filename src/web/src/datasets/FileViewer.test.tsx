@@ -24,26 +24,43 @@ const viewerDetail: DatasetDetail = {
   ],
 };
 
-// 契约：打开后先选登记链接，逐级浏览再预览；视频用同源src和controls，由浏览器请求Range。
-it("从详情选择链接、浏览目录并播放视频", async () => {
+// 契约：打开查看器时默认选中第一条链接立即加载根目录，支持多链接切换、面包屑跳回祖先层且复用 15s 目录缓存，视频由浏览器 Range 请求。
+it("自动选中首条链接加载根目录，支持多链接切换、面包屑跳转与目录缓存复用", async () => {
   const requests: Request[] = [];
   const fallback = datasetFetch(requests);
+  const firstLink = viewerDetail.links[0];
+  if (!firstLink) throw new Error("缺少测试链接夹具");
+  const multiLinkDetail: DatasetDetail = {
+    ...viewerDetail,
+    links: [
+      firstLink,
+      {
+        ...firstLink,
+        ordinal: 1,
+        name: "备用链接",
+        derived_entry_path: "按任务/libero_10/备用链接",
+      },
+    ],
+  };
   const page = mountPage(
     `/datasets?selected=${encodeURIComponent(taskEntry.entry_path)}`,
     async (request) => {
       const url = new URL(request.url);
-      if (url.pathname === "/api/datasets/detail") return Response.json(viewerDetail);
+      if (url.pathname === "/api/datasets/detail") return Response.json(multiLinkDetail);
       if (url.pathname.endsWith("/files")) {
         requests.push(request);
+        const dirPath = url.searchParams.get("path") ?? "";
+        const link = url.searchParams.get("link_name") ?? "";
+        const entry =
+          link === "备用链接"
+            ? { name: "backup.txt", kind: "file" as const }
+            : dirPath === ""
+              ? { name: "videos", kind: "directory" as const }
+              : dirPath === "videos"
+                ? { name: "chunk_0", kind: "directory" as const }
+                : { name: "clip.mp4", kind: "file" as const };
         return Response.json({
-          items: [
-            {
-              name: url.searchParams.get("path") ? "clip.mp4" : "videos",
-              kind: url.searchParams.get("path") ? "file" : "directory",
-              size_bytes: 10,
-              modified_at: "2026-10-30T08:00:00Z",
-            },
-          ],
+          items: [{ ...entry, size_bytes: 10, modified_at: "2026-10-30T08:00:00Z" }],
           offset: 0,
           limit: 100,
           has_more: false,
@@ -55,12 +72,9 @@ it("从详情选择链接、浏览目录并播放视频", async () => {
   try {
     fireEvent.click(await screen.findByRole("button", { name: "查看原文件" }));
     const area = await screen.findByRole("region", { name: "原文件查看器" });
-    expect(
-      requests.filter((request) => new URL(request.url).pathname.endsWith("/files")),
-    ).toHaveLength(0);
-    fireEvent.mouseDown(within(area).getByRole("combobox", { name: "选择原文件链接" }));
-    fireEvent.click(await screen.findByRole("option", { name: "原始数据" }));
+    // 无需手动下拉选链，自动选中首条“原始数据”并加载根目录。
     fireEvent.click(await within(area).findByRole("button", { name: "打开目录 videos" }));
+    fireEvent.click(await within(area).findByRole("button", { name: "打开目录 chunk_0" }));
     fireEvent.click(await within(area).findByRole("button", { name: "预览文件 clip.mp4" }));
     await waitFor(() => {
       expect(within(area).getByLabelText("原文件视频")).toBeTruthy();
@@ -70,11 +84,30 @@ it("从详情选择链接、浏览目录并播放视频", async () => {
     expect(video.hasAttribute("controls")).toBe(true);
     const src = new URL(video.getAttribute("src") ?? "", "http://localhost");
     expect(src.pathname).toBe("/api/datasets/dataset-14/file");
-    expect(src.searchParams.get("path")).toBe("videos/clip.mp4");
+    expect(src.searchParams.get("path")).toBe("videos/chunk_0/clip.mp4");
     expect(src.searchParams.get("link_name")).toBe("原始数据");
+
+    const fileRequestsBeforeBack = requests.filter((r) =>
+      new URL(r.url).pathname.endsWith("/files"),
+    ).length;
+    expect(fileRequestsBeforeBack).toBe(3);
+
+    // 点击面包屑祖先目录直接跳回 videos 层，且命中 15 秒目录缓存不重复发请求。
+    const breadcrumb = within(area).getByRole("navigation", { name: "原文件路径导航" });
+    fireEvent.click(within(breadcrumb).getByRole("button", { name: "videos" }));
+    expect(await within(area).findByRole("button", { name: "打开目录 chunk_0" })).toBeTruthy();
+    expect(within(area).queryByLabelText("原文件视频")).toBeNull();
+    expect(requests.filter((r) => new URL(r.url).pathname.endsWith("/files"))).toHaveLength(3);
+
+    // 点击上一级回到根目录，同样命中缓存不重发请求。
     fireEvent.click(within(area).getByRole("button", { name: "原文件上一级" }));
     expect(await within(area).findByRole("button", { name: "打开目录 videos" })).toBeTruthy();
-    expect(within(area).queryByLabelText("原文件视频")).toBeNull();
+    expect(requests.filter((r) => new URL(r.url).pathname.endsWith("/files"))).toHaveLength(3);
+
+    // 多条链接时仍可通过顶部下拉框切换链接。
+    fireEvent.mouseDown(within(area).getByRole("combobox", { name: "选择原文件链接" }));
+    fireEvent.click(await screen.findByRole("option", { name: "备用链接" }));
+    expect(await within(area).findByRole("button", { name: "预览文件 backup.txt" })).toBeTruthy();
   } finally {
     page.close();
   }
@@ -135,8 +168,6 @@ it("文本、JSON和图片分别使用只读预览", async () => {
   try {
     fireEvent.click(await screen.findByRole("button", { name: "查看原文件" }));
     const area = await screen.findByRole("region", { name: "原文件查看器" });
-    fireEvent.mouseDown(within(area).getByRole("combobox", { name: "选择原文件链接" }));
-    fireEvent.click(await screen.findByRole("option", { name: "原始数据" }));
     fireEvent.click(await within(area).findByRole("button", { name: "预览文件 note.txt" }));
     expect((await within(area).findByText("首行 末行")).textContent).toBe("首行\n末行");
     fireEvent.click(within(area).getByRole("button", { name: "预览文件 info.json" }));
@@ -207,8 +238,6 @@ it("视频读取失败展示服务端五段诊断", async () => {
   try {
     fireEvent.click(await screen.findByRole("button", { name: "查看原文件" }));
     const area = await screen.findByRole("region", { name: "原文件查看器" });
-    fireEvent.mouseDown(within(area).getByRole("combobox", { name: "选择原文件链接" }));
-    fireEvent.click(await screen.findByRole("option", { name: "原始数据" }));
     fireEvent.click(await within(area).findByRole("button", { name: "预览文件 clip.mp4" }));
     fireEvent.error(within(area).getByLabelText("原文件视频"));
     fireEvent.error(within(area).getByLabelText("原文件视频"));
@@ -249,8 +278,6 @@ it.each(["unsupported", "error"])("视频%s自动转码并按段跳转", async (
   try {
     fireEvent.click(await screen.findByRole("button", { name: "查看原文件" }));
     const area = await screen.findByRole("region", { name: "原文件查看器" });
-    fireEvent.mouseDown(within(area).getByRole("combobox", { name: "选择原文件链接" }));
-    fireEvent.click(await screen.findByRole("option", { name: "原始数据" }));
     fireEvent.click(await within(area).findByRole("button", { name: "预览文件 clip.mp4" }));
     if (reason === "error") fireEvent.error(within(area).getByLabelText("原文件视频"));
     await waitFor(() => {
@@ -320,8 +347,6 @@ it("parquet显示表结构、截断标记并分页", async () => {
   try {
     fireEvent.click(await screen.findByRole("button", { name: "查看原文件" }));
     const area = await screen.findByRole("region", { name: "原文件查看器" });
-    fireEvent.mouseDown(within(area).getByRole("combobox", { name: "选择原文件链接" }));
-    fireEvent.click(await screen.findByRole("option", { name: "原始数据" }));
     fireEvent.click(await within(area).findByRole("button", { name: "预览文件 data.parquet" }));
     const preview = await within(area).findByRole("region", { name: "parquet预览" });
     expect(await within(preview).findByText("int64")).toBeTruthy();
@@ -339,6 +364,139 @@ it("parquet显示表结构、截断标记并分页", async () => {
         .filter((request) => new URL(request.url).pathname.endsWith("/parquet"))
         .every((request) => new URL(request.url).searchParams.get("limit") === "200"),
     ).toBe(true);
+  } finally {
+    page.close();
+  }
+});
+
+// 契约：.jsonl 文件按非空行逐行校验并带行号格式化，坏行显示“JSONL 无法解析，以下为原文”并保留原文。
+it("JSONL 逐行解析与格式化，损坏行精确提示 JSONL 无法解析并保留原文", async () => {
+  const messages: unknown[] = [];
+  let postToMain: ((data: unknown) => void) | null = null;
+  const workerScope = {
+    onmessage: null as ((event: MessageEvent) => void) | null,
+    postMessage(data: unknown) {
+      postToMain?.(data);
+    },
+  };
+  const originalSelf = globalThis.self;
+  vi.stubGlobal("self", workerScope);
+  await import("./json.worker");
+  vi.stubGlobal("self", originalSelf);
+  vi.stubGlobal(
+    "Worker",
+    class {
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      terminate() {
+        postToMain = null;
+      }
+      postMessage(message: unknown) {
+        messages.push(message);
+        postToMain = (data: unknown) => {
+          queueMicrotask(() => {
+            this.onmessage?.(new MessageEvent("message", { data }));
+          });
+        };
+        workerScope.onmessage?.(new MessageEvent("message", { data: message }));
+      }
+    },
+  );
+  const requests: Request[] = [];
+  const fallback = datasetFetch(requests);
+  const validJsonl = '{"episode_index":0,"id":9007199254740993}\n{"episode_index":1,"id":2}\n';
+  const brokenJsonl = '{"episode_index":0}\n{"broken":\n';
+  const page = mountPage(
+    `/datasets?selected=${encodeURIComponent(taskEntry.entry_path)}`,
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/datasets/detail") return Response.json(viewerDetail);
+      if (url.pathname.endsWith("/files"))
+        return Response.json({
+          items: ["episodes.jsonl", "broken.jsonl"].map((name) => ({
+            name,
+            kind: "file",
+            size_bytes: 32,
+            modified_at: "2026-10-30T08:00:00Z",
+          })),
+          offset: 0,
+          limit: 100,
+          has_more: false,
+        });
+      if (url.pathname.endsWith("/file")) {
+        return new Response(
+          url.searchParams.get("path") === "episodes.jsonl" ? validJsonl : brokenJsonl,
+        );
+      }
+      return fallback(request);
+    },
+  );
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "查看原文件" }));
+    const area = await screen.findByRole("region", { name: "原文件查看器" });
+    fireEvent.click(await within(area).findByRole("button", { name: "预览文件 episodes.jsonl" }));
+    const jsonRegion = await within(area).findByRole("region", { name: "原文件 JSON" });
+    expect(await within(jsonRegion).findByText(/\/\/ #1/)).toBeTruthy();
+    expect(within(jsonRegion).getByText(/9007199254740993/)).toBeTruthy();
+    expect(within(jsonRegion).getByText(/\/\/ #2/)).toBeTruthy();
+    expect(within(jsonRegion).queryByText(/无法解析/)).toBeNull();
+    expect(messages[0]).toEqual({
+      type: "load",
+      text: validJsonl,
+      format: true,
+      jsonl: true,
+    });
+
+    fireEvent.click(within(area).getByRole("button", { name: "预览文件 broken.jsonl" }));
+    const brokenRegion = await within(area).findByRole("region", { name: "原文件 JSON" });
+    expect(await within(brokenRegion).findByText("JSONL 无法解析，以下为原文")).toBeTruthy();
+    expect(within(brokenRegion).getByText(/\{"broken":/)).toBeTruthy();
+  } finally {
+    page.close();
+    vi.unstubAllGlobals();
+  }
+});
+
+// 契约：原生 H.264 视频播放健康时跳转直接更新 video.currentTime 走 HTTP 206 Range，不降级服务端转码。
+it("原生 H.264 视频跳转直接定位 currentTime，不降级转码流", async () => {
+  const requests: Request[] = [];
+  const fallback = datasetFetch(requests);
+  const page = mountPage(
+    `/datasets?selected=${encodeURIComponent(taskEntry.entry_path)}`,
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/datasets/detail") return Response.json(viewerDetail);
+      if (url.pathname.endsWith("/files"))
+        return Response.json({
+          items: [
+            { name: "clip.mp4", kind: "file", size_bytes: 10, modified_at: "2026-10-30T08:00:00Z" },
+          ],
+          offset: 0,
+          limit: 100,
+          has_more: false,
+        });
+      if (url.pathname.endsWith("/video-info"))
+        return Response.json({ codec: "h264", duration_s: 150 });
+      if (url.pathname.endsWith("/video")) {
+        requests.push(request);
+      }
+      return fallback(request);
+    },
+  );
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "查看原文件" }));
+    const area = await screen.findByRole("region", { name: "原文件查看器" });
+    fireEvent.click(await within(area).findByRole("button", { name: "预览文件 clip.mp4" }));
+    expect(await within(area).findByText(/编码：h264 · 总时长：150 秒/)).toBeTruthy();
+    expect(within(area).getByText("原文件播放")).toBeTruthy();
+    const video = within(area).getByLabelText<HTMLVideoElement>("原文件视频");
+    expect(video.getAttribute("src")).toContain("/api/datasets/dataset-14/file?");
+
+    fireEvent.click(within(area).getByRole("button", { name: "视频下一段" }));
+    expect(within(area).getByText("起点：60 秒")).toBeTruthy();
+    expect(video.currentTime).toBe(60);
+    expect(within(area).getByText("原文件播放")).toBeTruthy();
+    expect(video.getAttribute("src")).toContain("/api/datasets/dataset-14/file?");
+    expect(requests.some((r) => new URL(r.url).pathname.endsWith("/video"))).toBe(false);
   } finally {
     page.close();
   }

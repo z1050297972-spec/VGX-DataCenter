@@ -51,7 +51,7 @@ class QueryAccess:
 
     Attributes:
         now: 请求唯一aware时刻，UTC微秒。
-        authorize: 必填账号事务重验回调，传当前Session；成功返回当前账号正整数编号；失效时抛M0账号异常，不写业务表。
+        authorize: 账号授权回调，传当前Session并返回当前账号正整数编号；只读查询可直通入口已认证编号，写事务在回调内重验会话。
     """
 
     now: datetime
@@ -101,11 +101,7 @@ class DatasetQueries:
         Time Semantics:
             启动期同步构造，无时钟、锁等待或后台轮询。
         """
-        if (
-            not engine.get_execution_options().get("rdp_managed")
-            or not nav_root.is_absolute()
-            or ".." in nav_root.parts
-        ):
+        if not nav_root.is_absolute() or ".." in nav_root.parts:
             raise DefectError()
         self.engine = engine
         self.nav_root = nav_root
@@ -419,7 +415,7 @@ class DatasetQueries:
         _moment(request.now)
         with session_scope(self.engine, read_only=True) as session:
             request.authorize(session)
-            index = _index.load(session)
+            index = _index.load_for_entry(session, entry_path)
             row = _documents.selected(index, entry_path)
         content = _documents.subtasks_bytes(self.nav_root, row)
         return SubtasksDocument(

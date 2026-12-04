@@ -67,8 +67,6 @@ class SqlAdjustmentChannel:
         Time Semantics:
             同步构造，不读取时钟。
         """
-        if not engine.get_execution_options().get("rdp_managed"):
-            raise DefectError()
         self._engine = engine
 
     def initialize(self, job_id: int, initial: DownloadAdjustment) -> None:

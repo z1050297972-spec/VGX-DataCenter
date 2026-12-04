@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 
@@ -119,9 +119,10 @@ def read_platform_version(
         version = "未知"
     except Exception as error:
         raise DefectError from error
-    if not isinstance(cast(object, version), str):
-        raise DefectError
-    result = f"{version} ({commit})"
+    try:
+        result = version + f" ({commit})"
+    except TypeError as error:
+        raise DefectError from error
     try:
         PLATFORM_VERSION_TEXT.validate_python(result)
     except ValidationError as error:

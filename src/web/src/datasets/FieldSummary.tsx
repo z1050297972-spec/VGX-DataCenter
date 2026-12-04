@@ -1,48 +1,53 @@
-import "./fieldSummary.css";
-// M1.5-10 导航层人工信息的查看和就地编辑投影；原文件事实继续由索引参考显示，不从Markdown猜型号。
+import "./browser.css";
+// 顶部结构化元数据卡片：只读态与编辑态始终保持在同一位置直接展示或编辑，不塞入 14 项历史快照表格。
 import type { ReactElement } from "react";
-import { Typography } from "antd";
+import { Col, Row, Typography } from "antd";
 import { useDatasetFilterOptions } from "./queries";
 import { classificationScenes, classificationTasks } from "./classificationLabels";
-import { INFORMATION_FIELD_ROWS } from "./informationFieldPlacement";
 import { InlineField } from "./InlineField";
 import type { FieldEditingState } from "./fieldEditingState";
 import type { DatasetDetail } from "../api/datasets";
 
+const STRUCTURED_KEYS = ["title", "robot_model", "fps", "data_origin", "scene", "tasks"] as const;
+
 interface Props {
-  /** 编辑时仅在此显示标题及缺失第3、5、6、8项的结构化字段后备入口。 */ editing?: FieldEditingState;
-  /** 唯一规范副本信息文件，null或不可用时不显示人工值。 */ document: DatasetDetail["canonical_information"];
+  /** 全局编辑会话；传入时在顶部原地渲染 6 个结构化输入。 */ editing?: FieldEditingState;
+  /** 唯一规范副本信息文件，null 或不可用时不显示只读人工值。 */ document: DatasetDetail["canonical_information"];
 }
+
 /**
- * 展示保存的导航标题、机器人型号、FPS、数据来源、场景和任务。
- * @param props - 详情本次读取的规范副本，不使用格式副本替代。
- * @returns 结构化人工信息；分类缺字段显示未标注，其余缺字段显示未填写，坏JSON保留由原文查看器诊断。
- * @throws 无；未知扩展字段不导致详情崩溃。
- * @sideEffects 读取分类候选；编辑时只更新共享草稿，不直接写入。
- * @timeSemantics 反映详情读取时刻；写入终态沿用既有缓存失效后重新读取。
+ * 在顶部固定位置展示或直接编辑标题、机器人型号、FPS、数据来源、场景和任务。
  */
 export function DatasetFieldSummary(props: Props): ReactElement {
   const vocabulary = useDatasetFilterOptions().data;
   const editing = props.editing;
   const page = editing?.information.data;
-  if (editing)
+  if (editing) {
+    const structuredFields = STRUCTURED_KEYS.flatMap((key) => {
+      const found = page?.fields.find((field) => field.path.length === 1 && field.path[0] === key);
+      return found ? [found] : [];
+    });
     return (
-      <div className="field-summary">
-        {page?.fields
-          .filter((field) => {
-            if (field.path.length !== 1 || field.path[0] === "subtask_notes") return false;
-            const rowLabel = INFORMATION_FIELD_ROWS[String(field.path[0])];
-            if (rowLabel)
-              return !page.fields.some(
-                (item) => item.path[0] === "fields" && item.label === rowLabel,
-              );
-            return field.path[0] === "title";
-          })
-          .map((field) => (
-            <InlineField key={String(field.path[0])} state={editing} data={page} field={field} />
-          ))}
-      </div>
+      <section aria-label="导航层结构化信息" className="field-summary">
+        <Typography.Title level={5}>导航层人工信息</Typography.Title>
+        {page ? (
+          <Row gutter={[16, 8]}>
+            {structuredFields.map((field) => (
+              <Col
+                key={String(field.path[0])}
+                xs={24}
+                md={field.path[0] === "scene" || field.path[0] === "tasks" ? 24 : 12}
+              >
+                <InlineField state={editing} data={page} field={field} />
+              </Col>
+            ))}
+          </Row>
+        ) : editing.information.isPending ? (
+          <p role="status">正在读取结构化编辑项…</p>
+        ) : null}
+      </section>
     );
+  }
   if (!props.document?.usable || props.document.content === null) return <></>;
   const data = parse(props.document.content);
   if (!data) return <></>;

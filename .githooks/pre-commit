@@ -34,7 +34,8 @@ web_changed=()
 while IFS= read -r -d '' staged_path; do
     case "$staged_path" in
         .scratch/*|docs/*|GLOSSARY.md|AGENTS.md|CLAUDE.md) ;;
-        src/rdp/*.py|tests/*.py) ;;
+        src/rdp/*.py|tests/*.py|tests/*.json|tools/*/README.md) ;;
+        src/web/src/api/openapi.json) ;;
         src/web/src/*)
             # vitest related 只接受现存文件；删除的文件靠 tsc 发现悬空引用。
             if [[ -e "$staged_path" ]]; then

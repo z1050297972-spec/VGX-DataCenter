@@ -8,7 +8,6 @@ Exception 经 __exit__ 回到同步 yield；默认 request scope 则在发送响
 
 from collections.abc import Generator
 from pathlib import Path
-from typing import cast
 
 from fastapi import FastAPI, Request
 from sqlalchemy import Engine
@@ -53,9 +52,7 @@ def configure_database(app: FastAPI, engine: Engine) -> None:
     if (
         app.middleware_stack is not None
         or hasattr(app.state, "database_engine")
-        or not isinstance(cast(object, engine), Engine)
         or engine.dialect.name != "sqlite"
-        or not engine.get_execution_options().get("rdp_managed")
         or not engine.url.database
     ):
         raise DefectError()

@@ -8,7 +8,7 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import Engine
@@ -288,8 +288,6 @@ def resolve_nvidia_smi(inputs: RuntimeInputs, *, gpus: tuple[int, ...]) -> Path 
         path = inputs.which("nvidia-smi")
     except Exception as error:
         raise DefectError from error
-    if path is not None and not isinstance(cast(object, path), str):
-        raise DefectError
     if path is None or not Path(path).is_absolute():
         problem = _input_error("nvidia-smi", "找不到绝对命令路径", "PATH 内有可执行的 nvidia-smi")
         raise problem

@@ -54,19 +54,16 @@ export function RobotsPage(): ReactElement {
     queryKey: ["robots"],
     queryFn: ({ signal }) => listRobots({ client, signal, payload: undefined }),
     retry: false,
-    gcTime: 0,
   });
   const models = useQuery({
     queryKey: ["robots", "models"],
     queryFn: ({ signal }) => listRobotModels({ client, signal, payload: undefined }),
     retry: false,
-    gcTime: 0,
   });
   const profiles = useQuery({
     queryKey: ["robot-profiles"],
     queryFn: ({ signal }) => listPreviewProfiles({ client, signal, payload: undefined }),
     retry: false,
-    gcTime: 0,
   });
   const action = useRegistryAction("robots");
   const [editor, setEditor] = useState<Robot | "create" | null>(null);

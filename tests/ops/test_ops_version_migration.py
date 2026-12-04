@@ -23,7 +23,7 @@ from tests.jobs.scheduling.scheduling_migration_support import JOB_SQL, schema_o
 def test_active_head() -> None:
     """验证0008成为唯一活动head，历史0007仍在图中且所有活动迁移来自versions。"""
     config = migration_config()
-    assert ScriptDirectory.from_config(config).get_current_head() == "0021_dataset_lineage"
+    assert ScriptDirectory.from_config(config).get_current_head() == "0022_query_indexes"
     location = config.get_main_option("script_location")
     assert location is not None
     # 后续工单可以声明pending；真正的保护是Alembic只加载versions，不提前激活新revision。
@@ -47,7 +47,7 @@ def test_upgrade_empty_and_history(tmp_path: Path) -> None:
                 before = connection.execute(text("SELECT * FROM jobs")).mappings().all()
             result = migrate(paths, now=NOW)
             assert result.previous_revision == "0005_job_scheduling"
-            assert result.current_revision == "0021_dataset_lineage"
+            assert result.current_revision == "0022_query_indexes"
             assert result.backup is not None and result.backup.is_file()
             with engine.connect() as connection:
                 after = connection.execute(text("SELECT * FROM jobs")).mappings().all()
@@ -59,7 +59,7 @@ def test_fresh_latest(tmp_path: Path) -> None:
     paths = state_paths(PlatformConfig(state_dir=tmp_path), ())
     initialize_state(paths)
     result = migrate(paths, now=NOW)
-    assert result.current_revision == "0021_dataset_lineage"
+    assert result.current_revision == "0022_query_indexes"
     check_database_version(paths.database)
     engine = create_database_engine(paths.database)
     try:
@@ -98,7 +98,9 @@ def test_constraints(tmp_path: Path) -> None:
                 )
         with pytest.raises(IntegrityError), engine.begin() as connection:
             connection.execute(text("UPDATE jobs SET gpu_index=-1"))
-        assert inspect(engine).get_indexes("jobs")[0]["column_names"] == ["state", "job_id"]
+        assert ["state", "job_id"] in [
+            item["column_names"] for item in inspect(engine).get_indexes("jobs")
+        ]
 
 
 def test_sequence_preserved(tmp_path: Path) -> None:

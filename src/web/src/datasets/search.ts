@@ -4,6 +4,7 @@ import type { DatasetQuery } from "../api/datasets";
 
 export type DatasetSearch = Pick<
   DatasetQuery,
+  | "q"
   | "data_origin"
   | "robot_model"
   | "offset"
@@ -22,6 +23,17 @@ export type DatasetSearch = Pick<
   /** 仅决定树页签。 */ tree_view?: "task" | "format" | "scene";
 };
 
+// 按路由实例记住最近一次有效的数据集浏览参数，供新建/建链页“返回数据集”恢复上下文，不跨实例泄漏。
+const rememberedSearches = new WeakMap<object, DatasetSearch>();
+
+export function rememberDatasetSearch(router: object, search: DatasetSearch): void {
+  if (!search.invalidDatasetSearch) rememberedSearches.set(router, search);
+}
+
+export function getRememberedDatasetSearch(router: object): DatasetSearch | undefined {
+  return rememberedSearches.get(router);
+}
+
 /**
  * 从真实 Router 的 search 输入取得浏览条件。
  * @param input - Router 已解码的参数，不能假定值全是字符串。
@@ -38,6 +50,7 @@ export function validateDatasetSearch(input: Record<string, unknown>): DatasetSe
       tree_view:
         input.tree_view === "scene" ? "scene" : input.tree_view === "task" ? "task" : "format",
       entry_path: optionalText(input.entry_path),
+      q: optionalKeyword(input.q),
       fps: input.fps === "unknown" ? "unknown" : optionalInteger(input.fps),
       robot_model: optionalText(input.robot_model),
       data_origin: optionalOrigin(input.data_origin),
@@ -52,6 +65,15 @@ export function validateDatasetSearch(input: Record<string, unknown>): DatasetSe
   } catch {
     return { invalidDatasetSearch: true };
   }
+}
+
+// 关键词允许空串归一化为 undefined；Router 可能将纯数字关键词解成 number，还原为文本。
+function optionalKeyword(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value !== "string") throw new Error("筛选参数不合法");
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
 }
 
 // Router 的非字符串值不能被悄悄丢掉，否则坏筛选会显示全量数据。

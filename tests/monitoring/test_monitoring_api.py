@@ -1,10 +1,13 @@
 """监控接口仅通过临时 proc 快照验证，不访问真实系统或存储根。"""
 
+import os
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from sqlalchemy import text
 
+from rdp.monitoring.resources import DiskSpace, WorkerResourceSnapshot
 from tests.jobs.jobs_api_support import job_api_case
 
 
@@ -98,3 +101,65 @@ def test_resource_api_samples_kernel_files(tmp_path: Path, monkeypatch: pytest.M
             "receive_bytes_per_s": 1000.0,
             "send_bytes_per_s": 1500.0,
         }
+
+
+def test_resource_api_touches_and_throttles_worker_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：无快照按 3 秒节流、有快照按 15 秒续期更新请求戳，软链接目标不被跟随且不报 500。"""
+    proc = tmp_path / "proc"
+    (proc / "net").mkdir(parents=True)
+    (proc / "net" / "dev").write_text("eth0: 1000 0 0 0 0 0 0 0 2000 0 0 0 0 0 0 0\n")
+    (proc / "stat").write_text("cpu  100 0 50 850 0 0 0 0\n")
+    (proc / "meminfo").write_text(
+        "MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 200 kB\nSwapFree: 150 kB\n"
+    )
+    monkeypatch.setattr("rdp.api.monitoring.PROC_ROOT", proc)
+    ticks = iter([10.0, 12.9, 13.0, 27.9, 28.0, 50.0])
+    monkeypatch.setattr("rdp.api.monitoring._monotonic", lambda: next(ticks))
+    with job_api_case(tmp_path / "state") as case:
+        case.login()
+        request_file = case.app.state.job_paths.monitoring_resource_request
+        assert not request_file.exists()
+
+        first = case.client.get("/api/monitoring/resources")
+        assert first.status_code == 200, first.text
+        assert first.json()["worker"] is None
+        assert request_file.is_file()
+
+        os.utime(request_file, ns=(1_000_000_000, 1_000_000_000))
+        assert case.client.get("/api/monitoring/resources").status_code == 200
+        assert request_file.stat().st_mtime_ns == 1_000_000_000
+
+        assert case.client.get("/api/monitoring/resources").status_code == 200
+        assert request_file.stat().st_mtime_ns != 1_000_000_000
+
+        snapshot = WorkerResourceSnapshot(
+            checked_at=datetime(2026, 11, 1, tzinfo=UTC),
+            system=DiskSpace(total_bytes=1000, free_bytes=500),
+            storage=[],
+            gpu=[],
+        )
+        with case.engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO monitoring_resources (id, snapshot) VALUES (1, :snapshot)"),
+                {"snapshot": snapshot.model_dump_json()},
+            )
+
+        os.utime(request_file, ns=(2_000_000_000, 2_000_000_000))
+        warm_throttled = case.client.get("/api/monitoring/resources")
+        assert warm_throttled.status_code == 200
+        assert warm_throttled.json()["worker"] is not None
+        assert request_file.stat().st_mtime_ns == 2_000_000_000
+
+        assert case.client.get("/api/monitoring/resources").status_code == 200
+        assert request_file.stat().st_mtime_ns != 2_000_000_000
+
+        request_file.unlink()
+        victim = tmp_path / "victim"
+        victim.write_text("keep")
+        os.utime(victim, ns=(3_000_000_000, 3_000_000_000))
+        request_file.symlink_to(victim)
+        degraded = case.client.get("/api/monitoring/resources")
+        assert degraded.status_code == 200
+        assert victim.stat().st_mtime_ns == 3_000_000_000

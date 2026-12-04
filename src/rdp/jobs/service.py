@@ -7,9 +7,9 @@
 
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from typing import cast
 
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, String, func, or_, select
+from sqlalchemy import cast as sql_cast
 
 from rdp.accounts.service import authorize_job_actor, existing_account_ids
 from rdp.accounts.types import Role, SessionIdentity
@@ -26,6 +26,7 @@ from rdp.infra.db.connection import session_scope, session_scope_with_lock_timeo
 from rdp.infra.diagnostics import ConflictError, DefectError, DiagnosticCategory
 from rdp.jobs import _audit, _download_cleanup, _pagination, _storage, _views, policy
 from rdp.jobs._parameters import validate as validate_parameters
+from rdp.jobs.errors import JobNotFoundError
 from rdp.jobs.models import JobRow, WorkerHeartbeatRow
 from rdp.jobs.records import NewJob, StateChange, find_job, insert_job, transition_job
 from rdp.jobs.registry import JobDefinition, JobRegistry
@@ -72,12 +73,6 @@ class JobService:
         Time Semantics:
             构造无等待；调用方法各开自己的短事务，不跨请求共享会话。
         """
-        if (
-            not isinstance(cast(object, engine), Engine)
-            or not engine.get_execution_options().get("rdp_managed")
-            or not isinstance(cast(object, registry), JobRegistry)
-        ):
-            raise DefectError()
         self.engine, self.registry = engine, registry
 
     def submit(
@@ -217,11 +212,7 @@ class JobService:
             BEGIN 最多 PROGRESS_LOCK_TIMEOUT_MS，忙由调度器下一轮重试；不在本函数内部睡眠。
             日期去重覆盖 worker 重启和墙钟回拨，不按执行完成时刻计算 24 小时补跑。
         """
-        if (
-            not isinstance(cast(object, definition), ScheduledJob)
-            or not is_display_name(definition.name)
-            or type(local_date) is not date
-        ):
+        if not is_display_name(definition.name) or type(local_date) is not date:
             raise DefectError()
         now = _storage.moment(now)
         job, parameters = _parameters(self.registry, definition.type_name, definition.parameters)
@@ -400,7 +391,6 @@ class JobService:
         attempted: OperationEvent | None = None
         try:
             with session_scope(self.engine) as session:
-                actor = authorize_job_actor(session, request.identity, now=request.now)
                 original = find_job(session, job_id)
                 if original.state not in {
                     JobState.COMPLETED,
@@ -415,7 +405,7 @@ class JobService:
                         )
                     )
                 definition = self.registry.lookup(original.type_name)
-                authorize_job_actor(
+                actor = authorize_job_actor(
                     session,
                     request.identity,
                     now=request.now,
@@ -466,7 +456,6 @@ class JobService:
         _audit.validate_request(request)
         _storage.identifier(job_id)
         with session_scope(self.engine, read_only=True) as session:
-            authorize_job_actor(session, request.identity, now=request.now)
             record = find_job(session, job_id)
             identifier = record.submitted_by.account_id
             present = existing_account_ids(
@@ -475,6 +464,20 @@ class JobService:
             return replace(
                 record, submitter_deleted=identifier is not None and identifier not in present
             )
+
+    def log_path(self, request: JobRequest, job_id: int) -> str | None:
+        """轻量读取指定作业的相对日志路径，避免轮询日志尾部时反序列化整行 JSON。"""
+        _audit.validate_request(request)
+        _storage.identifier(job_id)
+        with session_scope(self.engine, read_only=True) as session, _storage.operation(session):
+            row = session.execute(
+                select(JobRow.job_id, JobRow.log_path).where(JobRow.job_id == job_id)
+            ).one_or_none()
+            if row is None:
+                raise JobNotFoundError(
+                    (_storage.diagnostic(job_id, "作业记录不存在", DiagnosticCategory.INPUT),)
+                )
+            return row[1]
 
     def list(self, request: JobRequest, query: JobQuery) -> JobPage:
         """按状态和稳定游标查询所有提交人的作业。
@@ -506,7 +509,6 @@ class JobService:
         _audit.validate_request(request)
         cursor = _pagination.decode(query)
         with session_scope(self.engine, read_only=True) as session, _storage.operation(session):
-            authorize_job_actor(session, request.identity, now=request.now)
             head = (
                 session.scalar(select(JobRow.job_id).order_by(JobRow.job_id.desc()).limit(1))
                 if cursor is None
@@ -517,6 +519,28 @@ class JobService:
             statement = select(JobRow).where(JobRow.job_id <= head)
             if query.state is not None:
                 statement = statement.where(JobRow.state == query.state.value)
+            if query.type_name is not None:
+                statement = statement.where(JobRow.type_name == query.type_name)
+            needle = (query.q or "").strip()
+            if needle:
+                escaped = (
+                    needle.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                )
+                pattern = f"%{escaped}%"
+                id_needle = needle.lstrip("#")
+                id_escaped = (
+                    (id_needle or needle)
+                    .replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_")
+                )
+                clauses = [
+                    func.lower(JobRow.display_name).like(pattern, escape="\\"),
+                    func.lower(JobRow.type_name).like(pattern, escape="\\"),
+                    func.lower(sql_cast(JobRow.parameters, String)).like(pattern, escape="\\"),
+                    sql_cast(JobRow.job_id, String).like(f"%{id_escaped}%", escape="\\"),
+                ]
+                statement = statement.where(or_(*clauses))
             if cursor is not None:
                 statement = statement.where(JobRow.job_id < cursor[1])
             rows = session.scalars(
@@ -571,7 +595,6 @@ class JobService:
         """
         _audit.validate_request(request)
         with session_scope(self.engine, read_only=True) as session, _storage.operation(session):
-            authorize_job_actor(session, request.identity, now=request.now)
             row = session.get(WorkerHeartbeatRow, 1)
             return (
                 None

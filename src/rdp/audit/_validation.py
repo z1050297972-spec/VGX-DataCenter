@@ -3,7 +3,6 @@
 import json
 from dataclasses import replace
 from datetime import datetime
-from typing import cast
 
 from pydantic import ValidationError
 
@@ -92,13 +91,7 @@ def target(value: object) -> None:
             raise invalid("target")
     elif value.object_id is not None:
         key = value.object_id
-        if (
-            not isinstance(cast(object, key), str)
-            or len(key) > 19
-            or not key.isascii()
-            or not key.isdecimal()
-            or str(int(key)) != key
-        ):
+        if len(key) > 19 or not key.isascii() or not key.isdecimal() or str(int(key)) != key:
             raise invalid("target")
         identifier(int(key))
         if value.kind == "navigation_write" and value.name not in {
@@ -129,14 +122,8 @@ def details(value: object, operation: OperationType) -> OperationDetails:
     return checked
 
 
-def operation(value: object) -> OperationEvent:
+def operation(value: OperationEvent) -> OperationEvent:
     """验证一条操作事件的类型、上下文和成功/失败结构，返回UTC副本。"""
-    if (
-        not isinstance(value, OperationEvent)
-        or not isinstance(cast(object, value.operation), OperationType)
-        or not isinstance(cast(object, value.result), OperationResult)
-    ):
-        raise invalid("event")
     validate_context(value.context, request=False)
     actor(value.actor)
     target(value.target)
@@ -208,14 +195,8 @@ def _collection_target(value: OperationEvent) -> None:
         raise invalid("target")
 
 
-def login(value: object) -> LoginEvent:
+def login(value: LoginEvent) -> LoginEvent:
     """登录类型与结果必须相容，未知身份不允许通过任何名字字段保存输入原文。"""
-    if (
-        not isinstance(value, LoginEvent)
-        or not isinstance(cast(object, value.kind), LoginKind)
-        or not isinstance(cast(object, value.result), LoginResult)
-    ):
-        raise invalid("login_event")
     validate_context(value.context, request=False)
     if value.kind is not LoginKind.LOGIN and value.result is not LoginResult.SUCCESS:
         raise invalid("login_result")

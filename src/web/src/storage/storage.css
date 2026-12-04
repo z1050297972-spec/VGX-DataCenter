@@ -1,6 +1,7 @@
 /* 页面组间统一留白，表格自身处理窄屏滚动。 */
 .storage-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-5);
   min-width: 0;
 }

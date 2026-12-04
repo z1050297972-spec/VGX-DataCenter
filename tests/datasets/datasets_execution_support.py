@@ -11,7 +11,6 @@ from sqlalchemy import Engine
 
 from rdp.infra.config import PlatformConfig
 from rdp.infra.db.connection import create_database_engine, session_scope
-from rdp.infra.db.migration import migrate
 from rdp.infra.state import StatePaths, initialize_state, state_paths
 from rdp.jobs.datasets.rescan import RescanDependencies, build_rescan_definition
 from rdp.jobs.execution import ExecutionContext, ExecutionWork, ExecutorDependencies, execute_job
@@ -19,6 +18,7 @@ from rdp.jobs.progress import ExecutionMonitor, ExecutionSignals
 from rdp.jobs.records import claim_job
 from rdp.jobs.registry import JobDefinition, JobRegistry
 from rdp.jobs.types import ExecutionMode, JobClock, JobRecord, JobState
+from tests.conftest import seed_migrated_database
 from tests.jobs.jobs_storage_support import NOW, job_row
 from tests.jobs.scheduling.jobs_scheduling_support import claim_fixture, resources_fixture
 from tests.support.nav_manifest import FakeNavigation
@@ -83,7 +83,7 @@ def dataset_case(root: Path, navigation: FakeNavigation) -> Generator[DatasetCas
     """真实迁移只写临时状态目录，不读默认配置或真实挂载表。"""
     paths = state_paths(PlatformConfig(state_dir=root), ("重新扫描数据集", "统计数据集大小"))
     initialize_state(paths)
-    migrate(paths, now=NOW)
+    seed_migrated_database(paths, now=NOW)
     engine = create_database_engine(paths.database)
     try:
         yield DatasetCase(

@@ -5,8 +5,11 @@ from typing import cast
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
+from rdp.collection._references import references as collection_references
+from rdp.collection.index_models import DatasetCollectionRobotRow, DatasetCollectionRow
 from rdp.infra.diagnostics import DefectError
-from rdp.jobs.datasets import _collection_index, _lineage_index
+from rdp.jobs.datasets._issues import finding
+from rdp.jobs.datasets.lineage_models import DatasetLineageRow
 from rdp.jobs.datasets.models import (
     DatasetRow,
     DatasetScanRow,
@@ -18,8 +21,14 @@ from rdp.jobs.datasets.models import (
     SourceRow,
 )
 from rdp.jobs.datasets.panel import aggregate_findings
-from rdp.jobs.datasets.scan_types import DatasetObservation, IndexReplacement, ScanPublication
-from rdp.jobs.datasets.types import EntrySnapshot, FindingGroup, View
+from rdp.jobs.datasets.scan_types import (
+    DatasetObservation,
+    IndexReplacement,
+    LinkCheck,
+    ScanPublication,
+    SourceCheck,
+)
+from rdp.jobs.datasets.types import EntrySnapshot, Finding, FindingGroup, View
 
 
 def apply(session: Session, plan: IndexReplacement) -> ScanPublication:
@@ -54,13 +63,30 @@ def apply(session: Session, plan: IndexReplacement) -> ScanPublication:
     for path in plan.deleted_entry_paths:
         session.execute(delete(EntryRow).where(EntryRow.path == path))
         session.execute(delete(FindingRow).where(FindingRow.owner_key == "entry:" + path))
+    # 预构建有效入口的磁盘与 meta 检查字典，在插入 LinkRow/SourceRow 时一次写齐，省去同事务数万次二次 UPDATE。
+    skipped_paths = {str(entry.location.path) for item in plan.skipped for entry in item.entries}
+    accepted_paths = {
+        str(entry.location.path) for item in plan.accepted for entry in item.entries
+    } - skipped_paths
+    link_checks = {
+        (check.entry_path, check.ordinal): check
+        for check in plan.storage.links
+        if check.entry_path in accepted_paths
+    }
+    source_checks = {
+        (check.entry_path, check.ordinal): check
+        for check in plan.storage.sources
+        if check.entry_path in accepted_paths
+    }
+    storage_checks = (link_checks, source_checks)
     collection_count = sum(
-        _dataset(session, observation, scan.scan_id) for observation in plan.accepted
+        _dataset(session, observation, scan.scan_id, storage_checks)
+        for observation in plan.accepted
     )
     if nav.requested_dataset_id is None:
         _findings(session, "global", nav.global_findings, scan.scan_id, clear=True)
     _findings(session, "global", plan.notices, scan.scan_id, clear=False)
-    storage_count = _storage_values(session, plan)
+    storage_count = _storage_findings(session, plan)
     session.flush()
     _cleanup(session)
     entries = sum(len(item.entries) for item in nav.datasets)
@@ -113,26 +139,44 @@ def _roots(
         )
 
 
-def _dataset(session: Session, item: DatasetObservation, scan_id: int) -> int:
+def _dataset(
+    session: Session,
+    item: DatasetObservation,
+    scan_id: int,
+    storage_checks: tuple[dict[tuple[str, int], LinkCheck], dict[tuple[str, int], SourceCheck]],
+) -> int:
     """规范副本唯一才取其数据集属性；重复或缺失时保留全部入口供面板处理。"""
     if not item.entries:
         return 0
+    entry_paths = [str(entry.location.path) for entry in item.entries]
     old_entries = {
         row.path: row
-        for row in session.scalars(
-            select(EntryRow).where(
-                EntryRow.path.in_([str(entry.location.path) for entry in item.entries])
-            )
-        )
+        for row in session.scalars(select(EntryRow).where(EntryRow.path.in_(entry_paths)))
     }
-    for row in old_entries.values():
-        session.expunge(row)
+    old_links_by_path: dict[str, list[LinkRow]] = {}
+    for link_row in session.scalars(
+        select(LinkRow).where(LinkRow.entry_path.in_(entry_paths)).order_by(LinkRow.ordinal)
+    ):
+        old_links_by_path.setdefault(link_row.entry_path, []).append(link_row)
+    old_sources_by_path: dict[str, list[SourceRow]] = {}
+    for source_row in session.scalars(
+        select(SourceRow).where(SourceRow.entry_path.in_(entry_paths)).order_by(SourceRow.ordinal)
+    ):
+        old_sources_by_path.setdefault(source_row.entry_path, []).append(source_row)
+    for expunged in (
+        *old_entries.values(),
+        *(r for group in old_links_by_path.values() for r in group),
+        *(r for group in old_sources_by_path.values() for r in group),
+    ):
+        session.expunge(expunged)
     canonical = tuple(entry for entry in item.entries if entry.location.view is View.TASK)
     selected = canonical[0] if len(canonical) == 1 else None
     collection_findings = ()
     if item.dataset_id is not None:
         old = session.get(DatasetRow, item.dataset_id)
-        same = selected is not None and _same_links(session, selected, item)
+        same = selected is not None and _same_links(
+            selected, item, tuple(old_links_by_path.get(str(selected.location.path), ()))
+        )
         values = DatasetRow(
             dataset_id=item.dataset_id,
             name=selected.location.dataset_name
@@ -152,16 +196,25 @@ def _dataset(session: Session, item: DatasetObservation, scan_id: int) -> int:
         )
         session.merge(values)
         session.flush()
-        collection_findings = _collection_index.replace(session, item.dataset_id, selected)
-        _lineage_index.replace(session, item.dataset_id, selected)
-        new_paths = [str(entry.location.path) for entry in item.entries]
+        collection_findings = _replace_collection_index(session, item.dataset_id, selected)
+        _replace_lineage_index(session, item.dataset_id, selected)
         session.execute(
             delete(EntryRow).where(
-                EntryRow.dataset_id == item.dataset_id, EntryRow.path.not_in(new_paths)
+                EntryRow.dataset_id == item.dataset_id, EntryRow.path.not_in(entry_paths)
             )
         )
     for entry in item.entries:
-        _entry(session, entry, item, scan_id, old_entries.get(str(entry.location.path)))
+        path = str(entry.location.path)
+        _entry(
+            session,
+            entry,
+            item,
+            scan_id,
+            old_entries.get(path),
+            tuple(old_links_by_path.get(path, ())),
+            tuple(old_sources_by_path.get(path, ())),
+            storage_checks,
+        )
     owner = (
         "dataset:" + item.dataset_id
         if item.dataset_id
@@ -172,15 +225,72 @@ def _dataset(session: Session, item: DatasetObservation, scan_id: int) -> int:
     return len(collection_findings)
 
 
-def _same_links(session: Session, entry: EntrySnapshot, observation: DatasetObservation) -> bool:
-    """统计与磁盘观察只能复用于相同目标，不能仅用入口路径判断。"""
-    links = tuple(
-        session.scalars(
-            select(LinkRow)
-            .where(LinkRow.entry_path == str(entry.location.path))
-            .order_by(LinkRow.ordinal)
+def _replace_collection_index(
+    session: Session, dataset_id: str, entry: EntrySnapshot | None
+) -> tuple[Finding, ...]:
+    """规范副本唯一时才投影，先删除旧关联，未知编号仍保留在新索引中。"""
+    session.execute(
+        delete(DatasetCollectionRow).where(DatasetCollectionRow.dataset_id == dataset_id)
+    )
+    value = entry.collection if entry else None
+    if value is None or entry is None:
+        return ()
+    session.add(
+        DatasetCollectionRow(
+            dataset_id=dataset_id,
+            status=value.status,
+            method_id=value.method_id,
+            purpose_id=value.purpose_id,
         )
     )
+    # 先写父行再写关联，SQLite 外键即时检查；关联顺序保留导航中的选择顺序。
+    session.flush()
+    session.add_all(
+        [
+            DatasetCollectionRobotRow(dataset_id=dataset_id, robot_id=identifier, ordinal=ordinal)
+            for ordinal, identifier in enumerate(value.robot_ids)
+        ]
+    )
+    issues: list[Finding] = []
+    for field, model, identifiers in collection_references(value):
+        existing = set(session.scalars(select(model.id).where(model.id.in_(identifiers))))
+        for identifier in identifiers:
+            if identifier not in existing:
+                issues.append(
+                    finding(
+                        str(entry.location.path),
+                        "COLLECTION_UNKNOWN_REF",
+                        f"collection.{field} 引用了不存在的编号 {identifier}",
+                        notice=True,
+                    )
+                )
+    return tuple(issues)
+
+
+def _replace_lineage_index(session: Session, dataset_id: str, entry: EntrySnapshot | None) -> None:
+    """只投影唯一规范入口，删除旧关联和新增关联由扫描发布事务一起提交。"""
+    session.execute(delete(DatasetLineageRow).where(DatasetLineageRow.dataset_id == dataset_id))
+    if entry is None:
+        return
+    session.add_all(
+        [
+            DatasetLineageRow(
+                dataset_id=dataset_id,
+                ordinal=ordinal,
+                record_id=value.record_id,
+                input_dataset_id=value.dataset_id,
+                note=value.note,
+                removable=value.removable,
+            )
+            for ordinal, value in enumerate(entry.lineage)
+        ]
+    )
+
+
+def _same_links(
+    entry: EntrySnapshot, observation: DatasetObservation, links: tuple[LinkRow, ...]
+) -> bool:
+    """统计与磁盘观察只能复用于相同目标，不能仅用入口路径判断。"""
     fingerprint = next(
         item for item in observation.fingerprint.entries if item.path == str(entry.location.path)
     )
@@ -196,14 +306,14 @@ def _entry(
     item: DatasetObservation,
     scan_id: int,
     old: EntryRow | None,
+    old_links: tuple[LinkRow, ...],
+    old_sources: tuple[SourceRow, ...],
+    storage_checks: tuple[dict[tuple[str, int], LinkCheck], dict[tuple[str, int], SourceCheck]],
 ) -> None:
     """删除与重建在同事务，统计保留需先比较旧链接；不会出现可见的空入口。"""
+    link_checks, source_checks = storage_checks
     path = str(entry.location.path)
-    same = old is not None and _same_links(session, entry, item)
-    old_links = tuple(session.scalars(select(LinkRow).where(LinkRow.entry_path == path)))
-    old_sources = tuple(session.scalars(select(SourceRow).where(SourceRow.entry_path == path)))
-    for row in (*old_links, *old_sources):
-        session.expunge(row)
+    same = old is not None and _same_links(entry, item, old_links)
     session.execute(delete(EntryRow).where(EntryRow.path == path))
     fp = next(part for part in item.fingerprint.entries if part.path == path)
     session.add(
@@ -237,16 +347,12 @@ def _entry(
             )
         )
     actual = {link.name: link.target for link in fp.links}
+    old_links_map: dict[tuple[str, str, str | None], LinkRow] = {}
+    for row in old_links:
+        old_links_map.setdefault((row.name, row.source_path, row.observed_target), row)
     for ordinal, link in enumerate(entry.links):
-        prior = next(
-            (
-                row
-                for row in old_links
-                if (row.name, row.source_path, row.observed_target)
-                == (link.name, link.source_path, actual.get(link.name))
-            ),
-            None,
-        )
+        prior = old_links_map.get((link.name, link.source_path, actual.get(link.name)))
+        link_check = link_checks.get((path, ordinal))
         session.add(
             LinkRow(
                 entry_path=path,
@@ -256,28 +362,50 @@ def _entry(
                 source_type=link.source_type,
                 derived_entry_path=link.entry_path,
                 observed_target=actual.get(link.name),
-                storage_root_name=prior.storage_root_name if prior else None,
-                status=prior.status if prior else "unchecked",
-                checked_at=prior.checked_at if prior else None,
+                storage_root_name=link_check.storage_root_name
+                if link_check
+                else prior.storage_root_name
+                if prior
+                else None,
+                status=link_check.status.value
+                if link_check
+                else prior.status
+                if prior
+                else "unchecked",
+                checked_at=link_check.checked_at
+                if link_check
+                else prior.checked_at
+                if prior
+                else None,
                 size_bytes=prior.size_bytes if prior else None,
                 size_checked_at=prior.size_checked_at if prior else None,
             )
         )
+    old_sources_map: dict[tuple[str, str], SourceRow] = {}
+    for row in old_sources:
+        old_sources_map.setdefault((row.source_id, row.direct_path), row)
     for ordinal, source in enumerate(entry.sources):
-        prior_source = next(
-            (
-                row
-                for row in old_sources
-                if (row.source_id, row.direct_path) == (source.source_id, source.direct_path)
-            ),
-            None,
-        )
-        _source(session, entry, ordinal, prior_source)
+        prior_source = old_sources_map.get((source.source_id, source.direct_path))
+        _source(session, entry, ordinal, prior_source, source_checks.get((path, ordinal)))
 
 
-def _source(session: Session, entry: EntrySnapshot, ordinal: int, prior: SourceRow | None) -> None:
-    """尚未执行磁盘检查时保留相同身份与目标的meta观察，其余字段明确未知。"""
+def _source(
+    session: Session,
+    entry: EntrySnapshot,
+    ordinal: int,
+    prior: SourceRow | None,
+    check: SourceCheck | None,
+) -> None:
+    """插入时直接合并本次磁盘检查或沿用同身份旧观察，省去同事务二次 UPDATE。"""
     source = entry.sources[ordinal]
+    fps = check.fps if check else prior.fps if prior else None
+    fps_rounded = (
+        (int(check.fps + 0.5) if check.fps is not None else None)
+        if check
+        else prior.fps_rounded
+        if prior
+        else None
+    )
     session.add(
         SourceRow(
             entry_path=str(entry.location.path),
@@ -289,14 +417,26 @@ def _source(session: Session, entry: EntrySnapshot, ordinal: int, prior: SourceR
             format=source.format,
             version=source.version,
             validation_status=source.validation_status,
-            storage_root_name=prior.storage_root_name if prior else None,
-            status=prior.status if prior else "unchecked",
-            checked_at=prior.checked_at if prior else None,
-            robot_type=prior.robot_type if prior else None,
-            fps=prior.fps if prior else None,
-            fps_rounded=prior.fps_rounded if prior else None,
-            codebase_version=prior.codebase_version if prior else None,
-            meta_checked_at=prior.meta_checked_at if prior else None,
+            storage_root_name=check.storage_root_name
+            if check
+            else prior.storage_root_name
+            if prior
+            else None,
+            status=check.status.value if check else prior.status if prior else "unchecked",
+            checked_at=check.checked_at if check else prior.checked_at if prior else None,
+            robot_type=check.robot_type if check else prior.robot_type if prior else None,
+            fps=fps,
+            fps_rounded=fps_rounded,
+            codebase_version=check.codebase_version
+            if check
+            else prior.codebase_version
+            if prior
+            else None,
+            meta_checked_at=check.meta_checked_at
+            if check
+            else prior.meta_checked_at
+            if prior
+            else None,
         )
     )
 
@@ -337,44 +477,6 @@ def _cleanup(session: Session) -> None:
             DatasetScanRow.is_current.is_(False), DatasetScanRow.scan_id.not_in(referenced)
         )
     )
-
-
-def _storage_values(session: Session, plan: IndexReplacement) -> int:
-    """把已发布入口对应的数据块观察写入索引，兼容旧计划中的跳过项。"""
-    skipped_paths = {str(entry.location.path) for item in plan.skipped for entry in item.entries}
-    paths = {
-        str(entry.location.path) for item in plan.accepted for entry in item.entries
-    } - skipped_paths
-    for item in plan.storage.links:
-        if item.entry_path in paths:
-            session.execute(
-                update(LinkRow)
-                .where(LinkRow.entry_path == item.entry_path, LinkRow.ordinal == item.ordinal)
-                .values(
-                    storage_root_name=item.storage_root_name,
-                    status=item.status.value,
-                    checked_at=item.checked_at,
-                )
-            )
-    for item in plan.storage.sources:
-        if item.entry_path not in paths:
-            continue
-        session.execute(
-            update(SourceRow)
-            .where(SourceRow.entry_path == item.entry_path, SourceRow.ordinal == item.ordinal)
-            .values(
-                storage_root_name=item.storage_root_name,
-                status=item.status.value,
-                checked_at=item.checked_at,
-                robot_type=item.robot_type,
-                fps=item.fps,
-                fps_rounded=int(item.fps + 0.5) if item.fps is not None else None,
-                codebase_version=item.codebase_version,
-                meta_checked_at=item.meta_checked_at,
-            )
-        )
-
-    return _storage_findings(session, plan)
 
 
 def _storage_findings(session: Session, plan: IndexReplacement) -> int:

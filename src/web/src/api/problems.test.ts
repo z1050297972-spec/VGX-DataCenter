@@ -4,9 +4,14 @@ import {
   readProblemResponse,
   createProblemFetch,
   toFailureView,
+  PROBLEM_DIAGNOSTIC_KEYS,
+  PROBLEM_RESPONSE_KEYS,
+  DIAGNOSTIC_CATEGORIES,
+  DIAGNOSTIC_LEVELS,
   type ProblemResponse,
 } from "./problems";
 import type { FetchImplementation } from "./client";
+import apiSchema from "./openapi.json";
 
 const id = "123456789abc4def8abc123456789abc";
 const fallback = { kind: "unavailable", message: "请求失败，请检查网络或稍后重试。" };
@@ -277,4 +282,15 @@ it("验证契约：D1错误链只收非空白文本数组，默认空数组且�
       ),
     ),
   ).toBeNull();
+});
+
+it("验证契约：内联 problem 与 diagnostic 字段集合及枚举和 openapi.json 完全一致", () => {
+  expect([...PROBLEM_DIAGNOSTIC_KEYS].sort()).toEqual(
+    Object.keys(apiSchema.components.schemas.Diagnostic.properties).sort(),
+  );
+  expect([...PROBLEM_RESPONSE_KEYS].sort()).toEqual(
+    Object.keys(apiSchema.components.schemas.ProblemResponse.properties).sort(),
+  );
+  expect(DIAGNOSTIC_CATEGORIES).toEqual(apiSchema.components.schemas.DiagnosticCategory.enum);
+  expect(DIAGNOSTIC_LEVELS).toEqual(apiSchema.components.schemas.DiagnosticLevel.enum);
 });

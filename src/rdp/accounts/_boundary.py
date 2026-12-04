@@ -7,7 +7,6 @@
 import traceback
 from collections.abc import Callable
 from functools import wraps
-from inspect import signature
 
 from rdp.audit.policy import AUDIT_APPEND_FAILED, LOGIN_AUDIT_APPEND_FAILED
 from rdp.infra.diagnostics import ConflictError, DefectError, ExternalError, InputError
@@ -27,14 +26,16 @@ _CLEANUP_NOTES = frozenset(
 
 def protect[**P, R](function: Callable[P, R]) -> Callable[P, R]:
     """所有账号服务操作共用安全出口，非 Exception 的取消控制流保持原样。"""
-    contract = signature(function)
 
     @wraps(function)
     def guarded(*args: P.args, **kwargs: P.kwargs) -> R:
-        # 调用形状错误必须在业务执行与异常脱敏之前暴露，不能把漏传 audit 变成平台故障。
-        contract.bind(*args, **kwargs)
         try:
             return function(*args, **kwargs)
+        except TypeError as error:
+            # 调用签名绑定失败（未进入函数体）原样抛出，避免每次调用做 inspect 反射绑定。
+            if error.__traceback__ is None or error.__traceback__.tb_next is None:
+                raise
+            safe = _safe_error(error)
         except Exception as error:
             safe = _safe_error(error)
         # 离开 except 后再抛，避免 Python 自动把含秘密的原异常重新挂为 context。

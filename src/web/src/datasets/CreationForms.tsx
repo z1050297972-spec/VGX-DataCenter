@@ -1,10 +1,10 @@
 import "./creation.css";
 // M1-08 创建表单组件；负责受控输入与交互，不读文件、不自行生成计划。
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import { Button, Card, Checkbox, Input, Select } from "antd";
 import { CollectionInput } from "./CollectionInput";
 import { InformationFields } from "./InformationFields";
 import { LinkFields } from "./CreationFields";
-import type { ReactElement } from "react";
 import type {
   CreationOptions,
   DatasetPreviewInput,
@@ -13,35 +13,70 @@ import type {
 } from "../api/datasetCreation";
 import type { DatasetList } from "../api/datasets";
 
-/** 建链表单输入，数据集候选复用已有分页列表。 */
+const REMOTE_SEARCH_DEBOUNCE_MS = 200;
+
+/** 建链表单输入，数据集候选支持远程关键词搜索。 */
 export interface CreateLinkFormProps {
   /** 当前服务端请求字段；格式候选未就绪时不能提交。 */
   value: LinkPreviewInput;
   /** 已登记格式、版本候选及来源，不在前端重复词表。 */
   options: CreationOptions;
-  /** 当前数据集候选页，允许翻页/搜索后选择，不能只限于第一页。 */
+  /** 当前数据集候选列表，支持按关键词远程搜索。 */
   datasets: DatasetList;
+  /** 远程搜索加载中。 */
+  datasetsLoading?: boolean;
   /** 预览阶段服务端返回的入口候选，首次预览前为空。 */
   entryOptions?: FormatSelection[];
   /** 预览或提交请求进行中时为 true，禁用重复点击。 */
   pending: boolean;
   /** 输入改变时调用，页面必须清空旧预览确认资格。 */
   onChange: (value: LinkPreviewInput) => void;
-  /** 用户点击预览时提交当前参数，不直接执行写入。 */
+  /** 用户点击提交时发起预览或自动生效流程。 */
   onPreview: (value: LinkPreviewInput) => void;
-  /** 切换已有数据集候选页；offset 为非负整数条目数，沿用现有列表页上限。 */
-  onDatasetPage: (offset: number) => void;
+  /** 按关键词向后端检索候选数据集。 */
+  onDatasetSearch: (keyword: string) => void;
 }
 
-/**
- * 填写现有数据集、链接名、绝对目标和按格式入口。
- * @param props - 受控值、候选、pending 及变更/预览回调。
- * @returns 建链表单；缺 meta/info.json 时可从登记格式中选择 fallback_format，版本由服务端给 null。
- * @throws 无；非法输入显示表单反馈，服务端最终校验仍经统一诊断。
- * @sideEffects 只触发 onChange/onPreview/onDatasetPage，不直接请求接口或改 URL。
- * @timeSemantics 同步渲染；pending 禁用提交，修改字段使预览失效而不复用旧结果。
- */
 export function CreateLinkForm(props: CreateLinkFormProps): ReactElement {
+  const [knownLabels, setKnownLabels] = useState<Record<string, string>>({});
+  const timerRef = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  const autoApply = Boolean(props.value.auto_apply);
+  const submitLabel = autoApply ? "添加链接" : "生成预览";
+
+  function handleDatasetSearch(keyword: string): void {
+    window.clearTimeout(timerRef.current);
+    const trimmed = keyword.trim();
+    if (!trimmed) {
+      props.onDatasetSearch("");
+      return;
+    }
+    timerRef.current = window.setTimeout(() => {
+      props.onDatasetSearch(trimmed);
+    }, REMOTE_SEARCH_DEBOUNCE_MS);
+  }
+
+  const datasetOptions = [
+    ...(!props.datasets.items.some((item) => item.dataset_id === props.value.dataset_id) &&
+    props.value.dataset_id
+      ? [
+          {
+            value: props.value.dataset_id,
+            label: knownLabels[props.value.dataset_id] ?? props.value.dataset_id,
+          },
+        ]
+      : []),
+    ...props.datasets.items.flatMap((item) =>
+      item.dataset_id ? [{ value: item.dataset_id, label: item.name }] : [],
+    ),
+  ];
+
   return (
     <form
       className="creation-form"
@@ -57,47 +92,29 @@ export function CreateLinkForm(props: CreateLinkFormProps): ReactElement {
             数据集
             <Select<string>
               virtual={false}
+              allowClear
+              showSearch={{
+                filterOption: false,
+                onSearch: handleDatasetSearch,
+              }}
+              loading={props.datasetsLoading}
               aria-label="数据集"
               aria-required="true"
               disabled={props.pending}
               className="creation-select-full"
-              placeholder="请选择数据集"
+              placeholder="输入名称、编号或关键词搜索数据集"
+              notFoundContent={props.datasetsLoading ? "正在搜索…" : "未找到匹配的数据集"}
               value={props.value.dataset_id || undefined}
-              options={[
-                ...(!props.datasets.items.some(
-                  (item) => item.dataset_id === props.value.dataset_id,
-                ) && props.value.dataset_id
-                  ? [{ value: props.value.dataset_id, label: props.value.dataset_id }]
-                  : []),
-                ...props.datasets.items.flatMap((item) =>
-                  item.dataset_id ? [{ value: item.dataset_id, label: item.name }] : [],
-                ),
-              ]}
-              onChange={(value) => {
-                props.onChange({ ...props.value, dataset_id: value });
+              options={datasetOptions}
+              onChange={(value: string | undefined) => {
+                const matched = props.datasets.items.find((item) => item.dataset_id === value);
+                if (value && matched) {
+                  setKnownLabels((prev) => ({ ...prev, [value]: matched.name }));
+                }
+                props.onChange({ ...props.value, dataset_id: value ?? "" });
               }}
             />
           </label>
-          <div className="creation-actions">
-            <Button
-              aria-label="上一页数据集"
-              disabled={props.datasets.offset === 0}
-              onClick={() => {
-                props.onDatasetPage(Math.max(0, props.datasets.offset - props.datasets.limit));
-              }}
-            >
-              上一页
-            </Button>
-            <Button
-              aria-label="下一页数据集"
-              disabled={props.datasets.offset + props.datasets.limit >= props.datasets.total}
-              onClick={() => {
-                props.onDatasetPage(props.datasets.offset + props.datasets.limit);
-              }}
-            >
-              下一页
-            </Button>
-          </div>
         </fieldset>
       </Card>
       <LinkFields
@@ -120,7 +137,7 @@ export function CreateLinkForm(props: CreateLinkFormProps): ReactElement {
         />
       )}
       <Checkbox
-        checked={Boolean(props.value.auto_apply)}
+        checked={autoApply}
         disabled={props.pending}
         onChange={(event) => {
           props.onChange({
@@ -134,11 +151,11 @@ export function CreateLinkForm(props: CreateLinkFormProps): ReactElement {
       <Button
         type="primary"
         htmlType="submit"
-        aria-label="生成预览"
+        aria-label={submitLabel}
         disabled={props.pending || !props.value.dataset_id}
         loading={props.pending}
       >
-        生成预览
+        {submitLabel}
       </Button>
     </form>
   );
@@ -175,6 +192,8 @@ export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
   const optionalLink = props.value.collection?.status === "planned";
   const emptyLink = isEmptyLink(link);
   const validAddress = hasRequiredAddress(props);
+  const autoApply = Boolean(props.value.auto_apply);
+  const submitLabel = autoApply ? "创建数据集" : "生成预览";
   return (
     <form
       className="creation-form"
@@ -248,7 +267,7 @@ export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
         }}
       />
       <Checkbox
-        checked={Boolean(props.value.auto_apply)}
+        checked={autoApply}
         disabled={props.pending}
         onChange={(event) => {
           props.onChange({
@@ -262,11 +281,11 @@ export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
       <Button
         type="primary"
         htmlType="submit"
-        aria-label="生成预览"
+        aria-label={submitLabel}
         disabled={props.pending || !props.value.data_origin || !validAddress}
         loading={props.pending}
       >
-        生成预览
+        {submitLabel}
       </Button>
     </form>
   );

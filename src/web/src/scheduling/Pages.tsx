@@ -1,6 +1,6 @@
 import "./scheduling.css";
 // 只读调度页面；沿用 Ant Design/DiagnosticCard，展示只读数据库快照。
-import { Typography, Table, Alert, Breadcrumb, Card } from "antd";
+import { Typography, Table, Alert, Breadcrumb, Card, Collapse, Descriptions } from "antd";
 import { Link } from "@tanstack/react-router";
 import { useScheduling } from "./queries";
 import { DiagnosticCard, DiagnosticEntries } from "../DiagnosticCard";
@@ -29,10 +29,9 @@ export function SchedulingPage(): ReactElement {
         <Typography.Title level={2} className="app-page-title">
           调度
         </Typography.Title>
-        <Typography.Paragraph type="secondary">
-          这里只读，显示后台 worker
-          现在在忙什么、资源被谁占着、定时任务的运行情况。作业一直排队或显示在等待时，来这里看卡在哪。
-        </Typography.Paragraph>
+        <Typography.Text type="secondary">
+          只读展示后台 worker 当前并发、资源占用与定时任务状态。
+        </Typography.Text>
       </header>
       {!data.worker_online && <Alert type="warning" title="worker 离线，以下为最后已保存状态" />}
       <Card>
@@ -51,11 +50,6 @@ export function SchedulingPage(): ReactElement {
       <Card>
         <section aria-label="GPU 名额">
           <Typography.Title level={3}>GPU 名额</Typography.Title>
-          <Typography.Paragraph type="secondary">
-            {
-              '两张显卡各在给哪个作业用。worker 启动时会核对每张卡，核对不过的卡显示"已移出名额池"和原因，之后不再分配。需要 GPU 的作业领到卡才开始运行，领不到就排队。'
-            }
-          </Typography.Paragraph>
           {data.gpus.length === 0 && <Typography.Text>平台未配置 GPU</Typography.Text>}
           {data.gpus.map((card) => (
             <div key={card.gpu_index}>
@@ -88,11 +82,6 @@ export function SchedulingPage(): ReactElement {
       <Card>
         <section aria-label="导航层写锁">
           <Typography.Title level={3}>导航层写锁</Typography.Title>
-          <Typography.Paragraph type="secondary">
-            {
-              '导航层是数据集的唯一事实来源，同一时间只允许一个作业修改，例如建链、改字段、改指向，避免两个作业同时改坏同一份文件。某个作业一直显示"等待导航层写锁"时，在这里可以看到锁在谁手里。'
-            }
-          </Typography.Paragraph>
           {data.navigation_job_id ? (
             <Link to="/jobs/$jobId" params={{ jobId: data.navigation_job_id }}>
               #{data.navigation_job_id}
@@ -105,11 +94,6 @@ export function SchedulingPage(): ReactElement {
       <Card>
         <section aria-label="定时作业">
           <Typography.Title level={3}>定时作业</Typography.Title>
-          <Typography.Paragraph type="secondary">
-            {
-              'worker 每天自动提交的作业，提交人显示为"系统"。机器关着错过了时间，下次 worker 启动时会补跑一次。另外，worker 每 10 分钟会自动重新扫描一次导航层，扫描作业出现在作业列表里，不列在这里。'
-            }
-          </Typography.Paragraph>
           <Table<Scheduling["schedules"][number]>
             scroll={{ x: "max-content" }}
             rowKey="name"
@@ -153,6 +137,46 @@ export function SchedulingPage(): ReactElement {
           />
         </section>
       </Card>
+      <Collapse
+        items={[
+          {
+            key: "guide",
+            label: "查看调度与资源说明",
+            children: (
+              <Descriptions
+                column={1}
+                size="small"
+                items={[
+                  {
+                    key: "overview",
+                    label: "页面用途",
+                    children:
+                      "这里只读，显示后台 worker 现在在忙什么、资源被谁占着、定时任务的运行情况。作业一直排队或显示在等待时，来这里看卡在哪。",
+                  },
+                  {
+                    key: "gpu",
+                    label: "GPU 名额",
+                    children:
+                      'worker 启动时会核对每张卡，核对不过的卡显示"已移出名额池"和原因，之后不再分配。需要 GPU 的作业领到卡才开始运行，领不到就排队。',
+                  },
+                  {
+                    key: "lock",
+                    label: "导航层写锁",
+                    children:
+                      '导航层同一时间只允许一个作业修改（建链、改字段、改指向）。作业显示"等待导航层写锁"时，可在此查看当前持锁作业。',
+                  },
+                  {
+                    key: "schedule",
+                    label: "定时作业",
+                    children:
+                      'worker 每天自动提交的作业，提交人显示为"系统"；错过时刻会在下次启动时补跑一次。每 10 分钟的导航层自动扫描出现在作业列表，不列在此处。',
+                  },
+                ]}
+              />
+            ),
+          },
+        ]}
+      />
     </section>
   );
 }

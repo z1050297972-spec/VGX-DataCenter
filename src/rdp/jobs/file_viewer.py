@@ -17,9 +17,8 @@ from threading import BoundedSemaphore, Lock
 from typing import TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 
-from rdp.accounts.service import authorize_job_actor
 from rdp.infra.config import StorageConfig
 from rdp.infra.db.connection import session_scope
 from rdp.infra.db.validation import invalid_field
@@ -33,7 +32,7 @@ from rdp.infra.diagnostics import (
     InputError,
 )
 from rdp.infra.storage import MountInspector, StorageAccessChecker
-from rdp.jobs import _file_parquet, _file_video
+from rdp.jobs import _audit, _file_parquet, _file_video
 from rdp.jobs.dataset_browser.errors import DatasetNotFoundError, DatasetQueryError
 from rdp.jobs.datasets import _io, _json
 from rdp.jobs.datasets._readonly import open_fd
@@ -177,11 +176,12 @@ def _checkpoint() -> None:
 def _target(
     engine: Engine, nav_root: Path, request: JobRequest, dataset_id: str, name: str
 ) -> Path:
-    """重验身份后读取规范清单，只接受已登记且实际链接与声明一致的目标。"""
+    """复用入口已认证身份读取规范清单，只接受已登记且实际链接与声明一致的目标。"""
+    _audit.validate_request(request)
     with session_scope(engine, read_only=True) as session:
-        authorize_job_actor(session, request.identity, now=request.now)
-        row = session.get(DatasetRow, dataset_id)
-        entry = row.canonical_entry_path if row else None
+        entry = session.scalar(
+            select(DatasetRow.canonical_entry_path).where(DatasetRow.dataset_id == dataset_id)
+        )
     if entry is None:
         raise DatasetNotFoundError(
             invalid_field("dataset_id", "有唯一规范入口的数据集").diagnostics

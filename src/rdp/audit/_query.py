@@ -59,8 +59,6 @@ class Selection:
 
 def prepare(common: LogQuery, filters: dict[str, object]) -> Selection:
     """把时间统一成UTC并把日志类型及全部筛选绑定到摘要，不把cursor自己纳入摘要。"""
-    if not isinstance(cast(object, common), LogQuery):
-        raise validate.invalid("query")
     if type(common.limit) is not int or not 1 <= common.limit <= AUDIT_PAGE_LIMIT:
         raise validate.invalid("limit")
     if common.account_id is not None:
@@ -89,16 +87,15 @@ def prepare(common: LogQuery, filters: dict[str, object]) -> Selection:
 
 def decode(value: str, fingerprint: str) -> tuple[int, datetime, int]:
     """解码有界的v1游标，严格拒绝版本、键形状、筛选摘要和编号范围不匹配。"""
-    if (
-        not isinstance(cast(object, value), str)
-        or not 1 <= len(value) <= AUDIT_CURSOR_MAX_CHARS
-        or not value.isascii()
-    ):
+    if not 1 <= len(value) <= AUDIT_CURSOR_MAX_CHARS or not value.isascii():
         raise validate.invalid("cursor")
     try:
         raw = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
-        payload: dict[str, object] = json.loads(raw)
-        if not isinstance(cast(object, payload), dict) or set(payload) != {"v", "h", "t", "i", "f"}:
+        raw_payload: object = json.loads(raw)
+        if not isinstance(raw_payload, dict):
+            raise validate.invalid("cursor")
+        payload = cast(dict[object, object], raw_payload)
+        if set(payload) != {"v", "h", "t", "i", "f"}:
             raise validate.invalid("cursor")
         if type(payload["v"]) is not int or payload["v"] != 1 or payload["f"] != fingerprint:
             raise validate.invalid("cursor")
@@ -131,8 +128,6 @@ def rows[Row: OperationLogRow | LoginLogRow](
     session: Session, model: type[Row], plan: Selection, filters: list[ColumnElement[bool]]
 ) -> tuple[list[Row], int]:
     """在同一只读快照内固定首页编号上界，取多一行判断是否存在下一页。"""
-    if not session.info["rdp_read_only"]:
-        raise DefectError()
     maximum = plan.maximum
     if maximum is None:
         maximum = int(session.scalar(select(func.max(model.log_id))) or 0)
@@ -160,11 +155,7 @@ def existing(
     """调用同事务的上层存在性接口，并拒绝扩大身份集合或异常失控的适配器。"""
     try:
         result = lookup(session, identifiers)
-        if (
-            not isinstance(cast(object, result), frozenset)
-            or not result <= identifiers
-            or any(type(item) is not int for item in result)
-        ):
+        if not result <= identifiers or any(type(item) is not int for item in result):
             raise DefectError()
         return result
     except (InputError, ConflictError, ExternalError, DefectError):

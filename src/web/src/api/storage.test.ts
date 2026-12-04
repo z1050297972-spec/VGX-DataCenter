@@ -2,9 +2,10 @@
 import { describe, it, expect, vi } from "vitest";
 import { createAccountClient } from "./accounts";
 import { defaultFetch, type FetchImplementation } from "./client";
-import { getStorageRoots } from "./storage";
+import { getStorageRoots, OFFLINE_REASON_LABELS } from "./storage";
 import { storageRoots } from "../storage/testSupport";
 import { problemResponse } from "../accounts/testSupport";
+import apiSchema from "./openapi.json";
 
 describe("存储根传输", () => {
   // 验证稳定相对接口与完整响应类型，不手写重复字段模型。
@@ -115,5 +116,10 @@ describe("存储根传输", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+  it("离线原因展示文案常量与 openapi.json 的 x-display-labels 完全一致", () => {
+    expect(OFFLINE_REASON_LABELS).toEqual(
+      apiSchema.components.schemas.StorageRootResponse.properties.reason["x-display-labels"],
+    );
   });
 });

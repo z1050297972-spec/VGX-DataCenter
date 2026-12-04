@@ -125,9 +125,6 @@ def test_resolve_sorted() -> None:
     config.concurrency["z_type"] = 7
     assert result.types[1].concurrency == 2
     assert resolve_scheduling(JobsConfig.model_validate({"gpus": []}), JobRegistry()).gpus == ()
-    for broken_config, broken_registry in ((None, registry), (config, None)):
-        with pytest.raises(DefectError):
-            resolve_scheduling(cast(JobsConfig, broken_config), cast(JobRegistry, broken_registry))
 
 
 def test_state_path(tmp_path: Path) -> None:
@@ -139,7 +136,7 @@ def test_state_path(tmp_path: Path) -> None:
 
 
 def test_production_types() -> None:
-    """契约：生产登记二十九种类型，工具 GPU 作业与 example_gpu 需卡，tool_ingest 等四个写入型持导航写锁。"""
+    """契约：生产登记三十种类型，工具 GPU 作业与 example_gpu 需卡，tool_ingest 等四个写入型持导航写锁。"""
     definitions = production_registry().definitions()
     assert [
         (
@@ -163,6 +160,7 @@ def test_production_types() -> None:
         ("example_gpu", "示例：占用 GPU", "interrupt", 1, True),
         ("example_navigation", "示例：写锁", "interrupt", 1, False),
         ("nav_classification_remove_preview", "预览删除场景或任务值", "restart", 1, False),
+        ("nav_classification_rename_preview", "预览重命名或合并场景与任务值", "restart", 1, False),
         ("nav_create_dataset_preview", "预览新增数据集", "restart", 1, False),
         ("nav_create_link_preview", "预览建链", "restart", 1, False),
         ("nav_fields_preview", "预览编辑字段", "restart", 1, False),

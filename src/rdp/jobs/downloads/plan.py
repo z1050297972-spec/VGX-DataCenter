@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import stat
-import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
@@ -27,6 +26,8 @@ from rdp.infra.diagnostics import (
     InputError,
 )
 from rdp.infra.storage import StorageAccessChecker
+from rdp.jobs._staged_ingest import file_parts as file_parts
+from rdp.jobs._staged_ingest import target_parts as target_parts
 from rdp.jobs.registry import StorageUse
 from rdp.jobs.storage import check_storage_before_job
 
@@ -255,10 +256,10 @@ class UrllibTransport:
         if parsed.scheme != "https" or parsed.netloc != _MIRROR_NETLOC or parsed.fragment:
             _raise_external("download.invalid_url", "镜像请求地址不安全")
         # urllib 的逐次 socket 超时不能阻止服务器缓慢持续发送；隔离进程使总截止时可中断请求。
-        return _bounded_request(method, url, headers, timeout_s)
+        return bounded_request(method, url, headers, timeout_s)
 
 
-def _bounded_request(
+def bounded_request(
     method: str,
     url: str,
     headers: Mapping[str, str],
@@ -266,11 +267,11 @@ def _bounded_request(
     *,
     first_byte_only: bool = False,
 ) -> HttpResponse:
-    """进程内直接执行有界 urllib 请求，不再每次 HTTP 请求派生新的 Python 子进程。"""
+    """进程内直接执行有界 urllib 请求，遵守总截止时长与响应体大小上限。"""
     from rdp.jobs.downloads import _http_child
 
     try:
-        return _http_child._urllib_request(  # pyright: ignore[reportPrivateUsage]  # 理由：进程内直接复用有界请求实现，不再派生子进程。
+        return _http_child.urllib_request(
             method,
             url,
             headers,
@@ -278,7 +279,7 @@ def _bounded_request(
             HTTP_MAX_BODY_BYTES,
             first_byte_only=first_byte_only,
         )
-    except _http_child._BodyTooLargeError:  # pyright: ignore[reportPrivateUsage]  # 理由：捕获同包有界读取超限异常。
+    except _http_child.BodyTooLargeError:
         _raise_external("download.http_body_limit", "镜像响应体超过上限")
     except TimeoutError:
         _raise_external("download.http_deadline", "镜像请求超过总时长")
@@ -528,7 +529,7 @@ def _parse_tree_entry(value: object) -> HubFile | None:
     ):
         _raise_external("download.invalid_tree", "仓库文件条目无效")
     try:
-        _file_parts(path)
+        file_parts(path)
     except InputError:
         _raise_external("download.invalid_tree", "仓库文件路径不安全")
     sha256: str | None = None
@@ -712,6 +713,20 @@ def read_dataset_preview(
     )
 
 
+def _is_excluded_camera_video(path: str, excluded: frozenset[str] | set[str]) -> bool:
+    """判断路径是否属于排除相机，兼容 LeRobot v3.0 与 v2.1 视频目录布局。"""
+    if not excluded:
+        return False
+    parts = path.split("/")
+    if len(parts) < 3 or parts[0] != "videos":
+        return False
+    # v3.0 路径为 videos/<camera>/...，v2.1 路径为 videos/chunk-XXX/<camera>/...；
+    # 两者并列匹配，避免恰巧以 chunk- 命名的 v3.0 相机被误漏。
+    return parts[1] in excluded or (
+        len(parts) >= 4 and parts[1].startswith("chunk-") and parts[2] in excluded
+    )
+
+
 def filter_files(
     files: tuple[HubFile, ...], request: DownloadRequest, preview: DatasetPreview | None
 ) -> tuple[HubFile, ...]:
@@ -759,13 +774,14 @@ def filter_files(
     exclude = tuple(
         pattern + "*" if pattern.endswith("/") else pattern for pattern in request.exclude
     )
+    excluded_cameras = frozenset(request.exclude_cameras)
     return tuple(
         item
         for item in files
         if (not include or any(fnmatchcase(item.path, pattern) for pattern in include))
         and not any(fnmatchcase(item.path, pattern) for pattern in exclude)
         and not (request.exclude_video and item.path.startswith("videos/"))
-        and not any(item.path.startswith(f"videos/{camera}/") for camera in request.exclude_cameras)
+        and not _is_excluded_camera_video(item.path, excluded_cameras)
     )
 
 
@@ -850,42 +866,9 @@ def _raise_invalid_path() -> NoReturn:
 
 def _repo_parts(value: str) -> tuple[str, ...]:
     """拒绝跨目录、控制字符和不受支持的路径段。"""
-    if not isinstance(cast(object, value), str):
-        _raise_invalid_path()
     parts = value.split("/")
     if any(
         part in {"", ".", ".."} or re.fullmatch(r"[A-Za-z0-9._-]+", part) is None for part in parts
-    ):
-        _raise_invalid_path()
-    return tuple(parts)
-
-
-def _target_parts(value: str) -> tuple[str, ...]:
-    """按段拒绝控制字符、首尾空白和跨目录目标。"""
-    if not isinstance(cast(object, value), str):
-        _raise_invalid_path()
-    parts = value.split("/")
-    if any(
-        not part
-        or part in {".", ".."}
-        or part != part.strip()
-        or "\\" in part
-        or any(unicodedata.category(char) == "Cc" for char in part)
-        for part in parts
-    ):
-        _raise_invalid_path()
-    return tuple(parts)
-
-
-def _file_parts(value: str) -> tuple[str, ...]:
-    """保留仓库文件名空白，同时拒绝跨目录和控制字符。"""
-    parts = value.split("/")
-    if any(
-        not part
-        or part in {".", ".."}
-        or "\\" in part
-        or any(unicodedata.category(char) == "Cc" for char in part)
-        for part in parts
     ):
         _raise_invalid_path()
     return tuple(parts)
@@ -921,7 +904,7 @@ def model_weights_path(
     ):
         _raise_invalid_path()
     if request.target_subdir is not None:
-        return root.path.joinpath(*_target_parts(request.target_subdir))
+        return root.path.joinpath(*target_parts(request.target_subdir))
     return root.path / parts[0] / f"{parts[1]}@{revision.commit[:12]}"
 
 
@@ -939,7 +922,7 @@ def _complete_bytes(root: Path, stage: Path, files: tuple[HubFile, ...], abandon
                 return total
             fd = os.dup(root_fd)
             try:
-                parts = (*stage_parts, *_file_parts(item.path))
+                parts = (*stage_parts, *file_parts(item.path))
                 for segment in parts[:-1]:
                     if abandoned.is_set():
                         return total

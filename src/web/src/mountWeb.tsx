@@ -122,10 +122,11 @@ const STUDIO_COMPONENTS: ThemeConfig["components"] = {
     headerColor: "var(--rdp-muted)",
     headerSplitColor: "transparent",
     rowHoverBg: "var(--rdp-hover)",
-    // 工单 08 统一三种密度的上下内边距为 13px；不改变列宽或滚动逻辑。
-    cellPaddingBlock: 13,
-    cellPaddingBlockMD: 13,
-    cellPaddingBlockSM: 13,
+    // 恢复三档表格内边距，让 size="small" 紧凑表格真正生效。
+    cellPaddingBlock: 12,
+    cellPaddingBlockMD: 10,
+    cellPaddingBlockSM: 8,
+    cellPaddingInlineSM: 12,
   },
   // 选中项：表面色滑块加强调色文字；未选项用次要色，在次级表面上仍有 5.66:1。
   Segmented: {

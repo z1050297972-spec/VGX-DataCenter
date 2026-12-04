@@ -38,7 +38,7 @@ from rdp.infra.db.migrations.versions import v0010_nav_write_foundation
 from rdp.infra.db.models import metadata
 from rdp.infra.diagnostics import ConflictError, InputError
 from rdp.infra.state import StatePaths, initialize_state, state_paths
-from rdp.jobs.navwrite.rows import NavRecoveryFailureRow
+from rdp.jobs.navwrite.marker import NavRecoveryFailureRow
 from tests._paths import REPO_ROOT
 from tests.audit.audit_support import operation_event
 from tests.ops.ops_support import NOW, runtime_inputs
@@ -239,7 +239,7 @@ def test_old_rows_unchanged_by_0010(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                 }
             result = migrate(paths, now=NOW)
             assert result.previous_revision == "0009_rebuild_index_audit"
-            assert result.current_revision == "0021_dataset_lineage"
+            assert result.current_revision == "0022_query_indexes"
             with session_scope(engine, read_only=True) as session:
                 after = query_operations(
                     session, OperationQuery(LogQuery()), lambda _s, _i: frozenset()
@@ -252,7 +252,7 @@ def test_old_rows_unchanged_by_0010(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                         )
                     )
                 }
-            assert after == before and kept == indexes
+            assert after == before and indexes <= kept
             with session_scope(engine) as session:
                 assert append_operation(session, operation_event()) == 101
         finally:

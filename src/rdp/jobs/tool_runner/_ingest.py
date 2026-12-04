@@ -13,13 +13,10 @@ from typing import cast
 from rdp.infra.actors import ActorRef
 from rdp.infra.config import StorageRootConfig
 from rdp.infra.diagnostics import ConflictError, InputError
+from rdp.jobs._staged_ingest import metadata_fields, rename_noreplace
 from rdp.jobs.datasets._readonly import refresh_directory_cache
 from rdp.jobs.datasets.catalog import FORMAT_DIRECTORIES
 from rdp.jobs.datasets.types import JsonObject
-from rdp.jobs.downloads._ingest_information import metadata_fields
-from rdp.jobs.downloads.job import (
-    _rename_noreplace,  # pyright: ignore[reportPrivateUsage]  # 理由：复用带绿联 NAS NFSv3 EINVAL 回退的不覆盖改名。
-)
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite import _ingest_creation as shared
 from rdp.jobs.navwrite._create_read import Target
@@ -147,7 +144,7 @@ def ingest_single_staged_item(
         ),
     )
     final_path.parent.mkdir(parents=True, exist_ok=True)
-    _rename_noreplace(source_path, final_path)
+    rename_noreplace(source_path, final_path)
     try:
         preview = NavPreview(
             preview_job_id=context.job_id,
@@ -161,7 +158,7 @@ def ingest_single_staged_item(
         # 导航层未提交时尽最大努力把目录退回暂存区，防止正式区留孤儿目录。
         if final_path.exists() and not source_path.exists():
             source_path.parent.mkdir(parents=True, exist_ok=True)
-            _rename_noreplace(final_path, source_path)
+            rename_noreplace(final_path, source_path)
         raise
     dataset_ids = locked.preview.plan.dataset_ids
     reindex_after_write(context, deps.rescan, dataset_ids)

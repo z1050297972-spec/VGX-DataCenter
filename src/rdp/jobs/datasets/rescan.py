@@ -9,7 +9,6 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Engine
@@ -190,10 +189,7 @@ def build_rescan_definition(dependencies: RescanDependencies | None) -> JobDefin
         Web/worker各在启动登记期构造一次；参数及恢复方式不受提交人覆盖。
     """
     if dependencies is not None:
-        if (
-            not dependencies.engine.get_execution_options().get("rdp_managed")
-            or not dependencies.nav_root.is_absolute()
-        ):
+        if not dependencies.nav_root.is_absolute():
             raise DefectError()
         if len({root.name for root in dependencies.roots}) != len(dependencies.roots):
             raise DefectError()
@@ -302,10 +298,6 @@ def scan_storage(
         UTC检查时刻来自检查器时钟，耗时用单调秒；超时不能强行结束内核读取（M0限制）。
     """
     checkpoint()
-    if not isinstance(cast(object, navigation), NavigationScan) or not isinstance(
-        cast(object, dependencies), RescanDependencies
-    ):
-        raise DefectError()
     if dependencies.storage is None:
         return StorageScan(StorageStage.NOT_RUN, (), (), (), (), 0)
     if (

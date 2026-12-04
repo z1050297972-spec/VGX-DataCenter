@@ -70,7 +70,9 @@ def test_upgrade_preserves(tmp_path: Path) -> None:
                 connection.execute(text("SELECT * FROM operation_logs")).mappings().all()
                 == audit_before
             )
-            assert {name: inspect(connection).get_indexes(name) for name in indexes} == indexes
+            for name, old_list in indexes.items():
+                current_list = inspect(connection).get_indexes(name)
+                assert all(item in current_list for item in old_list)
             assert (
                 compare_metadata(
                     MigrationContext.configure(connection, opts={"compare_type": True}), metadata

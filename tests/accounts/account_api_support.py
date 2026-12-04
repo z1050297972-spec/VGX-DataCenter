@@ -21,10 +21,10 @@ from rdp.api import create_app
 from rdp.audit.types import OPS_AUDIT_CONTEXT
 from rdp.infra.config import PlatformConfig
 from rdp.infra.db.connection import create_database_engine
-from rdp.infra.db.migration import migrate
 from rdp.infra.logging import log_context
 from rdp.infra.state import initialize_state, state_paths
 from tests.accounts.accounts_support import AUDIT_CONTEXT, EXAMPLE_SECRET, NOW
+from tests.conftest import seed_migrated_database
 
 ORIGIN = "http://testserver"
 
@@ -64,7 +64,7 @@ def api_case(root: Path, *, origin: bool = True) -> Generator[ApiCase]:
     """仅在 tmp_path 下迁移并创建首号，结束时关闭客户端和引擎。"""
     paths = state_paths(PlatformConfig(state_dir=root), ())
     initialize_state(paths)
-    migrate(paths, now=NOW)
+    seed_migrated_database(paths, now=NOW)
     engine = create_database_engine(paths.database)
     try:
         service = AccountService(

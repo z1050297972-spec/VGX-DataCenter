@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from enum import StrEnum
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
@@ -219,20 +219,11 @@ class SchedulingCatalog:
 
     def __post_init__(self) -> None:
         """共享配置在两个入口构造时校验，坏时区、容量或缺类型不能延迟到请求或核卡时才失败。"""
-        from rdp.jobs.schedules import ScheduleRegistry
-
-        if (
-            not isinstance(cast(object, self.settings), SchedulingSettings)
-            or not isinstance(cast(object, self.schedules), ScheduleRegistry)
-            or not isinstance(cast(object, self.timezone), ZoneInfo)
-        ):
-            raise DefectError()
         if type(self.settings.gpus) is not tuple or type(self.settings.types) is not tuple:
             raise DefectError()
         for item in self.settings.types:
             if (
-                not isinstance(cast(object, item), TypeCapacity)
-                or type(item.requires_gpu) is not bool
+                type(item.requires_gpu) is not bool
                 or not is_display_name(item.display_name)
                 or len(item.display_name) > JOB_DISPLAY_NAME_MAX_CHARS
             ):

@@ -10,6 +10,7 @@
 import json
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Self, cast
 
@@ -40,6 +41,9 @@ _TOKENS = frozenset({"{nav_root}", "{dataset1}", "{dataset2}"})
 # 仅这三种是两份真实meta中的LeRobot模板，不作为根标记展开。
 _DATA_TEMPLATES = frozenset({"chunk_index:03d", "file_index:03d", "video_key"})
 _TEMPLATE_PATTERN = re.compile(r"\{([a-zA-Z_][a-zA-Z_0-9]*(?::[^{}]+)?)\}")
+# 记录未打补丁的 Path 方法；一旦负向测试用 monkeypatch 注入故障或观测读取，立即绕过内存缓存。
+_ORIGINAL_READ_TEXT = Path.read_text
+_ORIGINAL_RESOLVE = Path.resolve
 
 
 class ManifestModel(BaseModel):
@@ -235,14 +239,32 @@ def expand_fake_nav(tmp_path: Path, *, fixture_dir: Path) -> FakeNavigation:
         每个测试重新展开，不使用文件 mtime 判断新旧，不访问系统时钟或挂载表。
     """
     _validate_input_directories(tmp_path, fixture_dir)
-    manifest = NavManifest.model_validate_json(
-        (fixture_dir / "manifest.json").read_text(encoding="utf-8")
-    )
-    locations = {
-        "{nav_root}": tmp_path / "nav",
-        **{"{" + root.name + "}": tmp_path / "roots" / root.name for root in manifest.roots},
-    }
-    payloads = _read_samples(manifest, fixture_dir, locations)
+    if Path.read_text is _ORIGINAL_READ_TEXT and Path.resolve is _ORIGINAL_RESOLVE:
+        manifest, templates = _cached_fixture_bundle(fixture_dir)
+        locations = {
+            "{nav_root}": tmp_path / "nav",
+            **{"{" + root.name + "}": tmp_path / "roots" / root.name for root in manifest.roots},
+        }
+        escaped_locations = {
+            token: json.dumps(str(path), ensure_ascii=False)[1:-1]
+            for token, path in locations.items()
+        }
+        payloads = [
+            (
+                _destination(destination_token, locations),
+                _ROOT_TOKEN.sub(lambda match: escaped_locations[match[0]], template_text),
+            )
+            for destination_token, template_text in templates
+        ]
+    else:
+        manifest = NavManifest.model_validate_json(
+            (fixture_dir / "manifest.json").read_text(encoding="utf-8")
+        )
+        locations = {
+            "{nav_root}": tmp_path / "nav",
+            **{"{" + root.name + "}": tmp_path / "roots" / root.name for root in manifest.roots},
+        }
+        payloads = _read_samples(manifest, fixture_dir, locations)
     for path in locations.values():
         path.mkdir(parents=True)
     for directory in manifest.directories:
@@ -430,6 +452,44 @@ def _read_samples(
         result.append((_destination(sample.destination, locations), content))
     _validate_references(manifest, documents)
     return result
+
+
+@lru_cache(maxsize=4)
+def _cached_fixture_bundle(
+    fixture_dir: Path,
+) -> tuple[NavManifest, tuple[tuple[str, str], ...]]:
+    """缓存未篡改样本目录的清单模型与带占位符的规范化 JSON 模板，避免跨测试重复解析。"""
+    manifest = NavManifest.model_validate_json(
+        (fixture_dir / "manifest.json").read_text(encoding="utf-8")
+    )
+    sentinel_locations = {
+        "{nav_root}": Path("/__rdp_nav_root__"),
+        **{"{" + root.name + "}": Path(f"/__rdp_root_{root.name}__") for root in manifest.roots},
+    }
+    templates: list[tuple[str, str]] = []
+    documents: dict[str, dict[str, Any]] = {}
+    total = 0
+    resolved_fixture_dir = fixture_dir.resolve(strict=True)
+    for sample in manifest.samples:
+        path = fixture_dir / sample.sample_file
+        if not path.resolve(strict=True).is_relative_to(resolved_fixture_dir):
+            raise ValueError("样本软链接越出夹具目录")
+        if total + path.stat().st_size > MAX_FIXTURE_SAMPLE_BYTES:
+            raise ValueError("样本总字节数超过预算")
+        text = path.read_text(encoding="utf-8")
+        total += len(text.encode("utf-8"))
+        if total > MAX_FIXTURE_SAMPLE_BYTES:
+            raise ValueError("样本总字节数超过预算")
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("样本须为JSON对象")
+        documents[sample.destination] = cast(dict[str, Any], data)
+        # 先用哨兵做一次完整占位符与前缀合法性校验，随后保留原占位符序列化供各 tmp_path 快速替换。
+        _replace_paths(cast(dict[str, object], data), sentinel_locations)
+        template_text = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+        templates.append((sample.destination, template_text))
+    _validate_references(manifest, documents)
+    return manifest, tuple(templates)
 
 
 def _validate_references(manifest: NavManifest, documents: dict[str, dict[str, Any]]) -> None:

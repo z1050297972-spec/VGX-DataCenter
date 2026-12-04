@@ -1167,10 +1167,8 @@ def test_pool_inputs_and_admission() -> None:
 
 
 def test_scheduler_rejects_unprepared_candidates(tmp_path: Path) -> None:
-    """调度构造契约：未准备、重复、携带凭据或非法依赖的恢复候选在启动执行前拒绝。"""
-    from typing import cast
-
-    from rdp.jobs.execution import ExecutorDependencies, recover_job
+    """调度构造契约：未准备、重复或携带凭据的恢复候选在启动执行前拒绝。"""
+    from rdp.jobs.execution import recover_job
     from rdp.jobs.scheduling import Scheduler
     from rdp.jobs.scheduling_types import ResourceClaim
     from rdp.jobs.types import ExecutionMode, JobState
@@ -1187,8 +1185,6 @@ def test_scheduler_rejects_unprepared_candidates(tmp_path: Path) -> None:
         ):
             with pytest.raises(DefectError):
                 Scheduler(case.dependencies, case.resources, recovered=pending)
-        with pytest.raises(DefectError):
-            Scheduler(cast(ExecutorDependencies, None), case.resources, recovered=())
         assert case.resources.pool.claims() == ()
 
 

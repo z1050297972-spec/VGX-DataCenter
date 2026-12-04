@@ -33,7 +33,7 @@ readonly SETUP_WEB_STOP_TIMEOUT_S=360 SETUP_WORKER_STOP_TIMEOUT_S=45
 usage() {
     cat <<HELP
 用法：bash scripts/setup.sh [--config FILE] [--deploy-dir DIR] [--commit REF]
-                           [--yes] [--no-systemd] [--skip-admin] [--help]
+                           [--yes] [--no-systemd] [--skip-admin] [--force] [--help]
 --config FILE：配置文件；优先于非空RDP_CONFIG，再优先于\$HOME/.config/rdp/config.toml。
   接受绝对路径或~/前缀，拒绝控制字符；显式指定的文件不存在时，有终端可问答新建，无终端报错。
   已存在配置只读取和校验，绝不覆盖；文件形式/平台校验不合格时停下，不写回修正。
@@ -50,6 +50,8 @@ usage() {
   不使用nohup，不脱离终端留下无人管理的后台服务；请保持本脚本运行。
 --skip-admin：显式延后首管理员创建，打印部署目录里的rdp create-admin命令；默认不跳过。
   已有任意管理员（包括停用账号）总是跳过，不重置密码、不再添加操作日志。
+--force：当目标部署目录为未完成的残留目录时，透传 --force 给 install.sh 清理并重装；
+  已有完整部署仍只报告状态，不覆盖完整安装。
 --help：只显示帮助，不探测系统、不下载、不写文件。
 
 自动安装仅提供Linux x86_64/aarch64的glibc发行包；其他平台先退出并给手动办法，工具版本自检失败不发布。
@@ -121,7 +123,7 @@ parse_arguments() {
     config_file=${RDP_CONFIG:-$HOME/.config/rdp/config.toml}
     deploy_dir=$HOME/.local/opt/rdp
     commit_ref=main
-    assume_yes=false no_systemd=false skip_admin=false
+    assume_yes=false no_systemd=false skip_admin=false force_install=false
     while (( $# )); do
         case $1 in
             --config|--deploy-dir|--commit)
@@ -138,6 +140,7 @@ parse_arguments() {
             --yes) assume_yes=true; shift ;;
             --no-systemd) no_systemd=true; shift ;;
             --skip-admin) skip_admin=true; shift ;;
+            --force) force_install=true; shift ;;
             *) _setup_die 2 '未知参数；请查看--help' ;;
         esac
     done
@@ -172,14 +175,22 @@ resolve_repository_and_environment() {
 # 不以“目录存在”冒充完整安装；已有完整部署直接结束，不再进入下载/写配置/启动；部分目录保留并退出1。
 report_existing_installation() {
     [[ -e $deploy_dir || -L $deploy_dir ]] || return 0
-    [[ -x $deploy_dir/.venv/bin/rdp && -f $deploy_dir/rdp-build.json && ! -L $deploy_dir ]] ||
-        _setup_die 1 '未完成部署；保留现场，请按install.sh帮助人工处理'
-    local entry registered=false listing
-    listing=$(git -C "$source_root" worktree list --porcelain)
-    while IFS= read -r entry; do
-        [[ $entry != "worktree $deploy_dir" ]] || registered=true
-    done <<< "$listing"
-    $registered || _setup_die 1 '未完成部署：不是登记的worktree；保留现场'
+    [[ $deploy_dir != "$(readlink -m -- "$source_root")" ]] || _setup_die 1 '部署目录不能是当前源码目录'
+    local incomplete=false
+    if [[ ! -x $deploy_dir/.venv/bin/rdp || ! -f $deploy_dir/rdp-build.json || -L $deploy_dir ]]; then
+        incomplete=true
+    else
+        local entry registered=false listing
+        listing=$(git -C "$source_root" worktree list --porcelain)
+        while IFS= read -r entry; do
+            [[ $entry != "worktree $deploy_dir" ]] || registered=true
+        done <<< "$listing"
+        if ! $registered; then incomplete=true; fi
+    fi
+    if $incomplete; then
+        if $force_install; then return 0; fi
+        _setup_die 1 '未完成部署；保留现场，可加--force清理或按install.sh帮助人工处理'
+    fi
     export RDP_CONFIG=$config_file
     "$deploy_dir/.venv/bin/rdp" --version
     _report_existing_status --worker-stopped 'worker 已停止（锁未被持有）' 'worker 在线（锁被持有）'
@@ -552,6 +563,7 @@ install_platform() {
     fi
     local -a args=(--deploy-dir "$deploy_dir" --commit "$target_commit")
     if $no_systemd; then args+=(--no-systemd); fi
+    if $force_install; then args+=(--force); fi
     bash "$source_root/scripts/install.sh" "${args[@]}" ||
         _setup_die 1 'install.sh失败；保留部署与备份，请按install.sh --help人工处理'
     if ! $no_systemd; then owns_services=true; fi

@@ -18,6 +18,7 @@ from rdp.jobs.navwrite.create_models import FormatEntrySelection
 from rdp.jobs.navwrite.create_service import CreationAccess, read_creation_options
 from rdp.jobs.navwrite.create_views import CreationJobId
 from rdp.jobs.navwrite.errors import nav_input_error
+from rdp.jobs.navwrite.models import NavPreview
 from rdp.jobs.navwrite.previews import read_preview
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.service import JobRequest
@@ -26,15 +27,17 @@ from rdp.jobs.types import JobState
 router = APIRouter(prefix="/api/jobs", tags=["download-ingest"])
 
 
-def _request(context: JobContext) -> JobRequest:
+def job_request(context: JobContext) -> JobRequest:
     """复用请求的唯一时刻、身份和操作日志上下文。"""
     return JobRequest(identity(context.account), context.account.now, context.account.audit)
 
 
-def _formats(context: JobContext, version: str | None) -> tuple[FormatEntrySelection, ...]:
+def resolve_ingest_formats(
+    context: JobContext, version: str | None
+) -> tuple[FormatEntrySelection, ...]:
     """候选来自 M1 登记和索引，额外包含本次刚读到的 LeRobot 版本。"""
     access = CreationAccess(context.service.engine, context.paths, context.service)
-    options = read_creation_options(access, _request(context))
+    options = read_creation_options(access, job_request(context))
     result: list[FormatEntrySelection] = []
     for item in options.formats:
         versions = set(item.versions)
@@ -50,20 +53,39 @@ def _formats(context: JobContext, version: str | None) -> tuple[FormatEntrySelec
     return tuple(result)
 
 
-def _read(context: JobContext, identifier: int) -> IngestPreviewView:
-    """认证查询后只读取成功的入库预览，不向 Web 暴露可执行计划正文。"""
-    record = context.service.get(_request(context), identifier)
+def read_verified_ingest_preview(
+    context: JobContext,
+    identifier: int,
+    *,
+    allowed_types: tuple[str, ...],
+    allowed_outcomes: tuple[JobOutcome, ...],
+    error_code: str,
+) -> tuple[NavPreview, str | None]:
+    """核验预览作业状态与创建计划完整性，供下载与转换入库 HTTP 入口共用。"""
+    record = context.service.get(job_request(context), identifier)
     if (
-        record.type_name != INGEST_PREVIEW_TYPE
+        record.type_name not in allowed_types
         or record.state is not JobState.COMPLETED
         or record.summary is None
-        or record.summary.outcome is not JobOutcome.SUCCEEDED
+        or record.summary.outcome not in allowed_outcomes
     ):
-        raise nav_input_error("DOWNLOAD_INGEST", "请先完成入库预览")
+        raise nav_input_error(error_code, "请先完成入库预览")
     preview = read_preview(context.paths, identifier)
     details = preview.report.creation
     if details is None:
-        raise nav_input_error("DOWNLOAD_INGEST", "预览缺少创建计划")
+        raise nav_input_error(error_code, "预览缺少创建计划")
+    return preview, details.resolved_version
+
+
+def _read(context: JobContext, identifier: int) -> IngestPreviewView:
+    """认证查询后只读取成功的入库预览，不向 Web 暴露可执行计划正文。"""
+    preview, resolved_version = read_verified_ingest_preview(
+        context,
+        identifier,
+        allowed_types=(INGEST_PREVIEW_TYPE,),
+        allowed_outcomes=(JobOutcome.SUCCEEDED,),
+        error_code="DOWNLOAD_INGEST",
+    )
     return IngestPreviewView.model_validate(
         {
             "preview_job_id": str(identifier),
@@ -71,7 +93,7 @@ def _read(context: JobContext, identifier: int) -> IngestPreviewView:
             "fields": preview.parameters["fields"],
             "checks": tuple(check.detail for check in preview.report.checks),
             "notices": tuple(notice.message for notice in preview.report.notices),
-            "format_entry_options": _formats(context, details.resolved_version),
+            "format_entry_options": resolve_ingest_formats(context, resolved_version),
         }
     )
 
@@ -110,7 +132,7 @@ def submit_ingest_preview(
     parameters = IngestParameters(download_job_id=int(job_id), **body.model_dump())
     return _response(
         context.service.submit(
-            _request(context), INGEST_PREVIEW_TYPE, parameters.model_dump(mode="json")
+            job_request(context), INGEST_PREVIEW_TYPE, parameters.model_dump(mode="json")
         ),
         role=identity(context.account).account.role,
     )
@@ -177,7 +199,7 @@ def confirm_ingest(context: JobContext, body: IngestConfirmation) -> JobResponse
     _read(context, identifier)
     return _response(
         context.service.submit(
-            _request(context),
+            job_request(context),
             INGEST_APPLY_TYPE,
             {"preview_job_id": identifier},
             confirmed_write=True,

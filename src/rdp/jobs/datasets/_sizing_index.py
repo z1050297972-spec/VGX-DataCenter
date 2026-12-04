@@ -1,5 +1,6 @@
 """统计大小的索引读写（领域层，M1-02），不访问存储根，不获取导航写锁。"""
 
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -14,16 +15,60 @@ from rdp.infra.diagnostics import (
     DiagnosticLevel,
     DiagnosticObject,
 )
-from rdp.jobs.datasets._sizing_types import (
-    IndexGenerationChangedError,
-    SizeDataset,
-    SizeEntry,
-    SizeLink,
-    SizeSource,
-    SizeValue,
-)
+from rdp.jobs.datasets.fingerprint import DatasetFingerprint
 from rdp.jobs.datasets.index import read_index_baseline
 from rdp.jobs.datasets.models import DatasetRow, EntryRow, FindingRow, LinkRow, SourceRow
+
+
+class IndexGenerationChangedError(Exception):
+    """统计期间索引已替换或删除；事务回滚后由执行器转为跳过警告。"""
+
+
+@dataclass(frozen=True)
+class SizeValue:
+    """一次完整链接目标遍历的结果。"""
+
+    size_bytes: int
+    aria2_count: int
+    incomplete_count: int
+    samples: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True)
+class SizeSource:
+    """链接目标内一个数据块的统计范围，不携带索引行。"""
+
+    relative_path: Path
+    format: str | None
+
+
+@dataclass(frozen=True)
+class SizeLink:
+    """统计前索引中的一条声明链接及实际目标。"""
+
+    ordinal: int
+    source_path: str
+    target: str | None
+    sources: tuple[SizeSource, ...]
+
+
+@dataclass(frozen=True)
+class SizeEntry:
+    """入口身份和链接的冻结副本。"""
+
+    path: str
+    canonical: bool
+    links: tuple[SizeLink, ...]
+
+
+@dataclass(frozen=True)
+class SizeDataset:
+    """一个数据集的统计输入。"""
+
+    dataset_id: str
+    fingerprint: DatasetFingerprint
+    entries: tuple[SizeEntry, ...]
+    scan_id: int | None = None
 
 
 def snapshot(session: Session, dataset_id: str | None, nav_root: Path) -> tuple[SizeDataset, ...]:
