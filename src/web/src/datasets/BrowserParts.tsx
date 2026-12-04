@@ -35,9 +35,7 @@ export function DatasetSizeLabel(props: {
           .join(" · ") || undefined
       }
     >
-      {props.size.display_bytes === null
-        ? "未统计"
-        : `${formatBytes(props.size.display_bytes)} · 统计值`}
+      {props.size.display_bytes === null ? "未统计" : formatBytes(props.size.display_bytes)}
     </span>
   );
 }
@@ -166,11 +164,6 @@ export function DatasetListTable(props: ListProps): ReactElement {
             title: "大小",
             key: "size",
             render: (_, item) => <DatasetSizeLabel size={item.size} />,
-          },
-          {
-            title: "型号标签",
-            key: "robot",
-            render: (_, item) => item.robot_model ?? "未标注",
           },
           {
             title: "FPS",

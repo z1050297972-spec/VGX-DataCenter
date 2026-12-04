@@ -1,6 +1,6 @@
 // 报告底部转换表单：先确认当前选择，再经已有作业 action 提交；不直接提交工具转换。
 import { useState, type ReactElement } from "react";
-import { Alert, Button, Form, InputNumber, Modal, Select, Typography } from "antd";
+import { Alert, Button, Collapse, Flex, Form, InputNumber, Modal, Select, Typography } from "antd";
 import type { CleaningConversionInput, ExcludedEpisode } from "../api/conversion";
 import type { CleaningPreview } from "../api/cleaning";
 import type { ToolSummary } from "../api/tools";
@@ -11,6 +11,7 @@ import { useConversionDestinations } from "../storage/queries";
 import { useTools } from "../tools/queries";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
+import { formatDateTime } from "../time";
 
 interface Props {
   /** 当前报告快照；编号由路由原文传递，避免数值转换丢精度。 */ preview: CleaningPreview;
@@ -91,12 +92,8 @@ function ReadyConversionForm(
         : null);
   const confirmation = conversionMessage(props);
   return (
-    <>
-      <Typography.Paragraph>
-        空间检查按输入大小的百分比加偏置估算，不保证转换途中空间足够。
-      </Typography.Paragraph>
+    <Flex vertical gap="middle">
       {showSecondPassEstimate(props) && <Alert type="info" title="产物按两倍估算" />}
-      <Typography.Paragraph>{confirmation}</Typography.Paragraph>
       {reason && <Alert type="warning" title={reason} />}
       <Form
         form={form}
@@ -106,12 +103,14 @@ function ReadyConversionForm(
           space_ratio_percent: tool.default_space_ratio_percent,
           space_reserve_gib: DEFAULT_SPACE_RESERVE_GIB,
         }}
-        onFinish={(values) => {
+        onFinish={() => {
           if (reason) return;
+          // getFieldsValue(true) 保留默认折叠的空间参数初始值与已编辑值。
+          const all = form.getFieldsValue(true) as FormValues;
           setPending({
-            ...values,
+            ...all,
             output_root: outputRoot,
-            output_format: values.output_format,
+            output_format: all.output_format,
             excluded_files: props.excludedFiles,
             // AgiBot 一集一文件，绝不能走转换后删段、重新编码的视频流程。
             excluded_episodes: native ? [] : props.excludedEpisodes,
@@ -133,21 +132,47 @@ function ReadyConversionForm(
             options={tool.output_versions.map((value) => ({ value, label: value }))}
           />
         </Form.Item>
-        {/* 空间参数范围沿用现有转换契约，偏置允许小数 GiB。 */}
-        <Form.Item
-          label="百分比（%）"
-          name="space_ratio_percent"
-          rules={[{ required: true, type: "integer", min: 0, max: 1000 }]}
-        >
-          <InputNumber min={0} max={1000} precision={0} />
-        </Form.Item>
-        <Form.Item
-          label="偏置（GiB）"
-          name="space_reserve_gib"
-          rules={[{ required: true, type: "number", min: 0, max: 1024 }]}
-        >
-          <InputNumber min={0} max={1024} />
-        </Form.Item>
+        <Collapse
+          className="cleaning-convert-advanced"
+          items={[
+            {
+              key: "space-options",
+              label: "高级空间估算参数",
+              children: (
+                <Flex vertical gap="small">
+                  <Typography.Text type="secondary">
+                    空间检查按输入大小的百分比加偏置估算，不保证转换途中空间足够；容量与实际访问在执行前核对。
+                  </Typography.Text>
+                  {/* 空间参数范围沿用现有转换契约，偏置允许小数 GiB。 */}
+                  <Form.Item
+                    label="百分比（%）"
+                    name="space_ratio_percent"
+                    rules={[{ required: true, type: "integer", min: 0, max: 1000 }]}
+                  >
+                    <InputNumber min={0} max={1000} precision={0} />
+                  </Form.Item>
+                  <Form.Item
+                    label="偏置（GiB）"
+                    name="space_reserve_gib"
+                    rules={[{ required: true, type: "number", min: 0, max: 1024 }]}
+                  >
+                    <InputNumber min={0} max={1024} />
+                  </Form.Item>
+                  {selected && (
+                    <>
+                      <Typography.Text type="secondary">
+                        暂存目录规则（作业编号提交后产生）：{selected.staging_template}
+                      </Typography.Text>
+                      <Typography.Text type="secondary">
+                        挂载核对时刻：{formatDateTime(selected.checked_at)}
+                      </Typography.Text>
+                    </>
+                  )}
+                </Flex>
+              ),
+            },
+          ]}
+        />
         {submit.error && <DiagnosticCard failure={toFailureView(submit.error)} />}
         <Button type="primary" htmlType="submit" disabled={!!reason} loading={submit.isPending}>
           进行转换
@@ -173,7 +198,7 @@ function ReadyConversionForm(
         <Typography.Paragraph>{confirmation}。</Typography.Paragraph>
         <SelectedDestination selected={selected} />
       </Modal>
-    </>
+    </Flex>
   );
 }
 
@@ -231,42 +256,34 @@ function DestinationFields({
   return (
     <>
       <Form.Item label="输出存储根" required>
-        <Select
-          aria-label="输出存储根"
-          value={outputRoot}
-          onChange={onChange}
-          options={destinations.data?.items.map((item) => ({
-            value: item.name,
-            label: `${item.name} · ${item.path}${!item.writable ? "（只读）" : ""}${!item.online ? `（离线：${item.reason ?? "未知"}）` : ""}`,
-            disabled: !item.online || !item.writable,
-          }))}
-        />
+        <Flex gap="small" wrap="wrap" align="center">
+          <Select
+            aria-label="输出存储根"
+            className="workflow-destination-select"
+            value={outputRoot}
+            onChange={onChange}
+            options={destinations.data?.items.map((item) => ({
+              value: item.name,
+              label: `${item.name} · ${item.path}${!item.writable ? "（只读）" : ""}${!item.online ? `（离线：${item.reason ?? "未知"}）` : ""}`,
+              disabled: !item.online || !item.writable,
+            }))}
+          />
+          <Button
+            onClick={() => {
+              void destinations.refetch();
+            }}
+            loading={destinations.isFetching}
+          >
+            重新检查挂载
+          </Button>
+        </Flex>
       </Form.Item>
-      <Button
-        onClick={() => {
-          void destinations.refetch();
-        }}
-        loading={destinations.isFetching}
-      >
-        重新检查挂载
-      </Button>
       {destinations.error && <DiagnosticCard failure={toFailureView(destinations.error)} />}
       {selected && (
-        <>
-          <Typography.Paragraph>
-            预计入库位置，重名或入库确认时可能调整，未预留：{selected.expected_output_path}
-          </Typography.Paragraph>
-          <Typography.Paragraph>
-            暂存目录规则，作业编号提交后产生：{selected.staging_template}
-          </Typography.Paragraph>
-          <Typography.Paragraph>
-            挂载核对时刻：{new Date(selected.checked_at).toLocaleString()}
-          </Typography.Paragraph>
-        </>
+        <Typography.Paragraph type="secondary">
+          预计入库位置（未预留，以实际入库为准）：{selected.expected_output_path}
+        </Typography.Paragraph>
       )}
-      <Typography.Paragraph>
-        挂载已核对，容量/实际访问在执行前检查。正式入库位置以实际入库结果/导航入口为准。
-      </Typography.Paragraph>
     </>
   );
 }

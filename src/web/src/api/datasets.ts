@@ -1,8 +1,7 @@
 // 数据集 HTTP 边界（M1-04）：复用生成类型、账号客户端与有界请求，不访问数据路径。
 import type { components, operations } from "./schema";
 import type { AccountCall } from "./accounts";
-import { boundedRequest } from "./_request";
-import { toFailureView } from "./problems";
+import { requestData } from "./_request";
 
 export type DatasetList = components["schemas"]["DatasetListResponse"];
 export type DatasetTrees = components["schemas"]["DatasetTreesResponse"];
@@ -29,13 +28,12 @@ export const DATASET_GC_TIME_MS = 5 * 60 * 1000;
  * @timeSemantics 最多 DATASET_REQUEST_TIMEOUT_MS；索引时刻来自服务端，不自动重试。
  */
 export function listDatasets(input: AccountCall<DatasetQuery>): Promise<DatasetList> {
-  return boundedRequest(input.signal, DATASET_REQUEST_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.GET("/api/datasets", {
+  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/datasets", {
       params: { query: input.payload },
       signal,
-    });
-    return required(result.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -47,18 +45,12 @@ export function listDatasets(input: AccountCall<DatasetQuery>): Promise<DatasetL
  * @timeSemantics 最多 DATASET_REQUEST_TIMEOUT_MS，无轮询或重试。
  */
 export function getDatasetTrees(input: AccountCall<DatasetQuery>): Promise<DatasetTrees> {
-  return boundedRequest(input.signal, DATASET_REQUEST_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.GET("/api/datasets/trees", {
+  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/datasets/trees", {
       params: { query: input.payload },
       signal,
-    });
-    return required(result.data);
-  });
-}
-
-function required<T>(value: T | undefined): T {
-  if (value == null) throw new Error("请求失败", { cause: toFailureView(null) });
-  return value;
+    }),
+  );
 }
 
 /**
@@ -70,10 +62,9 @@ function required<T>(value: T | undefined): T {
  * @timeSemantics 候选是最近索引快照，单次最多 60 秒。
  */
 export function getDatasetFilters(input: AccountCall): Promise<DatasetFilters> {
-  return boundedRequest(input.signal, DATASET_REQUEST_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.GET("/api/datasets/filters", { signal });
-    return required(result.data);
-  });
+  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/datasets/filters", { signal }),
+  );
 }
 
 /**
@@ -85,13 +76,12 @@ export function getDatasetFilters(input: AccountCall): Promise<DatasetFilters> {
  * @timeSemantics 服务端 observed_at 与 indexed_at 分开展示；请求最多 60 秒，无重试。
  */
 export function getDatasetDetail(input: AccountCall<string>): Promise<DatasetDetail> {
-  return boundedRequest(input.signal, DATASET_REQUEST_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.GET("/api/datasets/detail", {
+  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/datasets/detail", {
       params: { query: { entry_path: input.payload } },
       signal,
-    });
-    return required(result.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -103,10 +93,9 @@ export function getDatasetDetail(input: AccountCall<string>): Promise<DatasetDet
  * @timeSemantics 最多 60 秒，状态属于最近扫描，不是浏览时的实时磁盘探测。
  */
 export function getDatasetPanel(input: AccountCall): Promise<DatasetPanel> {
-  return boundedRequest(input.signal, DATASET_REQUEST_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.GET("/api/datasets/panel", { signal });
-    return required(result.data);
-  });
+  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/datasets/panel", { signal }),
+  );
 }
 
 /**
@@ -120,13 +109,12 @@ export function getDatasetPanel(input: AccountCall): Promise<DatasetPanel> {
 export function rescanAllDatasets(
   input: AccountCall,
 ): Promise<components["schemas"]["JobResponse"]> {
-  return boundedRequest(input.signal, DATASET_REQUEST_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.POST("/api/jobs", {
+  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/jobs", {
       body: { type_name: "dataset_rescan", parameters: { dataset_id: null } },
       signal,
-    });
-    return required(result.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -140,13 +128,12 @@ export function rescanAllDatasets(
 export function rescanDataset(
   input: AccountCall<string>,
 ): Promise<components["schemas"]["JobResponse"]> {
-  return boundedRequest(input.signal, DATASET_REQUEST_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.POST("/api/datasets/{dataset_id}/rescan", {
+  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/datasets/{dataset_id}/rescan", {
       params: { path: { dataset_id: input.payload } },
       signal,
-    });
-    return required(result.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -160,13 +147,12 @@ export function rescanDataset(
 export function sizeDataset(
   input: AccountCall<string>,
 ): Promise<components["schemas"]["JobResponse"]> {
-  return boundedRequest(input.signal, DATASET_REQUEST_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.POST("/api/datasets/sizing", {
+  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/datasets/sizing", {
       body: { dataset_id: input.payload },
       signal,
-    });
-    return required(result.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -178,10 +164,10 @@ export function sizeDataset(
  * @timeSemantics 最多 DATASET_REQUEST_TIMEOUT_MS，无重试。
  */
 export async function getDatasetLayout(input: AccountCall): Promise<DatasetLayout> {
-  return boundedRequest(input.signal, DATASET_REQUEST_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.GET("/api/datasets/layout", { signal });
-    return required(result.data).layout;
-  });
+  const data = await requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/datasets/layout", { signal }),
+  );
+  return data.layout;
 }
 
 /**
@@ -193,11 +179,11 @@ export async function getDatasetLayout(input: AccountCall): Promise<DatasetLayou
  * @timeSemantics 最多 DATASET_REQUEST_TIMEOUT_MS，不重试；多次保存以最后一次到达服务端的为准。
  */
 export async function setDatasetLayout(input: AccountCall<DatasetLayout>): Promise<DatasetLayout> {
-  return boundedRequest(input.signal, DATASET_REQUEST_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.PUT("/api/datasets/layout", {
+  const data = await requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.PUT("/api/datasets/layout", {
       body: { layout: input.payload },
       signal,
-    });
-    return required(result.data).layout;
-  });
+    }),
+  );
+  return data.layout;
 }

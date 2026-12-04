@@ -1,6 +1,15 @@
 // 清洗事实表：使用报告中的稳定下标，不将最终产物编号当作请求身份。
-import type { ReactElement } from "react";
-import { Collapse, Space, Switch, Table, Tag, Tooltip, Typography } from "antd";
+import { useMemo, type ReactElement } from "react";
+import {
+  Collapse,
+  Space,
+  Switch,
+  Table,
+  Tag,
+  Tooltip,
+  Typography,
+  type TablePaginationConfig,
+} from "antd";
 import type {
   CleaningReport,
   EpisodeIssue,
@@ -25,7 +34,25 @@ interface FileTableProps {
  * @sideEffects 用户切换调用选择回调，不发请求、不持久化。
  * @timeSemantics 同步展示；对齐时间差单位为毫秒，空统计保持未知。
  */
+/** 大表默认客户端分页配置；单页时不渲染分页器，兼顾百文件大报告与小样本紧凑展示。 */
+const REPORT_TABLE_PAGINATION: TablePaginationConfig = {
+  defaultPageSize: 50,
+  showSizeChanger: true,
+  pageSizeOptions: [20, 50, 100, 200],
+  hideOnSinglePage: true,
+};
+
 export function FileTable(props: FileTableProps): ReactElement {
+  // 预建 file_index -> EpisodeReport[] 索引，避免文件表格每个单元格渲染做 O(F×E) 线性过滤。
+  const episodesByFile = useMemo(() => {
+    const grouped = new Map<number, EpisodeReport[]>();
+    for (const episode of props.report.episodes) {
+      const bucket = grouped.get(episode.file_index);
+      if (bucket) bucket.push(episode);
+      else grouped.set(episode.file_index, [episode]);
+    }
+    return grouped;
+  }, [props.report.episodes]);
   if (
     props.report.source_format === "agibot_native" ||
     props.report.source_format === "pika_native"
@@ -36,7 +63,7 @@ export function FileTable(props: FileTableProps): ReactElement {
     <Table<FileReport>
       rowKey="file_index"
       dataSource={props.report.files}
-      pagination={false}
+      pagination={REPORT_TABLE_PAGINATION}
       scroll={{ x: "max-content" }}
       expandable={{ expandedRowRender: (file) => <FileDetails file={file} g2={g2} /> }}
       columns={[
@@ -68,9 +95,7 @@ export function FileTable(props: FileTableProps): ReactElement {
         },
         {
           title: "episode 数",
-          render: (_, file) =>
-            props.report.episodes.filter((episode) => episode.file_index === file.file_index)
-              .length,
+          render: (_, file) => episodesByFile.get(file.file_index)?.length ?? 0,
         },
         ...(!g2
           ? [
@@ -95,12 +120,15 @@ export function FileTable(props: FileTableProps): ReactElement {
 // 原生格式一集就是一个文件；以文件为主表，体检失败而没有段记录的集也必须可见。
 function NativeEpisodeTable(props: FileTableProps): ReactElement {
   const pika = props.report.source_format === "pika_native";
-  const episodes = new Map(props.report.episodes.map((episode) => [episode.file_index, episode]));
+  const episodesByFile = useMemo(
+    () => new Map(props.report.episodes.map((episode) => [episode.file_index, episode])),
+    [props.report.episodes],
+  );
   return (
     <Table<FileReport>
       rowKey="file_index"
       dataSource={props.report.files}
-      pagination={false}
+      pagination={REPORT_TABLE_PAGINATION}
       scroll={{ x: "max-content" }}
       columns={[
         { title: "episode ID", dataIndex: "episode_id" },
@@ -135,7 +163,7 @@ function NativeEpisodeTable(props: FileTableProps): ReactElement {
                 title: "数值问题",
                 render: (_: unknown, file: FileReport) => (
                   <Space wrap>
-                    {episodes.get(file.file_index)?.issues.map((issue, index) => (
+                    {episodesByFile.get(file.file_index)?.issues.map((issue, index) => (
                       <Tooltip key={index} title={issue.message}>
                         <Tag color={issue.severity === "severe" ? "red" : "orange"}>
                           {issue.severity === "severe" ? "严重" : "提示"} · {issue.check}
@@ -274,15 +302,23 @@ interface EpisodeTableProps extends FileTableProps {
  */
 export function EpisodeTable(props: EpisodeTableProps): ReactElement {
   const g2 = props.report.source_format === "agibot_lerobot21";
-  const files = new Map(props.report.files.map((file) => [file.file_index, file]));
+  const files = useMemo(
+    () => new Map(props.report.files.map((file) => [file.file_index, file])),
+    [props.report.files],
+  );
+  const filteredEpisodes = useMemo(
+    () =>
+      props.report.episodes.filter(
+        (episode) =>
+          !props.onlyIssues || episode.issues.length > 0 || episode.fatal_issues.length > 0,
+      ),
+    [props.report.episodes, props.onlyIssues],
+  );
   return (
     <Table<EpisodeReport>
       rowKey={(episode) => episodeKey(episode)}
-      dataSource={props.report.episodes.filter(
-        (episode) =>
-          !props.onlyIssues || episode.issues.length > 0 || episode.fatal_issues.length > 0,
-      )}
-      pagination={false}
+      dataSource={filteredEpisodes}
+      pagination={REPORT_TABLE_PAGINATION}
       scroll={{ x: "max-content" }}
       rowClassName={(episode) =>
         props.excludedFiles.has(episode.file_index) ? "cleaning-excluded-file" : ""

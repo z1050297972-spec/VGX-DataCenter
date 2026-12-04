@@ -1,9 +1,8 @@
 // 清洗预览 HTTP 边界：类型与路径均取 OpenAPI，复用账号客户端和作业超时。
 import type { AccountCall } from "./accounts";
 import type { components, operations } from "./schema";
-import { boundedRequest } from "./_request";
+import { requestData } from "./_request";
 import { JOB_REQUEST_TIMEOUT_MS, type Job } from "./jobs";
-import { toFailureView } from "./problems";
 
 /** 预览参数、响应及报告嵌套结构均引用生成类型，不另写字段。 */
 export type CleaningPreviewInput = components["schemas"]["CleaningPreviewParameters"];
@@ -32,15 +31,13 @@ export interface CleaningPreviewSubmission {
  * @timeSemantics 请求最多 JOB_REQUEST_TIMEOUT_MS 毫秒；不等待预览完成、不重试。
  */
 export function submitCleaningPreview(input: AccountCall<CleaningPreviewSubmission>): Promise<Job> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.POST("/api/jobs/cleaning-preview/{tool_name}", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/jobs/cleaning-preview/{tool_name}", {
       params: { path: { tool_name: input.payload.tool } },
       body: input.payload.parameters,
       signal,
-    });
-    if (!response.data) throw new Error("请求失败", { cause: toFailureView(null) });
-    return response.data;
-  });
+    }),
+  );
 }
 
 /**
@@ -51,17 +48,16 @@ export function submitCleaningPreview(input: AccountCall<CleaningPreviewSubmissi
  * @sideEffects GET /api/cleaning-previews/{job_id}；不写选择状态。
  * @timeSemantics 请求最多 JOB_REQUEST_TIMEOUT_MS 毫秒，不轮询、不重试。
  */
-export function getCleaningPreview(input: AccountCall<string>): Promise<CleaningPreview> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.GET("/api/cleaning-previews/{job_id}", {
+export async function getCleaningPreview(input: AccountCall<string>): Promise<CleaningPreview> {
+  const data = await requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/cleaning-previews/{job_id}", {
       params: { path: { job_id: input.payload } },
       signal,
-    });
-    if (!response.data) throw new Error("请求失败", { cause: toFailureView(null) });
-    // openapi-fetch 的 Readable 会把生成的 limits 二元组展开成 number[]；传输不改变 JSON。
-    // 仅在响应边界恢复生成契约；依赖保留元组推导后可删除此断言，不放宽页面类型。
-    return response.data as CleaningPreview;
-  });
+    }),
+  );
+  // openapi-fetch 的 Readable 会把生成的 limits 二元组展开成 number[]；传输不改变 JSON。
+  // 仅在响应边界恢复生成契约；依赖保留元组推导后可删除此断言，不放宽页面类型。
+  return data as CleaningPreview;
 }
 
 /** 预计位置扩展存储根摘要，所有路径由后端生成。 */
@@ -78,12 +74,10 @@ export type ConversionDestinations = components["schemas"]["ConversionDestinatio
 export function getConversionDestinations(
   input: AccountCall<string>,
 ): Promise<ConversionDestinations> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.GET("/api/cleaning-previews/{job_id}/destinations", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/cleaning-previews/{job_id}/destinations", {
       params: { path: { job_id: input.payload } },
       signal,
-    });
-    if (!response.data) throw new Error("请求失败", { cause: toFailureView(null) });
-    return response.data;
-  });
+    }),
+  );
 }

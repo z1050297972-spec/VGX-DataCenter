@@ -8,8 +8,7 @@ from typing import Any
 
 import pytest
 
-from rdp.jobs.conversion._check_child import check
-from rdp.jobs.conversion.check import check_output
+from rdp.jobs.conversion.check import check, check_output
 from rdp.jobs.conversion.check_models import FeatureInfo
 
 

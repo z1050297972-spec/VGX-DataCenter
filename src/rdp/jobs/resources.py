@@ -19,7 +19,6 @@ from rdp.infra.diagnostics import (
     DIAGNOSTIC_SAMPLE_LIMIT,
     ConflictError,
     DefectError,
-    Diagnostic,
     DiagnosticCategory,
     DiagnosticLevel,
 )
@@ -35,7 +34,6 @@ from rdp.jobs.scheduling_types import (
     ResourceClaim,
     ResourceDisplay,
     SchedulingSettings,
-    TypeCapacity,
 )
 from rdp.jobs.types import JobRecord, JobState, WaitReason
 
@@ -140,8 +138,6 @@ class ResourcePool:
         Time Semantics:
             先停止本作业外部进程并回收输出线程，再归还；锁预算 RESOURCE_POOL_LOCK_TIMEOUT_S 秒。
         """
-        if not isinstance(cast(object, claim), ResourceClaim):
-            raise DefectError()
         with self._guard():
             if self._claims.get(claim.job_id) is not claim:
                 raise DefectError()
@@ -312,11 +308,7 @@ def save_gpu_checks(session: Session, instance_id: str, checks: tuple[GpuCheck, 
     previous = -1
     rows: list[WorkerGpuCheckRow] = []
     for check in checks:
-        if (
-            not isinstance(cast(object, check), GpuCheck)
-            or type(check.gpu_index) is not int
-            or not previous < check.gpu_index <= MAX_GPU_INDEX
-        ):
+        if type(check.gpu_index) is not int or not previous < check.gpu_index <= MAX_GPU_INDEX:
             raise DefectError()
         if (
             type(check.available) is not bool
@@ -325,8 +317,7 @@ def save_gpu_checks(session: Session, instance_id: str, checks: tuple[GpuCheck, 
         ):
             raise DefectError()
         if check.available == bool(check.diagnostics) or any(
-            not isinstance(cast(object, item), Diagnostic)
-            or item.level is not DiagnosticLevel.ERROR
+            item.level is not DiagnosticLevel.ERROR
             or item.category is not DiagnosticCategory.EXTERNAL
             for item in check.diagnostics
         ):
@@ -349,15 +340,11 @@ def save_gpu_checks(session: Session, instance_id: str, checks: tuple[GpuCheck, 
 
 def _validate_pool_settings(settings: SchedulingSettings, available: tuple[int, ...]) -> None:
     """复用配置层范围和去重规则，只补不可变快照、类型声明及启动可用卡子集约束。"""
-    if not isinstance(cast(object, settings), SchedulingSettings):
-        raise DefectError()
     if (
         type(settings.gpus) is not tuple
         or type(settings.types) is not tuple
         or type(available) is not tuple
     ):
-        raise DefectError()
-    if any(not isinstance(cast(object, item), TypeCapacity) for item in settings.types):
         raise DefectError()
     names = [item.type_name for item in settings.types]
     if len(set(names)) != len(names) or names != sorted(names):
@@ -389,14 +376,7 @@ def _validate_pool_settings(settings: SchedulingSettings, available: tuple[int, 
 
 def _validate_display(current: JobRecord, display: ResourceDisplay) -> None:
     """先判生命周期，再验字段组合，旧副本不得把终态重新标为占用。"""
-    if (
-        not isinstance(cast(object, display), ResourceDisplay)
-        or type(display.holds_navigation_lock) is not bool
-    ):
-        raise DefectError()
-    if display.wait_reason is not None and not isinstance(
-        cast(object, display.wait_reason), WaitReason
-    ):
+    if type(display.holds_navigation_lock) is not bool:
         raise DefectError()
     if current.state not in {JobState.QUEUED, JobState.RUNNING, JobState.CANCELLING}:
         raise ConflictError(

@@ -29,11 +29,10 @@ class Selection:
 def select(preview: CleaningPreview, options: ConversionOptions) -> Selection:
     """统一校验最终选择并换算编号；HTTP 与执行器都使用这条规则。"""
     report = preview.report
-    if report.source_format in ("agibot_native", "pika_native") and options.excluded_episodes:
-        source_label = "Pika" if report.source_format == "pika_native" else "AgiBot"
+    if report.source_format == "agibot_native" and options.excluded_episodes:
         raise JobInputError(
             invalid_field(
-                "excluded_episodes", f"{source_label} 数据按集剔除，请使用 excluded_files"
+                "excluded_episodes", "AgiBot 数据按集剔除，请使用 excluded_files"
             ).diagnostics
         )
     files = {item.file_index: item for item in report.files}

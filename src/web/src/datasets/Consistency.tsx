@@ -1,6 +1,6 @@
 // 共用一致性面板（11 Q14、M1-04）；直接展示后端合并结果，不把样例数当问题总数。
 import type { ReactElement } from "react";
-import { Button, Card, Flex, Typography } from "antd";
+import { Alert, Button, Card, Flex, Typography } from "antd";
 import { rescanAllDatasets, type DatasetPanel } from "../api/datasets";
 import { DiagnosticCard, DiagnosticEntries } from "../DiagnosticCard";
 import { formatDateTime } from "../time";
@@ -35,6 +35,22 @@ export function ConsistencyPanel(props: {
     (_payload, signal) => rescanAllDatasets({ client, payload: undefined, signal }),
     { cardTitle: "排查" },
   );
+  const activeFindings = props.data.findings.filter((item) => item.diagnostics.total > 0);
+  const groups = Object.entries(GROUP_LABELS)
+    .map(([group, label]) => ({
+      group,
+      label,
+      severities: Object.entries(SEVERITY_LABELS)
+        .map(([severity, title]) => ({
+          severity,
+          title,
+          items: activeFindings.filter(
+            (item) => item.group === group && item.severity === severity,
+          ),
+        }))
+        .filter((entry) => entry.items.length > 0),
+    }))
+    .filter((entry) => entry.severities.length > 0);
   return (
     <section aria-label="一致性面板">
       <Flex justify="space-between" align="center" wrap gap="small">
@@ -57,14 +73,21 @@ export function ConsistencyPanel(props: {
       </Flex>
       {rescan.error && <DiagnosticCard failure={toFailureView(rescan.error)} />}
       <ManualCheckHelp />
-      {Object.entries(GROUP_LABELS).map(([group, label]) => (
-        <section key={group}>
-          <Typography.Title level={3}>{label}</Typography.Title>
-          {Object.entries(SEVERITY_LABELS).map(([severity, title]) => (
-            <Card key={severity} title={title}>
-              {props.data.findings
-                .filter((item) => item.group === group && item.severity === severity)
-                .map((item) => (
+      {groups.length === 0 ? (
+        <Alert
+          type="success"
+          showIcon
+          className="browser-consistency-ok"
+          title="未发现一致性问题"
+          description="最近一次排查未检测到导航层、视图、磁盘或存储异常。"
+        />
+      ) : (
+        groups.map(({ group, label, severities }) => (
+          <section key={group}>
+            <Typography.Title level={3}>{label}</Typography.Title>
+            {severities.map(({ severity, title, items }) => (
+              <Card key={severity} title={title}>
+                {items.map((item) => (
                   <section key={`${item.diagnostics.source}:${item.diagnostics.rule}`}>
                     <p>
                       {item.diagnostics.rule} · 共 {item.diagnostics.total} 条（展示{" "}
@@ -73,10 +96,11 @@ export function ConsistencyPanel(props: {
                     <DiagnosticEntries diagnostics={item.diagnostics.samples} />
                   </section>
                 ))}
-            </Card>
-          ))}
-        </section>
-      ))}
+              </Card>
+            ))}
+          </section>
+        ))
+      )}
     </section>
   );
 }

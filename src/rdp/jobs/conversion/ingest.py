@@ -14,15 +14,20 @@ from typing import cast
 from rdp.accounts.types import Role
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError
+from rdp.jobs._staged_ingest import (
+    atomic_bytes,
+    atomic_json,
+    check_root,
+    move_marker_path,
+    rollback_move,
+    staging_access,
+    staging_guard,
+)
 from rdp.jobs.conversion import _ingest_build, _ingest_read
 from rdp.jobs.conversion._output_storage import staging_job_id
 from rdp.jobs.conversion.check_models import CheckReport, IngestCheckResult
 from rdp.jobs.conversion.ingest_models import APPLY_TYPE, CHECK_TYPE, ConversionIngestParameters
 from rdp.jobs.datasets.types import JsonObject
-from rdp.jobs.downloads._ingest_access import access, check_root
-from rdp.jobs.downloads._ingest_receipt import atomic_bytes, atomic_json
-from rdp.jobs.downloads.coordination import download_guard
-from rdp.jobs.downloads.ingest import _rollback_move  # pyright: ignore[reportPrivateUsage] # 理由：复用M2已提交判定与回滚失败保留记录的恢复语义。
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite._ingest_creation import with_ingest_date
 from rdp.jobs.navwrite.errors import nav_input_error
@@ -44,7 +49,7 @@ def _execute_check(deps: NavWriteDependencies | None, context: ExecutionContext)
     if deps is None or not isinstance(context.parameters, ConversionIngestParameters):
         raise DefectError()
     parameters = context.parameters
-    with download_guard(deps.paths.root, context):
+    with staging_guard(deps.paths.root, context):
         value = _ingest_read.conversion(deps, parameters.conversion_job_id)
         if value.record.type_name == "agibot_g2_task":
             raise nav_input_error("CONVERSION_INGEST", "使用该任务自身冻结的入库检查")
@@ -112,7 +117,7 @@ def _execute_apply(deps: NavWriteDependencies | None, context: ExecutionContext)
     """在暂存锁内复核已确认预览，以M2持久移动记录覆盖整个导航事务。"""
     if deps is None or not isinstance(context.parameters, NavApplyParameters):
         raise DefectError()
-    with download_guard(deps.paths.root, context):
+    with staging_guard(deps.paths.root, context):
         identifier = context.parameters.preview_job_id
         preview = read_preview(deps.paths, identifier)
         with session_scope(deps.rescan.engine, read_only=True) as session:
@@ -249,14 +254,13 @@ def _apply_plan(
     expected_stage = _ingest_read.staging_relative(value)
     if move["storage_root"] != value.root.name or stage != expected_stage:
         raise nav_input_error("CONVERSION_INGEST", "预览位置与转换实际存储根不一致，请重新预览")
-    facts = access("probe", value.root, stage, target, deps.paths.root)
+    facts = staging_access("probe", value.root, stage, target, deps.paths.root)
     if facts["target_exists"] or (facts["dev"], facts["ino"]) != (move["dev"], move["ino"]):
         raise nav_input_error("CONVERSION_INGEST", "目标已占用或暂存目录被替换，请重新预览")
-    marker = deps.paths.root / "download-ingest-moves" / f"{context.job_id}.json"
+    marker = move_marker_path(deps.paths, context.job_id)
     atomic_json(marker, json.dumps(move))
     try:
-        if not _ingest_read.move_pika(value, target, move):
-            access("move", value.root, stage, target, marker)
+        staging_access("move", value.root, stage, target, marker)
         identifier = context.parameters.preview_job_id
         finalized = with_ingest_date(preview, context.clock.now())
         atomic_bytes(
@@ -265,7 +269,7 @@ def _apply_plan(
         )
         run_write_plan(context, deps, identifier)
     except BaseException:
-        _rollback_move(deps, context.job_id, (value.root, stage, target), marker)
+        rollback_move(deps, context.job_id, (value.root, stage, target), marker)
         raise
     marker.unlink()
     _cleanup_intermediate(deps, value)

@@ -5,7 +5,7 @@
 """
 
 from datetime import datetime
-from typing import Annotated, cast
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -189,10 +189,7 @@ def account_response(account: AccountView) -> AccountResponse:
         同步转换，保留微秒，不读取时钟。
     """
     try:
-        if (
-            not isinstance(cast(object, account), AccountView)
-            or type(account.must_change_password) is not bool
-        ):
+        if type(account.must_change_password) is not bool:
             raise DefectError()
         created, updated = ensure_utc(account.created_at), ensure_utc(account.updated_at)
         if updated < created:

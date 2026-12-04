@@ -24,17 +24,16 @@ from rdp.infra.diagnostics import (
 )
 from rdp.infra.storage import OFFLINE_REASON_LABELS, StorageAccessChecker, StorageRootStatus
 from rdp.infra.timeutil import ensure_utc
-from rdp.jobs.datasets._info_compare import compare
-from rdp.jobs.datasets._panel_issue import difference
+from rdp.jobs.datasets._issues import difference
 from rdp.jobs.datasets._readonly import open_file, scan_directory
-from rdp.jobs.datasets._references import references
 from rdp.jobs.datasets._storage_paths import (
     MAX_SYMLINKS,
     PathObservation,
     inspect_path,
     locate_path,
+    references,
 )
-from rdp.jobs.datasets.panel import aggregate_findings
+from rdp.jobs.datasets.panel import aggregate_findings, compare_source_info
 from rdp.jobs.datasets.scan_types import (
     LinkCheck,
     LinkStatus,
@@ -169,7 +168,7 @@ def _source_findings(
                     and observed.meta_checked_at is not None
                 ):
                     findings.extend(
-                        compare(
+                        compare_source_info(
                             entry,
                             observed,
                             robot_model=information.get("robot_model"),

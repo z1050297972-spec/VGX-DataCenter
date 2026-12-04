@@ -1,7 +1,6 @@
 // 导航层恢复失败标记的 HTTP 契约（M1-07）；类型来自 OpenAPI 生成文件，编号保持十进制文本。
-import { boundedRequest } from "./_request";
+import { requestData } from "./_request";
 import { JOB_REQUEST_TIMEOUT_MS } from "./jobs";
-import { toFailureView } from "./problems";
 import type { AccountCall } from "./accounts";
 import type { components } from "./schema";
 
@@ -21,10 +20,9 @@ export type AcknowledgeResult = components["schemas"]["AcknowledgeResponse"];
  * @timeSemantics 上限 JOB_REQUEST_TIMEOUT_MS，无重试；布局约每秒轮询。
  */
 export function getRecoveryBlock(_input: AccountCall): Promise<RecoveryBlock> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.GET("/api/navigation/recovery-block", { signal });
-    return required(response.data);
-  });
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.GET("/api/navigation/recovery-block", { signal }),
+  );
 }
 
 /**
@@ -36,16 +34,7 @@ export function getRecoveryBlock(_input: AccountCall): Promise<RecoveryBlock> {
  * @timeSemantics 上限 JOB_REQUEST_TIMEOUT_MS，不重试不确定的写请求。
  */
 export function acknowledgeRecoveryBlock(_input: AccountCall): Promise<AcknowledgeResult> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.POST("/api/navigation/recovery-block/acknowledge", {
-      signal,
-    });
-    return required(response.data);
-  });
-}
-
-function required<T>(data: T | undefined): T {
-  if (data === undefined || data === null)
-    throw new Error("请求失败", { cause: toFailureView(null) });
-  return data;
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.POST("/api/navigation/recovery-block/acknowledge", { signal }),
+  );
 }

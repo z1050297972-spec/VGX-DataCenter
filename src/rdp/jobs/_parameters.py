@@ -1,7 +1,6 @@
 """提交与每日登记共用的参数校验（领域内部）；只验证有界JSON及当前模型，不执行作业或访问数据库。"""
 
 import json
-from typing import cast
 
 from pydantic import ValidationError
 
@@ -29,8 +28,6 @@ def validate(
     if definition is None:
         raise JobInputError(invalid_field("type_name", "已登记的作业类型").diagnostics)
     try:
-        if not isinstance(cast(object, parameters), dict):
-            raise ValueError("参数不是JSON对象")
         _check_size(parameters)
         checked = definition.parameters_model.model_validate(parameters).model_dump(mode="json")
         _check_size(checked)

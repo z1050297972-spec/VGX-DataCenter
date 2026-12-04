@@ -37,7 +37,7 @@ def test_active_declarations() -> None:
         assert row.metadata is metadata
         assert row.__table__ is metadata.tables[row.__tablename__]
     config = migration_config()
-    assert ScriptDirectory.from_config(config).get_current_head() == "0022_cleaning_previews"
+    assert ScriptDirectory.from_config(config).get_current_head() == "0023_query_indexes"
     directory = config.get_main_option("script_location")
     assert directory is not None
     assert {item.revision for item in ScriptDirectory.from_config(config).walk_revisions()} == {
@@ -63,6 +63,7 @@ def test_active_declarations() -> None:
         "0020_dataset_collection",
         "0021_dataset_lineage",
         "0022_cleaning_previews",
+        "0023_query_indexes",
     }
 
 
@@ -72,7 +73,7 @@ def test_schema_v4(tmp_path: Path) -> None:
     paths = state_paths(PlatformConfig(state_dir=tmp_path / "state"), ())
     initialize_state(paths)
     result = migrate(paths, now=datetime(2026, 10, 26, tzinfo=UTC))
-    assert result.current_revision == "0022_cleaning_previews"
+    assert result.current_revision == "0023_query_indexes"
     engine = create_database_engine(paths.database)
     try:
         with engine.connect() as connection:
@@ -86,7 +87,8 @@ def test_schema_v4(tmp_path: Path) -> None:
             assert inspector.get_foreign_keys("jobs") == []
             assert inspector.get_foreign_keys("operation_logs") == []
             assert {tuple(index["column_names"]) for index in inspector.get_indexes("jobs")} == {
-                ("state", "job_id")
+                ("state", "job_id"),
+                ("type_name", "job_id"),
             }
     finally:
         engine.dispose()

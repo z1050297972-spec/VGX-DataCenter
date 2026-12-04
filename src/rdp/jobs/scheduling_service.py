@@ -1,13 +1,11 @@
 """调度页只读服务（领域层，09）；只查询数据库与入口注入的静态配置，不访问 worker 资源池。"""
 
 from datetime import datetime, timedelta
-from typing import cast
 
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from rdp.accounts.service import authorize_job_actor
 from rdp.infra.db.connection import session_scope
 from rdp.infra.db.validation import invalid_field
 from rdp.infra.diagnostics import (
@@ -18,9 +16,10 @@ from rdp.infra.diagnostics import (
     DiagnosticLevel,
 )
 from rdp.jobs import _audit, _storage
+from rdp.jobs.errors import JobNotFoundError
 from rdp.jobs.models import JobRow, WorkerHeartbeatRow
+from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.policy import SCHEDULE_LOOKAHEAD_DAYS
-from rdp.jobs.records import find_job
 from rdp.jobs.schedule_records import latest_submission, submission_dates
 from rdp.jobs.schedules import next_run_at
 from rdp.jobs.scheduling_models import WorkerGpuCheckRow
@@ -34,6 +33,8 @@ from rdp.jobs.scheduling_types import (
 )
 from rdp.jobs.service import JobRequest
 from rdp.jobs.types import JobState, WorkerHeartbeat
+
+_GPU_DIAGNOSTICS = TypeAdapter(tuple[Diagnostic, ...])
 
 
 class SchedulingService:
@@ -58,19 +59,13 @@ class SchedulingService:
         Time Semantics:
             启动时构造，配置变更重启生效；请求时刻由 snapshot 的 request 注入。
         """
-        if (
-            not isinstance(cast(object, engine), Engine)
-            or not engine.get_execution_options().get("rdp_managed")
-            or not isinstance(cast(object, catalog), SchedulingCatalog)
-        ):
-            raise DefectError()
         self.engine, self.catalog = engine, catalog
 
     def snapshot(self, request: JobRequest) -> SchedulingSnapshot:
         """读取同一数据库快照下的类型容量、GPU、写锁和每日计划。
 
         Args:
-            request: 任意账号身份、唯一 aware 请求时刻和审计来源；事务内重验会话及强制改密。
+            request: 已通过入口鉴权的账号身份、唯一 aware 请求时刻和审计来源。
 
         Returns:
             按类型键、卡号、规则名分别排序的快照，空登记/无卡/无历史分别为空集合或 None。
@@ -80,15 +75,13 @@ class SchedulingService:
             每日计划的用途说明取自当前登记规则，不依赖历史作业是否存在。
 
         Raises:
-            AuthenticationError: 会话过期、撤销、账号停用或删除。
-            PasswordChangeRequiredError: 账号需要先改密码。
             InputError: 数据库或存量去重/作业记录损坏。
             ConflictError: 只读快照锁竞争。
             ExternalError: 数据库查询或清理 I/O 失败，不伪装空闲资源。
             DefectError: 多个有效持锁者、同卡多个活跃占用、非法时钟或查询映射错误。
 
         Side Effects:
-            无；只读作业、心跳及定时表，身份重验沿用 authorize_job_actor。
+            无；只读作业、心跳及定时表，复用入口已认证身份免去二次查库。
             聚合不加载全部队列；每规则只读最近行和有界未来日期窗，不查看日志文件、GPU 或 worker 内存；从 worker_gpu_checks 读卡的核对结果，
             按 instance_id 与当前心跳关联，不把旧实例结果冒充新实例；未匹配为 UNKNOWN。
             配置已移除的 GPU 不列为可用卡；已移除类型不列入当前类型容量，历史仍可在作业列表查询。
@@ -100,7 +93,6 @@ class SchedulingService:
         _audit.validate_request(request)
         now = _storage.moment(request.now)
         with session_scope(self.engine, read_only=True) as session:
-            authorize_job_actor(session, request.identity, now=now)
             active = JobRow.state.in_((JobState.RUNNING.value, JobState.CANCELLING.value))
             counts = {
                 name: count
@@ -108,9 +100,12 @@ class SchedulingService:
                     select(JobRow.type_name, func.count()).where(active).group_by(JobRow.type_name)
                 )
             }
+            # 仅活跃态可能持有导航写锁；附带 active 条件命中 ix_jobs_state_id，避免扫描历史终态全表。
             holders = list(
                 session.scalars(
-                    select(JobRow.job_id).where(JobRow.holds_navigation_lock.is_(True)).limit(2)
+                    select(JobRow.job_id)
+                    .where(active, JobRow.holds_navigation_lock.is_(True))
+                    .limit(2)
                 )
             )
             if len(holders) > 1:
@@ -151,19 +146,51 @@ class SchedulingService:
             end = today + timedelta(days=SCHEDULE_LOOKAHEAD_DAYS)
         except (ValueError, OverflowError) as error:
             raise DefectError() from error
+        definitions = self.catalog.schedules.definitions()
+        submissions = [
+            (
+                definition,
+                latest_submission(session, definition.name),
+                submission_dates(session, definition.name, today, end),
+            )
+            for definition in definitions
+        ]
+        job_ids = {previous.job_id for _, previous, _ in submissions if previous is not None}
+        # 只投影轻量状态与结果列并一次批量取回，避免逐条解码整份参数、进度与诊断 JSON。
+        job_states: dict[int, tuple[JobState, JobOutcome | None]] = {}
+        if job_ids:
+            for job_id, raw_state, raw_outcome in session.execute(
+                select(JobRow.job_id, JobRow.state, JobRow.outcome).where(
+                    JobRow.job_id.in_(job_ids)
+                )
+            ):
+                try:
+                    state = JobState(raw_state)
+                    outcome = None if raw_outcome is None else JobOutcome(raw_outcome)
+                except (ValueError, TypeError):
+                    raise DefectError() from None
+                if (state is JobState.COMPLETED) != (outcome is not None):
+                    raise DefectError()
+                job_states[job_id] = (state, outcome)
         views: list[ScheduleView] = []
-        for definition in self.catalog.schedules.definitions():
-            previous = latest_submission(session, definition.name)
-            dates = submission_dates(session, definition.name, today, end)
-            record = None if previous is None else find_job(session, previous.job_id)
+        for definition, previous, dates in submissions:
+            if previous is not None and previous.job_id not in job_states:
+                raise JobNotFoundError(
+                    (
+                        _storage.diagnostic(
+                            previous.job_id, "作业记录不存在", DiagnosticCategory.INPUT
+                        ),
+                    )
+                )
+            state_pair = None if previous is None else job_states[previous.job_id]
             views.append(
                 ScheduleView(
                     definition.name,
                     definition.description,
                     next_run_at(definition, dates, now=now, zone=self.catalog.timezone),
                     previous,
-                    None if record is None else record.state,
-                    None if record is None or record.summary is None else record.summary.outcome,
+                    None if state_pair is None else state_pair[0],
+                    None if state_pair is None else state_pair[1],
                 )
             )
         return tuple(views)
@@ -192,7 +219,7 @@ class SchedulingService:
                 views.append(GpuUsage(index, owners.get(index), GpuAvailability.UNKNOWN, (), None))
                 continue
             try:
-                diagnostics = TypeAdapter(tuple[Diagnostic, ...]).validate_python(row.diagnostics)
+                diagnostics = _GPU_DIAGNOSTICS.validate_python(row.diagnostics)
             except ValidationError:
                 raise invalid_field("gpu_checks", "合法的核卡诊断") from None
             if (

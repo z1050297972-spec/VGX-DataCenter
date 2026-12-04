@@ -2,17 +2,15 @@ import "./storage.css";
 // 存储根只读页面（10、L3）：成员与管理员相同，不提供配置编辑或文件访问入口。
 import type { ReactElement } from "react";
 import { Breadcrumb, Button, Card, Flex, Table, Typography } from "antd";
-import type { StorageRoot } from "../api/storage";
+import { OFFLINE_REASON_LABELS, type StorageRoot } from "../api/storage";
 import { useStorageRoots } from "./queries";
-import schema from "../api/openapi.json";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
 import { formatDateTime } from "../time";
 import { NasGuide } from "./NasGuide";
 
-// 中文文案由后端唯一映射生成到OpenAPI，生成类型仍负责核对枚举覆盖完整。
-const offlineLabels: Record<NonNullable<StorageRoot["reason"]>, string> = schema.components.schemas
-  .StorageRootResponse.properties.reason["x-display-labels"];
+// 中文文案与后端唯一映射一致，生成类型负责核对枚举覆盖完整，测试与 openapi.json 对账。
+const offlineLabels: Record<NonNullable<StorageRoot["reason"]>, string> = OFFLINE_REASON_LABELS;
 
 /**
  * 展示登记根的许可、挂载状态与检查时间。

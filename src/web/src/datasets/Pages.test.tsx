@@ -1,10 +1,10 @@
 // M1-04 通过真实 Router、Query 和 HTTP 边界验证可见浏览行为。
 import { describe, it, expect } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { mountPage } from "../scheduling/pageTestSupport";
 import { completedJob } from "../jobs/testSupport";
 import { account } from "../accounts/testSupport";
-import { datasetFetch, taskEntry, formatEntry } from "./testSupport";
+import { datasetFetch, taskEntry, formatEntry, panel, detail } from "./testSupport";
 
 describe("数据集布局 A", () => {
   // 契约：一次性回填移除后，管理员工具栏也不再提供回填入口，其他管理操作保留。
@@ -137,21 +137,93 @@ describe("数据集布局 A", () => {
     }
   });
 
-  // 契约：面板分四组两级，完整计数独立于有界样例，样例沿用统一五段诊断。
-  it("一致性面板显示四组两级及聚合样例", async () => {
+  // 契约：列表去除与名称下方重复的型号标签列，大小列不附加冗余“· 统计值”后缀。
+  it("列表不重复展示型号标签列且大小无冗余后缀", async () => {
+    const page = mountPage("/datasets", datasetFetch());
+    try {
+      expect(await screen.findByText("共 2 个数据集")).toBeTruthy();
+      expect(screen.queryByRole("columnheader", { name: "型号标签" })).toBeNull();
+      expect(screen.getAllByText("2.05 KB").length).toBeGreaterThan(0);
+      expect(screen.queryByText(/· 统计值/)).toBeNull();
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：关键词 q 写入 URL 并同时筛列表与树，清空后归一化为 undefined，重置筛选一键清空全部条件。
+  it("关键词搜索与一键重置筛选联动 URL 及列表和树", async () => {
+    const requests: Request[] = [];
+    const page = mountPage("/datasets?offset=20", datasetFetch(requests));
+    try {
+      const searchInput = await screen.findByPlaceholderText("搜索名称、编号、路径、型号或任务…");
+      expect(screen.queryByRole("button", { name: "重置筛选" })).toBeNull();
+      fireEvent.change(searchInput, { target: { value: "libero" } });
+      fireEvent.keyDown(searchInput, { key: "Enter" });
+      await waitFor(() => {
+        expect(page.router.state.location.search).toMatchObject({ q: "libero" });
+        expect(page.router.state.location.search.offset).toBeUndefined();
+      });
+      expect(await screen.findByText("共 1 个数据集")).toBeTruthy();
+      expect(
+        requests.some(
+          (request) =>
+            new URL(request.url).pathname === "/api/datasets/trees" &&
+            new URL(request.url).searchParams.get("q") === "libero",
+        ),
+      ).toBe(true);
+      const reset = screen.getByRole("button", { name: "重置筛选" });
+      fireEvent.click(reset);
+      await waitFor(() => {
+        expect(page.router.state.location.search.q).toBeUndefined();
+      });
+      expect(await screen.findByText("共 2 个数据集")).toBeTruthy();
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：低频采集筛选默认收起在“更多筛选”内，点击展开。
+  it("采集筛选默认折叠在更多筛选按钮下，点击后展开", async () => {
+    const page = mountPage("/datasets", datasetFetch());
+    try {
+      const more = await screen.findByRole("button", { name: "更多筛选" });
+      expect(more.getAttribute("aria-expanded")).toBe("false");
+      expect(screen.queryByRole("combobox", { name: "筛选采集状态" })).toBeNull();
+      fireEvent.click(more);
+      expect(more.getAttribute("aria-expanded")).toBe("true");
+      expect(screen.getByRole("combobox", { name: "筛选采集状态" })).toBeTruthy();
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：面板仅展示存在问题的分组与级别，空分组默认隐藏；全部无问题时展示绿色摘要。
+  it("一致性面板默认隐藏 0 问题空分组，无问题时展示绿色摘要", async () => {
     const page = mountPage("/datasets", datasetFetch());
     try {
       fireEvent.click(await screen.findByRole("button", { name: "一致性面板" }));
       expect(await screen.findByRole("heading", { name: "JSON 本身" })).toBeTruthy();
-      for (const name of ["两个视图之间", "JSON 和磁盘之间", "存储状况"])
-        expect(screen.getByRole("heading", { name })).toBeTruthy();
-      expect(screen.getAllByText("需要处理")).toHaveLength(4);
-      expect(screen.getAllByText("提示")).toHaveLength(4);
+      for (const emptyGroup of ["两个视图之间", "JSON 和磁盘之间", "存储状况"])
+        expect(screen.queryByRole("heading", { name: emptyGroup })).toBeNull();
+      expect(screen.getAllByText("需要处理")).toHaveLength(1);
+      expect(screen.queryByText("提示")).toBeNull();
       expect(screen.getByText("TOP_LEVEL_UNREGISTERED · 共 7 条（展示 1 条）")).toBeTruthy();
       expect(screen.getByText(/VGX_video/)).toBeTruthy();
       expect(screen.getByText(/核对是否需要登记/)).toBeTruthy();
     } finally {
       page.close();
+    }
+    const fallback = datasetFetch();
+    const cleanPage = mountPage("/datasets?panel=true", (request) =>
+      new URL(request.url).pathname === "/api/datasets/panel"
+        ? Promise.resolve(Response.json({ ...panel, findings: [] }))
+        : fallback(request),
+    );
+    try {
+      expect(await screen.findByText("未发现一致性问题")).toBeTruthy();
+      expect(screen.queryByRole("heading", { name: "JSON 本身" })).toBeNull();
+    } finally {
+      cleanPage.close();
     }
   });
 
@@ -216,6 +288,83 @@ describe("数据集布局 A", () => {
       tables.forEach((table) => {
         const scroller = table.querySelector<HTMLElement>(".ant-table-content");
         expect(scroller?.style.overflowX).toBe("auto");
+      });
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：顶栏提供快捷刷新与开源下载入口；详情页顶栏前置查看原文件与关联作业按钮，空跳转与空诊断区块自动隐藏，有诊断时前置醒目汇总。
+  it("顶栏快捷入口与详情前置按钮、一致性诊断汇总及空区块隐藏均生效", async () => {
+    const requests: Request[] = [];
+    const fallback = datasetFetch(requests);
+    let withDiagnostic = false;
+    const page = mountPage("/datasets", (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/datasets/detail") {
+        return Promise.resolve(
+          Response.json({
+            ...detail,
+            entries: [taskEntry],
+            diagnostics: withDiagnostic
+              ? [
+                  {
+                    level: "warning",
+                    category: "input",
+                    stage: "检查导航一致性",
+                    source: "平台",
+                    objects: [{ key: "entry_path", value: taskEntry.entry_path }],
+                    rule: "INFO_FPS_MISMATCH",
+                    actual: "20",
+                    expected: "30",
+                    consequence: "索引帧率与原文件不同",
+                    next_step: "核对数据集信息中的 FPS",
+                    error_chain: [],
+                  },
+                ]
+              : [],
+          }),
+        );
+      }
+      return fallback(request);
+    });
+    try {
+      expect(await screen.findByText("共 2 个数据集")).toBeTruthy();
+      expect(screen.getByRole("link", { name: "开源下载" }).getAttribute("href")).toBe(
+        "/downloads",
+      );
+      const listBeforeRefresh = requests.filter(
+        (r) => new URL(r.url).pathname === "/api/datasets",
+      ).length;
+      fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+      await waitFor(() => {
+        expect(
+          requests.filter((r) => new URL(r.url).pathname === "/api/datasets").length,
+        ).toBeGreaterThan(listBeforeRefresh);
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "打开 libero_10" }));
+      const detailSection = await screen.findByRole("region", { name: "数据集详情" });
+      const header = detailSection.querySelector("header") as HTMLElement;
+      expect(within(header).getByRole("button", { name: "查看原文件" })).toBeTruthy();
+      expect(screen.getAllByRole("button", { name: "查看原文件" })).toHaveLength(1);
+      // 仅单一入口时隐藏空的跨视图跳转区块，0 诊断时不留空 .browser-detail-section。
+      expect(screen.queryByRole("heading", { name: "跨视图跳转" })).toBeNull();
+      expect(screen.queryByText(/项数据集检查提示/)).toBeNull();
+      detailSection.querySelectorAll(".browser-detail-section").forEach((section) => {
+        expect(section.children.length).toBeGreaterThan(0);
+      });
+
+      withDiagnostic = true;
+      fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+      fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+      expect(await screen.findByText("发现 1 项数据集检查提示")).toBeTruthy();
+      expect(screen.getByText(/核对数据集信息中的 FPS/)).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "关联作业" }));
+      await waitFor(() => {
+        expect(page.router.state.location.pathname).toBe("/jobs");
+        expect(page.router.state.location.search).toMatchObject({ q: "libero_10" });
       });
     } finally {
       page.close();

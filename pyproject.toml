@@ -48,51 +48,32 @@ line-length = 100
 include = ["src/**/*.py", "scripts/**/*.py", "tests/**/*.py", "envs/**/*.py", "pyproject.toml"]
 
 [tool.ruff.lint]
-# DOC 仍处于 preview；只启用逐条点名的预览规则，不随升级引入整组预览规则。
-preview = true
-explicit-preview-rules = true
+# 2026-12-03 负责人授权全面松绑：取消强制六段 docstring / DOC 预览规则，放宽复杂度与参数阈值；
+# 保留代码质量、安全、导入、时区与 basedpyright strict 类型检查及 import-linter 分层约束。
 select = [
     "E4", "E7", "E9", "F", # Ruff 默认规则。
-    "B", "UP", "I", "N", "PTH", "SIM", "D", # 03 号票要求的代码及文档规范。
+    "B", "UP", "I", "N", "PTH", "SIM", # 代码习惯与现代 Python 写法。
     "T20", "DTZ", "S", "ERA001", # 禁止 print、无时区时间及危险写法；E722 已禁止裸 except。
-    "C901", "PLR0912", "PLR0913", "PLR0915", # 复杂度、分支、参数、语句阈值。
+    "C901", "PLR0912", "PLR0913", "PLR0915", # 合理放宽后的复杂度、分支、参数、语句阈值。
     "RUF001", "RUF002", "RUF003", "RUF100", # 检查混淆字符和多余豁免。
     "PGH003", "PGH004", # 禁止没有规则码的 type: ignore 和 noqa。
-    "DOC102", "DOC201", "DOC402", "DOC403", "DOC501",
-]
-ignore = [
-    "D400", # 0.17.1 实测仍要求英文句点，不接受中文句号；遵循规则 5。
-    "D415", # 0.17.1 实测仍不接受中文句号；中文文档不添加多余的英文标点。
 ]
 # 0.17.1 实测 RUF001–003 会报中文冒号、括号、逗号和分号；保留检查并允许中文标点。
 allowed-confusables = ["：", "（", "）", "，", "；", "。", "！", "？", "【", "】", "“", "”", "‘", "’", "、", "…", "—"]
-# DOC102 核对多写的参数，D417 核对缺少的参数说明；DOC201/402/403/501 核对返回、生成和异常。
-# 不启用 DOC202：0.17.1 会拒绝无显式 return 的函数写 Returns: 无（规则 4 要求保留）。
-# 不启用 DOC502：0.17.1 会把 Raises: 无 误当异常，也会拒绝记录有意穿过的下层异常。
-# 0.17.1 实测上述已启用的 DOC 规则兼容 raise NotImplementedError 骨架。
-# 六项完整性、顺序和非空检查由契约脚本补齐，并纳入 make check。
-
-[tool.ruff.lint.pydocstyle]
-convention = "google"
-
-[tool.ruff.lint.pydoclint]
-# 私有函数和 property 按规范只需一句职责，不强加公开函数的小节要求。
-ignore-one-line-docstrings = true
 
 [tool.ruff.lint.mccabe]
-# 03 号票：每个函数的圈复杂度不超过 10。
-max-complexity = 10
+# 放宽圈复杂度上限，避免业务函数被迫过度拆碎。
+max-complexity = 18
 
 [tool.ruff.lint.pylint]
-# 03 号票：每个函数最多 5 个参数、40 条语句、12 个分支。
-max-args = 5
-max-statements = 40
-max-branches = 12
+# 放宽参数、语句和分支上限，减少为凑数而捏造的私有参数袋与碎片模块。
+max-args = 8
+max-statements = 100
+max-branches = 20
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = [
     "S101", # pytest 用 assert 表达期望，测试断言不承担生产输入校验。
-    "D417", # 测试的 docstring 记录契约行为，不要求为 fixture 参数重复写 Args。
 ]
 
 [tool.basedpyright]

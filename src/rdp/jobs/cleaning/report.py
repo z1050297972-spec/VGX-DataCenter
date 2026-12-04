@@ -10,7 +10,7 @@ from rdp.jobs.cleaning.models import CleaningReport
 
 
 # 可选文件通知保留第 01 张的五参数调用契约，避免已有调用方被迫更换回调结构。
-def build_cleaning_report(  # noqa: PLR0913
+def build_cleaning_report(
     inputs: Sequence[tuple[str, Path]],
     tool_config_path: Path,
     rules_path: Path,

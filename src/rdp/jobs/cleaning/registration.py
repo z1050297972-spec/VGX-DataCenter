@@ -36,7 +36,12 @@ def register_cleaning_jobs(
         if not package.is_dir():
             continue
         manifest = read_package_manifest(package, tools.registry_dir)
-        if manifest is None or not manifest.preview_models:
+        # 旧版 Pika 托管工具已停用，不再登记清洗预览作业。
+        if (
+            manifest is None
+            or not manifest.preview_models
+            or manifest.io.input_format == "pika_native"
+        ):
             continue
         registry.register(
             JobDefinition(

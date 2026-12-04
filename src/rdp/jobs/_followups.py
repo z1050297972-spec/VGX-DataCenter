@@ -36,6 +36,7 @@ _NAV_PREVIEW_TYPES = frozenset(
         "nav_create_link_preview",
         "nav_repoint_preview",
         "nav_classification_remove_preview",
+        "nav_classification_rename_preview",
         "nav_lineage_preview",
     }
 )
@@ -117,6 +118,8 @@ def _followup_target(
     """根据前驱作业类型与自动标志决定后继作业及审计提交人。"""
     if record.type_name.startswith("convert_"):
         return _conversion_check_target(record)
+    if record.type_name == CHECK_TYPE and bool(record.parameters.get("auto_apply")):
+        return APPLY_TYPE, {"preview_job_id": record.job_id}, record.submitted_by
     if (
         record.type_name in (CHECK_TYPE, "agibot_g2_task")
         and record.progress is not None

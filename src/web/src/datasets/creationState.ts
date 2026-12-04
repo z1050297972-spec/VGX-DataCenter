@@ -8,12 +8,17 @@ import type {
   QueuedNavigationJob,
 } from "../api/datasetCreation";
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { isJobTerminal as terminal } from "../jobs/progress";
 import { useJobAction } from "../jobs/_actions";
-import { useRecoveryBlock } from "../navigation/queries";
-import { getJob, JOB_POLL_INTERVAL_MS, JOB_GC_TIME_MS, JOB_STALE_TIME_MS } from "../api/jobs";
+import {
+  getJob,
+  listJobs,
+  JOB_POLL_INTERVAL_MS,
+  JOB_GC_TIME_MS,
+  JOB_STALE_TIME_MS,
+} from "../api/jobs";
 import {
   getCreationOptions,
   getCreationPreview,
@@ -25,6 +30,7 @@ import {
 import { toFailureView } from "../api/problems";
 import type { Job } from "../api/jobs";
 import type { RequestFailureView } from "../api/problems";
+import { useDatasetWriteRefresh } from "./useDatasetWriteRefresh";
 
 /** 可分享定位只保存编号，目标路径和未提交表单只在内存中。 */
 export interface CreationSearch {
@@ -76,14 +82,18 @@ export interface CreationFlow {
   preview: CreationPreview | undefined;
   /** 当前预览作业；终态后停止轮询，不将已有结果复用于新参数。 */
   previewJob: Job | undefined;
+  /** 本次提交是否启用了预览无冲突自动生效。 */
+  autoApplied: boolean;
+  /** 自动生效模式下已进入结果态（预览成功且未撤销）。 */
+  autoApplyActive: boolean;
+  /** 自动生效触发的后台 nav_write_apply 作业（若已入队且可查到）。 */
+  autoWriteJob: Job | undefined;
+  /** 正在查询自动写入后继作业。 */
+  autoWriteLoading: boolean;
   /** 排队提醒，空表示当前快照没有同数据集排队写作业。 */
   queuedJobs: QueuedNavigationJob[];
   /** 服务端预览返回的入口候选；首次预览前为空。 */
   formatEntryOptions: FormatSelection[];
-  /** 恢复失败、状态未确认或读取失败时禁止提交。 */
-  blocked: boolean;
-  /** 禁止提交的原因；正常可提交时为 undefined。 */
-  blockedReason: string | undefined;
   /** 当前统一诊断；冲突保留对象、实际、期望、后果与下一步。 */
   failure: RequestFailureView | undefined;
   /** 提交任一种预览，参数类型由当前页面区分。 */
@@ -115,11 +125,12 @@ export interface CreationFlowInput {
 export function useCreationFlow(_input: CreationFlowInput): CreationFlow {
   const client = useAccountClient();
   const account = useCurrentAccount();
-  const recovery = useRecoveryBlock();
+  const cache = useQueryClient();
   const [activeId, setActiveId] = useState(_input.previewJobId);
   const [invalidated, setInvalidated] = useState(false);
+  const [submittedAutoApply, setSubmittedAutoApply] = useState(false);
   const notified = useRef<string | undefined>(undefined);
-  const acknowledged = useRef<string[]>([]);
+  const refreshedAutoPreview = useRef<string | undefined>(undefined);
   const previewAction = useJobAction<LinkPreviewInput | DatasetPreviewInput>(
     (payload, signal) =>
       "dataset_id" in payload
@@ -139,6 +150,25 @@ export function useCreationFlow(_input: CreationFlowInput): CreationFlow {
   );
   const view = matchingPreview(result.data, activeId, _input.operation, successful && !invalidated);
   const valid = !!view;
+  const autoApplied =
+    submittedAutoApply ||
+    Boolean(job.data?.parameters.auto_apply) ||
+    Boolean(view?.parameters.auto_apply);
+  const autoApplyActive = autoApplied && successful && !invalidated && Boolean(activeId);
+  const { autoWriteJob, autoWriteLoading, autoWriteError } = useAutoWriteFollowup(
+    client,
+    account.data?.account_id,
+    activeId,
+    autoApplyActive,
+  );
+  useDatasetWriteRefresh(autoWriteJob);
+  useEffect(() => {
+    if (autoApplyActive && activeId && refreshedAutoPreview.current !== activeId) {
+      refreshedAutoPreview.current = activeId;
+      void cache.invalidateQueries({ queryKey: ["datasets"] });
+      void cache.invalidateQueries({ queryKey: ["jobs"] });
+    }
+  }, [autoApplyActive, activeId, cache]);
   const onPreviewed = _input.onPreviewed;
   useEffect(() => {
     if (valid && result.data && notified.current !== result.data.preview_job_id) {
@@ -151,33 +181,35 @@ export function useCreationFlow(_input: CreationFlowInput): CreationFlow {
     previewAction.error,
     result.error,
     job.error,
+    autoWriteError,
     options.error,
-    recovery.error,
   ]);
-  const blockedReason = recoveryReason(recovery);
-  const stage = applyAction.isSuccess
-    ? "submitted"
-    : creationStage(
-        previewAction.isPending,
-        applyAction.isPending,
-        previewRunning(activeId, invalidated, job.data),
-        valid,
-      );
+  const stage =
+    applyAction.isSuccess || autoApplyActive
+      ? "submitted"
+      : creationStage(
+          previewAction.isPending,
+          applyAction.isPending,
+          previewRunning(activeId, invalidated, job.data),
+          valid,
+        );
   return {
     stage,
     options: options.data,
     preview: view,
     previewJob: job.data,
-    queuedJobs: queueJobs(failure, result.data?.dataset_id),
+    autoApplied,
+    autoApplyActive,
+    autoWriteJob,
+    autoWriteLoading,
+    queuedJobs: view?.queued_jobs ?? [],
     failure,
     formatEntryOptions: entryOptions(result.data),
-    blocked: !!blockedReason,
-    blockedReason,
     previewParameters: (parameters) => {
-      if (blockedReason || stage === "previewing" || stage === "submitting") return;
+      if (stage === "previewing" || stage === "submitting") return;
       setInvalidated(true);
+      setSubmittedAutoApply(Boolean(parameters.auto_apply));
       applyAction.reset();
-      acknowledged.current = [];
       previewAction.mutate(parameters, {
         onSuccess: (record) => {
           setActiveId(record.job_id);
@@ -186,17 +218,14 @@ export function useCreationFlow(_input: CreationFlowInput): CreationFlow {
       });
     },
     confirm: (parameters) => {
-      if (!valid || blockedReason || applyAction.isPending || applyAction.isSuccess) return;
-      acknowledged.current = [
-        ...new Set([...acknowledged.current, ...parameters.acknowledged_queue_job_ids]),
-      ];
-      applyAction.mutate({ ...parameters, acknowledged_queue_job_ids: acknowledged.current });
+      if (!valid || applyAction.isPending || applyAction.isSuccess) return;
+      applyAction.mutate(parameters);
     },
     edit: () => {
       setInvalidated(true);
+      setSubmittedAutoApply(false);
       previewAction.reset();
       applyAction.reset();
-      acknowledged.current = [];
     },
   };
 }
@@ -217,22 +246,6 @@ function creationStage(
   if (submitting) return "submitting";
   if (previewing || running) return "previewing";
   return valid ? "reviewing" : "editing";
-}
-function queueJobs(
-  failure: RequestFailureView | undefined,
-  datasetId: string | undefined,
-): QueuedNavigationJob[] {
-  if (failure?.kind !== "problem" || failure.problem.status !== 409) return [];
-  const ids = failure.problem.diagnostics
-    .filter((item) => item.rule === "NAV_CREATE_QUEUE_CONFIRMATION")
-    .flatMap((item) =>
-      item.objects
-        .filter(
-          (object) => /^queued_job_id_[1-9][0-9]*$/.test(object.key) && decimalId(object.value),
-        )
-        .map((object) => object.value),
-    );
-  return [...new Set(ids)].map((job_id) => ({ job_id, dataset_ids: datasetId ? [datasetId] : [] }));
 }
 
 function usePreviewQueries(
@@ -272,6 +285,54 @@ function usePreviewQueries(
   });
   return { options, job, result, successful };
 }
+
+function useAutoWriteFollowup(
+  client: ReturnType<typeof useAccountClient>,
+  accountId: string | undefined,
+  activeId: string | undefined,
+  enabled: boolean,
+) {
+  const lookup = useQuery({
+    queryKey: ["creation", accountId, "followup", activeId],
+    queryFn: async ({ signal }) => {
+      const page = await listJobs({
+        client,
+        payload: { type_name: "nav_write_apply", limit: 50 },
+        signal,
+      });
+      return (
+        page.items.find(
+          (item) =>
+            item.type_name === "nav_write_apply" &&
+            String(item.parameters.preview_job_id) === activeId,
+        ) ?? null
+      );
+    },
+    enabled,
+    retry: false,
+    staleTime: JOB_STALE_TIME_MS,
+    gcTime: JOB_GC_TIME_MS,
+    refetchOnWindowFocus: false,
+  });
+  const followupId = lookup.data?.job_id;
+  const detail = useQuery({
+    queryKey: ["creation", accountId, "followup-job", followupId],
+    queryFn: ({ signal }) =>
+      getJob({ client, jobId: followupId ?? "", payload: undefined, signal }),
+    enabled: enabled && Boolean(followupId),
+    retry: false,
+    staleTime: JOB_STALE_TIME_MS,
+    gcTime: JOB_GC_TIME_MS,
+    refetchInterval: (query) =>
+      query.state.data && terminal(query.state.data) ? false : JOB_POLL_INTERVAL_MS,
+    refetchOnWindowFocus: false,
+  });
+  return {
+    autoWriteJob: detail.data ?? lookup.data ?? undefined,
+    autoWriteLoading: enabled && (lookup.isPending || (Boolean(followupId) && detail.isPending)),
+    autoWriteError: detail.error ?? lookup.error,
+  };
+}
 function isSuccessful(job: Job | undefined): boolean {
   return (
     job?.state === "completed" &&
@@ -294,11 +355,6 @@ function previewRunning(
   job: Job | undefined,
 ): boolean {
   return !!id && !invalidated && (!job || !terminal(job));
-}
-function recoveryReason(recovery: ReturnType<typeof useRecoveryBlock>): string | undefined {
-  if (recovery.isPending) return "正在确认导航层恢复状态";
-  if (recovery.isError) return "无法读取恢复状态，暂不能提交";
-  return recovery.data.blocked ? "恢复失败：请管理员处理后再提交" : undefined;
 }
 function failureOf(errors: unknown[]): RequestFailureView | undefined {
   const error = errors.find((value) => value !== null && value !== undefined);

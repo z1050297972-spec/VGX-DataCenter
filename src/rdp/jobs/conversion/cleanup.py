@@ -1,20 +1,30 @@
 """转换暂存每日维护（领域层，M4-03）；按作业结束时间筛选，仅删除失败/取消/中断产物。"""
 
-import sys
+import os
+import shutil
+from collections.abc import Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import or_, select
 
 from rdp.infra.db.connection import session_scope
-from rdp.infra.diagnostics import DefectError
+from rdp.infra.diagnostics import (
+    DefectError,
+    Diagnostic,
+    DiagnosticCategory,
+    DiagnosticLevel,
+    DiagnosticObject,
+    ExternalError,
+)
+from rdp.jobs._staged_ingest import check_root
 from rdp.jobs.conversion._output_storage import record_root
 from rdp.jobs.conversion.job import ConversionDependencies
-from rdp.jobs.downloads._ingest_access import check_root
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.models import JobRow
-from rdp.jobs.processes import ToolCommand
 from rdp.jobs.records import find_job
 from rdp.jobs.types import JobProgress
 
@@ -25,6 +35,31 @@ CLEANUP_NAME = "清除过期转换暂存"
 # 每批100个目录限制SQL结果和命令行长度；删除进程最多5分钟，超时保留剩余目录。
 CLEANUP_BATCH_SIZE = 100
 CLEANUP_TIMEOUT_S = 300.0
+# 每一层必须是目录且不能是软链接，防止暂存清理触及存储根外的内容。
+_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def remove_staging_dirs(root: Path, identifiers: Sequence[int]) -> None:
+    """只沿固定暂存/转换层级打开目录，逐项删除正整数作业目录。"""
+    if not root.is_absolute() or not shutil.rmtree.avoids_symlink_attacks:
+        raise ValueError("删除边界无效")
+    with ExitStack() as stack:
+        descriptor = os.open(root, _DIRECTORY_FLAGS)
+        stack.callback(os.close, descriptor)
+        for part in ("暂存", "转换"):
+            try:
+                descriptor = os.open(part, _DIRECTORY_FLAGS, dir_fd=descriptor)
+            except FileNotFoundError:
+                return
+            stack.callback(os.close, descriptor)
+        for identifier in identifiers:
+            if type(identifier) is not int or identifier <= 0:
+                raise ValueError("作业编号不是正整数")
+            try:
+                shutil.rmtree(str(identifier), dir_fd=descriptor)
+            except FileNotFoundError:
+                # 已清理或未曾创建目录的失败作业不需要恢复文件。
+                continue
 
 
 class CleanupParameters(BaseModel):
@@ -109,20 +144,25 @@ class ConversionCleanup:
                 if deps.storage is None:
                     raise DefectError()
                 check_root(root, deps.storage, context.reporter.check_cancelled)
-                context.run_process(
-                    ToolCommand(
-                        CLEANUP_NAME,
+                try:
+                    remove_staging_dirs(root.path, grouped[root.name])
+                except (OSError, ValueError) as error:
+                    raise ExternalError(
                         (
-                            sys.executable,
-                            "-m",
-                            "rdp.jobs.conversion._cleanup_child",
-                            str(root.path),
-                            *(str(identifier) for identifier in grouped[root.name]),
-                        ),
-                        deps.tools.registry_dir,
-                        CLEANUP_TIMEOUT_S,
-                    )
-                )
+                            Diagnostic(
+                                level=DiagnosticLevel.ERROR,
+                                category=DiagnosticCategory.EXTERNAL,
+                                stage=CLEANUP_NAME,
+                                source="平台",
+                                objects=(DiagnosticObject(key="storage_root", value=root.name),),
+                                rule="conversion.cleanup",
+                                actual=f"删除过期转换暂存失败：{error}",
+                                expected="暂存目录可安全删除且不含软链接",
+                                consequence="本批剩余过期暂存目录尚未清理",
+                                next_step="检查存储根权限和目录状态后等待下次清理",
+                            ),
+                        )
+                    ) from error
             completed += len(identifiers)
             last_id = identifiers[-1]
             context.reporter.report(

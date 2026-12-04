@@ -311,7 +311,7 @@ def test_rename_noreplace_falls_back_on_nfsv3_einval(
     from types import SimpleNamespace
 
     from rdp.infra.diagnostics import InputError
-    from rdp.jobs.downloads import job as downloads_job
+    from rdp.jobs import _staged_ingest
 
     def fake_renameat2(*_args: object) -> int:
         ctypes.set_errno(errno.EINVAL)
@@ -328,12 +328,12 @@ def test_rename_noreplace_falls_back_on_nfsv3_einval(
     src.mkdir()
     (src / "info.json").write_text("{}", encoding="utf-8")
     dst = tmp_path / "target_dir"
-    downloads_job._rename_noreplace(src, dst)  # pyright: ignore[reportPrivateUsage] # 理由：直接覆盖 NFSv3 回退契约。
+    _staged_ingest.rename_noreplace(src, dst)
     assert not src.exists()
     assert (dst / "info.json").read_text(encoding="utf-8") == "{}"
 
     src2 = tmp_path / "stage_dir_2"
     src2.mkdir()
     with pytest.raises(InputError):
-        downloads_job._rename_noreplace(src2, dst)  # pyright: ignore[reportPrivateUsage] # 理由：验证目标已存在时绝不覆盖。
+        _staged_ingest.rename_noreplace(src2, dst)
     assert src2.exists() and dst.exists()

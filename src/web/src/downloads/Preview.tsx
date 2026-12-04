@@ -7,6 +7,7 @@ import { getDownloadPreview, type DownloadPreview } from "../api/downloads";
 import { getJob, JOB_POLL_INTERVAL_MS, type Job } from "../api/jobs";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
+import { exactBytes, formatBytes } from "../datasets/formatBytes";
 import { isJobTerminal } from "../jobs/progress";
 
 /**
@@ -122,9 +123,36 @@ function PreviewContent({
         </>
       )}
       <div>文件数：{data.file_count}</div>
-      <div>筛选后大小：{data.capacity.selected_bytes} B</div>
-      <div>已完整下载（续传中的不计）：{data.capacity.complete_bytes} B</div>
-      <div>剩余空间：{data.capacity.available_bytes} B</div>
+      <div>
+        筛选后大小：
+        <span title={exactBytes(data.capacity.selected_bytes)}>
+          {formatBytes(data.capacity.selected_bytes)}
+        </span>
+      </div>
+      <div>
+        已完整下载（续传中的不计）：
+        <span title={exactBytes(data.capacity.complete_bytes)}>
+          {formatBytes(data.capacity.complete_bytes)}
+        </span>
+      </div>
+      <div>
+        待下载大小：
+        <span title={exactBytes(data.capacity.remaining_bytes)}>
+          {formatBytes(data.capacity.remaining_bytes)}
+        </span>
+      </div>
+      <div>
+        预留余量：
+        <span title={exactBytes(data.capacity.reserve_bytes)}>
+          {formatBytes(data.capacity.reserve_bytes)}
+        </span>
+      </div>
+      <div>
+        存储根剩余空间：
+        <span title={exactBytes(data.capacity.available_bytes)}>
+          {formatBytes(data.capacity.available_bytes)}
+        </span>
+      </div>
       <div>空间：{data.sufficient ? "足够" : "不足"}</div>
     </Card>
   );

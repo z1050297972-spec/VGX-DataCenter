@@ -1,5 +1,5 @@
 // 清洗预览入口（M4.5-04）；只选择有规则的工具、型号与数据块，后台检查由作业系统负责。
-import { useState, type ReactElement } from "react";
+import { lazy, Suspense, useState, type ReactElement } from "react";
 import {
   Alert,
   Button,
@@ -10,6 +10,7 @@ import {
   Select,
   Space,
   Switch,
+  Tooltip,
   Typography,
 } from "antd";
 import type { DatasetDetail } from "../api/datasets";
@@ -19,10 +20,15 @@ import { submitCleaningPreview } from "../api/cleaning";
 import { useTools } from "../tools/queries";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { useJobAction } from "../jobs/_actions";
-import { AgibotWorkflow } from "../cleaning/AgibotWorkflow";
-import { G2Workflow } from "../cleaning/G2Workflow";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
+
+const LazyAgibotWorkflow = lazy(() =>
+  import("../cleaning/AgibotWorkflow").then((module) => ({ default: module.AgibotWorkflow })),
+);
+const LazyG2Workflow = lazy(() =>
+  import("../cleaning/G2Workflow").then((module) => ({ default: module.G2Workflow })),
+);
 
 interface Props {
   /** 当前数据集详情；使用数据块格式及规范副本的型号。 */ detail: DatasetDetail;
@@ -39,12 +45,28 @@ interface Props {
 export function ConversionEntry(props: Props): ReactElement | null {
   const identity = useCurrentAccount();
   const datasetId = props.detail.entry.dataset_id;
-  if (identity.data?.role !== "administrator" || !datasetId) return null;
-  if (isAlphaDataset(props.detail)) return <AlphaEntry key={datasetId} datasetId={datasetId} />;
-  if (isG2Dataset(props.detail)) return <G2Workflow key={datasetId} detail={props.detail} />;
-  return hasLegacyConversionSource(props.detail) ? (
-    <ConversionChoice detail={props.detail} />
-  ) : null;
+  if (!datasetId || !identity.data) return null;
+  const alpha = isAlphaDataset(props.detail);
+  const g2 = isG2Dataset(props.detail);
+  const legacy = hasLegacyConversionSource(props.detail);
+  if (!alpha && !g2 && !legacy) return null;
+  if (identity.data.role !== "administrator") {
+    return (
+      <Tooltip title="仅管理员可执行转换">
+        <span>
+          <Button disabled>清洗与转换</Button>
+        </span>
+      </Tooltip>
+    );
+  }
+  if (alpha) return <AlphaEntry key={datasetId} datasetId={datasetId} />;
+  if (g2)
+    return (
+      <Suspense fallback={null}>
+        <LazyG2Workflow key={datasetId} detail={props.detail} />
+      </Suspense>
+    );
+  return <ConversionChoice detail={props.detail} />;
 }
 
 // 匹配受管 AgiBot Alpha 工作流入口。
@@ -70,33 +92,38 @@ function hasLegacyConversionSource(detail: DatasetDetail): boolean {
   return detail.sources.some(
     (source) =>
       source.format === "mcap" ||
-      source.format === "pika_native" ||
       source.format === "agibot_native" ||
       (source.format === "archives" && archiveTask(source.direct_path) !== null),
   );
 }
 
 function AlphaEntry({ datasetId }: { datasetId: string }): ReactElement {
-  const [open, setOpen] = useState(false);
+  const [workflowOpen, setWorkflowOpen] = useState(false);
+  const [workflowMounted, setWorkflowMounted] = useState(false);
   return (
     <>
       <Button
         onClick={() => {
-          setOpen(true);
+          setWorkflowMounted(true);
+          setWorkflowOpen(true);
         }}
       >
         AgiBot 清洗与转换
       </Button>
-      <Drawer
-        title="AgiBot 清洗与转换"
-        open={open}
-        onClose={() => {
-          setOpen(false);
-        }}
-        size="large"
-      >
-        <AgibotWorkflow datasetId={datasetId} />
-      </Drawer>
+      {workflowMounted && (
+        <Suspense fallback={null}>
+          <Drawer
+            title="AgiBot 清洗与转换"
+            open={workflowOpen}
+            onClose={() => {
+              setWorkflowOpen(false);
+            }}
+            size="100%"
+          >
+            <LazyAgibotWorkflow datasetId={datasetId} />
+          </Drawer>
+        </Suspense>
+      )}
     </>
   );
 }
@@ -178,8 +205,7 @@ function ConversionForm({
       source.format === tool.input_format &&
       (tool.input_format !== "archives" || archiveTask(source.direct_path) !== null),
   );
-  const pika = tool.input_format === "pika_native";
-  const singleSource = ["pika_native", "agibot_native"].includes(tool.input_format ?? "");
+  const singleSource = tool.input_format === "agibot_native";
   const g2 = tool.input_format === "archives";
   const sourceIds = sources.map((source) => source.source_id);
   return (
@@ -204,7 +230,7 @@ function ConversionForm({
         }
       }}
     >
-      <PreviewScope pika={pika} />
+      <PreviewScope />
       <Form.Item label="清洗工具">
         <Select
           aria-label="清洗工具"
@@ -250,7 +276,7 @@ function ConversionForm({
       )}
       {singleSource ? (
         <Form.Item
-          label={pika ? "选择一个 Pika 原生数据块" : "选择一个任务的观测目录"}
+          label="选择一个任务的观测目录"
           name="source_ids"
           rules={[{ type: "array", len: 1, required: true, message: "请选择一个数据块" }]}
           getValueProps={(value: string[] | undefined) => ({ value: value?.[0] })}
@@ -358,14 +384,12 @@ function defaultModel(tool: ToolSummary, model: string | null): string | undefin
   return model && tool.cleaning_models.includes(model) ? model : tool.cleaning_models[0];
 }
 
-function PreviewScope({ pika }: { pika: boolean }): ReactElement {
+function PreviewScope(): ReactElement {
   return (
     <>
       <Typography.Paragraph>先只读检查，生成报告后再决定是否转换。</Typography.Paragraph>
       <Typography.Paragraph>
-        {pika
-          ? "逐集检查 HDF5 和六路相机文件是否可读，不检查画面质量；在报告中选择要转换的原生集。"
-          : "预览会把所选数据块里的每个文件完整读一遍，数据越大耗时越长；完成后在报告里看问题、决定保留或剔除，再从报告底部进行转换。"}
+        预览会把所选数据块里的每个文件完整读一遍，数据越大耗时越长；完成后在报告里看问题、决定保留或剔除，再从报告底部进行转换。
       </Typography.Paragraph>
     </>
   );

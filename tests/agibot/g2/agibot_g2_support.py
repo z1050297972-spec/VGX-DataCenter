@@ -3,6 +3,7 @@
 import json
 import shlex
 import tarfile
+from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -21,14 +22,20 @@ from rdp.tools.registry import source_tree_sha256
 TOOL = ToolsConfig().library_root / "agibot2026"
 
 
-def _interpreter() -> Path:
-    """从真实启动器读取解释器，避免测试依赖某位用户的 conda 路径。"""
-    launch = raw(TOOL / "bin/agibot2026", 65536).decode()
+@lru_cache(maxsize=4)
+def _interpreter_for(tool_root: Path) -> Path:
+    """按工具目录缓存解释器路径，避免重复读取解析启动器。"""
+    launch = raw(tool_root / "bin/agibot2026", 65536).decode()
     command = shlex.split(launch.splitlines()[-1])
     assert command[0] == "exec" and command[2:] == ["-B", "-m", "agibot2026", "$@"]
     path = Path(command[1])
     assert path.is_absolute() and path.is_file()
     return path
+
+
+def _interpreter() -> Path:
+    """从真实启动器读取解释器，避免测试依赖某位用户的 conda 路径。"""
+    return _interpreter_for(TOOL)
 
 
 def native(private: Path, *args: str) -> str:
@@ -118,34 +125,41 @@ def registered(path: Path) -> RegisteredSource:
     return RegisteredSource("source", "disk", path, path)
 
 
+@lru_cache(maxsize=1)
 def archive_bytes() -> bytes:
     """只写内存中的合法微型 tar.gz，测试时按原始字节切分。"""
-    raw = BytesIO()
-    with tarfile.open(fileobj=raw, mode="w:gz") as archive:
+    raw_buf = BytesIO()
+    with tarfile.open(fileobj=raw_buf, mode="w:gz") as archive:
         content = b'{"codebase_version":"v2.1"}'
         member = tarfile.TarInfo("data/meta/info.json")
         member.size = len(content)
         archive.addfile(member, BytesIO(content))
-    return raw.getvalue()
+    return raw_buf.getvalue()
 
 
-def tool_identity() -> ToolIdentity:
-    """从只读真实启动器、源码、配置和规则取证，不使用写死的摘要。"""
-    rules = raw(TOOL / "configs/agibot_g2.cleaning.toml", 1048576)
-    config = raw(TOOL / "configs/agibot_g2.toml", 1048576)
-    launcher = TOOL / "bin/agibot2026"
+@lru_cache(maxsize=4)
+def _tool_identity_for(tool_root: Path) -> ToolIdentity:
+    """按工具根目录缓存源码树哈希与规则配置摘要，省去重复遍历计算 SHA256。"""
+    rules = raw(tool_root / "configs/agibot_g2.cleaning.toml", 1048576)
+    config = raw(tool_root / "configs/agibot_g2.toml", 1048576)
+    launcher = tool_root / "bin/agibot2026"
     return ToolIdentity(
         "0.1.0",
         launcher,
         sha256(raw(launcher, 65536)).hexdigest(),
-        _interpreter(),
-        TOOL,
-        source_tree_sha256(TOOL, "agibot2026"),
+        _interpreter_for(tool_root),
+        tool_root,
+        source_tree_sha256(tool_root, "agibot2026"),
         config,
         sha256(config).hexdigest(),
         rules,
         sha256(rules).hexdigest(),
     )
+
+
+def tool_identity() -> ToolIdentity:
+    """从只读真实启动器、源码、配置和规则取证，不使用写死的摘要。"""
+    return _tool_identity_for(TOOL)
 
 
 def moving(private: Path) -> Path:

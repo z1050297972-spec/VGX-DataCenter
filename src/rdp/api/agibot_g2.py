@@ -179,10 +179,14 @@ def read_sheet(
     Time Semantics:
         仅在整份报告原子发布后可见，图片沿用报告生命周期。
     """
+    # URL 路径含完整报告 SHA-256 摘要，编辑区间产生新摘要后 URL 自动变化，允许浏览器安全长缓存。
     return Response(
-        content=_store.sheet(_store.row(session, int(preview_id)), digest, sheet_id),
+        content=_store.read_sheet(session, int(preview_id), digest, sheet_id),
         media_type="image/png",
-        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        headers={
+            "Cache-Control": "private, max-age=86400, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

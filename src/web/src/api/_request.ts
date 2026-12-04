@@ -35,3 +35,39 @@ export function boundedRequest<T>(
     combined.removeEventListener("abort", aborted);
   });
 }
+
+/**
+ * 校验并提取类型化成功响应中的非空正文，缺失时转为统一安全失败错误。
+ * @param data - openapi-fetch 返回的响应正文，允许 undefined 或 null。
+ * @returns 非空的响应数据载荷。
+ * @throws Error 当 data 为 undefined 或 null 时，附带统一不可用失败视图抛出。
+ * @sideEffects 无。
+ * @timeSemantics 同步校验，无等待。
+ */
+export function requiredResponse<T>(data: T | null | undefined): T {
+  if (data === undefined || data === null) {
+    throw new Error("请求失败", { cause: toFailureView(null) });
+  }
+  return data;
+}
+
+/**
+ * 执行带超时和取消控制的类型化请求，并解包非空响应数据。
+ * @param signal - 调用方的取消信号，必填。
+ * @param timeoutMs - 正整数毫秒上限。
+ * @param action - 使用合并后的 AbortSignal 发出一次请求的函数。
+ * @returns 解包后的非空响应正文。
+ * @throws Error 已取消、超时、HTTP 失败或缺少响应正文时拒绝。
+ * @sideEffects 调用 action 一次，结束后清理超时计时器与事件监听。
+ * @timeSemantics 超时由 timeoutMs 控制，不自动重试。
+ */
+export function requestData<T>(
+  signal: AbortSignal,
+  timeoutMs: number,
+  action: (signal: AbortSignal) => Promise<{ readonly data?: T | null }>,
+): Promise<T> {
+  return boundedRequest(signal, timeoutMs, async (bounded) => {
+    const result = await action(bounded);
+    return requiredResponse(result.data);
+  });
+}

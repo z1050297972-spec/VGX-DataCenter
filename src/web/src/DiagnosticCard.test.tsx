@@ -1,4 +1,4 @@
-// 工单 04 公开契约测试；验证可观察行为，不做整段文本快照。
+// DiagnosticCard 公开契约测试：验证常见输入/冲突错误的简洁视图、技术详情折叠以及程序缺陷详情加载。
 import { it, expect, vi, afterEach } from "vitest";
 import { render, screen, cleanup, fireEvent, act, waitFor } from "@testing-library/react";
 import { DiagnosticCard } from "./DiagnosticCard";
@@ -44,8 +44,18 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("验证契约：带诊断problem显示类别标题、错误编号和检查段；实际与期望在同一行", () => {
+it("验证契约：输入/冲突错误默认以简洁 Alert 直出 actual 与 next_step，展开查看技术详情才显示完整五段诊断", () => {
   render(<DiagnosticCard failure={failure()} />);
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(screen.getByText("0个")).toBeTruthy();
+  expect(screen.getByText("检查码流")).toBeTruthy();
+  expect(screen.getByText(`错误编号：${id}`)).toBeTruthy();
+  // 默认折叠机器排障字段，保持界面简洁。
+  expect(screen.queryByText(/规则：/)).toBeNull();
+  expect(screen.queryByText(/对象：/)).toBeNull();
+  expect(screen.queryByText(/后果：/)).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: /查看技术详情/ }));
   for (const value of [
     "警告",
     "解码",
@@ -57,36 +67,42 @@ it("验证契约：带诊断problem显示类别标题、错误编号和检查段
     "检查：",
     "必须有关键帧",
     "该文件失败",
-    "检查码流",
   ]) {
     expect(screen.getByText(value, { exact: false })).toBeTruthy();
   }
   expect(screen.getByText(/实际：/).textContent).toContain("0个；期望：至少1个");
   expect(screen.getByText("警告 · 输入或数据问题 · 解码 · 来源：mcap2lerobot")).toBeTruthy();
-  expect(screen.getByText(`错误编号：${id}`)).toBeTruthy();
 });
 
-it("验证契约：诊断与对象保持输入顺序，空对象显示全局，expected为null不显示期望", () => {
+it("验证契约：多条诊断默认展示摘要列表，展开技术详情后保持输入顺序、空对象显示全局且 expected 为 null 不显示期望", () => {
   const payload = problem();
   const first = payload.diagnostics[0];
   if (!first) throw new Error("缺样例");
   payload.diagnostics = [first, { ...first, objects: [], expected: null, actual: "另一实际" }];
   render(<DiagnosticCard failure={{ kind: "problem", problem: payload }} />);
+  expect(screen.getByText("服务端安全摘要")).toBeTruthy();
+  expect(screen.getByText("另一实际")).toBeTruthy();
+  expect(screen.queryByText(/对象：/)).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: /查看技术详情/ }));
   const objects = screen.getAllByText(/对象：/);
   expect(objects[0]?.textContent).toBe("对象：file=样例.mcap topic=左相机");
   expect(objects[1]?.textContent).toBe("对象：全局");
-  expect(screen.getByText(/另一实际/).textContent).toBe("实际：另一实际");
+  expect(screen.getByText(/实际：另一实际/).textContent).toBe("实际：另一实际");
 });
 
-it("验证契约：无诊断的非缺陷problem只显示服务端detail与编号", () => {
+it("验证契约：无诊断的非缺陷 problem 只显示服务端 detail 与编号，不显示技术详情折叠栏", () => {
   const payload = { ...problem(), diagnostics: [] };
   render(<DiagnosticCard failure={{ kind: "problem", problem: payload }} />);
+  expect(screen.getByRole("alert")).toBeTruthy();
   expect(screen.getByText("服务端安全摘要")).toBeTruthy();
   expect(screen.getByText(`错误编号：${id}`)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /查看技术详情/ })).toBeNull();
 });
 
 it("验证契约：程序缺陷折叠时只有一句话及错误编号，不暴露诊断或详情", () => {
   render(<DiagnosticCard failure={failure(true)} />);
+  expect(screen.getByRole("alert")).toBeTruthy();
   expect(screen.getByText("服务端安全摘要")).toBeTruthy();
   expect(screen.getByText(`错误编号：${id}`)).toBeTruthy();
   expect(screen.queryByText(/运行日志/)).toBeNull();
@@ -98,7 +114,7 @@ it("验证契约：程序缺陷展开且没有回调时才显示按编号查运�
   expect(screen.getByText("请按错误编号在运行日志中查询完整报错。")).toBeTruthy();
 });
 
-it("验证契约：程序缺陷首次展开调用一次详情回调并传编号与AbortSignal，先显示加载再显示纯文本", async () => {
+it("验证契约：程序缺陷首次展开调用一次详情回调并传编号与 AbortSignal，先显示加载再显示纯文本", async () => {
   let resolve: (text: string) => void = () => {};
   const loader = vi.fn<(errorId: string, signal: AbortSignal) => Promise<string>>(
     () =>
@@ -152,7 +168,7 @@ it("验证契约：同编号折叠再展开复用成功结果或失败提示，�
   }
 });
 
-it("验证契约：编号/回调改变取消旧请求清空详情并重新折叠，旧Promise迟到结果被忽略", async () => {
+it("验证契约：编号/回调改变取消旧请求清空详情并重新折叠，旧 Promise 迟到结果被忽略", async () => {
   let resolve: (text: string) => void = () => {};
   const loader = vi.fn<(errorId: string, signal: AbortSignal) => Promise<string>>(
     () =>
@@ -222,18 +238,19 @@ it("验证契约：详情请求4999毫秒仍等待、5000毫秒取消并显示�
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("验证契约：unavailable显示适配层固定文案及合法可选编号，不提供详情按钮、不伪造错误编号", () => {
+it("验证契约：unavailable 显示适配层固定文案及合法可选编号，不提供详情按钮、不伪造错误编号", () => {
   render(
     <DiagnosticCard
       failure={{ kind: "unavailable", message: "请求失败，请检查网络或稍后重试。", errorId: id }}
     />,
   );
+  expect(screen.getByRole("alert")).toBeTruthy();
   expect(screen.getByText("请求失败，请检查网络或稍后重试。")).toBeTruthy();
   expect(screen.getByText(`错误编号：${id}`)).toBeTruthy();
   expect(screen.queryByRole("button")).toBeNull();
 });
 
-it("验证契约：所有字段和完整报错按纯文本渲染，HTML/script字符串不执行", async () => {
+it("验证契约：所有字段和完整报错按纯文本渲染，HTML/script 字符串不执行", async () => {
   const payload = problem();
   const diagnostic = payload.diagnostics[0];
   if (!diagnostic) throw new Error("缺样例");
@@ -252,7 +269,7 @@ it("验证契约：所有字段和完整报错按纯文本渲染，HTML/script�
   expect(await screen.findByText("<img onerror=evil>")).toBeTruthy();
 });
 
-it("验证契约：卡片不修改URL或存储，非缺陷及缺省回调场景不发请求；props服务端结构来自OpenAPI", () => {
+it("验证契约：卡片不修改 URL 或存储，非缺陷及缺省回调场景不发请求；props 服务端结构来自 OpenAPI", () => {
   const url = location.href;
   const loader = vi.fn<(errorId: string, signal: AbortSignal) => Promise<string>>(() =>
     Promise.resolve("未调用"),
@@ -262,12 +279,14 @@ it("验证契约：卡片不修改URL或存储，非缺陷及缺省回调场景�
   expect(location.href).toBe(url);
 });
 
-it("验证契约：D1非空错误链显示层数，展开后按顺序显示，空链无入口", () => {
+it("验证契约：D1 非空错误链位于技术详情内，展开后按顺序显示层数与内容，空链无入口", () => {
   const payload = problem();
   const d = payload.diagnostics[0];
   if (!d) throw new Error("缺样例");
   d.error_chain = ["转换失败", "相机失败", "根因"];
   const view = render(<DiagnosticCard failure={{ kind: "problem", problem: payload }} />);
+  expect(screen.queryByText("转换失败")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /查看技术详情/ }));
   expect(screen.queryByText("转换失败")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /错误链（3 层）/ }));
   expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
@@ -277,10 +296,11 @@ it("验证契约：D1非空错误链显示层数，展开后按顺序显示，�
   ]);
   view.unmount();
   render(<DiagnosticCard failure={failure()} />);
+  fireEvent.click(screen.getByRole("button", { name: /查看技术详情/ }));
   expect(screen.queryByText(/错误链/)).toBeNull();
 });
 
-it("验证契约：可返回诊断的三类problem标题中文名与后端一致", () => {
+it("验证契约：可返回诊断的三类 problem 标题中文名与后端一致（input/conflict 展开详情后可见，external 直接可见）", () => {
   for (const [category, label, status, title, source] of [
     ["input", "输入或数据问题", 400, "Bad Request", "mcap2lerobot"],
     ["conflict", "冲突", 409, "Conflict", "平台"],
@@ -296,8 +316,51 @@ it("验证契约：可返回诊断的三类problem标题中文名与后端一致
     diagnostic.level = "error";
     diagnostic.source = source;
     const view = render(<DiagnosticCard failure={{ kind: "problem", problem: payload }} />);
-    expect(screen.getByText(`错误 · ${label} · 解码 · 来源：${source}`)).toBeTruthy();
     expect(screen.getByText(`错误编号：${id}`)).toBeTruthy();
+    if (category === "input" || category === "conflict") {
+      fireEvent.click(screen.getByRole("button", { name: /查看技术详情/ }));
+    }
+    expect(screen.getByText(`错误 · ${label} · 解码 · 来源：${source}`)).toBeTruthy();
     view.unmount();
   }
+});
+
+it("验证契约：DiagnosticEntries 将实际与检查排在前两项突出呈现，后果、对象、规则作为次级排障信息排在下方", () => {
+  const payload = problem();
+  payload.category = "external";
+  payload.status = 502;
+  payload.title = "Bad Gateway";
+  const diagnostic = payload.diagnostics[0];
+  if (!diagnostic) throw new Error("缺样例");
+  diagnostic.category = "external";
+  diagnostic.level = "error";
+  const view = render(<DiagnosticCard failure={{ kind: "problem", problem: payload }} />);
+  const fields = view.container.querySelector(".diagnostic-fields");
+  const lines = Array.from(fields?.children ?? []).map((node) => node.textContent);
+  expect(lines).toEqual([
+    "实际：0个；期望：至少1个",
+    "检查：检查码流",
+    "后果：该文件失败",
+    "对象：file=样例.mcap topic=左相机",
+    "规则：必须有关键帧",
+  ]);
+});
+
+it("验证契约：429 problem 携带 retryAfterSeconds 时直出醒目等待秒数提示，缺省时不渲染等待提示", () => {
+  const rateLimited: ProblemResponse = {
+    type: "about:blank",
+    title: "Too Many Requests",
+    status: 429,
+    category: "input",
+    detail: "登录尝试过于频繁",
+    error_id: id,
+    diagnostics: [],
+  };
+  const view = render(
+    <DiagnosticCard failure={{ kind: "problem", problem: rateLimited, retryAfterSeconds: 25 }} />,
+  );
+  expect(screen.getByText("请等待 25 秒后重试")).toBeTruthy();
+  expect(screen.getByText("登录尝试过于频繁")).toBeTruthy();
+  view.rerender(<DiagnosticCard failure={{ kind: "problem", problem: rateLimited }} />);
+  expect(screen.queryByText(/请等待/)).toBeNull();
 });

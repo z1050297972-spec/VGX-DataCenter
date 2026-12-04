@@ -9,7 +9,6 @@ import warnings
 from collections.abc import Callable
 from datetime import datetime
 from getpass import GetPassWarning, getpass
-from typing import cast
 
 from pydantic import SecretStr
 
@@ -142,8 +141,6 @@ def _read_pair(reader: Callable[[str], str]) -> SecretStr:
             warnings.simplefilter("error", GetPassWarning)
             first = reader("请输入密码：")
             second = reader("请再次输入密码：")
-        if not isinstance(cast(object, first), str) or not isinstance(cast(object, second), str):
-            raise DefectError()
     except EOFError:
         raise
     except (OSError, GetPassWarning):

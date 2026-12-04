@@ -1,5 +1,5 @@
 // 下载接口只提交作业和读取 worker 快照；浏览器不访问存储根。
-import { boundedRequest } from "./_request";
+import { requestData } from "./_request";
 import { JOB_REQUEST_TIMEOUT_MS, type Job } from "./jobs";
 import type { HealthClient } from "./client";
 import type { components } from "./schema";
@@ -26,13 +26,11 @@ export function submitDownload(
   preview: boolean,
   signal: AbortSignal,
 ): Promise<Job> {
-  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
-    const response = preview
-      ? await client.POST("/api/jobs/download-preview", { body: input, signal: bounded })
-      : await client.POST("/api/jobs/download", { body: input, signal: bounded });
-    if (!response.data) throw new Error("缺少作业响应");
-    return response.data;
-  });
+  return requestData(signal, JOB_REQUEST_TIMEOUT_MS, (bounded) =>
+    preview
+      ? client.POST("/api/jobs/download-preview", { body: input, signal: bounded })
+      : client.POST("/api/jobs/download", { body: input, signal: bounded }),
+  );
 }
 
 /**
@@ -50,14 +48,12 @@ export function getDownloadPreview(
   jobId: string,
   signal: AbortSignal,
 ): Promise<DownloadPreview> {
-  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
-    const response = await client.GET("/api/jobs/{job_id}/download-preview", {
+  return requestData(signal, JOB_REQUEST_TIMEOUT_MS, (bounded) =>
+    client.GET("/api/jobs/{job_id}/download-preview", {
       params: { path: { job_id: jobId } },
       signal: bounded,
-    });
-    if (!response.data) throw new Error("缺少预览响应");
-    return response.data;
-  });
+    }),
+  );
 }
 
 /** worker 发布的暂存扫描数据库快照。 */
@@ -73,14 +69,12 @@ export type DownloadStaging = components["schemas"]["StagingSnapshot"];
  * @timeSemantics 最多等待 10 秒，不自动重试。
  */
 export function submitStagingScan(client: HealthClient, signal: AbortSignal): Promise<Job> {
-  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
-    const response = await client.POST("/api/jobs/download-staging-scan", {
+  return requestData(signal, JOB_REQUEST_TIMEOUT_MS, (bounded) =>
+    client.POST("/api/jobs/download-staging-scan", {
       body: {},
       signal: bounded,
-    });
-    if (!response.data) throw new Error("缺少作业响应");
-    return response.data;
-  });
+    }),
+  );
 }
 
 /**
@@ -98,14 +92,12 @@ export function getStagingSnapshot(
   jobId: string,
   signal: AbortSignal,
 ): Promise<DownloadStaging> {
-  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
-    const response = await client.GET("/api/jobs/{job_id}/download-staging", {
+  return requestData(signal, JOB_REQUEST_TIMEOUT_MS, (bounded) =>
+    client.GET("/api/jobs/{job_id}/download-staging", {
       params: { path: { job_id: jobId } },
       signal: bounded,
-    });
-    if (!response.data) throw new Error("缺少扫描结果");
-    return response.data;
-  });
+    }),
+  );
 }
 
 /**
@@ -121,13 +113,11 @@ export function listStagingLive(
   client: HealthClient,
   signal: AbortSignal,
 ): Promise<DownloadStaging> {
-  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
-    const response = await client.GET("/api/jobs/download-staging/live", {
+  return requestData(signal, JOB_REQUEST_TIMEOUT_MS, (bounded) =>
+    client.GET("/api/jobs/download-staging/live", {
       signal: bounded,
-    });
-    if (!response.data) throw new Error("缺少暂存列表结果");
-    return response.data;
-  });
+    }),
+  );
 }
 
 /** 管理员提交的受限暂存身份，不包含存储绝对路径。 */
@@ -148,12 +138,10 @@ export function submitStagingDelete(
   input: DeleteStagingInput,
   signal: AbortSignal,
 ): Promise<Job> {
-  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
-    const response = await client.POST("/api/jobs/download-staging-delete", {
+  return requestData(signal, JOB_REQUEST_TIMEOUT_MS, (bounded) =>
+    client.POST("/api/jobs/download-staging-delete", {
       body: input,
       signal: bounded,
-    });
-    if (!response.data) throw new Error("缺少清理作业响应");
-    return response.data;
-  });
+    }),
+  );
 }

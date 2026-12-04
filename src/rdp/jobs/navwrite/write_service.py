@@ -3,30 +3,50 @@
 沿用创建操作的最小依赖、排队提醒、M0 提交与永久作业记录；L19 仅在 worker builder 执行。
 """
 
-from datetime import timedelta
+from datetime import datetime, timedelta
+from typing import Literal
 
-from pydantic import ValidationError
+from pydantic import Field, JsonValue, ValidationError
 
 from rdp.accounts.service import authorize_job_actor
 from rdp.infra.db.connection import session_scope
 from rdp.jobs.dataset_browser import _scope
-from rdp.jobs.navwrite import _create_query as query
-from rdp.jobs.navwrite.create_service import CreationAccess
+from rdp.jobs.navwrite.create_models import CreationValue
+from rdp.jobs.navwrite.create_service import (
+    CreationAccess,
+    confirm_queue,
+    queued_navigation_jobs,
+    validate_access,
+)
+from rdp.jobs.navwrite.create_views import CreationJobId, QueuedNavigationJob
 from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.models import (
     ListedChange,
     NavOperation,
     NavPreview,
+    PlanReport,
     SetLinkStep,
     WriteFileStep,
 )
 from rdp.jobs.navwrite.policy import NAV_APPLY_TYPE, PREVIEW_RETENTION_DAYS
 from rdp.jobs.navwrite.previews import read_preview
 from rdp.jobs.navwrite.repoint_models import REPOINT_PREVIEW_TYPE, RepointParameters
-from rdp.jobs.navwrite.write_views import NavigationPreviewView
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.service import JobRequest
 from rdp.jobs.types import JobRecord, JobState
+
+
+class NavigationPreviewView(CreationValue):
+    """保存预览的安全展示字段；不暴露可执行步骤或文件全文。"""
+
+    preview_job_id: CreationJobId
+    created_at: datetime
+    operation: Literal["repoint_dataset"]
+    dataset_ids: tuple[str, ...]
+    parameters: dict[str, JsonValue]
+    report: PlanReport
+    changes: tuple[ListedChange, ...]
+    queued_jobs: tuple[QueuedNavigationJob, ...] = Field(default=())
 
 
 def submit_repoint_preview(
@@ -58,7 +78,7 @@ def submit_repoint_preview(
     Time Semantics:
         使用 request.now；提交后立即返回，无轮询或 POST 重试。
     """
-    query.validate_access(access)
+    validate_access(access)
     with session_scope(access.engine, read_only=True) as session:
         authorize_job_actor(session, request.identity, now=request.now)
         _scope.require_dataset(session, parameters.dataset_id)
@@ -111,7 +131,7 @@ def read_navigation_preview(
         parameters=preview.parameters,
         report=preview.report,
         changes=tuple(changes),
-        queued_jobs=query.queued(access, request, preview.plan.dataset_ids),
+        queued_jobs=queued_navigation_jobs(access, request, preview.plan.dataset_ids),
     )
 
 
@@ -149,7 +169,7 @@ def submit_navigation_write(
         确认前刷新提醒，返回后不等待执行；无 POST 自动重试。
     """
     preview = _load(access, request, preview_job_id)
-    query.confirm_queue(access, request, preview.plan.dataset_ids, acknowledged_queue_job_ids)
+    confirm_queue(access, request, preview.plan.dataset_ids, acknowledged_queue_job_ids)
     return access.jobs.submit(
         request, NAV_APPLY_TYPE, {"preview_job_id": preview_job_id}, confirmed_write=True
     )
@@ -157,7 +177,7 @@ def submit_navigation_write(
 
 def _load(access: CreationAccess, request: JobRequest, identifier: int) -> NavPreview:
     """成功记录与持久文件必须匹配，历史文件不直接成为执行许可。"""
-    query.validate_access(access)
+    validate_access(access)
     record = access.jobs.get(request, identifier)
     expected = {
         REPOINT_PREVIEW_TYPE: NavOperation.REPOINT_DATASET,

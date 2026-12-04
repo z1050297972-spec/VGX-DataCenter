@@ -90,7 +90,14 @@ it.each(["keep", "remove"] as const)(
           return Response.json({
             ...detail,
             entry: { ...detail.entry, name: "agibot_world_alpha" },
-            sources: [{ ...detail.sources[0], format: "agibot_native", source_id: "a" }],
+            sources: [
+              {
+                ...detail.sources[0],
+                format: "agibot_native",
+                source_id: "a",
+                direct_path: "/tmp/agibot_world_alpha",
+              },
+            ],
           });
         if (
           [
@@ -130,12 +137,15 @@ it.each(["keep", "remove"] as const)(
     try {
       fireEvent.click(await screen.findByRole("button", { name: "AgiBot 清洗与转换" }));
       const dialog = await screen.findByRole("dialog");
+      expect(dialog.closest<HTMLElement>(".ant-drawer-content-wrapper")?.style.width).toBe("100%");
+      expect(dialog.querySelector(".cleaning-workbench")).not.toBeNull();
       const panel = within(dialog);
       const preview = panel.getByRole("button", { name: "预览" });
       expect(preview).toHaveProperty("disabled", true);
       expect(panel.queryByRole("spinbutton")).toBeNull();
       expect(panel.queryByRole("checkbox")).toBeNull();
       expect(panel.getAllByRole("radio")).toHaveLength(2);
+      expect(panel.getByRole("radio", { name: "保留深度" })).toHaveProperty("checked", true);
       // 等待存储根扫描完成后再提交，确认目标路径与最终输出预览可见。
       expect(await panel.findByText(/\/mnt\/nas_platform\/agibot_world_alpha\//)).toBeTruthy();
       fireEvent.click(
@@ -143,7 +153,7 @@ it.each(["keep", "remove"] as const)(
       );
       fireEvent.click(panel.getByRole("button", { name: "预览" }));
       await panel.findByText(/准备中/);
-      expect(panel.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
+      expect(panel.queryByRole("button", { name: "确认整份报告" })).toBeNull();
       expect(await requests[0]?.json()).toEqual({ depth, output_root: "nas_platform" });
       finish();
       await panel.findByText("任务 327 · 移动");
@@ -158,7 +168,7 @@ it.each(["keep", "remove"] as const)(
         panel.getByRole("radio", { name: depth === "keep" ? "去除深度" : "保留深度" }),
       );
       expect(panel.queryByText("任务 327 · 移动")).toBeNull();
-      expect(panel.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
+      expect(panel.queryByRole("button", { name: "确认整份报告" })).toBeNull();
     } finally {
       finish();
       page.close();
@@ -183,7 +193,14 @@ function openAlpha(
         return Response.json({
           ...detail,
           entry: { ...detail.entry, name: "agibot_world_alpha" },
-          sources: [{ ...detail.sources[0], format: "agibot_native", source_id: "a" }],
+          sources: [
+            {
+              ...detail.sources[0],
+              format: "agibot_native",
+              source_id: "a",
+              direct_path: "/tmp/agibot_world_alpha",
+            },
+          ],
         });
       if (path === dataset + "/alpha-tasks")
         return Response.json([
@@ -499,6 +516,93 @@ it("Alpha 勾选自动确认时预览请求附带 auto_confirm 与目标目录",
       auto_confirm: true,
       target_dir: "agibot_world_alpha",
     });
+  } finally {
+    page.close();
+  }
+});
+
+it("Alpha 重跑预览时彻底隔离上一轮恢复的编辑与确认作业，不串入新预览", async () => {
+  const page = openAlpha((request, path) => {
+    if (path === dataset + "/alpha-latest")
+      return Response.json({
+        preview_job_id: "81",
+        edit_job_id: "83",
+        confirm_job_id: "84",
+      });
+    if (["/api/jobs/81", "/api/jobs/83", "/api/jobs/84", "/api/jobs/90"].includes(path))
+      return Response.json({ ...completedJob, job_id: path.split("/").at(-1) });
+    if (path === workflow + "/81/report") return editedReport(true, true);
+    if (path === workflow + "/81/tasks")
+      return Response.json([{ task_id: "327", status: "ingested", diagnostics: [] }]);
+    if (path === dataset + "/preview" && request.method === "POST")
+      return Response.json({ ...job, job_id: "90" }, { status: 201 });
+    if (path === workflow + "/90/report")
+      return Response.json({
+        report_sha256: "d".repeat(64),
+        confirmed: false,
+        report: { ...previewReport("keep"), preview_job_id: "90" },
+      });
+    return undefined;
+  });
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "AgiBot 清洗与转换" }));
+    const panel = within(await screen.findByRole("dialog"));
+    expect(await panel.findByText(/已成功入库/)).toBeTruthy();
+    expect(panel.getByRole("link", { name: "查看作业 84" })).toBeTruthy();
+    expect(panel.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
+
+    // 不修改单选框直接点击重跑预览，旧批次 #83/#84 不得串入新预览 #90。
+    const previewBtn = panel.getByRole("button", { name: "预览" });
+    await waitFor(() => {
+      expect(previewBtn).toHaveProperty("disabled", false);
+    });
+    fireEvent.click(previewBtn);
+    expect(await panel.findByText(/预览 #90/)).toBeTruthy();
+    expect(panel.queryByRole("link", { name: "查看作业 83" })).toBeNull();
+    expect(panel.queryByRole("link", { name: "查看作业 84" })).toBeNull();
+    expect(panel.queryByText(/已成功入库/)).toBeNull();
+    expect(panel.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", false);
+  } finally {
+    page.close();
+  }
+});
+
+it("Alpha 开启 auto_confirm 完成预览后自动回查 alpha-latest 展示确认作业进度与跳转入口", async () => {
+  let submitted = false;
+  const page = openAlpha((request, path) => {
+    if (path === dataset + "/alpha-latest")
+      return Response.json(
+        submitted
+          ? { preview_job_id: "88", edit_job_id: null, confirm_job_id: "89" }
+          : { preview_job_id: null, edit_job_id: null, confirm_job_id: null },
+      );
+    if (path === dataset + "/preview" && request.method === "POST") {
+      submitted = true;
+      return Response.json({ ...job, job_id: "88" }, { status: 201 });
+    }
+    if (path === "/api/jobs/88") return Response.json({ ...completedJob, job_id: "88" });
+    if (path === "/api/jobs/89") return Response.json({ ...completedJob, job_id: "89" });
+    if (path === workflow + "/88/report")
+      return Response.json({
+        report_sha256: "e".repeat(64),
+        confirmed: true,
+        report: { ...previewReport("keep"), preview_job_id: "88" },
+      });
+    if (path === workflow + "/88/tasks")
+      return Response.json([{ task_id: "327", status: "ingested", diagnostics: [] }]);
+    return undefined;
+  });
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "AgiBot 清洗与转换" }));
+    const panel = within(await screen.findByRole("dialog"));
+    expect(await panel.findByText(/\/mnt\/nas_platform\/agibot_world_alpha\//)).toBeTruthy();
+    fireEvent.click(panel.getByRole("switch", { name: "预览完成后自动确认并执行入库" }));
+    fireEvent.click(panel.getByRole("button", { name: "预览" }));
+
+    const confirmLink = await panel.findByRole("link", { name: "查看作业 89" });
+    expect(confirmLink.getAttribute("href")).toContain("/jobs/89");
+    expect(await panel.findByText(/已成功入库/)).toBeTruthy();
+    expect(panel.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
   } finally {
     page.close();
   }

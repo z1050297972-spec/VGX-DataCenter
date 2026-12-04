@@ -6,7 +6,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import cast
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import Engine
@@ -67,9 +66,7 @@ class MaintenanceService:
             构造不取时钟；报错保留期是入口启动配置快照。
         """
         if (
-            not isinstance(cast(object, engine), Engine)
-            or not engine.get_execution_options().get("rdp_managed")
-            or type(error_retention_days) is not int
+            type(error_retention_days) is not int
             or not 1 <= error_retention_days <= MAX_RETENTION_DAYS
         ):
             raise DefectError()
@@ -195,8 +192,6 @@ def execute_purge_logs(context: ExecutionContext) -> None:
     actions = _actions(context)
     context.reporter.check_cancelled()
     result = actions.purge_logs(_storage.moment(context.clock.now()))
-    if not isinstance(cast(object, result), PurgeResult):
-        raise DefectError()
     operations, logins = _count(result.operation_count), _count(result.login_count)
     _report(
         context, _count(operations + logins), f"操作日志删除{operations}条，登录日志删除{logins}条"

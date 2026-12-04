@@ -4,7 +4,6 @@ import logging
 import os
 import stat
 import time
-from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -261,23 +260,16 @@ def test_uuid_io_failure(tmp_path: Path) -> None:
 
 
 def test_invalid_dependencies(tmp_path: Path) -> None:
-    """验证非配置根、错误回调返回值、非法设备号和非I/O回调异常归DefectError。"""
+    """验证非法设备号和非I/O回调异常归DefectError。"""
     inspector, _, _ = _setup(tmp_path)
     for broken in (
-        replace(inspector, roots=cast(tuple[StorageRootConfig, ...], (object(),))),
-        replace(inspector, read_mountinfo=Mock(return_value=1)),
         replace(inspector, read_mountinfo=Mock(side_effect=RuntimeError("bug"))),
-        replace(inspector, resolve_uuid_device=Mock(return_value="8:1")),
         replace(inspector, resolve_uuid_device=Mock(return_value=DeviceNumber(-1, 0))),
         replace(inspector, resolve_uuid_device=Mock(return_value=DeviceNumber(True, 0))),
         replace(inspector, resolve_uuid_device=Mock(side_effect=ValueError("bug"))),
     ):
         with pytest.raises(DefectError):
             broken.inspect()
-    with pytest.raises(DefectError):
-        StorageAccessChecker(inspector, StorageConfig(), cast(Callable[[Path], None], None)).check(
-            "disk", checkpoint=lambda: None
-        )
 
 
 def test_invalid_clock(tmp_path: Path) -> None:

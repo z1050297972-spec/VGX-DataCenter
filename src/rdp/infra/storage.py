@@ -19,8 +19,6 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from threading import Event, Thread
-from types import MappingProxyType
-from typing import cast
 
 from rdp.infra.config import PlatformConfig, StorageConfig, StorageRootConfig
 from rdp.infra.diagnostics import (
@@ -57,13 +55,11 @@ class OfflineReason(StrEnum):
 
 
 # 诊断与页面共用唯一中文映射；API通过生成的OpenAPI扩展元数据交给前端，不手抄第二份。
-OFFLINE_REASON_LABELS: Mapping[OfflineReason, str] = MappingProxyType(
-    {
-        OfflineReason.NOT_MOUNTED: "没挂载",
-        OfflineReason.SOURCE_MISMATCH: "挂错了盘",
-        OfflineReason.TIMEOUT: "超时",
-    }
-)
+OFFLINE_REASON_LABELS: Mapping[OfflineReason, str] = {
+    OfflineReason.NOT_MOUNTED: "没挂载",
+    OfflineReason.SOURCE_MISMATCH: "挂错了盘",
+    OfflineReason.TIMEOUT: "超时",
+}
 
 
 @dataclass(frozen=True)
@@ -272,8 +268,6 @@ class LinuxMountSource:
 
 def _absolute_path(path: Path) -> None:
     """系统适配器不接受需要猜测或展开的目录位置。"""
-    if not isinstance(cast(object, path), Path):
-        raise DefectError()
     try:
         PlatformConfig.validate_state_dir(path)
     except ValueError as error:
@@ -366,10 +360,7 @@ def _check_mount(
 def _now(inspector: MountInspector) -> datetime:
     """注入时钟错误只归平台缺陷，不污染在线状态。"""
     try:
-        value = inspector.clock()
-        if not isinstance(cast(object, value), datetime):
-            raise DefectError()
-        return ensure_utc(value)
+        return ensure_utc(inspector.clock())
     except Exception as error:
         raise DefectError() from error
 
@@ -385,8 +376,7 @@ def _uuid_device(root: StorageRootConfig, inspector: MountInspector) -> DeviceNu
     except Exception as error:
         raise DefectError() from error
     if device is not None and (
-        not isinstance(cast(object, device), DeviceNumber)
-        or type(device.major) is not int
+        type(device.major) is not int
         or type(device.minor) is not int
         or device.major < 0
         or device.minor < 0
@@ -413,20 +403,8 @@ def validate_mount_inspector(inspector: MountInspector) -> None:
     Time Semantics:
         启动装配或每次检查之前同步执行，无等待与重试。
     """
-    if (
-        not isinstance(cast(object, inspector), MountInspector)
-        or type(inspector.roots) is not tuple
-    ):
-        raise DefectError()
-    if not all(
-        callable(item)
-        for item in (inspector.read_mountinfo, inspector.resolve_uuid_device, inspector.clock)
-    ):
-        raise DefectError()
     try:
         for root in inspector.roots:
-            if not isinstance(cast(object, root), StorageRootConfig):
-                raise DefectError()
             StorageRootConfig.model_validate(root.model_dump())
         PlatformConfig.validate_storage_roots(inspector.roots)
     except ValueError as error:
@@ -441,8 +419,6 @@ def _mount_records(inspector: MountInspector, names: str) -> tuple[MountRecord, 
         raise _external_failure(names, "storage.mount_table", error) from error
     except Exception as error:
         raise DefectError() from error
-    if not isinstance(cast(object, text), str):
-        raise DefectError()
     try:
         return parse_mountinfo(text)
     except ValueError as error:
@@ -543,12 +519,8 @@ class StorageAccessChecker:
             控制响应另加checkpoint自身有界耗时，不因检查控制信号重置总预算。
         """
         validate_mount_inspector(self.mounts)
-        if not isinstance(cast(object, self.options), StorageConfig) or not callable(self.access):
-            raise DefectError()
         root = next((item for item in self.mounts.roots if item.name == name), None)
         if root is None:
-            raise DefectError()
-        if not callable(checkpoint):
             raise DefectError()
         checkpoint()
         completed = Event()

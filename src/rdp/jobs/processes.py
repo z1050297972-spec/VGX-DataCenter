@@ -131,7 +131,7 @@ def run_external_process(
     return _prepare_run(command, reporter, log, clock, gpu_index).run()
 
 
-def run_terminal_process(  # noqa: PLR0913  # 理由：M4-02指定此六参数公开契约，与普通执行入口一致并增加parser。
+def run_terminal_process(
     command: ToolCommand,
     reporter: ProgressReporter,
     log: JobLog,
@@ -583,7 +583,7 @@ def _validate_command(command: ToolCommand) -> None:
     if (
         not command.argv
         or not Path(command.argv[0]).is_absolute()
-        or any(not isinstance(cast(object, arg), str) or "\0" in arg for arg in command.argv)
+        or any("\0" in arg for arg in command.argv)
     ):
         raise DefectError()
     if not command.cwd.is_absolute():

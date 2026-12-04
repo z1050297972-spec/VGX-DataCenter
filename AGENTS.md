@@ -23,14 +23,10 @@
      - `pyproject.toml`、`uv.lock`、`Makefile`、`scripts/`、`.githooks/`
      - `src/web/` 下的 `package.json`、`pnpm-lock.yaml`、`tsconfig*.json`、`eslint.config.*`、`vite.config.*` 和 Prettier 配置
    - `.scratch/`、`docs/`、`GLOSSARY.md`、`AGENTS.md`、`CLAUDE.md` 只由 Claude 修改。
-4. **函数契约先行。**
-   - 每张实现工单分两步交付，每一步都由 Claude 审核后提交。Codex 的沙箱写不了 `.git`，所以 Codex 只把改动留在工作区。
-     - 第一步是契约骨架：签名、类型、完整 docstring，函数体只写 `raise NotImplementedError`。
-     - 骨架获批后，第二步逐函数用 TDD 实现。
-   - 公开函数的 docstring 写六项：首行写职责，然后依次是 `Args:`（含单位和取值范围）、`Returns:`、`Raises:`（含触发条件）、`Side Effects:`、`Time Semantics:`。
-     - 小节标题用英文，这样 ruff 能核对 docstring 和签名是否一致。
-     - 内容写中文，不适用的项写"无"。
-   - 函数级文档只写在 docstring 里，不另写 markdown。
+4. **清晰的接口契约与精简文档（2026-12-03 负责人授权松绑）。**
+   - 保留 `basedpyright strict`、TypeScript `strictTypeChecked` 与 `import-linter` 核心架构边界；取消机械的“两步 `NotImplementedError` 骨架”和全量六段式 docstring/TSDoc 强制门禁。
+   - 公开接口和复杂有副作用函数写明简洁的中文职责、关键约束、单位/时区与副作用即可，不为填满模板写“无”。
+   - 函数级文档写在代码 docstring/注释里，不另写 markdown。
 5. **充分的中文注释。**
    - 注释和 docstring 用中文写，标识符、规则码、库名保留英文。
    - 注释说明"为什么"，以下地方必须写：

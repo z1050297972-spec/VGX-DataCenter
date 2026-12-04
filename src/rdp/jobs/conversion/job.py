@@ -3,15 +3,15 @@
 本模块只编排六阶段，不实现 MCAP/AgiBot 到 LeRobot 的转换算法，也不负责入库。
 """
 
-import hashlib
 import json
 import math
+import os
 import shutil
+import stat
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Event
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -30,10 +30,10 @@ from rdp.infra.diagnostics import (
 )
 from rdp.infra.storage import StorageAccessChecker
 from rdp.infra.timeutil import ensure_utc
-from rdp.jobs.cleaning import _pika
+from rdp.jobs._staged_ingest import open_directory
 from rdp.jobs.cleaning._g2 import validate_paths
 from rdp.jobs.cleaning.records import CleaningPreview
-from rdp.jobs.conversion._check_data import MAX_INFO_BYTES, safe
+from rdp.jobs.conversion._check_data import safe
 from rdp.jobs.conversion._cleaning import (
     CleaningRuntime,
     check_files,
@@ -45,25 +45,14 @@ from rdp.jobs.conversion._cleaning_selection import Selection
 from rdp.jobs.conversion._output_storage import select_root
 from rdp.jobs.conversion.parameters import ConversionParameters, selected_inputs, tool_parameters
 from rdp.jobs.execution import ExecutionContext
-from rdp.jobs.pika import (
-    PikaConversionRequest,
-    PikaScanRuntime,
-    PikaSource,
-    check_pika_provenance,
-    pika_convert_argv,
-    scan_pika_episodes,
-    verify_pika_selection,
-)
 from rdp.jobs.processes import ToolCommand, run_terminal_process
 from rdp.jobs.registry import StorageUse
 from rdp.jobs.sandbox import SandboxSpec, sandbox_argv
 from rdp.jobs.storage import check_storage_before_job
 from rdp.jobs.terminal import create_terminal_parser
-from rdp.jobs.terminal._pika2lerobot import Pika2LerobotParser
 from rdp.jobs.tool_cache import tool_cache_dir
 from rdp.jobs.tool_environment import offline_tool_argv
 from rdp.jobs.types import ConversionResult, JobProgress
-from rdp.tools.pika_managed._io import read_regular
 from rdp.tools.registry import RegisteredTool, ToolConfiguration, load_tool_registry
 
 # M4-03约定，单次verify或convert最多12小时；取消仍走框架的秒级检查与回收。
@@ -170,9 +159,8 @@ class ConversionExecutor:
         )
         plan = _PlannedConversion(tool, parameters, preview, selection, configuration, started)
         if selection.source_format == "pika_native":
-            _execute_pika(context, deps, plan)
-        else:
-            _execute_standard(context, deps, plan)
+            raise InputError((_diagnostic("旧版 Pika 托管转换已停用，请改用本机 pika 命令"),))
+        _execute_standard(context, deps, plan)
 
 
 @dataclass(frozen=True)
@@ -323,94 +311,6 @@ def _base_receipt(
         "ended_at": ensure_utc(context.clock.now()).isoformat(),
         "exit_code": 0,
     }
-
-
-def _execute_pika(
-    context: ExecutionContext,
-    deps: ConversionDependencies,
-    plan: _PlannedConversion,
-) -> None:
-    """从同一保留选择执行定向复核、原生写入、收尾；不扫描剔除集或产生第二份产物。"""
-    tool, parameters, preview, selection = plan.tool, plan.parameters, plan.preview, plan.selection
-    with session_scope(deps.engine, read_only=True) as session:
-        (root,) = selected_inputs(session, parameters, input_format="pika_native")
-    writable = _check_input_storage(context, deps, parameters, (root,))
-    source = PikaSource(parameters.dataset_id, parameters.source_ids[0], root)
-    runtime_tool = _pika.load_tool(tool, deps.tools, parameters.robot_model)
-    historical = _pika.frozen(preview.report, source, runtime_tool, selection.files)
-    numbers = tuple(item.episode_number for item in historical.episodes)
-    _check_space(
-        context,
-        deps.storage,
-        writable,
-        sum(item.input_bytes or 0 for item in historical.episodes),
-        parameters,
-    )
-    readonly = tuple(item.path for item in deps.roots if not item.writable)
-    all_roots = tuple(item.path for item in deps.roots)
-    _stage(context, 3)
-    with TemporaryDirectory(prefix="rdp-pika-convert-") as scratch:
-        runtime = PikaScanRuntime(deps.sandbox, all_roots, Path(scratch))
-        current = scan_pika_episodes(context, source, runtime_tool, runtime, numbers)
-        kept = verify_pika_selection(historical, current, numbers)
-        stage = _new_staging(writable.path, context.job_id)
-        context.reporter.artifact(str(stage))
-        request = PikaConversionRequest(kept, stage)
-        convert = pika_convert_argv(request)
-        _stage(context, 4)
-        run_terminal_process(
-            ToolCommand(
-                tool.name,
-                deps.sandbox(offline_tool_argv(stage, convert), SandboxSpec((stage,)), readonly),
-                stage,
-                CONVERSION_TIMEOUT_S,
-            ),
-            context.reporter,
-            context.log,
-            context.clock,
-            parser=Pika2LerobotParser(len(CONVERSION_STAGES), 4, "convert", expected=len(numbers)),
-        )
-        # 选择在编码前落实；不调用 LeRobot 裁剪，不生成 cleaned。
-        _stage(context, 5)
-        _stage(context, 6)
-        checked_tool = _checked_tool(tool.name, deps.tools)
-        after_tool = _pika.load_tool(checked_tool, deps.tools, parameters.robot_model)
-        after = scan_pika_episodes(context, source, after_tool, runtime, numbers)
-        verify_pika_selection(kept, after, numbers)
-        provenance_sha256 = check_pika_provenance(context, request)
-    receipt = _base_receipt(
-        context,
-        plan,
-        stage,
-        {"verify": None, "convert": convert},
-        [(source.source_id, str(root))],
-    )
-    retained = {item.file_index for item in selection.files}
-    receipt["cleaning"] = {
-        "cleaning_preview_job_id": preview.job_id,
-        "source_format": "pika_native",
-        "rules_sha256": preview.rules_sha256,
-        "config_sha256": preview.config_sha256,
-        "native_exclusion": True,
-        "excluded_files": [
-            {
-                "file_index": row.file_index,
-                "path": row.path,
-                "reason": "；".join(issue.actual for issue in row.fatal_issues) or "用户选择剔除",
-            }
-            for row in preview.report.files
-            if row.file_index not in retained
-        ],
-        "excluded_episodes": [],
-        "lerobot_version": None,
-        "lerobot_fingerprint": None,
-    }
-    receipt["pika"] = {
-        "preview_job_id": preview.job_id,
-        "source_episodes": numbers,
-        "provenance_sha256": provenance_sha256,
-    }
-    _finish(context, stage, stage / "out", receipt)
 
 
 def _checked_tool(name: str, settings: ToolsConfig) -> RegisteredTool:
@@ -607,23 +507,34 @@ def _available_bytes(
     return outcome[0]
 
 
+def _read_output_info(stage: Path, output_name: str) -> bytes:
+    """沿暂存目录逐层拒绝软链接读取产物 meta/info.json，限制字节预算。"""
+    with open_directory(stage, (output_name, "meta")) as meta_fd:
+        fd = os.open("info.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=meta_fd)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("产物元信息不是普通文件")
+            raw = stream.read(OUTPUT_INFO_MAX_BYTES + 1)
+    if len(raw) > OUTPUT_INFO_MAX_BYTES:
+        raise ValueError("产物元信息超出读取预算")
+    return raw
+
+
 def _finish(
     context: ExecutionContext, stage: Path, output: Path, receipt: dict[str, object]
 ) -> None:
     """产物元信息和回执都就绪后才发布成功结果，保留终端最后分项计数。"""
     context.reporter.check_cancelled()
     try:
-        raw = read_regular(stage, f"{output.name}/meta/info.json", OUTPUT_INFO_MAX_BYTES)
+        raw = _read_output_info(stage, output.name)
         info = _OutputInfo.model_validate_json(raw)
         raw_receipt = json.dumps(receipt, ensure_ascii=False, indent=2).encode("utf-8")
-        if "pika" in receipt and len(raw_receipt) > MAX_INFO_BYTES:
-            raise ValueError("Pika 回执超过入库可读取上限")
         with (stage / "转换回执.json").open("xb") as stream:
             stream.write(raw_receipt)
         result = ConversionResult(
             **info.model_dump(),
             output_path=str(output),
-            receipt_sha256=hashlib.sha256(raw_receipt).hexdigest() if "pika" in receipt else None,
+            receipt_sha256=None,
         )
     except (OSError, ValueError) as error:
         raise ExternalError(

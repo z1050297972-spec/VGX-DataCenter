@@ -316,3 +316,75 @@ it("开启自动转换开关时清洗预览提交附带 auto_convert: true", asy
     page.close();
   }
 });
+
+// 契约：非管理员查看支持转换的数据集时，展示禁用态“清洗与转换”按钮并带提示，不再静默消失。
+it("非管理员看到禁用态清洗与转换按钮，已停用的 pika_native 不再展示入口", async () => {
+  const fallback = datasetFetch();
+  const mcapDetail: DatasetDetail = {
+    ...detail,
+    sources: [
+      {
+        ordinal: 0,
+        source_id: "rec-1",
+        original_path: "/tmp/rec-1",
+        direct_path: "/tmp/rec-1",
+        derived_entry_path: "/tmp/rec-1",
+        format: "mcap",
+        version: null,
+        validation_status: null,
+        validation_status_label: "未知",
+      },
+    ],
+  };
+  const memberPage = mountPage(
+    `/datasets?selected=${encodeURIComponent(taskEntry.entry_path)}`,
+    (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/auth/me")
+        return Promise.resolve(Response.json({ ...account, role: "member" }));
+      if (path === "/api/datasets/detail") return Promise.resolve(Response.json(mcapDetail));
+      return fallback(request);
+    },
+  );
+  try {
+    const button = await screen.findByRole("button", { name: "清洗与转换" });
+    expect(button.hasAttribute("disabled")).toBe(true);
+    fireEvent.mouseOver(button.parentElement as HTMLElement);
+    expect(await screen.findByText("仅管理员可执行转换")).toBeTruthy();
+  } finally {
+    memberPage.close();
+  }
+
+  const pikaDetail: DatasetDetail = {
+    ...detail,
+    sources: [
+      {
+        ordinal: 0,
+        source_id: "pika-1",
+        original_path: "/tmp/pika-1",
+        direct_path: "/tmp/pika-1",
+        derived_entry_path: "/tmp/pika-1",
+        format: "pika_native",
+        version: null,
+        validation_status: null,
+        validation_status_label: "未知",
+      },
+    ],
+  };
+  const adminPikaPage = mountPage(
+    `/datasets?selected=${encodeURIComponent(taskEntry.entry_path)}`,
+    (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/auth/me") return Promise.resolve(Response.json(account));
+      if (path === "/api/datasets/detail") return Promise.resolve(Response.json(pikaDetail));
+      return fallback(request);
+    },
+  );
+  try {
+    expect(await screen.findByRole("heading", { name: "libero_10" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "清洗预览" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "清洗与转换" })).toBeNull();
+  } finally {
+    adminPikaPage.close();
+  }
+});

@@ -1017,7 +1017,6 @@ def test_heartbeat_online_rejects_invalid_snapshots() -> None:
         replace(heartbeat, instance_id="invalid"),
         replace(heartbeat, started_at=moment.replace(tzinfo=None)),
         replace(heartbeat, last_seen_at=moment.replace(tzinfo=None)),
-        cast(WorkerHeartbeat, object()),
     ):
         with pytest.raises(DefectError):
             heartbeat_online(broken, now=moment)

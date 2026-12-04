@@ -1,66 +1,141 @@
-// M1.5-10 子任务记事本就地编辑；只投影规范副本和共享草稿，不读取子任务.json。
-import { useEffect, useRef, type ReactElement } from "react";
-import type { FieldEditingState } from "./fieldEditingState";
-import { InlineField } from "./InlineField";
-import { Alert, Typography } from "antd";
+// 子任务记事本独立局部编辑：只修改规范副本顶层 subtask_notes，不将整页切入全局编辑态。
+import { useEffect, useRef, useState, type ReactElement } from "react";
+import { Alert, Button, Flex, Input, Typography } from "antd";
+import { useAccountClient } from "../accounts/runtime";
 import type { DatasetDetail } from "../api/datasets";
-import "./subtaskNotes.css";
+import { previewFieldEdits, type FieldEdits } from "../api/fieldEditing";
+import { toFailureView } from "../api/problems";
+import { DiagnosticCard } from "../DiagnosticCard";
+import { useJobAction } from "../jobs/_actions";
+import { AutoApplyStatus, useAutoApplyTracker } from "../navwrites/Preview";
+import "./browser.css";
 
 interface Props {
-  /** 已打开的详情编辑会话。 */ editing?: FieldEditingState;
-  /** 从子任务链接进入时聚焦输入框。 */ focusInput?: boolean;
-  /** 打开详情编辑模式。 */ onEdit: () => void;
-  /** 本次详情读取的规范信息文件，不用格式副本替代。 */ document: DatasetDetail["canonical_information"];
-  /** 数据集有永久编号时提供现有字段编辑入口。 */ editable: boolean;
+  /** 数据集永久编号；存在时允许独立编辑子任务。 */
+  datasetId: string | null;
+  /** 本次详情读取的规范信息文件，不用格式副本替代。 */
+  document: DatasetDetail["canonical_information"];
+  /** 整页是否正在全局编辑会话中，避免同一文件并发编辑冲突。 */
+  globalEditing?: boolean;
+  /** 单字段自动写入完成后的详情刷新回调。 */
+  onSaved: () => void;
 }
 
 /**
- * 展示规范副本中的子任务纯文本及字段编辑入口。
- * @param props - 规范信息文件和编辑入口是否可用。
- * @returns 保留换行的子任务分节；缺字段或空串显示未填写，规范副本不可用时提示。
- * @throws 无；JSON 解析失败在分节内显示提示。
- * @sideEffects 编辑链接打开详情编辑模式，字段加载后滚动并聚焦子任务输入。
- * @timeSemantics 反映详情读取时刻；保存后沿用现有查询失效与刷新流程。
+ * 展示规范副本中的子任务纯文本，并支持在卡片内独立编辑保存（auto_apply: true）。
  */
 export function SubtaskNotes(props: Props): ReactElement {
   const notes = readNotes(props.document);
   const section = useRef<HTMLElement>(null);
-  const page = props.editing?.information.data;
-  const field = page?.fields.find(
-    (entry) => entry.path.length === 1 && entry.path[0] === "subtask_notes",
+  const client = useAccountClient();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [autoJobId, setAutoJobId] = useState<string | undefined>(undefined);
+  const submit = useJobAction<FieldEdits>(
+    (payload, signal) => previewFieldEdits({ client, payload, signal }),
+    false,
   );
+  const autoTracker = useAutoApplyTracker({
+    previewJobId: autoJobId,
+    cardTitle: "修改子任务",
+    onSuccess: () => {
+      setAutoJobId(undefined);
+      setEditing(false);
+      props.onSaved();
+    },
+  });
+  const busy = submit.isPending || autoTracker.running;
+
   useEffect(() => {
-    if (props.focusInput && field) {
-      section.current?.scrollIntoView({ block: "center" });
-      section.current?.querySelector("textarea")?.focus();
-    }
-  }, [props.focusInput, field]);
+    if (editing) section.current?.querySelector("textarea")?.focus();
+  }, [editing]);
+
+  function saveSubtasks(): void {
+    if (!props.datasetId || busy || draft === (notes ?? "")) return;
+    const sha = props.document?.sha256;
+    setAutoJobId(undefined);
+    submit.reset();
+    submit.mutate(
+      {
+        dataset_id: props.datasetId,
+        auto_apply: true,
+        changes: [
+          {
+            document: "数据集信息.json",
+            ...(sha && /^[0-9a-f]{64}$/.test(sha) ? { expected_sha256: sha } : {}),
+            path: ["subtask_notes"],
+            value: draft,
+          },
+        ],
+      },
+      {
+        onSuccess: (job) => {
+          setAutoJobId(job.job_id);
+        },
+      },
+    );
+  }
+
   return (
     <section aria-label="子任务" id="dataset-subtask-notes" ref={section}>
-      <Typography.Title level={4}>子任务</Typography.Title>
-      {props.editing ? (
-        page && field ? (
-          <InlineField state={props.editing} data={page} field={field} />
-        ) : (
-          <p>正在读取子任务编辑项…</p>
-        )
+      <Flex justify="space-between" align="center" gap="small" wrap>
+        <Typography.Title level={4}>子任务</Typography.Title>
+        {props.datasetId && notes !== null && !editing && (
+          <Button
+            size="small"
+            disabled={Boolean(props.globalEditing)}
+            onClick={() => {
+              setDraft(notes);
+              setAutoJobId(undefined);
+              submit.reset();
+              setEditing(true);
+            }}
+          >
+            编辑子任务
+          </Button>
+        )}
+      </Flex>
+      {editing ? (
+        <Flex vertical gap="small">
+          {submit.error && <DiagnosticCard failure={toFailureView(submit.error)} />}
+          <Input.TextArea
+            aria-label="子任务"
+            value={draft}
+            disabled={busy}
+            autoSize={{ minRows: 6 }}
+            placeholder="每行一个子任务，例如：抓取杯子"
+            onChange={(event) => {
+              setDraft(event.target.value);
+            }}
+          />
+          <Flex gap="small" wrap>
+            <Button
+              type="primary"
+              loading={submit.isPending}
+              disabled={busy || draft === (notes ?? "")}
+              onClick={saveSubtasks}
+            >
+              保存子任务
+            </Button>
+            <Button
+              disabled={busy}
+              onClick={() => {
+                setAutoJobId(undefined);
+                submit.reset();
+                setEditing(false);
+              }}
+            >
+              取消
+            </Button>
+          </Flex>
+          <AutoApplyStatus tracker={autoTracker} />
+        </Flex>
       ) : notes === null ? (
         <Alert type="warning" title="规范副本不可用，无法展示子任务" />
       ) : (
         <Typography.Paragraph className="subtask-notes-content">
           {notes || "未填写"}
         </Typography.Paragraph>
-      )}
-      {props.editable && !props.editing && (
-        <Typography.Link
-          href="#dataset-subtask-notes"
-          onClick={(event) => {
-            event.preventDefault();
-            props.onEdit();
-          }}
-        >
-          编辑子任务
-        </Typography.Link>
       )}
     </section>
   );

@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from http import HTTPStatus
 from pathlib import Path
 from threading import get_ident
-from typing import Annotated, Any, cast
+from typing import Annotated, cast
 
 import pytest
 from argon2 import PasswordHasher
@@ -30,7 +30,6 @@ from rdp.accounts.service import AccountService
 from rdp.accounts.types import ActorRef, Credentials, NewAccount, Role
 from rdp.api import create_app
 from rdp.api.account_auth import (
-    account_api_fallback,
     check_origin,
     clear_session_cookie,
     enforce_api_access,
@@ -563,8 +562,6 @@ def test_cookie_failures(tmp_path: Path) -> None:
             case.service.authenticate(grant.token, now=NOW, audit=AUDIT_CONTEXT).account.account_id
             == 1
         )
-        with pytest.raises(DefectError):
-            clear_session_cookie(cast(Response, object()))
 
 
 def test_fallback_health_method(tmp_path: Path) -> None:
@@ -605,14 +602,6 @@ def test_fallback_query(tmp_path: Path) -> None:
             response = case.client.request(method, "/api/accounts?role=member")
             assert response.status_code == 405 and response.headers["allow"] == "GET, POST"
         assert case.client.get("/api/missing?path=/api/accounts").status_code == 404
-
-
-def test_fallback_broken() -> None:
-    """验证契约：路由装配损坏归DefectError，不把无法判断伪装为404。"""
-    app = create_app(None, database=None)
-    app.router.routes.append(cast(Any, object()))
-    with pytest.raises(DefectError):
-        account_api_fallback(request_for(app, path="/api/missing"))
 
 
 def test_schema_requests() -> None:

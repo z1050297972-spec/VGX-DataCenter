@@ -1,10 +1,10 @@
 // M1-08 创建预览与确认部件；只展示保存的计划投影，不在前端重算差异或编号。
-import { useState, type ReactElement } from "react";
-import { Alert, Button, Card, Typography } from "antd";
+import type { ReactElement } from "react";
+import { Alert, Button, Card, Collapse, Flex, Typography } from "antd";
 import { Link } from "@tanstack/react-router";
 import { formatDateTime } from "../time";
 import { DiagnosticCard } from "../DiagnosticCard";
-import type { CreationPreview, QueuedNavigationJob } from "../api/datasetCreation";
+import type { CreationPreview } from "../api/datasetCreation";
 import type { RequestFailureView } from "../api/problems";
 
 /** 预览审阅组件输入。 */
@@ -63,11 +63,19 @@ export function CreationReview(props: CreationReviewProps): ReactElement {
           items={details.links.map((item) => `${item.path} → ${item.target_path}`)}
         />
       </div>
-      <Card title="新增数据块">
-        <div className="creation-scroll" aria-label="新增数据块">
-          <pre>{JSON.stringify(details.sources_added, null, 2)}</pre>
-        </div>
-      </Card>
+      <Collapse
+        items={[
+          {
+            key: "sources",
+            label: `新增数据块（${String(details.sources_added.length)} 个）`,
+            children: (
+              <div className="creation-scroll" aria-label="新增数据块">
+                <pre>{JSON.stringify(details.sources_added, null, 2)}</pre>
+              </div>
+            ),
+          },
+        ]}
+      />
       <Card title="检查范围">
         {props.preview.report.checks.map((item) => (
           <p key={item.name}>
@@ -80,6 +88,22 @@ export function CreationReview(props: CreationReviewProps): ReactElement {
       {props.preview.report.notices.map((notice, index) => (
         <Alert key={`${notice.code}:${String(index)}`} type="info" title={notice.message} />
       ))}
+      {props.preview.queued_jobs.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          title="当前有相关作业在队列中，提交后将按顺序排队执行"
+          description={
+            <Flex gap="small" wrap>
+              {props.preview.queued_jobs.map((item) => (
+                <Link key={item.job_id} to="/jobs/$jobId" params={{ jobId: item.job_id }}>
+                  作业 #{item.job_id}
+                </Link>
+              ))}
+            </Flex>
+          }
+        />
+      )}
       <div className="creation-actions">
         <Button aria-label="修改参数" disabled={props.pending} onClick={props.onEdit}>
           修改参数
@@ -92,76 +116,6 @@ export function CreationReview(props: CreationReviewProps): ReactElement {
           onClick={props.onConfirm}
         >
           确认写入
-        </Button>
-      </div>
-    </section>
-  );
-}
-
-/** 排队提醒的显式确认输入。 */
-export interface CreationQueueWarningProps {
-  /** 当前同数据集排队写作业，按编号升序；展示对应 /jobs/$jobId 链接。 */
-  jobs: QueuedNavigationJob[];
-  /** POST 进行中为 true，禁用继续提交。 */
-  pending: boolean;
-  /** 明确确认当前看到的编号；新排队编号出现时必须再次提示。 */
-  onAcknowledge: (jobIds: string[]) => void;
-  /** 取消确认，保留可编辑表单。 */
-  onCancel: () => void;
-}
-
-/**
- * 提醒已有排队作业将修改相同数据集。
- * @param props - 当前排队列表、请求状态及明确确认/取消回调。
- * @returns 提醒与作业链接；说明可能冲突，提供继续提交和返回编辑。
- * @throws 无。
- * @sideEffects 只发出用户实际看到的编号，不用通配确认跳过后续新提醒。
- * @timeSemantics 反映提交前队列快照，不保证随后无新作业；最终冲突由 worker L12 校验。
- */
-export function CreationQueueWarning(props: CreationQueueWarningProps): ReactElement {
-  const [selected, setSelected] = useState<string[]>([]);
-  const all = props.jobs.length > 0 && props.jobs.every((item) => selected.includes(item.job_id));
-  return (
-    <section aria-label="排队作业确认" className="creation-queue">
-      <Alert
-        type="warning"
-        title="已有排队写作业，请逐项勾选确认"
-        description="这些作业可能先修改同一数据集；实际写入仍会重新核对预览状态。"
-      />
-      {props.jobs.map((item) => (
-        <label key={item.job_id} className="creation-check">
-          <input
-            type="checkbox"
-            aria-label={`确认排队作业 ${item.job_id}`}
-            disabled={props.pending}
-            checked={selected.includes(item.job_id)}
-            onChange={(event) => {
-              setSelected((values) =>
-                event.target.checked
-                  ? [...values, item.job_id]
-                  : values.filter((id) => id !== item.job_id),
-              );
-            }}
-          />
-          <Link to="/jobs/$jobId" params={{ jobId: item.job_id }}>
-            作业 #{item.job_id}
-          </Link>
-        </label>
-      ))}
-      <div className="creation-actions">
-        <Button aria-label="取消排队确认" disabled={props.pending} onClick={props.onCancel}>
-          返回修改
-        </Button>
-        <Button
-          type="primary"
-          aria-label="确认排队并提交"
-          disabled={!all || props.pending}
-          loading={props.pending}
-          onClick={() => {
-            props.onAcknowledge(props.jobs.map((item) => item.job_id));
-          }}
-        >
-          确认排队并提交
         </Button>
       </div>
     </section>

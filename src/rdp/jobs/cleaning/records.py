@@ -6,7 +6,7 @@
 from datetime import datetime
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, ValidationError
-from sqlalchemy import JSON, ForeignKey, Text
+from sqlalchemy import JSON, ForeignKey, Index, Text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from rdp.infra.db.models import Base
@@ -21,6 +21,7 @@ class CleaningPreviewRow(Base):
     """一次成功预览的事实快照；时间为 UTC，三个指纹均为完整 SHA-256。"""
 
     __tablename__ = "cleaning_previews"
+    __table_args__ = (Index("ix_cleaning_previews_dataset_id", "dataset_id"),)
 
     job_id: Mapped[int] = mapped_column(ForeignKey("jobs.job_id"), primary_key=True)
     dataset_id: Mapped[str] = mapped_column(Text)

@@ -2,7 +2,7 @@
 
 import os
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import BinaryIO
 
 from rdp.jobs.logs import JobLog
@@ -19,10 +19,16 @@ class StreamCapture:
     """线程读出与选择器读出共用的有界分行、转义和尾部缓存；写入能力由调用者提供。"""
 
     def __init__(
-        self, prefix: str, write: Callable[[str], None], tail_lines: int = PROCESS_STDERR_TAIL_LINES
+        self,
+        prefix: str,
+        write: Callable[[str], None],
+        tail_lines: int = PROCESS_STDERR_TAIL_LINES,
+        *,
+        write_batch: Callable[[Sequence[str]], None] | None = None,
     ) -> None:
         """建立单流的有界缓冲，不打开日志或读取进程。"""
         self.prefix, self.write = prefix, write
+        self.write_batch = write_batch
         self.tail_lines = tail_lines
         self.chunk_size = min(
             PROCESS_OUTPUT_CHUNK_BYTES,
@@ -35,36 +41,62 @@ class StreamCapture:
         self.truncated = False
 
     def feed(self, data: bytes) -> None:
-        """每次最多送入一个标准输出块，完整行即时写出，不积累整个工具输出。"""
-        self.pending += data
-        while b"\n" in self.pending or len(self.pending) >= self.chunk_size:
-            newline = self.pending.find(b"\n")
-            complete = 0 <= newline < self.chunk_size
-            end = newline if complete else self.chunk_size
-            self._line(self.pending[:end], self.continuation)
-            self.continuation = not complete
-            self.pending = self.pending[end + (1 if complete else 0) :]
+        """每次最多送入一个标准输出块，按换行批量切分并单次批量写出，不积累整个工具输出。"""
+        if not data:
+            return
+        parts = (self.pending + data).split(b"\n")
+        emitted: list[str] = []
+        limit = self.chunk_size
+        for complete_part in parts[:-1]:
+            offset = 0
+            while len(complete_part) - offset >= limit:
+                emitted.append(
+                    self._format_line(complete_part[offset : offset + limit], self.continuation)
+                )
+                self.continuation = True
+                offset += limit
+            emitted.append(self._format_line(complete_part[offset:], self.continuation))
+            self.continuation = False
+        remainder = parts[-1]
+        offset = 0
+        while len(remainder) - offset >= limit:
+            emitted.append(self._format_line(remainder[offset : offset + limit], self.continuation))
+            self.continuation = True
+            offset += limit
+        self.pending = remainder[offset:]
+        self._emit(emitted)
 
     def finish(self) -> None:
         """EOF时保留未换行的最后片段，重复结束不重复写出。"""
         if self.pending:
-            self._line(self.pending, self.continuation)
+            line = self._format_line(self.pending, self.continuation)
             self.pending = b""
+            self._emit((line,))
 
-    def _line(self, raw: bytes, continuation: bool) -> None:
-        """先记录完整输出，再维护有字节/条数双上限的故障尾部。"""
+    def _emit(self, lines: Sequence[str]) -> None:
+        """优先走批量写接口以合并锁与 flush，未提供批量回调时逐行回退。"""
+        if not lines:
+            return
+        if self.write_batch is not None:
+            self.write_batch(lines)
+            return
+        for line in lines:
+            self.write(line)
+
+    def _format_line(self, raw: bytes, continuation: bool) -> str:
+        """转义单行内容并同步维护有字节/条数双上限的故障尾部。"""
         escaped = (
             raw.replace(b"\\", b"\\\\")
             .replace(b"\r", b"\\r")
             .decode("utf-8", errors="backslashreplace")
         )
-        self.write(self.prefix + ("[续行]" if continuation else "") + escaped)
         encoded = escaped.encode()
         self.tail.append(encoded)
         self.tail_bytes += len(encoded)
         while len(self.tail) > self.tail_lines or self.tail_bytes > PROCESS_STDERR_TAIL_MAX_BYTES:
             self.tail_bytes -= len(self.tail.popleft())
             self.truncated = True
+        return self.prefix + ("[续行]" if continuation else "") + escaped
 
     def tail_text(self) -> str:
         """返回有界诊断尾部；纯空白用固定说明，完整原始输出仍保留在日志文件。"""
@@ -98,7 +130,10 @@ class OutputReader:
         """绑定一个输出流与前缀，建立有限stderr尾缓存，不启动线程。"""
         self.stream = stream
         self.capture = StreamCapture(
-            prefix, lambda line: log.write_line(line, now=clock.now()), tail_lines
+            prefix,
+            lambda line: log.write_line(line, now=clock.now()),
+            tail_lines,
+            write_batch=lambda batch: log.write_lines(batch, now=clock.now()),
         )
         self.error: Exception | None = None
 

@@ -37,6 +37,9 @@ describe("建链与新增数据集的契约行为", () => {
       expect(screen.getByLabelText("数据来源").getAttribute("aria-required")).toBe("true");
       expect(document.querySelector("select")).toBeNull();
       expect(screen.getByRole("combobox", { name: "无元信息时的格式" })).toBeTruthy();
+      // 默认勾选自动生效时主按钮文案为“创建数据集”，取消勾选切回“生成预览”。
+      expect(screen.getByRole("button", { name: "创建数据集" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("checkbox", { name: "预览无冲突时自动生效" }));
       fireEvent.click(screen.getByRole("button", { name: "生成预览" }));
       expect(requests.filter((request) => request.method === "POST")).toHaveLength(0);
       fireEvent.change(name, { target: { value: "接口新数据集" } });
@@ -82,6 +85,7 @@ describe("建链与新增数据集的契约行为", () => {
       });
       await choose("场景", "家居-厨房");
       fireEvent.click(await screen.findByRole("option", { name: "桌面" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "预览无冲突时自动生效" }));
       fireEvent.click(screen.getByRole("button", { name: "生成预览" }));
       await screen.findByRole("heading", { name: "预览差异" });
       const request = requests.find(
@@ -114,7 +118,12 @@ describe("建链与新增数据集的契约行为", () => {
       ]) {
         expect(screen.getByText(title)).toBeTruthy();
       }
-      expect(screen.getByLabelText("新增数据块").textContent).toContain("src_0123456789ab");
+      // 新增数据块的原始 JSON 默认折叠，不直接裸露在前台；点击展开后可查看。
+      expect(screen.queryByLabelText("新增数据块")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /新增数据块（1 个）/ }));
+      expect((await screen.findByLabelText("新增数据块")).textContent).toContain(
+        "src_0123456789ab",
+      );
       expect(screen.getByText(/全量/)).toBeTruthy();
       expect(document.querySelector(".creation-scroll")).not.toBeNull();
     } finally {
@@ -225,38 +234,54 @@ describe("建链与新增数据集的契约行为", () => {
     try {
       fireEvent.click(screen.getByRole("button", { name: "确认写入" }));
       expect(await screen.findByText(/哈希变化/)).toBeTruthy();
-      expect(screen.getByText(/一行未写/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "查看技术详情" }));
+      expect(await screen.findByText(/一行未写/)).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "冲突后重新预览" }));
       expect(screen.queryByRole("button", { name: "确认写入" })).toBeNull();
     } finally {
       page.close();
     }
   });
-  // 验证契约：排队提醒列现有写作业链接，首次取消不提交，明确确认才携带看到的编号。
-  it("排队提醒列现有写作业链接，首次取消不提交，明确确认才携带看到的编号", async () => {
+  // 验证契约：存在并发排队写作业时直接展示非阻塞黄色 Alert 与作业链接，无需逐条勾选即可直接点击确认。
+  it("存在并发排队写作业时展示非阻塞提醒并可直接确认提交", async () => {
     const requests: Request[] = [];
+    const previewWithQueue = {
+      ...scenario.creationPreview,
+      queued_jobs: [
+        { job_id: "60", dataset_ids: ["dataset-14"] },
+        { job_id: "61", dataset_ids: ["dataset-14"] },
+      ],
+    };
     const page = await previewPage(
-      { "/api/datasets/creation-writes": () => scenario.queueConflict(["60"]) },
+      {
+        "/api/datasets/creation-previews/101": () => Response.json(previewWithQueue),
+      },
       requests,
     );
     try {
-      fireEvent.click(screen.getByRole("button", { name: "确认写入" }));
-      expect(await screen.findByLabelText("确认排队作业 60")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "确认排队并提交" }).hasAttribute("disabled")).toBe(
-        true,
+      expect(screen.getByText("当前有相关作业在队列中，提交后将按顺序排队执行")).toBeTruthy();
+      expect(screen.getByRole("link", { name: "作业 #60" }).getAttribute("href")).toBe("/jobs/60");
+      expect(screen.getByRole("link", { name: "作业 #61" }).getAttribute("href")).toBe("/jobs/61");
+      expect(screen.queryByLabelText(/确认排队作业/)).toBeNull();
+      const confirmButton = screen.getByRole("button", { name: "确认写入" });
+      expect(confirmButton.hasAttribute("disabled")).toBe(false);
+      fireEvent.click(confirmButton);
+      expect(await screen.findByRole("region", { name: "建链 #102" })).toBeTruthy();
+      const posts = requests.filter(
+        (request) => new URL(request.url).pathname === "/api/datasets/creation-writes",
       );
-      fireEvent.click(screen.getByRole("button", { name: "取消排队确认" }));
-      expect(
-        requests.filter(
-          (request) => new URL(request.url).pathname === "/api/datasets/creation-writes",
-        ),
-      ).toHaveLength(1);
+      expect(posts).toHaveLength(1);
+      expect(await posts[0]?.json()).toMatchObject({
+        preview_job_id: "101",
+        acknowledged_queue_job_ids: ["60", "61"],
+      });
     } finally {
       page.close();
     }
   });
-  // 验证契约：确认时以409诊断提示新排队编号，确认后带acknowledged_queue_job_ids重提，201才显示卡片。
-  it("确认时以409诊断提示新排队编号，确认后带acknowledged_queue_job_ids重提，201才显示卡片", async () => {
+  // 验证契约：确认提交遭遇瞬时服务端/网络报错后不锁死按钮，用户可直接点击重试。
+  it("确认提交遇到瞬时报错后保留确认资格，点击可立即重试成功", async () => {
+    const { problemResponse } = await import("../accounts/testSupport");
     let calls = 0;
     const requests: Request[] = [];
     const page = await previewPage(
@@ -264,26 +289,22 @@ describe("建链与新增数据集的契约行为", () => {
         "/api/datasets/creation-writes": () => {
           calls++;
           return calls === 1
-            ? scenario.queueConflict(["60"])
-            : calls === 2
-              ? scenario.queueConflict(["61"])
-              : Response.json(scenario.creationWrite, { status: 201 });
+            ? problemResponse(502)
+            : Response.json(scenario.creationWrite, { status: 201 });
         },
       },
       requests,
     );
     try {
-      fireEvent.click(screen.getByRole("button", { name: "确认写入" }));
-      fireEvent.click(await screen.findByLabelText("确认排队作业 60"));
-      fireEvent.click(screen.getByRole("button", { name: "确认排队并提交" }));
-      fireEvent.click(await screen.findByLabelText("确认排队作业 61"));
-      fireEvent.click(screen.getByRole("button", { name: "确认排队并提交" }));
+      const confirmButton = screen.getByRole("button", { name: "确认写入" });
+      fireEvent.click(confirmButton);
+      await waitFor(() => {
+        expect(calls).toBe(1);
+        expect(confirmButton.hasAttribute("disabled")).toBe(false);
+      });
+      fireEvent.click(confirmButton);
       expect(await screen.findByRole("region", { name: "建链 #102" })).toBeTruthy();
-      expect(page.router.state.location.pathname).toBe("/datasets/links/new");
-      const posts = requests.filter(
-        (request) => new URL(request.url).pathname === "/api/datasets/creation-writes",
-      );
-      expect(await posts[2]?.json()).toMatchObject({ acknowledged_queue_job_ids: ["60", "61"] });
+      expect(calls).toBe(2);
     } finally {
       page.close();
     }
@@ -398,11 +419,11 @@ describe("建链与新增数据集的契约行为", () => {
       page.close();
     }
   });
-  // 验证契约：真实 Router 支持两个新路由、登录守卫、刷新预览定位及成员访问。
+  // 验证契约：真实 Router 支持两个新路由、登录守卫、刷新预览定位及返回保留原筛选上下文。
   it("真实 Router 支持两个新路由、登录守卫、刷新预览定位及成员访问", async () => {
     const requests: Request[] = [];
     const page = mountPage(
-      "/datasets?selected=" + encodeURIComponent("按任务/libero_10"),
+      "/datasets?robot_model=franka&q=libero&selected=" + encodeURIComponent("按任务/libero_10"),
       creationFetch(requests),
     );
     try {
@@ -410,6 +431,14 @@ describe("建链与新增数据集的契约行为", () => {
       expect(await screen.findByRole("heading", { name: "建链" })).toBeTruthy();
       expect(page.router.state.location.search).toMatchObject({ dataset_id: "dataset-14" });
       fireEvent.click(screen.getByRole("button", { name: "返回数据集" }));
+      await waitFor(() => {
+        expect(page.router.state.location.pathname).toBe("/datasets");
+        expect(page.router.state.location.search).toMatchObject({
+          robot_model: "franka",
+          q: "libero",
+          selected: "按任务/libero_10",
+        });
+      });
       fireEvent.click(await screen.findByRole("button", { name: "新增数据集" }));
       expect(await screen.findByRole("heading", { name: "新增数据集" })).toBeTruthy();
       await page.router.navigate({
@@ -467,8 +496,8 @@ describe("建链与新增数据集的契约行为", () => {
       page.close();
     }
   });
-  // 验证契约：恢复失败沿用全局提示与恢复页链接，提交按钮禁用。
-  it("恢复失败沿用全局提示与恢复页链接，提交按钮禁用", async () => {
+  // 验证契约：恢复阻挡保留顶栏全局横幅与恢复页入口，不再在前端锁死创建表单。
+  it("恢复阻挡时保留全局顶栏提示，创建表单不再前端自锁", async () => {
     const requests: Request[] = [];
     const page = mountPage(
       "/datasets/links/new?dataset_id=dataset-14",
@@ -484,11 +513,10 @@ describe("建链与新增数据集的契约行为", () => {
       }),
     );
     try {
-      expect(await screen.findByText("恢复失败：请管理员处理后再提交")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "生成预览" }).hasAttribute("disabled")).toBe(true);
-      expect(screen.getByRole("link", { name: "查看对不上的项" })).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "生成预览" }));
-      expect(requests.filter((request) => request.method === "POST")).toHaveLength(0);
+      expect(await screen.findByRole("link", { name: "查看对不上的项" })).toBeTruthy();
+      expect(await screen.findByLabelText("链接名")).toBeTruthy();
+      expect(screen.queryByText("恢复失败：请管理员处理后再提交")).toBeNull();
+      expect(screen.getByRole("button", { name: "添加链接" }).hasAttribute("disabled")).toBe(false);
     } finally {
       page.close();
     }
@@ -512,36 +540,94 @@ describe("建链与新增数据集的契约行为", () => {
       vi.unstubAllGlobals();
     }
   });
-  // 验证契约：创建候选与数据集选择支持空索引及多页，不复制来源/格式词表。
-  it("创建候选与数据集选择支持空索引及多页，不复制来源/格式词表", async () => {
+  // 验证契约：建链目标数据集支持基于后端 q 参数的远程搜索，不再提供外挂上下页按钮。
+  it("创建候选与数据集选择支持远程关键词搜索，不复制来源/格式词表", async () => {
     const { datasets } = await import("./testSupport");
     const first = datasets.items[0],
       second = datasets.items[1];
     if (!first || !second) throw new Error("样本不足");
+    const requests: Request[] = [];
     const page = mountPage(
       "/datasets/links/new",
-      creationFetch([], {
+      creationFetch(requests, {
         "/api/datasets": (request) => {
-          const offset = Number(new URL(request.url).searchParams.get("offset") ?? "0");
+          const q = new URL(request.url).searchParams.get("q");
+          const items = q === "other" ? [second] : [first];
           return Response.json({
             ...datasets,
-            items: [offset ? second : first],
-            offset,
-            limit: 1,
-            total: 2,
+            items,
+            offset: 0,
+            limit: 50,
+            total: items.length,
           });
         },
       }),
     );
     try {
-      fireEvent.mouseDown(await screen.findByLabelText("数据集"));
+      const select = await screen.findByLabelText("数据集");
+      expect(screen.queryByRole("button", { name: "下一页数据集" })).toBeNull();
+      fireEvent.mouseDown(select);
       expect(await screen.findByRole("option", { name: "libero_10" })).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "下一页数据集" }));
+      fireEvent.change(select, { target: { value: "other" } });
       expect(await screen.findByRole("option", { name: "other" })).toBeTruthy();
+      expect(
+        requests.some(
+          (request) =>
+            new URL(request.url).pathname === "/api/datasets" &&
+            new URL(request.url).searchParams.get("q") === "other",
+        ),
+      ).toBe(true);
       fireEvent.click(screen.getByRole("option", { name: "other" }));
       expect(screen.getByText("other", { selector: ".ant-select-content" })).toBeTruthy();
       fireEvent.mouseDown(screen.getByLabelText("无元信息时的格式"));
       expect(await screen.findByRole("option", { name: "tar、tar.gz（含分卷）" })).toBeTruthy();
+    } finally {
+      page.close();
+    }
+  });
+
+  // 验证契约：默认勾选自动生效并提交 auto_apply: true，跟踪后继写作业完成后可直达数据集详情。
+  it("默认自动生效跟踪后继写作业并在完成后支持跳转到数据集", async () => {
+    const { completedJob } = await import("../jobs/testSupport");
+    const requests: Request[] = [];
+    const autoAppliedWrite = {
+      ...completedJob,
+      ...scenario.creationWrite,
+      state: "completed" as const,
+      summary: completedJob.summary,
+    };
+    const page = mountPage(
+      "/datasets/new",
+      creationFetch(requests, {
+        "/api/jobs": () => Response.json({ items: [autoAppliedWrite], next_cursor: null }),
+      }),
+    );
+    try {
+      const checkbox = await screen.findByRole<HTMLInputElement>("checkbox", {
+        name: "预览无冲突时自动生效",
+      });
+      expect(checkbox.checked).toBe(true);
+      fireEvent.change(screen.getByLabelText("数据集名"), { target: { value: "自动生效集" } });
+      await choose("数据来源", "开源下载");
+      fireEvent.change(screen.getByLabelText("链接名"), { target: { value: "首链接" } });
+      fireEvent.change(screen.getByLabelText("目标路径"), { target: { value: "/fake/disk/auto" } });
+      fireEvent.click(screen.getByRole("button", { name: "创建数据集" }));
+      expect(await screen.findByText("数据集已创建")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "确认写入" })).toBeNull();
+      const post = requests.find(
+        (request) => new URL(request.url).pathname === "/api/datasets/creation-previews",
+      );
+      expect(await post?.clone().json()).toMatchObject({
+        dataset_name: "自动生效集",
+        auto_apply: true,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "查看数据集" }));
+      await waitFor(() => {
+        expect(page.router.state.location.pathname).toBe("/datasets");
+        expect(page.router.state.location.search).toMatchObject({
+          selected: "按任务/libero_10",
+        });
+      });
     } finally {
       page.close();
     }
@@ -584,6 +670,8 @@ async function previewPage(
     fireEvent.change(await screen.findByLabelText("链接名"), { target: { value: "新链接" } });
     fireEvent.change(screen.getByLabelText("目标路径"), { target: { value: "/fake/disk/new" } });
     await choose("无元信息时的格式", "mcap");
+    // 取消默认自动生效以进入手动预览审阅阶段。
+    fireEvent.click(screen.getByRole("checkbox", { name: "预览无冲突时自动生效" }));
     fireEvent.click(screen.getByRole("button", { name: "生成预览" }));
     await screen.findByRole("heading", { name: "预览差异" });
     return page;

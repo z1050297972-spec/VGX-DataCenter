@@ -520,7 +520,6 @@ def test_no_delete_api(tmp_path: Path) -> None:
 def test_service_failures(tmp_path: Path) -> None:
     """规范7.1：数据库损坏/锁冲突/I/O/非法上下文分别沿用四类异常；缺作业与坏编号分别区分。"""
     import sqlite3
-    from typing import cast
 
     from sqlalchemy import Connection, event
 
@@ -533,7 +532,6 @@ def test_service_failures(tmp_path: Path) -> None:
         request = JobRequest(administrator.identity, NOW, AUDIT_CONTEXT)
         record = jobs.submit(request, "example_count", {"steps": 3, "interval_ms": 0})
         for bad in (
-            cast(JobRequest, None),
             replace(request, now=NOW.replace(tzinfo=None)),
             replace(request, audit=AuditContext(None, None)),
         ):

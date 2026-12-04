@@ -1,13 +1,11 @@
-// 数据集查询状态（M1-04）；使用现有 Query 的取消与账号生命周期，不维护第二套缓存。
+// 数据集查询状态（M1-04）；使用现有 Query 的取消与账号生命周期，布局偏好收敛为纯本地存储。
 import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import {
   DATASET_STALE_TIME_MS,
   DATASET_GC_TIME_MS,
-  getDatasetLayout,
   getDatasetPanel,
-  setDatasetLayout,
   type DatasetLayout,
   getDatasetDetail,
   getDatasetFilters,
@@ -16,15 +14,19 @@ import {
   type DatasetQuery,
 } from "../api/datasets";
 
+/** 数据集浏览页支持的本地双布局：A 分栏树表、B 目录大表。 */
+export type ActiveDatasetLayout = "A" | "B";
+
 /**
  * 订阅同一筛选下的列表及三棵浏览树。
  * @param filters - 生成接口类型约束的筛选及分页。
+ * @param layout - 当前激活布局，默认 "A"；在布局 B（树形目录大表）下跳过仅布局 A 使用的分页列表请求。
  * @returns 列表、树、候选和面板四个独立查询，任一失败仍可展示其他项。
- * @throws Error 缺少账号 Provider；请求错误保留在查询 error。
- * @sideEffects 经账号客户端发列表和树 GET，key 含账号；不改 URL。
- * @timeSemantics 进入或参数变化时读取，立即失效、离页清除，不轮询、不重试；卸载取消请求。
  */
-export function useDatasetBrowser(filters: DatasetQuery) {
+export function useDatasetBrowser(
+  filters: DatasetQuery,
+  layout: DatasetLayout = DEFAULT_DATASET_LAYOUT,
+) {
   const client = useAccountClient();
   const identity = useCurrentAccount();
   const options = {
@@ -34,6 +36,7 @@ export function useDatasetBrowser(filters: DatasetQuery) {
     refetchOnWindowFocus: false,
   } as const;
   const treeFilters = {
+    q: filters.q,
     robot_model: filters.robot_model,
     data_origin: filters.data_origin,
     scene: filters.scene,
@@ -52,10 +55,12 @@ export function useDatasetBrowser(filters: DatasetQuery) {
       queryFn: ({ signal }) => getDatasetPanel({ client, payload: undefined, signal }),
     }),
     filters: useDatasetFilterOptions(),
+    // 布局 B（目录大表）直接消费 trees 还原树形表格，不消费分页 list；仅在布局 A 启用 list，避免在布局 B 白白拉取列表。
     list: useQuery({
       ...options,
       queryKey: ["datasets", identity.data?.account_id, "list", filters],
       queryFn: ({ signal }) => listDatasets({ client, payload: filters, signal }),
+      enabled: layout === "A",
     }),
     trees: useQuery({
       ...options,
@@ -67,18 +72,14 @@ export function useDatasetBrowser(filters: DatasetQuery) {
 
 /**
  * 订阅当前入口详情，取消前一个入口的请求。
- * @param entryPath - 已选中的相对入口路径。
- * @returns 详情查询状态，失败时不伪造空详情。
- * @throws Error 缺少 Provider；服务端故障在 error 中返回。
- * @sideEffects 通过账号客户端读详情，缓存按账号及入口隔离。
- * @timeSemantics 进入及切换入口现场读取，不轮询；离页清缓存并取消请求，不重试。
  */
-export function useDatasetDetail(entryPath: string) {
+export function useDatasetDetail(entryPath: string, enabled = true) {
   const client = useAccountClient();
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["datasets", identity.data?.account_id, "detail", entryPath],
     queryFn: ({ signal }) => getDatasetDetail({ client, payload: entryPath, signal }),
+    enabled,
     retry: false,
     staleTime: DATASET_STALE_TIME_MS,
     gcTime: DATASET_GC_TIME_MS,
@@ -87,51 +88,68 @@ export function useDatasetDetail(entryPath: string) {
   });
 }
 
-/** 读取失败或尚未读到时使用的布局，与服务端“无偏好行”时的返回一致。 */
-export const DEFAULT_DATASET_LAYOUT: DatasetLayout = "A";
+/** 默认数据集浏览布局（分栏树表）。 */
+export const DEFAULT_DATASET_LAYOUT: ActiveDatasetLayout = "A";
+
+/** 按账号隔离的本地布局偏好键名前缀；账号尚未就绪时退回通用键。 */
+export const DATASET_LAYOUT_STORAGE_PREFIX = "rdp.datasetLayout.";
+export const DATASET_LAYOUT_STORAGE_FALLBACK_KEY = "rdp.datasetLayout";
+
+/** 计算指定账号的本地布局存储键。 */
+export function datasetLayoutStorageKey(accountId: string | undefined): string {
+  return accountId
+    ? `${DATASET_LAYOUT_STORAGE_PREFIX}${accountId}`
+    : DATASET_LAYOUT_STORAGE_FALLBACK_KEY;
+}
+
+function normalizeDatasetLayout(raw: string | null): ActiveDatasetLayout {
+  // 历史已移除的 "C" 或任何非法值统一回退为默认布局 "A"。
+  return raw === "B" ? "B" : DEFAULT_DATASET_LAYOUT;
+}
+
+function readStoredLayout(accountId: string | undefined): ActiveDatasetLayout {
+  try {
+    if (accountId) {
+      const scoped = window.localStorage.getItem(`${DATASET_LAYOUT_STORAGE_PREFIX}${accountId}`);
+      if (scoped !== null) return normalizeDatasetLayout(scoped);
+    }
+    return normalizeDatasetLayout(window.localStorage.getItem(DATASET_LAYOUT_STORAGE_FALLBACK_KEY));
+  } catch {
+    return DEFAULT_DATASET_LAYOUT;
+  }
+}
+
+function writeStoredLayout(accountId: string | undefined, layout: ActiveDatasetLayout): void {
+  try {
+    window.localStorage.setItem(datasetLayoutStorageKey(accountId), layout);
+  } catch {
+    // 浏览器隐私模式或存储受限时忽略持久化异常，当前内存会话仍生效。
+  }
+}
 
 /**
- * 读取并保存当前账号的数据集布局偏好。
- * @returns layout 当前应显示的布局；pending 表示尚未读到偏好；loadError、saveError 分别是读取和保存的失败；choose 切换并保存。
- * @throws Error 缺少账号 Provider；请求错误保留在 loadError、saveError，不抛出。
- * @sideEffects 挂载时 GET 一次；choose 立即切换显示并 PUT 保存，保存失败不回退本次选择。
- * @timeSemantics 读取立即失效、离页清除，不轮询、不重试；会话内本地选择优先于已读到的值，避免保存往返期间界面跳回；保存请求不随卸载取消，页面离开后仍会到达服务端。
+ * 纯本地读写数据集浏览页 A/B 布局偏好，不向服务端发请求。
  */
 export function useDatasetLayout() {
-  const client = useAccountClient();
   const identity = useCurrentAccount();
-  const [chosen, setChosen] = useState<DatasetLayout | undefined>(undefined);
-  const load = useQuery({
-    queryKey: ["datasets", identity.data?.account_id, "layout"],
-    queryFn: ({ signal }) => getDatasetLayout({ client, payload: undefined, signal }),
-    retry: false,
-    staleTime: DATASET_STALE_TIME_MS,
-    gcTime: DATASET_GC_TIME_MS,
-    refetchOnWindowFocus: false,
-  });
-  const save = useMutation({
-    mutationFn: (layout: DatasetLayout) =>
-      setDatasetLayout({ client, payload: layout, signal: new AbortController().signal }),
-    retry: false,
-  });
+  const accountId = identity.data?.account_id;
+  const scopeKey = datasetLayoutStorageKey(accountId);
+  const [chosenByScope, setChosenByScope] = useState<Partial<Record<string, ActiveDatasetLayout>>>(
+    {},
+  );
+  const layout: ActiveDatasetLayout = chosenByScope[scopeKey] ?? readStoredLayout(accountId);
   return {
-    layout: chosen ?? load.data ?? DEFAULT_DATASET_LAYOUT,
-    pending: chosen === undefined && load.isPending,
-    loadError: chosen === undefined ? load.error : null,
-    saveError: save.error,
-    choose: (layout: DatasetLayout) => {
-      setChosen(layout);
-      save.mutate(layout);
+    layout,
+    choose: (next: DatasetLayout) => {
+      const normalized = normalizeDatasetLayout(next);
+      setChosenByScope((current) => ({ ...current, [scopeKey]: normalized }));
+      writeStoredLayout(accountId, normalized);
     },
   };
 }
 
 /**
  * 共用服务端词表与筛选候选，编辑器和显示名称使用同一查询缓存。
- * @returns 词表加载状态；失败保留 error，不用本地词表替代。
- * @throws Error 缺少账号 Provider；请求失败在 error 中返回。
- * @sideEffects 发 GET /api/datasets/filters，按账号隔离，与浏览筛选共享缓存。
- * @timeSemantics 不轮询、不重试；离页清除，重新挂载可读取新词表。
  */
 export function useDatasetFilterOptions() {
   const client = useAccountClient();

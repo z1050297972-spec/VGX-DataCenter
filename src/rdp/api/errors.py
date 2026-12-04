@@ -429,7 +429,7 @@ def install_error_handlers(app: FastAPI) -> None:
         无；登记四类异常、RequestValidationError 和 Exception → handle_error；
         不覆盖 Starlette HTTPException、404 的 SPA 处理器或 _unknown_api，保留其 JSON/头。
         _RequestContextApp.build_middleware_stack 返回
-        RequestIdMiddleware(ErrorBoundary(RequestBodyLimit(super().build_middleware_stack())))，
+        RequestIdMiddleware(with_lichtblick_cache_control(ErrorBoundary(super().build_middleware_stack())))，
         请求编号中间件包在错误报告边界之外，保持工厂签名。
         OpenAPI 登记 ProblemResponse 及其引用的组件；每个 /api 已知路由的 400/401/403/404/409/413/422/429/502/500
         responses 增加 application/problem+json 的 $ref，同时保留原有合法 application/json

@@ -1,10 +1,13 @@
 """M1.5-04：用临时生成文件经真实认证HTTP边界验证预览，不访问数据盘。"""
 
 import asyncio
+import atexit
 import os
 import shutil
 import subprocess
+import tempfile
 from contextlib import suppress
+from functools import lru_cache
 from importlib import import_module
 from pathlib import Path
 from threading import Event
@@ -90,10 +93,14 @@ def test_parquet_schema_paging_and_noatime(
         assert groups_seen == [0, 1]
 
 
-def make_video(path: Path) -> None:
-    """生成有真实AV1编码的三秒测试视频；工具不可用时明确失败，绝不跳过。"""
+@lru_cache(maxsize=1)
+def _cached_av1_video() -> Path:
+    """模块级生成一次真实 AV1 样本视频并按需复制，省去重复执行软件编码。"""
     executable = shutil.which("ffmpeg")
     assert executable is not None, "M1.5-04验收需要本机ffmpeg，当前不可用"
+    cache_dir = Path(tempfile.mkdtemp(prefix="rdp-av1-sample-"))
+    atexit.register(shutil.rmtree, cache_dir, True)
+    sample = cache_dir / "sample.mp4"
     result = subprocess.run(  # noqa: S603 # 理由：固定ffmpeg参数和临时测试路径，不使用shell。
         [
             executable,
@@ -113,13 +120,19 @@ def make_video(path: Path) -> None:
             "1",
             "-pix_fmt",
             "yuv420p",
-            str(path),
+            str(sample),
         ],
         capture_output=True,
         timeout=15,
         check=False,
     )
     assert result.returncode == 0, f"ffmpeg生成AV1失败：{result.stderr.decode(errors='replace')}"
+    return sample
+
+
+def make_video(path: Path) -> None:
+    """将模块级缓存的真实 AV1 三秒测试视频复制到目标测试路径。"""
+    shutil.copy2(_cached_av1_video(), path)
 
 
 def test_video_probe_and_transcode_use_inherited_noatime_fd(

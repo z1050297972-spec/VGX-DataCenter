@@ -1,6 +1,6 @@
 // 清洗流程只解释报告快照；复用 antd Steps 和已有数字格式化，不重算检查或维护默认阈值。
 import type { ReactElement } from "react";
-import { Card, Flex, Steps, Typography } from "antd";
+import { Flex, Steps, Typography } from "antd";
 import type { CleaningReport } from "../api/cleaning";
 import { formatBytes } from "../datasets/formatBytes";
 import { formatNumber } from "./formatNumber";
@@ -43,7 +43,7 @@ export function CleaningProcess(props: Props): ReactElement {
   const size = totalBytes === null ? "总大小未知" : `共 ${formatBytes(totalBytes)}`;
   const severe = checks.severe_checks.map((check) => CHECK_NAMES[check] ?? check).join("、");
   return (
-    <Card className="cleaning-section" title="清洗流程" role="region" aria-label="清洗流程">
+    <div role="region" aria-label="清洗流程">
       <Steps
         orientation="vertical"
         size="small"
@@ -184,19 +184,14 @@ export function CleaningProcess(props: Props): ReactElement {
           },
         ]}
       />
-    </Card>
+    </div>
   );
 }
 
 // Pika 沿用源 HDF5 帧序；不能套用 MCAP 同步结果或 AgiBot 视频直拷。
 function PikaProcess({ report }: Props): ReactElement {
   return (
-    <Card
-      className="cleaning-section"
-      title="Pika 预检与转换"
-      role="region"
-      aria-label="Pika 预检与转换"
-    >
+    <div role="region" aria-label="Pika 预检与转换">
       <Steps
         orientation="vertical"
         size="small"
@@ -221,7 +216,7 @@ function PikaProcess({ report }: Props): ReactElement {
           },
         ]}
       />
-    </Card>
+    </div>
   );
 }
 
@@ -232,7 +227,7 @@ function NativeProcess({ report }: Props): ReactElement {
   if (!checks) throw new Error("AgiBot 报告缺少检查规则");
   const severe = checks.severe_checks.map((check) => CHECK_NAMES[check] ?? check).join("、");
   return (
-    <Card className="cleaning-section" title="清洗流程" role="region" aria-label="清洗流程">
+    <div role="region" aria-label="清洗流程">
       <Steps
         orientation="vertical"
         size="small"
@@ -286,6 +281,6 @@ function NativeProcess({ report }: Props): ReactElement {
           },
         ]}
       />
-    </Card>
+    </div>
   );
 }

@@ -18,7 +18,7 @@ from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError
 from rdp.jobs.datasets import _io
 from rdp.jobs.datasets._size_text import replace_size_text, replace_size_value
-from rdp.jobs.datasets._sizing_types import SizeDataset
+from rdp.jobs.datasets._sizing_index import SizeDataset
 from rdp.jobs.datasets.catalog import SIZING_TYPE
 from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.execution import ExecutionContext

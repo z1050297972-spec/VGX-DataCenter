@@ -2,7 +2,7 @@ import "./jobs.css";
 // 作业页面契约（08）：Ant Design 与统一 DiagnosticCard；不直接 fetch、不计算后端结果。
 import { DownloadDetail } from "./DownloadDetail";
 import { IngestConversion, IngestDownload } from "../downloads/Ingest";
-import { useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import {
   Alert,
   Breadcrumb,
@@ -10,18 +10,24 @@ import {
   Card,
   Col,
   Flex,
+  Input,
   Row,
   Select,
+  Space,
   Steps,
   Table,
   Tag,
   Typography,
   Progress,
 } from "antd";
-import { createLink, getRouteApi, Link } from "@tanstack/react-router";
-import type { Job, JobSearch } from "../api/jobs";
+import { createLink, getRouteApi, Link, useRouter } from "@tanstack/react-router";
+import { useIsFetching, useQueryClient } from "@tanstack/react-query";
+import type { Job, JobLog, JobSearch } from "../api/jobs";
 import { toFailureView } from "../api/problems";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
+import { exactBytes, formatBytes } from "../datasets/formatBytes";
+import { useScheduling } from "../scheduling/queries";
+import { formatDateTime } from "../time";
 import {
   useJobs,
   useJob,
@@ -33,18 +39,92 @@ import {
 import type { JobTiming } from "./progress";
 import { jobStatusLabel, useJobTiming, isJobTerminal } from "./progress";
 
-const CleaningReportButton = createLink(Button);
+const RouteLinkButton = createLink(Button);
+const CleaningReportButton = RouteLinkButton;
+const DatasetLinkButton = RouteLinkButton;
 const jobsRoute = getRouteApi("/jobs");
+const JOB_SEARCH_DEBOUNCE_MS = 300;
+/** 日志容器滚动条距离底部不超过该像素阈值时视为贴底，新日志到达自动滚到底部。 */
+const LOG_STICK_BOTTOM_THRESHOLD_PX = 24;
+const COPY_FEEDBACK_DURATION_MS = 2000;
+const DATASET_APPLY_TYPES = new Set([
+  "download_ingest_apply",
+  "conversion_ingest_apply",
+  "nav_write_apply",
+]);
+
+function cleanJobSearch(input: JobSearch): JobSearch {
+  return {
+    ...(input.state ? { state: input.state } : {}),
+    ...(input.type_name ? { type_name: input.type_name } : {}),
+    ...(input.q ? { q: input.q } : {}),
+    ...(input.limit !== undefined ? { limit: input.limit } : {}),
+    ...(input.cursor ? { cursor: input.cursor } : {}),
+  };
+}
+
+interface JobsCursorHistory {
+  filterKey: string;
+  targetCursor: string | undefined;
+  settled: boolean;
+  stack: (string | undefined)[];
+}
+
+// 按路由实例缓存游标栈，避免壳层在异步路由守卫过渡帧重挂载子页面时冲掉翻页历史。
+const cursorHistoryByRouter = new WeakMap<object, JobsCursorHistory>();
 
 /**
- * 显示所有提交人的作业列表及可分享状态筛选。
- * @returns 列表、状态筛选和游标翻页，保留已有示例作业的历史记录；九种显示状态遵守 jobStatusLabel，另列等待 GPU/等待导航层写锁，不增加作业状态。
- * @throws 无；无效筛选显示“作业筛选参数不合法”，请求错误由 DiagnosticCard 显示。
- * @sideEffects 经真实 /jobs Router 的 useSearch/useNavigate 读取和更新 typed search；筛选改变清 cursor，无效值不发列表请求。
- * @timeSemantics 合法列表每 JOB_POLL_INTERVAL_MS 轮询，离页取消，无自动重试；UTC 时刻仅显示时转浏览器本地。
+ * 显示所有提交人的作业列表及可分享的多维筛选与游标翻页。
  */
 export function JobsPage(): ReactElement {
+  const routerInstance = useRouter();
   const search = jobsRoute.useSearch();
+  const navigate = jobsRoute.useNavigate();
+  const filterKey = `${search.state ?? ""}\0${search.type_name ?? ""}\0${search.q ?? ""}\0${String(search.limit ?? "")}`;
+  const [cursorStack, setCursorStackState] = useState<(string | undefined)[]>(() => {
+    const saved = cursorHistoryByRouter.get(routerInstance);
+    if (!saved || saved.filterKey !== filterKey) return [];
+    if (saved.settled && !search.cursor) return [];
+    return saved.stack;
+  });
+  const clearCursorStack = (): void => {
+    setCursorStackState([]);
+    cursorHistoryByRouter.delete(routerInstance);
+  };
+  const pushOrPopCursorStack = (
+    nextStack: (string | undefined)[],
+    targetCursor: string | undefined,
+  ): void => {
+    setCursorStackState(nextStack);
+    if (nextStack.length === 0) {
+      cursorHistoryByRouter.delete(routerInstance);
+    } else {
+      cursorHistoryByRouter.set(routerInstance, {
+        filterKey,
+        targetCursor,
+        settled: search.cursor === targetCursor,
+        stack: nextStack,
+      });
+    }
+  };
+  const savedHistory = cursorHistoryByRouter.get(routerInstance);
+  if (savedHistory && !savedHistory.settled && search.cursor === savedHistory.targetCursor) {
+    savedHistory.settled = true;
+  }
+  const [syncedFilterKey, setSyncedFilterKey] = useState(filterKey);
+  const [syncedCursor, setSyncedCursor] = useState(search.cursor);
+  if (syncedFilterKey !== filterKey) {
+    setSyncedFilterKey(filterKey);
+    if (cursorStack.length > 0) {
+      clearCursorStack();
+    }
+  }
+  if (syncedCursor !== search.cursor) {
+    setSyncedCursor(search.cursor);
+    if (!search.cursor && cursorStack.length > 0 && savedHistory?.targetCursor === undefined) {
+      clearCursorStack();
+    }
+  }
   return (
     <section className="jobs-page">
       <header className="jobs-header">
@@ -53,16 +133,67 @@ export function JobsPage(): ReactElement {
           <Typography.Title level={2} className="jobs-title">
             作业列表
           </Typography.Title>
-          <Link to="/conversions">转换暂存</Link>
+          <Space wrap>
+            <RouteLinkButton type="primary" to="/downloads">
+              新建下载
+            </RouteLinkButton>
+            <RouteLinkButton to="/conversions">转换暂存</RouteLinkButton>
+            <RouteLinkButton to="/scheduling">并发与调度</RouteLinkButton>
+          </Space>
         </Flex>
       </header>
       <Card>
         <div className="jobs-list-content">
-          <JobFilters key={JSON.stringify(search)} search={search} />
+          <JobFilters
+            search={search}
+            invalid={Boolean(search.invalidJobSearch)}
+            onUpdate={(next) => {
+              clearCursorStack();
+              void navigate({ search: cleanJobSearch({ ...next, cursor: undefined }) });
+            }}
+            onReset={() => {
+              clearCursorStack();
+              void navigate({ search: {} });
+            }}
+          />
           {search.invalidJobSearch ? (
-            <Alert type="error" title="作业筛选参数不合法" />
+            <Alert
+              type="error"
+              showIcon
+              title="作业筛选参数不合法"
+              description="当前地址栏中的筛选或翻页参数格式无效，请清空筛选后重新查询。"
+              action={
+                <Button
+                  size="small"
+                  onClick={() => {
+                    clearCursorStack();
+                    void navigate({ search: {} });
+                  }}
+                >
+                  清空筛选
+                </Button>
+              }
+            />
           ) : (
-            <JobListContent search={search} />
+            <JobListContent
+              search={search}
+              canGoPrev={cursorStack.length > 0}
+              onFirstPage={() => {
+                clearCursorStack();
+                void navigate({ search: cleanJobSearch({ ...search, cursor: undefined }) });
+              }}
+              onPrevPage={() => {
+                if (cursorStack.length === 0) return;
+                const copy = [...cursorStack];
+                const prevCursor = copy.pop();
+                pushOrPopCursorStack(copy, prevCursor);
+                void navigate({ search: cleanJobSearch({ ...search, cursor: prevCursor }) });
+              }}
+              onNextPage={(nextCursor) => {
+                pushOrPopCursorStack([...cursorStack, search.cursor ?? undefined], nextCursor);
+                void navigate({ search: cleanJobSearch({ ...search, cursor: nextCursor }) });
+              }}
+            />
           )}
         </div>
       </Card>
@@ -84,19 +215,15 @@ export function JobDetailPage(): ReactElement {
   if (query.isError) return <DiagnosticCard failure={toFailureView(query.error)} />;
   if (!query.data) return <Typography.Text>正在读取作业…</Typography.Text>;
   const job = query.data;
+  // 存在错误或警告诊断时将诊断卡上移至概要正下方，避免排障时先滚过长日志才能看到根因。
+  const hasDiagnostics = job.diagnostics.length > 0;
   return (
     <section className="jobs-page">
-      <header className="jobs-header">
-        <Breadcrumb items={[{ title: "作业" }, { title: "详情" }]} />
-        <Flex align="center" wrap gap="small">
-          <Typography.Title level={2} className="jobs-title">
-            {job.display_name} #{job.job_id}
-          </Typography.Title>
-          <Tag>{jobStatusLabel(job)}</Tag>
-        </Flex>
-      </header>
+      <JobDetailHeader job={job} />
       <Card title="概要">
-        {job.wait_reason && <div>{waitLabel(job)}</div>}
+        {job.wait_reason && (
+          <Alert type="info" showIcon className="jobs-wait-alert" title={waitLabel(job)} />
+        )}
         <div className="jobs-summary">
           <Row gutter={[16, 8]}>
             <Col xs={24} sm={8}>
@@ -123,6 +250,11 @@ export function JobDetailPage(): ReactElement {
         )}
         <JobActions key={job.job_id} job={job} />
       </Card>
+      {hasDiagnostics && (
+        <Card title="诊断" className="jobs-diagnostics">
+          <JobDiagnosticCard job={job} />
+        </Card>
+      )}
       {job.type_name === "download" && (
         <>
           <DownloadDetail job={job} />
@@ -132,29 +264,147 @@ export function JobDetailPage(): ReactElement {
       <CleaningLinks job={job} />
       {canIngestConversion(job) && <IngestConversion jobId={job.job_id} />}
       <Card title="作业日志">
-        <JobLogPanel job={job} />
+        <JobLogPanel key={job.job_id} job={job} />
       </Card>
-      <Card title="诊断" className="jobs-diagnostics">
-        <JobDiagnosticCard job={job} />
-      </Card>
+      {!hasDiagnostics && (
+        <Card title="诊断" className="jobs-diagnostics">
+          <Typography.Text type="secondary">当前作业无异常诊断</Typography.Text>
+        </Card>
+      )}
     </section>
+  );
+}
+
+function JobDetailHeader({ job }: { job: Job }): ReactElement {
+  const jumpToDataset = canJumpToDataset(job);
+  const datasetQuery = jumpToDataset ? extractDatasetQuery(job) : undefined;
+  return (
+    <header className="jobs-header">
+      <Breadcrumb items={[{ title: "作业" }, { title: "详情" }]} />
+      <Flex className="jobs-header-row" align="center" justify="space-between" wrap gap="small">
+        <Flex align="center" wrap gap="small">
+          <Typography.Title level={2} className="jobs-title">
+            {job.display_name} #{job.job_id}
+          </Typography.Title>
+          <Tag color={jobStatusTagColor(job)}>{jobStatusLabel(job)}</Tag>
+        </Flex>
+        <Space wrap>
+          <RouteLinkButton to="/jobs">← 返回作业列表</RouteLinkButton>
+          {jumpToDataset &&
+            (datasetQuery ? (
+              <DatasetLinkButton type="primary" to="/datasets" search={{ q: datasetQuery }}>
+                前往数据集
+              </DatasetLinkButton>
+            ) : (
+              <DatasetLinkButton type="primary" to="/datasets">
+                前往数据集
+              </DatasetLinkButton>
+            ))}
+        </Space>
+      </Flex>
+    </header>
   );
 }
 
 // 保持已有组件导出路径；应用外壳直接引用独立模块，以便作业页按路由拆包。
 export { WorkerStatusBanner } from "./WorkerStatusBanner";
 
-function JobFilters({ search }: { search: JobSearch }): ReactElement {
-  const [state, setState] = useState<JobSearch["state"]>(search.state);
-  const navigate = jobsRoute.useNavigate();
+function JobFilters({
+  search,
+  invalid,
+  onUpdate,
+  onReset,
+}: {
+  search: JobSearch;
+  invalid: boolean;
+  onUpdate: (next: JobSearch) => void;
+  onReset: () => void;
+}): ReactElement {
+  const queryClient = useQueryClient();
+  const listFetchingCount = useIsFetching({ queryKey: ["jobs", "list"] });
+  const scheduling = useScheduling();
+  const externalQ = search.q ?? "";
+  const [syncedQ, setSyncedQ] = useState(externalQ);
+  const [draftQ, setDraftQ] = useState(externalQ);
+  if (syncedQ !== externalQ) {
+    setSyncedQ(externalQ);
+    setDraftQ(externalQ);
+  }
+  const timerRef = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+  const typeOptions = Array.isArray(scheduling.data?.types)
+    ? scheduling.data.types.map((t) => ({ value: t.type_name, label: t.display_name }))
+    : [];
+  const hasFilter =
+    Boolean(search.state) ||
+    Boolean(search.type_name) ||
+    Boolean(search.q) ||
+    Boolean(search.cursor) ||
+    Boolean(draftQ.trim()) ||
+    search.limit !== undefined ||
+    invalid;
+  function commitKeyword(raw: string): void {
+    window.clearTimeout(timerRef.current);
+    const normalized = raw.trim() || undefined;
+    if (normalized !== (search.q ?? undefined) || Boolean(search.cursor) || invalid) {
+      onUpdate({ ...search, q: normalized });
+    }
+  }
   return (
-    <Flex gap="small" wrap>
+    <Flex gap="small" wrap="wrap" align="center">
+      <Input.Search
+        aria-label="关键词搜索"
+        placeholder="搜索作业名称、编号、类型或参数…"
+        allowClear
+        value={draftQ}
+        style={{ width: 280, maxWidth: "100%" }}
+        onChange={(event) => {
+          const nextValue = event.target.value;
+          setDraftQ(nextValue);
+          window.clearTimeout(timerRef.current);
+          const normalized = nextValue.trim() || undefined;
+          if (!normalized) {
+            if (search.q !== undefined || Boolean(search.cursor)) {
+              onUpdate({ ...search, q: undefined });
+            }
+            return;
+          }
+          timerRef.current = window.setTimeout(() => {
+            onUpdate({ ...search, q: normalized });
+          }, JOB_SEARCH_DEBOUNCE_MS);
+        }}
+        onSearch={(value) => {
+          setDraftQ(value);
+          commitKeyword(value);
+        }}
+      />
       <Select
-        aria-label="作业状态"
-        value={state}
+        aria-label="作业类型"
+        placeholder="全部作业类型"
+        value={search.type_name ?? undefined}
         allowClear
         className="jobs-filter"
-        onChange={setState}
+        onChange={(nextType) => {
+          window.clearTimeout(timerRef.current);
+          onUpdate({ ...search, type_name: nextType, q: draftQ.trim() || undefined });
+        }}
+        options={typeOptions}
+      />
+      <Select
+        aria-label="作业状态"
+        placeholder="全部状态"
+        value={search.state ?? undefined}
+        allowClear
+        className="jobs-filter"
+        onChange={(nextState) => {
+          window.clearTimeout(timerRef.current);
+          onUpdate({ ...search, state: nextState, q: draftQ.trim() || undefined });
+        }}
         options={[
           { value: "queued", label: "排队中" },
           { value: "running", label: "运行中" },
@@ -165,11 +415,26 @@ function JobFilters({ search }: { search: JobSearch }): ReactElement {
         ]}
       />
       <Button
+        autoInsertSpace={false}
+        disabled={!hasFilter}
         onClick={() => {
-          void navigate({ search: { state, limit: search.limit } });
+          window.clearTimeout(timerRef.current);
+          setDraftQ("");
+          onReset();
         }}
       >
-        筛选
+        重置
+      </Button>
+      <Button
+        autoInsertSpace={false}
+        aria-label="刷新"
+        disabled={invalid || listFetchingCount > 0}
+        loading={!invalid && listFetchingCount > 0}
+        onClick={() => {
+          void queryClient.invalidateQueries({ queryKey: ["jobs", "list"] });
+        }}
+      >
+        刷新
       </Button>
     </Flex>
   );
@@ -233,9 +498,20 @@ function JobBatchActions({
   );
 }
 
-function JobListContent({ search }: { search: JobSearch }): ReactElement {
+function JobListContent({
+  search,
+  canGoPrev,
+  onFirstPage,
+  onPrevPage,
+  onNextPage,
+}: {
+  search: JobSearch;
+  canGoPrev: boolean;
+  onFirstPage: () => void;
+  onPrevPage: () => void;
+  onNextPage: (nextCursor: string) => void;
+}): ReactElement {
   const query = useJobs(search);
-  const navigate = jobsRoute.useNavigate();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   if (query.isError) return <DiagnosticCard failure={toFailureView(query.error)} />;
   const items = query.data?.items ?? [];
@@ -274,23 +550,71 @@ function JobListContent({ search }: { search: JobSearch }): ReactElement {
             ),
           },
           { title: "类型", dataIndex: "display_name" },
-          { title: "状态", render: (_value: unknown, job) => jobStatusLabel(job) },
+          {
+            title: "目标摘要",
+            render: (_value: unknown, job) => {
+              const target = summarizeJobTarget(job);
+              return target === "—" ? (
+                "—"
+              ) : (
+                <Typography.Text className="jobs-target-cell" ellipsis={{ tooltip: target }}>
+                  {target}
+                </Typography.Text>
+              );
+            },
+          },
+          {
+            title: "状态",
+            render: (_value: unknown, job) => (
+              <Tag color={jobStatusTagColor(job)}>{jobStatusLabel(job)}</Tag>
+            ),
+          },
+          {
+            title: "进度 / 阶段",
+            render: (_value: unknown, job) => formatJobProgressSummary(job),
+          },
           { title: "等待原因", render: (_value: unknown, job) => waitLabel(job) },
+          {
+            title: "提交时间 / 耗时",
+            render: (_value: unknown, job) => {
+              const duration =
+                job.state === "queued"
+                  ? "—"
+                  : formatElapsedDuration(
+                      isJobTerminal(job) ? job.summary?.elapsed_s : job.elapsed_s,
+                    );
+              return (
+                <div>
+                  <div>{formatDateTime(job.submitted_at)}</div>
+                  <Typography.Text type="secondary">耗时 {duration}</Typography.Text>
+                </div>
+              );
+            },
+          },
           {
             title: "提交人",
             render: (_value: unknown, job) => submitterLabel(job),
           },
         ]}
       />
-      {query.data?.next_cursor && (
-        <Button
-          onClick={() => {
-            void navigate({ search: { ...search, cursor: query.data.next_cursor ?? undefined } });
-          }}
-        >
-          下一页
-        </Button>
-      )}
+      <Flex justify="end">
+        <Space>
+          {Boolean(search.cursor) && <Button onClick={onFirstPage}>回到首页</Button>}
+          <Button disabled={!canGoPrev} onClick={onPrevPage}>
+            上一页
+          </Button>
+          <Button
+            disabled={!query.data?.next_cursor}
+            onClick={() => {
+              if (query.data?.next_cursor) {
+                onNextPage(query.data.next_cursor);
+              }
+            }}
+          >
+            下一页
+          </Button>
+        </Space>
+      </Flex>
     </>
   );
 }
@@ -304,18 +628,196 @@ function canIngestConversion(job: Job): boolean {
   );
 }
 
-function JobLogPanel({ job }: { job: Job }): ReactElement {
-  const query = useJobLog(job);
-  if (query.isError) return <DiagnosticCard failure={toFailureView(query.error)} />;
-  if (!query.data) return <Typography.Text>正在读取日志…</Typography.Text>;
-  const tail = query.data.tail;
-  if (tail.status === "cleared") return <Typography.Text>作业日志已清除</Typography.Text>;
-  if (tail.status === "not_started") return <Typography.Text>作业未开始</Typography.Text>;
+function canJumpToDataset(job: Job): boolean {
+  const outcome = job.summary?.outcome;
   return (
-    <section>
-      {tail.truncated && <Typography.Text>仅显示日志末尾</Typography.Text>}
-      <pre role="log" aria-label="作业日志" className="jobs-log">
-        {tail.lines.join("\n")}
+    DATASET_APPLY_TYPES.has(job.type_name) &&
+    job.state === "completed" &&
+    (outcome === "succeeded" || outcome === "succeeded_with_warnings")
+  );
+}
+
+function extractDatasetQuery(job: Job): string | undefined {
+  for (const key of ["dataset_name", "dataset_id", "entry_path"] as const) {
+    const raw = job.parameters[key];
+    if (typeof raw === "string" && raw.trim()) return raw.trim();
+  }
+  const artifact = (job.summary?.artifacts ?? job.artifacts).find(
+    (item) => Boolean(item.trim()) && !item.startsWith("/"),
+  );
+  return artifact?.trim() || undefined;
+}
+
+function jobStatusTagColor(job: Job): "processing" | "success" | "warning" | "error" | "default" {
+  if (job.state === "running") return "processing";
+  if (job.state === "cancelling" || job.state === "interrupted") return "warning";
+  if (job.state === "completed") {
+    const outcome = job.summary?.outcome;
+    if (outcome === "succeeded") return "success";
+    if (outcome === "succeeded_with_warnings" || outcome === "partially_succeeded") {
+      return "warning";
+    }
+    if (outcome === "failed") return "error";
+  }
+  return "default";
+}
+
+function summarizeJobTarget(job: Job): string {
+  const params = job.parameters;
+  for (const key of [
+    "repo_id",
+    "dataset_name",
+    "dataset_id",
+    "entry_path",
+    "target_dir",
+    "target_subdir",
+    "link_path",
+  ] as const) {
+    const value = params[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  const previewId = params.preview_job_id ?? params.cleaning_preview_job_id;
+  if (
+    (typeof previewId === "number" && Number.isFinite(previewId)) ||
+    (typeof previewId === "string" && previewId.trim())
+  ) {
+    return `预览 #${String(previewId).trim()}`;
+  }
+  const robotId = params.robot_id;
+  if (
+    (typeof robotId === "number" && Number.isFinite(robotId)) ||
+    (typeof robotId === "string" && robotId.trim())
+  ) {
+    return `机器人 #${String(robotId).trim()}`;
+  }
+  return "—";
+}
+
+function formatJobProgressSummary(job: Job): string {
+  if (isJobTerminal(job) || !job.progress) return "—";
+  const { stage_name, done, total } = job.progress;
+  if (total === null) return stage_name || "—";
+  const percent = total === 0 ? 0 : Math.round((100 * done) / total);
+  return stage_name ? `${stage_name} · ${String(percent)}%` : `${String(percent)}%`;
+}
+
+function formatElapsedDuration(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
+    return "—";
+  }
+  if (seconds < 60) return `${seconds.toFixed(1)} 秒`;
+  if (seconds < 3600) {
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.floor(seconds % 60);
+    return `${String(mins)} 分 ${String(secs)} 秒`;
+  }
+  const hours = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  return `${String(hours)} 小时 ${String(mins)} 分`;
+}
+
+function copyTextToClipboard(text: string): Promise<boolean> {
+  const clipboard = (
+    window.navigator as { clipboard?: { writeText?: (value: string) => Promise<void> } }
+  ).clipboard;
+  if (!clipboard?.writeText) return Promise.resolve(false);
+  return clipboard.writeText(text).then(
+    () => true,
+    () => false,
+  );
+}
+
+function JobLogPanel({ job }: { job: Job }): ReactElement {
+  const [paused, setPaused] = useState(false);
+  const [frozenTail, setFrozenTail] = useState<JobLog["tail"] | null>(null);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | undefined>(undefined);
+  const logRef = useRef<HTMLPreElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const query = useJobLog(job, paused);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(copyTimerRef.current);
+    },
+    [],
+  );
+
+  // 暂停时冻结展示快照，防止后台滑动窗口淘汰旧行导致用户阅读或划词选区错位。
+  const activeTail = paused && frozenTail ? frozenTail : query.data?.tail;
+  const text = activeTail?.status === "available" ? activeTail.lines.join("\n") : "";
+
+  useEffect(() => {
+    const element = logRef.current;
+    if (!element || paused || activeTail?.status !== "available" || !stickToBottomRef.current) {
+      return;
+    }
+    element.scrollTop = element.scrollHeight;
+  }, [text, paused, activeTail?.status]);
+
+  if (query.isError && !frozenTail) return <DiagnosticCard failure={toFailureView(query.error)} />;
+  if (!activeTail) return <Typography.Text>正在读取日志…</Typography.Text>;
+  if (activeTail.status === "cleared") return <Typography.Text>作业日志已清除</Typography.Text>;
+  if (activeTail.status === "not_started") return <Typography.Text>作业未开始</Typography.Text>;
+
+  const terminal = isJobTerminal(job);
+  return (
+    <section className="jobs-log-panel">
+      <div className="jobs-log-toolbar">
+        <Space size="small" wrap>
+          {activeTail.truncated && (
+            <Typography.Text type="secondary">仅显示日志末尾</Typography.Text>
+          )}
+          {paused && <Tag color="warning">已暂停刷新</Tag>}
+          {copied && <Typography.Text type="secondary">已复制</Typography.Text>}
+        </Space>
+        <Space size="small" wrap>
+          <Button
+            size="small"
+            disabled={terminal && !paused}
+            onClick={() => {
+              if (paused) {
+                setPaused(false);
+                setFrozenTail(null);
+                void query.refetch();
+              } else {
+                setFrozenTail(activeTail);
+                setPaused(true);
+              }
+            }}
+          >
+            {paused ? "恢复刷新" : "暂停刷新"}
+          </Button>
+          <Button
+            size="small"
+            aria-label="复制日志"
+            onClick={() => {
+              void copyTextToClipboard(text).then((ok) => {
+                if (!ok) return;
+                setCopied(true);
+                window.clearTimeout(copyTimerRef.current);
+                copyTimerRef.current = window.setTimeout(() => {
+                  setCopied(false);
+                }, COPY_FEEDBACK_DURATION_MS);
+              });
+            }}
+          >
+            复制日志
+          </Button>
+        </Space>
+      </div>
+      <pre
+        ref={logRef}
+        role="log"
+        aria-label="作业日志"
+        className="jobs-log"
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+          stickToBottomRef.current = distance <= LOG_STICK_BOTTOM_THRESHOLD_PX;
+        }}
+      >
+        {text}
       </pre>
     </section>
   );
@@ -362,7 +864,12 @@ function JobProgressView({ job, timing }: { job: Job; timing: JobTiming }): Reac
       {progress &&
         (progress.total === null ? (
           <div>
-            已处理 {progress.done} {progress.unit}
+            已处理{" "}
+            {progress.unit === "字节" ? (
+              <span title={exactBytes(progress.done)}>{formatBytes(progress.done)}</span>
+            ) : (
+              `${String(progress.done)} ${progress.unit}`
+            )}
           </div>
         ) : (
           <Progress
@@ -383,9 +890,7 @@ function JobProgressView({ job, timing }: { job: Job; timing: JobTiming }): Reac
           <div>已用时间 {timing.elapsedSeconds.toFixed(1)} 秒</div>
         )}
         {timing.unitsPerSecond !== null && (
-          <div>
-            速度 {timing.unitsPerSecond.toFixed(1)} {progress?.unit}/秒
-          </div>
+          <div>速度 {formatProgressSpeed(timing.unitsPerSecond, progress?.unit)}</div>
         )}
         {timing.remainingSeconds !== null && (
           <div>剩余时间 {timing.remainingSeconds.toFixed(1)} 秒</div>
@@ -393,6 +898,14 @@ function JobProgressView({ job, timing }: { job: Job; timing: JobTiming }): Reac
       </Flex>
     </div>
   );
+}
+
+function formatProgressSpeed(unitsPerSecond: number, unit: string | undefined): string {
+  if (unit === "字节") {
+    const text = formatBytes(unitsPerSecond);
+    return text === "未知" ? text : `${text}/s`;
+  }
+  return `${unitsPerSecond.toFixed(1)} ${unit ?? ""}/秒`;
 }
 
 // 逐特征进度与收尾产物一起展示；未知分项保持计数，结果只来自服务端快照。

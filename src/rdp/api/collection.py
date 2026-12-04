@@ -132,8 +132,14 @@ def robot_model_options(session: ReadSession, context: Context) -> ModelOptionsR
     Time Semantics:
         两组候选来自同一数据库快照，不等待新扫描。
     """
-    values = set(session.scalars(select(RobotRow.robot_model)))
-    values.update(value for value in session.scalars(select(DatasetRow.robot_model)) if value)
+    values = set(session.scalars(select(RobotRow.robot_model).distinct()))
+    values.update(
+        value
+        for value in session.scalars(
+            select(DatasetRow.robot_model).where(DatasetRow.robot_model.is_not(None)).distinct()
+        )
+        if value
+    )
     return ModelOptionsResponse(items=tuple(sorted(values)))
 
 

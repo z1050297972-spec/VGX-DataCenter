@@ -13,7 +13,6 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from threading import Event, Lock, Thread, get_ident
 from types import TracebackType
-from typing import cast
 
 from pydantic import ValidationError
 from sqlalchemy import Engine
@@ -111,9 +110,7 @@ class ProgressReporter:
         Time Semantics:
             从构造时 monotonic 开始本片段计时；不把 started_at 与单调时钟相减。
         """
-        if record.state is not JobState.RUNNING or not engine.get_execution_options().get(
-            "rdp_managed"
-        ):
+        if record.state is not JobState.RUNNING:
             raise DefectError()
         self._engine, self._record, self._log = engine, record, log
         self._clock, self._signals = clock, signals
@@ -328,10 +325,7 @@ class ProgressReporter:
             状态改变可立即一次短锁尝试，随后每 PROGRESS_INTERVAL_S 再试，使用同一单调节流器；
             不等待数据库写成功才允许释放导航锁。
         """
-        if (
-            not isinstance(cast(object, display), ResourceDisplay)
-            or type(display.holds_navigation_lock) is not bool
-        ):
+        if type(display.holds_navigation_lock) is not bool:
             raise DefectError()
         if (
             display.wait_reason is not None
@@ -553,11 +547,7 @@ class ProgressReporter:
         Time Semantics:
             同步有界插入，无时钟和等待。
         """
-        if (
-            not isinstance(cast(object, location), str)
-            or not location.strip()
-            or len(location) > JOB_ARTIFACT_MAX_CHARS
-        ):
+        if not location.strip() or len(location) > JOB_ARTIFACT_MAX_CHARS:
             raise DefectError()
         with self._guard():
             if location in self._artifacts:

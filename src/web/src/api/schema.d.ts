@@ -3441,92 +3441,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/jobs/example/gpu": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Submit Gpu Job
-         * @description 提交示例占卡作业，不在请求进程访问 GPU。
-         *
-         *     Args:
-         *         context: 完成全局 Origin/认证/改密检查的管理员上下文。
-         *         body: 占用秒数 0 至 GPU_EXAMPLE_MAX_HOLD_S，不接受卡号或命令路径。
-         *
-         *     Returns:
-         *         HTTP 201，新 example_gpu queued 记录；提交人是当前账号。
-         *
-         *     Raises:
-         *         JobInputError: 占用时长非法或类型未登记，422。
-         *         AuthenticationError: 会话无效，401。
-         *         AuthorizationError: 非管理员提交，403，先于参数校验。
-         *         PasswordChangeRequiredError: 必须改密码，403。
-         *         ConflictError: 提交/审计事务竞争，409。
-         *         InputError: 数据库损坏，400。
-         *         ExternalError: 持久化失败，502。
-         *         DefectError: 装配、时钟或响应映射错误，500；状态码以规范 6.2 为准。
-         *
-         *     Side Effects:
-         *         调 JobService.submit，共享提交审计和参数校验；无 nvidia-smi 子进程或资源预留。
-         *
-         *     Time Semantics:
-         *         用请求唯一 UTC 时刻，普通写锁 5 秒；执行时长只作用于 worker，不在 HTTP 等待。
-         */
-        post: operations["submit_gpu_job"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/jobs/example/navigation": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Submit Navigation Job
-         * @description 提交带预览期望值的写锁演示，不在 Web 核对或写示例文件。
-         *
-         *     Args:
-         *         context: 已登录且完成改密的管理员与审计来源，Origin 已通过全局检查。
-         *         body: 期望字符串 0-256 码点、锁内暂停 0-10 秒，拒绝文件路径和操作者声明。
-         *
-         *     Returns:
-         *         HTTP 201，新 example_navigation queued 记录；期待值是否匹配交 worker 锁内核对。
-         *
-         *     Raises:
-         *         JobInputError: 参数不合格或类型未登记，422；不以当前文件状态拒绝提交。
-         *         AuthenticationError: 事务内身份失效，401。
-         *         AuthorizationError: 当前账号不是管理员，403。
-         *         PasswordChangeRequiredError: 账号须改密码，403。
-         *         ConflictError: 提交写锁/约束冲突，409。
-         *         InputError: 数据库损坏，400。
-         *         ExternalError: 新作业或审计事务失败，502。
-         *         DefectError: 类型/时钟/响应转换缺陷，500。
-         *
-         *     Side Effects:
-         *         仅经 JobService.submit 新增作业及操作日志；不读取导航层、数据盘或示例文件，不持写锁。
-         *
-         *     Time Semantics:
-         *         本请求单次普通事务，无重试；pause_s 在后台持锁阶段才生效。
-         */
-        post: operations["submit_navigation_job"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/jobs/{job_id}": {
         parameters: {
             query?: never;
@@ -4059,10 +3973,10 @@ export interface paths {
          *         ValueError: 内核计数格式非法。
          *
          *     Side Effects:
-         *         只读本机内核文件并更新内存，不访问存储根。
+         *         只读本机内核文件并更新内存，装配了状态路径时节流更新监控请求戳文件；不访问存储根或 GPU。
          *
          *     Time Semantics:
-         *         按请求触发采样，间隔和历史上限由具名常量限定。
+         *         按请求触发采样，采样与唤醒节流间隔及历史上限由具名常量限定。
          */
         get: operations["get_monitoring_resources"];
         put?: never;
@@ -4148,6 +4062,26 @@ export interface paths {
          *         使用请求唯一 UTC 时刻；worker 会重新核对范围，响应不等待预览完成。
          */
         post: operations["preview_classification_remove"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/navigation/classification/rename/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Classification Rename
+         * @description 提交指定场景或任务值的全局重命名或合并（支持 auto_apply 一键生效）。
+         */
+        post: operations["preview_classification_rename"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5477,6 +5411,23 @@ export interface components {
             value: string;
         };
         /**
+         * ClassificationRenameParameters
+         * @description 全局重命名或合并指定场景/任务值（目标值已存在时自动去重合并）。
+         */
+        ClassificationRenameParameters: {
+            /** Auto Apply */
+            auto_apply?: boolean | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "scene" | "tasks";
+            /** Target Value */
+            target_value: string;
+            /** Value */
+            value: string;
+        };
+        /**
          * CleaningCheckRules
          * @description 报告生成时生效的质量检查规则，不依赖前端维护默认数值。
          *
@@ -5960,21 +5911,6 @@ export interface components {
         /**
          * CreationDetails
          * @description 两种创建操作共享的展示差异，各路径清单完整且受既有扫描预算限制。
-         *
-         *     Attributes:
-         *         canonical_entry_path: 按任务入口的导航相对路径。
-         *         format_entry_paths: 实际重生成的全部按格式入口路径，按路径排序；含未勾选的已有入口。
-         *         selected_format_entry_paths: 用户本次勾选的入口路径；有目标时加入链接，可为空。
-         *         file_paths: 所有 WriteFileStep 的路径，按执行顺序；不含文件全文。
-         *         directory_paths: 所有 MakeDirStep 的路径，按父目录到子目录顺序；可为空。
-         *         links: 所有 SetLinkStep 的位置和目标，按执行顺序；no-op 时为空。
-         *         sources_added: 规范副本新增的数据块，至多一条；覆盖已有数据块时为空。
-         *         dataset_roots_added: 要追加的绝对根路径，至多一条；已覆盖时为空。
-         *         resolved_format: 本条目标的格式稳定键；noop 或无链接时为 None。
-         *         resolved_version: 本条目标的版本，无 meta/info.json 时为 None。
-         *         metadata_source: meta_info 表示使用文件；selected_format 表示缺文件后用用户选择；
-         *             not_checked 用于 noop 或无链接，不强迫无变化请求补选格式。
-         *         noop: L2 已有同目标且已登记时为 True，所有写入步骤及差异清单为空。
          */
         CreationDetails: {
             /** Canonical Entry Path */
@@ -7366,17 +7302,6 @@ export interface components {
          */
         GpuAvailability: "unknown" | "available" | "excluded";
         /**
-         * GpuExampleParameters
-         * @description 示例占卡参数，不能指定物理卡号或命令路径。
-         *
-         *     Attributes:
-         *         hold_s: 严格整数秒数，0 至 GPU_EXAMPLE_MAX_HOLD_S=600；必填。
-         */
-        GpuExampleParameters: {
-            /** Hold S */
-            hold_s: number;
-        };
-        /**
          * GpuUsage
          * @description 一个 GPU 的利用率和显存快照。
          *
@@ -8010,10 +7935,6 @@ export interface components {
         /**
          * LinkAddition
          * @description 计划创建的一条绝对目标软链接。
-         *
-         *     Attributes:
-         *         path: 相对导航根的完整链接位置。
-         *         target_path: 通过 L1 校验的绝对目标路径。
          */
         LinkAddition: {
             /** Path */
@@ -8304,23 +8225,6 @@ export interface components {
              * @description 按第01张宽松契约可解析；false 不等于 content 一定为空
              */
             usable: boolean;
-        };
-        /**
-         * NavigationExampleParameters
-         * @description 写锁演示的预览值和有界暂停。
-         *
-         *     Attributes:
-         *         expected_value: 预览看到的最后一条 value，0-256 码点；文件不存在时必须为空字符串。
-         *         pause_s: 核对通过后、追加前的暂停，严格整数秒数 0-10，默认零；持锁期间不响应取消。
-         */
-        NavigationExampleParameters: {
-            /** Expected Value */
-            expected_value: string;
-            /**
-             * Pause S
-             * @default 0
-             */
-            pause_s: number;
         };
         /**
          * NavigationPreviewResponse
@@ -9295,14 +9199,6 @@ export interface components {
         /**
          * SourceAddition
          * @description 规范副本 sources[] 新增的数据块；已有 source_id 永不重算。
-         *
-         *     Attributes:
-         *         source_id: 导航层手册第 2 节的 src_ 加 original_path 的 UTF-8 字节 sha256 前 12 位。
-         *         original_path: 首次登记的绝对路径，与新增时 direct_path 相同。
-         *         direct_path: 当前目标绝对路径。
-         *         format: 元信息或用户选择得到的登记格式稳定键。
-         *         version: 元信息里的格式版本；缺文件时明确为 None。
-         *         validation_status: 固定 path_exists_only；预览不声称完成深度质检。
          */
         SourceAddition: {
             /** Direct Path */
@@ -15695,6 +15591,8 @@ export interface operations {
     list_datasets: {
         parameters: {
             query?: {
+                /** @description 关键词搜索：不区分大小写匹配数据集名称、编号、路径、型号、场景或任务 */
+                q?: string | null;
                 /** @description 机器人型号文本；unlabeled 表示未标注 */
                 robot_model?: string | null;
                 /** @description 导航信息顶层正整数帧/秒或 unknown */
@@ -17296,6 +17194,8 @@ export interface operations {
     get_dataset_trees: {
         parameters: {
             query?: {
+                /** @description 关键词搜索：不区分大小写匹配数据集名称、编号、路径、型号、场景或任务 */
+                q?: string | null;
                 /** @description 机器人型号文本；unlabeled 表示未标注 */
                 robot_model?: string | null;
                 /** @description 导航信息顶层正整数帧/秒或 unknown */
@@ -18813,6 +18713,8 @@ export interface operations {
         parameters: {
             query?: {
                 state?: components["schemas"]["JobState"] | null;
+                type_name?: string | null;
+                q?: string | null;
                 cursor?: string | null;
                 limit?: number;
             };
@@ -20071,234 +19973,6 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["CountParameters"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JobResponse"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Request Entity Too Large */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Too Many Requests */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Bad Gateway */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-        };
-    };
-    submit_gpu_job: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["GpuExampleParameters"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JobResponse"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Request Entity Too Large */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Too Many Requests */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Bad Gateway */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-        };
-    };
-    submit_navigation_job: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["NavigationExampleParameters"];
             };
         };
         responses: {
@@ -22209,6 +21883,120 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ClassificationRemoveParameters"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    preview_classification_rename: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClassificationRenameParameters"];
             };
         };
         responses: {

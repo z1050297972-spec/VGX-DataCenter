@@ -7,9 +7,9 @@
 
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from typing import cast
 
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, String, func, or_, select
+from sqlalchemy import cast as sql_cast
 
 from rdp.accounts.service import authorize_job_actor, existing_account_ids
 from rdp.accounts.types import Role, SessionIdentity
@@ -28,6 +28,7 @@ from rdp.jobs import _audit, _download_cleanup, _pagination, _storage, _views, p
 from rdp.jobs._parameters import validate as validate_parameters
 from rdp.jobs.conversion._output_storage import record_root
 from rdp.jobs.conversion.parameters import ConversionParameters, InputSelection, selected_inputs
+from rdp.jobs.errors import JobNotFoundError
 from rdp.jobs.models import JobRow, WorkerHeartbeatRow
 from rdp.jobs.records import NewJob, StateChange, find_job, insert_job, transition_job
 from rdp.jobs.registry import JobDefinition, JobRegistry
@@ -74,12 +75,6 @@ class JobService:
         Time Semantics:
             构造无等待；调用方法各开自己的短事务，不跨请求共享会话。
         """
-        if (
-            not isinstance(cast(object, engine), Engine)
-            or not engine.get_execution_options().get("rdp_managed")
-            or not isinstance(cast(object, registry), JobRegistry)
-        ):
-            raise DefectError()
         self.engine, self.registry = engine, registry
 
     def submit(
@@ -225,11 +220,7 @@ class JobService:
             BEGIN 最多 PROGRESS_LOCK_TIMEOUT_MS，忙由调度器下一轮重试；不在本函数内部睡眠。
             日期去重覆盖 worker 重启和墙钟回拨，不按执行完成时刻计算 24 小时补跑。
         """
-        if (
-            not isinstance(cast(object, definition), ScheduledJob)
-            or not is_display_name(definition.name)
-            or type(local_date) is not date
-        ):
+        if not is_display_name(definition.name) or type(local_date) is not date:
             raise DefectError()
         now = _storage.moment(now)
         job, parameters = _parameters(self.registry, definition.type_name, definition.parameters)
@@ -408,7 +399,6 @@ class JobService:
         attempted: OperationEvent | None = None
         try:
             with session_scope(self.engine) as session:
-                actor = authorize_job_actor(session, request.identity, now=request.now)
                 original = find_job(session, job_id)
                 if original.state not in {
                     JobState.COMPLETED,
@@ -423,7 +413,7 @@ class JobService:
                         )
                     )
                 definition = self.registry.lookup(original.type_name)
-                authorize_job_actor(
+                actor = authorize_job_actor(
                     session,
                     request.identity,
                     now=request.now,
@@ -465,7 +455,7 @@ class JobService:
         """向任意登录账号返回作业详情及提交人当前删除标记。
 
         Args:
-            request: 身份及 UTC 请求时刻，只读事务仍重验会话和强制改密。
+            request: 已通过入口鉴权的身份及 UTC 请求时刻。
             job_id: 正整数作业编号。
 
         Returns:
@@ -473,8 +463,6 @@ class JobService:
             SYSTEM_ACTOR 的编号为 None、名字“系统”、submitter_deleted=False，不查同名账号。
 
         Raises:
-            AuthenticationError: 会话或账号失效。
-            PasswordChangeRequiredError: 尚未完成强制改密。
             JobInputError: 编号非法。
             JobNotFoundError: 指定作业不存在。
             InputError: 持久化 JSON/数据库损坏。
@@ -483,15 +471,14 @@ class JobService:
             DefectError: 时钟/存量状态不一致或查询程序错误。
 
         Side Effects:
-            无；同一只读快照查询作业及账号是否存在，不读取整份日志或修改历史名字。
+            无；同一只读快照查询作业及提交人是否存在，不重复查库核验当前会话、不读取整份日志或修改历史名字。
 
         Time Semantics:
-            请求时刻只用于身份核验，数据库时刻保留 UTC 微秒；读锁沿用 BUSY_TIMEOUT_MS，无轮询。
+            请求时刻在入口校验，数据库时刻保留 UTC 微秒；读锁沿用 BUSY_TIMEOUT_MS，无轮询。
         """
         _audit.validate_request(request)
         _storage.identifier(job_id)
         with session_scope(self.engine, read_only=True) as session:
-            authorize_job_actor(session, request.identity, now=request.now)
             record = find_job(session, job_id)
             identifier = record.submitted_by.account_id
             present = existing_account_ids(
@@ -500,6 +487,42 @@ class JobService:
             return replace(
                 record, submitter_deleted=identifier is not None and identifier not in present
             )
+
+    def log_path(self, request: JobRequest, job_id: int) -> str | None:
+        """轻量读取指定作业的相对日志路径，避免轮询日志尾部时反序列化整行 JSON。
+
+        Args:
+            request: 已通过入口鉴权的请求上下文。
+            job_id: 正整数作业编号。
+
+        Returns:
+            相对状态根目录的日志路径；尚未领取启动时为 None。
+
+        Raises:
+            JobInputError: 编号非法。
+            JobNotFoundError: 指定作业不存在。
+            InputError: 数据库损坏。
+            ConflictError: 读取锁冲突。
+            ExternalError: 读取或清理失败。
+            DefectError: 请求上下文或映射错误。
+
+        Side Effects:
+            无；单列主键点查，不解码 parameters/progress/diagnostics/summary。
+
+        Time Semantics:
+            读取当前事务快照，单次读锁沿用 BUSY_TIMEOUT_MS。
+        """
+        _audit.validate_request(request)
+        _storage.identifier(job_id)
+        with session_scope(self.engine, read_only=True) as session, _storage.operation(session):
+            row = session.execute(
+                select(JobRow.job_id, JobRow.log_path).where(JobRow.job_id == job_id)
+            ).one_or_none()
+            if row is None:
+                raise JobNotFoundError(
+                    (_storage.diagnostic(job_id, "作业记录不存在", DiagnosticCategory.INPUT),)
+                )
+            return row[1]
 
     def list(self, request: JobRequest, query: JobQuery) -> JobPage:
         """按状态和稳定游标查询所有提交人的作业。
@@ -523,7 +546,7 @@ class JobService:
             DefectError: 注入时钟、查询映射或状态/结果不一致。
 
         Side Effects:
-            无；最多读取 limit+1 行及当前页账号存在性，不全量加载作业，不记查看操作日志。
+            无；最多读取 limit+1 行及当前页提交人账号存在性，免去二次会话查库，不全量加载作业，不记查看操作日志。
 
         Time Semantics:
             墙钟回拨不禁止查询未来提交记录；只读锁最多 BUSY_TIMEOUT_MS，无自动重试。
@@ -531,7 +554,6 @@ class JobService:
         _audit.validate_request(request)
         cursor = _pagination.decode(query)
         with session_scope(self.engine, read_only=True) as session, _storage.operation(session):
-            authorize_job_actor(session, request.identity, now=request.now)
             head = (
                 session.scalar(select(JobRow.job_id).order_by(JobRow.job_id.desc()).limit(1))
                 if cursor is None
@@ -542,6 +564,28 @@ class JobService:
             statement = select(JobRow).where(JobRow.job_id <= head)
             if query.state is not None:
                 statement = statement.where(JobRow.state == query.state.value)
+            if query.type_name is not None:
+                statement = statement.where(JobRow.type_name == query.type_name)
+            needle = (query.q or "").strip()
+            if needle:
+                escaped = (
+                    needle.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                )
+                pattern = f"%{escaped}%"
+                id_needle = needle.lstrip("#")
+                id_escaped = (
+                    (id_needle or needle)
+                    .replace("\\", "\\\\")
+                    .replace("%", "\\%")
+                    .replace("_", "\\_")
+                )
+                clauses = [
+                    func.lower(JobRow.display_name).like(pattern, escape="\\"),
+                    func.lower(JobRow.type_name).like(pattern, escape="\\"),
+                    func.lower(sql_cast(JobRow.parameters, String)).like(pattern, escape="\\"),
+                    sql_cast(JobRow.job_id, String).like(f"%{id_escaped}%", escape="\\"),
+                ]
+                statement = statement.where(or_(*clauses))
             if cursor is not None:
                 statement = statement.where(JobRow.job_id < cursor[1])
             rows = session.scalars(
@@ -589,14 +633,13 @@ class JobService:
             DefectError: 非法时钟、心跳字段或 SQL 映射错误。
 
         Side Effects:
-            无；只读心跳，不探测 PID、不触碰 worker 锁或运行日志。
+            无；只读心跳，复用入口已认证身份免二次查库，不探测 PID、不触碰 worker 锁或运行日志。
 
         Time Semantics:
             heartbeat_online 使用 request.now 与存储的 UTC 时刻比较；不跨进程比较 monotonic。
         """
         _audit.validate_request(request)
         with session_scope(self.engine, read_only=True) as session, _storage.operation(session):
-            authorize_job_actor(session, request.identity, now=request.now)
             row = session.get(WorkerHeartbeatRow, 1)
             return (
                 None

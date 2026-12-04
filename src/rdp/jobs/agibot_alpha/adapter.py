@@ -4,6 +4,7 @@
 沙箱和宿主仅交换作业暂存中的请求及结果文件；此模块不导入平台、数据库、Web 或平台依赖。
 """
 
+import copy
 import errno
 import hashlib
 import io
@@ -17,12 +18,12 @@ import tempfile
 import time
 import tomllib
 from bisect import bisect_left
-from collections.abc import Callable, Iterator
-from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass, field, replace
 from importlib import import_module
 from pathlib import Path
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Event
 from types import ModuleType
 from typing import Any, Literal, cast
 
@@ -36,6 +37,22 @@ _ASYNC_WRITE_INFLIGHT = 6
 # NFSv3 瞬时权限/句柄抖动错误码；仅对瞬时 I/O 做短退避重试，避免偶发抖动导致整任务报废。
 _TRANSIENT_ERRNOS = frozenset({errno.EACCES, errno.ESTALE, errno.EAGAIN, errno.EINTR})
 _RETRY_DELAYS = (0.1, 0.25, 0.5, 1.0)
+# 深度保留时每集多帧 float32 深度数组占内存高，限制单集暂存并发上限为 2；纯 RGB 放宽至 4。
+_STAGE_WORKER_CAP_KEEP = 2
+_STAGE_WORKER_CAP_REMOVE = 4
+# 编码器名/FourCC 到标准解码器名的归一映射，使配置或容器标称值与 PyAV codec_context.name 一致可比。
+_VIDEO_CODEC_ALIASES: dict[str, str] = {
+    "libx264": "h264",
+    "avc1": "h264",
+    "libx265": "hevc",
+    "hvc1": "hevc",
+    "hev1": "hevc",
+    "libsvtav1": "av1",
+    "libaom-av1": "av1",
+    "av01": "av1",
+}
+# 视频帧率有理数比较容差（Hz），吸收容器时间基对整数帧率的细微舍入，同时拦截错帧率或裁后时钟漂移。
+_FPS_TOLERANCE = 1e-2
 
 
 def _retry_nfs[T](op: Callable[[], T]) -> T:
@@ -668,25 +685,143 @@ def _preview_blocked(row: Any) -> bool:
     )
 
 
-def _stage(inputs: AlphaInputs, native: Any, ep: Any, options: Any, staging: Path) -> None:
-    """将冻结的单集计划交给原工具的暂存阶段。"""
+@dataclass(frozen=True)
+class _StageContext:
+    """同任务多集共享的只读转换不变量，避免在逐集热路径重复构造特征或映射。
+
+    Attributes:
+        task_id: 十进制源任务编号。
+        raw_root: 只读源视图根目录路径字符串。
+        extracted_root: 只读准备目录路径字符串。
+        staging: 按冻结计划摘要隔离的本任务共享暂存父目录。
+        features: 预先构建的全任务特征定义基准字典；下发单集前深拷贝以隔离可变状态。
+        subtask_map: 子任务文本到非负整数索引的只读映射。
+        stats_frames: 单集图像抽样统计帧数上限，正整数。
+        robot: 冻结的机器人型号配置对象。
+    """
+
+    task_id: str
+    raw_root: str
+    extracted_root: str
+    staging: Path
+    features: dict[str, Any]
+    subtask_map: dict[str, int]
+    stats_frames: int
+    robot: Any
+
+
+def _build_stage_context(
+    inputs: AlphaInputs, native: Mapping[str, Any], options: Any, staging: Path
+) -> _StageContext:
+    """在单集循环外一次性构造任务级特征字典与子任务索引映射。"""
     convert = _tool("convert")
-    result = convert.stage_episode(
+    features = cast(dict[str, Any], convert.build_features(native, options))
+    subtask_map = {str(row["subtask"]): int(row["subtask_index"]) for row in native["subtasks"]}
+    return _StageContext(
+        task_id=_id(str(native["task_id"])),
+        raw_root=str(inputs.raw_root),
+        extracted_root=str(inputs.prepared_root),
+        staging=staging,
+        features=features,
+        subtask_map=subtask_map,
+        stats_frames=int(options.stats_frames),
+        robot=options.robot,
+    )
+
+
+def _compute_stage_workers(
+    depth: Literal["keep", "remove"], requested_workers: int, episode_count: int
+) -> int:
+    """按深度策略计算内存安全的单集暂存并发度（keep 限 2 防深度帧 OOM，remove 限 4）。"""
+    worker_cap = _STAGE_WORKER_CAP_KEEP if depth == "keep" else _STAGE_WORKER_CAP_REMOVE
+    return max(1, min(int(requested_workers), episode_count, worker_cap))
+
+
+def _stage_one(
+    ctx: _StageContext, ep: Mapping[str, Any], cancel_event: Event | None = None
+) -> None:
+    """将冻结的单集计划用独立深拷贝参数交给原工具暂存阶段，按原集子目录严格隔离。"""
+    if cancel_event is not None and cancel_event.is_set():
+        return
+    episode_copy = copy.deepcopy(dict(ep))
+    eid = _id(str(episode_copy["episode_id"]))
+    result = _tool("convert").stage_episode(
         {
-            "episode": ep,
-            "staging": str(staging / _id(ep["episode_id"])),
-            "task_id": native["task_id"],
-            "raw_root": str(inputs.raw_root),
-            "extracted_root": str(inputs.prepared_root),
-            "features": convert.build_features(native, options),
-            "subtask_map": {row["subtask"]: row["subtask_index"] for row in native["subtasks"]},
-            "stats_frames": options.stats_frames,
-            "fingerprint": staging.name,
-            "robot": options.robot,
+            "episode": episode_copy,
+            "staging": str(ctx.staging / eid),
+            "task_id": ctx.task_id,
+            "raw_root": ctx.raw_root,
+            "extracted_root": ctx.extracted_root,
+            "features": copy.deepcopy(ctx.features),
+            "subtask_map": dict(ctx.subtask_map),
+            "stats_frames": ctx.stats_frames,
+            "fingerprint": ctx.staging.name,
+            "robot": ctx.robot,
         }
     )
     if not result["ok"]:
         raise ValueError(f"单集转换失败：{result}")
+
+
+def _stage_episodes(
+    ctx: _StageContext,
+    episodes: Sequence[Mapping[str, Any]],
+    actual_workers: int,
+    *,
+    cancel_event: Event | None = None,
+) -> None:
+    """预建共享暂存根并按分级有界并发暂存各集；单并发零线程直跑，异常或取消时滑窗快速收敛。"""
+    episode_ids = [_id(str(ep["episode_id"])) for ep in episodes]
+    episode_indices = [int(ep["episode_index"]) for ep in episodes]
+    if len(set(episode_ids)) != len(episode_ids) or len(set(episode_indices)) != len(
+        episode_indices
+    ):
+        raise ValueError("冻结计划含重复的原集编号或输出集序号")
+    # 并发启动前由主线程预建共享暂存父目录，消除多线程首次 mkdir 的目录创建竞态。
+    ctx.staging.mkdir(parents=True, exist_ok=True)
+    if actual_workers <= 1:
+        for ep in episodes:
+            if cancel_event is not None and cancel_event.is_set():
+                raise ValueError("转换已取消")
+            _stage_one(ctx, ep, cancel_event)
+        return
+
+    stop_event = cancel_event if cancel_event is not None else Event()
+    max_inflight = actual_workers * 2
+    pending_iter = iter(enumerate(episodes))
+    inflight: dict[Future[None], int] = {}
+    pool = ThreadPoolExecutor(max_workers=actual_workers)
+    try:
+        while len(inflight) < max_inflight:
+            if stop_event.is_set():
+                raise ValueError("转换已取消")
+            nxt = next(pending_iter, None)
+            if nxt is None:
+                break
+            idx, ep = nxt
+            inflight[pool.submit(_stage_one, ctx, ep, stop_event)] = idx
+
+        while inflight:
+            done, _ = wait(inflight.keys(), return_when=FIRST_COMPLETED)
+            for fut in sorted(done, key=inflight.__getitem__):
+                inflight.pop(fut)
+                fut.result()
+            while len(inflight) < max_inflight:
+                if stop_event.is_set():
+                    raise ValueError("转换已取消")
+                nxt = next(pending_iter, None)
+                if nxt is None:
+                    break
+                idx, ep = nxt
+                inflight[pool.submit(_stage_one, ctx, ep, stop_event)] = idx
+    except BaseException:
+        stop_event.set()
+        for fut in inflight:
+            fut.cancel()
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
 
 
 def discover_tasks(
@@ -1028,8 +1163,11 @@ def convert_frozen(inputs: AlphaInputs, plan: Path, plan_sha256: str) -> Path:
         raise ValueError("拟名越界")
     product = inputs.work_dir / name
     product.mkdir(exist_ok=False)
-    for ep in native["episodes"]:
-        _stage(inputs, native, ep, options, staging)
+    episodes = cast(list[dict[str, Any]], native["episodes"])
+    stage_ctx = _build_stage_context(inputs, native, options, staging)
+    actual_workers = _compute_stage_workers(inputs.depth, int(options.workers), len(episodes))
+    _stage_episodes(stage_ctx, episodes, actual_workers)
+    # 汇总装配件在主线程按冻结计划原 episodes 顺序单线程写入，保证元数据与字节顺序严格确定。
     _tool("convert").assemble(native, staging, product, options, _reporter())
     return product
 
@@ -1044,6 +1182,10 @@ class _Verification:
         native: 生成该产物的冻结工具计划。
         options: 从冻结配置还原的工具选项。
         timestamps: 含原始 int64 纳秒时间与原帧索引的表。
+        layout: 当前任务共享的只读原生工具布局。
+        features: 预先构建的任务级期望特征字典。
+        schema: 预先构建的逐集 Parquet 期望物理 schema。
+        video_specs: 按相机名缓存的期望编码、宽、高与目标帧率元组。
     """
 
     output: Path
@@ -1051,6 +1193,12 @@ class _Verification:
     native: Any
     options: Any
     timestamps: Any
+    layout: Any
+    features: dict[str, Any]
+    schema: Any
+    video_specs: dict[str, tuple[str | None, int | None, int | None, float]] = field(
+        default_factory=dict
+    )
 
 
 def _equal(actual: Any, expected: Any, label: str) -> None:
@@ -1076,7 +1224,7 @@ def _columns(v: _Verification, ep: Any) -> dict[str, Any]:
     np, raw = import_module("numpy"), _tool("raw")
     robot, kept = v.options.robot, ep["kept_indices"]
     length, index = len(kept), ep["episode_index"]
-    ref = _layout(v.inputs).proprio_ref(v.native["task_id"], ep["episode_id"])
+    ref = v.layout.proprio_ref(v.native["task_id"], ep["episode_id"])
     source = raw.load_vectors(ref, robot)
     values = {str(name): arr[kept] for name, arr in source.items()}
     frame = np.arange(length, dtype="int64")
@@ -1105,25 +1253,179 @@ def _columns(v: _Verification, ep: Any) -> dict[str, Any]:
     return values
 
 
+def _normalize_codec(name: str) -> str:
+    """将编码器或容器编码标识归一为标准解码器名称。"""
+    lowered = name.strip().lower()
+    return _VIDEO_CODEC_ALIASES.get(lowered, lowered)
+
+
+def _feature_video_spec(
+    features: Mapping[str, Any], camera_name: str, default_fps: float
+) -> tuple[str | None, int | None, int | None, float]:
+    """从冻结特征定义提取单路视频的期望编码名、像素宽高与目标帧率。"""
+    raw_feat: object = features.get(camera_name)
+    if not isinstance(raw_feat, dict):
+        return None, None, None, float(default_fps)
+    feat = cast(dict[str, Any], raw_feat)
+    raw_info: object = feat.get("info")
+    info_map = cast(dict[str, Any], raw_info) if isinstance(raw_info, dict) else {}
+    raw_codec = info_map.get("video.codec") or info_map.get("codec")
+    expected_codec = (
+        _normalize_codec(raw_codec) if isinstance(raw_codec, str) and raw_codec.strip() else None
+    )
+    expected_w: int | None = None
+    expected_h: int | None = None
+    vh, vw = info_map.get("video.height"), info_map.get("video.width")
+    if type(vh) is int and type(vw) is int and vh > 0 and vw > 0:
+        expected_h, expected_w = vh, vw
+    else:
+        raw_shape: object = feat.get("shape")
+        raw_names: object = feat.get("names")
+        if isinstance(raw_shape, (list, tuple)):
+            shape = cast(Sequence[Any], raw_shape)
+            if len(shape) == 3:
+                names = (
+                    list(cast(Sequence[Any], raw_names))
+                    if isinstance(raw_names, (list, tuple))
+                    else []
+                )
+                if len(names) == 3 and "height" in names and "width" in names:
+                    expected_h = int(shape[names.index("height")])
+                    expected_w = int(shape[names.index("width")])
+                elif int(shape[2]) in (1, 3, 4) and int(shape[0]) not in (1, 3, 4):
+                    expected_h, expected_w = int(shape[0]), int(shape[1])
+                elif int(shape[0]) in (1, 3, 4) and int(shape[2]) not in (1, 3, 4):
+                    expected_h, expected_w = int(shape[1]), int(shape[2])
+    raw_fps = info_map.get("video.fps") or info_map.get("fps") or default_fps
+    return expected_codec, expected_w, expected_h, float(raw_fps)
+
+
+def _resolve_video_spec(
+    v: _Verification, camera_name: str, src: Path
+) -> tuple[str | None, int | None, int | None, float]:
+    """获取并缓存单路相机的期望流规格；特征定义未包含编码或尺寸时从源视频头补齐。"""
+    cached = v.video_specs.get(camera_name)
+    if cached is not None:
+        return cached
+    codec, width, height, fps = _feature_video_spec(
+        v.features, camera_name, float(v.options.robot.fps)
+    )
+    if (codec is None or width is None or height is None) and src.is_file():
+        av = import_module("av")
+        with _retry_nfs(lambda: av.open(str(src), mode="r")) as src_container:
+            if src_container.streams.video:
+                src_stream = src_container.streams.video[0]
+                if codec is None and src_stream.codec_context.name:
+                    codec = _normalize_codec(str(src_stream.codec_context.name))
+                if width is None and src_stream.width:
+                    width = int(src_stream.width)
+                if height is None and src_stream.height:
+                    height = int(src_stream.height)
+    spec = (codec, width, height, fps)
+    v.video_specs[camera_name] = spec
+    return spec
+
+
+def _verify_video_stream(
+    dst: Path,
+    camera_name: str,
+    expected_frames: int,
+    spec: tuple[str | None, int | None, int | None, float],
+    *,
+    trimmed: bool,
+) -> None:
+    """用 PyAV 校验产物 MP4 容器、视频流参数、精确帧数与首帧可解码性，替代二次全量重编码。"""
+    if expected_frames <= 0:
+        raise ValueError(f"期望视频帧数非法（{camera_name}）：{expected_frames}")
+    expected_codec, expected_w, expected_h, expected_fps = spec
+    av = import_module("av")
+    av_error = cast(
+        type[BaseException], getattr(av, "AVError", getattr(av, "FFmpegError", Exception))
+    )
+
+    def _probe() -> None:
+        st = dst.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+            raise ValueError(f"产物视频缺失或为空（{camera_name}）：{dst}")
+        with av.open(str(dst), mode="r") as container:
+            if not container.streams.video:
+                raise ValueError(f"产物视频缺少视频流（{camera_name}）：{dst}")
+            stream = container.streams.video[0]
+            actual_codec = _normalize_codec(str(stream.codec_context.name or ""))
+            if not actual_codec or (expected_codec is not None and actual_codec != expected_codec):
+                raise ValueError(
+                    f"产物视频编码不符（{camera_name}）：实际 {actual_codec!r}，期望 {expected_codec!r}"
+                )
+            width, height = int(stream.width or 0), int(stream.height or 0)
+            if width <= 0 or height <= 0:
+                raise ValueError(f"产物视频分辨率非法（{camera_name}）：{width}x{height}")
+            if (expected_w is not None and width != expected_w) or (
+                expected_h is not None and height != expected_h
+            ):
+                raise ValueError(
+                    f"产物视频分辨率不符（{camera_name}）：实际 {width}x{height}，"
+                    f"期望 {expected_w}x{expected_h}"
+                )
+            rates = [
+                float(r)
+                for r in (stream.average_rate, stream.base_rate)
+                if r is not None and float(r) > 0
+            ]
+            if not rates:
+                raise ValueError(f"产物视频缺少有效帧率（{camera_name}）：{dst}")
+            # 裁剪重编码产物的平均与基准帧率均须匹配目标 fps；未裁直拷源已核对整文件 SHA-256，保留源内轻微 PTS 偏移交由四层检查分级判定。
+            fps_ok = (
+                all(abs(r - expected_fps) <= _FPS_TOLERANCE for r in rates)
+                if trimmed
+                else any(abs(r - expected_fps) <= _FPS_TOLERANCE for r in rates)
+            )
+            if not fps_ok:
+                raise ValueError(
+                    f"产物视频帧率不符（{camera_name}）：实际 {rates}，期望 {expected_fps}"
+                )
+            actual_frames = int(stream.frames or 0)
+            demuxed = False
+            if actual_frames == 0:
+                actual_frames = sum(
+                    1 for packet in container.demux(stream) if packet.pts is not None
+                )
+                demuxed = True
+            if actual_frames != expected_frames:
+                raise ValueError(
+                    f"产物视频帧数不符（{camera_name}）：实际 {actual_frames}，期望 {expected_frames}"
+                )
+            if demuxed:
+                container.seek(0)
+            first_frame = next(container.decode(stream), None)
+            if first_frame is None or (first_frame.width, first_frame.height) != (width, height):
+                raise ValueError(f"产物视频首帧解码失败（{camera_name}）：{dst}")
+
+    try:
+        _retry_nfs(_probe)
+    except ValueError:
+        raise
+    except (OSError, EOFError, av_error) as error:
+        raise ValueError(f"产物视频损坏或无法解码（{camera_name}）：{dst}") from error
+
+
 def _media_stats(v: _Verification, ep: Any, samples: Any, files: set[Path]) -> dict[str, Any]:
-    """核对视频内容与冻结帧序列，并重算工具抽样 RGB 统计。"""
+    """核对视频容器流参数、精确帧数与未裁字节身份，并重算工具抽样 RGB 统计。"""
     stats: dict[str, Any] = {}
     convert, robot = _tool("convert"), v.options.robot
+    expected_frames = int(ep["length"])
+    _equal(expected_frames, len(ep["kept_indices"]), "裁后帧数")
+    obs_dir = v.layout.observation_dir(v.native["task_id"], ep["episode_id"])
     for camera in robot.videos:
-        src = _layout(v.inputs).observation_dir(v.native["task_id"], ep["episode_id"]) / camera.file
+        src = obs_dir / camera.file
         dst = v.output / convert.V21_VIDEO_PATH.format(
             episode_chunk=ep["episode_index"] // v.options.chunks_size,
             video_key=camera.name,
             episode_index=ep["episode_index"],
         )
         files.add(dst)
-        if ep["trimmed"]:
-            # 有损编码后像素容差不能证明帧身份；用同一受信编码器与冻结索引重建对照，不修改产物。
-            with tempfile.TemporaryDirectory(dir=v.inputs.work_dir) as scratch:
-                reference = Path(scratch) / "reference.mp4"
-                _tool("trim").reencode_trimmed_video(src, reference, ep["kept_indices"], robot.fps)
-                _equal(_sha(dst), _sha(reference), camera.name)
-        else:
+        spec = _resolve_video_spec(v, camera.name, src)
+        _verify_video_stream(dst, camera.name, expected_frames, spec, trimmed=bool(ep["trimmed"]))
+        if not ep["trimmed"]:
             _equal(_sha(dst), _sha(src), camera.name)
         frames = _tool("raw").decode_frames(dst, samples.tolist())
         stats[camera.name] = convert._image_stats(
@@ -1135,7 +1437,7 @@ def _media_stats(v: _Verification, ep: Any, samples: Any, files: set[Path]) -> d
 def _depth_stats(v: _Verification, ep: Any, parquet: Any, sampled: set[int]) -> Any:
     """逐帧核对浮点深度精度和原始像素，并按计划采样统计。"""
     depth = v.options.robot.depth
-    folder = _layout(v.inputs).observation_dir(v.native["task_id"], ep["episode_id"]) / depth.dir
+    folder = v.layout.observation_dir(v.native["task_id"], ep["episode_id"]) / depth.dir
     images: list[Any] = []
     np, convert = import_module("numpy"), _tool("convert")
     # 逐批解码，避免把整集的未压缩深度图驻留在内存中。
@@ -1167,9 +1469,8 @@ def _check_episode(v: _Verification, ep: Any, files: set[Path]) -> Any:
     )
     files.add(path)
     parquet = import_module("pyarrow.parquet").ParquetFile(path)
-    schema = convert._arrow_schema(convert.build_features(v.native, v.options))
-    _equal(parquet.schema_arrow.equals(schema), True, "parquet 物理类型")
-    _equal(parquet.schema_arrow.metadata, schema.metadata, "parquet 特征")
+    _equal(parquet.schema_arrow.equals(v.schema), True, "parquet 物理类型")
+    _equal(parquet.schema_arrow.metadata, v.schema.metadata, "parquet 特征")
     values = _columns(v, ep)
     table = parquet.read(columns=list(values))
     stats = _media_stats(v, ep, samples, files)
@@ -1191,7 +1492,7 @@ def _metadata(v: _Verification) -> set[Path]:
     info = json.loads((meta / "info.json").read_bytes())
     convert = _tool("convert")
     for key, expected in {
-        "features": convert.build_features(native, options),
+        "features": v.features,
         "data_path": convert.V21_DATA_PATH,
         "video_path": convert.V21_VIDEO_PATH,
         "codebase_version": "v2.1",
@@ -1232,7 +1533,7 @@ def _metadata(v: _Verification) -> set[Path]:
     }
 
 
-def _verify_exact(inputs: AlphaInputs, native: Any, output: Path) -> None:
+def _verify_exact(inputs: AlphaInputs, native: Any, output: Path, layout: Any) -> None:
     """比对冻结计划、实际媒体文件集及逐集和汇总统计。"""
     options = replace(_options(inputs, native["task_id"]), workers=native["options"]["workers"])
     _equal(inputs.depth, native["depth"], "深度策略")
@@ -1240,10 +1541,12 @@ def _verify_exact(inputs: AlphaInputs, native: Any, output: Path) -> None:
     timestamps = import_module("pyarrow.parquet").read_table(
         output / "meta/agibot_timestamps.parquet"
     )
-    v = _Verification(output, inputs, native, options, timestamps)
+    convert = _tool("convert")
+    features = cast(dict[str, Any], convert.build_features(native, options))
+    schema = convert._arrow_schema(features)
+    v = _Verification(output, inputs, native, options, timestamps, layout, features, schema)
     files = _metadata(v)
     collected: list[Any] = []
-    convert = _tool("convert")
     for ep, row in zip(
         native["episodes"], _rows(output / "meta/episodes_stats.jsonl"), strict=True
     ):
@@ -1275,7 +1578,8 @@ def verify_product(inputs: AlphaInputs, plan: Path, output: Path) -> None:
         无；验证通过才允许该任务进入平台四层检查。
 
     Raises:
-        ValueError: 同数错集、错帧、视频与表格错位、未裁视频字节变化或状态动作损坏；
+        ValueError: 同数错集、错帧、视频容器/流损坏、编码/分辨率/帧率/精确帧数或首帧解码不符、
+            视频与表格错位、未裁视频字节变化或状态动作损坏；
             原 ns、subtask_index、meta/subtasks.jsonl、动作区间及源证据、逐集或汇总统计不符；
             keep 的实际深度米值与源像素按配置单位换算后的 float32 值、映射、特征或统计不符，或 remove 留下数据或元数据。
 
@@ -1285,10 +1589,11 @@ def verify_product(inputs: AlphaInputs, plan: Path, output: Path) -> None:
     Time Semantics:
         原集内以 kept_indices 顺序对齐；逐项核对源整型 ns 和独立标准时间轴。
     """
-    native = json.loads(plan.read_bytes())
-    _verify_exact(inputs, native, output)
+    native = json.loads(_retry_nfs(plan.read_bytes))
+    layout = _layout(inputs)
+    _verify_exact(inputs, native, output, layout)
     outcome = _tool("verify").run(
-        output, _layout(inputs), _reporter(), episodes_to_check=len(native["episodes"]), load=False
+        output, layout, _reporter(), episodes_to_check=len(native["episodes"]), load=False
     )
     if not outcome["ok"]:
         raise ValueError(f"工具验证失败：{outcome}")

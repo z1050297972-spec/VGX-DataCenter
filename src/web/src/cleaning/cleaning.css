@@ -65,3 +65,20 @@
 .workflow-destination-input {
   min-width: 18rem;
 }
+
+.cleaning-convert-advanced {
+  margin-bottom: var(--rdp-space-4);
+}
+
+/* Alpha 与 G2 全屏工作台容器：占满 100% 视口抽屉并居中自适应至 1440px，消除 736px 窄栏挤压。 */
+.cleaning-workbench {
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  min-width: 0;
+}
+
+.cleaning-task-select {
+  min-width: 20rem;
+  max-width: 100%;
+}

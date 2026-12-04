@@ -278,17 +278,13 @@ class JobRecord:
 
 @dataclass(frozen=True)
 class JobQuery:
-    """列表状态筛选和稳定游标，不使用 offset。
-
-    Attributes:
-        state: 指定状态或 None 表示全部。
-        cursor: 与状态、limit、首页最大编号绑定的 v1 base64url 游标；None 为首页。
-        limit: 严格整数 1 至 JOB_PAGE_LIMIT，默认该上限。
-    """
+    """列表状态、类型、关键词筛选和稳定游标，不使用 offset。"""
 
     state: JobState | None = None
     cursor: str | None = None
     limit: int = JOB_PAGE_LIMIT
+    type_name: str | None = None
+    q: str | None = None
 
 
 @dataclass(frozen=True)

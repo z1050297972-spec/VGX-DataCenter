@@ -12,7 +12,6 @@ from rdp.jobs.datasets.types import JsonValue
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite import _create_plan as plans
 from rdp.jobs.navwrite import _lineage_read
-from rdp.jobs.navwrite._field_diff import differences
 from rdp.jobs.navwrite.jobs import PreviewBuild, run_preview
 from rdp.jobs.navwrite.jsonio import dump_navigation_json
 from rdp.jobs.navwrite.lineage_parameters import LINEAGE_PREVIEW_TYPE, LineageParameters
@@ -27,6 +26,7 @@ from rdp.jobs.navwrite.models import (
 )
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.navwrite.preview_state import capture_preview_state, verify_preview_state
+from rdp.jobs.navwrite.previews import preview_differences
 from rdp.jobs.navwrite.provenance import ActorStamp, LineageRecord, with_lineage_record
 from rdp.jobs.records import find_job
 from rdp.jobs.registry import JobDefinition
@@ -122,7 +122,7 @@ def _build(
         after=plans.image(after),
         after_content=after.decode("utf-8"),
     )
-    listed, total = differences([step], {source.path: source.raw or b"{}"}, checkpoint)
+    listed, total = preview_differences([step], {source.path: source.raw or b"{}"}, checkpoint)
     verify_preview_state(nav, state, checkpoint=checkpoint)
     return PreviewBuild(
         NavWritePlan(

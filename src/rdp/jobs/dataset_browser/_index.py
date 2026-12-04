@@ -2,8 +2,8 @@
 
 from dataclasses import dataclass
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, defer
 
 from rdp.collection.index_models import DatasetCollectionRobotRow, DatasetCollectionRow
 from rdp.collection.information import MAX_COLLECTION_ROBOTS, CollectionInformation
@@ -33,16 +33,33 @@ class Index:
 
 def load(session: Session) -> Index:
     """索引总入口及元信息都有上界，拒绝悄悄截断统计。"""
-    datasets = tuple(session.scalars(select(DatasetRow).limit(MAX_SCAN_ENTRIES + 1)))
-    entries = tuple(
-        session.scalars(select(EntryRow).order_by(EntryRow.path).limit(MAX_SCAN_ENTRIES + 1))
+    # 浏览树、列表和筛选项均不读取大体积指纹 JSON 与未使用的数据块行，用 defer + COUNT 子查询省去十万级 ORM 物化。
+    datasets = tuple(
+        session.scalars(
+            select(DatasetRow).options(defer(DatasetRow.fingerprint)).limit(MAX_SCAN_ENTRIES + 1)
+        )
     )
-    sources = tuple(session.scalars(select(SourceRow).limit(MAX_ENTRY_MEMBERS + 1)))
+    entries = tuple(
+        session.scalars(
+            select(EntryRow)
+            .options(defer(EntryRow.fingerprint), defer(EntryRow.dataset_roots))
+            .order_by(EntryRow.path)
+            .limit(MAX_SCAN_ENTRIES + 1)
+        )
+    )
+    source_count = (
+        session.scalar(
+            select(func.count()).select_from(
+                select(SourceRow.entry_path).limit(MAX_ENTRY_MEMBERS + 1).subquery()
+            )
+        )
+        or 0
+    )
     scans = tuple(session.scalars(select(DatasetScanRow).limit(MAX_SCAN_ENTRIES + 2)))
     if (
         len(entries) > MAX_SCAN_ENTRIES
         or len(datasets) > MAX_SCAN_ENTRIES
-        or len(sources) > MAX_ENTRY_MEMBERS
+        or source_count > MAX_ENTRY_MEMBERS
     ):
         raise invalid_field("index", "索引查询数量不得超过既有入口/成员预算")
     collections: dict[str, CollectionInformation] = {}
@@ -68,7 +85,7 @@ def load(session: Session) -> Index:
         or sum(map(len, robot_ids.values())) > MAX_SCAN_ENTRIES * MAX_COLLECTION_ROBOTS
     ):
         raise invalid_field("index", "采集投影不得超过入口预算")
-    return Index(datasets, entries, sources, scans, collections)
+    return Index(datasets, entries, (), scans, collections)
 
 
 def load_for_entry(session: Session, entry_path: str) -> Index:
@@ -89,8 +106,6 @@ def load_for_entry(session: Session, entry_path: str) -> Index:
     else:
         datasets = ()
         entries = (target,)
-    entry_paths = tuple(entry.path for entry in entries)
-    sources = tuple(session.scalars(select(SourceRow).where(SourceRow.entry_path.in_(entry_paths))))
     scan_ids = {entry.scan_id for entry in entries} | {ds.scan_id for ds in datasets}
     scans = (
         tuple(session.scalars(select(DatasetScanRow).where(DatasetScanRow.scan_id.in_(scan_ids))))
@@ -98,7 +113,7 @@ def load_for_entry(session: Session, entry_path: str) -> Index:
         else ()
     )
     collections = _load_collections(session, target.dataset_id)
-    return Index(datasets, entries, sources, scans, collections)
+    return Index(datasets, entries, (), scans, collections)
 
 
 def _load_collections(session: Session, dataset_id: str | None) -> dict[str, CollectionInformation]:

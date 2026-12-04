@@ -23,21 +23,12 @@ import type { LoginLogPage, OperationLogPage, OperationSearch } from "../api/aud
 import { account, problemResponse } from "../accounts/testSupport";
 import { AccountClientProvider } from "../accounts/runtime";
 import { useOperationLogs, useLoginLogs, useAuditRetention, useSetAuditRetention } from "./queries";
+import { formatFilterTime } from "./Pages";
 import { validateLoginSearch, validateOperationSearch } from "./search";
 
 const caches: QueryClient[] = [];
 beforeEach(() => {
-  // jsdom 不计算伪元素与动画，保留真实 DOM 交互及网络取消行为。
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    },
-  );
-  const computed = window.getComputedStyle.bind(window);
-  vi.spyOn(window, "getComputedStyle").mockImplementation((element) => computed(element));
+  // jsdom 不计算伪元素与动画（getComputedStyle 已在 testSetup.ts 用零记录普通函数包裹），保留真实 DOM 交互及网络取消行为。
   vi.stubGlobal("matchMedia", () => ({
     matches: false,
     addListener: () => undefined,
@@ -408,9 +399,16 @@ it("规范10.6：两个页面用Router类型化search保存筛选，刷新分享
       screen.getByLabelText<HTMLInputElement>(kind === "operations" ? "操作人编号" : "账号编号")
         .value,
     ).toBe("9007199254740993");
-    expect(screen.getByLabelText<HTMLInputElement>("开始时间（含）").value).toBe(
-      "2026-01-01T00:00:00.000000Z",
-    );
+    const renderedStart = screen.getByLabelText<HTMLInputElement>("开始时间（含）").value;
+    expect(renderedStart).toBe(formatFilterTime("2026-01-01T00:00:00.000000Z"));
+    expect(renderedStart).not.toContain(".000000Z");
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    await waitFor(() => {
+      expect(restored.router.state.location.search).toMatchObject({
+        account_id: "9007199254740993",
+        start: "2026-01-01T00:00:00.000000Z",
+      });
+    });
     restored.unmount();
   }
 });
@@ -926,12 +924,13 @@ it.each(["登录", "设置"])("Query补充：%s无轮询重试，显式刷新后
   });
   expect(pending).toHaveLength(1);
   vi.useRealTimers();
-  await act(async () => {
-    await h.cache.invalidateQueries({ queryKey: ["audit"] });
+  act(() => {
+    void h.cache.invalidateQueries({ queryKey: ["audit"] });
   });
   await waitFor(() => {
     expect(pending).toHaveLength(2);
   });
+  expect(pending[1]?.signal.aborted).toBe(false);
   view.unmount();
   expect(pending[1]?.signal.aborted).toBe(true);
 });
@@ -986,3 +985,137 @@ it.each([
     ).toBe(true);
   },
 );
+
+it("体验优化：支持快捷时间范围筛选与一键重置", async () => {
+  const view = mount("/audit/operations");
+  await screen.findByRole("table");
+  fireEvent.click(screen.getByRole("button", { name: "今天" }));
+  await waitFor(() => {
+    expect(view.router.state.location.search.start).toBeTruthy();
+    expect(view.router.state.location.search.end).toBeTruthy();
+  });
+  fireEvent.click(screen.getByRole("button", { name: /重\s*置/ }));
+  await waitFor(() => {
+    expect(view.router.state.location.search).toEqual({});
+  });
+});
+
+it("体验优化：支持上一页与回到首页游标栈导航，变更或重置筛选时清空历史栈", async () => {
+  for (const kind of ["operations", "logins"] as const) {
+    const fetchImpl = vi.fn<FetchImplementation>((request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/auth/me") return Promise.resolve(Response.json(account));
+      if (url.pathname === "/api/audit/retention")
+        return Promise.resolve(Response.json({ days: 30 }));
+      if (url.pathname === `/api/audit/${kind}`) {
+        const cursor = url.searchParams.get("cursor");
+        const next_cursor = cursor === null ? "c1" : cursor === "c1" ? "c2" : null;
+        const item =
+          kind === "operations"
+            ? { ...operation, log_id: cursor ?? "p0" }
+            : { ...login, log_id: cursor ?? "p0" };
+        return Promise.resolve(Response.json({ items: [item], next_cursor }));
+      }
+      return Promise.resolve(Response.json({ status: "ok" }));
+    });
+    const view = mount(`/audit/${kind}`, fetchImpl);
+    await screen.findByRole("table");
+    expect(screen.queryByRole("button", { name: "上一页" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "回到首页" })).toBeNull();
+
+    fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
+    await waitFor(() => {
+      expect(view.router.state.location.search.cursor).toBe("c1");
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
+    await waitFor(() => {
+      expect(view.router.state.location.search.cursor).toBe("c2");
+    });
+    expect(screen.queryByRole("button", { name: "下一页" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+    await waitFor(() => {
+      expect(view.router.state.location.search.cursor).toBe("c1");
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
+    await waitFor(() => {
+      expect(view.router.state.location.search.cursor).toBe("c2");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "回到首页" }));
+    await waitFor(() => {
+      expect(view.router.state.location.search.cursor).toBeUndefined();
+    });
+    expect(screen.queryByRole("button", { name: "上一页" })).toBeNull();
+
+    fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
+    await waitFor(() => {
+      expect(view.router.state.location.search.cursor).toBe("c1");
+    });
+    fireEvent.change(screen.getByLabelText(kind === "operations" ? "操作人编号" : "账号编号"), {
+      target: { value: "10" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    await waitFor(() => {
+      expect(view.router.state.location.search).toEqual({ account_id: "10" });
+    });
+    expect(screen.queryByRole("button", { name: "上一页" })).toBeNull();
+    view.unmount();
+  }
+});
+
+it("体验优化：账号候选提示展示显示名登录名与编号，选中填入数字编号，明细过滤null并支持展开预览", async () => {
+  const base = transport({
+    items: [
+      {
+        ...operation,
+        details: {
+          version: 1,
+          before: { role: "member", display_name: null, login_name: null },
+          after: { role: "administrator", status: null },
+        },
+      },
+    ],
+    next_cursor: null,
+  });
+  const fetchImpl = vi.fn<FetchImplementation>((request) => {
+    if (new URL(request.url).pathname === "/api/accounts") {
+      return Promise.resolve(
+        Response.json({
+          items: [
+            {
+              ...account,
+              account_id: "42",
+              login_name: "ops_lead",
+              display_name: "运维主管",
+            },
+          ],
+          next_after_id: null,
+        }),
+      );
+    }
+    return base(request);
+  });
+  const view = mount("/audit/operations", fetchImpl);
+  await screen.findByText("原操作人");
+
+  // 明细列已过滤 null 空字段，且点击可展开多行格式化预览
+  const detailTrigger = screen.getByText(
+    '{"before":{"role":"member"},"after":{"role":"administrator"}}',
+  );
+  expect(detailTrigger.textContent).not.toContain("null");
+  fireEvent.click(detailTrigger);
+  expect(await screen.findByText("变更明细")).toBeTruthy();
+
+  // AutoComplete 搜索账号并选中填入纯数字编号
+  const actorInput = screen.getByLabelText<HTMLInputElement>("操作人编号");
+  fireEvent.mouseDown(actorInput);
+  const optionItem = await screen.findByText("运维主管 (ops_lead) · #42");
+  fireEvent.click(optionItem);
+  expect(actorInput.value).toBe("42");
+  fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+  await waitFor(() => {
+    expect(view.router.state.location.search.account_id).toBe("42");
+  });
+  view.unmount();
+});

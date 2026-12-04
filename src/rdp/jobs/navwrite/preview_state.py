@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rdp.infra.diagnostics import InputError
-from rdp.jobs.datasets import _fingerprints
+from rdp.jobs.datasets import fingerprint as dataset_fingerprint
 from rdp.jobs.datasets.fingerprint import DatasetFingerprint
 from rdp.jobs.navwrite.allocation import scan_max_dataset_number
 from rdp.jobs.navwrite.errors import nav_conflict_error, nav_input_error
@@ -76,9 +76,9 @@ def capture_preview_state(
     """
     fingerprints: list[DatasetFingerprint] = []
     # 多输入血缘和批量编辑共用一次身份关联，避免每个编号重新读取全导航信息文件。
-    observed = _fingerprints.collect(nav_root, checkpoint) if dataset_ids else {}
+    observed = dataset_fingerprint.collect(nav_root, checkpoint) if dataset_ids else {}
     for dataset_id in sorted(dataset_ids):
-        fingerprint = _fingerprints.select(nav_root, dataset_id, (), observed, checkpoint)
+        fingerprint = dataset_fingerprint.select(nav_root, dataset_id, (), observed, checkpoint)
         if not fingerprint.entries or all(
             entry.state.value == "missing" for entry in fingerprint.entries
         ):

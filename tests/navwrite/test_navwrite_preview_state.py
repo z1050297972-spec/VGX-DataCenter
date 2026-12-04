@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from rdp.infra.diagnostics import ConflictError, InputError
-from rdp.jobs.datasets import _fingerprints
+from rdp.jobs.datasets import fingerprint
 from rdp.jobs.errors import JobCancelledError
 from rdp.jobs.navwrite.errors import nav_conflict_error
 from rdp.jobs.navwrite.models import PreviewState
@@ -70,7 +70,7 @@ def test_capture_keeps_entries_without_content_fingerprints(fake_nav: FakeNaviga
 def test_capture_multiple_datasets_observes_navigation_once(fake_nav: FakeNavigation) -> None:
     """契约：多输入预览共用一次导航观察，不随数据集数量反复读取全导航身份信息。"""
     identifiers = (dataset_id_of(fake_nav, "libero_10"), dataset_id_of(fake_nav, NAME))
-    with patch.object(_fingerprints, "collect", wraps=_fingerprints.collect) as collect:
+    with patch.object(fingerprint, "collect", wraps=fingerprint.collect) as collect:
         state = capture_preview_state(fake_nav.nav_root, identifiers, None, checkpoint=noop)
         collect.assert_called_once_with(fake_nav.nav_root, noop)
     assert tuple(dataset.dataset_id for dataset in state.datasets) == tuple(sorted(identifiers))

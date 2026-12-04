@@ -29,7 +29,28 @@ def _mutate(path: Path, field: str, mode: str) -> None:
     pq.write_table(changed, path)
 
 
+def _mutate_video(video: Path, mode: str) -> None:
+    """在沙箱内构造帧数截断、分辨率或帧率不符的真实 MP4，验证 PyAV 流核验拦截。"""
+    av, np = import_module("av"), import_module("numpy")
+    fps = 15 if mode == "video_wrong_fps" else 30
+    size = 16 if mode == "video_wrong_resolution" else 32
+    frames = 74 if mode == "video_short_frames" else 75
+    with av.open(str(video), "w") as out:
+        stream = out.add_stream("libx264", rate=fps)
+        stream.width = stream.height = size
+        stream.pix_fmt = "yuv420p"
+        pixels = np.zeros((size, size, 3), dtype="uint8")
+        for _ in range(frames):
+            out.mux(stream.encode(av.VideoFrame.from_ndarray(pixels, format="rgb24")))
+        out.mux(stream.encode())
+
+
 def _probe(base: Path, mode: str) -> dict[str, Any]:
+    if mode.startswith("video_"):
+        _mutate_video(
+            base / "videos/chunk-000/observation.images.top_head/episode_000000.mp4", mode
+        )
+        return {}
     pq = import_module("pyarrow.parquet")
     data = base / "data/chunk-000/episode_000000.parquet"
     sidecar = base / "meta/agibot_timestamps.parquet"

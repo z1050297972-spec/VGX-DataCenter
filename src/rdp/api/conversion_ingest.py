@@ -4,7 +4,11 @@ from fastapi import APIRouter
 
 from rdp.api._account_context import identity
 from rdp.api._job_views import response as _response
-from rdp.api.download_ingest import _formats  # pyright: ignore[reportPrivateUsage] # 理由：两类入库共享M1登记候选，不重复规则。
+from rdp.api.download_ingest import (
+    job_request,
+    read_verified_ingest_preview,
+    resolve_ingest_formats,
+)
 from rdp.api.job_schemas import JobResponse
 from rdp.api.jobs import JobContext
 from rdp.jobs.conversion.ingest_models import (
@@ -21,34 +25,20 @@ from rdp.jobs.conversion.ingest_models import (
 from rdp.jobs.conversion.staging import StagingPage, read_staging
 from rdp.jobs.downloads.ingest_models import IngestConfirmation, IngestOptions
 from rdp.jobs.navwrite.create_views import CreationJobId
-from rdp.jobs.navwrite.errors import nav_input_error
-from rdp.jobs.navwrite.previews import read_preview
 from rdp.jobs.outcome import JobOutcome
-from rdp.jobs.service import JobRequest
-from rdp.jobs.types import JobState
 
 router = APIRouter(prefix="/api/jobs", tags=["conversion-ingest"])
 
 
-def _request(context: JobContext) -> JobRequest:
-    """复用请求的唯一时刻、身份和操作日志上下文。"""
-    return JobRequest(identity(context.account), context.account.now, context.account.audit)
-
-
 def _read(context: JobContext, identifier: int) -> ConversionIngestPreviewView:
     """认证查询后只读取成功的入库预览，不向 Web 暴露可执行计划正文。"""
-    record = context.service.get(_request(context), identifier)
-    if (
-        record.type_name not in (INGEST_PREVIEW_TYPE, "agibot_g2_task")
-        or record.state is not JobState.COMPLETED
-        or record.summary is None
-        or record.summary.outcome not in (JobOutcome.SUCCEEDED, JobOutcome.SUCCEEDED_WITH_WARNINGS)
-    ):
-        raise nav_input_error("CONVERSION_INGEST", "请先完成入库预览")
-    preview = read_preview(context.paths, identifier)
-    details = preview.report.creation
-    if details is None:
-        raise nav_input_error("CONVERSION_INGEST", "预览缺少创建计划")
+    preview, resolved_version = read_verified_ingest_preview(
+        context,
+        identifier,
+        allowed_types=(INGEST_PREVIEW_TYPE, "agibot_g2_task"),
+        allowed_outcomes=(JobOutcome.SUCCEEDED, JobOutcome.SUCCEEDED_WITH_WARNINGS),
+        error_code="CONVERSION_INGEST",
+    )
     return ConversionIngestPreviewView.model_validate(
         {
             "preview_job_id": str(identifier),
@@ -57,7 +47,7 @@ def _read(context: JobContext, identifier: int) -> ConversionIngestPreviewView:
             "check": preview.parameters["check"],
             "checks": tuple(check.detail for check in preview.report.checks),
             "notices": tuple(notice.message for notice in preview.report.notices),
-            "format_entry_options": _formats(context, details.resolved_version),
+            "format_entry_options": resolve_ingest_formats(context, resolved_version),
         }
     )
 
@@ -96,7 +86,7 @@ def submit_ingest_preview(
     parameters = ConversionIngestParameters(conversion_job_id=int(job_id), **body.model_dump())
     return _response(
         context.service.submit(
-            _request(context), INGEST_PREVIEW_TYPE, parameters.model_dump(mode="json")
+            job_request(context), INGEST_PREVIEW_TYPE, parameters.model_dump(mode="json")
         ),
         role=identity(context.account).account.role,
     )
@@ -163,7 +153,7 @@ def confirm_ingest(context: JobContext, body: IngestConfirmation) -> JobResponse
     _read(context, identifier)
     return _response(
         context.service.submit(
-            _request(context),
+            job_request(context),
             INGEST_APPLY_TYPE,
             {"preview_job_id": identifier},
             confirmed_write=True,
@@ -228,6 +218,8 @@ def delete_staging(context: JobContext, job_id: CreationJobId) -> JobResponse:
         立即返回；worker在暂存锁内重读已入库和活跃作业状态。
     """
     return _response(
-        context.service.submit(_request(context), DELETE_TYPE, {"conversion_job_id": int(job_id)}),
+        context.service.submit(
+            job_request(context), DELETE_TYPE, {"conversion_job_id": int(job_id)}
+        ),
         role=identity(context.account).account.role,
     )

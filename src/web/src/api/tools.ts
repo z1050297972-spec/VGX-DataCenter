@@ -1,8 +1,7 @@
 // 工具库 HTTP 边界：使用账号客户端；工具摘要、详情、README 和环境均取生成类型。
 import type { AccountCall } from "./accounts";
 import type { components } from "./schema";
-import { boundedRequest } from "./_request";
-import { toFailureView } from "./problems";
+import { requestData } from "./_request";
 
 /** 工具清单及本次请求的 LeRobot 环境快照。 */
 export type ToolList = components["schemas"]["ToolListResponse"];
@@ -26,11 +25,9 @@ const TOOL_REQUEST_TIMEOUT_MS = 30_000;
  * @timeSemantics 等待至多 TOOL_REQUEST_TIMEOUT_MS 毫秒；无重试，取消后忽略迟到结果。
  */
 export function getTools(input: AccountCall): Promise<ToolList> {
-  return boundedRequest(input.signal, TOOL_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.GET("/api/tools", { signal });
-    if (response.data == null) throw new Error("请求失败", { cause: toFailureView(null) });
-    return response.data;
-  });
+  return requestData(input.signal, TOOL_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/tools", { signal }),
+  );
 }
 
 /**
@@ -42,14 +39,12 @@ export function getTools(input: AccountCall): Promise<ToolList> {
  * @timeSemantics 最多 TOOL_REQUEST_TIMEOUT_MS 毫秒；关抽屉取消请求，不接收迟到数据。
  */
 export function getTool(input: AccountCall<string>): Promise<ToolDetail> {
-  return boundedRequest(input.signal, TOOL_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.GET("/api/tools/{name}", {
+  return requestData(input.signal, TOOL_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/tools/{name}", {
       params: { path: { name: input.payload } },
       signal,
-    });
-    if (response.data == null) throw new Error("请求失败", { cause: toFailureView(null) });
-    return response.data;
-  });
+    }),
+  );
 }
 
 /**
@@ -61,12 +56,10 @@ export function getTool(input: AccountCall<string>): Promise<ToolDetail> {
  * @timeSemantics 等待至多 TOOL_REQUEST_TIMEOUT_MS 毫秒，关闭抽屉取消请求，无重试。
  */
 export function getToolReadme(input: AccountCall<string>): Promise<ToolReadme> {
-  return boundedRequest(input.signal, TOOL_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.GET("/api/tools/{name}/readme", {
+  return requestData(input.signal, TOOL_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/tools/{name}/readme", {
       params: { path: { name: input.payload } },
       signal,
-    });
-    if (response.data == null) throw new Error("请求失败", { cause: toFailureView(null) });
-    return response.data;
-  });
+    }),
+  );
 }

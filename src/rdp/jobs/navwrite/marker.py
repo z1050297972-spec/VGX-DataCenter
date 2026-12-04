@@ -15,14 +15,16 @@ from datetime import datetime
 from pathlib import Path
 
 from pydantic import ValidationError
-from sqlalchemy import Engine
+from sqlalchemy import JSON, CheckConstraint, Engine, Integer
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from rdp.audit.records import append_operation
 from rdp.audit.types import AuditContext, OperationResult, OperationType
 from rdp.infra.actors import ActorRef
 from rdp.infra.db.connection import session_scope
+from rdp.infra.db.models import Base
+from rdp.infra.db.utc import UTCDateTime
 from rdp.infra.diagnostics import InputError
 from rdp.infra.state import StatePaths
 from rdp.jobs.navwrite.audit import NavigationAuditFacts, navigation_operation_event
@@ -36,10 +38,25 @@ from rdp.jobs.navwrite.errors import nav_conflict_error, nav_input_error
 from rdp.jobs.navwrite.journal import discard_journal, journal_directory, read_journal
 from rdp.jobs.navwrite.models import MismatchItem
 from rdp.jobs.navwrite.policy import MARKER_ITEM_SAMPLE_LIMIT
-from rdp.jobs.navwrite.rows import NavRecoveryFailureRow
 
 _RULE = "NAV_RECOVERY_MARKER"
 _SINGLETON_ID = 1
+
+
+class NavRecoveryFailureRow(Base):
+    """单行表：保存全局标记“导航层恢复失败”，与迁移 0010 冻结 DDL 一致。"""
+
+    __tablename__ = "nav_recovery_failure"
+    __table_args__ = (
+        CheckConstraint("singleton_id = 1", name="singleton"),
+        CheckConstraint("total_items >= 1", name="total"),
+    )
+
+    singleton_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    set_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    job_ids: Mapped[list[int]] = mapped_column(JSON)
+    items: Mapped[list[dict[str, object]]] = mapped_column(JSON)
+    total_items: Mapped[int] = mapped_column(Integer)
 
 
 @dataclass(frozen=True)

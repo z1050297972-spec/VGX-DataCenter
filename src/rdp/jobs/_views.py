@@ -39,7 +39,9 @@ from rdp.jobs.types import (
 # TypeAdapter只缓存类型编译结果，不持有作业/账号数据，复用统一值对象而不重复手写JSON结构。
 _SNAPSHOT = TypeAdapter(ExecutionSnapshot)
 _SUMMARY = TypeAdapter(JobSummary)
+_PROGRESS = TypeAdapter(JobProgress)
 _GROUPS = TypeAdapter(tuple[DiagnosticGroup, ...])
+_PARAMETERS = TypeAdapter(dict[str, object])
 
 
 def record(row: JobRow) -> JobRecord:
@@ -69,7 +71,7 @@ def record(row: JobRow) -> JobRecord:
         state=state,
         started_at=row.started_at,
         ended_at=row.ended_at,
-        progress=None if row.progress is None else _decode(TypeAdapter(JobProgress), row.progress),
+        progress=None if row.progress is None else _decode(_PROGRESS, row.progress),
         progress_at=row.progress_at,
         elapsed_s=row.elapsed_s,
         artifacts=tuple(row.artifacts),
@@ -107,12 +109,12 @@ def _decode[T](adapter: TypeAdapter[T], value: object) -> T:
 def _validate_parameters(row: JobRow) -> None:
     """参数必须仍是有界JSON对象；拒绝损坏内容而不把原文带入异常链。"""
     try:
+        _PARAMETERS.validate_python(row.parameters, strict=True)
         valid = (
-            isinstance(cast(object, row.parameters), dict)
-            and len(json.dumps(row.parameters, ensure_ascii=False, allow_nan=False).encode())
+            len(json.dumps(row.parameters, ensure_ascii=False, allow_nan=False).encode())
             <= JOB_PARAMETERS_MAX_BYTES
         )
-    except (TypeError, ValueError, UnicodeError):
+    except (ValidationError, TypeError, ValueError, UnicodeError):
         valid = False
     if not valid:
         raise InputError(

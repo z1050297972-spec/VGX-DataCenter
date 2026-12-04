@@ -545,3 +545,80 @@ def test_alpha_custom_target_dir_and_staging_cleanup(managed: Managed) -> None:
     subtasks = json.loads((batch_entry / "子任务.json").read_bytes())
     assert subtasks["task_count"] == 2
     assert (nav_root / "按格式/lerobot/2.1/agibot_world_alpha_lerobot/原始路径.json").is_file()
+
+
+def test_verify_rejects_corrupted_or_mismatched_video_streams(
+    alpha_raw: Path, tmp_path: Path
+) -> None:
+    """验证契约：verify_product 基于 PyAV 流核验精准拒绝空文件、坏容器、缺视频流及帧数/分辨率/帧率/编码不符的坏片。"""
+    plan, out = product(alpha_raw, tmp_path, "remove", "327")
+    stage(alpha_raw, tmp_path, "remove", "verify", plan=str(plan), output=str(out))
+    target_video = out / "videos/chunk-000/observation.images.top_head/episode_000000.mp4"
+    original = target_video.read_bytes()
+    for mode in ("video_short_frames", "video_wrong_resolution", "video_wrong_fps"):
+        probe(out, mode)
+        with pytest.raises(CalledProcessError):
+            stage(alpha_raw, tmp_path, "remove", "verify", plan=str(plan), output=str(out))
+        target_video.write_bytes(original)
+    target_video.write_bytes(b"corrupted-mp4-header-payload")
+    with pytest.raises(CalledProcessError):
+        stage(alpha_raw, tmp_path, "remove", "verify", plan=str(plan), output=str(out))
+    target_video.write_bytes(original)
+
+
+def test_concurrent_multi_episode_conversion_is_deterministic(
+    alpha_raw: Path, tmp_path: Path
+) -> None:
+    """验证契约：多 episode 并发转换与重复运行及单并发转换生成的 Parquet、视频与元数据字节严格确定一致。"""
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    stage(alpha_raw, shared, "remove", "prepare", task_id="327")
+    raw_plan = Path(stage(alpha_raw, shared, "remove", "plan", task_id="327"))
+    plan_data = json.loads(raw_plan.read_bytes())
+    assert len(plan_data["episodes"]) == 3
+
+    def _run_with_workers(tag: str, workers: int, *, verify: bool = False) -> Path:
+        run_dir = tmp_path / tag
+        run_dir.mkdir()
+        (run_dir / "prepared").symlink_to(shared / "prepared", target_is_directory=True)
+        custom = {**plan_data, "options": {**plan_data["options"], "workers": workers}}
+        plan_file = run_dir / "plan-327.json"
+        plan_file.write_text(
+            json.dumps(custom, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
+        )
+        out_str = stage(
+            alpha_raw,
+            run_dir,
+            "remove",
+            "convert",
+            plan=str(plan_file),
+            plan_sha256=hashlib.sha256(plan_file.read_bytes()).hexdigest(),
+        )
+        out_path = Path(out_str)
+        if verify:
+            stage(alpha_raw, run_dir, "remove", "verify", plan=str(plan_file), output=str(out_path))
+        return out_path
+
+    concurrent_a = _run_with_workers("conc_a", 4, verify=True)
+    concurrent_b = _run_with_workers("conc_b", 4)
+    sequential = _run_with_workers("seq_1", 1)
+
+    def _snapshot_bytes(root: Path) -> dict[str, bytes]:
+        return {
+            str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()
+        }
+
+    snap_a = _snapshot_bytes(concurrent_a)
+    snap_b = _snapshot_bytes(concurrent_b)
+    snap_seq = _snapshot_bytes(sequential)
+    assert snap_a == snap_b
+    assert set(snap_a) == set(snap_seq)
+    for rel_path, content in snap_a.items():
+        if rel_path == "meta/agibot_conversion.json":
+            conv_a = json.loads(content)
+            conv_seq = json.loads(snap_seq[rel_path])
+            assert conv_a["options"]["workers"] == 4 and conv_seq["options"]["workers"] == 1
+            conv_a["options"]["workers"] = conv_seq["options"]["workers"] = 0
+            assert conv_a == conv_seq
+        else:
+            assert content == snap_seq[rel_path], rel_path

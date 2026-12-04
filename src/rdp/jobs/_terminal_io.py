@@ -14,7 +14,6 @@ from rdp.jobs._process_io import OutputReader
 from rdp.jobs.logs import JobLog
 from rdp.jobs.policy import PROCESS_POLL_INTERVAL_S
 from rdp.jobs.progress import ProgressReporter
-from rdp.jobs.terminal._pika2lerobot import Pika2LerobotParser
 from rdp.jobs.terminal.types import TerminalParser, TerminalUpdate
 from rdp.jobs.types import JobProgress
 
@@ -121,10 +120,9 @@ class TerminalReader(OutputReader):
     def _tick(self) -> None:
         """无输出仍检查30秒期限；降级只警告一次，不改变退出码的成败语义。"""
         now = self.clock.read()
-        # 单个 Pika 集或 Alpha 大任务单步归档检查可能耗时超过 30 秒，显式声明时不触发协议降级警告。
+        # Alpha 大任务单步归档检查可能耗时超过 30 秒，解析器显式关闭静默降级时不触发协议降级警告。
         if (
-            not isinstance(self.parser, Pika2LerobotParser)
-            and getattr(self.parser, "degrade_on_silence", True)
+            getattr(self.parser, "degrade_on_silence", True)
             and not self.degraded
             and now - self.last_progress >= _SILENCE_TIMEOUT_S
         ):

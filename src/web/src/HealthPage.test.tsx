@@ -1,9 +1,13 @@
 // 工单 02 的公开边界测试；传输显式注入，缓存和 DOM 在测试结束时清理。
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
+import { cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createHealthClient, type FetchImplementation } from "./api/client";
 import { HealthPage } from "./HealthPage";
+import { createAppRouter } from "./router";
+import { account } from "./accounts/testSupport";
+import { onlineWorker } from "./jobs/testSupport";
 
 // 工单 05：通过页面公开入口验证详情加载、取消和稳定回调。
 it("验证契约：HealthPage 为 DiagnosticCard 传稳定的 createErrorDetailsLoader，普通重渲染不重复请求", async () => {
@@ -285,4 +289,72 @@ it("验证契约：HealthPage 使用诊断卡片，成功加载缓存超时行�
   );
   expect(screen.getByText("后端正常")).toBeTruthy();
   expect(transport).toHaveBeenCalledTimes(1);
+});
+
+it("验证概览工作台：渲染八宫格快捷入口卡片并指向正确路由，无路由环境不渲染页头 SPA 按钮", async () => {
+  const transport = vi.fn<FetchImplementation>().mockResolvedValue(Response.json({ status: "ok" }));
+  render(
+    <QueryClientProvider client={queryClient()}>
+      <HealthPage client={createHealthClient(transport)} />
+    </QueryClientProvider>,
+  );
+  await screen.findByText("后端正常");
+  expect(screen.queryByRole("button", { name: "浏览数据集" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "新建下载" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "查看作业" })).toBeNull();
+  const workbench = within(screen.getByRole("region", { name: "快捷入口" }));
+  const expected: ReadonlyArray<readonly [string, string]> = [
+    ["数据集浏览", "/datasets"],
+    ["开源下载", "/downloads"],
+    ["作业队列", "/jobs"],
+    ["转换暂存", "/conversions"],
+    ["机器人与预览", "/robots"],
+    ["工具库", "/tools"],
+    ["网络与资源", "/monitoring"],
+    ["并发与调度", "/scheduling"],
+  ];
+  for (const [title, href] of expected) {
+    const link = workbench.getByRole("link", { name: new RegExp(title) });
+    expect(link.getAttribute("href")).toBe(href);
+  }
+});
+
+it("验证概览工作台：在路由环境中展示页头快捷按钮组并支持快捷入口客户端跳转", async () => {
+  const cache = queryClient();
+  const router = createAppRouter({
+    queryClient: cache,
+    fetchImpl: (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/auth/me") return Promise.resolve(Response.json(account));
+      if (path === "/api/worker/status") return Promise.resolve(Response.json(onlineWorker));
+      if (path === "/api/navigation/recovery-block")
+        return Promise.resolve(Response.json({ blocked: false }));
+      if (path === "/api/version") return Promise.resolve(Response.json({ version: "测试" }));
+      if (path === "/api/conversions")
+        return Promise.resolve(Response.json({ items: [], next_before: null }));
+      if (path === "/api/jobs")
+        return Promise.resolve(Response.json({ items: [], next_cursor: null }));
+      return Promise.resolve(Response.json({ status: "ok" }));
+    },
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(
+    <QueryClientProvider client={cache}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  await screen.findByText("后端正常");
+  expect(screen.getByRole("button", { name: "浏览数据集" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "新建下载" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "查看作业" }));
+  await waitFor(() => {
+    expect(router.state.location.pathname).toBe("/jobs");
+  });
+  await router.navigate({ to: "/" });
+  await screen.findByText("后端正常");
+  const workbench = within(screen.getByRole("region", { name: "快捷入口" }));
+  fireEvent.click(workbench.getByRole("link", { name: /转换暂存/ }));
+  await waitFor(() => {
+    expect(router.state.location.pathname).toBe("/conversions");
+  });
 });

@@ -1,7 +1,7 @@
 // M1.5-02 字段编辑的HTTP边界；仅使用OpenAPI生成类型与已有有界请求。
 import type { components } from "./schema";
 import type { AccountCall } from "./accounts";
-import { boundedRequest } from "./_request";
+import { requestData } from "./_request";
 import { JOB_REQUEST_TIMEOUT_MS, type Job } from "./jobs";
 
 /** 一页规范副本表单及原字节摘要。 */
@@ -25,17 +25,15 @@ interface PageInput {
  * @timeSemantics 请求最多JOB_REQUEST_TIMEOUT_MS，取消即停止等待，不重试。
  */
 export function getEditableFields(input: AccountCall<PageInput>): Promise<EditablePage> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.GET("/api/datasets/{dataset_id}/editable-fields", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/datasets/{dataset_id}/editable-fields", {
       params: {
         path: { dataset_id: input.payload.datasetId },
         query: { document: input.payload.document, offset: input.payload.offset },
       },
       signal,
-    });
-    if (!result.data) throw new Error("编辑字段不可用");
-    return result.data;
-  });
+    }),
+  );
 }
 
 /**
@@ -47,14 +45,12 @@ export function getEditableFields(input: AccountCall<PageInput>): Promise<Editab
  * @timeSemantics 最多JOB_REQUEST_TIMEOUT_MS，不重试；未确认不提交写入。
  */
 export function previewFieldEdits(input: AccountCall<FieldEdits>): Promise<Job> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.POST("/api/navigation/fields/preview", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/navigation/fields/preview", {
       body: input.payload,
       signal,
-    });
-    if (!result.data) throw new Error("字段预览未返回作业");
-    return result.data;
-  });
+    }),
+  );
 }
 
 /**
@@ -66,12 +62,10 @@ export function previewFieldEdits(input: AccountCall<FieldEdits>): Promise<Job> 
  * @timeSemantics 最多JOB_REQUEST_TIMEOUT_MS，不自动重试或重算预览。
  */
 export function confirmFieldEdits(input: AccountCall<string>): Promise<Job> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const result = await input.client.POST("/api/navigation/fields/previews/{job_id}/apply", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/navigation/fields/previews/{job_id}/apply", {
       params: { path: { job_id: input.payload } },
       signal,
-    });
-    if (!result.data) throw new Error("确认字段写入未返回作业");
-    return result.data;
-  });
+    }),
+  );
 }

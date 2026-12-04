@@ -27,6 +27,7 @@ def test_help_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "--yes",
         "--no-systemd",
         "--skip-admin",
+        "--force",
         "RDP_CONFIG",
         "0.0.0.0",  # noqa: S104  # 理由：帮助文本断言，不绑定端口。
         "8600",
@@ -1174,7 +1175,7 @@ def test_fake_entrypoints_enforce_real_argument_contracts(
     case = setup_case(tmp_path)
     monkeypatch.setenv("HOME", str(case.home))
     for program, args in (
-        ("rdp", ["status"]),
+        ("rdp", ["status", "--unexpected"]),
         ("rdp", ["status", "--active-jobs", "--worker-stopped"]),
         ("install.sh", ["--unexpected"]),
         (
@@ -1346,3 +1347,38 @@ def test_questionnaire_cannot_select_either_stacked_layer(
     assert result.stdout.count("叠加挂载，无法确认哪一层可见") == 2
     assert not (case.home / ".config/rdp/config.toml").exists()
     assert not case.calls("install.sh") and not case.calls("nvidia-smi")
+
+
+def test_force_cleans_incomplete_deployment_while_preserving_complete_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：未完成残留部署默认拒绝，加 --force 透传清理重装；已有完整部署即使带 --force 仍只报告状态不覆盖。"""
+    case = setup_case(tmp_path)
+    monkeypatch.setenv("HOME", str(case.home))
+    case.config()
+    deploy = case.home / ".local/opt/rdp"
+    deploy.mkdir(parents=True)
+    leftover = deploy / "partial.txt"
+    leftover.write_text("unfinished")
+
+    # 未传 --force 时拒绝覆盖未完成残留目录
+    refused = case.run("--yes", "--skip-admin")
+    assert refused.returncode == 1
+    assert "未完成部署" in refused.stderr
+    assert leftover.is_file()
+    assert not case.calls("install.sh")
+
+    # 传入 --force 时透传给 install.sh 清理残留并完成安装
+    forced = case.run("--yes", "--skip-admin", "--force")
+    assert forced.returncode == 0, forced.stderr
+    assert not leftover.exists()
+    install_calls = case.calls("install.sh")
+    assert len(install_calls) == 1
+    assert "--force" in install_calls[0]["args"]
+
+    # 已成为完整部署后，再次传入 --force 也只报告已有完整部署状态，绝不重装或删除
+    (case.root / "calls.jsonl").unlink()
+    preserved = case.run("--yes", "--skip-admin", "--force")
+    assert preserved.returncode == 0, preserved.stderr
+    assert "已有完整部署" in preserved.stdout
+    assert not case.calls("install.sh")

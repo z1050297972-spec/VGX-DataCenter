@@ -21,7 +21,7 @@ from rdp.infra.db.validation import invalid_field
 from rdp.jobs.agibot_workflow import _record
 from rdp.jobs.agibot_workflow.edits import EditIntervalsBody, TargetDir, TaskSelection
 from rdp.jobs.agibot_workflow.report import DepthPolicy, WorkflowReport
-from rdp.jobs.agibot_workflow.tasks import TaskOutcome, task_status
+from rdp.jobs.agibot_workflow.tasks import TaskOutcome, task_statuses
 from rdp.jobs.datasets.models import DatasetRow, DocumentRow, SourceRow
 from rdp.jobs.errors import JobInputError
 from rdp.jobs.models import JobRow
@@ -230,9 +230,10 @@ def _statuses(session: ReadSession, preview_job_id: AccountId) -> list[TaskOutco
     job_id = _id(preview_job_id)
     report, _ = _record.read(session, job_id)
     children = _record.children(session, job_id)
+    outcomes = task_statuses(session, report, children)
     return [
-        task_status(session, report, t.task_id, children[t.task_id])
-        if t.task_id in children
+        outcomes[t.task_id]
+        if t.task_id in outcomes
         else TaskOutcome(
             t.task_id,
             "blocked" if t.blockers else "ingest_pending",

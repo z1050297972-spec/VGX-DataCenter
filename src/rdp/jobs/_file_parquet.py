@@ -90,19 +90,71 @@ class _ParquetModule(Protocol):
         ...
 
 
+def _binary_summary(item: object) -> str | None:
+    """若是原始字节缓冲则返回长度摘要文本，否则返回 None。"""
+    if isinstance(item, (bytes, bytearray)):
+        return f"<binary: {len(item)} bytes>"
+    if isinstance(item, memoryview):
+        return f"<binary: {item.nbytes} bytes>"
+    return None
+
+
+def _json_default(item: object) -> str:
+    """嵌套容器内的二进制同样只展示长度摘要，避免整帧图像展开成巨型 repr 文本。"""
+    summary = _binary_summary(item)
+    return summary if summary is not None else str(item)
+
+
+def _normalize_nested(item: object) -> object:
+    """兜底清洗含非字符串键的嵌套字典或列表，同时摘要化二进制。"""
+    summary = _binary_summary(item)
+    if summary is not None:
+        return summary
+    if isinstance(item, dict):
+        raw_dict = cast(dict[object, object], item)
+        return {
+            (_json_default(k) if not isinstance(k, str) else k): _normalize_nested(v)
+            for k, v in raw_dict.items()
+        }
+    if isinstance(item, (list, tuple)):
+        return [_normalize_nested(v) for v in cast(Iterable[object], item)]
+    return item
+
+
+_CELL_ENCODER = json.JSONEncoder(ensure_ascii=False, default=_json_default)
+
+
 def _cell(value: object) -> ParquetCell:
     """用有界文本显示标量和嵌套对象；二进制只显示长度，避免放大响应。"""
-    if isinstance(value, bytes):
-        return ParquetCell(text=f"<binary: {len(value)} bytes>")
+    binary = _binary_summary(value)
+    if binary is not None:
+        return ParquetCell(text=binary)
     if isinstance(value, str):
         return ParquetCell(
             text=value[:PARQUET_CELL_CHARS], truncated=len(value) > PARQUET_CELL_CHARS
         )
-    text = ""
-    for chunk in json.JSONEncoder(ensure_ascii=False, default=str).iterencode(value):
-        text += chunk[: PARQUET_CELL_CHARS + 1 - len(text)]
-        if len(text) > PARQUET_CELL_CHARS:
-            break
+    parts: list[str] = []
+    length = 0
+    try:
+        chunks = _CELL_ENCODER.iterencode(value)
+        for chunk in chunks:
+            needed = PARQUET_CELL_CHARS + 1 - length
+            piece = chunk[:needed]
+            parts.append(piece)
+            length += len(piece)
+            if length > PARQUET_CELL_CHARS:
+                break
+    except TypeError:
+        parts.clear()
+        length = 0
+        for chunk in _CELL_ENCODER.iterencode(_normalize_nested(value)):
+            needed = PARQUET_CELL_CHARS + 1 - length
+            piece = chunk[:needed]
+            parts.append(piece)
+            length += len(piece)
+            if length > PARQUET_CELL_CHARS:
+                break
+    text = "".join(parts)
     return ParquetCell(text=text[:PARQUET_CELL_CHARS], truncated=len(text) > PARQUET_CELL_CHARS)
 
 

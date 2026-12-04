@@ -57,7 +57,7 @@ class WebRuntime:
         tools: 工具库与登记包位置，默认沿用平台安装布局；仅请求时读取。
     """
 
-    dist: Path
+    dist: Path | None
     settings: WebConfig
     engine: Engine
     paths: StatePaths

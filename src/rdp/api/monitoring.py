@@ -1,5 +1,7 @@
 """只读监控入口：系统信息来自内核，worker 身份来自持久化心跳。"""
 
+import logging
+import os
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +18,7 @@ from sqlalchemy.orm import Session
 from rdp.api.account_auth import AccountRequestContext, get_authenticated_context
 from rdp.api.database import get_read_session, get_session
 from rdp.infra.db.models import MonitoringMirrorRow, MonitoringResourcesRow
+from rdp.infra.state import StatePaths
 from rdp.jobs.models import DownloadAdjustmentRow, JobRow, WorkerHeartbeatRow
 from rdp.jobs.types import WorkerHeartbeat
 from rdp.jobs.worker import heartbeat_online
@@ -24,6 +27,7 @@ from rdp.monitoring.proc import ProcSample, read_sample, sample_rates
 from rdp.monitoring.resources import WorkerResourceSnapshot
 from rdp.monitoring.vpn import PROXY_VARIABLES, Signal, vpn_status
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/monitoring", tags=["monitoring"])
 PROC_ROOT = Path("/proc")
 NETWORK_INTERFACES = Path("/sys/class/net")
@@ -221,6 +225,24 @@ def request_monitoring_mirror_check(
 # 页面每两秒刷新，保留三分钟的网速曲线。
 RESOURCE_SAMPLE_INTERVAL_S = 2.0
 RESOURCE_HISTORY_POINTS = 90
+# 尚无 worker 资源快照时每 3 秒更新一次请求戳，尽快完成首屏采集又避免每 2 秒轮询重复刷盘。
+RESOURCE_REQUEST_COLD_INTERVAL_S = 3.0
+# 已有快照后每 15 秒续期一次，保证驻留监控页期间定期刷新磁盘与 GPU，离开页面即自动停止采集。
+RESOURCE_REQUEST_REFRESH_INTERVAL_S = 15.0
+
+
+def _touch_resource_request(path: Path) -> bool:
+    """以不跟随软链接方式创建或更新按需采集戳文件；目录只读或异常时降级忽略。"""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            os.utime(fd, None)
+        finally:
+            os.close(fd)
+    except OSError:
+        logger.debug("更新监控资源请求戳文件失败 path=%s", path, exc_info=True)
+        return False
+    return True
 
 
 class InterfaceRate(BaseModel):
@@ -296,6 +318,7 @@ class ResourceSampler:
         self._previous: ProcSample | None = None
         self._cpu: float | None = None
         self._history: deque[ResourcePoint] = deque(maxlen=RESOURCE_HISTORY_POINTS)
+        self._last_request_at: float | None = None
 
     def sample(
         self,
@@ -303,14 +326,17 @@ class ResourceSampler:
         timestamp: float,
         download_speed: int,
         worker: WorkerResourceSnapshot | None,
+        *,
+        request_path: Path | None = None,
     ) -> ResourceResponse:
-        """在最短间隔后读取并累计一次内核采样。
+        """在最短间隔后读取并累计一次内核采样，并按节流间隔更新 worker 资源请求戳。
 
         Args:
             proc: 内核 proc 目录。
             timestamp: 单调时间，单位秒。
             download_speed: 运行中下载作业速度总和，单位字节每秒。
             worker: worker 已发布的磁盘与 GPU 快照。
+            request_path: 可选的状态目录请求戳路径；为 None 时不写文件。
 
         Returns:
             内存、CPU 和有界网络速率历史。
@@ -321,10 +347,12 @@ class ResourceSampler:
             KeyError: 缺少内存字段。
 
         Side Effects:
-            只读内核文件并更新当前应用的内存快照。
+            只读内核文件并更新当前应用的内存快照；当提供 request_path 时在状态目录节流更新戳文件，
+            绝不访问存储根或运行 GPU 探测进程。
 
         Time Semantics:
-            两次采样至少间隔 RESOURCE_SAMPLE_INTERVAL_S；并发请求串行共享结果。
+            两次内核采样至少间隔 RESOURCE_SAMPLE_INTERVAL_S；无快照时请求戳间隔至少 3 秒，
+            已有快照时续期间隔至少 15 秒；并发请求串行共享结果。
         """
         with self._lock:
             before = self._previous
@@ -347,6 +375,16 @@ class ResourceSampler:
                         )
                     )
                 self._previous = current
+            if request_path is not None:
+                interval = (
+                    RESOURCE_REQUEST_COLD_INTERVAL_S
+                    if worker is None
+                    else RESOURCE_REQUEST_REFRESH_INTERVAL_S
+                )
+                if (
+                    self._last_request_at is None or timestamp - self._last_request_at >= interval
+                ) and _touch_resource_request(request_path):
+                    self._last_request_at = timestamp
             current = cast(ProcSample, self._previous)
             total, available, swap_total, swap_free = current.memory_bytes
             return ResourceResponse(
@@ -382,13 +420,15 @@ def get_monitoring_resources(
         ValueError: 内核计数格式非法。
 
     Side Effects:
-        只读本机内核文件并更新内存，不访问存储根。
+        只读本机内核文件并更新内存，装配了状态路径时节流更新监控请求戳文件；不访问存储根或 GPU。
 
     Time Semantics:
-        按请求触发采样，间隔和历史上限由具名常量限定。
+        按请求触发采样，采样与唤醒节流间隔及历史上限由具名常量限定。
     """
     del account
     sampler = cast(ResourceSampler, request.app.state.monitoring_sampler)
+    paths = cast(StatePaths | None, getattr(request.app.state, "job_paths", None))
+    request_path = paths.monitoring_resource_request if paths is not None else None
     speed = session.scalar(
         select(func.coalesce(func.sum(DownloadAdjustmentRow.speed_bytes_per_s), 0))
         .join(JobRow, JobRow.job_id == DownloadAdjustmentRow.job_id)
@@ -396,4 +436,4 @@ def get_monitoring_resources(
     )
     row = session.get(MonitoringResourcesRow, 1)
     worker = WorkerResourceSnapshot.model_validate_json(row.snapshot) if row else None
-    return sampler.sample(PROC_ROOT, _monotonic(), speed or 0, worker)
+    return sampler.sample(PROC_ROOT, _monotonic(), speed or 0, worker, request_path=request_path)

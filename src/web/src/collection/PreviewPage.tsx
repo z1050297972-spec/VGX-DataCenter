@@ -1,7 +1,7 @@
 // M5-04/09 预览页面：仅人工提交启停，启动成功后握手并嵌入同源查看器。
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useParams } from "@tanstack/react-router";
+import { Link, useParams } from "@tanstack/react-router";
 import { Alert, Breadcrumb, Button, Card, Descriptions, Flex, Spin, Typography } from "antd";
 import { useAccountClient } from "../accounts/runtime";
 import { listRobots, type Robot } from "../api/collection";
@@ -74,9 +74,16 @@ function PreviewViewer({
   const control = usePreviewJob(robot.robot_id);
   const url = robotPreviewUrl(robot.address);
   const { status, connect, disconnect } = useRelayProbe(url, control.startedJobId);
+  // 已连接后默认折叠顶部说明与静态登记信息以释放底部预览画幅，允许随时手动展开查看。
+  const [expandedWhenConnected, setExpandedWhenConnected] = useState(false);
+  const connected = status === "connected";
+  const showHeaderDetails = !connected || expandedWhenConnected;
   function submit(operation: "start" | "stop"): void {
     // 停止先撤下查看器和握手，提交失败也不会继续展示仍连接的 iframe。
-    if (operation === "stop") disconnect();
+    if (operation === "stop") {
+      setExpandedWhenConnected(false);
+      disconnect();
+    }
     control.submit(operation);
   }
   const parameters = new URLSearchParams({
@@ -88,12 +95,22 @@ function PreviewViewer({
   return (
     <Flex vertical gap="large">
       <header className="app-page-header">
-        <Breadcrumb items={[{ title: "机器人", href: "/robots" }, { title: "实时预览" }]} />
-        <Flex justify="space-between" align="center" wrap>
+        <Breadcrumb items={[{ title: <Link to="/robots">机器人</Link> }, { title: "实时预览" }]} />
+        <Flex justify="space-between" align="center" wrap gap="small">
           <Typography.Title level={2} className="app-page-title">
             实时预览 · {robot.name}
           </Typography.Title>
-          <Flex gap="small">
+          <Flex gap="small" wrap>
+            {connected && (
+              <Button
+                aria-expanded={expandedWhenConnected}
+                onClick={() => {
+                  setExpandedWhenConnected((prev) => !prev);
+                }}
+              >
+                {expandedWhenConnected ? "收起预览说明" : "展开预览说明"}
+              </Button>
+            )}
             <Button
               type="primary"
               disabled={!url || control.busy}
@@ -123,11 +140,20 @@ function PreviewViewer({
           </Flex>
         </Flex>
       </header>
-      <Alert type="info" title="预览要手动开启和停止，平台不会自动开启。正式采集前请先停止预览。" />
-      <PreviewJobFeedback control={control} />
-      <PreviewFacts robot={robot} profile={profile} url={url} />
+      {control.action.error && <DiagnosticCard failure={toFailureView(control.action.error)} />}
+      {control.job.error && <DiagnosticCard failure={toFailureView(control.job.error)} />}
+      {showHeaderDetails && (
+        <>
+          <Alert
+            type="info"
+            title="预览要手动开启和停止，平台不会自动开启。正式采集前请先停止预览。"
+          />
+          <PreviewJobFeedback control={control} />
+          <PreviewFacts robot={robot} profile={profile} url={url} />
+        </>
+      )}
       {status === "failed" && <Alert type="warning" title={RELAY_UNAVAILABLE} />}
-      {status === "connected" && (
+      {connected && (
         <Card>
           <iframe
             title="Lichtblick 实时预览"
@@ -213,22 +239,17 @@ function PreviewJobFeedback({
   control,
 }: {
   control: ReturnType<typeof usePreviewJob>;
-}): ReactElement {
-  const { action, job } = control;
+}): ReactElement | null {
+  const { job } = control;
+  if (!job.data) return null;
   return (
-    <>
-      {action.error && <DiagnosticCard failure={toFailureView(action.error)} />}
-      {job.error && <DiagnosticCard failure={toFailureView(job.error)} />}
-      {job.data && (
-        <Card title={`预览作业 · ${jobStatusLabel(job.data)}`}>
-          <Typography.Paragraph>{job.data.progress?.stage_name ?? "排队中"}</Typography.Paragraph>
-          <Typography.Link href={`/jobs/${job.data.job_id}`}>
-            作业 #{job.data.job_id}
-          </Typography.Link>
-          <JobDiagnosticCard job={job.data} />
-        </Card>
-      )}
-    </>
+    <Card title={`预览作业 · ${jobStatusLabel(job.data)}`}>
+      <Typography.Paragraph>{job.data.progress?.stage_name ?? "排队中"}</Typography.Paragraph>
+      <Link to="/jobs/$jobId" params={{ jobId: job.data.job_id }}>
+        作业 #{job.data.job_id}
+      </Link>
+      <JobDiagnosticCard job={job.data} />
+    </Card>
   );
 }
 

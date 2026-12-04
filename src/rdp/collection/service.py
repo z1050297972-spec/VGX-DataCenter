@@ -161,8 +161,10 @@ def reference_count(session: Session, kind: RegistryKind, identifier: int) -> in
     return session.scalar(statement) or 0
 
 
-def _record(session: Session, kind: RegistryKind, row: RegistryRow) -> RegistryRecord:
-    """在当前快照查询历史账号是否仍存在，并复制规范字段，避免返回活 ORM。"""
+def _build_record(
+    row: RegistryRow, existing_accounts: frozenset[int], ref_count: int
+) -> RegistryRecord:
+    """用已查询的账号存在集合与引用计数构造脱离 ORM 的快照。"""
     if isinstance(row, RobotRow):
         value: RobotInput | MethodInput | PurposeInput = RobotInput.model_validate(
             dict(
@@ -179,23 +181,32 @@ def _record(session: Session, kind: RegistryKind, row: RegistryRow) -> RegistryR
         value = MethodInput.model_validate({"name": row.name, "data_origin": row.data_origin})
     else:
         value = PurposeInput(name=row.name)
-    ids = frozenset(i for i in (row.created_by_id, row.updated_by_id) if i is not None)
-    # 写响应仍在当前写事务内，直接查询公开账号模型，不调用只读事务专用的日志查询适配器。
-    existing = frozenset(
-        session.scalars(select(AccountRow.account_id).where(AccountRow.account_id.in_(ids)))
-    )
     return RegistryRecord(
         row.id,
         value,
         cast(RegistryStatus, row.status),
-        reference_count(session, kind, row.id),
+        ref_count,
         ActorRef(row.created_by_id, row.created_by_name),
         row.created_at,
         ActorRef(row.updated_by_id, row.updated_by_name),
         row.updated_at,
-        row.created_by_id is not None and row.created_by_id not in existing,
-        row.updated_by_id is not None and row.updated_by_id not in existing,
+        row.created_by_id is not None and row.created_by_id not in existing_accounts,
+        row.updated_by_id is not None and row.updated_by_id not in existing_accounts,
     )
+
+
+def _record(session: Session, kind: RegistryKind, row: RegistryRow) -> RegistryRecord:
+    """在当前快照查询历史账号是否仍存在，并复制规范字段，避免返回活 ORM。"""
+    ids = frozenset(i for i in (row.created_by_id, row.updated_by_id) if i is not None)
+    # 写响应仍在当前写事务内，直接查询公开账号模型，不调用只读事务专用的日志查询适配器。
+    existing: frozenset[int] = (
+        frozenset(
+            session.scalars(select(AccountRow.account_id).where(AccountRow.account_id.in_(ids)))
+        )
+        if ids
+        else frozenset()
+    )
+    return _build_record(row, existing, reference_count(session, kind, row.id))
 
 
 def list_records(session: Session, kind: RegistryKind) -> tuple[RegistryRecord, ...]:
@@ -218,9 +229,43 @@ def list_records(session: Session, kind: RegistryKind) -> tuple[RegistryRecord, 
         所有字段来自调用者同一读事务，不触发扫描或网络请求。
     """
     model = _MODELS[kind]
-    return tuple(
-        _record(session, kind, row) for row in session.scalars(select(model).order_by(model.id))
+    rows = session.scalars(select(model).order_by(model.id)).all()
+    if not rows:
+        return ()
+    account_ids = frozenset(
+        aid for row in rows for aid in (row.created_by_id, row.updated_by_id) if aid is not None
     )
+    existing_accounts: frozenset[int] = (
+        frozenset(
+            session.scalars(
+                select(AccountRow.account_id).where(AccountRow.account_id.in_(account_ids))
+            )
+        )
+        if account_ids
+        else frozenset()
+    )
+    row_ids = [row.id for row in rows]
+    if kind == "robots":
+        counts: dict[int, int] = {
+            int(target_id): int(count)
+            for target_id, count in session.execute(
+                select(DatasetCollectionRobotRow.robot_id, func.count())
+                .where(DatasetCollectionRobotRow.robot_id.in_(row_ids))
+                .group_by(DatasetCollectionRobotRow.robot_id)
+            )
+        }
+    else:
+        column = (
+            DatasetCollectionRow.method_id if kind == "methods" else DatasetCollectionRow.purpose_id
+        )
+        counts = {
+            int(target_id): int(count)
+            for target_id, count in session.execute(
+                select(column, func.count()).where(column.in_(row_ids)).group_by(column)
+            )
+            if target_id is not None
+        }
+    return tuple(_build_record(row, existing_accounts, counts.get(row.id, 0)) for row in rows)
 
 
 def _get(session: Session, kind: RegistryKind, identifier: int) -> RegistryRow:

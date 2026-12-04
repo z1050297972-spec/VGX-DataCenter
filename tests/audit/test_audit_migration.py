@@ -273,5 +273,15 @@ def test_frozen_sql_matches_models(tmp_path: Path) -> None:
 def _historical_object(
     item: object, name: str | None, type_name: str, reflected: bool, compared: object
 ) -> bool:
-    """历史0003只比较其自身字段，0013新增列由当前head的元数据检查负责。"""
-    return type_name != "column" or name not in {"attempt_count", "waiting_until"}
+    """历史0003只比较其自身字段，0013新增列与0023新增索引由当前head的元数据检查负责。"""
+    if type_name == "column" and name in {"attempt_count", "waiting_until"}:
+        return False
+    return not (
+        type_name == "index"
+        and name
+        in {
+            "ix_operation_logs_operation_time_id",
+            "ix_operation_logs_result_time_id",
+            "ix_operation_logs_object_time_id",
+        }
+    )

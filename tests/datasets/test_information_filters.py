@@ -143,3 +143,24 @@ def test_edit_rejects_invalid_origin_and_fps(tmp_path: Path, fake_nav: FakeNavig
                 },
             )
             assert response.status_code == 422, response.text
+
+
+def test_keyword_search_matches_name_id_path_model_and_tasks(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """关键词搜索支持不区分大小写匹配名称、编号、型号与任务，空白串视为不限。"""
+    from tests.datasets.dataset_api_support import browser_case
+
+    path = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+    payload = json.loads(path.read_bytes())
+    payload.update(robot_model="UnitreeG1", tasks=["fold_clothes"])
+    path.write_text(json.dumps(payload, ensure_ascii=False))
+    with browser_case(tmp_path / "state", fake_nav) as case:
+        for q in ("LIBERO", payload["dataset_id"], "unitreeg1", "fold_clothes"):
+            res = case.client.get("/api/datasets", params={"q": q})
+            assert res.status_code == 200, res.text
+            assert [row["name"] for row in res.json()["items"]] == ["libero_10"]
+        all_rows = case.client.get("/api/datasets", params={"q": "   "}).json()["total"]
+        assert all_rows >= 5
+        none_rows = case.client.get("/api/datasets", params={"q": "not-exist-xyz"}).json()["total"]
+        assert none_rows == 0

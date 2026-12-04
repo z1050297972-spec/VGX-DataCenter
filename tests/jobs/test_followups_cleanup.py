@@ -58,6 +58,7 @@ def test_production_submission_roles_and_member_write_rejection(tmp_path: Path) 
         "example_gpu": Role.ADMINISTRATOR,
         "example_navigation": Role.ADMINISTRATOR,
         "nav_classification_remove_preview": Role.MEMBER,
+        "nav_classification_rename_preview": Role.MEMBER,
         "nav_create_dataset_preview": Role.MEMBER,
         "nav_create_link_preview": Role.MEMBER,
         "nav_fields_preview": Role.MEMBER,
@@ -145,14 +146,6 @@ def test_submission_roles_before_parameters(tmp_path: Path) -> None:
             )
             assert denied.status_code == 403
             assert denied.json()["diagnostics"]
-        assert (
-            case.client.post(
-                "/api/jobs/example/gpu",
-                content="{bad",
-                headers=headers,
-            ).status_code
-            == 403
-        )
         accepted = case.client.post(
             "/api/jobs",
             headers=headers,

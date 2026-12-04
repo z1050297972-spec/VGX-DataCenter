@@ -1524,3 +1524,333 @@ def test_redirect_limit_accepts_five_and_rejects_six(last_status: int) -> None:
         with pytest.raises(ExternalError):
             resolve_download_url("https://hf-mirror.com/resolve/file", None, mirror, redirects)
     assert redirects.request.call_count == 5
+
+
+def test_sliding_window_bounds_queue_and_aggregates_in_flight_metrics(tmp_path: Path) -> None:
+    """验证滑窗按并发数限制在途预解析数量，并汇总全部在途 GID 的已完成字节与下载速度。"""
+    from rdp.jobs.downloads.job import DownloadAdjustment, DownloadStatus
+
+    filenames = tuple(f"part-{index}.bin" for index in range(6))
+    raw_context, raw_plan, raw_deps, raw_reporter, _, raw_rpc, _, _, raw_mirror, raw_channel = (
+        _case(tmp_path, filenames=filenames)
+    )
+    elapsed = iter(float(step) for step in range(100))
+    parameters = DownloadParameters(
+        repo_type="dataset",
+        repo_id="org/repo",
+        revision="main",
+        storage_root="disk",
+        max_concurrent_downloads=2,
+    )
+    context = replace(
+        cast(ExecutionContext, raw_context),
+        parameters=parameters,
+        clock=JobClock(lambda: datetime.now(UTC), lambda: next(elapsed)),
+    )
+    files = tuple(HubFile(name, 10, "0" * 40, None) for name in filenames)
+    plan = replace(
+        cast(DownloadPlan, raw_plan),
+        files=files,
+        capacity=Capacity(60, 0, 60, 200, 0),
+    )
+    deps = cast(DownloadDependencies, raw_deps)
+    rpc, reporter, mirror, channel = (
+        cast(Mock, raw_rpc),
+        cast(Mock, raw_reporter),
+        cast(Mock, raw_mirror),
+        cast(Mock, raw_channel),
+    )
+    initial_adj = DownloadAdjustment(
+        max_concurrent_downloads=2, max_overall_download_limit_bytes_per_s=0
+    )
+    channel.read.return_value = DownloadStatus(0, 0, initial_adj, initial_adj, 0, 6, 0, 0, 0)
+
+    queued_targets: list[str] = []
+    first_round_queue_sizes: list[int] = []
+
+    def add_file(_url: str, target: Path, _file: HubFile, _token: str | None) -> str:
+        queued_targets.append(target.name)
+        # 故意返回相同 GID，验证滑窗列表不会因相同键覆盖并发条目。
+        return "shared-gid"
+
+    rpc.add_file.side_effect = add_file
+    poll_calls = 0
+
+    def status(_gid: str) -> TransferStatus:
+        nonlocal poll_calls
+        poll_calls += 1
+        if poll_calls <= 4:
+            # 并发 2 时滑窗容量为 2 + min(4, 2) = 4，首轮轮询时后两个文件尚未预解析入队。
+            first_round_queue_sizes.append(len(queued_targets))
+            active_samples = [
+                TransferStatus("shared-gid", "active", 4, 100),
+                TransferStatus("shared-gid", "active", 6, 250),
+                TransferStatus("shared-gid", "waiting", 0, 0),
+                TransferStatus("shared-gid", "active", 2, 50),
+            ]
+            return active_samples[poll_calls - 1]
+        return TransferStatus("shared-gid", "complete", 10, 0)
+
+    rpc.status.side_effect = status
+    run_download(context, plan, deps)
+
+    assert first_round_queue_sizes == [4, 4, 4, 4]
+    assert mirror.request.call_count == 6
+    snapshots = [call.args[1] for call in channel.report.call_args_list]
+    assert any(snapshot.speed_bytes_per_s == 400 for snapshot in snapshots)
+    assert any(call.args[0].done == 12 for call in reporter.report.call_args_list)
+    final_progress = reporter.report.call_args.args[0]
+    assert (final_progress.done, final_progress.total_items, final_progress.failed_items) == (
+        60,
+        6,
+        0,
+    )
+
+
+def test_resolve_download_url_429_light_backoff() -> None:
+    """验证预解析遇 HTTP 429 时按 Retry-After（截断 5 秒）或默认 1s/2s 最多退避重试 2 次。"""
+    mirror, redirects = Mock(), Mock()
+    mirror.request.side_effect = [
+        HttpResponse(429, {"Retry-After": "12"}, b""),
+        HttpResponse(429, {"Retry-After": "invalid"}, b""),
+        HttpResponse(302, {"Location": "https://cdn.example/blob"}, b""),
+    ]
+    redirects.request.return_value = HttpResponse(206, {}, b"x")
+    waits: list[float] = []
+
+    resolved = resolve_download_url(
+        "https://hf-mirror.com/resolve/file", None, mirror, redirects, wait=waits.append
+    )
+    assert resolved == "https://cdn.example/blob"
+    assert waits == [5.0, 2.0]
+
+    # 未传入 wait 时保持旧契约立即报错；传入 wait 但连续 3 次 429 时耗尽 2 次重试预算后报错。
+    mirror_no_wait = Mock(return_value=HttpResponse(429, {}, b""))
+    mirror_no_wait.request = mirror_no_wait
+    with pytest.raises(ExternalError):
+        resolve_download_url("https://hf-mirror.com/resolve/file", None, mirror_no_wait, redirects)
+    assert mirror_no_wait.call_count == 1
+
+    waits_exhausted: list[float] = []
+    mirror_exhausted = Mock()
+    mirror_exhausted.request.side_effect = [
+        HttpResponse(429, {}, b""),
+        HttpResponse(429, {"Retry-After": "0"}, b""),
+        HttpResponse(429, {}, b""),
+    ]
+    with pytest.raises(ExternalError):
+        resolve_download_url(
+            "https://hf-mirror.com/resolve/file",
+            None,
+            mirror_exhausted,
+            redirects,
+            wait=waits_exhausted.append,
+        )
+    assert waits_exhausted == [1.0, 2.0]
+    assert mirror_exhausted.request.call_count == 3
+
+
+def test_verified_cache_skips_rehash_on_resume_and_removes_cache_on_full_success(
+    tmp_path: Path,
+) -> None:
+    """验证部分失败保留 .rdp-verified-v1.json 供续传免重算 SHA-256，全部成功后删除缓存文件。"""
+    from rdp.infra.config import PlatformConfig, StorageRootConfig
+    from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, DiagnosticLevel
+    from rdp.jobs.downloads.job import VERIFIED_CACHE_NAME
+
+    payload_a = b"verified-lfs-a"
+    payload_b = b"verified-lfs-b"
+    files = (
+        HubFile("a.bin", len(payload_a), "0" * 40, hashlib.sha256(payload_a).hexdigest()),
+        HubFile("b.bin", len(payload_b), "0" * 40, hashlib.sha256(payload_b).hexdigest()),
+    )
+    total = len(payload_a) + len(payload_b)
+    raw_context, raw_plan, raw_deps, raw_reporter, _, raw_rpc, raw_curl, _, _, _ = _case(
+        tmp_path, filenames=("a.bin", "b.bin")
+    )
+    context = cast(ExecutionContext, raw_context)
+    plan = replace(
+        cast(DownloadPlan, raw_plan),
+        files=files,
+        capacity=Capacity(total, 0, total, 1000, 0),
+    )
+    real_verifier = HashFileVerifier()
+    hashed_paths: list[str] = []
+
+    class RecordingVerifier:
+        def verify(self, path: Path, file: HubFile) -> bool:
+            hashed_paths.append(file.path)
+            return real_verifier.verify(path, file)
+
+    deps = replace(cast(DownloadDependencies, raw_deps), verifier=RecordingVerifier())
+    rpc, curl, reporter = cast(Mock, raw_rpc), cast(Mock, raw_curl), cast(Mock, raw_reporter)
+
+    # 首轮：a.bin 下载成功并写入缓存，b.bin 在 aria2 与 curl 均失败，缓存保留在暂存区。
+    def first_add_file(_url: str, target: Path, _file: HubFile, _token: str | None) -> str:
+        if target.name == "a.bin":
+            target.write_bytes(payload_a)
+            return "gid-a"
+        return "gid-b"
+
+    rpc.add_file.side_effect = first_add_file
+    rpc.status.side_effect = [
+        TransferStatus("gid-a", "complete", len(payload_a), 0),
+        TransferStatus("gid-b", "error", 0, 0),
+    ]
+    curl.download.side_effect = ExternalError(
+        (
+            Diagnostic(
+                level=DiagnosticLevel.ERROR,
+                category=DiagnosticCategory.EXTERNAL,
+                stage="下载",
+                source="平台",
+                objects=(),
+                rule="download.test",
+                actual="失败",
+                expected="成功",
+                consequence="失败",
+                next_step="重试",
+            ),
+        )
+    )
+    run_download(context, plan, deps)
+    cache_file = plan.staging_dir / VERIFIED_CACHE_NAME
+    assert cache_file.is_file()
+    assert reporter.report.call_args.args[0].failed_items == 1
+
+    # 次轮续传：a.bin 直接命中 .rdp-verified-v1.json 跳过全文件哈希与下载，b.bin 成功后缓存被清理。
+    hashed_paths.clear()
+    rpc.add_file.reset_mock()
+
+    def second_add_file(_url: str, target: Path, _file: HubFile, _token: str | None) -> str:
+        target.write_bytes(payload_b)
+        return "gid-b-2"
+
+    rpc.add_file.side_effect = second_add_file
+    rpc.status.side_effect = [TransferStatus("gid-b-2", "complete", len(payload_b), 0)]
+    curl.download.side_effect = None
+    run_download(replace(context, job_id=2), plan, deps)
+
+    assert hashed_paths == []
+    assert rpc.add_file.call_count == 1
+    assert rpc.add_file.call_args.args[1].name == "b.bin"
+    assert not cache_file.exists()
+    assert reporter.report.call_args.args[0].failed_items == 0
+
+    # 模型全部成功并 rename_noreplace 到目标目录前，同样不得残留 .rdp-verified-v1.json。
+    model_stage = tmp_path / "model-stage"
+    blob_sha1 = hashlib.sha1(b"blob 4\0data", usedforsecurity=False).hexdigest()
+    model_file = HubFile("weights.pt", 4, blob_sha1, None)
+    root = StorageRootConfig(name="disk", path=tmp_path, nfs_export="host:/share", writable=True)
+    model_deps = replace(
+        deps,
+        plan=replace(
+            deps.plan, config=PlatformConfig(state_dir=tmp_path / "state", storage_roots=(root,))
+        ),
+    )
+    model_plan = replace(
+        plan,
+        request=replace(plan.request, repo_type="model", target_subdir="models/out"),
+        files=(model_file,),
+        staging_dir=model_stage,
+        capacity=Capacity(4, 0, 4, 1000, 0),
+    )
+    model_context = replace(
+        context,
+        job_id=3,
+        parameters=DownloadParameters(
+            repo_type="model",
+            repo_id="org/repo",
+            revision="main",
+            storage_root="disk",
+            target_subdir="models/out",
+        ),
+    )
+
+    def model_add_file(_url: str, target: Path, _file: HubFile, _token: str | None) -> str:
+        target.write_bytes(b"data")
+        return "gid-model"
+
+    rpc.add_file.side_effect = model_add_file
+    rpc.status.side_effect = [TransferStatus("gid-model", "complete", 4, 0)]
+    run_download(model_context, model_plan, model_deps)
+    model_out = tmp_path / "models/out"
+    assert (model_out / "weights.pt").read_bytes() == b"data"
+    assert not (model_out / VERIFIED_CACHE_NAME).exists()
+
+
+def test_single_file_external_error_falls_back_and_stop_error_preserves_cancel(
+    tmp_path: Path,
+) -> None:
+    """验证滑窗预解析单文件 ExternalError 降级到 curl，且取消时 rpc.stop 故障不覆盖取消异常。"""
+    from rdp.infra.diagnostics import Diagnostic, DiagnosticCategory, DiagnosticLevel
+    from rdp.jobs.errors import JobCancelledError
+
+    (
+        raw_context,
+        raw_plan,
+        raw_deps,
+        raw_reporter,
+        raw_process,
+        raw_rpc,
+        raw_curl,
+        _,
+        raw_mirror,
+        _,
+    ) = _case(tmp_path, filenames=("flaky.bin", "steady.bin"))
+    context = cast(ExecutionContext, raw_context)
+    plan = cast(DownloadPlan, raw_plan)
+    deps = cast(DownloadDependencies, raw_deps)
+    rpc, curl, mirror, reporter, process = (
+        cast(Mock, raw_rpc),
+        cast(Mock, raw_curl),
+        cast(Mock, raw_mirror),
+        cast(Mock, raw_reporter),
+        cast(Mock, raw_process),
+    )
+    ext_diag = Diagnostic(
+        level=DiagnosticLevel.ERROR,
+        category=DiagnosticCategory.EXTERNAL,
+        stage="下载",
+        source="平台",
+        objects=(),
+        rule="download.gateway",
+        actual="网关偶发错误",
+        expected="成功",
+        consequence="单文件降级",
+        next_step="自动兜底",
+    )
+    mirror.request.side_effect = [ExternalError((ext_diag,)), HttpResponse(200, {}, b"x")]
+    rpc.status.side_effect = [TransferStatus("gid", "complete", 3, 0)]
+    run_download(context, plan, deps)
+
+    assert rpc.add_file.call_count == 1
+    assert curl.download.call_count == 1
+    assert curl.download.call_args.args[1].name == "flaky.bin"
+    assert reporter.report.call_args.args[0].failed_items == 0
+
+    # 取消异常传播期间若 rpc.stop 抛 ExternalError，原始 JobCancelledError 不得被覆盖。
+    cancel_diag = Diagnostic(
+        level=DiagnosticLevel.ERROR,
+        category=DiagnosticCategory.CONFLICT,
+        stage="下载",
+        source="平台",
+        objects=(),
+        rule="download.cancelled",
+        actual="用户取消",
+        expected="继续",
+        consequence="停止",
+        next_step="重试",
+    )
+    mirror.request.side_effect = [HttpResponse(200, {}, b"x"), HttpResponse(200, {}, b"x")]
+    rpc.status.side_effect = [
+        TransferStatus("gid", "active", 1, 10),
+        TransferStatus("gid", "active", 1, 10),
+    ]
+    reporter.wait.side_effect = JobCancelledError((cancel_diag,))
+    rpc.stop.side_effect = ExternalError((ext_diag,))
+    process.terminate.reset_mock()
+
+    with pytest.raises(JobCancelledError):
+        run_download(replace(context, job_id=2), plan, deps)
+    process.terminate.assert_called_once()

@@ -1,7 +1,7 @@
 // 下载详情仅通过生成的 HTTP 类型读写调参通道，不访问下载进程或存储根。
 import type { components } from "./schema";
 import type { HealthClient } from "./client";
-import { boundedRequest } from "./_request";
+import { requestData } from "./_request";
 import { JOB_REQUEST_TIMEOUT_MS } from "./jobs";
 
 /** 下载线程最近发布的快照。 */
@@ -24,14 +24,12 @@ export function getDownloadStatus(
   jobId: string,
   signal: AbortSignal,
 ): Promise<DownloadStatus> {
-  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
-    const result = await client.GET("/api/jobs/{job_id}/download-adjustment", {
+  return requestData(signal, JOB_REQUEST_TIMEOUT_MS, (bounded) =>
+    client.GET("/api/jobs/{job_id}/download-adjustment", {
       params: { path: { job_id: jobId } },
       signal: bounded,
-    });
-    if (!result.data) throw new Error("缺少下载状态");
-    return result.data;
-  });
+    }),
+  );
 }
 
 /**
@@ -51,13 +49,11 @@ export function adjustDownload(
   adjustment: DownloadAdjustment,
   signal: AbortSignal,
 ): Promise<DownloadStatus> {
-  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
-    const result = await client.POST("/api/jobs/{job_id}/download-adjustment", {
+  return requestData(signal, JOB_REQUEST_TIMEOUT_MS, (bounded) =>
+    client.POST("/api/jobs/{job_id}/download-adjustment", {
       params: { path: { job_id: jobId } },
       body: adjustment,
       signal: bounded,
-    });
-    if (!result.data) throw new Error("缺少下载状态");
-    return result.data;
-  });
+    }),
+  );
 }

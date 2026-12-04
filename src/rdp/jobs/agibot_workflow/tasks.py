@@ -1,10 +1,12 @@
 """逐任务对接受控转换入库；复用已有检查报告及警告确认，不在工具中 publish。"""
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
-from typing import Literal
+from typing import Literal, cast
 
+from pydantic import TypeAdapter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -14,20 +16,23 @@ from rdp.jobs.agibot_alpha import _host
 from rdp.jobs.agibot_workflow import _identity, _jobs, _publication, _record
 from rdp.jobs.agibot_workflow.freeze import ReportRef, revalidate_report
 from rdp.jobs.agibot_workflow.report import WorkflowReport
+from rdp.jobs.cleaning.records import CleaningPreviewRow
 from rdp.jobs.conversion._output_storage import record_root, select_root
 from rdp.jobs.conversion.check_models import CheckReport
 from rdp.jobs.conversion.ingest_models import APPLY_TYPE, CHECK_TYPE
 from rdp.jobs.conversion.job import ConversionDependencies
-from rdp.jobs.conversion.staging import related
+from rdp.jobs.conversion.staging import related_batch
 from rdp.jobs.datasets.models import DatasetRow, SourceRow
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite.errors import nav_conflict_error
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.outcome import JobOutcome
-from rdp.jobs.records import find_job
+from rdp.jobs.records import find_job, find_jobs
 from rdp.jobs.registry import StorageUse
 from rdp.jobs.storage import check_storage_before_job
-from rdp.jobs.types import JobProgress
+from rdp.jobs.types import JobProgress, JobRecord
+
+_PROGRESS_ADAPTER = TypeAdapter(JobProgress)
 
 
 @dataclass(frozen=True)
@@ -195,27 +200,160 @@ def _guard(deps: NavWriteDependencies, ref: ReportRef, task: str, job_id: int) -
     return outcome
 
 
-def _resolve_ingested_source_id(
-    session: Session, report: WorkflowReport, task_id: str, job_id: int
-) -> str | None:
-    """优先按批次记录在索引中核对单任务 source_id，缺记录时兼容历史逐任务入口。"""
-    recorded = _record.ingested_source(session, int(report.preview_job_id), job_id)
-    if recorded is not None:
-        batch_id, saved_source_id = recorded
-        dataset = session.get(DatasetRow, batch_id)
-        entry_path = dataset.canonical_entry_path if dataset is not None else None
-        if entry_path is None:
-            return None
-        return session.scalar(
-            select(SourceRow.source_id).where(
-                SourceRow.entry_path == entry_path,
-                SourceRow.source_id == saved_source_id,
+def _resolve_ingested_sources_batch(
+    session: Session, report: WorkflowReport, targets: list[tuple[str, int]]
+) -> dict[tuple[str, int], str | None]:
+    """批量解析已完成入库作业对应的产物 source_id，兼容整批共享数据集与历史逐任务入口。"""
+    if not targets:
+        return {}
+    preview_row = session.get(CleaningPreviewRow, int(report.preview_job_id))
+    raw_mapping = preview_row.report.get("ingested_sources") if preview_row is not None else None
+    mapping = cast(dict[str, object], raw_mapping) if isinstance(raw_mapping, dict) else {}
+    output_dirs = {t.task_id: t.output_dir for t in report.tasks}
+
+    recorded_by_target: dict[tuple[str, int], tuple[str, str]] = {}
+    legacy_paths: dict[tuple[str, int], str] = {}
+    for task_id, job_id in targets:
+        raw_item = mapping.get(str(job_id))
+        item = cast(dict[str, object], raw_item) if isinstance(raw_item, dict) else None
+        dataset_id = item.get("dataset_id") if item is not None else None
+        saved_source_id = item.get("source_id") if item is not None else None
+        if (
+            isinstance(dataset_id, str)
+            and dataset_id
+            and isinstance(saved_source_id, str)
+            and saved_source_id
+        ):
+            recorded_by_target[(task_id, job_id)] = (dataset_id, saved_source_id)
+        elif task_id in output_dirs:
+            legacy_paths[(task_id, job_id)] = f"按任务/{output_dirs[task_id]}"
+
+    existing_pairs: set[tuple[str, str]] = set()
+    canonical_paths: dict[str, str] = {}
+    if recorded_by_target:
+        batch_ids = {pair[0] for pair in recorded_by_target.values()}
+        canonical_paths = {
+            dataset_id: entry_path
+            for dataset_id, entry_path in session.execute(
+                select(DatasetRow.dataset_id, DatasetRow.canonical_entry_path).where(
+                    DatasetRow.dataset_id.in_(batch_ids),
+                    DatasetRow.canonical_entry_path.is_not(None),
+                )
             )
-        )
-    name = next(t.output_dir for t in report.tasks if t.task_id == task_id)
-    return session.scalar(
-        select(SourceRow.source_id).where(SourceRow.entry_path == f"按任务/{name}")
+            if entry_path is not None
+        }
+        if canonical_paths:
+            source_ids = {pair[1] for pair in recorded_by_target.values()}
+            existing_pairs = {
+                (entry_path, source_id)
+                for entry_path, source_id in session.execute(
+                    select(SourceRow.entry_path, SourceRow.source_id).where(
+                        SourceRow.entry_path.in_(set(canonical_paths.values())),
+                        SourceRow.source_id.in_(source_ids),
+                    )
+                )
+            }
+
+    legacy_sources: dict[str, str] = {}
+    if legacy_paths:
+        for entry_path, source_id in session.execute(
+            select(SourceRow.entry_path, SourceRow.source_id)
+            .where(SourceRow.entry_path.in_(set(legacy_paths.values())))
+            .order_by(SourceRow.ordinal)
+        ):
+            legacy_sources.setdefault(entry_path, source_id)
+
+    resolved: dict[tuple[str, int], str | None] = {}
+    for key in targets:
+        if key in recorded_by_target:
+            batch_id, saved_source_id = recorded_by_target[key]
+            entry_path = canonical_paths.get(batch_id)
+            resolved[key] = (
+                saved_source_id
+                if entry_path is not None and (entry_path, saved_source_id) in existing_pairs
+                else None
+            )
+        else:
+            path = legacy_paths.get(key)
+            resolved[key] = legacy_sources.get(path) if path is not None else None
+    return resolved
+
+
+def _build_task_outcome(
+    task_id: str,
+    job: JobRecord,
+    related_rows: tuple[object, ...],
+    succeeded_source_id: str | None,
+) -> TaskOutcome:
+    """用已预取的子作业及后继入库链组装单任务展示结果。"""
+    from rdp.jobs.models import JobRow
+
+    check: CheckReport | None = None
+    status: Literal["failed", "ingest_pending", "awaiting_warning", "ingested"] = "ingest_pending"
+    source_id = None
+    ingest_id = None
+    check_id = None
+    for raw_row in related_rows:
+        row = cast(JobRow, raw_row)
+        if row.type_name == CHECK_TYPE and row.progress:
+            result = _PROGRESS_ADAPTER.validate_python(row.progress).ingest_check
+            if result:
+                check_id = str(row.job_id)
+                check = result.report
+                if not result.automatic_ready and check.result != "不通过":
+                    status = "awaiting_warning"
+        if row.type_name == APPLY_TYPE:
+            ingest_id = row.job_id
+            if row.outcome in ("succeeded", "succeeded_with_warnings") and succeeded_source_id:
+                source_id = succeeded_source_id
+                status = "ingested"
+        if row.outcome == "failed" or row.state in ("cancelled", "interrupted"):
+            status = "failed"
+    if (
+        job.state.value in ("cancelled", "interrupted")
+        or (check and check.result == "不通过")
+        or (job.summary and job.summary.outcome == JobOutcome.FAILED)
+    ):
+        status = "failed"
+    return TaskOutcome(
+        task_id,
+        status,
+        job.job_id,
+        check,
+        ingest_id,
+        source_id,
+        tuple(d for g in job.diagnostics for d in g.samples),
+        check_id,
     )
+
+
+def task_statuses(
+    session: Session, report: WorkflowReport, children: Mapping[str, int]
+) -> dict[str, TaskOutcome]:
+    """批量读取报告内全部已授权子任务的检查、诊断及入库终态，消除逐任务循环单查。"""
+    if not children:
+        return {}
+    child_ids = tuple(children.values())
+    jobs = find_jobs(session, child_ids)
+    related_map = related_batch(session, child_ids)
+    ingested_candidates = [
+        (task_id, job_id)
+        for task_id, job_id in children.items()
+        if any(
+            row.type_name == APPLY_TYPE and row.outcome in ("succeeded", "succeeded_with_warnings")
+            for row in related_map.get(job_id, ())
+        )
+    ]
+    resolved_sources = _resolve_ingested_sources_batch(session, report, ingested_candidates)
+    return {
+        task_id: _build_task_outcome(
+            task_id,
+            jobs[job_id],
+            related_map.get(job_id, ()),
+            resolved_sources.get((task_id, job_id)),
+        )
+        for task_id, job_id in children.items()
+    }
 
 
 def task_status(session: Session, report: WorkflowReport, task_id: str, job_id: int) -> TaskOutcome:
@@ -239,42 +377,4 @@ def task_status(session: Session, report: WorkflowReport, task_id: str, job_id: 
     Time Semantics:
         返回当前事务的观察值，处于队列中的作业仍可变化。
     """
-    job = find_job(session, job_id)
-    check: CheckReport | None = None
-    status: Literal["failed", "ingest_pending", "awaiting_warning", "ingested"] = "ingest_pending"
-    source_id = None
-    ingest_id = None
-    check_id = None
-    tasks = related(session, job_id)
-    for row in tasks:
-        if row.type_name == CHECK_TYPE and row.progress:
-            result = JobProgress.model_validate(row.progress).ingest_check
-            if result:
-                check_id = str(row.job_id)
-                check = result.report
-                if not result.automatic_ready and check.result != "不通过":
-                    status = "awaiting_warning"
-        if row.type_name == APPLY_TYPE:
-            ingest_id = row.job_id
-            if row.outcome in ("succeeded", "succeeded_with_warnings"):
-                source_id = _resolve_ingested_source_id(session, report, task_id, job_id)
-                if source_id:
-                    status = "ingested"
-        if row.outcome == "failed" or row.state in ("cancelled", "interrupted"):
-            status = "failed"
-    if (
-        job.state.value in ("cancelled", "interrupted")
-        or (check and check.result == "不通过")
-        or (job.summary and job.summary.outcome == JobOutcome.FAILED)
-    ):
-        status = "failed"
-    return TaskOutcome(
-        task_id,
-        status,
-        job_id,
-        check,
-        ingest_id,
-        source_id,
-        tuple(d for g in job.diagnostics for d in g.samples),
-        check_id,
-    )
+    return task_statuses(session, report, {task_id: job_id})[task_id]

@@ -19,9 +19,46 @@
   max-width: 100%;
 }
 .audit-kind-select,
-.audit-result-select {
+.audit-result-select,
+.audit-account-autocomplete {
   width: 100%;
   max-width: 100%;
+}
+
+.audit-pagination {
+  margin-top: var(--rdp-space-4);
+}
+
+.audit-details-trigger {
+  display: inline-block;
+  max-width: var(--rdp-width-job-card);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-table);
+  cursor: pointer;
+}
+
+.audit-details-trigger:focus-visible {
+  outline: var(--rdp-line) solid var(--rdp-accent);
+  border-radius: var(--rdp-radius-small);
+}
+
+.audit-details-preview {
+  margin: 0;
+  padding: var(--rdp-space-3);
+  max-width: var(--rdp-width-origin-table);
+  max-height: var(--rdp-width-job-card);
+  overflow: auto;
+  background: var(--rdp-subtle);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-table);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
 }
 
 .audit-retention {

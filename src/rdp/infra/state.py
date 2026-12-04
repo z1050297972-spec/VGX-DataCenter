@@ -22,6 +22,8 @@ DATABASE_FILENAME = "rdp.sqlite3"
 WORKER_LOCK_FILENAME = "worker.lock"
 # 排空标记文件：存在时 worker 完成当前运行中作业后不再领取新作业并以正常码退出。
 WORKER_DRAIN_FILENAME = "worker.drain"
+# 资源按需采集戳文件：Web 监控页按节流间隔更新其 mtime，唤醒 worker 采集磁盘与 GPU 快照。
+MONITORING_RESOURCE_REQUEST_FILENAME = "monitoring-resources.req"
 # 工单 03：数据库以后含密码哈希，新建目录只向属主开放，单位为 POSIX 权限位。
 STATE_DIRECTORY_MODE = 0o700
 
@@ -38,6 +40,8 @@ class StatePaths:
             保持输入顺序、类型不重复，允许为空；必填，无默认值，不使用可变 dict。
         worker_lock: root/worker.lock 的绝对 Path，无单位；必填，无默认值。
         worker_drain: root/worker.drain 的绝对 Path，无单位；由 root 派生，只计算、不创建。
+        monitoring_resource_request: root/monitoring-resources.req 的绝对 Path，无单位；
+            由 root 派生，只计算、不创建。
         navigation_example: 由 root 派生的示例文件绝对路径，只有示例写锁作业可追加。
         nav_journal: 由 root 派生的写入日志目录（M1-07，ADR 0009 L13）。
         nav_changes: 由 root 派生的变更记录目录（M1-07，ADR 0009 L16）。
@@ -54,6 +58,11 @@ class StatePaths:
     def worker_drain(self) -> Path:
         """排空标记文件 root/worker.drain 的绝对路径，只计算、不创建。"""
         return self.root / WORKER_DRAIN_FILENAME
+
+    @property
+    def monitoring_resource_request(self) -> Path:
+        """资源按需采集戳文件 root/monitoring-resources.req 的绝对路径，只计算、不创建。"""
+        return self.root / MONITORING_RESOURCE_REQUEST_FILENAME
 
     @property
     def navigation_example(self) -> Path:

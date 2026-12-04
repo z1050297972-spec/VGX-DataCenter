@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import Engine
 
 from rdp.infra.config import ToolsConfig
@@ -22,13 +23,14 @@ from rdp.infra.diagnostics import (
 )
 from rdp.jobs.cleaning._alpha_snapshot import SnapshotBudget, episode_snapshot
 from rdp.jobs.cleaning._config import load_configs
-from rdp.jobs.cleaning._pika import rules_sha256
 from rdp.jobs.cleaning.models import FileReport
 from rdp.jobs.cleaning.records import CleaningPreview, read_preview
-from rdp.jobs.conversion._check_data import safe
-from rdp.jobs.conversion._cleaning_selection import Selection, select
+from rdp.jobs.conversion._check_data import MAX_INFO_BYTES, episodes, safe
+from rdp.jobs.conversion._cleaning_selection import Selection as Selection
+from rdp.jobs.conversion._cleaning_selection import select as select
 from rdp.jobs.conversion._encoder import encoder_parameters
 from rdp.jobs.conversion._process import CHECK_TIMEOUT_S
+from rdp.jobs.conversion.check_models import LeRobotInfo
 from rdp.jobs.conversion.lerobot import (
     ENV_DIRECTORY,
     PROBE_TIMEOUT_S,
@@ -63,26 +65,19 @@ def preview_selection(
     manifest = tool.manifest
     if manifest is None:
         raise InputError((problem("工具清单无效，请重新清洗预览"),))
+    if manifest.io.input_format == "pika_native" or preview.report.source_format == "pika_native":
+        raise InputError((problem("旧版 Pika 托管转换已停用，请改用本机 pika 命令"),))
     configuration = next(
         (item for item in tool.configurations if item.robot_model == parameters.robot_model), None
     )
-    if (
-        manifest.io.input_format == "pika_native"
-        and configuration is not None
-        and manifest.program.tree_sha256 is not None
-    ):
-        rules_sha = rules_sha256(
-            tool.actual_tree_sha256 or manifest.program.tree_sha256, configuration.sha256
-        )
-    else:
-        try:
-            package = settings.registry_dir / tool.name
-            rules = package / manifest.cleaning[parameters.robot_model]
-            if not rules.resolve().is_relative_to(package.resolve()):
-                raise InputError((problem("清洗规则路径越界，请重新清洗预览"),))
-            rules_sha = hashlib.sha256(rules.read_bytes()).hexdigest()
-        except (OSError, KeyError) as error:
-            raise InputError((problem("规则不可读取，请重新清洗预览"),)) from error
+    try:
+        package = settings.registry_dir / tool.name
+        rules = package / manifest.cleaning[parameters.robot_model]
+        if not rules.resolve().is_relative_to(package.resolve()):
+            raise InputError((problem("清洗规则路径越界，请重新清洗预览"),))
+        rules_sha = hashlib.sha256(rules.read_bytes()).hexdigest()
+    except (OSError, KeyError) as error:
+        raise InputError((problem("规则不可读取，请重新清洗预览"),)) from error
     if (
         (preview.dataset_id, preview.robot_model, preview.tool_name)
         != (parameters.dataset_id, parameters.robot_model, tool.name)
@@ -91,8 +86,6 @@ def preview_selection(
         or configuration is None
         or preview.config_sha256 != configuration.sha256
         or preview.rules_sha256 != rules_sha
-        or (preview.report.source_format == "pika_native")
-        != (manifest.io.input_format == "pika_native")
     ):
         raise InputError((problem("预览身份、工具、配置或规则已变化，请重新清洗预览"),))
     selection = select(preview, parameters)
@@ -181,7 +174,7 @@ def check_output(
             (
                 sys.executable,
                 "-m",
-                "rdp.jobs.conversion._cleaning_child",
+                "rdp.jobs.conversion._cleaning",
                 str(output),
                 str(expectation),
                 str(result),
@@ -348,3 +341,76 @@ def problem(actual: str, *, path: str | None = None, mismatch: bool = False) -> 
         consequence="转换失败，不剔除、不入库，暂存保留" if mismatch else "转换停止，不入库",
         next_step="检查工具与预览差异" if mismatch else "请重新清洗预览",
     )
+
+
+class _Expectation(BaseModel):
+    """父进程写入的预览核对契约，缺映射仅用于 MCAP/Alpha。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    frames: list[int]
+    source_episodes: list[tuple[str, int]] | None = None
+
+
+def _check(root: Path, expected: list[int]) -> str | None:
+    """按产物编号比对每段帧数，拒绝重复或缺失编号并返回第一处差异。"""
+    try:
+        with safe(root, "meta/info.json").open("rb") as stream:
+            info = LeRobotInfo.model_validate_json(stream.read(MAX_INFO_BYTES))
+        if info.total_episodes != len(expected):
+            return f"episode 数 {info.total_episodes}，预览 {len(expected)}"
+        seen: set[int] = set()
+        for episode in episodes(root, info):
+            index, length = int(episode["episode_index"]), int(episode["length"])
+            if index in seen or not 0 <= index < len(expected):
+                return f"episode 编号重复或越界：{index}"
+            if length != expected[index]:
+                return f"episode {index} 帧数 {length}，预览 {expected[index]}"
+            seen.add(index)
+        if len(seen) != len(expected):
+            return f"episode 元数据数 {len(seen)}，预览 {len(expected)}"
+        if info.total_frames != sum(expected):
+            return f"总帧数 {info.total_frames}，预览 {sum(expected)}"
+    except (OSError, ValueError, KeyError, ValidationError) as error:
+        return f"产物元数据无法核对：{error}"
+    return None
+
+
+def _mapping(root: Path, expected: list[tuple[str, int]]) -> str | None:
+    """逐行核对真实工具的来源映射；同长度集调换也必须拒绝。"""
+    try:
+        with safe(root, "meta/agibot_episodes.jsonl").open("rb") as stream:
+            for index, (archive, episode) in enumerate(expected):
+                # 附加原始标注允许较大行，8 MiB 是单行防护预算，超限不得截断接受。
+                line = stream.readline(8 * 1024 * 1024 + 1)
+                if len(line) > 8 * 1024 * 1024:
+                    return "源集映射单行超过 8 MiB"
+                row = json.loads(line)
+                if (
+                    type(row.get("episode_index")) is not int
+                    or type(row.get("source_episode_index")) is not int
+                    or (
+                        row["episode_index"],
+                        row.get("source_archive"),
+                        row["source_episode_index"],
+                    )
+                    != (index, archive, episode)
+                ):
+                    return f"episode {index} 来源映射与预览不符"
+            if stream.read(1):
+                return "源集映射存在多余记录"
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return f"源集映射无法核对：{error}"
+    return None
+
+
+if __name__ == "__main__":
+    target = Path(sys.argv[3])
+    expectation = _Expectation.model_validate_json(Path(sys.argv[2]).read_bytes())
+    mismatch = _check(Path(sys.argv[1]), expectation.frames)
+    if mismatch is None and expectation.source_episodes is not None:
+        mismatch = _mapping(Path(sys.argv[1]), expectation.source_episodes)
+    with safe(target.parent, target.name).open("x") as stream:
+        json.dump(
+            {"mismatch": mismatch},
+            stream,
+        )

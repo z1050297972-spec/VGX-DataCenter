@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
@@ -37,10 +37,6 @@ if TYPE_CHECKING:
 
 def validate_request(request: JobRequest) -> None:
     """时间和审计来源在任何业务读写前校验，不能在错误来源下先改变作业。"""
-    from rdp.jobs.service import JobRequest
-
-    if not isinstance(cast(object, request), JobRequest):
-        raise DefectError()
     _storage.moment(request.now)
     validate_context(request.audit)
 

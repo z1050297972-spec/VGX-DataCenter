@@ -1,6 +1,6 @@
 // 真实详情入口 + HTTP 替身：验证请求字段、可见报告、图片引用及确认状态。
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import { mountPage } from "../scheduling/pageTestSupport";
 import { detail, datasetFetch, taskEntry } from "../datasets/testSupport";
 import { job } from "../jobs/testSupport";
@@ -105,7 +105,7 @@ function workflowResponse(path: string, mode: Mode) {
   if (path === `${base}/tasks/78/recheck`) return respond({ ...job, job_id: "89" }, 201);
   if (path === "/api/jobs/conversion-ingest") return respond({ ...job, job_id: "88" }, 201);
   if (path.endsWith("/datasets/dataset-14/previews")) return respond({ ...job, job_id: "71" }, 201);
-  if (["/api/jobs/71", "/api/jobs/72"].includes(path))
+  if (["/api/jobs/71", "/api/jobs/72", "/api/jobs/73"].includes(path))
     return respond({
       ...job,
       state: mode === "running" ? "running" : "completed",
@@ -129,8 +129,12 @@ const taskResults = ["blocked", "failed", "awaiting_warning", "ingested"].map((s
   diagnostics: [],
   ingest_preview_id: status === "awaiting_warning" ? "79" : null,
   recheck_job_id: status === "failed" ? "78" : null,
-  dataset_id: null,
+  dataset_id: status === "ingested" ? "dataset-ingested-3" : null,
 }));
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 function mount(mode: Mode = "ready", override?: (path: string) => Promise<Response> | undefined) {
   const requests: Request[] = [];
   const fallback = datasetFetch([]);
@@ -165,15 +169,19 @@ async function start() {
   });
   fireEvent.click(submit);
 }
-it("G1：必须明确深度，提交只含 keep/remove", async () => {
+it("G1：必须明确深度，提交只含 keep/remove，且以 100% 全屏工作台展示", async () => {
   const page = mount("running");
   try {
     await openDrawer();
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.closest<HTMLElement>(".ant-drawer-content-wrapper")?.style.width).toBe("100%");
+    expect(dialog.querySelector(".cleaning-workbench")).not.toBeNull();
     const submit = await screen.findByRole("button", { name: "生成整份预览" });
     expect(submit).toHaveProperty("disabled", true);
     expect(
       within(screen.getByRole("radiogroup", { name: "深度策略" })).getAllByRole("radio"),
     ).toHaveLength(2);
+    expect(screen.getByLabelText("保留深度")).toHaveProperty("checked", true);
     await start();
     await waitFor(() => {
       expect(page.requests.filter((r) => r.method === "POST").length).toBe(1);
@@ -234,10 +242,14 @@ it("G9/G11：准备中和全阻断禁确认；过期不替换计划", async () =
         await screen.findByText(mode === "empty" ? "没有可执行任务" : "正在准备预览", {
           exact: false,
         });
-        expect(screen.getByRole("button", { name: "确认整份报告" })).toHaveProperty(
-          "disabled",
-          true,
-        );
+        if (mode === "running") {
+          expect(screen.queryByRole("button", { name: "确认整份报告" })).toBeNull();
+        } else {
+          expect(screen.getByRole("button", { name: "确认整份报告" })).toHaveProperty(
+            "disabled",
+            true,
+          );
+        }
       }
     } finally {
       page.close();
@@ -357,7 +369,7 @@ it("从最近预览恢复，编辑与重新冻结期间禁确认，确认使用�
   try {
     await openDrawer();
     const summary = await screen.findByText(/原集 3/);
-    expect(summary.closest("details")?.open).toBe(false);
+    expect(screen.queryByRole("button", { name: "移除区间" })).toBeNull();
     fireEvent.click(summary);
     fireEvent.click(await screen.findByRole("button", { name: "移除区间" }));
     const confirm = () => screen.getByRole("button", { name: "确认整份报告" });
@@ -376,12 +388,10 @@ it("从最近预览恢复，编辑与重新冻结期间禁确认，确认使用�
       edits: [{ task_key: "task_1", subset_dir: "sub/data", source_episode: 3, delete_ranges: [] }],
     });
     finished = true;
-    await waitFor(
-      () => {
-        expect(confirm()).toHaveProperty("disabled", false);
-      },
-      { timeout: 5000 },
-    );
+    await page.cache.invalidateQueries({ queryKey: ["g2-job", "74"] });
+    await waitFor(() => {
+      expect(confirm()).toHaveProperty("disabled", false);
+    });
     fireEvent.click(confirm());
     await waitFor(() => {
       expect(page.requests.some((r) => r.url.endsWith("/confirm"))).toBe(true);
@@ -423,7 +433,7 @@ it("抽屉重开时从最新关联恢复确认、执行及逐任务入库结果"
       "/jobs/73",
     );
     expect(screen.getByText("区间编辑作业")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("button", { name: "确认整份报告" })).toBeNull();
   } finally {
     page.close();
   }
@@ -448,10 +458,11 @@ it("关闭抽屉时不请求工作流，重开已执行批次先显示复验，�
     const retry = await screen.findByRole("button", { name: "复验已有暂存并入库" });
     const view = screen.getByRole("button", { name: "查看冻结报告" });
     expect(retry.compareDocumentPosition(view) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("button", { name: "确认整份报告" })).toBeNull();
     expect(page.requests.filter((r) => r.url.endsWith("/previews/71"))).toHaveLength(0);
     fireEvent.click(view);
     expect(await screen.findByText("task_1 → 搬运")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "确认整份报告" })).toHaveProperty("disabled", true);
     expect(page.requests.filter((r) => r.url.endsWith("/previews/71"))).toHaveLength(1);
   } finally {
     page.close();
@@ -629,6 +640,146 @@ it("支持一键确认全部待入库和一键重试全部失败任务", async (
     await waitFor(() => {
       expect(recovered).toEqual([`${base}/tasks/81/recheck`, `${base}/tasks/82/retry`]);
     });
+  } finally {
+    page.close();
+  }
+});
+
+it("已执行批次未加载冻结报告且仅含终态与失败任务时停止轮询，已入库 dataset_id 可点击跳转", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let taskFetches = 0;
+  const page = mount("restore", (path) => {
+    if (path.endsWith("/g2-latest"))
+      return respond({
+        preview_id: "71",
+        confirmation_id: "72",
+        edit_id: null,
+        execution_id: "73",
+      });
+    if (path.endsWith("/executions/73/tasks")) {
+      taskFetches += 1;
+      return respond([
+        {
+          task_key: "阻断项",
+          status: "blocked",
+          checks: [],
+          diagnostics: [],
+          dataset_id: null,
+          ingest_preview_id: null,
+          recheck_job_id: null,
+          retry_job_id: null,
+        },
+        {
+          task_key: "失败项",
+          status: "failed",
+          checks: [],
+          diagnostics: [],
+          dataset_id: null,
+          ingest_preview_id: "78",
+          recheck_job_id: "78",
+          retry_job_id: "78",
+        },
+        {
+          task_key: "成功项",
+          status: "ingested",
+          checks: [],
+          diagnostics: [],
+          dataset_id: "dataset-g2-new",
+          ingest_preview_id: "79",
+          recheck_job_id: null,
+          retry_job_id: null,
+        },
+      ]);
+    }
+    return undefined;
+  });
+  try {
+    await openDrawer();
+    const datasetLink = await screen.findByRole("link", { name: "dataset-g2-new" });
+    expect(datasetLink.getAttribute("href")).toContain("dataset-g2-new");
+    // 等待主执行作业 #73 终态快照就绪后，后续推进时钟不应继续轮询结果接口。
+    await waitFor(() => {
+      expect(page.cache.getQueryData(["g2-job", "73"])).toBeTruthy();
+    });
+    const settledFetches = taskFetches;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(25_000);
+    });
+    expect(taskFetches).toBe(settledFetches);
+  } finally {
+    page.close();
+  }
+});
+
+it("G2 开启 auto_confirm 完成预览后自动回查 g2-latest 接管确认与执行进度，重跑新预览严格隔离", async () => {
+  let previewCount = 0;
+  const page = mount("ready", (path) => {
+    if (path.endsWith("/datasets/dataset-14/previews")) {
+      previewCount += 1;
+      const nextId = previewCount === 1 ? "71" : "95";
+      return respond({ ...job, job_id: nextId }, 201);
+    }
+    if (path.endsWith("/g2-latest")) {
+      if (previewCount === 0)
+        return respond({
+          preview_id: null,
+          edit_id: null,
+          confirmation_id: null,
+          execution_id: null,
+        });
+      if (previewCount === 1)
+        return respond({
+          preview_id: "71",
+          edit_id: null,
+          confirmation_id: "72",
+          execution_id: null,
+        });
+      // 模拟重跑新预览 #95 时，即使旧结果或空关联返回也不会把 #72/#73 串入 #95。
+      return respond({
+        preview_id: "71",
+        edit_id: "74",
+        confirmation_id: "72",
+        execution_id: "73",
+      });
+    }
+    if (path === "/api/jobs/95")
+      return respond({
+        ...job,
+        job_id: "95",
+        state: "completed",
+        summary: { outcome: "succeeded" },
+      });
+    if (path === `${base}/previews/95`)
+      return respond({ ...fixtureReport("ready"), preview_id: "95" });
+    return undefined;
+  });
+  try {
+    await openDrawer();
+    fireEvent.click(await screen.findByLabelText("去除深度"));
+    fireEvent.click(screen.getByLabelText("预览完成后自动确认并执行入库"));
+    const submit = screen.getByRole("button", { name: "生成整份预览" });
+    await waitFor(() => {
+      expect(submit).toHaveProperty("disabled", false);
+    });
+    fireEvent.click(submit);
+
+    expect(await screen.findByText("确认报告作业")).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "查看执行作业" })).toHaveProperty(
+      "pathname",
+      "/jobs/73",
+    );
+    expect(await screen.findByText("任务3：已入库")).toBeTruthy();
+
+    // 取消自动确认并重跑新预览 #95，验证旧预览 #71 的确认与执行状态彻底清空不串台。
+    fireEvent.click(screen.getByLabelText("预览完成后自动确认并执行入库"));
+    fireEvent.click(screen.getByRole("button", { name: "生成整份预览" }));
+    expect(await screen.findByRole("button", { name: "确认整份报告" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    expect(screen.queryByText("确认报告作业")).toBeNull();
+    expect(screen.queryByRole("link", { name: "查看执行作业" })).toBeNull();
+    expect(screen.queryByText("任务3：已入库")).toBeNull();
   } finally {
     page.close();
   }

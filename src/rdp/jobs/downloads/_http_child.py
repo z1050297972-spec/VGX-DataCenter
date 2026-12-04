@@ -1,13 +1,10 @@
-"""单次镜像请求子进程；凭据只从标准输入接收，不写日志或文件。"""
+"""单次镜像有界 HTTP 请求辅助；禁用代理与自动重定向，不写日志或文件。"""
 
-import base64
-import json
-import sys
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
-from typing import Any, cast, override
+from typing import Any, override
 
 from rdp.jobs.downloads.plan import HttpResponse
 
@@ -15,7 +12,7 @@ from rdp.jobs.downloads.plan import HttpResponse
 _READ_CHUNK_BYTES = 64 * 1024
 
 
-class _BodyTooLargeError(Exception):
+class BodyTooLargeError(Exception):
     """响应超过上限时停止读取。"""
 
 
@@ -30,7 +27,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _urllib_request(  # noqa: PLR0913 - 子进程协议复用五项旧参数；协议迁移后可合并配置。
+def urllib_request(
     method: str,
     url: str,
     headers: Mapping[str, str],
@@ -39,8 +36,8 @@ def _urllib_request(  # noqa: PLR0913 - 子进程协议复用五项旧参数；�
     *,
     first_byte_only: bool = False,
 ) -> HttpResponse:
-    """直接执行单次不跟随跳转的 urllib 请求（遵守系统代理环境变量）。"""
-    opener = urllib.request.build_opener(_NoRedirect())
+    """直接执行单次不走代理、不跟随跳转的 urllib 请求。"""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     # URL 已在 UrllibTransport.request 中限制 HTTPS/镜像主机；拒绝自动重定向。
     request = urllib.request.Request(url, headers=dict(headers), method=method)  # noqa: S310
     try:
@@ -60,7 +57,7 @@ def _urllib_request(  # noqa: PLR0913 - 子进程协议复用五项旧参数；�
             )
             size += len(chunk)
             if size > max_body_bytes:
-                raise _BodyTooLargeError
+                raise BodyTooLargeError
             if time.monotonic() >= deadline:
                 raise TimeoutError("镜像响应读取超过总时长")
             if not chunk:
@@ -80,31 +77,3 @@ def _urllib_request(  # noqa: PLR0913 - 子进程协议复用五项旧参数；�
             else:
                 headers_out[key] = value
         return HttpResponse(status=status, headers=headers_out, body=b"".join(chunks))
-
-
-def _main() -> None:
-    """子进程读取单个请求并输出不含可执行对象的 JSON。"""
-    try:
-        request = cast(dict[str, Any], json.loads(sys.stdin.buffer.read()))
-        result = _urllib_request(
-            request["method"],
-            request["url"],
-            request["headers"],
-            request["timeout_s"],
-            request["max_body_bytes"],
-            first_byte_only=request.get("first_byte_only", False),
-        )
-        data: dict[str, object] = {
-            "status": result.status,
-            "headers": dict(result.headers),
-            "body": base64.b64encode(result.body).decode("ascii"),
-        }
-    except _BodyTooLargeError:
-        data = {"error": "oversize"}
-    except Exception:
-        data = {"error": "connection"}
-    sys.stdout.buffer.write(json.dumps(data).encode("utf-8"))
-
-
-if __name__ == "__main__":
-    _main()

@@ -1,15 +1,199 @@
-// M1-09 预览展示：只投影保存的报告，不计算替换规则；宽内容在本地容器滚动。
-import type { ReactElement } from "react";
-import { useQuery } from "@tanstack/react-query";
+// M1-09 预览展示与一键生效跟踪：只投影保存的报告与作业状态，不在前端重算替换规则。
+import { useEffect, useRef, type ReactElement } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { Alert, Table, Typography } from "antd";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
-import { getJob, JOB_GC_TIME_MS, JOB_POLL_INTERVAL_MS, JOB_STALE_TIME_MS } from "../api/jobs";
+import {
+  getJob,
+  listJobs,
+  JOB_GC_TIME_MS,
+  JOB_POLL_INTERVAL_MS,
+  JOB_STALE_TIME_MS,
+  type Job,
+} from "../api/jobs";
 import { getNavigationPreview, type NavigationPreview } from "../api/dataOrigin";
 import { isJobTerminal, jobStatusLabel } from "../jobs/progress";
+import { useShowJobCard } from "../jobs/cardContext";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
 import { formatDateTime } from "../time";
 import "./writes.css";
+
+/** 一键自动生效（auto_apply: true）的轮询与完成回调输入。 */
+export interface AutoApplyTrackerOptions {
+  /** 预览请求返回的作业编号；未进入自动生效流程时传 undefined。 */
+  previewJobId: string | undefined;
+  /** 可选公共作业卡片标题；发现后继写作业时在页面展示进度卡片。 */
+  cardTitle?: string;
+  /** 自动写入成功完成后的单次回调（例如关闭弹窗或收起内联编辑）。 */
+  onSuccess?: () => void;
+}
+
+/** 一键自动生效的实时状态快照。 */
+export interface AutoApplyTracker {
+  /** 预览或后继写入是否仍在执行中。 */
+  running: boolean;
+  /** 预览作业快照。 */
+  previewJob: Job | undefined;
+  /** 后继 nav_write_apply 写作业快照（若已入队）。 */
+  writeJob: Job | undefined;
+  /** 轮询或查找过程中的请求错误。 */
+  error: unknown;
+}
+
+function jobSucceeded(job: Job | undefined): boolean {
+  return (
+    job?.state === "completed" &&
+    (job.summary?.outcome === "succeeded" || job.summary?.outcome === "succeeded_with_warnings")
+  );
+}
+
+/**
+ * 跟踪 auto_apply=true 导航预览及其原子后继写作业，完成后自动刷新 datasets 缓存。
+ */
+export function useAutoApplyTracker(options: AutoApplyTrackerOptions): AutoApplyTracker {
+  const { previewJobId, cardTitle, onSuccess } = options;
+  const client = useAccountClient();
+  const account = useCurrentAccount();
+  const cache = useQueryClient();
+  const showCard = useShowJobCard();
+  const queryBase = {
+    retry: false,
+    staleTime: JOB_STALE_TIME_MS,
+    gcTime: JOB_GC_TIME_MS,
+    refetchOnWindowFocus: false,
+  } as const;
+  const previewJob = useQuery({
+    ...queryBase,
+    queryKey: ["navigation-auto-apply", account.data?.account_id, "preview", previewJobId],
+    queryFn: ({ signal }) =>
+      getJob({ client, payload: undefined, jobId: previewJobId ?? "", signal }),
+    enabled: Boolean(previewJobId),
+    refetchInterval: (query) =>
+      query.state.data && isJobTerminal(query.state.data) ? false : JOB_POLL_INTERVAL_MS,
+  });
+  const previewSucceeded = jobSucceeded(previewJob.data);
+  const followupLookup = useQuery({
+    ...queryBase,
+    queryKey: ["navigation-auto-apply", account.data?.account_id, "followup", previewJobId],
+    queryFn: async ({ signal }) => {
+      const page = await listJobs({
+        client,
+        payload: { type_name: "nav_write_apply", limit: 50 },
+        signal,
+      });
+      return (
+        page.items.find(
+          (item) =>
+            item.type_name === "nav_write_apply" &&
+            String(item.parameters.preview_job_id) === previewJobId,
+        ) ?? null
+      );
+    },
+    enabled: Boolean(previewJobId) && previewSucceeded,
+  });
+  const followupId = followupLookup.data?.job_id;
+  // 复用全局 ["jobs", "detail", followupId] 查询键，消除与悬浮 JobCard 的并发双倍轮询。
+  const writeDetail = useQuery({
+    ...queryBase,
+    queryKey: ["jobs", "detail", followupId],
+    queryFn: ({ signal }) =>
+      getJob({ client, payload: undefined, jobId: followupId ?? "", signal }),
+    enabled: Boolean(previewJobId) && Boolean(followupId),
+    refetchInterval: (query) =>
+      query.state.data && isJobTerminal(query.state.data) ? false : JOB_POLL_INTERVAL_MS,
+    refetchOnWindowFocus: (query) => !query.state.data || !isJobTerminal(query.state.data),
+  });
+
+  const shownCardRef = useRef<string | undefined>(undefined);
+  const followupJob = followupLookup.data;
+  useEffect(() => {
+    if (!cardTitle || !followupJob || shownCardRef.current === followupJob.job_id) return;
+    shownCardRef.current = followupJob.job_id;
+    showCard(followupJob, cardTitle);
+  }, [cardTitle, followupJob, showCard]);
+
+  const status = resolveAutoApplyStatus(
+    previewJobId,
+    previewJob.data,
+    followupLookup.isSuccess,
+    followupLookup.data,
+    writeDetail.data,
+    previewJob.error ?? followupLookup.error ?? writeDetail.error,
+  );
+  const completedRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!previewJobId || !status.done || completedRef.current === previewJobId) return;
+    completedRef.current = previewJobId;
+    void cache.invalidateQueries({ queryKey: ["datasets"] });
+    void cache.invalidateQueries({ queryKey: ["jobs"] });
+    if (status.succeeded) onSuccess?.();
+  }, [previewJobId, status.done, status.succeeded, cache, onSuccess]);
+
+  return {
+    running: status.running,
+    previewJob: previewJob.data,
+    writeJob: writeDetail.data ?? followupLookup.data ?? undefined,
+    error: status.error,
+  };
+}
+
+function resolveAutoApplyStatus(
+  previewJobId: string | undefined,
+  previewJob: Job | undefined,
+  lookupDone: boolean,
+  followupJob: Job | null | undefined,
+  writeJob: Job | undefined,
+  error: unknown,
+): { running: boolean; done: boolean; succeeded: boolean; error: unknown } {
+  if (!previewJobId) return { running: false, done: false, succeeded: false, error: undefined };
+  if (error) return { running: false, done: true, succeeded: false, error };
+  if (!previewJob || !isJobTerminal(previewJob))
+    return { running: true, done: false, succeeded: false, error: undefined };
+  if (!jobSucceeded(previewJob))
+    return { running: false, done: true, succeeded: false, error: undefined };
+  if (!lookupDone) return { running: true, done: false, succeeded: false, error: undefined };
+  // 后端 _followups 在所有 auto_apply=true 预览成功同事务无条件入队 nav_write_apply；查不到说明漏扫或异常，不能谎报成功。
+  if (followupJob === null)
+    return { running: false, done: true, succeeded: false, error: undefined };
+  if (!writeJob || !isJobTerminal(writeJob))
+    return { running: true, done: false, succeeded: false, error: undefined };
+  return { running: false, done: true, succeeded: jobSucceeded(writeJob), error: undefined };
+}
+
+/**
+ * 渲染一键自动生效的进度提示与失败诊断。
+ */
+export function AutoApplyStatus({ tracker }: { tracker: AutoApplyTracker }): ReactElement | null {
+  if (tracker.error) return <DiagnosticCard failure={toFailureView(tracker.error)} />;
+  if (tracker.running) {
+    const activeJob = tracker.writeJob ?? tracker.previewJob;
+    const suffix = activeJob ? `（${jobStatusLabel(activeJob)}）` : "";
+    return <Alert type="info" showIcon title={`已提交修改，正在自动写入生效${suffix}`} />;
+  }
+  if (tracker.writeJob && isJobTerminal(tracker.writeJob) && !jobSucceeded(tracker.writeJob)) {
+    return <JobDiagnosticCard job={tracker.writeJob} />;
+  }
+  if (
+    tracker.previewJob &&
+    isJobTerminal(tracker.previewJob) &&
+    !jobSucceeded(tracker.previewJob)
+  ) {
+    return <JobDiagnosticCard job={tracker.previewJob} />;
+  }
+  if (tracker.previewJob && jobSucceeded(tracker.previewJob) && !tracker.writeJob) {
+    return (
+      <Alert
+        type="error"
+        showIcon
+        title="预览已完成，但未找到自动派发的导航写入作业，请前往作业列表核查或手动确认写入"
+        action={<Link to="/jobs">前往作业列表</Link>}
+      />
+    );
+  }
+  return null;
+}
 
 /**
  * 查询 worker 预览作业及其成功报告。

@@ -7,11 +7,11 @@ from pydantic import Field
 from rdp.accounts.types import Role
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError
+from rdp.jobs._staged_ingest import check_root, staging_guard
 from rdp.jobs.conversion import _ingest_read
+from rdp.jobs.conversion.cleanup import remove_staging_dirs
 from rdp.jobs.conversion.ingest_models import DELETE_TYPE
 from rdp.jobs.conversion.staging import item
-from rdp.jobs.downloads._ingest_access import check_root
-from rdp.jobs.downloads.coordination import download_guard
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.models import JobRow
 from rdp.jobs.navwrite.create_models import CreationValue
@@ -36,7 +36,7 @@ def _delete(deps: NavWriteDependencies | None, context: ExecutionContext) -> Non
     ):
         raise DefectError()
     identifier = context.parameters.conversion_job_id
-    with download_guard(deps.paths.root, context):
+    with staging_guard(deps.paths.root, context):
         value = _ingest_read.conversion(deps, identifier)
         with session_scope(deps.rescan.engine, read_only=True) as session:
             row = session.get(JobRow, identifier)
@@ -46,9 +46,7 @@ def _delete(deps: NavWriteDependencies | None, context: ExecutionContext) -> Non
         if state.status == "已入库" or state.in_use:
             raise nav_input_error("CONVERSION_DELETE", "仅可删除未入库且未被作业使用的转换暂存")
         check_root(value.root, deps.rescan.storage, context.reporter.check_cancelled)
-        from rdp.jobs.conversion import _cleanup_child
-
-        _cleanup_child._remove(value.root.path, [str(identifier)])  # pyright: ignore[reportPrivateUsage]  # 理由：进程内直接复用受限删除实现，不再派生子进程。
+        remove_staging_dirs(value.root.path, (identifier,))
         context.reporter.report(
             JobProgress(
                 stage_index=1,

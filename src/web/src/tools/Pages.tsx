@@ -1,7 +1,5 @@
 // 工具库只读页面（M4-01、M4.5-10）：展示登记事实和 README，不执行工具或修改登记。
-import { useState, type ReactElement } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { lazy, Suspense, useState, type ReactElement } from "react";
 import {
   Breadcrumb,
   Button,
@@ -24,6 +22,8 @@ import { DiagnosticCard, DiagnosticEntries } from "../DiagnosticCard";
 import { useTool, useTools, useToolReadme } from "./queries";
 import type { LeRobotEnvironment } from "../api/tools";
 import "./tools.css";
+
+const LazyToolReadmeMarkdown = lazy(() => import("./_ToolReadmeMarkdown"));
 
 /**
  * 显示工具清单、可用状态及可打开的登记详情。
@@ -163,32 +163,15 @@ function ToolReadmeContent({ name }: { name: string }): ReactElement {
       </Spin>
     );
   return (
-    <Typography className="tools-readme">
-      <ReactMarkdown
-        skipHtml
-        remarkPlugins={[remarkGfm]}
-        components={{
-          h1: ({ children }) => <Typography.Title level={1}>{children}</Typography.Title>,
-          h2: ({ children }) => <Typography.Title level={2}>{children}</Typography.Title>,
-          h3: ({ children }) => <Typography.Title level={3}>{children}</Typography.Title>,
-          h4: ({ children }) => <Typography.Title level={4}>{children}</Typography.Title>,
-          h5: ({ children }) => <Typography.Title level={5}>{children}</Typography.Title>,
-          a: ({ href, children }) => (
-            <Typography.Link href={href} target="_blank" rel="noreferrer">
-              {children}
-            </Typography.Link>
-          ),
-          table: ({ children }) => (
-            <Flex className="tools-readme-table-scroll">
-              <table className="tools-readme-table">{children}</table>
-            </Flex>
-          ),
-          pre: ({ children }) => <pre className="tools-readme-code">{children}</pre>,
-        }}
-      >
-        {query.data.content}
-      </ReactMarkdown>
-    </Typography>
+    <Suspense
+      fallback={
+        <Spin description="正在读取工具说明">
+          <div className="tools-loading" />
+        </Spin>
+      }
+    >
+      <LazyToolReadmeMarkdown content={query.data.content} />
+    </Suspense>
   );
 }
 

@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.errors import JobInputError, JobNotFoundError
 from rdp.jobs.models import JobRow
 from rdp.jobs.outcome import JobOutcome
-from rdp.jobs.records import find_job
+from rdp.jobs.records import find_job, find_jobs
 from rdp.jobs.types import JobRecord, JobState
 
 PREVIEW = _execution.PREVIEW
@@ -31,6 +32,9 @@ CONFIRM = "agibot_g2_confirm"
 EXECUTE = _execution.EXECUTE
 TASK = "agibot_g2_task"
 PROTOCOL = _execution.PROTOCOL
+_SHEET_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_SHEET_ENTRY = TypeAdapter(tuple[str, str])
+_SHEET_MAP = TypeAdapter(dict[str, tuple[str, str]])
 
 
 missing = _execution.missing
@@ -139,21 +143,8 @@ def validate(session: Session, preview_id: int, digest: str) -> None:
     )
 
 
-def sheet(item: CleaningPreviewRow, digest: str, identifier: str) -> bytes:
-    """只从库中复制内容，先检查成员再复算实际字节摘要。"""
-    view = report(item)
-    if view.digest != digest or not any(
-        i.sheet_id == identifier
-        for t in view.tasks
-        for s in t.subsets
-        for e in s.episodes
-        for i in e.intervals
-    ):
-        raise missing()
-    images = TypeAdapter(dict[str, tuple[str, str]]).validate_python(item.report["images"])
-    if identifier not in images:
-        raise missing()
-    expected, stored = images[identifier]
+def _decode_sheet_bytes(expected: str, stored: str) -> bytes:
+    """读取已落盘或内联 base64 的拼图 PNG 字节，并核验 SHA-256 摘要。"""
     if stored.startswith("file:"):
         disk_path = Path(stored.removeprefix("file:"))
         if not disk_path.is_file():
@@ -168,6 +159,68 @@ def sheet(item: CleaningPreviewRow, digest: str, identifier: str) -> bytes:
     return out
 
 
+def read_sheet(session: Session, preview_id: int, digest: str, identifier: str) -> bytes:
+    """通过主键与 json_extract 定向提取目标拼图映射，避免每次 PNG 请求将数十 MB 报告全量载入内存重校验。"""
+    if _SHEET_ID_RE.fullmatch(identifier) is None:
+        raise missing()
+    extracted = session.scalar(
+        select(
+            func.json_extract(
+                CleaningPreviewRow.report,
+                "$.protocol",
+                "$.projection.digest",
+                f'$.images."{identifier}"',
+            )
+        )
+        .join(JobRow, JobRow.job_id == CleaningPreviewRow.job_id)
+        .where(
+            CleaningPreviewRow.job_id == preview_id,
+            JobRow.type_name == PREVIEW,
+        )
+    )
+    if extracted is None:
+        raise missing()
+    protocol, current_digest, raw_entry = json.loads(extracted)
+    if protocol != PROTOCOL or current_digest != digest or raw_entry is None:
+        raise missing()
+    try:
+        expected, stored = _SHEET_ENTRY.validate_python(raw_entry)
+    except ValueError:
+        raise missing() from None
+    return _decode_sheet_bytes(expected, stored)
+
+
+def sheet(item: CleaningPreviewRow, digest: str, identifier: str) -> bytes:
+    """只从库中复制内容，先检查成员再复算实际字节摘要。"""
+    view = report(item)
+    if view.digest != digest or not any(
+        i.sheet_id == identifier
+        for t in view.tasks
+        for s in t.subsets
+        for e in s.episodes
+        for i in e.intervals
+    ):
+        raise missing()
+    images = _SHEET_MAP.validate_python(item.report["images"])
+    if identifier not in images:
+        raise missing()
+    expected, stored = images[identifier]
+    return _decode_sheet_bytes(expected, stored)
+
+
+def _needs_apply_lookup(state: _execution.ExecutionState, check: JobRecord) -> bool:
+    """判断已完成但尚未落盘数据集的任务是否还需查询后继入库作业。"""
+    if check.ended_at is None or isinstance(state.datasets.get(str(check.job_id)), str):
+        return False
+    return not (
+        retryable(check)
+        or not check.progress
+        or not check.progress.ingest_check
+        or check.progress.ingest_check.report.result == "不通过"
+        or (check.summary and check.summary.aborted)
+    )
+
+
 def results(session: Session, job_id: int) -> tuple[TaskResult, ...]:
     """只读取真正获得授权的执行编号；即使载荷相同也不借出其他任务结果。"""
     job = find_job(session, job_id)
@@ -176,11 +229,42 @@ def results(session: Session, job_id: int) -> tuple[TaskResult, ...]:
     state = _execution.read(session, int(str(job.parameters["preview_id"])), job_id)
     tasks: list[TaskResult] = []
     ids = state.children or {}
+    target_ids = tuple(
+        ids[task.task_key] for task in state.tasks if task.executable and task.task_key in ids
+    )
+    checks = find_jobs(session, target_ids)
+    need_apply_ids = {
+        identifier for identifier in target_ids if _needs_apply_lookup(state, checks[identifier])
+    }
+    latest_applies: dict[int, JobRow] = {}
+    if need_apply_ids:
+        for apply_row in session.scalars(
+            select(JobRow)
+            .where(
+                JobRow.type_name == APPLY_TYPE,
+                JobRow.parameters["preview_job_id"].as_integer().in_(need_apply_ids),
+            )
+            .order_by(JobRow.job_id.desc())
+        ):
+            raw_pid = apply_row.parameters.get("preview_job_id")
+            if isinstance(raw_pid, (int, str)) and not isinstance(raw_pid, bool):
+                try:
+                    pid = int(raw_pid)
+                except ValueError:
+                    continue
+                if pid in need_apply_ids and pid not in latest_applies:
+                    latest_applies[pid] = apply_row
     for task in state.tasks:
         if not task.executable:
             tasks.append(blocked(task))
         elif task.task_key in ids:
-            result = _result(session, state, task, ids[task.task_key])
+            identifier = ids[task.task_key]
+            result = _result(
+                state,
+                task,
+                checks[identifier],
+                latest_applies.get(identifier),
+            )
             if result:
                 tasks.append(result)
     return tuple(tasks)
@@ -227,10 +311,13 @@ def retryable(job: JobRecord) -> bool:
 
 
 def _result(
-    session: Session, state: _execution.ExecutionState, t: _execution.TaskSummary, identifier: int
+    state: _execution.ExecutionState,
+    t: _execution.TaskSummary,
+    check: JobRecord,
+    apply: JobRow | None,
 ) -> TaskResult | None:
     """从检查和写入的真实终态读取；排队中的自动入库不报成功。"""
-    check = find_job(session, identifier)
+    identifier = check.job_id
     base = TaskResult(
         task_key=t.task_key,
         status="failed",
@@ -260,14 +347,6 @@ def _result(
                 or (diagnostic("任务检查失败"),),
             }
         )
-    apply = session.scalars(
-        select(JobRow)
-        .where(
-            JobRow.type_name == APPLY_TYPE,
-            JobRow.parameters["preview_job_id"].as_integer() == identifier,
-        )
-        .order_by(JobRow.job_id.desc())
-    ).first()
     if apply is not None and apply.ended_at is not None:
         return base.model_copy(
             update={"diagnostics": (diagnostic("入库写入失败，请查看作业记录"),)}

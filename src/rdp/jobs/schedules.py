@@ -8,7 +8,6 @@ import struct
 from copy import deepcopy
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from typing import cast
 from zoneinfo import ZoneInfo
 
 from rdp.infra.actors import is_display_name
@@ -60,11 +59,7 @@ class ScheduleRegistry:
         Time Semantics:
             启动前完成验证；local_time 无 tzinfo，时区来自入口显式注入的本机 ZoneInfo。
         """
-        if (
-            type(definitions) is not tuple
-            or len(definitions) > SCHEDULE_LIMIT
-            or not isinstance(cast(object, jobs), JobRegistry)
-        ):
+        if type(definitions) is not tuple or len(definitions) > SCHEDULE_LIMIT:
             raise DefectError()
         seen: set[str] = set()
         for definition in definitions:
@@ -166,7 +161,7 @@ def local_timezone(localtime_path: Path) -> ZoneInfo:
     Time Semantics:
         启动时读一次；修改机器时区后重启入口，遵循 brief/0013 的 /etc/localtime 事实。
     """
-    if not isinstance(cast(object, localtime_path), Path) or not localtime_path.is_absolute():
+    if not localtime_path.is_absolute():
         raise DefectError()
     try:
         with localtime_path.open("rb") as stream:
@@ -218,7 +213,6 @@ def daily_deadline(local_date: date, local_time: time, zone: ZoneInfo) -> dateti
         or local_time.tzinfo is not None
         or local_time.second
         or local_time.microsecond
-        or not isinstance(cast(object, zone), ZoneInfo)
     ):
         raise DefectError()
     try:
@@ -267,11 +261,7 @@ def schedule_due(
     if type(startup) is not bool:
         raise DefectError()
     if previous is not None:
-        if (
-            not isinstance(cast(object, previous), ScheduleSubmission)
-            or previous.schedule_name != definition.name
-            or type(previous.local_date) is not date
-        ):
+        if previous.schedule_name != definition.name or type(previous.local_date) is not date:
             raise DefectError()
         _storage.identifier(previous.job_id, internal=True)
         submitted = _storage.moment(previous.submitted_at)
@@ -329,14 +319,9 @@ def next_run_at(
 
 def _validate_schedule(definition: ScheduledJob, jobs: JobRegistry) -> None:
     """登记是代码配置，参数拒绝统一归程序缺陷；复用提交的模型/容量校验，不回显秘密。"""
-    if not isinstance(cast(object, definition), ScheduledJob) or not is_display_name(
-        definition.name
-    ):
+    if not is_display_name(definition.name):
         raise DefectError()
-    if (
-        not isinstance(cast(object, definition.description), str)
-        or not definition.description.strip()
-    ):
+    if not definition.description.strip():
         raise DefectError()
     moment = definition.local_time
     if type(moment) is not time or moment.tzinfo is not None or moment.second or moment.microsecond:
@@ -354,11 +339,7 @@ def _validate_schedule(definition: ScheduledJob, jobs: JobRegistry) -> None:
 
 def _local_day(definition: ScheduledJob, now: datetime, zone: ZoneInfo) -> tuple[datetime, date]:
     """只转换显式时刻，日历溢出及错误依赖都属于平台缺陷。"""
-    if (
-        not isinstance(cast(object, definition), ScheduledJob)
-        or not is_display_name(definition.name)
-        or not isinstance(cast(object, zone), ZoneInfo)
-    ):
+    if not is_display_name(definition.name):
         raise DefectError()
     current = _storage.moment(now)
     try:

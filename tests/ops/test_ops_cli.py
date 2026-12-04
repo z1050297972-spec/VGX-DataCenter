@@ -49,7 +49,8 @@ def test_invalid_arguments() -> None:
         ["reset-password"],
         ["web", "--no-st"],
         ["web", "--password", "hidden"],
-        ["status"],
+        ["worker", "--api-only"],
+        ["status", "--unexpected"],
         ["status", "--active-jobs", "--worker-stopped"],
     ):
         console = _console()
@@ -58,6 +59,8 @@ def test_invalid_arguments() -> None:
         assert caught.value.code == 2
         assert cast(io.StringIO, console.stderr).getvalue()
     assert parse_command(["worker", "--no-stderr"], console=_console()) == Command("worker", True)
+    assert parse_command(["web", "--api-only"], console=_console()) == Command("web", api_only=True)
+    assert parse_command(["status"], console=_console()) == Command("status", status_check=None)
     assert (
         parse_command(["create-admin", "admin", "管理员"], console=_console()).display_name
         == "管理员"
@@ -203,7 +206,7 @@ def test_migrate_dispatch(tmp_path: Path) -> None:
     assert run_maintenance(Command("migrate"), inputs=inputs, console=console) == 0
     paths = state_paths(load_config(environ=inputs.environ, home=inputs.home).config, ())
     check_database_version(paths.database)
-    assert "0022_cleaning_previews" in cast(io.StringIO, console.stdout).getvalue()
+    assert "0023_query_indexes" in cast(io.StringIO, console.stdout).getvalue()
 
 
 def test_accounts_require_current_database(tmp_path: Path) -> None:
@@ -485,7 +488,14 @@ def test_boundary_error_once(tmp_path: Path) -> None:
 
 
 def test_web_adapter(tmp_path: Path) -> None:
-    """包入口把同一资源传给Web生命周期，运行器返回后释放引擎。"""
+    """包入口把同一资源传给Web生命周期，运行器返回后释放引擎；--api-only 支持无前端构建产物启动。"""
+    import shutil
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from httpx import Client
+
+    from rdp.api.production import UvicornRunner
     from rdp.ops.runtime import prepare_service
 
     inputs = runtime_inputs(tmp_path)
@@ -493,6 +503,131 @@ def test_web_adapter(tmp_path: Path) -> None:
     runner = Mock()
     assert entry.run_web(runtime, inputs=inputs, runner=runner) == 0
     assert runner.call_args.args[0].state.database_engine is runtime.engine
+
+    # 删除前端构建产物后，默认模式失败退出 1，而 --api-only 模式正常装配纯 API 应用并返回 0。
+    shutil.rmtree(inputs.layout.web_dist)
+    runtime_missing_dist = prepare_service("web", no_stderr=True, inputs=inputs)
+    assert entry.run_web(runtime_missing_dist, inputs=inputs, runner=Mock()) == 1
+
+    observed: list[int] = []
+
+    def check_api_only(app: FastAPI, **_options: object) -> None:
+        with TestClient(app) as client:
+            observed.append(cast(Client, client).get("/api/health").status_code)
+            observed.append(cast(Client, client).get("/").status_code)
+
+    assert (
+        run_cli(
+            ["web", "--api-only", "--no-stderr"],
+            inputs=inputs,
+            console=_console(),
+            web=lambda svc, *, api_only=False: entry.run_web(
+                svc,
+                inputs=inputs,
+                runner=cast(UvicornRunner, check_api_only),
+                api_only=api_only,
+            ),
+            signals=lambda _: nullcontext(),
+        )
+        == 0
+    )
+    assert observed == [200, 404]
+
+
+def test_status_human_readable_summary(tmp_path: Path) -> None:
+    """验证契约：无参 rdp status 只读输出版本、配置、迁移、端口、心跳、活跃作业、日志路径与最近3条报错，返回0。"""
+    import socket
+    from datetime import timedelta
+
+    from rdp.infra.config import load_config
+    from rdp.infra.db.connection import create_database_engine, session_scope
+    from rdp.infra.db.models import ErrorReportRow
+    from rdp.infra.state import state_paths
+    from rdp.jobs.records import save_heartbeat
+    from rdp.jobs.types import JobState, WorkerHeartbeat
+    from tests.jobs.jobs_storage_support import job_row
+    from tests.ops.ops_support import NOW
+
+    # 未初始化环境：不建目录或数据库，输出可读摘要并返回 0。
+    uninitialized = runtime_inputs(tmp_path / "empty", migrated=False)
+    empty_console = _console()
+    assert (
+        run_cli(
+            ["status"],
+            inputs=uninitialized,
+            console=empty_console,
+            web=Mock(),
+            signals=lambda _: nullcontext(),
+        )
+        == 0
+    )
+    empty_out = cast(io.StringIO, empty_console.stdout).getvalue()
+    assert "平台版本：0.1.0 (aaaaaaa)" in empty_out
+    assert "未创建" in empty_out
+    assert "最近报错：无" in empty_out
+    assert not (uninitialized.home / "state").exists()
+
+    # 已迁移环境：写入在线心跳、2 个活跃作业、4 条报错记录，并监听配置端口。
+    ready = runtime_inputs(tmp_path / "ready", migrated=True)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        listener.listen()
+        cfg_file = tmp_path / "ready/config.toml"
+        cfg_file.write_text(cfg_file.read_text() + f'[web]\nhost = "127.0.0.1"\nport = {port}\n')
+        paths = state_paths(load_config(environ=ready.environ, home=ready.home).config, ())
+        engine = create_database_engine(paths.database)
+        try:
+            with session_scope(engine) as session:
+                save_heartbeat(
+                    session,
+                    WorkerHeartbeat(
+                        "123e4567e89b42d3a456426614174000",
+                        4321,
+                        NOW - timedelta(seconds=10),
+                        NOW,
+                    ),
+                )
+                session.add(job_row(JobState.RUNNING, job_id=11))
+                session.add(job_row(JobState.CANCELLING, job_id=12))
+                session.add(job_row(JobState.COMPLETED, job_id=13))
+                for idx in range(1, 5):
+                    session.add(
+                        ErrorReportRow(
+                            error_id=f"123e4567e89b42d3a45642661417400{idx}",
+                            occurred_at=NOW + timedelta(seconds=idx),
+                            category="defect",
+                            summary=f"错误摘要-{idx}",
+                            report=f"traceback-{idx}",
+                            source_kind="request",
+                        )
+                    )
+        finally:
+            engine.dispose()
+
+        ready_console = _console()
+        assert (
+            run_cli(
+                ["status"],
+                inputs=ready,
+                console=ready_console,
+                web=Mock(),
+                signals=lambda _: nullcontext(),
+            )
+            == 0
+        )
+        out = cast(io.StringIO, ready_console.stdout).getvalue()
+        assert "平台版本：0.1.0 (aaaaaaa)" in out
+        assert str(cfg_file) in out
+        assert "0023_query_indexes" in out and "已最新" in out
+        assert f"127.0.0.1:{port}（可达" in out
+        assert "在线" in out and "PID 4321" in out
+        assert "活跃作业数：2" in out
+        assert str(paths.logs) in out
+        # 只保留最近 3 条（4, 3, 2），最早的第 1 条不展示
+        for idx in (4, 3, 2):
+            assert f"123e4567e89b42d3a45642661417400{idx}" in out
+        assert "123e4567e89b42d3a456426614174001" not in out
 
 
 def test_command_help_descriptions() -> None:

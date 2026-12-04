@@ -1,9 +1,8 @@
 // 转换提交边界（M4.5-04）：只能从清洗报告转换，禁止绕过预览直接提交工具。
 import type { AccountCall } from "./accounts";
 import type { components, operations } from "./schema";
-import { boundedRequest } from "./_request";
+import { requestData } from "./_request";
 import { JOB_REQUEST_TIMEOUT_MS, type Job } from "./jobs";
-import { toFailureView } from "./problems";
 
 /** 从报告转换的请求体，字段与可选性均以 OpenAPI 为准。 */
 export type CleaningConversionInput = components["schemas"]["ConversionOptions"];
@@ -29,13 +28,11 @@ export interface CleaningConversionSubmission {
 export function convertFromCleaningPreview(
   input: AccountCall<CleaningConversionSubmission>,
 ): Promise<Job> {
-  return boundedRequest(input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await input.client.POST("/api/cleaning-previews/{job_id}/convert", {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/cleaning-previews/{job_id}/convert", {
       params: { path: { job_id: input.payload.jobId } },
       body: input.payload.parameters,
       signal,
-    });
-    if (!response.data) throw new Error("请求失败", { cause: toFailureView(null) });
-    return response.data;
-  });
+    }),
+  );
 }

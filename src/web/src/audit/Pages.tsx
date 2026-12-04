@@ -4,6 +4,7 @@ import "./audit.css";
 import { useRef, useState, type ReactElement } from "react";
 import {
   Alert,
+  AutoComplete,
   Breadcrumb,
   Button,
   Card,
@@ -11,6 +12,7 @@ import {
   Flex,
   Form,
   Input,
+  Popover,
   Row,
   Select,
   Table,
@@ -22,7 +24,13 @@ import type { OperationLogPage, LoginLogPage, OperationSearch, LoginSearch } fro
 import { AUDIT_MIN_RETENTION_DAYS, AUDIT_MAX_RETENTION_DAYS, AUDIT_PAGE_LIMIT } from "../api/audit";
 import { toFailureView } from "../api/problems";
 import { DiagnosticCard } from "../DiagnosticCard";
-import { useOperationLogs, useLoginLogs, useAuditRetention, useSetAuditRetention } from "./queries";
+import {
+  useAuditAccountOptions,
+  useOperationLogs,
+  useLoginLogs,
+  useAuditRetention,
+  useSetAuditRetention,
+} from "./queries";
 import {
   OPERATION_LABELS,
   OPERATION_RESULTS,
@@ -62,6 +70,14 @@ export function OperationLogsPage(): ReactElement {
 function OperationContent({ search }: { search: OperationSearch }): ReactElement {
   const logs = useOperationLogs(search);
   const navigate = operationRoute.useNavigate();
+  const filterKey = JSON.stringify({ ...search, cursor: undefined });
+  const [pageHistory, setPageHistory] = useState<{
+    filterKey: string;
+    stack: (string | undefined)[];
+  }>({ filterKey, stack: [] });
+  const currentCursor = search.cursor ?? undefined;
+  const cursorStack =
+    currentCursor === undefined || pageHistory.filterKey !== filterKey ? [] : pageHistory.stack;
   return (
     <section className="audit-page">
       <header className="app-page-header">
@@ -74,11 +90,16 @@ function OperationContent({ search }: { search: OperationSearch }): ReactElement
       {logs.isError && <DiagnosticCard failure={toFailureView(logs.error)} />}
       <Card className="audit-content">
         <Filters
-          key={JSON.stringify(search)}
+          key={filterKey}
           search={search}
           operation
           onApply={(raw) => {
-            void navigate({ search: validateOperationSearch(raw) });
+            const next = validateOperationSearch(raw);
+            setPageHistory({
+              filterKey: JSON.stringify({ ...next, cursor: undefined }),
+              stack: [],
+            });
+            void navigate({ search: next });
           }}
         />
         {!logs.isError && (
@@ -92,19 +113,43 @@ function OperationContent({ search }: { search: OperationSearch }): ReactElement
             locale={{ emptyText: "暂无日志" }}
           />
         )}
-        <Flex justify="end">
-          {!logs.isError && logs.data?.next_cursor && (
-            <Button
-              onClick={() => {
-                void navigate({
-                  search: { ...search, cursor: logs.data.next_cursor ?? undefined },
-                });
-              }}
-            >
-              下一页
-            </Button>
-          )}
-        </Flex>
+        {!logs.isError && (currentCursor !== undefined || Boolean(logs.data?.next_cursor)) && (
+          <Flex className="audit-pagination" justify="end" gap="small">
+            {currentCursor !== undefined && (
+              <Button
+                onClick={() => {
+                  setPageHistory({ filterKey, stack: [] });
+                  void navigate({ search: { ...search, cursor: undefined } });
+                }}
+              >
+                回到首页
+              </Button>
+            )}
+            {cursorStack.length > 0 && (
+              <Button
+                onClick={() => {
+                  const previousCursor = cursorStack[cursorStack.length - 1];
+                  setPageHistory({ filterKey, stack: cursorStack.slice(0, -1) });
+                  void navigate({ search: { ...search, cursor: previousCursor } });
+                }}
+              >
+                上一页
+              </Button>
+            )}
+            {logs.data?.next_cursor && (
+              <Button
+                onClick={() => {
+                  setPageHistory({ filterKey, stack: [...cursorStack, currentCursor] });
+                  void navigate({
+                    search: { ...search, cursor: logs.data.next_cursor ?? undefined },
+                  });
+                }}
+              >
+                下一页
+              </Button>
+            )}
+          </Flex>
+        )}
       </Card>
     </section>
   );
@@ -136,6 +181,14 @@ export function LoginLogsPage(): ReactElement {
 function LoginContent({ search }: { search: LoginSearch }): ReactElement {
   const logs = useLoginLogs(search);
   const navigate = loginRoute.useNavigate();
+  const filterKey = JSON.stringify({ ...search, cursor: undefined });
+  const [pageHistory, setPageHistory] = useState<{
+    filterKey: string;
+    stack: (string | undefined)[];
+  }>({ filterKey, stack: [] });
+  const currentCursor = search.cursor ?? undefined;
+  const cursorStack =
+    currentCursor === undefined || pageHistory.filterKey !== filterKey ? [] : pageHistory.stack;
   return (
     <section className="audit-page">
       <header className="app-page-header">
@@ -147,11 +200,16 @@ function LoginContent({ search }: { search: LoginSearch }): ReactElement {
       {logs.isError && <DiagnosticCard failure={toFailureView(logs.error)} />}
       <Card className="audit-content">
         <Filters
-          key={JSON.stringify(search)}
+          key={filterKey}
           search={search}
           operation={false}
           onApply={(raw) => {
-            void navigate({ search: validateLoginSearch(raw) });
+            const next = validateLoginSearch(raw);
+            setPageHistory({
+              filterKey: JSON.stringify({ ...next, cursor: undefined }),
+              stack: [],
+            });
+            void navigate({ search: next });
           }}
         />
         {!logs.isError && (
@@ -165,19 +223,43 @@ function LoginContent({ search }: { search: LoginSearch }): ReactElement {
             locale={{ emptyText: "暂无日志" }}
           />
         )}
-        <Flex justify="end">
-          {!logs.isError && logs.data?.next_cursor && (
-            <Button
-              onClick={() => {
-                void navigate({
-                  search: { ...search, cursor: logs.data.next_cursor ?? undefined },
-                });
-              }}
-            >
-              下一页
-            </Button>
-          )}
-        </Flex>
+        {!logs.isError && (currentCursor !== undefined || Boolean(logs.data?.next_cursor)) && (
+          <Flex className="audit-pagination" justify="end" gap="small">
+            {currentCursor !== undefined && (
+              <Button
+                onClick={() => {
+                  setPageHistory({ filterKey, stack: [] });
+                  void navigate({ search: { ...search, cursor: undefined } });
+                }}
+              >
+                回到首页
+              </Button>
+            )}
+            {cursorStack.length > 0 && (
+              <Button
+                onClick={() => {
+                  const previousCursor = cursorStack[cursorStack.length - 1];
+                  setPageHistory({ filterKey, stack: cursorStack.slice(0, -1) });
+                  void navigate({ search: { ...search, cursor: previousCursor } });
+                }}
+              >
+                上一页
+              </Button>
+            )}
+            {logs.data?.next_cursor && (
+              <Button
+                onClick={() => {
+                  setPageHistory({ filterKey, stack: [...cursorStack, currentCursor] });
+                  void navigate({
+                    search: { ...search, cursor: logs.data.next_cursor ?? undefined },
+                  });
+                }}
+              >
+                下一页
+              </Button>
+            )}
+          </Flex>
+        )}
       </Card>
     </section>
   );
@@ -191,9 +273,11 @@ function historical(value: { name: string; deleted: boolean }): string {
 function localTime(value: string): string {
   return formatDateTime(value);
 }
-// 即使响应额外夹带字段也只展示契约白名单，绝不把凭据序列化到 DOM。
-function details(value: OperationLogPage["items"][number]["details"]): string {
-  const safe = (input: typeof value.before) => ({
+// 即使响应额外夹带字段也只展示契约白名单，过滤掉 null/undefined 空字段，绝不把凭据序列化到 DOM。
+function sanitizeAuditValues(
+  input: OperationLogPage["items"][number]["details"]["before"],
+): Record<string, unknown> {
+  const candidates: Record<string, unknown> = {
     display_name: input.display_name,
     login_name: input.login_name,
     role: input.role,
@@ -204,12 +288,44 @@ function details(value: OperationLogPage["items"][number]["details"]): string {
     job_type: input.job_type,
     job_state: input.job_state,
     resubmitted_from: input.resubmitted_from,
-  });
-  return JSON.stringify({
-    version: value.version,
-    before: safe(value.before),
-    after: safe(value.after),
-  });
+    dataset_ids: input.dataset_ids,
+    dataset_count: input.dataset_count,
+    file_count: input.file_count,
+    link_count: input.link_count,
+    change_record_id: input.change_record_id,
+    reverts_job_id: input.reverts_job_id,
+  };
+  return Object.fromEntries(
+    Object.entries(candidates).filter(
+      ([, fieldValue]) => fieldValue !== null && fieldValue !== undefined,
+    ),
+  );
+}
+
+function renderDetails(value: OperationLogPage["items"][number]["details"]): ReactElement {
+  const before = sanitizeAuditValues(value.before);
+  const after = sanitizeAuditValues(value.after);
+  const hasBefore = Object.keys(before).length > 0;
+  const hasAfter = Object.keys(after).length > 0;
+  if (!hasBefore && !hasAfter) {
+    return <Typography.Text type="secondary">—</Typography.Text>;
+  }
+  const summaryPayload: Record<string, unknown> = {};
+  if (hasBefore) summaryPayload.before = before;
+  if (hasAfter) summaryPayload.after = after;
+  const compact = JSON.stringify(summaryPayload);
+  const formatted = JSON.stringify({ version: value.version, ...summaryPayload }, null, 2);
+  return (
+    <Popover
+      title="变更明细"
+      trigger={["hover", "click"]}
+      content={<pre className="audit-details-preview">{formatted}</pre>}
+    >
+      <span className="audit-details-trigger" tabIndex={0}>
+        {compact}
+      </span>
+    </Popover>
+  );
 }
 const operationColumns: TableColumnsType<OperationLogPage["items"][number]> = [
   { title: "时间", key: "time", render: (_, row) => localTime(row.occurred_at) },
@@ -220,7 +336,7 @@ const operationColumns: TableColumnsType<OperationLogPage["items"][number]> = [
   { title: "失败类别", dataIndex: "failure_category" },
   { title: "来源 IP", key: "ip", render: (_, row) => row.source_ip ?? "未知" },
   { title: "请求编号", dataIndex: "request_id" },
-  { title: "明细", key: "details", ellipsis: true, render: (_, row) => details(row.details) },
+  { title: "明细", key: "details", render: (_, row) => renderDetails(row.details) },
 ];
 const loginColumns: TableColumnsType<LoginLogPage["items"][number]> = [
   { title: "时间", key: "time", render: (_, row) => localTime(row.occurred_at) },
@@ -238,54 +354,127 @@ const loginColumns: TableColumnsType<LoginLogPage["items"][number]> = [
   { title: "请求编号", dataIndex: "request_id" },
 ];
 
+type TimePreset = "1h" | "today" | "7d" | "30d";
+const TIME_PRESETS: readonly { key: TimePreset; label: string }[] = [
+  { key: "1h", label: "近 1 小时" },
+  { key: "today", label: "今天" },
+  { key: "7d", label: "近 7 天" },
+  { key: "30d", label: "近 30 天" },
+];
+
+/**
+ * 将规范化后的 UTC ISO 时间戳转回本地可读时间文本，避免筛选框回显生硬的 .000000Z。
+ */
+export function formatFilterTime(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?Z$/.exec(value);
+  if (!match) return value;
+  const date = new Date(`${match[1] ?? ""}Z`);
+  if (Number.isNaN(date.getTime())) return value;
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  const base =
+    `${String(date.getFullYear()).padStart(4, "0")}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  const fraction = (match[2] ?? "").replace(/0+$/, "");
+  return fraction ? `${base}.${fraction}` : base;
+}
+
+function timePresetRange(preset: TimePreset): { start: string; end?: string } {
+  const now = new Date();
+  now.setMilliseconds(0);
+  if (preset === "1h") return { start: new Date(now.getTime() - 3_600_000).toISOString() };
+  if (preset === "7d") return { start: new Date(now.getTime() - 7 * 86_400_000).toISOString() };
+  if (preset === "30d") return { start: new Date(now.getTime() - 30 * 86_400_000).toISOString() };
+  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startOfNextDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  return { start: startOfDay.toISOString(), end: startOfNextDay.toISOString() };
+}
+
 // 提交统一走路由校验；表单空项代表移除条件，已验证的游标从不继承到新筛选。
 function Filters(props: {
   search: OperationSearch | LoginSearch;
   operation: boolean;
+  invalidRoute?: boolean;
   onApply: (raw: Record<string, unknown>) => void;
 }): ReactElement {
+  const [form] = Form.useForm<Record<string, unknown>>();
   const [invalid, setInvalid] = useState(false);
+  const [accountsRequested, setAccountsRequested] = useState(false);
+  const accountOptions = useAuditAccountOptions(!props.invalidRoute && accountsRequested);
+  const requestAccountOptions = (): void => {
+    if (!accountsRequested) setAccountsRequested(true);
+  };
+  const hasFilter = Boolean(props.invalidRoute) || Object.keys(props.search).length > 0;
+  const initialValues: Record<string, unknown> = {
+    ...props.search,
+    start: formatFilterTime(props.search.start),
+    end: formatFilterTime(props.search.end),
+  };
+  function submitValues(values: Record<string, unknown>): void {
+    const raw = Object.fromEntries(
+      Object.entries(values).filter(
+        ([key, value]) => key !== "cursor" && value !== "" && value !== undefined,
+      ),
+    );
+    for (const key of ["start", "end"])
+      if (typeof raw[key] === "string") raw[key] = withLocalOffset(raw[key]);
+    try {
+      props.onApply(raw);
+      setInvalid(false);
+    } catch {
+      setInvalid(true);
+    }
+  }
   return (
     <Form<Record<string, unknown>>
+      form={form}
       className="audit-filters"
       layout="vertical"
-      initialValues={props.search}
-      onFinish={(values) => {
-        const raw = Object.fromEntries(
-          Object.entries(values).filter(
-            ([key, value]) => key !== "cursor" && value !== "" && value !== undefined,
-          ),
-        );
-        for (const key of ["start", "end"])
-          if (typeof raw[key] === "string") raw[key] = withLocalOffset(raw[key]);
-        try {
-          props.onApply(raw);
-          setInvalid(false);
-        } catch {
-          setInvalid(true);
-        }
-      }}
+      initialValues={initialValues}
+      onFinish={submitValues}
     >
       <Row gutter={[16, 0]}>
         <Col xs={24} md={12} lg={6}>
           <Form.Item name="start" label="开始时间（含）">
-            <Input placeholder="如 2026-11-08 或 2026-11-08 09:30" />
+            <Input allowClear placeholder="YYYY-MM-DD 或 YYYY-MM-DD HH:mm" />
           </Form.Item>
         </Col>
         <Col xs={24} md={12} lg={6}>
           <Form.Item name="end" label="结束时间（不含）">
-            <Input placeholder="如 2026-11-08 或 2026-11-08 09:30" />
+            <Input allowClear placeholder="YYYY-MM-DD 或 YYYY-MM-DD HH:mm" />
           </Form.Item>
         </Col>
         <Col xs={24} md={12} lg={6}>
           <Form.Item name="account_id" label={props.operation ? "操作人编号" : "账号编号"}>
-            <Input />
+            <AutoComplete
+              allowClear
+              className="audit-account-autocomplete"
+              options={[...accountOptions]}
+              placeholder="输入编号或搜索账号"
+              onFocus={requestAccountOptions}
+              onOpenChange={(open) => {
+                if (open) requestAccountOptions();
+              }}
+              showSearch={{
+                filterOption: (input, option) =>
+                  (option?.label ?? "").toLowerCase().includes(input.trim().toLowerCase()),
+              }}
+            />
           </Form.Item>
         </Col>
         {props.operation && (
           <Col xs={24} md={12} lg={6}>
             <Form.Item name="target_account_id" label="对象账号编号">
-              <Input />
+              <AutoComplete
+                allowClear
+                className="audit-account-autocomplete"
+                options={[...accountOptions]}
+                placeholder="输入编号或搜索账号"
+                showSearch={{
+                  filterOption: (input, option) =>
+                    (option?.label ?? "").toLowerCase().includes(input.trim().toLowerCase()),
+                }}
+              />
             </Form.Item>
           </Col>
         )}
@@ -312,13 +501,44 @@ function Filters(props: {
         </Col>
         <Col xs={24} md={12} lg={6}>
           <Form.Item name="limit" label="每页条数">
-            <Input placeholder={`1–${String(AUDIT_PAGE_LIMIT)}`} />
+            <Input allowClear placeholder={`1–${String(AUDIT_PAGE_LIMIT)}`} />
           </Form.Item>
         </Col>
         <Col xs={24}>
-          <Button htmlType="submit" autoInsertSpace={false}>
-            筛选
-          </Button>
+          <Flex gap="small" wrap="wrap" align="center">
+            <Button type="primary" htmlType="submit" autoInsertSpace={false}>
+              筛选
+            </Button>
+            <Button
+              autoInsertSpace={false}
+              disabled={!hasFilter}
+              onClick={() => {
+                form.resetFields();
+                props.onApply({});
+                setInvalid(false);
+              }}
+            >
+              重置
+            </Button>
+            <Typography.Text type="secondary">快捷时间：</Typography.Text>
+            {TIME_PRESETS.map((preset) => (
+              <Button
+                key={preset.key}
+                size="small"
+                autoInsertSpace={false}
+                onClick={() => {
+                  const range = timePresetRange(preset.key);
+                  const start = formatFilterTime(range.start);
+                  const end = formatFilterTime(range.end);
+                  const next = { ...form.getFieldsValue(), start, end };
+                  form.setFieldsValue({ start, end });
+                  submitValues(next);
+                }}
+              >
+                {preset.label}
+              </Button>
+            ))}
+          </Flex>
         </Col>
       </Row>
       {invalid && <Alert type="error" title="日志筛选参数不合法" />}
@@ -411,7 +631,7 @@ function InvalidFilters(props: {
         </Typography.Title>
       </header>
       <Alert role="alert" type="error" title="日志筛选参数不合法" />
-      <Filters search={{}} operation={props.operation} onApply={props.onApply} />
+      <Filters search={{}} operation={props.operation} invalidRoute onApply={props.onApply} />
     </section>
   );
 }

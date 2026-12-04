@@ -242,8 +242,6 @@ def run_loop(
     from rdp.jobs._loop import Loop
 
     checked = _storage.heartbeat(heartbeat)
-    if not dependencies.engine.get_execution_options().get("rdp_managed"):
-        raise DefectError()
     return Loop(dependencies, stop, checked).run()
 
 

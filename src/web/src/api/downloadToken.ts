@@ -1,5 +1,5 @@
 // 管理员 token 接口；凭据不进入 URL、缓存、日志或服务端响应。
-import { boundedRequest } from "./_request";
+import { requestData } from "./_request";
 import { ACCOUNT_TIMEOUT_MS } from "./accounts";
 import type { HealthClient } from "./client";
 import type { components } from "./schema";
@@ -16,11 +16,9 @@ type State = components["schemas"]["TokenState"];
  * @timeSemantics 最多等待 10 秒，不重试。
  */
 export function getTokenState(client: HealthClient, signal: AbortSignal): Promise<State> {
-  return boundedRequest(signal, ACCOUNT_TIMEOUT_MS, async (bounded) => {
-    const response = await client.GET("/api/downloads/token", { signal: bounded });
-    if (!response.data) throw new Error("缺少状态");
-    return response.data;
-  });
+  return requestData(signal, ACCOUNT_TIMEOUT_MS, (bounded) =>
+    client.GET("/api/downloads/token", { signal: bounded }),
+  );
 }
 
 /**
@@ -38,12 +36,9 @@ export function changeToken(
   token: string | null,
   signal: AbortSignal,
 ): Promise<State> {
-  return boundedRequest(signal, ACCOUNT_TIMEOUT_MS, async (bounded) => {
-    const response =
-      token === null
-        ? await client.DELETE("/api/downloads/token", { signal: bounded })
-        : await client.PUT("/api/downloads/token", { body: { token }, signal: bounded });
-    if (!response.data) throw new Error("缺少状态");
-    return response.data;
-  });
+  return requestData(signal, ACCOUNT_TIMEOUT_MS, (bounded) =>
+    token === null
+      ? client.DELETE("/api/downloads/token", { signal: bounded })
+      : client.PUT("/api/downloads/token", { body: { token }, signal: bounded }),
+  );
 }

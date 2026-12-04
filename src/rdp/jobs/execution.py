@@ -348,8 +348,6 @@ def recover_job(job_id: int, dependencies: ExecutorDependencies) -> ExecutionWor
 
     _storage.identifier(job_id, internal=True)
     _storage.moment(dependencies.clock.now())
-    if not dependencies.engine.get_execution_options().get("rdp_managed"):
-        raise DefectError()
     try:
         return prepare(job_id, dependencies)
     except Exception as error:

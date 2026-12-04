@@ -1,9 +1,19 @@
 // 清洗报告页（M4.5-04）：展示持久化事实，选择仅在本次页面内存中存在；不重跑检查算法。
-import { useState, type ReactElement } from "react";
+import { useMemo, useState, type ReactElement } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
-import { Alert, Breadcrumb, Card, Checkbox, Collapse, Descriptions, Typography } from "antd";
-import type { CleaningPreview } from "../api/cleaning";
+import {
+  Alert,
+  Breadcrumb,
+  Button,
+  Card,
+  Checkbox,
+  Collapse,
+  Descriptions,
+  Space,
+  Typography,
+} from "antd";
+import type { CleaningPreview, CleaningReport } from "../api/cleaning";
 import { getCleaningPreview } from "../api/cleaning";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { DiagnosticCard, DiagnosticEntries } from "../DiagnosticCard";
@@ -61,53 +71,94 @@ export function CleaningReportPage(): ReactElement {
   );
 }
 
+function defaultExcludedFiles(report: CleaningReport, native: boolean): Set<number> {
+  return new Set([
+    ...report.files
+      .filter((file) => file.default_excluded || file.fatal_issues.length > 0)
+      .map((file) => file.file_index),
+    // 原生格式的严重数值问题也归到整集开关，避免恢复后仍被隐藏的段选择排除。
+    ...(native
+      ? report.episodes
+          .filter(
+            (episode) => episode.default_action === "exclude" || episode.fatal_issues.length > 0,
+          )
+          .map((episode) => episode.file_index)
+      : []),
+  ]);
+}
+
+function defaultExcludedEpisodes(report: CleaningReport, native: boolean): Set<string> {
+  return new Set(
+    native
+      ? []
+      : report.episodes
+          .filter(
+            (episode) => episode.default_action === "exclude" || episode.fatal_issues.length > 0,
+          )
+          .map(episodeKey),
+  );
+}
+
 function Report({ preview, jobId }: { preview: CleaningPreview; jobId: string }): ReactElement {
   const report = preview.report;
   const native = ["agibot_native", "pika_native"].includes(report.source_format);
-  const [excludedFiles, setExcludedFiles] = useState(
-    () =>
-      new Set([
-        ...report.files
-          .filter((file) => file.default_excluded || file.fatal_issues.length > 0)
-          .map((file) => file.file_index),
-        // 原生格式的严重数值问题也归到整集开关，避免恢复后仍被隐藏的段选择排除。
-        ...(native
-          ? report.episodes
-              .filter(
-                (episode) =>
-                  episode.default_action === "exclude" || episode.fatal_issues.length > 0,
-              )
-              .map((episode) => episode.file_index)
-          : []),
-      ]),
-  );
-  const [excludedEpisodes, setExcludedEpisodes] = useState(
-    () =>
-      new Set(
-        native
-          ? []
-          : report.episodes
-              .filter(
-                (episode) =>
-                  episode.default_action === "exclude" || episode.fatal_issues.length > 0,
-              )
-              .map(episodeKey),
-      ),
+  const [excludedFiles, setExcludedFiles] = useState(() => defaultExcludedFiles(report, native));
+  const [excludedEpisodes, setExcludedEpisodes] = useState(() =>
+    defaultExcludedEpisodes(report, native),
   );
   const search = route.useSearch();
   const navigate = route.useNavigate();
   // 始终按报告顺序计算最终产物编号；过滤表格不能影响编号或请求身份。
-  const activeEpisodes = report.episodes.filter(
-    (episode) => !excludedFiles.has(episode.file_index),
+  const activeEpisodes = useMemo(
+    () => report.episodes.filter((episode) => !excludedFiles.has(episode.file_index)),
+    [report.episodes, excludedFiles],
   );
-  const keptEpisodes = activeEpisodes.filter(
-    (episode) => !excludedEpisodes.has(episodeKey(episode)),
+  const keptEpisodes = useMemo(
+    () => activeEpisodes.filter((episode) => !excludedEpisodes.has(episodeKey(episode))),
+    [activeEpisodes, excludedEpisodes],
   );
-  const numbers = new Map(keptEpisodes.map((episode, index) => [episodeKey(episode), index]));
-  const fileCount = report.files.filter((file) => !excludedFiles.has(file.file_index)).length;
+  const numbers = useMemo(
+    () => new Map(keptEpisodes.map((episode, index) => [episodeKey(episode), index])),
+    [keptEpisodes],
+  );
+  const fileCount = useMemo(
+    () => report.files.filter((file) => !excludedFiles.has(file.file_index)).length,
+    [report.files, excludedFiles],
+  );
   const toggleFile = (index: number) => {
     if (report.files.find((file) => file.file_index === index)?.fatal_issues.length) return;
     setExcludedFiles((previous) => toggled(previous, index));
+  };
+  const resetToDefault = () => {
+    setExcludedFiles(defaultExcludedFiles(report, native));
+    setExcludedEpisodes(defaultExcludedEpisodes(report, native));
+  };
+  const excludeAllWithWarnings = () => {
+    setExcludedFiles((previous) => {
+      const next = new Set(previous);
+      for (const file of report.files) {
+        if (file.warnings.length > 0 || file.fatal_issues.length > 0) next.add(file.file_index);
+      }
+      if (native) {
+        for (const episode of report.episodes) {
+          if (episode.issues.length > 0 || episode.fatal_issues.length > 0) {
+            next.add(episode.file_index);
+          }
+        }
+      }
+      return next;
+    });
+    if (!native) {
+      setExcludedEpisodes((previous) => {
+        const next = new Set(previous);
+        for (const episode of report.episodes) {
+          if (episode.issues.length > 0 || episode.fatal_issues.length > 0) {
+            next.add(episodeKey(episode));
+          }
+        }
+        return next;
+      });
+    }
   };
   return (
     <section className="cleaning-page">
@@ -167,14 +218,33 @@ function Report({ preview, jobId }: { preview: CleaningPreview; jobId: string })
         />
         <DiagnosticEntries diagnostics={report.warnings} />
       </Card>
-      <CleaningProcess report={report} />
       <Collapse
         className="cleaning-section"
-        items={[{ key: "rules", label: "规则说明", children: <ReportRules report={report} /> }]}
+        items={[
+          {
+            key: "process",
+            label:
+              report.source_format === "pika_native"
+                ? "查看 Pika 预检与转换流程"
+                : "查看清洗流程与说明",
+            children: <CleaningProcess report={report} />,
+          },
+          { key: "rules", label: "规则说明", children: <ReportRules report={report} /> },
+        ]}
       />
       <Card
         className="cleaning-section"
         title={native ? "Episode" : report.source_format === "agibot_lerobot21" ? "归档" : "文件"}
+        extra={
+          <Space wrap size="small">
+            <Button size="small" onClick={resetToDefault}>
+              恢复默认选择
+            </Button>
+            <Button size="small" onClick={excludeAllWithWarnings}>
+              剔除全部带警告项
+            </Button>
+          </Space>
+        }
       >
         <FileTable report={report} excludedFiles={excludedFiles} toggleFile={toggleFile} />
         {native && (

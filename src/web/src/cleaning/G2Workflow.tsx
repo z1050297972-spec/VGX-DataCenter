@@ -2,7 +2,21 @@
 import { useState, type ReactElement, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Alert, Button, Card, Checkbox, Drawer, Progress, Radio, Select, Space, Tag } from "antd";
+import {
+  Alert,
+  Button,
+  Card,
+  Checkbox,
+  Collapse,
+  Drawer,
+  Flex,
+  Progress,
+  Radio,
+  Select,
+  Space,
+  Tag,
+  Typography,
+} from "antd";
 import { useAccountClient } from "../accounts/runtime";
 import { confirmIngest } from "../api/conversionIngest";
 import type { DatasetDetail } from "../api/datasets";
@@ -16,6 +30,7 @@ import {
   WorkflowDestinationFields,
   type WorkflowDestinationState,
 } from "./_workflowDestination";
+import "./cleaning.css";
 
 type Report = components["schemas"]["FrozenReport"];
 type Latest = components["schemas"]["G2Latest"];
@@ -103,7 +118,7 @@ function PreviewForm({
   busy: boolean;
 }) {
   const client = useAccountClient();
-  const [depth, setDepth] = useState<Report["depth"]>();
+  const [depth, setDepth] = useState<Report["depth"]>("keep");
   const [partial, setPartial] = useState(false);
   const [keys, setKeys] = useState<string[]>([]);
   const [autoConfirm, setAutoConfirm] = useState(false);
@@ -162,6 +177,7 @@ function PreviewForm({
           <Select
             mode="multiple"
             aria-label="选择任务"
+            className="cleaning-task-select"
             placeholder="搜索并选择任务"
             value={keys}
             onChange={setKeys}
@@ -182,9 +198,8 @@ function PreviewForm({
         </Checkbox>
         <Button
           type="primary"
-          disabled={!depth || busy || (partial && !keys.length) || !destination.ready}
+          disabled={busy || (partial && !keys.length) || !destination.ready}
           onClick={() => {
-            if (!depth) return;
             const body: Options = {
               depth,
               auto_confirm: autoConfirm,
@@ -305,25 +320,64 @@ function Review({
   );
 }
 
+// 开启 auto_confirm 的预览完成后，主动回查 g2-latest 关联当前预览自动入队的确认/执行作业。
+function useG2AutoConfirmIds(ids: Latest, dataset: string, autoConfirm: boolean, previewJob?: Job) {
+  const client = useAccountClient();
+  const id = ids.preview_id ?? "";
+  const requested = autoConfirm || previewJob?.parameters.auto_confirm === true;
+  const enabled =
+    Boolean(id) && requested && succeeded(previewJob) && !ids.confirmation_id && !ids.execution_id;
+  const query = useQuery({
+    queryKey: ["g2-latest", dataset, "auto-confirm", id],
+    enabled,
+    gcTime: 0,
+    retry: false,
+    queryFn: async ({ signal }) =>
+      required(
+        (
+          await client.GET("/api/agibot-workflows/datasets/{dataset_id}/g2-latest", {
+            params: { path: { dataset_id: dataset } },
+            signal,
+          })
+        ).data,
+      ),
+  });
+  const matched = query.data?.preview_id === id ? query.data : undefined;
+  return {
+    confirmationId: ids.confirmation_id ?? matched?.confirmation_id ?? null,
+    directExecutionId: ids.execution_id ?? matched?.execution_id ?? null,
+    autoLatest: query,
+  };
+}
+
 // 跟踪作业与轻量结果；已执行批次仅在用户明确查看时加载完整投影。
-function useReport(ids: Latest) {
+function useReport(ids: Latest, dataset: string, autoConfirm: boolean) {
   const client = useAccountClient();
   const preview = useStatus(ids.preview_id),
-    edit = useStatus(ids.edit_id),
-    confirm = useStatus(ids.confirmation_id);
+    edit = useStatus(ids.edit_id);
   const id = ids.preview_id ?? "";
+  const { confirmationId, directExecutionId, autoLatest } = useG2AutoConfirmIds(
+    ids,
+    dataset,
+    autoConfirm,
+    preview.data,
+  );
+  const confirm = useStatus(confirmationId);
   const execution = useQuery({
-    queryKey: ["g2-execution", ids.confirmation_id],
-    enabled: !ids.execution_id && succeeded(confirm.data),
+    queryKey: ["g2-execution", confirmationId],
+    enabled: !directExecutionId && succeeded(confirm.data),
     queryFn: async ({ signal }) =>
       (
         await client.GET("/api/agibot-workflows/confirmations/{job_id}/execution", {
-          params: { path: { job_id: ids.confirmation_id ?? "" } },
+          params: { path: { job_id: confirmationId ?? "" } },
           signal,
         })
       ).data ?? null,
   });
-  const executionId = ids.execution_id ?? execution.data ?? null;
+  const executionId = directExecutionId ?? execution.data ?? null;
+  const executionJob = useStatus(executionId);
+  const executionEnded = ended(executionJob.data);
+  const executionFailed = executionEnded && !succeeded(executionJob.data);
   const [requestedExecution, setRequestedExecution] = useState<string | null>(null);
   const loadReport = !executionId || requestedExecution === executionId;
   const report = useQuery<Report>({
@@ -355,15 +409,18 @@ function useReport(ids: Latest) {
         ).data,
       ),
     refetchInterval: ({ state }) => {
+      if (state.error || executionFailed) return false;
       const tasks = state.data;
-      if (!tasks?.length && !state.error) return JOB_POLL_INTERVAL_MS;
-      // 结果接口省略执行中的任务；仅当已知冻结任务总数且全部结束时才能停止。
-      if (
-        tasks &&
-        tasks.length === report.data?.tasks.length &&
-        tasks.every((task) => task.status === "ingested" || task.status === "blocked")
-      )
-        return false;
+      if (!tasks?.length) return JOB_POLL_INTERVAL_MS;
+      // 已执行批次默认不加载完整报告；结合主执行作业终态与返回任务的终态集合停止轮询，避免因未加载报告或失败任务永久轮询。
+      const expectedCount = report.data?.tasks.length;
+      const countComplete =
+        expectedCount === undefined ? tasks.length > 0 : tasks.length >= expectedCount;
+      const allTerminal = tasks.every(
+        (task) =>
+          task.status === "ingested" || task.status === "blocked" || task.status === "failed",
+      );
+      if (executionEnded && countComplete && allTerminal) return false;
       return RESULT_REFRESH_INTERVAL_MS;
     },
   });
@@ -371,8 +428,11 @@ function useReport(ids: Latest) {
     preview,
     edit,
     confirm,
+    confirmationId,
+    autoLatest,
     report,
     execution,
+    executionJob,
     executionId,
     results,
     revision: loadReport ? report.data : undefined,
@@ -419,9 +479,14 @@ export function G2Workflow(props: Props): ReactElement {
         ).data,
       ),
   });
-  async function update(ids: Partial<Latest>) {
+  async function update(ids: Partial<Latest>, expectedPreviewId?: string) {
     await cache.cancelQueries({ queryKey: key });
-    cache.setQueryData<Latest>(key, (old) => ({ ...empty, ...old, ...ids }));
+    cache.setQueryData<Latest>(key, (old) => {
+      if (expectedPreviewId !== undefined && old?.preview_id !== expectedPreviewId) {
+        return old ?? empty;
+      }
+      return { ...empty, ...old, ...ids };
+    });
   }
   return (
     <>
@@ -434,21 +499,23 @@ export function G2Workflow(props: Props): ReactElement {
       </Button>
       <Drawer
         title="World 2026 清洗与转换"
-        size="large"
+        size="100%"
         open={open}
         onClose={() => {
           setOpen(false);
         }}
       >
-        {latest.error && <DiagnosticCard failure={toFailureView(latest.error)} />}
-        {open && !latest.isFetching && (
-          <WorkflowBody
-            key={dataset}
-            dataset={dataset}
-            ids={latest.data ?? empty}
-            update={update}
-          />
-        )}
+        <div className="cleaning-workbench">
+          {latest.error && <DiagnosticCard failure={toFailureView(latest.error)} />}
+          {open && !latest.isFetching && (
+            <WorkflowBody
+              key={dataset}
+              dataset={dataset}
+              ids={latest.data ?? empty}
+              update={update}
+            />
+          )}
+        </div>
       </Drawer>
     </>
   );
@@ -464,6 +531,10 @@ function ProgressList({
   editing: boolean;
 }) {
   const { revision } = state;
+  const execProgress = state.executionJob.data?.progress;
+  const execPercent = execProgress?.total
+    ? Math.round((100 * execProgress.done) / execProgress.total)
+    : undefined;
   return (
     <>
       {ids.preview_id && !revision && (
@@ -480,10 +551,26 @@ function ProgressList({
           title={editing ? "正在重新冻结" : "区间编辑作业"}
         />
       )}
-      {ids.confirmation_id && (
-        <JobProgress id={ids.confirmation_id} job={state.confirm.data} title="确认报告作业" />
+      {state.confirmationId && (
+        <JobProgress id={state.confirmationId} job={state.confirm.data} title="确认报告作业" />
       )}
-      {state.executionId && <JobLink id={state.executionId}>查看执行作业</JobLink>}
+      {state.executionId && (
+        <Space orientation="vertical">
+          <Space>
+            <Tag>{ended(state.executionJob.data) ? "执行作业" : "正在执行入库"}</Tag>
+            {execProgress?.stage_name}
+            {execProgress && (
+              <span>
+                {execProgress.done} / {execProgress.total ?? "未知"}
+              </span>
+            )}
+            <JobLink id={state.executionId}>查看执行作业</JobLink>
+          </Space>
+          {!ended(state.executionJob.data) && execPercent !== undefined && (
+            <Progress percent={execPercent} />
+          )}
+        </Space>
+      )}
     </>
   );
 }
@@ -507,10 +594,15 @@ function WorkflowBody({
 }: {
   dataset: string;
   ids: Latest;
-  update: (ids: Partial<Latest>) => Promise<void>;
+  update: (ids: Partial<Latest>, expectedPreviewId?: string) => Promise<void>;
 }) {
   const client = useAccountClient();
-  const state = useReport(ids);
+  const [autoConfirmPreviewId, setAutoConfirmPreviewId] = useState<string | null>(null);
+  const state = useReport(
+    ids,
+    dataset,
+    Boolean(ids.preview_id && autoConfirmPreviewId === ids.preview_id),
+  );
   const destination = useWorkflowDestination("agibot_world_2026");
   const preview = useMutation({
     mutationFn: async (body: Options) =>
@@ -523,34 +615,40 @@ function WorkflowBody({
           })
         ).data,
       ),
-    onSuccess: (job) => update({ ...empty, preview_id: job.job_id }),
+    onSuccess: (job, body) => {
+      setAutoConfirmPreviewId(body.auto_confirm ? job.job_id : null);
+      return update({ ...empty, preview_id: job.job_id });
+    },
   });
   const id = ids.preview_id ?? "";
   const confirm = useMutation({
-    mutationFn: async (body: components["schemas"]["Confirmation"]) =>
+    mutationFn: async (input: { previewId: string; body: components["schemas"]["Confirmation"] }) =>
       required(
         (
           await client.POST("/api/agibot-workflows/previews/{preview_id}/confirm", {
-            params: { path: { preview_id: id } },
-            body,
+            params: { path: { preview_id: input.previewId } },
+            body: input.body,
             signal: AbortSignal.timeout(JOB_REQUEST_TIMEOUT_MS),
           })
         ).data,
       ),
-    onSuccess: (job) => update({ confirmation_id: job.job_id }),
+    onSuccess: (job, input) => update({ confirmation_id: job.job_id }, input.previewId),
   });
   const edit = useMutation({
-    mutationFn: async (body: components["schemas"]["G2IntervalEdits"]) =>
+    mutationFn: async (input: {
+      previewId: string;
+      body: components["schemas"]["G2IntervalEdits"];
+    }) =>
       required(
         (
           await client.POST("/api/agibot-workflows/previews/{preview_id}/edit-intervals", {
-            params: { path: { preview_id: id } },
-            body,
+            params: { path: { preview_id: input.previewId } },
+            body: input.body,
             signal: AbortSignal.timeout(JOB_REQUEST_TIMEOUT_MS),
           })
         ).data,
       ),
-    onSuccess: (job) => update({ edit_id: job.job_id }),
+    onSuccess: (job, input) => update({ edit_id: job.job_id }, input.previewId),
   });
   const { revision } = state;
   const editing = edit.isPending || (!!ids.edit_id && !ended(state.edit.data));
@@ -558,7 +656,7 @@ function WorkflowBody({
     editing,
     state.report.isPlaceholderData,
     confirm.isPending,
-    busyConfirmation(ids.confirmation_id, state.confirm.data),
+    busyConfirmation(state.confirmationId, state.confirm.data),
     !!state.executionId,
   ].some(Boolean);
   const failures = [
@@ -568,12 +666,14 @@ function WorkflowBody({
     state.preview.error,
     state.edit.error,
     state.confirm.error,
+    state.autoLatest.error,
     state.report.error,
     state.execution.error,
+    state.executionJob.error,
     state.results.error,
   ];
   return (
-    <Space orientation="vertical">
+    <Flex vertical gap="middle">
       <Card title="输出位置">
         <WorkflowDestinationFields
           destination={destination}
@@ -585,6 +685,7 @@ function WorkflowBody({
         dataset={dataset}
         destination={destination}
         submit={(body) => {
+          setAutoConfirmPreviewId(null);
           edit.reset();
           confirm.reset();
           preview.mutate(body);
@@ -601,38 +702,40 @@ function WorkflowBody({
       )}
       {revision ? (
         <Review
-          key={revision.digest}
+          key={`${revision.preview_id}:${revision.digest}`}
           report={revision}
           locked={locked}
           destinationReady={destination.ready}
           running={!!state.executionId}
           results={state.taskResults}
           onEdit={(edits) => {
-            edit.mutate({ digest: revision.digest, edits });
+            edit.mutate({ previewId: id, body: { digest: revision.digest, edits } });
           }}
           onConfirm={() => {
             confirm.mutate({
-              digest: revision.digest,
-              ...(destination.outputRoot ? { output_root: destination.outputRoot } : {}),
-              ...(destination.targetDir ? { target_dir: destination.targetDir } : {}),
+              previewId: id,
+              body: {
+                digest: revision.digest,
+                ...(destination.outputRoot ? { output_root: destination.outputRoot } : {}),
+                ...(destination.targetDir ? { target_dir: destination.targetDir } : {}),
+              },
             });
           }}
         />
       ) : (
-        <Space>
-          <Button disabled>确认整份报告</Button>
-          {state.executionId && (
+        state.executionId && (
+          <div>
             <Button onClick={state.showReport} loading={state.report.isFetching}>
               查看冻结报告
             </Button>
-          )}
-        </Space>
+          </div>
+        )
       )}
       {confirm.error && <Alert type="warning" title="确认未生效，请重新预览" />}
       {failures.filter(Boolean).map((f, i) => (
         <DiagnosticCard key={i} failure={toFailureView(f)} />
       ))}
-    </Space>
+    </Flex>
   );
 }
 type ResultData = NonNullable<ReturnType<typeof useReport>["results"]["data"]>[number];
@@ -843,37 +946,45 @@ function TaskRecovery({
 }
 
 function Result({ task: t, children }: { task: ResultData; children: ReactNode }) {
+  const checkItems = t.checks.flatMap(([subset, check]) =>
+    typeof subset === "string" && check && typeof check !== "string"
+      ? [
+          {
+            key: subset,
+            label: `${subset} · ${check.result}`,
+            children: (
+              <Flex vertical gap="small">
+                {check.layers.map((layer) => (
+                  <Typography.Text key={layer.name}>
+                    {layer.name}：{layer.result} {layer.diagnostics.map((d) => d.actual).join("，")}
+                  </Typography.Text>
+                ))}
+              </Flex>
+            ),
+          },
+        ]
+      : [],
+  );
   return (
     <section>
-      <h4>
-        {t.task_key}：{labels[t.status]}
-      </h4>
-      {t.dataset_id && <p>{t.dataset_id}</p>}
-      {t.ingest_preview_id && <JobLink id={t.ingest_preview_id}>查看入库检查</JobLink>}
-      {t.checks.map(
-        ([subset, check]) =>
-          typeof subset === "string" &&
-          check &&
-          typeof check !== "string" && (
-            <details key={subset}>
-              <summary>
-                {subset} · {check.result}
-              </summary>
-              {check.layers.map((layer) => (
-                <p key={layer.name}>
-                  {layer.name}：{layer.result} {layer.diagnostics.map((d) => d.actual).join("，")}
-                </p>
-              ))}
-            </details>
-          ),
-      )}
-      {children}
-      {t.status === "awaiting_warning" && t.ingest_preview_id && (
-        <ApproveWarning id={t.ingest_preview_id} />
-      )}
-      {t.diagnostics.map((d, i) => (
-        <p key={i}>{d.actual}</p>
-      ))}
+      <Card size="small" title={`${t.task_key}：${labels[t.status]}`}>
+        <Flex vertical gap="small">
+          {t.dataset_id && (
+            <Link to="/datasets" search={{ q: t.dataset_id }}>
+              {t.dataset_id}
+            </Link>
+          )}
+          {t.ingest_preview_id && <JobLink id={t.ingest_preview_id}>查看入库检查</JobLink>}
+          {checkItems.length > 0 && <Collapse size="small" items={checkItems} />}
+          {children}
+          {t.status === "awaiting_warning" && t.ingest_preview_id && (
+            <ApproveWarning id={t.ingest_preview_id} />
+          )}
+          {t.diagnostics.map((d, i) => (
+            <Typography.Text key={i}>{d.actual}</Typography.Text>
+          ))}
+        </Flex>
+      </Card>
     </section>
   );
 }

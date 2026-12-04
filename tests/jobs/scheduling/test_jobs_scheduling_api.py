@@ -266,46 +266,6 @@ def test_job_waiting(tmp_path: Path) -> None:
         )
 
 
-def test_example_payloads(tmp_path: Path) -> None:
-    """契约：真实示例提交端点的时长bool/超界/额外字段/路径为安全422，合法参数201且写当前账号审计。"""
-    from sqlalchemy import select
-
-    from rdp.audit.models import OperationLogRow
-    from rdp.infra.db.connection import session_scope
-    from tests.jobs.jobs_api_support import job_api_case
-
-    with job_api_case(tmp_path) as case:
-        case.login()
-        invalid = (
-            ("gpu", {"hold_s": True}),
-            ("gpu", {"hold_s": 601}),
-            ("gpu", {"hold_s": 0, "path": "拒绝回显的路径"}),
-            ("navigation", {"expected_value": "", "pause_s": True}),
-            ("navigation", {"expected_value": "", "pause_s": 11}),
-            ("navigation", {"expected_value": "x" * 257}),
-            ("navigation", {"expected_value": "", "path": "拒绝回显的路径"}),
-        )
-        for name, body in invalid:
-            response = case.client.post("/api/jobs/example/" + name, json=body)
-            assert response.status_code == 422
-        for name, body in (
-            ("gpu", {"hold_s": 0}),
-            ("navigation", {"expected_value": "", "pause_s": 0}),
-        ):
-            response = case.client.post("/api/jobs/example/" + name, json=body)
-            assert response.status_code == 201
-            job = response.json()
-            assert job["state"] == "queued" and job["submitted_by"]["account_id"] is not None
-            with session_scope(case.engine, read_only=True) as session:
-                row = session.scalar(
-                    select(OperationLogRow).where(
-                        OperationLogRow.operation == "submit_job",
-                        OperationLogRow.object_id == job["job_id"],
-                    )
-                )
-                assert row is not None and str(row.actor_id) == job["submitted_by"]["account_id"]
-
-
 def test_missing_configuration(tmp_path: Path) -> None:
     """契约：未装配调度服务时新接口502，原接口仍正常；configure_jobs必须显式提供catalog，不在请求内找默认配置。"""
     import inspect
@@ -327,8 +287,6 @@ def test_missing_configuration(tmp_path: Path) -> None:
         )
         assert case.client.get("/api/jobs").status_code == 200
     from dataclasses import replace
-    from typing import cast
-    from zoneinfo import ZoneInfo
 
     from rdp.infra.diagnostics import DefectError
     from rdp.jobs.registry import production_registry
@@ -337,8 +295,6 @@ def test_missing_configuration(tmp_path: Path) -> None:
 
     registry = production_registry()
     catalog = catalog_fixture(registry)
-    with pytest.raises(DefectError):
-        replace(catalog, timezone=cast(ZoneInfo, None))
     with pytest.raises(DefectError):
         replace(
             catalog,

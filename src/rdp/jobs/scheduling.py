@@ -6,7 +6,6 @@
 import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import cast
 
 from pydantic import ValidationError
 
@@ -108,12 +107,6 @@ class Scheduler:
         Time Semantics:
             worker 先统一清副本，再不受容量限制完成全部恢复准备，最后构造本对象开始调度。
         """
-        if not isinstance(cast(object, dependencies), ExecutorDependencies) or not isinstance(
-            cast(object, resources), WorkerResources
-        ):
-            raise DefectError()
-        if not dependencies.engine.get_execution_options().get("rdp_managed"):
-            raise DefectError()
         ClockReader(dependencies.clock).read()
         _validate_recovered(recovered)
         self.previous_version: str | None = None
@@ -389,10 +382,6 @@ def resolve_scheduling(config: JobsConfig, registry: JobRegistry) -> SchedulingS
     Time Semantics:
         入口在启动线程和服务请求之前调用；仅本次快照生效，修改配置需要重启。
     """
-    if not isinstance(cast(object, config), JobsConfig) or not isinstance(
-        cast(object, registry), JobRegistry
-    ):
-        raise DefectError()
     try:
         checked = JobsConfig.model_validate(config.model_dump())
     except ValidationError as error:
@@ -426,8 +415,6 @@ def _validate_recovered(recovered: tuple[ExecutionWork, ...]) -> None:
         raise DefectError()
     numbers: list[int] = []
     for work in recovered:
-        if not isinstance(cast(object, work), ExecutionWork):
-            raise DefectError()
         _storage.identifier(work.record.job_id, internal=True)
         if work.claim is not None or work.mode not in {ExecutionMode.RESUME, ExecutionMode.RESTART}:
             raise DefectError()

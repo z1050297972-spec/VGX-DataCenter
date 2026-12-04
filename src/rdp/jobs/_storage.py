@@ -7,9 +7,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from typing import cast
 
-from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError, StatementError
 from sqlalchemy.orm import Session
 
@@ -64,9 +62,7 @@ def operation(session: object, *, write: bool = False) -> Generator[None]:
     except SQLAlchemyError:
         raise DefectError() from None
     if (
-        not isinstance(cast(object, engine), Engine)
-        or not engine.get_execution_options().get("rdp_managed")
-        or "rdp_read_only" not in session.info
+        "rdp_read_only" not in session.info
         or not session.in_transaction()
         or (write and session.info["rdp_read_only"])
     ):
@@ -93,12 +89,7 @@ def moment(value: datetime) -> datetime:
 
 def heartbeat(value: WorkerHeartbeat) -> WorkerHeartbeat:
     """心跳读写共用身份及时刻校验，未来/回拨时刻仍合法，不把pid当在线依据。"""
-    if (
-        not isinstance(cast(object, value), WorkerHeartbeat)
-        or type(value.pid) is not int
-        or value.pid <= 0
-        or not is_request_id(value.instance_id)
-    ):
+    if type(value.pid) is not int or value.pid <= 0 or not is_request_id(value.instance_id):
         raise DefectError()
     return replace(
         value, started_at=moment(value.started_at), last_seen_at=moment(value.last_seen_at)

@@ -4,6 +4,7 @@ import * as api from "./accounts";
 import type { FetchImplementation } from "./client";
 import { account, problemResponse } from "../accounts/testSupport";
 import { toFailureView, readProblemResponse } from "./problems";
+import apiSchema from "./openapi.json";
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -480,4 +481,12 @@ it("验证契约：changePassword的400及409保留安全problem，不调用onUn
     ).rejects.toMatchObject({ cause: { kind: "problem", problem: { status } } });
     expect(unauthorized).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
   }
+});
+
+it("验证契约：PASSWORD_MIN_CHARS 与 PASSWORD_MAX_CHARS 同 openapi.json 完全一致，防前后端漂移", () => {
+  const properties = apiSchema.components.schemas.ChangePasswordRequest.properties;
+  expect(api.PASSWORD_MIN_CHARS).toBe(properties.new_password.minLength);
+  expect(api.PASSWORD_MAX_CHARS).toBe(properties.new_password.maxLength);
+  expect(api.PASSWORD_MIN_CHARS).toBe(properties.current_password.minLength);
+  expect(api.PASSWORD_MAX_CHARS).toBe(properties.current_password.maxLength);
 });

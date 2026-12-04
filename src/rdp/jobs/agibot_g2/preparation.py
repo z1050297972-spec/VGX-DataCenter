@@ -3,8 +3,9 @@
 import hashlib
 import json
 import re
+import shutil
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 
@@ -15,14 +16,16 @@ from rdp.infra.diagnostics import (
     ExternalError,
     InputError,
 )
+from rdp.jobs._staged_ingest import atomic_json
 from rdp.jobs.agibot_g2._inputs import (
     inventory,
     is_extracted_v21_dir,
     is_redundant_sibling_archive,
     issue,
     registered_files,
+    snapshot,
 )
-from rdp.jobs.agibot_g2._io import diagnostic, reader
+from rdp.jobs.agibot_g2._runtime import diagnostic, reader
 from rdp.jobs.agibot_g2._stage import Stage, names, prepare
 from rdp.jobs.agibot_g2.adapter import Operation
 from rdp.jobs.agibot_g2.evidence import InputGroup, RegisteredSource, ToolIdentity, Workspace
@@ -478,3 +481,29 @@ def _check_fingerprints(tool: ToolIdentity) -> None:
     if not match or Path(match[1].decode()) != tool.interpreter:
         raise ValueError("工具解释器与登记启动器不符")
     source_tree_sha256(tool.library_root, "agibot2026")
+
+
+type Part = tuple[InputGroup, Path]
+
+
+def combine(stage: Stage, base: Part, patch: Part) -> Path:
+    """复制完整输入文件而非硬链接；原生补包检查只在成对的工作副本上运行。"""
+    identity = json.dumps(
+        [asdict(base[0]), asdict(patch[0]), stage.work.depth], default=str, sort_keys=True
+    )
+    slot = stage.work.private_root / ("input-pair-" + hashlib.sha256(identity.encode()).hexdigest())
+    slot.mkdir(mode=0o700)
+    for (_, source), name in ((base, "lite"), (patch, "lite_depth_patch")):
+        for stamp in snapshot(source):
+            relative = Path(stamp.relative)
+            if any(p.startswith(".") and p != ".depth-skipped" for p in relative.parts):
+                continue
+            dest = slot / name / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with reader(source / relative) as stream, dest.open("xb") as out:
+                shutil.copyfileobj(stream, out)
+    stage.invoke("patch", {"source": str(slot / "lite_depth_patch"), "depth": stage.work.depth})
+    (slot / "lite_depth_patch" / ".depth-skipped").unlink(missing_ok=True)
+    (slot / "lite" / ".depth-skipped").unlink(missing_ok=True)
+    atomic_json(slot / "complete.json", identity)
+    return slot / "lite"

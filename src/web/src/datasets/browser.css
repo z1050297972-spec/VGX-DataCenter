@@ -40,6 +40,22 @@
 .dataset-filters {
   margin: 0;
 }
+.browser-filter-topbar {
+  margin-bottom: var(--rdp-space-3);
+}
+.browser-filter-search {
+  flex: 1 1 280px;
+  min-width: 0;
+  max-width: 520px;
+}
+.browser-filter-more {
+  margin-top: var(--rdp-space-3);
+  padding-top: var(--rdp-space-3);
+  border-top: var(--rdp-line) solid var(--rdp-border);
+}
+.browser-consistency-ok {
+  margin-top: var(--rdp-space-4);
+}
 /* 既有字段 label 没有独立类名，限定筛选区统一小字标签。 */
 .dataset-filters label {
   font-family: var(--rdp-mono);
@@ -55,10 +71,10 @@
 }
 .dataset-layout-a main {
   min-width: 0;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
-/* M1-05 布局 B、C 与切换器；部件样式沿用上面的 dataset-tree-*。 */
+/* M1-05 布局 B 与切换器；部件样式沿用上面的 dataset-tree-*。 */
 .dataset-toolbar {
   display: flex;
   gap: var(--rdp-space-4);
@@ -66,8 +82,7 @@
   flex-wrap: wrap;
   margin: var(--rdp-space-3) 0;
 }
-.dataset-layout-b,
-.dataset-layout-c {
+.dataset-layout-b {
   max-width: 100%;
   min-width: 0;
 }
@@ -85,75 +100,6 @@
 }
 .dataset-row-selected > td {
   background: var(--rdp-accent-soft);
-}
-/* C：每一级目录等分左侧宽度，长名省略；1280px 下目录与页面均不产生横向滚动。 */
-.dataset-miller-workspace {
-  display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  gap: var(--rdp-space-4);
-  align-items: start;
-}
-.dataset-miller-scroll {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  overflow-x: hidden;
-  border: var(--rdp-line) solid var(--rdp-border);
-  border-radius: var(--rdp-radius-control);
-  min-width: 0;
-}
-.dataset-miller-column {
-  min-width: 0;
-  padding: var(--rdp-space-2);
-  border-right: var(--rdp-line) solid var(--rdp-border);
-  max-height: 70vh;
-  overflow-y: auto;
-}
-.dataset-miller-heading {
-  font-weight: 600;
-  margin-bottom: var(--rdp-space-2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.dataset-miller-item.ant-btn {
-  height: auto;
-  text-align: left;
-  padding: var(--rdp-space-1) var(--rdp-space-2);
-  display: block;
-}
-.dataset-miller-item .dataset-tree-meta {
-  color: inherit;
-  opacity: 0.7;
-}
-.dataset-miller-empty {
-  color: var(--rdp-muted);
-}
-.dataset-preview {
-  min-width: 0;
-  overflow-x: hidden;
-}
-.dataset-path-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  min-width: 0;
-}
-.dataset-path-step {
-  display: inline-flex;
-  align-items: center;
-  max-width: 240px;
-}
-.dataset-path-step .ant-btn {
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-@media (max-width: 1000px) {
-  .dataset-miller-workspace {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 /* 分类文字允许换行，长任务列表不能撑宽页面或挤占相邻列。 */
@@ -231,6 +177,12 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+.browser-detail-diagnostics {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rdp-space-3);
+  margin-top: var(--rdp-space-3);
+}
 /* 空分节不画线；后续非空分节仍与上一个非空分节分隔。 */
 .browser-detail-section:not(:empty) ~ .browser-detail-section:not(:empty) {
   border-top: var(--rdp-line) solid var(--rdp-border);
@@ -264,4 +216,61 @@
 .dataset-classification,
 .dataset-tree-meta {
   font-variant-numeric: tabular-nums;
+}
+
+/* 收拢自单调用方微型样式（markdown / subtaskNotes / repoint / fieldSummary）。 */
+.markdown-paragraph {
+  white-space: pre-wrap;
+}
+
+.subtask-notes-content {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.repoint-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rdp-space-2);
+  flex-wrap: wrap;
+}
+
+.repoint-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rdp-space-3);
+}
+
+.repoint-modal-form label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rdp-space-1);
+}
+
+.repoint-select-full {
+  width: 100%;
+}
+
+.field-summary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.field-summary dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--rdp-space-2) var(--rdp-space-3);
+}
+
+.field-summary dt {
+  color: var(--rdp-muted);
+}
+
+.field-summary dt::after {
+  content: "：";
+}
+
+.field-summary dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }

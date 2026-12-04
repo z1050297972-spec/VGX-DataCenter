@@ -1,12 +1,13 @@
 // M1.5-10 详情就地编辑会话与底部操作；不提供独立编辑器或文档选择。
 import { useEffect, type ReactElement, type ReactNode } from "react";
-import { Alert, Button, Flex } from "antd";
+import { Alert, Button, Flex, Typography } from "antd";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
 import { FieldReview } from "./FieldReview";
 import { useFieldEditing, type FieldEditingState } from "./fieldEditingState";
 import { useDatasetFilterOptions } from "./queries";
 import { useJob } from "../jobs/queries";
+import { AutoApplyStatus, useAutoApplyTracker } from "../navwrites/Preview";
 import { navigationJobSucceeded } from "./fieldEditingPolicy";
 import "./fieldEditing.css";
 
@@ -17,20 +18,21 @@ interface SessionProps {
 }
 /**
  * 为整页提供数据集信息草稿，写入成功后结束会话。
- * @param props - 数据集身份、详情渲染函数和完成回调。
- * @returns 详情内容及写入作业状态。
- * @throws 无；请求错误由详情底部操作区显示。
- * @sideEffects 读取数据集信息编辑页；提交后轮询作业并刷新详情。
- * @timeSemantics 取消卸载即丢弃草稿；仅成功终态退出，排队与失败保留会话。
  */
 export function InlineEditSession(props: SessionProps): ReactElement {
   const state = useFieldEditing(props.datasetId);
-  const completionJobId =
-    state.confirm.data?.job_id ?? (state.autoApplied ? state.preview.data?.job_id : undefined);
+  const confirmJobId = state.confirm.data?.job_id;
+  const autoPreviewId = !confirmJobId && state.autoApplied ? state.preview.data?.job_id : undefined;
+  const autoTracker = useAutoApplyTracker({
+    previewJobId: autoPreviewId,
+    cardTitle: "修改字段",
+    onSuccess: props.onFinish,
+  });
   return (
     <>
       {props.children(state)}
-      {completionJobId && <WriteCompletion jobId={completionJobId} onFinish={props.onFinish} />}
+      {confirmJobId && <WriteCompletion jobId={confirmJobId} onFinish={props.onFinish} />}
+      {autoPreviewId && <AutoApplyStatus tracker={autoTracker} />}
     </>
   );
 }
@@ -73,6 +75,7 @@ export function InlineEditActions({
   const vocabulary = useDatasetFilterOptions();
   const count = Object.keys(state.changes).length;
   const disabled = !state.allowed || state.busy || state.stale || count === 0;
+  const cancelDisabled = state.preview.isPending || state.confirm.isPending;
   const errors = [
     state.information.error,
     state.preview.error,
@@ -80,36 +83,69 @@ export function InlineEditActions({
     state.block.error,
     vocabulary.error,
   ].filter(Boolean);
+  const hasFeedback =
+    !state.allowed || errors.length > 0 || state.stale || Boolean(state.preview.data);
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.key !== "Escape" || event.defaultPrevented || cancelDisabled) return;
+      // 下拉选项或弹层展开时优先由弹层消费 Escape，避免误退出整页编辑态。
+      if (event.target instanceof Element && event.target.closest('[aria-expanded="true"]')) return;
+      if (
+        document.querySelector(
+          ".ant-select-dropdown:not(.ant-select-dropdown-hidden), .ant-modal-wrap:not([style*='display: none'])",
+        )
+      ) {
+        return;
+      }
+      onCancel();
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [cancelDisabled, onCancel]);
+
   return (
-    <div className="browser-detail-section">
-      <RecoveryStatus state={state} />
-      {errors.map((error, i) => (
-        <DiagnosticCard key={i} failure={toFailureView(error)} />
-      ))}
-      {state.stale && <Alert type="error" title="文件已变化，请取消编辑后重新加载" />}
-      <p>已修改 {count} 项；场景和任务可多选。</p>
-      <Flex gap="small" wrap>
-        <Button
-          type="primary"
-          loading={state.preview.isPending}
-          disabled={disabled}
-          onClick={state.submitDirect}
-        >
-          保存并立即生效
-        </Button>
-        <Button loading={state.preview.isPending} disabled={disabled} onClick={state.submitPreview}>
-          预览改动
-        </Button>
-        <Button
-          aria-label="取消"
-          disabled={state.preview.isPending || state.confirm.isPending}
-          onClick={onCancel}
-        >
-          取消
-        </Button>
-      </Flex>
-      <EditPreviewSection state={state} />
-    </div>
+    <>
+      {hasFeedback && (
+        <div className="browser-detail-section field-edit-feedback">
+          <RecoveryStatus state={state} />
+          {errors.map((error, i) => (
+            <DiagnosticCard key={i} failure={toFailureView(error)} />
+          ))}
+          {state.stale && <Alert type="error" title="文件已变化，请取消编辑后重新加载" />}
+          <EditPreviewSection state={state} />
+        </div>
+      )}
+      <div className="field-edit-sticky-bar" role="region" aria-label="编辑操作栏">
+        <Flex justify="space-between" align="center" gap="middle" wrap>
+          <Typography.Text type="secondary">
+            已修改 {count} 项；场景和任务可多选（按 Esc 取消）
+          </Typography.Text>
+          <Flex gap="small" wrap>
+            <Button
+              type="primary"
+              loading={state.preview.isPending}
+              disabled={disabled}
+              onClick={state.submitDirect}
+            >
+              保存并立即生效
+            </Button>
+            <Button
+              loading={state.preview.isPending}
+              disabled={disabled}
+              onClick={state.submitPreview}
+            >
+              预览改动
+            </Button>
+            <Button aria-label="取消" disabled={cancelDisabled} onClick={onCancel}>
+              取消
+            </Button>
+          </Flex>
+        </Flex>
+      </div>
+    </>
   );
 }
 

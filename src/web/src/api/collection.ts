@@ -1,7 +1,6 @@
 // 机器人和采集词表的 HTTP 边界；复用账号客户端的鉴权、统一诊断和有界请求。
-import { boundedRequest } from "./_request";
+import { boundedRequest, requestData } from "./_request";
 import { ACCOUNT_TIMEOUT_MS, type AccountCall } from "./accounts";
-import { toFailureView } from "./problems";
 import type { components } from "./schema";
 
 /** 数据集采集状态，取服务端生成枚举。 */
@@ -49,8 +48,8 @@ export type Term = Method | Purpose;
  * @timeSemantics 上限 ACCOUNT_TIMEOUT_MS，无重试。
  */
 export function listRobots(input: AccountCall): Promise<Robots> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) =>
-    required((await input.client.GET("/api/robots", { signal })).data),
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/robots", { signal }),
   );
 }
 /**
@@ -62,8 +61,8 @@ export function listRobots(input: AccountCall): Promise<Robots> {
  * @timeSemantics 上限 ACCOUNT_TIMEOUT_MS，无轮询。
  */
 export function listRobotModels(input: AccountCall): Promise<RobotModels> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) =>
-    required((await input.client.GET("/api/robots/model-options", { signal })).data),
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/robots/model-options", { signal }),
   );
 }
 /**
@@ -75,18 +74,15 @@ export function listRobotModels(input: AccountCall): Promise<RobotModels> {
  * @timeSemantics 上限 ACCOUNT_TIMEOUT_MS，失败不自动重试。
  */
 export function saveRobot(input: AccountCall<RobotInput> & { id: number | null }): Promise<Robot> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) => {
-    const client = input.client;
-    const response =
-      input.id === null
-        ? await client.POST("/api/robots", { body: input.payload, signal })
-        : await client.PUT("/api/robots/{robot_id}", {
-            params: { path: { robot_id: input.id } },
-            body: input.payload,
-            signal,
-          });
-    return required(response.data);
-  });
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.id === null
+      ? input.client.POST("/api/robots", { body: input.payload, signal })
+      : input.client.PUT("/api/robots/{robot_id}", {
+          params: { path: { robot_id: input.id } },
+          body: input.payload,
+          signal,
+        }),
+  );
 }
 /**
  * 读取两个采集词表，保留停用项。
@@ -97,8 +93,8 @@ export function saveRobot(input: AccountCall<RobotInput> & { id: number | null }
  * @timeSemantics 上限 ACCOUNT_TIMEOUT_MS，无重试。
  */
 export function listVocabulary(input: AccountCall): Promise<Vocabulary> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) =>
-    required((await input.client.GET("/api/collection-vocabulary", { signal })).data),
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/collection-vocabulary", { signal }),
   );
 }
 /**
@@ -165,12 +161,6 @@ export function changeRegistry(
   });
 }
 
-// HTTP 错误已由统一传输抛出；空成功体使用现有安全失败格式。
-function required<T>(value: T | undefined): T {
-  if (value === undefined) throw new Error("请求失败", { cause: toFailureView(null) });
-  return value;
-}
-
 /** 平台仅提供公钥，空值表示 worker 尚未生成或连接登记不完整。 */
 export type SshPublicKey = components["schemas"]["SshPublicKey"];
 
@@ -183,15 +173,11 @@ export type SshPublicKey = components["schemas"]["SshPublicKey"];
  * @timeSemantics 最多 ACCOUNT_TIMEOUT_MS 毫秒，不等待 worker，也不自动重试。
  */
 export function getRobotSshPublicKey(input: AccountCall<Robot["robot_id"]>): Promise<SshPublicKey> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) =>
-    required(
-      (
-        await input.client.GET("/api/robots/ssh-public-key", {
-          params: { query: { robot_id: input.payload } },
-          signal,
-        })
-      ).data,
-    ),
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/robots/ssh-public-key", {
+      params: { query: { robot_id: input.payload } },
+      signal,
+    }),
   );
 }
 
@@ -206,14 +192,10 @@ export function getRobotSshPublicKey(input: AccountCall<Robot["robot_id"]>): Pro
 export function checkRobotConnection(
   input: AccountCall<Robot["robot_id"]>,
 ): Promise<components["schemas"]["JobResponse"]> {
-  return boundedRequest(input.signal, ACCOUNT_TIMEOUT_MS, async (signal) =>
-    required(
-      (
-        await input.client.POST("/api/jobs", {
-          body: { type_name: "robot_connection_check", parameters: { robot_id: input.payload } },
-          signal,
-        })
-      ).data,
-    ),
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/jobs", {
+      body: { type_name: "robot_connection_check", parameters: { robot_id: input.payload } },
+      signal,
+    }),
   );
 }

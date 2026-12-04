@@ -6,7 +6,6 @@
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from threading import Lock, get_ident
-from typing import cast
 
 from rdp.infra.diagnostics import (
     ConflictError,
@@ -89,11 +88,7 @@ class NavigationWriter:
             等待期间补写进度和资源；持锁期间上报仍可运行，取消信号保留不清除，下一检查点才响应。
             线程不协作导致超出停止预算时，worker 单实例锁按第 8 张保留到进程退出，不提前宣称导航锁已释放。
         """
-        if (
-            not isinstance(cast(object, reporter), ProgressReporter)
-            or not callable(verify)
-            or not callable(write)
-        ):
+        if not callable(verify) or not callable(write):
             raise DefectError()
         _storage.identifier(reporter.job_id, internal=True)
         with self._owner_guard():

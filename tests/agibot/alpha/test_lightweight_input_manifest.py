@@ -547,3 +547,189 @@ def test_assert_planned_episodes_rejects_unexpected_silent_skips() -> None:
             healthy_ids=["2"],
             excluded_ids=["1"],
         )
+
+
+def test_stage_episodes_caps_workers_isolates_mutations_and_fast_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：单集暂存按深度分级限流、深拷贝隔离可变字典，且单集报错时滑窗快速收敛不继续派发尾部集。"""
+    import time
+    from threading import Event, Lock
+    from typing import Any, cast
+
+    assert adapter._compute_stage_workers("keep", 8, 6) == 2  # pyright: ignore[reportPrivateUsage]  # 理由：验证 keep 模式内存上限。
+    assert adapter._compute_stage_workers("remove", 8, 6) == 4  # pyright: ignore[reportPrivateUsage]  # 理由：验证 remove 模式并发上限。
+    assert adapter._compute_stage_workers("keep", 8, 1) == 1  # pyright: ignore[reportPrivateUsage]  # 理由：验证单集零线程直跑。
+
+    lock = Lock()
+    active = 0
+    peak_active = 0
+    seen_features: list[str] = []
+
+    def mutating_stage(payload: dict[str, object]) -> dict[str, object]:
+        nonlocal active, peak_active
+        staging_dir = Path(str(payload["staging"]))
+        assert staging_dir.parent.is_dir()
+        assert isinstance(payload["features"], dict)
+        feats = cast(dict[str, Any], payload["features"])
+        assert isinstance(payload["episode"], dict)
+        ep = cast(dict[str, Any], payload["episode"])
+        with lock:
+            active += 1
+            peak_active = max(peak_active, active)
+            seen_features.append(str(feats["marker"]))
+        try:
+            feats["marker"] = "mutated"
+            ep["mutated_in_worker"] = True
+            time.sleep(0.02)
+            return {"ok": True}
+        finally:
+            with lock:
+                active -= 1
+
+    def tool_mutating(_name: str) -> SimpleNamespace:
+        return SimpleNamespace(stage_episode=mutating_stage)
+
+    monkeypatch.setattr(adapter, "_tool", tool_mutating)
+    ctx = adapter._StageContext(  # pyright: ignore[reportPrivateUsage]  # 理由：直接构造暂存上下文验证并发边界。
+        task_id="327",
+        raw_root=str(tmp_path / "raw"),
+        extracted_root=str(tmp_path / "prep"),
+        staging=tmp_path / "staging",
+        features={"marker": "clean"},
+        subtask_map={"移动": 0},
+        stats_frames=100,
+        robot=SimpleNamespace(),
+    )
+    episodes = [{"episode_id": str(i + 1), "episode_index": i} for i in range(6)]
+    adapter._stage_episodes(ctx, episodes, 2)  # pyright: ignore[reportPrivateUsage]  # 理由：验证 keep=2 有界并发与深拷贝隔离。
+    assert 1 <= peak_active <= 2
+    assert seen_features == ["clean"] * 6
+    assert ctx.features == {"marker": "clean"}
+    assert all("mutated_in_worker" not in ep for ep in episodes)
+
+    # 验证滑窗快速失败：12 集中第 1 集报错时，不得把尾部全部 12 集都启动，且返回时在途线程已全部安全退出。
+    started: list[str] = []
+
+    def failing_stage(payload: dict[str, object]) -> dict[str, object]:
+        nonlocal active
+        assert isinstance(payload["episode"], dict)
+        ep = cast(dict[str, Any], payload["episode"])
+        eid = str(ep["episode_id"])
+        with lock:
+            active += 1
+            started.append(eid)
+        try:
+            if eid == "1":
+                return {"ok": False, "error": "boom"}
+            time.sleep(0.05)
+            return {"ok": True}
+        finally:
+            with lock:
+                active -= 1
+
+    def tool_failing(_name: str) -> SimpleNamespace:
+        return SimpleNamespace(stage_episode=failing_stage)
+
+    monkeypatch.setattr(adapter, "_tool", tool_failing)
+    many_episodes = [{"episode_id": str(i + 1), "episode_index": i} for i in range(12)]
+    with pytest.raises(ValueError, match="boom"):
+        adapter._stage_episodes(ctx, many_episodes, 2)  # pyright: ignore[reportPrivateUsage]  # 理由：验证滑窗快速失败与线程回收。
+    assert active == 0
+    assert len(started) < len(many_episodes)
+
+    cancelled = Event()
+    cancelled.set()
+    with pytest.raises(ValueError, match="已取消"):
+        adapter._stage_episodes(ctx, many_episodes, 2, cancel_event=cancelled)  # pyright: ignore[reportPrivateUsage]  # 理由：验证取消信号立即终止派发。
+
+
+def test_verify_video_stream_demux_fallback_and_first_frame_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：流核验覆盖空文件、缺视频流、编码/尺寸/帧率不符、frames==0 demux 回退及空壳首帧拦截。"""
+    from types import ModuleType
+
+    video_file = tmp_path / "episode_000000.mp4"
+    video_file.write_bytes(b"synthetic-mp4")
+
+    def _make_fake_av(
+        packet_pts: list[int | None],
+        first_frame: object,
+        *,
+        has_video: bool = True,
+        codec: str = "h264",
+        width: int = 32,
+        height: int = 32,
+        fps: float = 30.0,
+        header_frames: int = 0,
+    ) -> SimpleNamespace:
+        class _FakeContainer:
+            def __init__(self) -> None:
+                self.seek_calls = 0
+                stream = SimpleNamespace(
+                    codec_context=SimpleNamespace(name=codec),
+                    width=width,
+                    height=height,
+                    average_rate=fps,
+                    base_rate=fps,
+                    frames=header_frames,
+                )
+                self.streams = SimpleNamespace(video=[stream] if has_video else [])
+
+            def __enter__(self) -> "_FakeContainer":
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                return None
+
+            def demux(self, _stream: object) -> list[SimpleNamespace]:
+                return [SimpleNamespace(pts=pts) for pts in packet_pts]
+
+            def seek(self, _offset: int) -> None:
+                self.seek_calls += 1
+
+            def decode(self, _stream: object) -> object:
+                return iter([] if first_frame is None else [first_frame])
+
+        def _open(*_args: object, **_kwargs: object) -> _FakeContainer:
+            return _FakeContainer()
+
+        return SimpleNamespace(AVError=RuntimeError, open=_open)
+
+    real_import = adapter.import_module
+    spec = ("h264", 32, 32, 30.0)
+    valid_frame = SimpleNamespace(width=32, height=32)
+
+    def _patch_av(fake_av: SimpleNamespace) -> None:
+        def _fake_import(name: str) -> SimpleNamespace | ModuleType:
+            return fake_av if name == "av" else real_import(name)
+
+        monkeypatch.setattr(adapter, "import_module", _fake_import)
+
+    _patch_av(_make_fake_av([*range(75), None], valid_frame))
+    adapter._verify_video_stream(  # pyright: ignore[reportPrivateUsage]  # 理由：直接验证 frames==0 时 demux 回退路径。
+        video_file, "observation.images.top_head", 75, spec, trimmed=True
+    )
+
+    for fake_av, expected_msg in (
+        (_make_fake_av([], valid_frame, has_video=False), "缺少视频流"),
+        (_make_fake_av([], valid_frame, codec="mpeg4", header_frames=75), "编码不符"),
+        (_make_fake_av([], valid_frame, width=16, height=16, header_frames=75), "分辨率不符"),
+        (_make_fake_av([], valid_frame, fps=15.0, header_frames=75), "帧率不符"),
+        (_make_fake_av([], valid_frame, header_frames=76), "帧数不符"),
+        (_make_fake_av([*range(74), None], valid_frame), "帧数不符"),
+        (_make_fake_av([*range(75), None], None), "首帧解码失败"),
+    ):
+        _patch_av(fake_av)
+        with pytest.raises(ValueError, match=expected_msg):
+            adapter._verify_video_stream(  # pyright: ignore[reportPrivateUsage]  # 理由：逐分支验证坏视频流拦截诊断。
+                video_file, "observation.images.top_head", 75, spec, trimmed=True
+            )
+
+    empty_file = tmp_path / "empty.mp4"
+    empty_file.write_bytes(b"")
+    with pytest.raises(ValueError, match="缺失或为空"):
+        adapter._verify_video_stream(  # pyright: ignore[reportPrivateUsage]  # 理由：验证空视频文件拦截。
+            empty_file, "observation.images.top_head", 75, spec, trimmed=True
+        )

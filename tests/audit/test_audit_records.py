@@ -76,11 +76,11 @@ def test_append_only() -> None:
     assert not any(name.startswith(("delete_", "update_")) for name in vars(records))
 
 
-@pytest.mark.parametrize("case", ["managed", "unmanaged", "non_sqlite"])
+@pytest.mark.parametrize("case", ["managed", "non_sqlite"])
 def test_maintenance_engine_contract(
     case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """规范7.1：维护构造只接受受管SQLite，不连接数据库或安排清除任务。"""
+    """规范7.1：维护构造只接受SQLite，不连接数据库或安排清除任务。"""
     with model_database(tmp_path) as engine:
         calls: list[None] = []
 
@@ -91,17 +91,10 @@ def test_maintenance_engine_contract(
         try:
             if case == "managed":
                 assert AuditMaintenance(engine).engine is engine
-            elif case == "non_sqlite":
+            else:
                 monkeypatch.setattr(engine.dialect, "name", "postgresql")
                 with pytest.raises(DefectError):
                     AuditMaintenance(engine)
-            else:
-                unmanaged = create_engine("sqlite://")
-                try:
-                    with pytest.raises(DefectError):
-                        AuditMaintenance(unmanaged)
-                finally:
-                    unmanaged.dispose()
             assert calls == []
         finally:
             event.remove(engine, "connect", observe)
@@ -213,7 +206,6 @@ def test_operation_rollback(tmp_path: Path) -> None:
         "success_with_category",
         "failure_without_category",
         "failure_with_after",
-        "unknown_operation",
         "version_bool",
         "unknown_version",
         "too_large_details",
@@ -234,7 +226,6 @@ def test_operation_validation(case: str, tmp_path: Path) -> None:
             "result": OperationResult.FAILURE,
             "failure_category": DiagnosticCategory.INPUT,
         },
-        "unknown_operation": {"operation": "secret_unknown"},
         "version_bool": {
             "details": OperationDetails.model_construct(
                 version=True, before=AuditValues(), after=AuditValues()
@@ -360,7 +351,6 @@ def test_detail_shape(case: str, tmp_path: Path) -> None:
         "disk_io",
         "sql_defect",
         "read_only",
-        "unmanaged_session",
         "unbound_session",
     ],
 )
@@ -369,14 +359,6 @@ def test_append_storage_failure(case: str, tmp_path: Path) -> None:
     if case == "unbound_session":
         with Session() as session, pytest.raises(DefectError):
             append_operation(session, operation_event())
-        return
-    if case == "unmanaged_session":
-        engine = create_engine("sqlite://")
-        try:
-            with Session(engine) as session, pytest.raises(DefectError):
-                append_operation(session, operation_event())
-        finally:
-            engine.dispose()
         return
     codes = {
         "input_corruption": (sqlite3.SQLITE_CORRUPT, InputError),
@@ -417,7 +399,6 @@ def test_append_storage_failure(case: str, tmp_path: Path) -> None:
         "known_requires_snapshot",
         "logout_requires_success",
         "expiry_requires_success",
-        "invalid_kind",
         "invalid_time",
     ],
 )
@@ -446,7 +427,6 @@ def test_login_shape(case: str, tmp_path: Path) -> None:
         "expiry_requires_success": replace(
             known, kind=LoginKind.SESSION_EXPIRED, result=LoginResult.WAITING
         ),
-        "invalid_kind": replace(known, kind="invalid"),
         "invalid_time": replace(known, occurred_at=NOW.replace(tzinfo=None)),
     }
     with model_database(tmp_path) as engine, session_scope(engine) as session:
@@ -1341,12 +1321,10 @@ def test_login_query_pages_and_unknown(tmp_path: Path) -> None:
             assert last.next_cursor is None
 
 
-@pytest.mark.parametrize("case", ["kind", "result", "naive", "cursor"])
+@pytest.mark.parametrize("case", ["naive", "cursor"])
 def test_login_query_invalid(case: str, tmp_path: Path) -> None:
-    """验收3：登录查询拒绝错误枚举、无时区时刻和非法游标，不能静默变成全量查询。"""
+    """验收3：登录查询拒绝无时区时刻和非法游标，不能静默变成全量查询。"""
     queries = {
-        "kind": replace(LoginQuery(LogQuery()), kind="invalid"),
-        "result": replace(LoginQuery(LogQuery()), result="invalid"),
         "naive": LoginQuery(LogQuery(start=NOW.replace(tzinfo=None))),
         "cursor": LoginQuery(LogQuery(cursor="invalid")),
     }

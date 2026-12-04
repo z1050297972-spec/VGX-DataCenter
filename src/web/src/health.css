@@ -1,9 +1,119 @@
-/* 概览状态保持紧凑，不影响失败诊断的展示。 */
+/* 平台概览工作台：顶部服务状态条与响应式快捷入口网格。 */
 .health-page {
   display: grid;
   gap: var(--rdp-space-5);
 }
+
 .health-status {
-  width: min(360px, 100%);
   max-width: 100%;
+}
+
+.health-status-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--rdp-space-2);
+}
+
+.health-status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--rdp-radius-pill);
+  flex: 0 0 auto;
+}
+
+.health-status-ok {
+  background: var(--rdp-status-ok);
+}
+
+.health-status-pending {
+  background: var(--rdp-muted);
+}
+
+.health-status-hint {
+  font-size: var(--rdp-font-caption);
+}
+
+.health-workbench {
+  display: grid;
+  gap: var(--rdp-space-3);
+}
+
+.health-section-title.ant-typography {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--rdp-text);
+}
+
+.health-shortcut-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--rdp-space-4);
+}
+
+@media (max-width: 1200px) {
+  .health-shortcut-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .health-shortcut-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.health-shortcut-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-card);
+  background: var(--rdp-surface);
+  color: var(--rdp-text);
+  text-decoration: none;
+  transition:
+    border-color var(--rdp-transition),
+    background-color var(--rdp-transition),
+    transform var(--rdp-transition);
+}
+
+.health-shortcut-card:hover {
+  border-color: var(--rdp-accent-border-hover);
+  background: var(--rdp-elevated);
+  color: var(--rdp-text);
+  transform: translateY(-1px);
+}
+
+.health-shortcut-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-2);
+}
+
+.health-shortcut-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--rdp-text);
+}
+
+.health-shortcut-tag {
+  margin-inline-end: 0;
+}
+
+.health-shortcut-desc {
+  margin: 0;
+  flex: 1 1 auto;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--rdp-muted);
+}
+
+.health-shortcut-action {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--rdp-accent);
 }

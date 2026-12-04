@@ -6,7 +6,6 @@ SQLAlchemy/UTCDateTime 负责存取和 UTC；错误沿用基础层四类，不�
 
 import logging
 from datetime import datetime
-from typing import cast
 
 from sqlalchemy import ColumnElement, select
 from sqlalchemy.orm import Session
@@ -203,15 +202,6 @@ def query_operations(
         因而回拨不漏查未来时间戳，也不把新追加的旧时间记录夹进已开始的翻页。
         同页身份存在性与日志使用同一读快照；普通 SQLite 单次锁等待最多 5000 毫秒，无重试。
     """
-    if not isinstance(cast(object, query), OperationQuery):
-        failure = validate.invalid("query")
-        raise failure
-    if query.operation is not None and not isinstance(cast(object, query.operation), OperationType):
-        failure = validate.invalid("operation")
-        raise failure
-    if query.result is not None and not isinstance(cast(object, query.result), OperationResult):
-        failure = validate.invalid("result")
-        raise failure
     if query.target_account_id is not None:
         validate.identifier(query.target_account_id)
     plan = queries.prepare(
@@ -301,15 +291,6 @@ def query_logins(
         UTC 微秒区间，不读当前时钟；回拨不排除未来记录。按固定键排序，不以插入时长算顺序。
         每次查询一个只读快照，SQLite 单次锁等待最多 5000 毫秒，不重试、不轮询。
     """
-    if not isinstance(cast(object, query), LoginQuery):
-        failure = validate.invalid("query")
-        raise failure
-    if query.kind is not None and not isinstance(cast(object, query.kind), LoginKind):
-        failure = validate.invalid("kind")
-        raise failure
-    if query.result is not None and not isinstance(cast(object, query.result), LoginResult):
-        failure = validate.invalid("result")
-        raise failure
     plan = queries.prepare(
         query.common, {"kind": "logins", "event_kind": query.kind, "result": query.result}
     )
@@ -409,9 +390,6 @@ def change_retention(session: Session, change: RetentionChange) -> int:
         事件时刻使用 change.occurred_at 的 UTC 微秒，回拨不拒绝变更。
         已持写锁，不另外获锁/重试；新设置仅影响下一次 purge_expired 的截止计算。
     """
-    if not isinstance(cast(object, change), RetentionChange):
-        failure = validate.invalid("retention")
-        raise failure
     validate_context(change.context)
     validate.actor(change.actor)
     validate.identifier(change.actor.account_id)

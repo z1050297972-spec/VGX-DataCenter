@@ -4,8 +4,10 @@
 格式信息整份同步规范副本；不改来源、原始路径、子任务文件，不访问原始数据。
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
+
+from pydantic import JsonValue
 
 from rdp.accounts.types import Role
 from rdp.infra.diagnostics import DefectError
@@ -14,10 +16,11 @@ from rdp.jobs.datasets.types import EntryLocation, View
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite import _create_plan as plans
 from rdp.jobs.navwrite import _create_read as reads
-from rdp.jobs.navwrite._field_diff import differences
 from rdp.jobs.navwrite.classification_parameters import (
     CLASSIFICATION_REMOVE_PREVIEW_TYPE,
+    CLASSIFICATION_RENAME_PREVIEW_TYPE,
     ClassificationRemoveParameters,
+    ClassificationRenameParameters,
 )
 from rdp.jobs.navwrite.classification_read import classification_dataset_ids
 from rdp.jobs.navwrite.errors import nav_conflict_error, nav_input_error
@@ -34,6 +37,7 @@ from rdp.jobs.navwrite.models import (
 )
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.navwrite.preview_state import capture_preview_state, verify_preview_state
+from rdp.jobs.navwrite.previews import preview_differences
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import RecoveryMode
 
@@ -68,6 +72,20 @@ def build_classification_remove_definition(
     )
 
 
+def build_classification_rename_definition(
+    dependencies: NavWriteDependencies | None,
+) -> JobDefinition:
+    """登记与字段编辑相同成员权限的分类重命名/合并预览。"""
+    return JobDefinition(
+        CLASSIFICATION_RENAME_PREVIEW_TYPE,
+        "预览重命名或合并场景与任务值",
+        ClassificationRenameParameters,
+        RecoveryMode.RESTART,
+        partial(_execute_rename, dependencies),
+        submission_role=Role.MEMBER,
+    )
+
+
 def _execute(deps: NavWriteDependencies | None, context: ExecutionContext) -> None:
     """复用公共预览入口持久化计划，依赖或参数装配错误为平台缺陷。"""
     if deps is None or not isinstance(context.parameters, ClassificationRemoveParameters):
@@ -75,9 +93,16 @@ def _execute(deps: NavWriteDependencies | None, context: ExecutionContext) -> No
     run_preview(context, deps, partial(_build, deps, context.parameters))
 
 
+def _execute_rename(deps: NavWriteDependencies | None, context: ExecutionContext) -> None:
+    """执行分类重命名或合并预览生成。"""
+    if deps is None or not isinstance(context.parameters, ClassificationRenameParameters):
+        raise DefectError()
+    run_preview(context, deps, partial(_build, deps, context.parameters))
+
+
 def _build(
     deps: NavWriteDependencies,
-    parameters: ClassificationRemoveParameters,
+    parameters: ClassificationRemoveParameters | ClassificationRenameParameters,
     checkpoint: Callable[[], None],
 ) -> PreviewBuild:
     """重新发现使用范围，记录入口位置并生成原文编辑和副本同步计划。"""
@@ -93,7 +118,7 @@ def _build(
         changes, before = _dataset(deps, parameters, state, entries, checkpoint)
         steps.extend(changes)
         originals.update(before)
-    listed, total = differences(steps, originals, checkpoint)
+    listed, total = preview_differences(steps, originals, checkpoint)
     verify_preview_state(nav, state, checkpoint=checkpoint)
     return PreviewBuild(
         NavWritePlan(
@@ -111,9 +136,13 @@ def _build(
             listed_total=total,
             checks=(
                 CheckNote(
-                    name="删除分类值",
+                    name=(
+                        "重命名或合并分类值"
+                        if isinstance(parameters, ClassificationRenameParameters)
+                        else "删除分类值"
+                    ),
                     scope=CheckScope.FULL,
-                    detail="全量读取规范副本，删除指定分类值；空数组表示未标注，格式信息副本由规范副本同步；不访问原始数据",
+                    detail="全量读取规范副本，更新指定分类值并同步格式副本；目标值已存在时自动去重合并，不访问原始数据",
                 ),
             ),
             notices=(),
@@ -122,9 +151,23 @@ def _build(
     )
 
 
+def _replace_or_remove(
+    items: Sequence[JsonValue], source: str, target: str | None
+) -> list[JsonValue]:
+    """删除目标值或将其替换为新值（若新值已存在则保留原位并去重合并）。"""
+    if target is None:
+        return [item for item in items if item != source]
+    result: list[JsonValue] = []
+    for item in items:
+        mapped: JsonValue = target if item == source else item
+        if mapped not in result:
+            result.append(mapped)
+    return result
+
+
 def _dataset(
     deps: NavWriteDependencies,
-    parameters: ClassificationRemoveParameters,
+    parameters: ClassificationRemoveParameters | ClassificationRenameParameters,
     state: PreviewState,
     entries: list[EntryLocation],
     checkpoint: Callable[[], None],
@@ -143,16 +186,18 @@ def _dataset(
     values = current.scene if parameters.kind == "scene" else current.tasks
     if parameters.value not in values:
         raise nav_conflict_error("NAV_CLASSIFICATION_REMOVE", "分类值在预览期间变化，请重新预览")
+    target = (
+        parameters.target_value if isinstance(parameters, ClassificationRenameParameters) else None
+    )
     if parameters.kind == "scene":
-        information["scene"] = [
-            value for value in scene_values(information.get("scene")) if value != parameters.value
-        ]
+        information["scene"] = _replace_or_remove(
+            list(scene_values(information.get("scene"))), parameters.value, target
+        )
     else:
-        # 任务数组只删除相等项；不顺手去重、清空格或丢弃其他未知值。
         tasks = information["tasks"]
         if not isinstance(tasks, list):
             raise nav_input_error("NAV_CLASSIFICATION_REMOVE", "任务必须是数组")
-        information["tasks"] = [value for value in tasks if value != parameters.value]
+        information["tasks"] = _replace_or_remove(tasks, parameters.value, target)
     after = dump_navigation_json(information)
     steps: list[WriteFileStep] = []
     originals: dict[str, bytes] = {}

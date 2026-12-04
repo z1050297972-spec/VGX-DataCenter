@@ -332,8 +332,21 @@ export function datasetFetch(
         }),
       );
     if (url.pathname === "/api/datasets") {
+      const q = url.searchParams.get("q")?.trim().toLowerCase();
       const selected = datasets.items.filter(
         (item) =>
+          (!q ||
+            [
+              item.name,
+              item.dataset_id ?? "",
+              item.canonical_entry_path ?? "",
+              item.robot_model ?? "",
+              ...item.scene,
+              ...item.tasks,
+            ]
+              .join(" ")
+              .toLowerCase()
+              .includes(q)) &&
           (!url.searchParams.has("robot_model") ||
             item.robot_model === url.searchParams.get("robot_model")) &&
           (!url.searchParams.has("fps") || item.fps.includes(Number(url.searchParams.get("fps")))),

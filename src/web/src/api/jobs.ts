@@ -1,7 +1,6 @@
 // 作业 HTTP 契约（08）：沿用账号感知客户端和 defaultFetch，不保存浏览器原生函数为对象方法。
 // 全部接口类型从 OpenAPI 生成；所有写请求由浏览器带同源 Origin，失败交统一诊断。
-import { boundedRequest } from "./_request";
-import { toFailureView } from "./problems";
+import { requestData } from "./_request";
 import type { AccountCall } from "./accounts";
 import type { components, operations } from "./schema";
 
@@ -47,13 +46,12 @@ export const JOB_CURSOR_MAX_CHARS = 512;
  * @timeSemantics 最多 JOB_REQUEST_TIMEOUT_MS，无自动重试，取消后丢弃迟到结果。
  */
 export function listJobs(_input: AccountCall<JobSearch>): Promise<JobList> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.GET("/api/jobs", {
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.GET("/api/jobs", {
       params: { query: _input.payload },
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -65,13 +63,12 @@ export function listJobs(_input: AccountCall<JobSearch>): Promise<JobList> {
  * @timeSemantics 上限 10 秒，遵守 AbortSignal，无内部轮询。
  */
 export function getJob(_input: JobCall): Promise<Job> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.GET("/api/jobs/{job_id}", {
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.GET("/api/jobs/{job_id}", {
       params: { path: { job_id: _input.jobId } },
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -83,13 +80,12 @@ export function getJob(_input: JobCall): Promise<Job> {
  * @timeSemantics 请求最多 10 秒，不等待 worker 上线或作业结束，取消请求不保证服务器回滚。
  */
 export function submitCountJob(_input: AccountCall<CountInput>): Promise<Job> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.POST("/api/jobs/example", {
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.POST("/api/jobs/example", {
       body: _input.payload,
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -101,13 +97,12 @@ export function submitCountJob(_input: AccountCall<CountInput>): Promise<Job> {
  * @timeSemantics 最多 10 秒，无自动重试；cancelling 继续轮询直至终态。
  */
 export function cancelJob(_input: JobCall): Promise<Job> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.POST("/api/jobs/{job_id}/cancel", {
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.POST("/api/jobs/{job_id}/cancel", {
       params: { path: { job_id: _input.jobId } },
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -121,13 +116,12 @@ export function cancelJob(_input: JobCall): Promise<Job> {
 export function batchCancelJobs(
   _input: AccountCall<readonly string[]>,
 ): Promise<BatchCancelResult> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.POST("/api/jobs/batch-cancel", {
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.POST("/api/jobs/batch-cancel", {
       body: { job_ids: [..._input.payload] },
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -139,13 +133,12 @@ export function batchCancelJobs(
  * @timeSemantics 请求 10 秒上限；不重试，卸载取消并忽略迟到结果。
  */
 export function resubmitJob(_input: JobCall): Promise<Job> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.POST("/api/jobs/{job_id}/resubmit", {
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.POST("/api/jobs/{job_id}/resubmit", {
       params: { path: { job_id: _input.jobId } },
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -157,13 +150,12 @@ export function resubmitJob(_input: JobCall): Promise<Job> {
  * @timeSemantics 10 秒上限，无请求内等待；终态详情收到最后一次日志结果后停止轮询。
  */
 export function getJobLog(_input: JobCall): Promise<JobLog> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.GET("/api/jobs/{job_id}/log", {
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.GET("/api/jobs/{job_id}/log", {
       params: { path: { job_id: _input.jobId } },
       signal,
-    });
-    return required(response.data);
-  });
+    }),
+  );
 }
 
 /**
@@ -175,15 +167,7 @@ export function getJobLog(_input: JobCall): Promise<JobLog> {
  * @timeSemantics 请求最多 10 秒；布局约每秒轮询，阈值 15 秒由服务端计算。
  */
 export function getWorkerStatus(_input: AccountCall): Promise<WorkerStatus> {
-  return boundedRequest(_input.signal, JOB_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await _input.client.GET("/api/worker/status", { signal });
-    return required(response.data);
-  });
-}
-
-// 账号感知传输已经统一失败响应；成功却没有正文不能被页面当成空队列。
-function required<T>(data: T | undefined): T {
-  if (data === undefined || data === null)
-    throw new Error("请求失败", { cause: toFailureView(null) });
-  return data;
+  return requestData(_input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    _input.client.GET("/api/worker/status", { signal }),
+  );
 }

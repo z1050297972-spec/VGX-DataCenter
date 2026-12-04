@@ -81,3 +81,13 @@
 .file-viewer-select-full {
   width: 100%;
 }
+.file-viewer-toolbar {
+  margin: var(--rdp-space-2) 0;
+}
+.file-viewer-breadcrumb {
+  min-width: 0;
+}
+.file-viewer-crumb.ant-btn {
+  padding: 0;
+  height: auto;
+}

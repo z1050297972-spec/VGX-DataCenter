@@ -13,7 +13,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from http import HTTPStatus
-from types import MappingProxyType
 from typing import Annotated, ClassVar, Final, Self, cast
 
 from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
@@ -56,24 +55,20 @@ class DiagnosticCategory(StrEnum):
 # 各诊断类别允许使用的 HTTP 状态码，无单位；只维护这一份后端允许值。
 # 以 CODING_STANDARDS 6.2 为准，新状态码先改规范表，再改此常量；只读映射防止运行时漂移。
 # 工单 06 执行线同意先写 401/403/429 契约骨架，规范表由 Claude 在骨架关卡后同步。
-ALLOWED_HTTP_STATUSES: Final[Mapping[DiagnosticCategory, tuple[HTTPStatus, ...]]] = (
-    MappingProxyType(
-        {
-            DiagnosticCategory.INPUT: (
-                HTTPStatus.BAD_REQUEST,
-                HTTPStatus.NOT_FOUND,
-                HTTPStatus.UNPROCESSABLE_ENTITY,
-                HTTPStatus.UNAUTHORIZED,
-                HTTPStatus.FORBIDDEN,
-                HTTPStatus.TOO_MANY_REQUESTS,
-                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-            ),
-            DiagnosticCategory.CONFLICT: (HTTPStatus.CONFLICT,),
-            DiagnosticCategory.EXTERNAL: (HTTPStatus.BAD_GATEWAY,),
-            DiagnosticCategory.DEFECT: (HTTPStatus.INTERNAL_SERVER_ERROR,),
-        }
-    )
-)
+ALLOWED_HTTP_STATUSES: Final[Mapping[DiagnosticCategory, tuple[HTTPStatus, ...]]] = {
+    DiagnosticCategory.INPUT: (
+        HTTPStatus.BAD_REQUEST,
+        HTTPStatus.NOT_FOUND,
+        HTTPStatus.UNPROCESSABLE_ENTITY,
+        HTTPStatus.UNAUTHORIZED,
+        HTTPStatus.FORBIDDEN,
+        HTTPStatus.TOO_MANY_REQUESTS,
+        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+    ),
+    DiagnosticCategory.CONFLICT: (HTTPStatus.CONFLICT,),
+    DiagnosticCategory.EXTERNAL: (HTTPStatus.BAD_GATEWAY,),
+    DiagnosticCategory.DEFECT: (HTTPStatus.INTERNAL_SERVER_ERROR,),
+}
 
 
 # 四类的中文显示只维护一处，渲染和异常摘要共用。

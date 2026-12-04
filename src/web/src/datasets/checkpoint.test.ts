@@ -138,12 +138,12 @@ describe("数据集后半段验收", () => {
       const select = await screen.findByRole("combobox", { name: "机器人型号" });
       expect(screen.getAllByRole("combobox", { name: "机器人型号" })).toHaveLength(1);
       expect(screen.queryByRole("combobox", { name: "型号标签" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "更多筛选" })).toBeNull();
+      expect(screen.getByRole("button", { name: "更多筛选" })).toBeTruthy();
       expect(
-        screen.getByText(
+        screen.queryByText(
           "筛选以导航层的数据集信息为准，不读原数据文件。与原文件不一致的地方见一致性面板，正式使用数据集前请核对。",
         ),
-      ).toBeTruthy();
+      ).toBeNull();
       for (const [label, value] of [
         ["R1 Lite（1）", "R1 Lite"],
         ["未标注（1）", "unlabeled"],
@@ -268,6 +268,9 @@ describe("数据集后半段验收", () => {
       }),
     );
     try {
+      fireEvent.click(
+        await screen.findByRole("button", { name: /14 项数据集信息（原始整理说明）/ }),
+      );
       const info = await screen.findByRole("region", { name: "14 项数据集信息" });
       expect(within(info).getAllByRole("row")).toHaveLength(15);
       expect(within(info).getByText("规范副本").tagName).toBe("STRONG");
@@ -284,6 +287,9 @@ describe("数据集后半段验收", () => {
     }
     const missing = mountPage(selectedUrl, datasetFetch());
     try {
+      fireEvent.click(
+        await screen.findByRole("button", { name: /14 项数据集信息（原始整理说明）/ }),
+      );
       expect(await screen.findByText("规范副本不可用，无法展示14项数据集信息")).toBeTruthy();
     } finally {
       missing.close();

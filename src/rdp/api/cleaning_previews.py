@@ -5,6 +5,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 from pydantic import AwareDatetime, BaseModel, ConfigDict
+from sqlalchemy import func
+from sqlalchemy import select as sql_select
 from sqlalchemy.orm import Session
 
 from rdp.api._account_context import identity
@@ -18,7 +20,7 @@ from rdp.api.storage import StorageInspector, list_storage_roots
 from rdp.api.storage_schemas import StorageRootResponse
 from rdp.infra.db.validation import invalid_field
 from rdp.jobs.cleaning.models import CleaningReport
-from rdp.jobs.cleaning.records import read_preview
+from rdp.jobs.cleaning.records import CleaningPreviewRow, read_preview
 from rdp.jobs.conversion._cleaning_selection import select
 from rdp.jobs.conversion._output_storage import default_dataset_name
 from rdp.jobs.conversion.parameters import (
@@ -132,8 +134,21 @@ def get_conversion_destinations(
     Time Semantics:
         每次请求重新核对挂载；实际可达性和容量由 worker 执行前有界检查。
     """
-    preview = read_preview(session, int(job_id))
-    dataset = session.get(DatasetRow, preview.dataset_id)
+    # 仅提取 dataset_id 与报告类别标记，避免列出目标存储根时反序列化整份逐集 CleaningReport。
+    row = session.execute(
+        sql_select(
+            CleaningPreviewRow.dataset_id,
+            func.json_extract(CleaningPreviewRow.report, "$.kind"),
+            func.json_extract(CleaningPreviewRow.report, "$.protocol"),
+        ).where(CleaningPreviewRow.job_id == int(job_id))
+    ).one_or_none()
+    if (
+        row is None
+        or row[1] == "agibot_workflow_preview"
+        or row[2] in ("agibot2026.verify/v1", "agibot2026.execution/v1")
+    ):
+        raise JobNotFoundError(invalid_field("job_id", "已有成功清洗预览的作业").diagnostics)
+    dataset = session.get(DatasetRow, row[0])
     if dataset is None:
         raise JobInputError(invalid_field("dataset_id", "仍存在的数据集索引").diagnostics)
     name = default_dataset_name(dataset.name)

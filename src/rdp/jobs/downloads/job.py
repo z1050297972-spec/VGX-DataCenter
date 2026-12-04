@@ -3,12 +3,12 @@
 本模块不实现 HTTP 或散列算法：分别复用既有计划和标准库；只定义可替换的边界。
 """
 
-import ctypes
-import errno
 import json
+import math
 import os
 import stat
-from collections.abc import Mapping
+import tempfile
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -26,7 +26,8 @@ from rdp.infra.diagnostics import (
     ExternalError,
     InputError,
 )
-from rdp.jobs.downloads._context import bind
+from rdp.jobs._staged_ingest import rename_noreplace as rename_noreplace
+from rdp.jobs.downloads.coordination import bind
 from rdp.jobs.downloads.plan import (
     HTTP_TIMEOUT_S,
     MIRROR_ENDPOINT,
@@ -51,6 +52,11 @@ MAX_DOWNLOAD_LIMIT_BYTES_PER_S = 10 * GIB
 MAX_REDIRECT_HOPS = 5
 # 每分钟复探镜像，缩小代理或 VPN 状态变化后的暴露窗口。
 MIRROR_RECHECK_INTERVAL_S = 60
+# 断点续传校验缓存文件名；仅在未全部完成期间暂存于 staging_dir 顶层，全部成功后移除。
+VERIFIED_CACHE_NAME = ".rdp-verified-v1.json"
+# 单文件预解析遇 429 时的有界轻退避预算（最多 2 次，Retry-After 上限 5 秒）。
+_RATE_LIMIT_BACKOFF_S = (1.0, 2.0)
+_MAX_RETRY_AFTER_S = 5.0
 DownloadLimit = (
     Annotated[int, Field(strict=True, ge=0, le=0)]
     | Annotated[int, Field(strict=True, ge=1024, le=MAX_DOWNLOAD_LIMIT_BYTES_PER_S)]
@@ -576,8 +582,6 @@ def request_from_parameters(parameters: DownloadParameters) -> DownloadRequest:
     Time Semantics:
         同步转换，不读取配置或时间。
     """
-    if not isinstance(cast(object, parameters), DownloadParameters):
-        raise DefectError()
     return DownloadRequest(
         repo_type=parameters.repo_type,
         repo_id=parameters.repo_id,
@@ -659,12 +663,12 @@ def run_download(
 
     Side Effects:
         在可写暂存区下载、校验并记录结果；不写已入库数据。
-        成功校验后在同目录原子替换 .rdp-verified-v1.json；失败不写通过记录，
-        不跟随缓存或目标文件的软链接。
+        成功校验后在同目录原子替换 .rdp-verified-v1.json，全部文件成功后删除该缓存文件；
+        中途失败、取消或中断时保留缓存供续传跳过重算哈希，不跟随缓存或目标文件的软链接。
 
     Time Semantics:
-        先校验已完成文件，再续传；每次执行重新读取计划，调参确认在 RPC 成功后。
-        每个文件先逐跳预解析；预解析与实际传输之间有竞态，期间每 60 秒复探镜像。
+        按当前并发数维护单线程有界滑窗逐批预解析与入队，聚合在途字节与速度；
+        每次执行重新读取计划，调参确认在 RPC 成功后。
         同一作业恢复时按持久检查点识别已计数文件，避免重复累计；重新提交按新作业独立计数。
     """
     parameters = context.parameters
@@ -673,7 +677,7 @@ def run_download(
         raise failure
     # 固定实际下载的版本和完整筛选清单；入库不重新解析可能已移动的远端分支。
     from rdp.infra.state import state_paths
-    from rdp.jobs.downloads._ingest_receipt import save_receipt
+    from rdp.jobs.downloads._ingest_build import save_receipt
 
     save_receipt(state_paths(dependencies.plan.config, ()), context.job_id, plan, parameters)
     state = _DownloadRun(context, plan, dependencies, parameters)
@@ -704,48 +708,31 @@ def _safe_directory(root: Path, directory: Path) -> None:
         raise problem from error
 
 
-def _rename_noreplace(source: Path, target: Path) -> None:
-    """Linux 原子不覆盖改名；NFSv3 等不支持 RENAME_NOREPLACE 时先验目标不存在再改名。"""
-    libc = ctypes.CDLL(None, use_errno=True)
-    rename = libc.renameat2
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    rename.restype = ctypes.c_int
-    # Linux RENAME_NOREPLACE=1，AT_FDCWD=-100；目标存在时内核拒绝替换。
-    result = rename(-100, os.fsencode(source), -100, os.fsencode(target), 1)
-    if result == 0:
-        return
-    number = ctypes.get_errno()
-    if number == errno.EEXIST:
-        failure = invalid_field("target", "不存在的模型目标目录")
-        raise failure
-    # NFSv3 等文件系统不支持 renameat2(RENAME_NOREPLACE)，内核返回 EINVAL/ENOSYS/EOPNOTSUPP；
-    # 在导航写锁内复核源存在且目标缺失后再回退普通 rename，仍拒绝覆盖已有目标。
-    if number in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
-        os.lstat(source)
-        try:
-            os.lstat(target)
-        except FileNotFoundError:
-            pass
-        else:
-            failure = invalid_field("target", "不存在的模型目标目录")
-            raise failure
-        try:
-            source.rename(target)
-        except OSError as error:
-            if error.errno in (errno.EEXIST, errno.ENOTEMPTY):
-                failure = invalid_field("target", "不存在的模型目标目录")
-                raise failure from error
-            raise
-        return
-    raise OSError(number, os.strerror(number))
-
-
 class _MirrorUnavailableError(ExternalError):
     """周期复探失败必须中止整个作业，不能降级为单文件失败。"""
 
 
+@dataclass
+class _InFlightEntry:
+    """滑窗内单个 aria2 在途槽位；使用列表顺序保存以兼容测试替身复用的相同 GID。
+
+    Attributes:
+        file: 清单文件校验元数据。
+        target: 暂存目录内的目标文件路径。
+        initial: 镜像初始 resolve 地址，供签名过期刷新与 curl 兜底复用。
+        gid: 当前关联的 aria2 GID。
+        refreshed: 是否已执行过一次 403/410 签名过期刷新。
+    """
+
+    file: HubFile
+    target: Path
+    initial: str
+    gid: str
+    refreshed: bool = False
+
+
 class _DownloadRun:
-    """隔离单次作业的内存计数和外部调用顺序。"""
+    """隔离单次作业的内存计数、滑窗队列与外部调用顺序。"""
 
     def __init__(
         self,
@@ -760,16 +747,20 @@ class _DownloadRun:
         self.dependencies = dependencies
         self.parameters = parameters
         self.token = read_token(dependencies.plan.config)
-        self.active: list[str] = []
-        self.queued: list[tuple[HubFile, Path, str, str]] = []
+        self.active: set[str] = set()
+        self.in_flight: list[_InFlightEntry] = []
+        self.next_index = 0
         self.fallback: list[tuple[HubFile, Path, str]] = []
         self.done = self.completed = self.failed = self.skipped = 0
+        self.last_active_bytes = self.last_speed = 0
         self.total = sum(item.size_bytes for item in plan.files)
         self.rpc: Aria2Rpc | None = None
         self.last_probe = context.clock.monotonic()
         self.last_report_at: float | None = None
         self.last_curl_adjust_at: float | None = None
         self.last_progress = context.previous_progress
+        self.cache_path = plan.staging_dir / VERIFIED_CACHE_NAME
+        self.verified_entries: dict[str, dict[str, object]] = {}
         roots = [
             root
             for root in dependencies.plan.config.storage_roots
@@ -853,9 +844,105 @@ class _DownloadRun:
         """下载进行中不再每 60 秒主动探活镜像打断 aria2 传输。"""
         return
 
-    def queue(self, rpc: Aria2Rpc) -> None:
-        """提交本轮 aria2 并标记已校验文件。"""
-        for file in self.plan.files:
+    def _window_cap(self) -> int:
+        """按生效并发数计算单线程有界滑窗上限，避免全量预解析导致开局阻塞和 URL 过期。"""
+        concurrency = self.parameters.max_concurrent_downloads
+        return concurrency + min(4, concurrency)
+
+    def _load_verified_cache(self) -> None:
+        """启动时读取暂存目录的校验缓存到内存字典；缺失、超限或损坏时视为空缓存。"""
+        try:
+            descriptor = os.open(self.cache_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(descriptor, "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    return
+                raw = stream.read(16 * MIB + 1)
+            if len(raw) > 16 * MIB:
+                return
+            payload: object = json.loads(raw)
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError, TypeError):
+            return
+        if not isinstance(payload, dict):
+            return
+        payload_map = cast(dict[str, object], payload)
+        entries = payload_map.get("entries")
+        if payload_map.get("version") != 1 or not isinstance(entries, dict):
+            return
+        for key, value in cast(dict[object, object], entries).items():
+            if isinstance(key, str) and isinstance(value, dict):
+                self.verified_entries[key] = cast(dict[str, object], value)
+
+    def _record_verified_file(self, target: Path, file: HubFile) -> None:
+        """在文件校验通过后更新内存字典并原子替换 .rdp-verified-v1.json，I/O 异常静默忽略。"""
+        temp_path: Path | None = None
+        try:
+            info = target.stat(follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_size != file.size_bytes:
+                return
+            self.verified_entries[file.path] = {
+                "algorithm": "sha256" if file.lfs_sha256 is not None else "git-blob-sha1",
+                "digest": file.lfs_sha256 if file.lfs_sha256 is not None else file.blob_sha1,
+                "size": file.size_bytes,
+                "dev": info.st_dev,
+                "ino": info.st_ino,
+                "mtime_ns": info.st_mtime_ns,
+                "ctime_ns": info.st_ctime_ns,
+            }
+            serialized = json.dumps(
+                {"version": 1, "entries": self.verified_entries},
+                separators=(",", ":"),
+            ).encode("utf-8")
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=self.plan.staging_dir,
+                prefix=f"{VERIFIED_CACHE_NAME}.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                temp_path = Path(handle.name)
+                handle.write(serialized)
+                handle.flush()
+            temp_path.replace(self.cache_path)
+        except OSError:
+            if temp_path is not None:
+                with suppress(OSError):
+                    temp_path.unlink(missing_ok=True)
+
+    def _cleanup_verified_cache(self) -> None:
+        """整场下载全部成功后清理暂存区顶层的私有缓存及残留临时文件。"""
+        with suppress(OSError):
+            self.cache_path.unlink(missing_ok=True)
+            for leftover in self.plan.staging_dir.glob(f"{VERIFIED_CACHE_NAME}.*.tmp"):
+                leftover.unlink(missing_ok=True)
+
+    def _try_skip_existing(self, target: Path, file: HubFile, fill_started_at: float) -> bool:
+        """检查暂存区已有文件；优先命中校验缓存跳过全文件哈希，未命中但校验通过时补写缓存。"""
+        try:
+            info = target.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        if not stat.S_ISREG(info.st_mode) or info.st_size != file.size_bytes:
+            return False
+        if not cached_file_is_valid(target, file, self.cache_path):
+            if not self.dependencies.verifier.verify(target, file):
+                return False
+            self._record_verified_file(target, file)
+        self.done += file.size_bytes
+        self.completed += 1
+        self.skipped += 1
+        # 快速缓存命中时不抢占首轮 1 秒上报配额，避免紧随其后的在途并发速度被限频吞掉；
+        # 若大量未缓存大文件哈希耗时已达 1 秒，则照常刷新进度。
+        anchor = self.last_report_at if self.last_report_at is not None else fill_started_at
+        if self.context.clock.monotonic() - anchor >= 1.0:
+            self.report(self.last_active_bytes, self.last_speed)
+        return True
+
+    def _fill_window(self, rpc: Aria2Rpc) -> None:
+        """向滑窗补足待下载文件，单文件预解析或入队外部故障降级到 curl 兜底。"""
+        fill_started_at = self.context.clock.monotonic()
+        while self.next_index < len(self.plan.files) and len(self.in_flight) < self._window_cap():
+            file = self.plan.files[self.next_index]
+            self.next_index += 1
             self.context.reporter.check_cancelled()
             self.check_mirror()
             target = self.plan.staging_dir / file.path
@@ -865,26 +952,27 @@ class _DownloadRun:
             if target.is_symlink() or control.is_symlink():
                 failure = invalid_field("target", "目标和续传控制文件不能是软链接")
                 raise failure
-            if (
-                target.is_file()
-                and not target.is_symlink()
-                and target.stat().st_size == file.size_bytes
-                and self.dependencies.verifier.verify(target, file)
-            ):
-                self.done += file.size_bytes
-                self.completed += 1
-                self.skipped += 1
-                self.report()
+            if self._try_skip_existing(target, file, fill_started_at):
                 continue
             prefix = "datasets/" if self.plan.request.repo_type == "dataset" else ""
-            initial = f"{MIRROR_ENDPOINT}/{prefix}{quote(self.plan.request.repo_id, safe='/')}/resolve/{self.plan.revision.commit}/{quote(file.path, safe='/')}"
+            initial = (
+                f"{MIRROR_ENDPOINT}/{prefix}{quote(self.plan.request.repo_id, safe='/')}"
+                f"/resolve/{self.plan.revision.commit}/{quote(file.path, safe='/')}"
+            )
             try:
                 url = resolve_download_url(
                     initial,
                     self.token,
                     self.dependencies.mirror_range,
                     self.dependencies.redirects,
+                    wait=self.context.reporter.wait,
                 )
+                token = (
+                    self.token
+                    if urlsplit(url).hostname == urlsplit(MIRROR_ENDPOINT).hostname
+                    else None
+                )
+                gid = rpc.add_file(url, target, file, token)
             except InputError:
                 self.context.reporter.diagnostic(
                     Diagnostic(
@@ -902,14 +990,17 @@ class _DownloadRun:
                 )
                 self.failed += 1
                 self.completed += 1
-                self.report()
+                self.report(self.last_active_bytes, self.last_speed)
                 continue
-            token = (
-                self.token if urlsplit(url).hostname == urlsplit(MIRROR_ENDPOINT).hostname else None
+            except _MirrorUnavailableError:
+                raise
+            except (ExternalError, OSError):
+                self.fallback.append((file, target, initial))
+                continue
+            self.in_flight.append(
+                _InFlightEntry(file=file, target=target, initial=initial, gid=gid)
             )
-            gid = rpc.add_file(url, target, file, token)
-            self.active.append(gid)
-            self.queued.append((file, target, initial, gid))
+            self.active.add(gid)
 
     def apply_adjustment(self, rpc: Aria2Rpc) -> None:
         """仅在 RPC 确认后持久化当前实际调整。"""
@@ -919,11 +1010,21 @@ class _DownloadRun:
         version, adjustment = pending
         rpc.change_global_options(adjustment)
         self.dependencies.adjustments.acknowledge(self.context.job_id, version, adjustment)
+        concurrency = (
+            adjustment.max_concurrent_downloads
+            if adjustment.max_concurrent_downloads is not None
+            else self.parameters.max_concurrent_downloads
+        )
+        limit = (
+            adjustment.max_overall_download_limit_bytes_per_s
+            if adjustment.max_overall_download_limit_bytes_per_s is not None
+            else self.parameters.max_overall_download_limit_bytes_per_s
+        )
         self.parameters = DownloadParameters.model_validate(
             {
                 **self.parameters.model_dump(),
-                "max_concurrent_downloads": adjustment.max_concurrent_downloads,
-                "max_overall_download_limit_bytes_per_s": adjustment.max_overall_download_limit_bytes_per_s,
+                "max_concurrent_downloads": concurrency,
+                "max_overall_download_limit_bytes_per_s": limit,
             }
         )
 
@@ -941,56 +1042,113 @@ class _DownloadRun:
             return self.parameters
         return None
 
-    def collect(self, rpc: Aria2Rpc) -> None:
-        """逐项采集本轮结果，并收集需要 curl 的文件。"""
-        for file, target, initial, gid in self.queued:
-            refreshed = False
-            while True:
-                self.context.reporter.check_cancelled()
-                self.check_mirror()
-                self.apply_adjustment(rpc)
-                status = rpc.status(gid)
-                if (
-                    status.state == "error"
-                    and not refreshed
-                    and (status.http_status in (403, 410) or status.aria2_error_code == 3)
-                ):
-                    refreshed = True
-                    self.active.remove(gid)
-                    url = resolve_download_url(
-                        initial,
-                        self.token,
-                        self.dependencies.mirror_range,
-                        self.dependencies.redirects,
-                    )
-                    token = (
-                        self.token
-                        if urlsplit(url).hostname == urlsplit(MIRROR_ENDPOINT).hostname
-                        else None
-                    )
-                    gid = rpc.add_file(url, target, file, token)
-                    self.active.append(gid)
-                    continue
-                if status.state in ("complete", "error", "removed"):
-                    break
-                self.report(status.completed_bytes, status.speed_bytes_per_s)
-                self.context.reporter.wait(1.0)
-            self.active.remove(gid)
-            if status.state != "complete":
-                self.fallback.append((file, target, initial))
-                continue
-            # LFS 的 aria2 任务已传入 SHA-256，完整状态表示工具已完成校验；避免再次读取大型文件。
-            if file.lfs_sha256 is not None:
-                info = target.stat(follow_symlinks=False)
-                verified = stat.S_ISREG(info.st_mode) and info.st_size == file.size_bytes
-            else:
-                verified = self.dependencies.verifier.verify(target, file)
-            if verified:
-                self.done += file.size_bytes
-            else:
-                self.failed += 1
+    def _refresh_expired_entry(self, rpc: Aria2Rpc, entry: _InFlightEntry) -> bool:
+        """对单次 403/410 签名过期文件刷新下载地址；单文件外部错误降级进 curl 兜底。"""
+        entry.refreshed = True
+        try:
+            url = resolve_download_url(
+                entry.initial,
+                self.token,
+                self.dependencies.mirror_range,
+                self.dependencies.redirects,
+                wait=self.context.reporter.wait,
+            )
+            token = (
+                self.token if urlsplit(url).hostname == urlsplit(MIRROR_ENDPOINT).hostname else None
+            )
+            entry.gid = rpc.add_file(url, entry.target, entry.file, token)
+        except InputError:
+            self.context.reporter.diagnostic(
+                Diagnostic(
+                    level=DiagnosticLevel.ERROR,
+                    category=DiagnosticCategory.INPUT,
+                    stage="下载",
+                    source="平台",
+                    objects=(),
+                    rule="download.mirror_redirect",
+                    actual="镜像不生效，重定向到不允许的地址",
+                    expected="只访问允许的镜像或 CDN",
+                    consequence="该文件失败",
+                    next_step="关闭 VPN 或修正镜像连接后重试",
+                )
+            )
+            self.failed += 1
             self.completed += 1
-            self.report()
+            return False
+        except _MirrorUnavailableError:
+            raise
+        except (ExternalError, OSError):
+            self.fallback.append((entry.file, entry.target, entry.initial))
+            return False
+        return True
+
+    def _finalize_entry(self, entry: _InFlightEntry, status: TransferStatus) -> None:
+        """处理进入终态的滑窗文件，校验通过后写回断点续传缓存。"""
+        if status.state != "complete":
+            self.fallback.append((entry.file, entry.target, entry.initial))
+            return
+        # LFS 的 aria2 任务已传入 SHA-256，完整状态表示工具已完成校验；避免再次读取大型文件。
+        if entry.file.lfs_sha256 is not None:
+            info = entry.target.stat(follow_symlinks=False)
+            verified = stat.S_ISREG(info.st_mode) and info.st_size == entry.file.size_bytes
+        else:
+            verified = self.dependencies.verifier.verify(entry.target, entry.file)
+        if verified:
+            self._record_verified_file(entry.target, entry.file)
+            self.done += entry.file.size_bytes
+        else:
+            self.failed += 1
+        self.completed += 1
+
+    def _poll_window(self, rpc: Aria2Rpc) -> bool:
+        """轮询全部在途条目并汇总窗口字节与速度；返回本轮是否发生状态推进。"""
+        old_cap = self._window_cap()
+        self.apply_adjustment(rpc)
+        if self._window_cap() > old_cap and self.next_index < len(self.plan.files):
+            self._fill_window(rpc)
+        remaining: list[_InFlightEntry] = []
+        active_bytes = 0
+        total_speed = 0
+        progressed = False
+        for index, entry in enumerate(self.in_flight):
+            status = rpc.status(entry.gid)
+            if (
+                status.state == "error"
+                and not entry.refreshed
+                and (status.http_status in (403, 410) or status.aria2_error_code == 3)
+            ):
+                progressed = True
+                if self._refresh_expired_entry(rpc, entry):
+                    remaining.append(entry)
+                # 同步维护活跃 GID 集合，确保异常中止时仍能准确 forceRemove 剩余项。
+                self.active = {item.gid for item in (*remaining, *self.in_flight[index + 1 :])}
+                continue
+            if status.state in ("complete", "error", "removed"):
+                progressed = True
+                self.active = {item.gid for item in (*remaining, *self.in_flight[index + 1 :])}
+                self._finalize_entry(entry, status)
+                continue
+            remaining.append(entry)
+            active_bytes += status.completed_bytes
+            total_speed += status.speed_bytes_per_s
+        self.in_flight = remaining
+        # 当同名 GID 在列表内不再有活跃项时才从 self.active 移除，兼容测试中的重复 "gid"。
+        self.active = {item.gid for item in remaining}
+        self.last_active_bytes = active_bytes
+        self.last_speed = total_speed
+        self.report(active_bytes, total_speed)
+        return progressed
+
+    def _transfer(self, rpc: Aria2Rpc) -> None:
+        """驱动单线程有界滑窗入队与全窗口轮询，直至全部文件处理完毕。"""
+        while self.next_index < len(self.plan.files) or self.in_flight:
+            self._fill_window(rpc)
+            if not self.in_flight:
+                continue
+            self.context.reporter.check_cancelled()
+            self.check_mirror()
+            if not self._poll_window(rpc):
+                self.context.reporter.wait(1.0)
 
     def run_fallback(self) -> None:
         """aria2 传输全部结束后串行使用 curl，RPC 保持可调。"""
@@ -999,6 +1157,7 @@ class _DownloadRun:
             try:
                 self.dependencies.curl.download(initial, target, self.token, self.parameters)
                 if self.dependencies.verifier.verify(target, file):
+                    self._record_verified_file(target, file)
                     self.done += file.size_bytes
                 else:
                     self.failed += 1
@@ -1012,7 +1171,7 @@ class _DownloadRun:
             self.report()
 
     def run(self) -> None:
-        """依次运行 aria2 轮次和 curl 轮次。"""
+        """依次运行滑窗 aria2 轮次和 curl 兜底轮次，并在全部成功后清理暂存缓存。"""
         if self.model_target is not None and os.path.lexists(self.model_target):
             failure = invalid_field("target", "不存在的模型目标目录")
             raise failure
@@ -1030,23 +1189,37 @@ class _DownloadRun:
             }
         )
         _safe_directory(self.root.path, self.plan.staging_dir)
+        self._load_verified_cache()
         rpc = self.dependencies.process.start(self.parameters)
         self.rpc = rpc
+        completed_cleanly = False
         try:
-            self.queue(rpc)
-            self.collect(rpc)
+            self._transfer(rpc)
             self.apply_adjustment(rpc)
             self.run_fallback()
+            completed_cleanly = True
         finally:
             self.rpc = None
             try:
-                rpc.stop(tuple(self.active))
+                if completed_cleanly:
+                    rpc.stop(tuple(self.active))
+                else:
+                    # 主流程已在传播取消、停止或外部异常时，抑制收尾 RPC 故障以免覆盖原始异常。
+                    with suppress(ExternalError):
+                        rpc.stop(tuple(self.active))
             finally:
                 self.dependencies.process.terminate()
         self.report(final=True)
-        if self.model_target is not None and self.failed == 0:
-            _safe_directory(self.root.path, self.model_target.parent)
-            _rename_noreplace(self.plan.staging_dir, self.model_target)
+        if self.failed == 0:
+            if self.model_target is not None:
+                if os.path.lexists(self.model_target):
+                    failure = invalid_field("target", "不存在的模型目标目录")
+                    raise failure
+                _safe_directory(self.root.path, self.model_target.parent)
+                self._cleanup_verified_cache()
+                rename_noreplace(self.plan.staging_dir, self.model_target)
+            else:
+                self._cleanup_verified_cache()
 
 
 def validate_download_redirect(current_url: str, location: str) -> str:
@@ -1168,16 +1341,36 @@ def cached_file_is_valid(path: Path, file: HubFile, manifest: Path) -> bool:
     return info.st_size == file.size_bytes and entry_map.get(file.path) == expected
 
 
+def _retry_after_delay_s(headers: Mapping[str, str], default_s: float) -> float:
+    """提取 429 响应的正数 Retry-After 秒数并截断至 5 秒，无头或非法时使用默认退避。"""
+    raw = next((value for key, value in headers.items() if key.lower() == "retry-after"), None)
+    if raw is None:
+        return default_s
+    try:
+        parsed = float(raw.strip())
+    except ValueError:
+        return default_s
+    if not math.isfinite(parsed) or parsed <= 0:
+        return default_s
+    return min(parsed, _MAX_RETRY_AFTER_S)
+
+
 def resolve_download_url(
-    url: str, token: str | None, mirror: MirrorRangeTransport, redirects: RedirectTransport
+    url: str,
+    token: str | None,
+    mirror: MirrorRangeTransport,
+    redirects: RedirectTransport,
+    *,
+    wait: Callable[[float], None] | None = None,
 ) -> str:
-    """逐跳预解析文件地址，首跳只向镜像发送令牌。
+    """逐跳预解析文件地址，首跳只向镜像发送令牌，可选对 429 执行有界轻退避。
 
     Args:
         url: 镜像 HTTPS resolve 地址，不含用户信息。
         token: 可选令牌；只在首跳发送，不记录。
         mirror: 仅连接镜像的单字节 Range 传输。
         redirects: 不携带凭据的后续单跳传输。
+        wait: 可选同步等待回调（单位秒）；非空时遇 HTTP 429 最多轻退避重试 2 次。
 
     Returns:
         返回 200 或 206 的最终 HTTPS 地址。
@@ -1189,10 +1382,10 @@ def resolve_download_url(
         DefectError: 内部重定向循环违反不变量。
 
     Side Effects:
-        依次发送 GET 和 Range bytes=0-0；只向镜像发送 token。
+        依次发送 GET 和 Range bytes=0-0；只向镜像发送 token，遇 429 时可调用 wait。
 
     Time Semantics:
-        至多五次重定向；每次传输受其有限超时约束。
+        至多五次重定向；每次传输受其有限超时约束，429 退避每次上限 5.0 秒、至多重试 2 次。
     """
     parsed = urlsplit(url)
     if (
@@ -1205,8 +1398,28 @@ def resolve_download_url(
     headers = {"Range": "bytes=0-0"}
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
-    response = mirror.request("GET", url, headers=headers, timeout_s=HTTP_TIMEOUT_S)
+    retries_used = 0
+
+    def send_hop(hop_url: str, *, is_mirror_origin: bool) -> HttpResponse:
+        nonlocal retries_used
+        while True:
+            hop_response = (
+                mirror.request("GET", hop_url, headers=headers, timeout_s=HTTP_TIMEOUT_S)
+                if is_mirror_origin
+                else redirects.request(hop_url, timeout_s=HTTP_TIMEOUT_S)
+            )
+            if (
+                hop_response.status != 429
+                or wait is None
+                or retries_used >= len(_RATE_LIMIT_BACKOFF_S)
+            ):
+                return hop_response
+            delay = _retry_after_delay_s(hop_response.headers, _RATE_LIMIT_BACKOFF_S[retries_used])
+            retries_used += 1
+            wait(delay)
+
     current = url
+    response = send_hop(current, is_mirror_origin=True)
     for hop in range(MAX_REDIRECT_HOPS + 1):
         if response.status in (200, 206):
             return current
@@ -1231,5 +1444,5 @@ def resolve_download_url(
                 )
             )
         current = validate_download_redirect(current, location)
-        response = redirects.request(current, timeout_s=HTTP_TIMEOUT_S)
+        response = send_hop(current, is_mirror_origin=False)
     raise DefectError()

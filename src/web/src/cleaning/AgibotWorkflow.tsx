@@ -1,6 +1,20 @@
 // Alpha 详情只传登记编号、原帧区间和冻结摘要；所有转换及重冻结均由 worker 完成。
 import { useState, type ReactElement } from "react";
-import { Alert, Button, InputNumber, Progress, Radio, Select, Space, Switch, Tag } from "antd";
+import {
+  Alert,
+  Button,
+  Card,
+  Collapse,
+  Flex,
+  InputNumber,
+  Progress,
+  Radio,
+  Select,
+  Space,
+  Switch,
+  Tag,
+  Typography,
+} from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useAccountClient } from "../accounts/runtime";
@@ -18,6 +32,7 @@ import {
   WorkflowDestinationFields,
   type WorkflowDestinationState,
 } from "./_workflowDestination";
+import "./cleaning.css";
 
 export type DepthPolicy = "keep" | "remove";
 type Schema = components["schemas"];
@@ -62,21 +77,21 @@ function buildPreviewPayload(
 }
 
 function canStartPreview(
-  depth: DepthPolicy | undefined,
   pending: boolean,
   subset: boolean,
   ids: string[],
   ready: boolean,
 ): boolean {
-  return Boolean(depth && !pending && (!subset || ids.length) && ready);
+  return Boolean(!pending && (!subset || ids.length) && ready);
 }
 
 function Detail({ datasetId }: WorkflowDetailProps): ReactElement {
   const client = useAccountClient();
-  const [depth, setDepth] = useState<DepthPolicy>();
+  const [depth, setDepth] = useState<DepthPolicy>("keep");
   const [subset, setSubset] = useState(false);
   const [ids, setIds] = useState<string[]>([]);
   const [autoConfirm, setAutoConfirm] = useState(false);
+  const [submittedAutoConfirm, setSubmittedAutoConfirm] = useState(false);
   const [restore, setRestore] = useState(true);
   const destination = useWorkflowDestination("agibot_world_alpha");
   const params = { path: { dataset_id: datasetId } };
@@ -128,13 +143,15 @@ function Detail({ datasetId }: WorkflowDetailProps): ReactElement {
   );
   const clear = () => {
     setRestore(false);
+    setSubmittedAutoConfirm(false);
     submission.reset();
   };
-  const restored = restore ? latest.data : undefined;
+  const restored = restore && !submission.data ? latest.data : undefined;
   const id = submission.data?.job_id ?? restored?.preview_job_id;
-  const canPreview = canStartPreview(depth, submission.isPending, subset, ids, destination.ready);
+  const canPreview = canStartPreview(submission.isPending, subset, ids, destination.ready);
   const submitPreview = () => {
-    if (!depth) return;
+    setRestore(false);
+    setSubmittedAutoConfirm(autoConfirm);
     submission.mutate({
       ...buildPreviewPayload(depth, subset, ids, destination.outputRoot),
       ...(autoConfirm
@@ -146,7 +163,7 @@ function Detail({ datasetId }: WorkflowDetailProps): ReactElement {
     });
   };
   return (
-    <Space orientation="vertical">
+    <Flex vertical gap="middle" className="cleaning-workbench">
       <Radio.Group aria-label="深度策略" value={depth} disabled={submission.isPending}>
         {(["keep", "remove"] as const).map((policy) => (
           <Radio
@@ -194,12 +211,17 @@ function Detail({ datasetId }: WorkflowDetailProps): ReactElement {
       {[submission.error, latest.error, tasks.error].map(
         (error, i) => error && <DiagnosticCard key={i} failure={toFailureView(error)} />,
       )}
-      {id ? (
-        <PreviewJob key={id} id={id} restored={restored} destination={destination} />
-      ) : (
-        <Button disabled>确认整份报告</Button>
+      {id && (
+        <PreviewJob
+          key={id}
+          datasetId={datasetId}
+          id={id}
+          autoConfirm={Boolean(submission.data) && submittedAutoConfirm}
+          restored={restored}
+          destination={destination}
+        />
       )}
-    </Space>
+    </Flex>
   );
 }
 
@@ -246,6 +268,7 @@ function TaskSelector({
         <Select
           mode="multiple"
           aria-label="选择任务"
+          className="cleaning-task-select"
           placeholder="搜索任务号或名称"
           showSearch={{ optionFilterProp: "label" }}
           value={ids}
@@ -308,18 +331,81 @@ function Errors({ errors }: { errors: (Error | null)[] }): ReactElement {
   );
 }
 
+function shouldLookupAlphaConfirm(
+  autoConfirm: boolean,
+  job: Job | undefined,
+  view: Schema["ReportView"] | undefined,
+  restoredConfirm: string | null | undefined,
+): boolean {
+  if (!completed(job) || restoredConfirm) return false;
+  const triggered =
+    autoConfirm || job?.parameters.auto_confirm === true || view?.confirmed === true;
+  if (!triggered) return false;
+  return !view || view.confirmed || view.report.executable_ids.length > 0;
+}
+
+function useAlphaAutoConfirm(input: {
+  datasetId: string;
+  id: string;
+  autoConfirm: boolean;
+  job: Job | undefined;
+  view: Schema["ReportView"] | undefined;
+  restoredConfirm: string | null | undefined;
+}) {
+  const client = useAccountClient();
+  const enabled = shouldLookupAlphaConfirm(
+    input.autoConfirm,
+    input.job,
+    input.view,
+    input.restoredConfirm,
+  );
+  const query = useQuery({
+    queryKey: [
+      "alpha-latest",
+      input.datasetId,
+      "auto-confirm",
+      input.id,
+      Boolean(input.view?.confirmed),
+    ],
+    enabled,
+    retry: false,
+    gcTime: 0,
+    queryFn: ({ signal }) =>
+      boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (s) =>
+        required(
+          (
+            await client.GET("/api/agibot-workflows/datasets/{dataset_id}/alpha-latest", {
+              params: { path: { dataset_id: input.datasetId } },
+              signal: s,
+            })
+          ).data,
+        ),
+      ),
+  });
+  const confirmId =
+    input.restoredConfirm ??
+    (query.data?.preview_job_id === input.id ? query.data.confirm_job_id : null) ??
+    null;
+  return { confirmId, error: query.error };
+}
+
 function PreviewJob({
+  datasetId,
   id,
+  autoConfirm,
   restored,
   destination,
 }: {
+  datasetId: string;
   id: string;
+  autoConfirm: boolean;
   restored: Schema["AlphaLatest"] | undefined;
   destination: WorkflowDestinationState;
 }): ReactElement {
   const job = useJob(id);
   const client = useAccountClient();
   const params = { path: { preview_job_id: id } };
+  const matchedRestored = restored?.preview_job_id === id ? restored : undefined;
   const save = useJobAction<Schema["EditIntervalsBody"]>(
     (body, signal) =>
       boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (s) =>
@@ -335,7 +421,7 @@ function PreviewJob({
       ),
     false,
   );
-  const edit = save.data?.job_id ?? restored?.edit_job_id;
+  const edit = save.data?.job_id ?? matchedRestored?.edit_job_id;
   const editJob = useRelatedJob(edit);
   const report = useQuery({
     queryKey: ["agibot", id, "report", completed(editJob.data) ? edit : null],
@@ -350,17 +436,28 @@ function PreviewJob({
         ),
       ),
   });
+  // 开启 auto_confirm 或报告已标记确认但本地尚无 confirm_job_id 时，主动回查 alpha-latest 接管自动确认作业。
+  const autoConfirmState = useAlphaAutoConfirm({
+    datasetId,
+    id,
+    autoConfirm,
+    job: job.data,
+    view: report.data,
+    restoredConfirm: matchedRestored?.confirm_job_id,
+  });
   const locked = save.isPending || active(edit, editJob.data);
   return (
     <>
-      <Errors errors={[job.error, save.error, editJob.error, report.error]} />
+      <Errors
+        errors={[job.error, save.error, editJob.error, report.error, autoConfirmState.error]}
+      />
       {editJob.data && <JobResult job={editJob.data} />}
       {report.data ? (
         <Report
           key={report.data.report_sha256}
           view={report.data}
           locked={locked}
-          restoredConfirm={restored?.confirm_job_id ?? null}
+          restoredConfirm={autoConfirmState.confirmId}
           destination={destination}
           save={(edits) => {
             save.mutate({ report_sha256: report.data.report_sha256, edits });
@@ -375,28 +472,23 @@ function PreviewJob({
 
 function Preparation({ id, job }: { id: string; job: Job | undefined }): ReactElement {
   const progress = job?.progress;
-  return (
-    <>
-      {job && isJobTerminal(job) ? (
-        <JobResult job={job} />
-      ) : (
-        <Space orientation="vertical">
-          <Tag>准备中 {progress?.stage_name}</Tag>
-          {progress && (
-            <span>
-              {progress.done} / {progress.total ?? "未知"} {progress.unit}
-            </span>
-          )}
-          {progress?.total != null && progress.total > 0 && (
-            <Progress percent={Math.round((100 * progress.done) / progress.total)} />
-          )}
-          <Link to="/jobs/$jobId" params={{ jobId: id }}>
-            查看作业 {id}
-          </Link>
-        </Space>
+  return job && isJobTerminal(job) ? (
+    <JobResult job={job} />
+  ) : (
+    <Space orientation="vertical">
+      <Tag>准备中 {progress?.stage_name}</Tag>
+      {progress && (
+        <span>
+          {progress.done} / {progress.total ?? "未知"} {progress.unit}
+        </span>
       )}
-      <Button disabled>确认整份报告</Button>
-    </>
+      {progress?.total != null && progress.total > 0 && (
+        <Progress percent={Math.round((100 * progress.done) / progress.total)} />
+      )}
+      <Link to="/jobs/$jobId" params={{ jobId: id }}>
+        查看作业 {id}
+      </Link>
+    </Space>
   );
 }
 
@@ -474,10 +566,20 @@ function Report({
       <p>
         预览 #{id} · {report.version} · {report.depth === "keep" ? "保留深度" : "去除深度"}
       </p>
-      <details>
-        <summary>登记范围（{report.source.sources.length} 个来源）</summary>
-        {report.source.sources.map((s) => s.relative_path).join("、")}
-      </details>
+      <Collapse
+        size="small"
+        items={[
+          {
+            key: "sources",
+            label: `登记范围（${String(report.source.sources.length)} 个来源）`,
+            children: (
+              <Typography.Text>
+                {report.source.sources.map((s) => s.relative_path).join("、") || "无"}
+              </Typography.Text>
+            ),
+          },
+        ]}
+      />
       <label>
         <Switch checked={only} onChange={setOnly} /> 仅看有裁剪/有问题
       </label>
@@ -485,49 +587,48 @@ function Report({
         const excluded = task.episodes.filter((ep) => ep.blockers.length > 0).length;
         const kept = task.episodes.length - excluded;
         return (
-          <section key={task.task_id}>
-            <h3>
-              任务 {task.task_id} · {task.task_name}
-            </h3>
-            <p>
-              {task.preparation} · {task.robot_model} · 拟名 {task.output_dir ?? "待定"}
-            </p>
-            <p>
-              裁前 {task.before_frames ?? "未知"} 帧，计划裁后 {task.after_frames ?? "未知"} 帧
-              {excluded > 0 && !task.blockers.length
-                ? ` · 保留 ${String(kept)} 集，已自动剔除 ${String(excluded)} 集`
-                : ""}
-            </p>
-            {task.blockers.map((d, i) => (
-              <p key={i}>预览阻断：{d.actual}</p>
-            ))}
-            {task.episodes.map((ep) => {
-              const key = task.task_id + "/" + ep.source_episode_id;
-              if (only && !drafts.has(key) && !hasIssues(ep, task)) return null;
-              return (
-                <Episode
-                  key={key}
-                  ep={ep}
-                  draft={drafts.get(key)}
-                  editable={!frozen && report.executable_ids.includes(task.task_id)}
-                  disabled={unavailable}
-                  update={(next) => {
-                    setDrafts((previous) => {
-                      const updated = new Map(previous);
-                      if (next === null) updated.delete(key);
-                      else
-                        updated.set(key, {
-                          task_id: task.task_id,
-                          source_episode_id: ep.source_episode_id,
-                          cut_ranges: next,
-                        });
-                      return updated;
-                    });
-                  }}
-                />
-              );
-            })}
-          </section>
+          <Card key={task.task_id} size="small" title={`任务 ${task.task_id} · ${task.task_name}`}>
+            <Flex vertical gap="small">
+              <Typography.Text type="secondary">
+                {task.preparation} · {task.robot_model} · 拟名 {task.output_dir ?? "待定"}
+              </Typography.Text>
+              <Typography.Text>
+                裁前 {task.before_frames ?? "未知"} 帧，计划裁后 {task.after_frames ?? "未知"} 帧
+                {excluded > 0 && !task.blockers.length
+                  ? ` · 保留 ${String(kept)} 集，已自动剔除 ${String(excluded)} 集`
+                  : ""}
+              </Typography.Text>
+              {task.blockers.map((d, i) => (
+                <Alert key={i} type="error" title={`预览阻断：${d.actual}`} />
+              ))}
+              {task.episodes.map((ep) => {
+                const key = task.task_id + "/" + ep.source_episode_id;
+                if (only && !drafts.has(key) && !hasIssues(ep, task)) return null;
+                return (
+                  <Episode
+                    key={key}
+                    ep={ep}
+                    draft={drafts.get(key)}
+                    editable={!frozen && report.executable_ids.includes(task.task_id)}
+                    disabled={unavailable}
+                    update={(next) => {
+                      setDrafts((previous) => {
+                        const updated = new Map(previous);
+                        if (next === null) updated.delete(key);
+                        else
+                          updated.set(key, {
+                            task_id: task.task_id,
+                            source_episode_id: ep.source_episode_id,
+                            cut_ranges: next,
+                          });
+                        return updated;
+                      });
+                    }}
+                  />
+                );
+              })}
+            </Flex>
+          </Card>
         );
       })}
       {dirty && (
@@ -586,7 +687,6 @@ function Episode({
   disabled: boolean;
   update: (cuts: Range[] | null) => void;
 }): ReactElement {
-  const [open, setOpen] = useState(false);
   const original: Range[] = ep.intervals
     .filter((i) => i.action === "cut")
     .map((i) => [i.first, i.last]);
@@ -594,88 +694,102 @@ function Episode({
   const change = (next: Range[]) => {
     update(JSON.stringify(next) === JSON.stringify(original) ? null : next);
   };
+  const label =
+    ep.blockers.length > 0
+      ? `原集 ${ep.source_episode_id} · 已自动剔除（不参与转换）`
+      : `原集 ${ep.source_episode_id} · ${String(ep.before_frames ?? "未知")} → ${String(ep.after_frames ?? "未知")} 帧`;
   return (
-    <details
-      onToggle={(event) => {
-        setOpen(event.currentTarget.open);
-      }}
-    >
-      <summary>
-        {ep.blockers.length > 0
-          ? `原集 ${ep.source_episode_id} · 已自动剔除（不参与转换）`
-          : `原集 ${ep.source_episode_id} · ${String(ep.before_frames ?? "未知")} → ${String(ep.after_frames ?? "未知")} 帧`}
-      </summary>
-      {open && (
-        <>
-          {ep.blockers.map((d, i) => (
-            <p key={i}>阻断：{d.actual}</p>
-          ))}
-          {ep.intervals.map((v, i) => (
-            <p key={i}>
-              {v.action === "cut" ? "会裁" : "仅报告"} [{v.first}, {v.last}] · 源时间{" "}
-              {(v.start_ns / 1e9).toFixed(2)} s – {(v.end_ns / 1e9).toFixed(2)} s · {v.start_ns} 至{" "}
-              {v.end_ns} ns · {v.reason}
-            </p>
-          ))}
-          <p>保留原帧：{compact(ep.kept_indices)}</p>
-          {editable && !ep.blockers.length && (
-            <fieldset disabled={disabled}>
-              <legend>编辑裁剪区间</legend>
-              {ranges.map(([a, b], i) => (
-                <Space key={i}>
-                  <InputNumber
-                    aria-label="起始帧"
-                    value={a}
-                    min={0}
-                    precision={0}
-                    onChange={(n) => {
-                      if (n !== null) change(ranges.map((r, j) => (j === i ? [n, b] : r)));
-                    }}
-                  />
-                  <InputNumber
-                    aria-label="结束帧"
-                    value={b}
-                    min={0}
-                    precision={0}
-                    onChange={(n) => {
-                      if (n !== null) change(ranges.map((r, j) => (j === i ? [a, n] : r)));
-                    }}
-                  />
-                  <Button
-                    aria-label="移除"
-                    onClick={() => {
-                      change(ranges.filter((_, j) => i !== j));
-                    }}
-                  >
-                    移除
-                  </Button>
-                </Space>
+    <Collapse
+      size="small"
+      items={[
+        {
+          key: ep.source_episode_id,
+          label,
+          children: (
+            <Flex vertical gap="small">
+              {ep.blockers.map((d, i) => (
+                <Alert key={i} type="error" title={`阻断：${d.actual}`} />
               ))}
-              {ep.intervals
-                .filter((v) => v.action === "report")
-                .map((v) => (
-                  <Button
-                    key={v.first}
-                    onClick={() => {
-                      change([...ranges, [v.first, v.last] as Range].sort((a, b) => a[0] - b[0]));
-                    }}
-                  >
-                    加入裁剪 [{v.first}, {v.last}]
-                  </Button>
-                ))}
-              <Button
-                onClick={() => {
-                  const n = (ranges.at(-1)?.[1] ?? -1) + 1;
-                  change([...ranges, [n, n]]);
-                }}
-              >
-                + 新增裁剪区间
-              </Button>
-            </fieldset>
-          )}
-        </>
-      )}
-    </details>
+              {ep.intervals.map((v, i) => (
+                <Typography.Text key={i}>
+                  {v.action === "cut" ? "会裁" : "仅报告"} [{v.first}, {v.last}] · 源时间{" "}
+                  {(v.start_ns / 1e9).toFixed(2)} s – {(v.end_ns / 1e9).toFixed(2)} s · {v.start_ns}{" "}
+                  至 {v.end_ns} ns · {v.reason}
+                </Typography.Text>
+              ))}
+              <Typography.Text type="secondary">
+                保留原帧：{compact(ep.kept_indices)}
+              </Typography.Text>
+              {editable && !ep.blockers.length && (
+                <Card size="small" type="inner" title="编辑裁剪区间">
+                  <Flex vertical gap="small">
+                    {ranges.map(([a, b], i) => (
+                      <Space key={i} wrap>
+                        <InputNumber
+                          aria-label="起始帧"
+                          disabled={disabled}
+                          value={a}
+                          min={0}
+                          precision={0}
+                          onChange={(n) => {
+                            if (n !== null) change(ranges.map((r, j) => (j === i ? [n, b] : r)));
+                          }}
+                        />
+                        <InputNumber
+                          aria-label="结束帧"
+                          disabled={disabled}
+                          value={b}
+                          min={0}
+                          precision={0}
+                          onChange={(n) => {
+                            if (n !== null) change(ranges.map((r, j) => (j === i ? [a, n] : r)));
+                          }}
+                        />
+                        <Button
+                          aria-label="移除"
+                          disabled={disabled}
+                          onClick={() => {
+                            change(ranges.filter((_, j) => i !== j));
+                          }}
+                        >
+                          移除
+                        </Button>
+                      </Space>
+                    ))}
+                    <Space wrap>
+                      {ep.intervals
+                        .filter((v) => v.action === "report")
+                        .map((v) => (
+                          <Button
+                            key={v.first}
+                            disabled={disabled}
+                            onClick={() => {
+                              change(
+                                [...ranges, [v.first, v.last] as Range].sort((a, b) => a[0] - b[0]),
+                              );
+                            }}
+                          >
+                            加入裁剪 [{v.first}, {v.last}]
+                          </Button>
+                        ))}
+                      <Button
+                        disabled={disabled}
+                        onClick={() => {
+                          const n = (ranges.at(-1)?.[1] ?? -1) + 1;
+                          change([...ranges, [n, n]]);
+                        }}
+                      >
+                        + 新增裁剪区间
+                      </Button>
+                    </Space>
+                  </Flex>
+                </Card>
+              )}
+            </Flex>
+          ),
+        },
+      ]}
+    />
   );
 }
 
@@ -710,13 +824,37 @@ function Execution({ preview, confirm }: { preview: string; confirm: string }): 
       ),
   });
   const error = job.error ?? tasks.error;
+  const progress = job.data && !isJobTerminal(job.data) ? job.data.progress : null;
   const warningIds = (tasks.data ?? [])
     .filter((t) => t.status === "awaiting_warning" && Boolean(t.check_job_id))
     .map((t) => t.check_job_id as string);
   return (
     <>
       {error && <DiagnosticCard failure={toFailureView(error)} />}
-      {job.data && <JobResult job={job.data} />}
+      {job.data ? (
+        <>
+          <JobResult job={job.data} />
+          {progress && (
+            <Space orientation="vertical">
+              <span>
+                {progress.stage_name} · {progress.done} / {progress.total ?? "未知"} {progress.unit}
+              </span>
+              {progress.total != null && progress.total > 0 && (
+                <Progress percent={Math.round((100 * progress.done) / progress.total)} />
+              )}
+            </Space>
+          )}
+        </>
+      ) : (
+        !error && (
+          <p>
+            正在查询确认作业{" "}
+            <Link to="/jobs/$jobId" params={{ jobId: confirm }}>
+              查看作业 {confirm}
+            </Link>
+          </p>
+        )
+      )}
       <BatchWarningConfirm preview={preview} checkIds={warningIds} />
       {tasks.data?.map((t) => (
         <section key={t.task_id}>

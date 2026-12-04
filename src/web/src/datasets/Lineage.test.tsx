@@ -1,5 +1,5 @@
 // 转换关系验收通过真实数据中心页面与 HTTP 边界，所有关系均为内存样本。
-import { expect, it } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { mountPage } from "../scheduling/pageTestSupport";
 import { originFetch, originPreview, originUrl, previewJob, writtenJob } from "./originTestSupport";
@@ -59,16 +59,27 @@ const preview = {
   },
 };
 
-// 契约：三种布局均展示所有记录的上下游，缺失索引显示编号，人工多输入记录只提供一次整条删除。
-it.each(["A", "B", "C"])("布局 %s 展示转换关系并可跳转", async (layout) => {
+const LAYOUT_MARKERS = {
+  A: ["complementary", "视图树"],
+  B: ["region", "树形表格"],
+} as const;
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
+// 契约：A/B 双布局均展示所有记录的上下游，缺失索引显示编号，人工多输入记录只提供一次整条删除。
+it.each(["A", "B"] as const)("布局 %s 展示转换关系并可跳转", async (layout) => {
+  window.localStorage.setItem("rdp.datasetLayout", layout);
   const page = mountPage(
     originUrl,
     originFetch([], {
-      "/api/datasets/layout": () => Response.json({ layout, updated_at: null }),
       "/api/datasets/detail": () => Response.json({ ...detail, lineage }),
     }),
   );
   try {
+    const [markerRole, markerName] = LAYOUT_MARKERS[layout];
+    await screen.findByRole(markerRole, { name: markerName });
     const section = within(await screen.findByRole("region", { name: "转换关系" }));
     expect(section.getByText("人工登记说明")).toBeTruthy();
     expect(section.getByText("工具生成")).toBeTruthy();
@@ -85,7 +96,7 @@ it.each(["A", "B", "C"])("布局 %s 展示转换关系并可跳转", async (layo
   }
 });
 
-// 契约：跨页多选排除自己，修改草稿使旧预览失效，确认只提交审阅的预览编号，写入终态刷新关系。
+// 契约：远程关键词搜索多选排除自己，修改草稿使旧预览失效，确认只提交审阅的预览编号，写入终态刷新关系。
 it("登记多个来源先预览再确认并刷新详情", async () => {
   const requests: Request[] = [];
   let applied = false;
@@ -96,11 +107,11 @@ it("登记多个来源先预览再确认并刷新详情", async () => {
         Response.json({ ...detail, lineage: applied ? lineage : emptyLineage }),
       "/api/datasets": (request) =>
         Response.json(
-          new URL(request.url).searchParams.get("offset") === "20"
+          new URL(request.url).searchParams.get("q") === "second"
             ? {
                 ...datasets,
-                offset: 20,
-                total: 21,
+                offset: 0,
+                total: 1,
                 items: [{ ...datasets.items[1], dataset_id: "dataset-21", name: "second" }],
               }
             : { ...datasets, total: 21 },
@@ -121,21 +132,21 @@ it("登记多个来源先预览再确认并刷新详情", async () => {
     expect(dialog.getByRole("button", { name: "生成转换关系预览" }).hasAttribute("disabled")).toBe(
       true,
     );
+    expect(dialog.queryByRole("button", { name: "下一页来源" })).toBeNull();
     const select = await dialog.findByRole("combobox", { name: "来源数据集" });
-    await waitFor(() => {
-      expect(select.hasAttribute("disabled")).toBe(false);
-    });
     fireEvent.mouseDown(select);
     expect(await screen.findByRole("option", { name: "other（dataset-20）" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: /libero_10/ })).toBeNull();
     fireEvent.click(screen.getByRole("option", { name: "other（dataset-20）" }));
-    fireEvent.keyDown(select, { key: "Escape" });
-    fireEvent.click(dialog.getByRole("button", { name: "下一页来源" }));
-    await waitFor(() => {
-      expect(select.hasAttribute("disabled")).toBe(false);
-    });
-    fireEvent.mouseDown(select);
+    fireEvent.change(select, { target: { value: "second" } });
     fireEvent.click(await screen.findByRole("option", { name: "second（dataset-21）" }));
+    expect(
+      requests.some(
+        (request) =>
+          new URL(request.url).pathname === "/api/datasets" &&
+          new URL(request.url).searchParams.get("q") === "second",
+      ),
+    ).toBe(true);
     fireEvent.keyDown(select, { key: "Escape" });
     fireEvent.change(dialog.getByRole("textbox", { name: "转换说明" }), {
       target: { value: "两次采集合并" },
@@ -225,25 +236,53 @@ it("删除整条人工记录经过预览确认", async () => {
   }
 });
 
-// 契约：恢复失败时不能创建预览，禁用原因明确可见。
-it("导航恢复失败禁止转换关系写入", async () => {
+// 契约：确认提交遇到瞬时报错后不永久锁死按钮，用户可直接点击重试成功。
+it("转换关系确认写入瞬时报错后可直接重试成功", async () => {
+  const { problemResponse } = await import("../accounts/testSupport");
   const requests: Request[] = [];
+  let postAttempts = 0;
+  let applied = false;
   const page = mountPage(
     originUrl,
     originFetch(requests, {
-      "/api/datasets/detail": () => Response.json({ ...detail, lineage }),
-      "/api/navigation/recovery-block": () => Response.json({ blocked: true }),
+      "/api/datasets/detail": () =>
+        Response.json({
+          ...detail,
+          lineage: applied
+            ? { ...lineage, upstream: lineage.upstream.filter((item) => item.record_id !== 7) }
+            : lineage,
+        }),
+      "/api/navigation/lineage/preview": () =>
+        Response.json({ ...previewJob, type_name: "nav_lineage_preview" }),
+      "/api/navigation/previews/301": () => Response.json(preview),
+      "/api/jobs": (request) => {
+        if (request.method === "POST") {
+          postAttempts += 1;
+          return postAttempts === 1
+            ? problemResponse(502)
+            : Response.json(writtenJob, { status: 201 });
+        }
+        return Response.json({ items: [writtenJob], next_cursor: null });
+      },
+      "/api/jobs/302": () => {
+        applied = true;
+        return Response.json(writtenJob);
+      },
     }),
   );
   try {
     fireEvent.click(await screen.findByRole("button", { name: "删除转换记录 7" }));
-    // antd 测试环境的 useId 固定为 test-id，与已有下拉框冲突；布局 A 只有此对话框。
     const dialog = within(await screen.findByRole("dialog"));
-    expect(await dialog.findByText("导航层恢复失败，请管理员处理后再提交")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "生成转换关系预览" }).hasAttribute("disabled")).toBe(
-      true,
-    );
-    expect(requests.filter((request) => request.method === "POST")).toHaveLength(0);
+    fireEvent.click(dialog.getByRole("button", { name: "生成转换关系预览" }));
+    const confirm = await dialog.findByRole("button", { name: "确认字段写入" });
+    fireEvent.click(confirm);
+    await waitFor(() => {
+      expect(postAttempts).toBe(1);
+      expect(confirm.hasAttribute("disabled")).toBe(false);
+    });
+    fireEvent.click(confirm);
+    expect(await screen.findByRole("region", { name: "删除转换记录 #302" })).toBeTruthy();
+    expect(postAttempts).toBe(2);
   } finally {
     page.close();
   }
@@ -291,11 +330,116 @@ it("转换关系预览拒绝后显示诊断且不能确认", async () => {
     const dialog = within(await screen.findByRole("dialog"));
     fireEvent.click(dialog.getByRole("button", { name: "生成转换关系预览" }));
     expect(await dialog.findByText(/记录由 worker 写入/)).toBeTruthy();
-    expect(dialog.getByText(/期望：人工补录记录/)).toBeTruthy();
-    expect(dialog.getByText(/未生成预览/)).toBeTruthy();
     expect(dialog.getByText(/重新读取详情/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "查看技术详情" }));
+    expect(await dialog.findByText(/期望：人工补录记录/)).toBeTruthy();
+    expect(dialog.getByText(/未生成预览/)).toBeTruthy();
     expect(dialog.queryByRole("button", { name: "确认字段写入" })).toBeNull();
     expect(requests.filter((request) => request.method === "POST")).toHaveLength(1);
+  } finally {
+    page.close();
+  }
+});
+
+// 契约：登记与删除人工血缘的主按钮“保存并立即生效”提交 auto_apply: true，完成后自动刷新详情并关闭弹窗。
+it("登记与删除转换关系支持保存并立即生效且自动关闭弹窗", async () => {
+  const requests: Request[] = [];
+  let state: "empty" | "added" | "removed" = "empty";
+  let nextState: "added" | "removed" = "added";
+  let seq = 0;
+  const page = mountPage(
+    originUrl,
+    originFetch(requests, {
+      "/api/datasets/detail": () =>
+        Response.json({
+          ...detail,
+          lineage:
+            state === "added"
+              ? lineage
+              : state === "removed"
+                ? { ...lineage, upstream: lineage.upstream.filter((item) => item.record_id !== 7) }
+                : emptyLineage,
+        }),
+      "/api/navigation/lineage/preview": async (request) => {
+        const body = (await request.clone().json()) as { action: "add" | "remove" };
+        nextState = body.action === "add" ? "added" : "removed";
+        seq += 1;
+        const previewId = seq === 1 ? "301" : "303";
+        return Response.json({
+          ...previewJob,
+          job_id: previewId,
+          type_name: "nav_lineage_preview",
+          state: "queued",
+          summary: null,
+        });
+      },
+      "/api/jobs/303": () => Response.json({ ...previewJob, job_id: "303" }),
+      "/api/jobs": () =>
+        Response.json({
+          items: [
+            {
+              ...writtenJob,
+              job_id: seq === 1 ? "302" : "304",
+              parameters: { preview_job_id: seq === 1 ? 301 : 303 },
+            },
+          ],
+          next_cursor: null,
+        }),
+      "/api/jobs/302": () => {
+        state = nextState;
+        return Response.json(writtenJob);
+      },
+      "/api/jobs/304": () => {
+        state = nextState;
+        return Response.json({
+          ...writtenJob,
+          job_id: "304",
+          parameters: { preview_job_id: 303 },
+        });
+      },
+    }),
+  );
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "登记转换来源" }));
+    const addDialog = await screen.findByRole("dialog");
+    const select = await within(addDialog).findByRole("combobox", { name: "来源数据集" });
+    fireEvent.mouseDown(select);
+    fireEvent.click(await screen.findByRole("option", { name: "other（dataset-20）" }));
+    fireEvent.keyDown(select, { key: "Escape" });
+    fireEvent.click(within(addDialog).getByRole("button", { name: "保存并立即生效" }));
+    await screen.findByRole("link", { name: "原始采集" });
+    await waitFor(() => {
+      expect(addDialog.className).toContain("ant-zoom-leave");
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "删除转换记录 7" }));
+    const dialogs = await screen.findAllByRole("dialog");
+    const removeDialog = dialogs.at(-1);
+    if (!removeDialog) throw new Error("未找到删除转换记录弹窗");
+    fireEvent.click(within(removeDialog).getByRole("button", { name: "保存并立即生效" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("link", { name: "原始采集" })).toBeNull();
+    });
+    const posts = requests.filter(
+      (request) =>
+        request.method === "POST" &&
+        new URL(request.url).pathname === "/api/navigation/lineage/preview",
+    );
+    expect(posts).toHaveLength(2);
+    expect(await posts[0]?.clone().json()).toEqual({
+      dataset_id: "dataset-14",
+      action: "add",
+      input_dataset_ids: ["dataset-20"],
+      note: null,
+      auto_apply: true,
+    });
+    expect(await posts[1]?.clone().json()).toEqual({
+      dataset_id: "dataset-14",
+      action: "remove",
+      record_id: 7,
+      input_dataset_ids: [],
+      auto_apply: true,
+    });
   } finally {
     page.close();
   }

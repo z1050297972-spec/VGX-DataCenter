@@ -6,7 +6,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event, Thread
-from typing import cast
 from uuid import uuid4
 
 from rdp.infra.db.connection import session_scope
@@ -100,11 +99,7 @@ def run_worker(
         第11张systemd服务须KillMode=control-group、TimeoutStopSec>=WORKER_STOP_TIMEOUT_S（30秒），
         以结束worker被SIGKILL后继续运行的孤儿工具；测试由临时夹具清理，不靠worker持锁描述符杀子进程。
     """
-    if (
-        logging_settings.process != "worker"
-        or logging_settings.log_dir != dependencies.paths.logs
-        or not dependencies.engine.get_execution_options().get("rdp_managed")
-    ):
+    if logging_settings.process != "worker" or logging_settings.log_dir != dependencies.paths.logs:
         raise DefectError()
     _validate_scheduling(scheduling)
     ClockReader(dependencies.clock).read()
@@ -243,11 +238,9 @@ def _start_resources(
 
 def _validate_scheduling(scheduling: WorkerScheduling) -> None:
     """调用者配置在取得锁和探测硬件之前校验，缺命令不是硬件故障。"""
-    if not isinstance(cast(object, scheduling), WorkerScheduling):
-        raise DefectError()
     command = scheduling.nvidia_smi
     if command is None:
         if scheduling.catalog.settings.gpus:
             raise DefectError()
-    elif not isinstance(cast(object, command), Path) or not command.is_absolute():
+    elif not command.is_absolute():
         raise DefectError()

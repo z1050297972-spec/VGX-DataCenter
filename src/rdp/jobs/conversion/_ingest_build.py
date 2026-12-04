@@ -6,14 +6,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import cast
 
+from rdp.jobs._staged_ingest import metadata_fields, staging_access, target_parts
 from rdp.jobs.conversion._ingest_read import Conversion, staging_relative
 from rdp.jobs.conversion._output_storage import default_dataset_name
 from rdp.jobs.conversion.check_models import CheckReport
 from rdp.jobs.conversion.ingest_models import ConversionIngestParameters
 from rdp.jobs.datasets.types import JsonObject
-from rdp.jobs.downloads._ingest_access import access
-from rdp.jobs.downloads._ingest_information import metadata_fields
-from rdp.jobs.downloads.plan import _target_parts  # pyright: ignore[reportPrivateUsage] # 理由：工单要求沿用M2同根目标路径规则。
 from rdp.jobs.navwrite import _create_plan as plans
 from rdp.jobs.navwrite import _ingest_creation as shared
 from rdp.jobs.navwrite._create_read import Target
@@ -93,11 +91,6 @@ def lineage(value: Conversion, facts: JsonObject, stamp: ActorStamp) -> LineageR
                 else {}
             ),
             **({"g2": json.dumps(receipt["g2"], ensure_ascii=False)} if "g2" in receipt else {}),
-            **(
-                {"pika": json.dumps(receipt["pika"], ensure_ascii=False)}
-                if "pika" in receipt
-                else {}
-            ),
             # 保留完整来源路径与剔除原因，兼容旧字段；血缘参数使用既有 JSON 文本编码。
             "conversion_inputs": json.dumps(receipt["inputs"], ensure_ascii=False),
             "tool_launcher_sha256": cast(str | None, tool.get("launcher_sha256")),
@@ -130,7 +123,7 @@ def build(
         entry = deps.rescan.nav_root / "按任务" / name
         occupied = entry.exists() or entry.is_symlink()
     target = parameters.target_subdir or f"转换/{name}"
-    parts = _target_parts(target)
+    parts = target_parts(target)
     if parts[0] == "暂存":
         raise nav_input_error("CONVERSION_INGEST", "正式位置必须在暂存之外")
     normalized = parameters.model_copy(
@@ -142,7 +135,7 @@ def build(
             else (FormatEntrySelection(format="lerobot", version=version),),
         }
     )
-    probe = access(
+    probe = staging_access(
         "probe",
         value.root,
         staging_relative(value),
@@ -155,7 +148,7 @@ def build(
         target += f"_{value.record.job_id}"
         normalized = normalized.model_copy(update={"target_subdir": target})
         # 存放位置同样只按最终值判占用；仍通过有超时的隔离子进程读取存储根。
-        probe = access(
+        probe = staging_access(
             "probe",
             value.root,
             staging_relative(value),
@@ -309,7 +302,7 @@ def build_batch(
     target = parameters.target_subdir
     if not target:
         raise nav_input_error("CONVERSION_INGEST", "批次任务入库缺少目标子路径")
-    parts = _target_parts(target)
+    parts = target_parts(target)
     if len(parts) < 2 or parts[0] == "暂存":
         raise nav_input_error("CONVERSION_INGEST", "正式位置必须在暂存之外且包含批次父目录")
     parent_rel = "/".join(parts[:-1])
@@ -325,7 +318,7 @@ def build_batch(
             "format_entries": format_entries,
         }
     )
-    probe = access(
+    probe = staging_access(
         "probe",
         value.root,
         staging_relative(value),

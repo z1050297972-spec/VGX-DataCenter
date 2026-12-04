@@ -153,10 +153,7 @@ def build_creation_definitions(
     Time Semantics:
         两个入口在启动登记期各调用一次；自动重跑次数沿用现有作业框架上限。
     """
-    if dependencies is not None and (
-        not dependencies.rescan.engine.get_execution_options().get("rdp_managed")
-        or not dependencies.rescan.nav_root.is_absolute()
-    ):
+    if dependencies is not None and not dependencies.rescan.nav_root.is_absolute():
         raise DefectError()
     return (
         JobDefinition(

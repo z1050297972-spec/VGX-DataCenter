@@ -8,7 +8,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { isRedirect, createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { QueryClientProvider, focusManager } from "@tanstack/react-query";
 import { createElement } from "react";
-import { render, cleanup, screen, waitFor } from "@testing-library/react";
+import { render, cleanup, screen, waitFor, fireEvent } from "@testing-library/react";
 import { createAppRouter } from "../router";
 beforeEach(() => {
   vi.stubGlobal("matchMedia", () => ({
@@ -229,4 +229,66 @@ it("验证契约：身份Query复用缓存且不在切窗重查；身份失效�
   expect(await screen.findByLabelText("登录名")).toBeTruthy();
   expect(queryClient.getQueryData(["current-account"])).toBeUndefined();
   queryClient.clear();
+});
+
+it("验证契约：受保护首屏仅发1次/api/auth/me；登录成功后跳往目标页不再串行重查/api/auth/me", async () => {
+  const meCalls: string[] = [];
+  const coldClient = new QueryClient();
+  const coldRouter = createAppRouter({
+    queryClient: coldClient,
+    fetchImpl: (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/auth/me") {
+        meCalls.push("cold");
+        return Promise.resolve(Response.json(account));
+      }
+      return Promise.resolve(Response.json({ status: "ok" }));
+    },
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  const coldView = render(
+    createElement(
+      QueryClientProvider,
+      { client: coldClient },
+      createElement(RouterProvider, { router: coldRouter }),
+    ),
+  );
+  await screen.findByText("后端正常");
+  expect(meCalls).toEqual(["cold"]);
+  coldView.unmount();
+  coldClient.clear();
+
+  let postLoginMeCount = 0;
+  let loggedIn = false;
+  const loginClient = new QueryClient();
+  const loginRouter = createAppRouter({
+    queryClient: loginClient,
+    fetchImpl: (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/auth/login") {
+        loggedIn = true;
+        return Promise.resolve(Response.json(account));
+      }
+      if (path === "/api/auth/me") {
+        if (loggedIn) postLoginMeCount += 1;
+        return Promise.resolve(loggedIn ? Response.json(account) : problemResponse(401));
+      }
+      return Promise.resolve(Response.json({ status: "ok" }));
+    },
+    history: createMemoryHistory({ initialEntries: ["/login?returnTo=%2F"] }),
+  });
+  const loginView = render(
+    createElement(
+      QueryClientProvider,
+      { client: loginClient },
+      createElement(RouterProvider, { router: loginRouter }),
+    ),
+  );
+  fireEvent.change(await screen.findByLabelText("登录名"), { target: { value: "admin" } });
+  fireEvent.change(screen.getByLabelText("密码"), { target: { value: "private-credential" } });
+  fireEvent.click(screen.getByRole("button", { name: "登录" }));
+  await screen.findByText("后端正常");
+  expect(postLoginMeCount).toBe(0);
+  loginView.unmount();
+  loginClient.clear();
 });

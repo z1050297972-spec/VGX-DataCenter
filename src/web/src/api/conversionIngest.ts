@@ -1,5 +1,5 @@
 // 入库只提交 worker 作业并读取已保存摘要；编号始终按文本传输。
-import { boundedRequest } from "./_request";
+import { requestData } from "./_request";
 import { JOB_REQUEST_TIMEOUT_MS, type Job } from "./jobs";
 import type { HealthClient } from "./client";
 import type { components } from "./schema";
@@ -26,15 +26,13 @@ export function submitIngestPreview(
   input: IngestOptions,
   signal: AbortSignal,
 ): Promise<Job> {
-  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
-    const response = await client.POST("/api/jobs/{job_id}/conversion-ingest-preview", {
+  return requestData(signal, JOB_REQUEST_TIMEOUT_MS, (bounded) =>
+    client.POST("/api/jobs/{job_id}/conversion-ingest-preview", {
       params: { path: { job_id: jobId } },
       body: input,
       signal: bounded,
-    });
-    if (!response.data) throw new Error("缺少入库预览作业响应");
-    return response.data;
-  });
+    }),
+  );
 }
 
 /**
@@ -52,14 +50,12 @@ export function getIngestPreview(
   jobId: string,
   signal: AbortSignal,
 ): Promise<IngestPreview> {
-  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
-    const response = await client.GET("/api/jobs/{job_id}/conversion-ingest-preview", {
+  return requestData(signal, JOB_REQUEST_TIMEOUT_MS, (bounded) =>
+    client.GET("/api/jobs/{job_id}/conversion-ingest-preview", {
       params: { path: { job_id: jobId } },
       signal: bounded,
-    });
-    if (!response.data) throw new Error("缺少入库预览摘要");
-    return response.data;
-  });
+    }),
+  );
 }
 
 /**
@@ -77,14 +73,12 @@ export function confirmIngest(
   jobId: string,
   signal: AbortSignal,
 ): Promise<Job> {
-  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
-    const response = await client.POST("/api/jobs/conversion-ingest", {
+  return requestData(signal, JOB_REQUEST_TIMEOUT_MS, (bounded) =>
+    client.POST("/api/jobs/conversion-ingest", {
       body: { preview_job_id: jobId },
       signal: bounded,
-    });
-    if (!response.data) throw new Error("缺少入库作业响应");
-    return response.data;
-  });
+    }),
+  );
 }
 
 /** 转换暂存页，字段完全来自生成的OpenAPI契约。 */
@@ -105,14 +99,12 @@ export function getConversionStaging(
   before: string | undefined,
   signal: AbortSignal,
 ): Promise<ConversionStaging> {
-  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
-    const response = await client.GET("/api/conversions/staging", {
+  return requestData(signal, JOB_REQUEST_TIMEOUT_MS, (bounded) =>
+    client.GET("/api/conversions/staging", {
       params: { query: { before } },
       signal: bounded,
-    });
-    if (!response.data) throw new Error("缺少转换暂存响应");
-    return response.data;
-  });
+    }),
+  );
 }
 
 /**
@@ -130,12 +122,10 @@ export function deleteConversionStaging(
   jobId: string,
   signal: AbortSignal,
 ): Promise<Job> {
-  return boundedRequest(signal, JOB_REQUEST_TIMEOUT_MS, async (bounded) => {
-    const response = await client.POST("/api/conversions/{job_id}/delete", {
+  return requestData(signal, JOB_REQUEST_TIMEOUT_MS, (bounded) =>
+    client.POST("/api/conversions/{job_id}/delete", {
       params: { path: { job_id: jobId } },
       signal: bounded,
-    });
-    if (!response.data) throw new Error("缺少转换删除作业响应");
-    return response.data;
-  });
+    }),
+  );
 }

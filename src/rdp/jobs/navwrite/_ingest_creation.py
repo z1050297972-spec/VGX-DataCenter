@@ -20,7 +20,6 @@ from rdp.jobs.navwrite import _create_plan as plans
 from rdp.jobs.navwrite import _create_read as reads
 from rdp.jobs.navwrite._create_read import Target
 from rdp.jobs.navwrite.allocation import allocate_dataset_id
-from rdp.jobs.navwrite.create_details import SourceAddition
 from rdp.jobs.navwrite.create_models import INFORMATION_FIELD_NAMES, DatasetPreviewParameters
 from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.jobs import PreviewBuild
@@ -31,6 +30,7 @@ from rdp.jobs.navwrite.models import (
     NavOperation,
     NavPreview,
     NavWritePlan,
+    SourceAddition,
     Step,
     WriteFileStep,
 )

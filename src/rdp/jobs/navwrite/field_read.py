@@ -9,9 +9,9 @@ from pathlib import Path
 
 from sqlalchemy import Engine, select
 
-from rdp.accounts.service import authorize_job_actor
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import InputError
+from rdp.jobs import _audit
 from rdp.jobs.datasets import _io
 from rdp.jobs.datasets.models import EntryRow, SourceRow
 from rdp.jobs.datasets.types import View
@@ -57,12 +57,12 @@ def read_editable_fields(
     Time Semantics:
         授权事务结束后读取现场文件；sha256 属于本次正文，不保证跨页原子快照。
     """
+    _audit.validate_request(request)
     document, offset, limit = query.document, query.offset, query.limit
     with session_scope(engine, read_only=True) as session:
-        authorize_job_actor(session, request.identity, now=request.now)
         rows = tuple(
             session.scalars(
-                select(EntryRow).where(
+                select(EntryRow.path).where(
                     EntryRow.dataset_id == dataset_id, EntryRow.view == View.TASK.value
                 )
             )
@@ -72,29 +72,12 @@ def read_editable_fields(
                 "NAV_FIELDS", "数据集必须有唯一可读规范入口", objects=(("dataset_id", dataset_id),)
             )
             raise problem
-        path = rows[0].path
-        robot_types = tuple(
-            sorted(
-                {
-                    value
-                    for value in session.scalars(
-                        select(SourceRow.robot_type).where(SourceRow.entry_path == path)
-                    )
-                    if value is not None
-                }
-            )
-        )
-        original_fps = tuple(
-            sorted(
-                {
-                    value
-                    for value in session.scalars(
-                        select(SourceRow.fps).where(SourceRow.entry_path == path)
-                    )
-                    if value is not None
-                }
-            )
-        )
+        path = rows[0]
+        source_meta = session.execute(
+            select(SourceRow.robot_type, SourceRow.fps).where(SourceRow.entry_path == path)
+        ).all()
+        robot_types = tuple(sorted({robot for robot, _ in source_meta if robot is not None}))
+        original_fps = tuple(sorted({fps for _, fps in source_meta if fps is not None}))
     objects = (("dataset_id", dataset_id), ("file", document), ("entry_path", path))
     try:
         with _io.directory(nav_root / path) as descriptor:

@@ -58,8 +58,12 @@ def register_conversion_jobs(
         if not package.is_dir():
             continue
         manifest = read_package_manifest(package, tools.registry_dir)
-        # standalone-cli 仅用于工具库展示说明与命令，不向旧版 worker 注册托管转换作业。
-        if manifest is None or manifest.runtime.progress == "standalone-cli":
+        # standalone-cli 仅用于工具库展示说明与命令，旧版 Pika 托管工具已停用，均不注册托管转换作业。
+        if (
+            manifest is None
+            or manifest.runtime.progress == "standalone-cli"
+            or manifest.io.input_format == "pika_native"
+        ):
             continue
         registry.register(
             JobDefinition(

@@ -13,11 +13,13 @@ import os
 import stat
 import time
 import tomllib
+from collections import OrderedDict
 from collections.abc import Generator
 from contextlib import closing
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import Literal
 
 from pydantic import ValidationError
@@ -36,6 +38,13 @@ _MAX_README_BYTES = 1024 * 1024
 _MAX_TREE_FILES = 2000
 _MAX_TREE_BYTES = 64 * 1024 * 1024
 _TREE_READ_FLAGS = os.O_RDONLY | os.O_NOATIME | os.O_NOFOLLOW | os.O_NONBLOCK
+# 源码树摘要短缓存 30 秒，以全部 .py 文件的 (相对路径, dev, ino, size, mtime_ns) 签名立即感知增删改。
+_TREE_CACHE_TTL_S = 30.0
+_TREE_CACHE_LIMIT = 64
+type _TreeEntryStat = tuple[str, int, int, int, int]
+type _TreeCacheKey = tuple[str, str, tuple[_TreeEntryStat, ...]]
+_TREE_CACHE: OrderedDict[_TreeCacheKey, tuple[float, str]] = OrderedDict()
+_TREE_CACHE_LOCK = Lock()
 
 
 @dataclass(frozen=True)
@@ -380,7 +389,7 @@ def _tree_status(
     """源码缺失仍阻断；源码小修漂移时保留可用状态并记警告，由血缘忠实记录实测指纹。"""
     expected = f"源码目录 sha256 {expected_digest[:12]}"
     try:
-        digest = _tree_fingerprint(directory, tree, deadline)
+        digest = _tree_fingerprint(directory, tree, deadline, use_cache=True)
     except OSError as error:
         return (
             "程序找不到",
@@ -420,7 +429,42 @@ def _tree_status(
     )
 
 
-def _tree_fingerprint(directory: Path, tree: str, deadline: float) -> str:
+def _tree_stat_signature(
+    descriptor: int, prefix: str, deadline: float
+) -> list[_TreeEntryStat] | None:
+    """用 scandir 元数据收集全部 .py 文件签名；若含非普通文件或超预算则返回 None 退回逐文件核验。"""
+    _check_tree_deadline(deadline)
+    collected: list[_TreeEntryStat] = []
+    with os.scandir(descriptor) as entries:
+        for entry in entries:
+            _check_tree_deadline(deadline)
+            if entry.name == "__pycache__":
+                continue
+            relative = prefix + entry.name
+            info = entry.stat(follow_symlinks=False)
+            if stat.S_ISDIR(info.st_mode):
+                child = os.open(entry.name, _TREE_READ_FLAGS | os.O_DIRECTORY, dir_fd=descriptor)
+                try:
+                    nested = _tree_stat_signature(child, relative + "/", deadline)
+                finally:
+                    os.close(child)
+                if nested is None:
+                    return None
+                collected.extend(nested)
+            elif entry.name.endswith(".py"):
+                if not stat.S_ISREG(info.st_mode):
+                    return None
+                collected.append(
+                    (relative, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+                )
+            if len(collected) > _MAX_TREE_FILES:
+                return None
+    return collected
+
+
+def _tree_fingerprint(
+    directory: Path, tree: str, deadline: float, *, use_cache: bool = False
+) -> str:
     """以目录描述符逐层打开，防止源码路径中间分量的软链接跳出工具目录。"""
     descriptor = os.open(directory, _TREE_READ_FLAGS | os.O_DIRECTORY)
     try:
@@ -428,6 +472,17 @@ def _tree_fingerprint(directory: Path, tree: str, deadline: float) -> str:
             child = os.open(part, _TREE_READ_FLAGS | os.O_DIRECTORY, dir_fd=descriptor)
             os.close(descriptor)
             descriptor = child
+        cache_key: _TreeCacheKey | None = None
+        if use_cache:
+            signature = _tree_stat_signature(descriptor, "", deadline)
+            if signature is not None and sum(item[3] for item in signature) <= _MAX_TREE_BYTES:
+                cache_key = (str(directory), tree, tuple(sorted(signature)))
+                now_mono = time.monotonic()
+                with _TREE_CACHE_LOCK:
+                    cached = _TREE_CACHE.get(cache_key)
+                    if cached is not None and now_mono < cached[0]:
+                        _TREE_CACHE.move_to_end(cache_key)
+                        return cached[1]
         records: list[tuple[str, str]] = []
         total_bytes = 0
         # 中途超限也要显式关闭生成器，立即释放尚在遍历的所有子目录描述符。
@@ -442,7 +497,14 @@ def _tree_fingerprint(directory: Path, tree: str, deadline: float) -> str:
         result = hashlib.sha256()
         for relative, digest in sorted(records):
             result.update(relative.encode("utf-8") + b"\0" + digest.encode("ascii") + b"\n")
-        return result.hexdigest()
+        final_digest = result.hexdigest()
+        if cache_key is not None:
+            with _TREE_CACHE_LOCK:
+                _TREE_CACHE[cache_key] = (time.monotonic() + _TREE_CACHE_TTL_S, final_digest)
+                _TREE_CACHE.move_to_end(cache_key)
+                while len(_TREE_CACHE) > _TREE_CACHE_LIMIT:
+                    _TREE_CACHE.popitem(last=False)
+        return final_digest
     finally:
         os.close(descriptor)
 

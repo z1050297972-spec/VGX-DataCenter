@@ -6,7 +6,6 @@ MCAP 复用第 01 张入口，AgiBot 在只读沙箱运行预览工具；只写�
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from pydantic import ValidationError
 from sqlalchemy import Engine
@@ -25,7 +24,7 @@ from rdp.infra.diagnostics import (
 )
 from rdp.infra.storage import StorageAccessChecker
 from rdp.infra.timeutil import ensure_utc
-from rdp.jobs.cleaning import _g2, _pika, build_cleaning_report
+from rdp.jobs.cleaning import _g2, build_cleaning_report
 from rdp.jobs.cleaning._agibot import load_snapshot, read_report
 from rdp.jobs.cleaning._alpha_snapshot import task_snapshot
 from rdp.jobs.cleaning._io import collect_inputs
@@ -34,7 +33,6 @@ from rdp.jobs.cleaning.parameters import CleaningPreviewParameters, tool_paramet
 from rdp.jobs.cleaning.records import CleaningPreview, save_preview
 from rdp.jobs.conversion.parameters import selected_inputs
 from rdp.jobs.execution import ExecutionContext
-from rdp.jobs.pika import PikaScanRuntime, PikaSource, scan_pika_episodes
 from rdp.jobs.processes import ToolCommand, run_terminal_process
 from rdp.jobs.registry import StorageUse
 from rdp.jobs.sandbox import SandboxSpec, sandbox_argv
@@ -139,29 +137,21 @@ class CleaningPreviewExecutor:
             task_directory=manifest.io.input_format == "agibot_native",
         )
         if manifest.io.input_format == "pika_native":
-            _stage(context, 3)
-            source_id, path = inputs[0]
-            source = PikaSource(parameters.dataset_id, source_id, path)
-            runtime_tool = _pika.load_tool(tool, deps.tools, parameters.robot_model)
-            with TemporaryDirectory(prefix="rdp-pika-preview-") as scratch:
-                # 本机控制目录不得位于任何平台存储根；沙箱内部只写该目录。
-                runtime = PikaScanRuntime(
-                    deps.sandbox, tuple(root.path for root in deps.roots), Path(scratch)
-                )
-                report = _pika.report_for(
-                    scan_pika_episodes(context, source, runtime_tool, runtime, None)
-                )
-        else:
-            package = deps.tools.registry_dir / tool.name
-            config_paths = (
-                package / manifest.models[parameters.robot_model],
-                package / manifest.cleaning[parameters.robot_model],
+            raise InputError(
+                invalid_field(
+                    "tool", "旧版 Pika 托管清洗预览已停用，请改用本机 pika 命令"
+                ).diagnostics
             )
-            report = (
-                _tool_report(context, deps, tool, inputs, config_paths)
-                if manifest.command.preview is not None
-                else _mcap_report(context, deps, inputs, config_paths)
-            )
+        package = deps.tools.registry_dir / tool.name
+        config_paths = (
+            package / manifest.models[parameters.robot_model],
+            package / manifest.cleaning[parameters.robot_model],
+        )
+        report = (
+            _tool_report(context, deps, tool, inputs, config_paths)
+            if manifest.command.preview is not None
+            else _mcap_report(context, deps, inputs, config_paths)
+        )
         _stage(context, 4, files=report.summary.files)
         preview = CleaningPreview(
             job_id=context.job_id,

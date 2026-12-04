@@ -17,11 +17,11 @@ from rdp.infra.diagnostics import (
     DiagnosticLevel,
     DiagnosticObject,
 )
+from rdp.infra.storage import StorageRootStatus
 from rdp.infra.timeutil import ensure_utc
 from rdp.jobs.datasets import _size_access, _sizing_index
-from rdp.jobs.datasets._issues import input_error
-from rdp.jobs.datasets._panel_issue import VALUE_PREVIEW_CHARS
-from rdp.jobs.datasets._sizing_types import (
+from rdp.jobs.datasets._issues import VALUE_PREVIEW_CHARS, input_error
+from rdp.jobs.datasets._sizing_index import (
     IndexGenerationChangedError,
     SizeDataset,
     SizeSource,
@@ -105,11 +105,12 @@ class _SizingExecutor:
         index_generations: dict[str, int] = {}
         warnings = total_bytes = published = 0
         cache: dict[tuple[Path, tuple[SizeSource, ...]], SizeValue] = {}
+        checked_roots: dict[str, StorageRootStatus] = {}
         for done, dataset in enumerate(datasets, start=1):
             context.reporter.check_cancelled()
             started_s = context.clock.monotonic()
             try:
-                values = _collect(dataset, deps, context, cache)
+                values = _collect(dataset, deps, context, cache, checked_roots)
                 counted = sum(
                     values[(entry.path, link.ordinal)].size_bytes
                     for entry in dataset.entries
@@ -177,28 +178,34 @@ def _collect(
     deps: RescanDependencies,
     context: ExecutionContext,
     cache: dict[tuple[Path, tuple[SizeSource, ...]], SizeValue],
+    checked_roots: dict[str, StorageRootStatus] | None = None,
 ) -> dict[tuple[str, int], SizeValue]:
     """每个链接先核对挂载；离线或缺失使整个数据集保留旧统计，避免部分和冒充总和。"""
     if deps.storage is None:
         raise DefectError()
+    root_paths = tuple(root.path for root in deps.roots)
+    observed_roots = checked_roots if checked_roots is not None else {}
     values: dict[tuple[str, int], SizeValue] = {}
     for entry in dataset.entries:
         for link in entry.links:
             if link.target is None:
                 raise FileNotFoundError(f"入口{entry.path}的链接序号{link.ordinal}不存在")
-            target = locate_path(
-                deps.nav_root / entry.path / link.target, tuple(root.path for root in deps.roots)
-            )
+            target = locate_path(deps.nav_root / entry.path / link.target, root_paths)
             root = next((root for root in deps.roots if target.is_relative_to(root.path)), None)
             if root is None:
                 raise OSError(f"链接目标不在登记根内：{target}")
-            status = deps.storage.check(root.name, checkpoint=context.reporter.check_cancelled)
+            status = observed_roots.get(root.name)
+            if status is None:
+                status = deps.storage.check(root.name, checkpoint=context.reporter.check_cancelled)
+                observed_roots[root.name] = status
             if not status.online:
                 raise OSError(f"存储根{root.name}离线：{status.reason}")
             cache_key = (target, link.sources)
             value = cache.get(cache_key)
             if value is None:
-                value = _size_access.measure(target, deps.storage, context, link.sources)
+                value = _size_access.measure(
+                    target, deps.storage, context, link.sources, root_checked=True
+                )
                 if value is None:
                     raise TimeoutError(f"存储访问停滞：{target}")
                 cache[cache_key] = value

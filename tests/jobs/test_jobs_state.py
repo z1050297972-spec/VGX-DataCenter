@@ -2,7 +2,6 @@
 
 from datetime import timedelta
 from pathlib import Path
-from typing import cast
 
 import pytest
 
@@ -303,8 +302,6 @@ def test_transition_rejects_invalid_change_and_detects_stale_state(tmp_path: Pat
         StateChange(
             JobState.QUEUED, JobState.RUNNING, NOW.replace(tzinfo=None), log_path=valid_path
         ),
-        StateChange(cast(JobState, "queued"), JobState.RUNNING, NOW, log_path=valid_path),
-        StateChange(JobState.QUEUED, cast(JobState, "running"), NOW, log_path=valid_path),
         StateChange(JobState.QUEUED, JobState.CANCELLED, NOW, aborted=True),
         StateChange(JobState.QUEUED, JobState.CANCELLED, NOW, log_path=valid_path),
     ]

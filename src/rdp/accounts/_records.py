@@ -2,7 +2,6 @@
 
 import re
 from datetime import datetime
-from typing import cast
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -11,7 +10,7 @@ from rdp.accounts._issues import problem
 from rdp.accounts.errors import AccountInputError, AccountNotFoundError
 from rdp.accounts.models import AccountRow
 from rdp.accounts.policy import LOGIN_NAME_PATTERN, LOGIN_WAIT
-from rdp.accounts.types import AccountStatus, AccountView, ActorRef, Credentials, NewAccount, Role
+from rdp.accounts.types import AccountStatus, AccountView, ActorRef, NewAccount, Role
 from rdp.infra.actors import is_display_name
 from rdp.infra.diagnostics import ConflictError, InputError
 from rdp.infra.ids import MAX_SQLITE_INTEGER
@@ -60,14 +59,8 @@ def identifier(value: object, *, zero: bool = False) -> int:
     return value
 
 
-def new_account(value: object) -> NewAccount:
+def new_account(value: NewAccount) -> NewAccount:
     """校验新建命令的非秘密字段，密码交给 PasswordCodec。"""
-    if (
-        not isinstance(value, NewAccount)
-        or not isinstance(cast(object, value.credentials), Credentials)
-        or not isinstance(cast(object, value.role), Role)
-    ):
-        raise problem(AccountInputError, "新账号字段或角色不合法")
     login_name(value.credentials.login_name)
     display_name(value.display_name)
     return value

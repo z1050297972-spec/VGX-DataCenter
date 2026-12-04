@@ -69,10 +69,16 @@ def test_script_help(deployment: DeploymentCase) -> None:
         ):
             assert required in result.stdout
         assert (
-            "--yes" in result.stdout if script == "upgrade.sh" else "create-admin" in result.stdout
+            "--yes" in result.stdout
+            if script == "upgrade.sh"
+            else ("create-admin" in result.stdout and "--force" in result.stdout)
         )
         assert deployment.run(script, "--unknown").returncode == 2
         assert deployment.run(script, "--deploy-dir").returncode == 2
+        if script == "upgrade.sh":
+            force_result = deployment.run(script, "--force")
+            assert force_result.returncode == 2
+            assert "未知" in force_result.stderr
     assert deployment.calls() == []
 
 
@@ -165,6 +171,19 @@ def test_install_existing_directory(deployment: DeploymentCase) -> None:
         "worktree" in call["args"] or call["command"] in ("uv", "pnpm", "systemctl")
         for call in deployment.calls()
     )
+    # 源码目录即便加 --force 也绝不允许删除或作为部署目标
+    refuse_source = deployment.run("install.sh", "--deploy-dir", str(deployment.source), "--force")
+    assert refuse_source.returncode != 0
+    assert (deployment.source / "scripts/install.sh").is_file()
+    # 普通残留目录加 --force 时清理残留、worktree prune 并完成安装
+    forced = deployment.run("install.sh", "--force")
+    assert forced.returncode == 0, forced.stderr
+    assert not sentinel.exists()
+    assert any(
+        call["command"] == "git" and call["args"][-2:] == ["worktree", "prune"]
+        for call in deployment.calls()
+    )
+    assert (deployment.deploy / "rdp-build.json").is_file()
 
 
 def test_install_port_busy(deployment: DeploymentCase) -> None:

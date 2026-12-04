@@ -23,11 +23,21 @@ class SilentResizeObserver {
   disconnect(): void {}
 }
 
+// jsdom 未实现伪元素计算样式，Testing Library 每次按 role 计算无障碍名都会枚举 ::before/::after。
+// 用轻量普通函数忽略伪元素参数（不用 vi.spyOn），避免每次查询向 mock.calls 塞入数万条调用记录，且在 restoreMocks: true 下持久有效。
+const nativeGetComputedStyle = window.getComputedStyle.bind(window);
+const fastGetComputedStyle: typeof window.getComputedStyle = (element) =>
+  nativeGetComputedStyle(element);
+window.getComputedStyle = fastGetComputedStyle;
+
+const noopScrollTo: typeof window.scrollTo = () => undefined;
+window.scrollTo = noopScrollTo;
+
 beforeEach(() => {
+  window.getComputedStyle = fastGetComputedStyle;
+  window.scrollTo = noopScrollTo;
   vi.stubGlobal("Request", BrowserRequest);
   vi.stubGlobal("ResizeObserver", SilentResizeObserver);
-  // jsdom 无布局引擎；路由滚动不是本票的测试对象，仅补齐浏览器方法，不隐藏请求或渲染错误。
-  vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
 });
 
 afterEach(() => {

@@ -6,9 +6,15 @@ import {
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { getRouteApi } from "@tanstack/react-router";
 import { useAccountClient } from "../accounts/runtime";
+import {
+  listAccounts,
+  ACCOUNT_GC_TIME_MS,
+  ACCOUNT_STALE_TIME_MS,
+  type Account,
+} from "../api/accounts";
 import {
   listOperationLogs,
   listLoginLogs,
@@ -126,4 +132,46 @@ export function useSetAuditRetention(): UseMutationResult<AuditRetention, Error,
     retry: false,
     gcTime: AUDIT_GC_TIME_MS,
   });
+}
+
+/** 审计筛选框的账号自动补全候选项。 */
+export interface AuditAccountOption {
+  /** 提交到筛选条件的正整数账号编号字符串。 */
+  value: string;
+  /** 下拉候选文案：`显示名 (登录名) · #编号`。 */
+  label: string;
+}
+
+const EMPTY_ACCOUNT_OPTIONS: readonly AuditAccountOption[] = [];
+
+/**
+ * 为审计筛选框拉取管理员账号候选列表（展示“显示名 (登录名) · #编号”）。
+ * 仅作输入提示：读取失败或非列表响应时静默回退为空数组，不影响手填任意历史或已删除编号。
+ */
+export function useAuditAccountOptions(enabled = true): readonly AuditAccountOption[] {
+  const client = useAccountClient();
+  const query = useQuery({
+    queryKey: ["accounts", "audit-options"],
+    queryFn: async ({ signal }): Promise<readonly Account[]> => {
+      try {
+        const page = await listAccounts({ client, payload: undefined, afterId: "0", signal });
+        return Array.isArray(page.items) ? page.items : [];
+      } catch {
+        return [];
+      }
+    },
+    enabled,
+    staleTime: ACCOUNT_STALE_TIME_MS,
+    gcTime: ACCOUNT_GC_TIME_MS,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchInterval: false,
+  });
+  return useMemo(() => {
+    if (!query.data || query.data.length === 0) return EMPTY_ACCOUNT_OPTIONS;
+    return query.data.map((item) => ({
+      value: item.account_id,
+      label: `${item.display_name} (${item.login_name}) · #${item.account_id}`,
+    }));
+  }, [query.data]);
 }

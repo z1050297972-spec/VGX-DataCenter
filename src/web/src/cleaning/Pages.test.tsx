@@ -53,10 +53,13 @@ function mountReport(
   return { ...page, requests };
 }
 
-it("清洗流程默认展示六步，并使用报告的文件数和规则数值", async () => {
-  // 非默认阈值与手算总大小验证流程说明来自报告；不展开规则说明也能读到六步。
+it("清洗流程默认折叠，展开后展示六步并使用报告的文件数和规则数值", async () => {
+  // 默认收起让操作表直达首屏；展开后非默认阈值与手算总大小验证流程说明来自报告。
   const page = mountReport();
   try {
+    const toggle = await screen.findByText("查看清洗流程与说明");
+    expect(screen.queryByRole("region", { name: "清洗流程" })).toBeNull();
+    fireEvent.click(toggle);
     const process = await screen.findByRole("region", { name: "清洗流程" });
     for (const title of [
       "读取文件",
@@ -116,16 +119,18 @@ it("切换段后更新汇总，管理员确认才发送当前选择和空间参�
     fireEvent.click(await screen.findByRole("switch", { name: "文件 1 段 1 保留" }));
     fireEvent.click(screen.getByRole("switch", { name: "文件 2 段 0 保留" }));
     expect(screen.getByText("当前保留：2 个文件，2 个 episode，200 帧")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "将把 2 个文件交给工具，转换后剔除 1 个 episode，产出清洗后的 LeRobot 数据集",
-      ),
-    ).toBeTruthy();
     expect(screen.getByText("产物按两倍估算")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("百分比（%）"), { target: { value: "200" } });
+    expect(screen.queryByLabelText("百分比（%）")).toBeNull();
+    fireEvent.click(screen.getByText("高级空间估算参数"));
+    fireEvent.change(await screen.findByLabelText("百分比（%）"), { target: { value: "200" } });
     fireEvent.change(screen.getByLabelText("偏置（GiB）"), { target: { value: "2.5" } });
     fireEvent.click(screen.getByRole("button", { name: "进行转换" }));
     const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(
+        "将把 2 个文件交给工具，转换后剔除 1 个 episode，产出清洗后的 LeRobot 数据集。",
+      ),
+    ).toBeTruthy();
     expect(page.requests).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole("button", { name: "确认转换" }));
     await waitFor(() => {
@@ -246,7 +251,8 @@ it("AgiBot 报告按整集处理，体检失败固定剔除且转换只提交文
     fireEvent.click(severeSwitch);
     fireEvent.click(screen.getByRole("switch", { name: "Episode 103 保留" }));
     expect(screen.getByText("当前保留：1 个 Episode，100 帧")).toBeTruthy();
-    const process = screen.getByRole("region", { name: "清洗流程" });
+    fireEvent.click(screen.getByText("查看清洗流程与说明"));
+    const process = await screen.findByRole("region", { name: "清洗流程" });
     for (const title of ["体检", "数值检查", "人工确认", "转换", "帧数核对", "入库检查"]) {
       expect(within(process).getByText(title)).toBeTruthy();
     }
@@ -260,6 +266,7 @@ it("AgiBot 报告按整集处理，体检失败固定剔除且转换只提交文
     expect(screen.queryByText("对齐规则")).toBeNull();
     expect(screen.queryByText("相机冻结最短时长")).toBeNull();
     // 非常见默认值证明来自工具清单，而非前端写死 25 或 130。
+    fireEvent.click(screen.getByText("高级空间估算参数"));
     expect(await screen.findByLabelText("百分比（%）")).toHaveProperty("value", "137");
     expect(screen.queryByText("产物按两倍估算")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "进行转换" }));
@@ -292,7 +299,8 @@ it("G2 致命集不能恢复，按归档和源集身份提交原生剔除", asyn
     expect(screen.getByText(/实际：缺视频或视频为空/)).toBeTruthy();
     expect(screen.queryByText("产物按两倍估算")).toBeNull();
     expect(screen.queryByText("话题对齐统计")).toBeNull();
-    expect(screen.getByText(/视频只检查成员存在且非空/)).toBeTruthy();
+    fireEvent.click(screen.getByText("查看清洗流程与说明"));
+    expect(await screen.findByText(/视频只检查成员存在且非空/)).toBeTruthy();
     fireEvent.click(screen.getByRole("switch", { name: "文件 /tmp/task_42/2.tar.gz 保留" }));
     fireEvent.click(await screen.findByRole("button", { name: "进行转换" }));
     fireEvent.click(await screen.findByRole("button", { name: "确认转换" }));
@@ -315,9 +323,10 @@ it("选择 B 展示服务端预计位置并随转换提交", async () => {
   try {
     fireEvent.mouseDown(await screen.findByRole("combobox", { name: "输出存储根" }));
     fireEvent.click(await screen.findByText("b · /tmp/b"));
-    expect(screen.getByText(/预计入库位置.*未预留：\/tmp\/b\/转换\/sample_lerobot/)).toBeTruthy();
-    expect(screen.getByText(/暂存目录规则，作业编号提交后产生：\/tmp\/b/)).toBeTruthy();
-    expect(screen.getByText(/容量\/实际访问在执行前检查/)).toBeTruthy();
+    expect(screen.getByText(/预计入库位置.*\/tmp\/b\/转换\/sample_lerobot/)).toBeTruthy();
+    fireEvent.click(screen.getByText("高级空间估算参数"));
+    expect(await screen.findByText(/暂存目录规则（作业编号提交后产生）：\/tmp\/b/)).toBeTruthy();
+    expect(screen.getByText(/容量与实际访问在执行前核对/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "进行转换" }));
     fireEvent.click(await screen.findByRole("button", { name: "确认转换" }));
     await waitFor(() => {
@@ -365,6 +374,7 @@ it.each(["失效", "无可用根", "失败"])("挂载刷新%s时阻止提交且�
 it("Pika 按原生集勾选，只提交文件下标，不展示虚构的同步质量指标", async () => {
   const page = mountReport(false, pikaPreview);
   try {
+    fireEvent.click(await screen.findByText("查看 Pika 预检与转换流程"));
     const process = await screen.findByRole("region", { name: "Pika 预检与转换" });
     expect(within(process).getByText("逐集预检")).toBeTruthy();
     expect(screen.queryByText("时间对齐")).toBeNull();
@@ -373,9 +383,9 @@ it("Pika 按原生集勾选，只提交文件下标，不展示虚构的同步�
     const broken = screen.getByRole("switch", { name: "Episode episode2 保留" });
     expect(broken.hasAttribute("disabled")).toBe(true);
     fireEvent.click(screen.getByRole("switch", { name: "Episode episode7 保留" }));
-    expect(screen.getByText(/将只转换保留的 1 个原生集/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "进行转换" }));
     const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/将只转换保留的 1 个原生集/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "确认转换" }));
     await waitFor(() => {
       expect(page.requests).toHaveLength(1);
@@ -387,5 +397,80 @@ it("Pika 按原生集勾选，只提交文件下标，不展示虚构的同步�
     });
   } finally {
     page.close();
+  }
+});
+
+it("支持一键剔除全部带警告项与恢复默认选择，大文件报告超过50行开启客户端分页", async () => {
+  const warningIssue = {
+    check: "long_static",
+    severity: "hint" as const,
+    message: "局部静止偏长",
+    details: {
+      count: 1,
+      first_time_s: 2,
+      ranges: [{ start_s: 2, end_s: 7 }],
+      feature: null,
+      topic: null,
+    },
+    diagnostic: preview.report.files[0]?.fatal_issues[0] ?? {
+      level: "warning" as const,
+      category: "input" as const,
+      stage: "清洗预览",
+      source: "平台",
+      objects: [],
+      rule: "cleaning.static",
+      actual: "静止",
+      expected: "运动",
+      consequence: "保留但提示",
+      next_step: "按需剔除",
+      error_chain: [],
+    },
+  };
+  const withWarning: CleaningPreview = {
+    ...preview,
+    report: {
+      ...preview.report,
+      episodes: preview.report.episodes.map((ep, idx) =>
+        idx === 0 ? { ...ep, issues: [warningIssue] } : ep,
+      ),
+    },
+  };
+  const page = mountReport(false, withWarning);
+  try {
+    expect(await screen.findByText("当前保留：2 个文件，2 个 episode，200 帧")).toBeTruthy();
+    // 小样本（<=50 行）隐藏分页器。
+    expect(document.querySelector(".ant-pagination")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "剔除全部带警告项" }));
+    expect(screen.getByText("当前保留：2 个文件，1 个 episode，100 帧")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "恢复默认选择" }));
+    expect(screen.getByText("当前保留：2 个文件，2 个 episode，200 帧")).toBeTruthy();
+  } finally {
+    page.close();
+  }
+
+  const baseFile = preview.report.files[1];
+  if (!baseFile) throw new Error("缺少基础文件夹具");
+  const manyFilesSnapshot: CleaningPreview = {
+    ...preview,
+    report: {
+      ...preview.report,
+      files: Array.from({ length: 55 }, (_, idx) => ({
+        ...baseFile,
+        file_index: idx,
+        path: `batch_${String(idx)}.mcap`,
+        fatal_issues: [],
+        default_excluded: false,
+      })),
+      episodes: [],
+    },
+  };
+  const largePage = mountReport(false, manyFilesSnapshot);
+  try {
+    expect(await screen.findByText("batch_0.mcap")).toBeTruthy();
+    expect(screen.getByText("batch_49.mcap")).toBeTruthy();
+    expect(screen.queryByText("batch_50.mcap")).toBeNull();
+    expect(document.querySelector(".ant-pagination")).not.toBeNull();
+  } finally {
+    largePage.close();
   }
 });

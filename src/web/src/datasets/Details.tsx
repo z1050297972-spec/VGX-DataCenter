@@ -1,5 +1,6 @@
 // 数据集详情共享部件（11、16、M1-04）；索引时间和现场 JSON 时间不混为一份快照。
-import { useState, type ReactElement } from "react";
+import { lazy, Suspense, useState, type ReactElement } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { Alert, Button, Col, Flex, Row, Typography } from "antd";
 import { rescanDataset, sizeDataset, type DatasetDetail } from "../api/datasets";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
@@ -11,29 +12,30 @@ import { CollectionInformation } from "./CollectionInformation";
 import { SubtaskNotes } from "./SubtaskNotes";
 import { DatasetSizeSummary } from "./Sizes";
 import { RepointEditor } from "./Repoint";
-import { FileViewerEntry } from "./FileViewerEntry";
 import { DatasetInformation } from "./Information";
 import { DatasetLinks } from "./Entries";
 import { ConversionEntry } from "./Conversion";
 import { CreateLinkEntry } from "./CreationEntries";
 import { useDatasetDetail } from "./queries";
 import { formatDateTime } from "../time";
-
 import { InlineEditSession, InlineEditActions } from "./FieldEditing";
 import type { FieldEditingState } from "./fieldEditingState";
 
+const LazyFileViewer = lazy(() =>
+  import("./FileViewer").then((module) => ({ default: module.FileViewer })),
+);
+
 interface DetailProps {
-  /** 当前相对入口路径。 */ entryPath: string;
-  /** 跨视图时给出完整入口，布局负责更新 URL。 */ onJump: (entry: DatasetDetail["entry"]) => void;
-  /** 返回列表，不清除筛选。 */ onClose: () => void;
+  /** 当前相对入口路径。 */
+  entryPath: string;
+  /** 跨视图时给出完整入口，布局负责更新 URL。 */
+  onJump: (entry: DatasetDetail["entry"]) => void;
+  /** 返回列表，不清除筛选。 */
+  onClose: () => void;
 }
+
 /**
  * 显示当前入口详情及全部关联入口的位置。
- * @param props - 入口路径、跳转和返回回调。
- * @returns 基本信息、大小与独立请求诊断。
- * @throws 无；查询失败以 DiagnosticCard 呈现。
- * @sideEffects useDatasetDetail 读取当前入口；跳转调用 onJump，不直接打开文件路径。
- * @timeSemantics 统计、索引、观察时间分别显示，UTC 仅显示时转本地。
  */
 export function DatasetDetails(props: DetailProps): ReactElement {
   const query = useDatasetDetail(props.entryPath);
@@ -60,24 +62,23 @@ export function DatasetDetails(props: DetailProps): ReactElement {
     </>
   );
 }
+
 function DetailSession(props: {
   detail: DatasetDetail;
   onJump: DetailProps["onJump"];
   onClose: () => void;
   refresh: () => void;
 }): ReactElement {
+  const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
-  const [focusNotes, setFocusNotes] = useState(false);
+  const [rawInfoOpen, setRawInfoOpen] = useState(false);
+  const [fileViewerOpen, setFileViewerOpen] = useState(false);
   function finish(): void {
     setEditing(false);
-    setFocusNotes(false);
     props.refresh();
   }
-  function start(notes = false): void {
-    setFocusNotes(notes);
-    setEditing(true);
-  }
   function content(state?: FieldEditingState): ReactElement {
+    const datasetId = props.detail.entry.dataset_id;
     return (
       <section aria-label="数据集详情">
         <Flex component="header" justify="space-between" align="center" gap="middle" wrap>
@@ -91,27 +92,55 @@ function DetailSession(props: {
           </Flex>
           <Flex gap="small" wrap>
             <Button
-              aria-label="编辑"
-              disabled={!props.detail.entry.dataset_id || !!state}
+              aria-label="查看原文件"
+              type={fileViewerOpen ? "primary" : "default"}
+              disabled={!datasetId}
               onClick={() => {
-                start();
+                setFileViewerOpen((value) => !value);
+              }}
+            >
+              {fileViewerOpen ? "关闭原文件" : "查看原文件"}
+            </Button>
+            <Button
+              aria-label="编辑"
+              disabled={!datasetId || !!state}
+              onClick={() => {
+                setEditing(true);
               }}
             >
               编辑
             </Button>
-            <CreateLinkEntry datasetId={props.detail.entry.dataset_id} />
+            <CreateLinkEntry datasetId={datasetId} />
             <RepointEditor detail={props.detail} />
             <ConversionEntry detail={props.detail} />
+            <Button
+              aria-label="关联作业"
+              onClick={() => {
+                void navigate({ to: "/jobs", search: { q: props.detail.entry.name } });
+              }}
+            >
+              关联作业
+            </Button>
           </Flex>
         </Flex>
+        {fileViewerOpen && datasetId && (
+          <div className="browser-detail-section">
+            <Suspense fallback={<p role="status">正在加载原文件查看器</p>}>
+              <LazyFileViewer
+                key={datasetId}
+                datasetId={datasetId}
+                linkNames={props.detail.links.map((link) => link.name)}
+              />
+            </Suspense>
+          </div>
+        )}
         <DetailContent
           detail={props.detail}
           onJump={props.onJump}
           editing={state}
-          focusNotes={focusNotes}
-          onEditNotes={() => {
-            start(true);
-          }}
+          rawInfoOpen={rawInfoOpen}
+          onRawInfoOpenChange={setRawInfoOpen}
+          onRefresh={props.refresh}
         />
         {state && <InlineEditActions state={state} onCancel={finish} />}
       </section>
@@ -130,14 +159,16 @@ function DetailContent({
   detail,
   onJump,
   editing,
-  focusNotes,
-  onEditNotes,
+  rawInfoOpen,
+  onRawInfoOpenChange,
+  onRefresh,
 }: {
   detail: DatasetDetail;
   onJump: DetailProps["onJump"];
   editing?: FieldEditingState;
-  focusNotes: boolean;
-  onEditNotes: () => void;
+  rawInfoOpen: boolean;
+  onRawInfoOpenChange: (open: boolean) => void;
+  onRefresh: () => void;
 }): ReactElement {
   const client = useAccountClient();
   const rescan = useJobAction(
@@ -148,13 +179,29 @@ function DetailContent({
     (datasetId: string, signal) => sizeDataset({ client, payload: datasetId, signal }),
     { cardTitle: "统计大小" },
   );
+  const otherEntries = detail.entries.filter(
+    (entry) => entry.entry_path !== detail.entry.entry_path,
+  );
   return (
     <>
+      {detail.diagnostics.length > 0 && (
+        <div className="browser-detail-section browser-detail-diagnostics">
+          <Alert
+            type={detail.diagnostics.some((item) => item.level === "error") ? "error" : "warning"}
+            showIcon
+            title={`发现 ${String(detail.diagnostics.length)} 项数据集检查提示`}
+            description="请核对以下导航层或存储检查诊断；处理完成后可点击“重新检查”刷新索引。"
+          />
+          <DiagnosticEntries diagnostics={detail.diagnostics} />
+        </div>
+      )}
       <div className="browser-detail-section">
         <DatasetInformation
           document={detail.canonical_information}
           size={detail.dataset_size}
           editing={editing}
+          rawOpen={rawInfoOpen}
+          onRawOpenChange={onRawInfoOpenChange}
         />
       </div>
       <CollectionInformation collection={detail.collection} editing={editing} />
@@ -192,22 +239,24 @@ function DetailContent({
           </Col>
         </Row>
       </div>
-      <section className="browser-detail-section">
-        <Typography.Title level={5}>跨视图跳转</Typography.Title>
-        {detail.entries
-          .filter((entry) => entry.entry_path !== detail.entry.entry_path)
-          .map((entry) => (
-            <Button
-              key={entry.entry_path}
-              aria-label={`跳转到 ${entry.entry_path}`}
-              onClick={() => {
-                onJump(entry);
-              }}
-            >
-              {entry.entry_path}
-            </Button>
-          ))}
-      </section>
+      {otherEntries.length > 0 && (
+        <section className="browser-detail-section">
+          <Typography.Title level={5}>跨视图跳转</Typography.Title>
+          <Flex gap="small" wrap>
+            {otherEntries.map((entry) => (
+              <Button
+                key={entry.entry_path}
+                aria-label={`跳转到 ${entry.entry_path}`}
+                onClick={() => {
+                  onJump(entry);
+                }}
+              >
+                {entry.entry_path}
+              </Button>
+            ))}
+          </Flex>
+        </section>
+      )}
       <div className="browser-detail-section">
         <DatasetSizeSummary
           size={detail.dataset_size}
@@ -236,25 +285,16 @@ function DetailContent({
         />
         {sizing.error && <DiagnosticCard failure={toFailureView(sizing.error)} />}
         {rescan.error && <DiagnosticCard failure={toFailureView(rescan.error)} />}
-        <FileViewerEntry
-          key={detail.entry.dataset_id}
-          datasetId={detail.entry.dataset_id}
-          linkNames={detail.links.map((link) => link.name)}
-        />
       </div>
       <div className="browser-detail-section">
         <DatasetLinks links={detail.links} />
       </div>
       <div className="browser-detail-section">
-        <DiagnosticEntries diagnostics={detail.diagnostics} />
-      </div>
-      <div className="browser-detail-section">
         <SubtaskNotes
+          datasetId={detail.entry.dataset_id}
           document={detail.canonical_information}
-          editable={!!detail.entry.dataset_id}
-          editing={editing}
-          focusInput={focusNotes}
-          onEdit={onEditNotes}
+          globalEditing={Boolean(editing)}
+          onSaved={onRefresh}
         />
       </div>
     </>

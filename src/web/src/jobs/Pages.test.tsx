@@ -707,9 +707,9 @@ it("URL契约：真实Router改状态清游标，返回/刷新保留筛选，64�
   let saved = "";
   try {
     expect(await screen.findByRole("link", { name: `#${job.job_id}` })).toBeTruthy();
+    // 选中下拉项即刻更新 URL 并清空游标，无需额外点击“筛选”。
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "作业状态" }));
     fireEvent.click(await screen.findByText("已取消"));
-    fireEvent.click(screen.getByRole("button", { name: /筛\s*选/ }));
     await waitFor(() => {
       expect(
         requests.some(
@@ -721,6 +721,16 @@ it("URL契约：真实Router改状态清游标，返回/刷新保留筛选，64�
       ).toBe(true);
     });
     saved = view.router.state.location.href;
+    fireEvent.click(screen.getByRole("button", { name: /重\s*置/ }));
+    await waitFor(() => {
+      expect(view.router.state.location.search).toEqual({});
+    });
+    act(() => {
+      view.router.history.back();
+    });
+    await waitFor(() => {
+      expect(view.router.state.location.href).toBe(saved);
+    });
     act(() => {
       view.router.history.back();
     });
@@ -922,6 +932,12 @@ it("下载详情展示速度与计数，并提交并发和限速后等待实际�
     ...job,
     type_name: "download",
     display_name: "下载",
+    progress: job.progress && {
+      ...job.progress,
+      done: 1_500_000,
+      total: 3_000_000,
+      unit: "字节",
+    },
     parameters: {
       max_connection_per_server: 7,
       split: 8,
@@ -953,20 +969,19 @@ it("下载详情展示速度与计数，并提交并发和限速后等待实际�
     return detailFetch(() => download)(request);
   });
   try {
-    expect(await screen.findByText(/2048 B\/s/)).toBeTruthy();
+    expect(await screen.findByText("2.05 KB/s")).toBeTruthy();
+    expect(screen.getByText("1.50 MB")).toBeTruthy();
+    expect(screen.getByText("3.00 MB")).toBeTruthy();
+    expect(screen.getByText("不限速（0 MiB/s）")).toBeTruthy();
     expect(screen.getByText(/^文件：2\s*\/\s*10/)).toBeTruthy();
-    expect(
-      screen.getByText(
-        "每服务器连接数：7；每文件分段数：8；最小分段大小：20971520 B；重试次数：5；重试间隔：10 秒",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText("20.97 MB")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("同时下几个文件"), { target: { value: "6" } });
-    fireEvent.change(screen.getByLabelText("总限速（B/s）"), { target: { value: "1024" } });
+    fireEvent.change(screen.getByLabelText("总限速（MiB/s）"), { target: { value: "2.5" } });
     fireEvent.click(screen.getByRole("button", { name: "调整下载参数" }));
     await waitFor(() => {
       expect(sent).toEqual({
         max_concurrent_downloads: 6,
-        max_overall_download_limit_bytes_per_s: 1024,
+        max_overall_download_limit_bytes_per_s: Math.round(2.5 * 1024 * 1024),
       });
     });
     expect(await screen.findByText("等待生效")).toBeTruthy();
@@ -1064,5 +1079,464 @@ it("作业列表支持一键批量取消本页排队作业", async () => {
     expect(cancelledBatches).toEqual([{ job_ids: ["201", "202"] }]);
   } finally {
     page.close();
+  }
+});
+
+it("作业筛选对非法 type_name 或非字符串 q 触发 invalidJobSearch，不发送列表请求", async () => {
+  // 验证契约：非法 type_name 参数拦截在路由层，显示错误提示且不请求 /api/jobs。
+  const invalidRequests: string[] = [];
+  const invalidView = mountPage("/jobs?type_name=123", (request) => {
+    invalidRequests.push(new URL(request.url).pathname);
+    return Promise.resolve(Response.json(account));
+  });
+  try {
+    expect(await screen.findByText("作业筛选参数不合法")).toBeTruthy();
+    expect(invalidRequests).not.toContain("/api/jobs");
+  } finally {
+    invalidView.close();
+  }
+});
+
+it("作业列表支持按作业类型与关键词筛选，空白关键词归一化并自动清空游标", async () => {
+  // 验证契约：useScheduling 提供的类型用于下拉筛选，关键词支持搜索与清空，变更清空游标；空白 q 归一化为 undefined。
+  const jobRequests: URL[] = [];
+  const page = mountPage('/jobs?q="   "&cursor=stale_cursor', (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/auth/me") return Promise.resolve(Response.json(account));
+    if (url.pathname === "/api/worker/status") return Promise.resolve(Response.json(onlineWorker));
+    if (url.pathname === "/api/worker/scheduling") {
+      return Promise.resolve(
+        Response.json({
+          types: [
+            {
+              type_name: "download",
+              display_name: "数据集下载",
+              concurrency: 2,
+              requires_gpu: false,
+              running_count: 0,
+            },
+            {
+              type_name: "convert_mcap2lerobot",
+              display_name: "转换：mcap2lerobot",
+              concurrency: 1,
+              requires_gpu: true,
+              running_count: 0,
+            },
+          ],
+          gpus: [],
+          navigation_job_id: null,
+          schedules: [],
+          checked_at: "2026-10-26T00:00:00Z",
+          worker_online: true,
+        }),
+      );
+    }
+    if (url.pathname === "/api/jobs") {
+      jobRequests.push(url);
+      return Promise.resolve(Response.json({ items: [completedJob], next_cursor: null }));
+    }
+    return Promise.resolve(Response.json({}));
+  });
+  try {
+    expect(await screen.findByRole("heading", { name: "作业列表" })).toBeTruthy();
+    expect(page.router.state.location.search).toEqual({ cursor: "stale_cursor" });
+    await waitFor(() => {
+      expect(jobRequests.some((url) => !url.searchParams.has("q"))).toBe(true);
+    });
+
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "作业类型" }));
+    fireEvent.click(await screen.findByText("数据集下载"));
+    await waitFor(() => {
+      expect(
+        jobRequests.some(
+          (url) =>
+            url.searchParams.get("type_name") === "download" && !url.searchParams.has("cursor"),
+        ),
+      ).toBe(true);
+    });
+
+    const searchInput = screen.getByPlaceholderText("搜索作业名称、编号、类型或参数…");
+    fireEvent.change(searchInput, { target: { value: "  org/repo  " } });
+    fireEvent.keyDown(searchInput, { key: "Enter", code: "Enter", keyCode: 13 });
+    await waitFor(() => {
+      expect(
+        jobRequests.some(
+          (url) =>
+            url.searchParams.get("type_name") === "download" &&
+            url.searchParams.get("q") === "org/repo" &&
+            !url.searchParams.has("cursor"),
+        ),
+      ).toBe(true);
+    });
+
+    fireEvent.change(screen.getByPlaceholderText("搜索作业名称、编号、类型或参数…"), {
+      target: { value: "" },
+    });
+    await waitFor(() => {
+      expect(page.router.state.location.search.q).toBeUndefined();
+      expect(page.router.state.location.search.type_name).toBe("download");
+    });
+  } finally {
+    page.close();
+  }
+});
+
+it("作业列表维护游标历史栈支持上一页与回到首页，修改筛选或重置时清空历史栈", async () => {
+  // 验证契约：点击下一页压栈当前 cursor，点击上一页弹栈恢复上一页游标；改筛选、重置或回到首页清空历史栈。
+  const page1Job: Job = { ...completedJob, job_id: "30", display_name: "第一页作业" };
+  const page2Job: Job = { ...completedJob, job_id: "20", display_name: "第二页作业" };
+  const page3Job: Job = { ...completedJob, job_id: "10", display_name: "第三页作业" };
+  const page = mountPage("/jobs", (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/auth/me") return Promise.resolve(Response.json(account));
+    if (url.pathname === "/api/worker/status") return Promise.resolve(Response.json(onlineWorker));
+    if (url.pathname === "/api/worker/scheduling") {
+      return Promise.resolve(
+        Response.json({
+          types: [],
+          gpus: [],
+          navigation_job_id: null,
+          schedules: [],
+          checked_at: "2026-10-26T00:00:00Z",
+          worker_online: true,
+        }),
+      );
+    }
+    if (url.pathname === "/api/jobs") {
+      const cursor = url.searchParams.get("cursor");
+      if (cursor === "cur_2") {
+        return Promise.resolve(Response.json({ items: [page2Job], next_cursor: "cur_3" }));
+      }
+      if (cursor === "cur_3") {
+        return Promise.resolve(Response.json({ items: [page3Job], next_cursor: null }));
+      }
+      return Promise.resolve(Response.json({ items: [page1Job], next_cursor: "cur_2" }));
+    }
+    return Promise.resolve(Response.json({}));
+  });
+  try {
+    expect(await screen.findByText("第一页作业")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "上一页" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "下一页" })).toHaveProperty("disabled", false);
+
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(await screen.findByText("第二页作业")).toBeTruthy();
+    expect(page.router.state.location.search.cursor).toBe("cur_2");
+    expect(screen.getByRole("button", { name: "上一页" })).toHaveProperty("disabled", false);
+
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(await screen.findByText("第三页作业")).toBeTruthy();
+    expect(page.router.state.location.search.cursor).toBe("cur_3");
+    expect(screen.getByRole("button", { name: "下一页" })).toHaveProperty("disabled", true);
+
+    fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+    expect(await screen.findByText("第二页作业")).toBeTruthy();
+    expect(page.router.state.location.search.cursor).toBe("cur_2");
+
+    fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+    expect(await screen.findByText("第一页作业")).toBeTruthy();
+    expect(page.router.state.location.search.cursor).toBeUndefined();
+    expect(screen.getByRole("button", { name: "上一页" })).toHaveProperty("disabled", true);
+
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(await screen.findByText("第二页作业")).toBeTruthy();
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "作业状态" }));
+    fireEvent.click(await screen.findByText("已完成"));
+    await waitFor(() => {
+      expect(page.router.state.location.search.state).toBe("completed");
+      expect(page.router.state.location.search.cursor).toBeUndefined();
+    });
+    expect(screen.getByRole("button", { name: "上一页" })).toHaveProperty("disabled", true);
+  } finally {
+    page.close();
+  }
+});
+
+it("作业列表展示目标摘要、进度阶段、提交时间与耗时，入库完成详情提供前往数据集按钮", async () => {
+  const runningDownload: Job = {
+    ...job,
+    job_id: "301",
+    type_name: "download",
+    display_name: "数据集下载",
+    parameters: { repo_id: "lerobot/pusht", storage_root: "write" },
+  };
+  const ingestDone: Job = {
+    ...completedJob,
+    job_id: "302",
+    type_name: "download_ingest_apply",
+    display_name: "下载入库",
+    parameters: { preview_job_id: 82, dataset_name: "pusht_v3" },
+  };
+  const listPage = mountPage("/jobs", (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/auth/me") return Promise.resolve(Response.json(account));
+    if (path === "/api/worker/status") return Promise.resolve(Response.json(onlineWorker));
+    if (path === "/api/worker/scheduling") {
+      return Promise.resolve(
+        Response.json({
+          types: [],
+          gpus: [],
+          navigation_job_id: null,
+          schedules: [],
+          checked_at: "2026-10-26T00:00:00Z",
+          worker_online: true,
+        }),
+      );
+    }
+    if (path === "/api/jobs") {
+      return Promise.resolve(
+        Response.json({ items: [runningDownload, ingestDone], next_cursor: null }),
+      );
+    }
+    return Promise.resolve(Response.json({}));
+  });
+  try {
+    expect(await screen.findByText("lerobot/pusht")).toBeTruthy();
+    expect(screen.getByText("pusht_v3")).toBeTruthy();
+    expect(screen.getByText("处理 · 50%")).toBeTruthy();
+    expect(screen.getByText("耗时 4.0 秒")).toBeTruthy();
+    expect(screen.getByRole("cell", { name: "成功" })).toBeTruthy();
+  } finally {
+    listPage.close();
+  }
+
+  const detailView = mountPage(
+    "/jobs/302",
+    detailFetch(() => ingestDone),
+  );
+  try {
+    const jumpLink = await screen.findByRole("link", { name: "前往数据集" });
+    expect(jumpLink.getAttribute("href")).toContain("pusht_v3");
+  } finally {
+    detailView.close();
+  }
+});
+
+it("JobLogPanel 支持暂停/恢复刷新冻结快照、复制日志及 24px 阈值智能贴底滚动", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const writeText = vi.fn(() => Promise.resolve());
+  Object.defineProperty(window.navigator, "clipboard", {
+    value: { writeText },
+    configurable: true,
+  });
+  let lines = ["第一行", "第二行"];
+  const view = mountPage(
+    `/jobs/${job.job_id}`,
+    detailFetch(
+      () => job,
+      () => ({ tail: { status: "available", lines: [...lines], truncated: true } }),
+    ),
+  );
+  try {
+    const log = await screen.findByRole<HTMLPreElement>("log", { name: "作业日志" });
+    Object.defineProperty(log, "clientHeight", { value: 100, configurable: true });
+    let currentScrollHeight = 300;
+    Object.defineProperty(log, "scrollHeight", {
+      get: () => currentScrollHeight,
+      configurable: true,
+    });
+    log.scrollTop = 180;
+    // 距底部 300 - 180 - 100 = 20px <= 24px，新日志到来自动贴底。
+    fireEvent.scroll(log);
+    lines = ["第一行", "第二行", "第三行"];
+    currentScrollHeight = 360;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    await waitFor(() => {
+      expect(log.textContent).toBe("第一行\n第二行\n第三行");
+    });
+    expect(log.scrollTop).toBe(360);
+
+    // 用户向上滚动阅读（距底部 360 - 50 - 100 = 210px > 24px），新日志到来不强拉回底部。
+    log.scrollTop = 50;
+    fireEvent.scroll(log);
+    lines = ["第一行", "第二行", "第三行", "第四行"];
+    currentScrollHeight = 420;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    await waitFor(() => {
+      expect(log.textContent).toBe("第一行\n第二行\n第三行\n第四行");
+    });
+    expect(log.scrollTop).toBe(50);
+
+    // 暂停刷新期间冻结快照，即使外部日志变化也不刷新展示内容；恢复后更新为最新行。
+    fireEvent.click(screen.getByRole("button", { name: "暂停刷新" }));
+    expect(screen.getByText("已暂停刷新")).toBeTruthy();
+    lines = ["滑动窗口新行A", "滑动窗口新行B"];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(log.textContent).toBe("第一行\n第二行\n第三行\n第四行");
+
+    fireEvent.click(screen.getByRole("button", { name: "复制日志" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("第一行\n第二行\n第三行\n第四行");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "恢复刷新" }));
+    await waitFor(() => {
+      expect(log.textContent).toBe("滑动窗口新行A\n滑动窗口新行B");
+    });
+  } finally {
+    view.close();
+  }
+});
+
+it("下载调参提交成功后复位本地草稿并禁用重复提交，展示最新服务端 requested 值", async () => {
+  // 验证契约（P1-5）：AdjustmentForm 成功后清空本地 concurrency/limitMib 草稿，不遮蔽最新 requested。
+  const runningDownload: Job = {
+    ...job,
+    type_name: "download",
+    display_name: "下载",
+  };
+  const baseStatus = {
+    requested_version: 0,
+    applied_version: 0,
+    requested: { max_concurrent_downloads: 4, max_overall_download_limit_bytes_per_s: 0 },
+    effective: { max_concurrent_downloads: 4, max_overall_download_limit_bytes_per_s: 0 },
+    speed_bytes_per_s: 1024,
+    total_files: 5,
+    completed_files: 1,
+    failed_files: 0,
+    skipped_files: 0,
+  };
+  const view = mountPage(`/jobs/${job.job_id}`, (request) => {
+    if (new URL(request.url).pathname.endsWith("/download-adjustment")) {
+      if (request.method === "POST") {
+        return Promise.resolve(
+          Response.json({
+            ...baseStatus,
+            requested_version: 1,
+            requested: {
+              max_concurrent_downloads: 8,
+              max_overall_download_limit_bytes_per_s: 4 * 1024 * 1024,
+            },
+          }),
+        );
+      }
+      return Promise.resolve(Response.json(baseStatus));
+    }
+    return detailFetch(() => runningDownload)(request);
+  });
+  try {
+    const concurrencyInput = await screen.findByLabelText<HTMLInputElement>("同时下几个文件");
+    fireEvent.change(concurrencyInput, { target: { value: "6" } });
+    const submitButton = screen.getByRole<HTMLButtonElement>("button", { name: "调整下载参数" });
+    expect(submitButton.disabled).toBe(false);
+    fireEvent.click(submitButton);
+    expect(await screen.findByText("调参请求已提交")).toBeTruthy();
+    expect(submitButton.disabled).toBe(true);
+    expect(concurrencyInput.value).toBe("8");
+  } finally {
+    view.close();
+  }
+});
+
+it("作业列表与详情提供快捷入口、手动刷新、清空非法筛选、worker重新检测及诊断前置", async () => {
+  // 验证契约：worker 离线横幅可点击重新检测；非法筛选可一键清空；有诊断时诊断卡片排在作业日志之前。
+  let online = false;
+  let listCalls = 0;
+  const listView = mountPage("/jobs?type_name=123", (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/auth/me") return Promise.resolve(Response.json(account));
+    if (path === "/api/worker/status") {
+      return Promise.resolve(Response.json({ ...onlineWorker, online }));
+    }
+    if (path === "/api/jobs") {
+      listCalls += 1;
+      return Promise.resolve(Response.json({ items: [completedJob], next_cursor: null }));
+    }
+    return Promise.resolve(Response.json({}));
+  });
+  try {
+    expect(await screen.findByText("worker 没在运行")).toBeTruthy();
+    expect(screen.getByText(/后台执行进程未运行/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "新建下载" }).getAttribute("href")).toBe("/downloads");
+    expect(screen.getByRole("link", { name: "并发与调度" }).getAttribute("href")).toBe(
+      "/scheduling",
+    );
+    expect(screen.getByText("作业筛选参数不合法")).toBeTruthy();
+    expect(listCalls).toBe(0);
+
+    online = true;
+    fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
+    await waitFor(() => {
+      expect(screen.queryByText("worker 没在运行")).toBeNull();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "清空筛选" }));
+    await waitFor(() => {
+      expect(listView.router.state.location.search).toEqual({});
+      expect(listCalls).toBe(1);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => {
+      expect(listCalls).toBe(2);
+    });
+  } finally {
+    listView.close();
+  }
+
+  const failedWithDiagnostics: Job = {
+    ...completedJob,
+    wait_reason: "gpu",
+    diagnostics: [
+      {
+        source: "平台",
+        rule: "目录检查",
+        total: 1,
+        error_count: 1,
+        warning_count: 0,
+        samples: [
+          {
+            level: "error",
+            category: "input",
+            stage: "检查",
+            source: "平台",
+            objects: [{ key: "job_id", value: completedJob.job_id }],
+            rule: "目录检查",
+            actual: "缺少 meta/info.json",
+            expected: "存在 meta/info.json",
+            consequence: "作业中止",
+            next_step: "补齐元数据文件后重试",
+            error_chain: [],
+          },
+        ],
+      },
+    ],
+  };
+  const failedDetail = mountPage(
+    `/jobs/${completedJob.job_id}`,
+    detailFetch(() => failedWithDiagnostics),
+  );
+  try {
+    expect((await screen.findByRole("link", { name: "← 返回作业列表" })).getAttribute("href")).toBe(
+      "/jobs",
+    );
+    expect(screen.getByText("等待 GPU").closest(".ant-alert")).not.toBeNull();
+    const diagText = screen.getByText(/缺少 meta\/info\.json/);
+    const logHeading = screen.getByText("作业日志");
+    expect(
+      Boolean(diagText.compareDocumentPosition(logHeading) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+  } finally {
+    failedDetail.close();
+  }
+
+  const cleanDetail = mountPage(
+    `/jobs/${completedJob.job_id}`,
+    detailFetch(() => completedJob),
+  );
+  try {
+    const emptyDiag = await screen.findByText("当前作业无异常诊断");
+    const logHeading = screen.getByText("作业日志");
+    expect(
+      Boolean(logHeading.compareDocumentPosition(emptyDiag) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+  } finally {
+    cleanDetail.close();
   }
 });

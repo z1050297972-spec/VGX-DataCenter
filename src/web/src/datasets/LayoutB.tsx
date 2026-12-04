@@ -1,5 +1,5 @@
 // 布局 B：树形大表加详情抽屉（M1-05，原型 16）；状态与部件和 A、C 共用，不另写部件。
-import type { ReactElement } from "react";
+import { useMemo, type ReactElement } from "react";
 import { Button, Drawer, Segmented, Table } from "antd";
 import type { DatasetTrees } from "../api/datasets";
 import { DiagnosticCard } from "../DiagnosticCard";
@@ -42,12 +42,18 @@ export function LayoutB({ query }: { query: BrowserQuery }): ReactElement {
   const actions = useBrowserActions();
   const { search } = actions;
   const view = search.tree_view ?? "format";
-  const rows = query.trees.data
-    ? toRows(
-        query.trees.data.nodes.filter((node) => node.view === view),
-        null,
-      )
-    : [];
+  const nodes = query.trees.data?.nodes;
+  const rows = useMemo(
+    () =>
+      nodes
+        ? toRows(
+            nodes.filter((node) => node.view === view),
+            null,
+          )
+        : [],
+    [nodes, view],
+  );
+  const defaultExpandedRowKeys = useMemo(() => directoryKeys(rows), [rows]);
   return (
     <div className="dataset-layout-b">
       <div className="dataset-toolbar">
@@ -73,14 +79,14 @@ export function LayoutB({ query }: { query: BrowserQuery }): ReactElement {
       {query.trees.error && <DiagnosticCard failure={toFailureView(query.trees.error)} />}
       <section aria-label="树形表格">
         <Table<Row>
-          key={view}
+          key={`${view}:${query.trees.data ? "loaded" : "loading"}`}
           size="small"
           scroll={{ x: "max-content" }}
           pagination={false}
           rowKey="key"
           loading={query.trees.isPending}
           dataSource={rows}
-          expandable={{ defaultExpandedRowKeys: directoryKeys(rows) }}
+          expandable={{ defaultExpandedRowKeys }}
           rowClassName={(row) =>
             row.node.entry_path === search.selected ? "dataset-row-selected" : ""
           }
@@ -119,6 +125,7 @@ export function LayoutB({ query }: { query: BrowserQuery }): ReactElement {
       <Drawer
         // 抽屉入场时内容会平移到视口外；根容器裁掉这段溢出，宽表仍在各自容器内滚动。
         rootStyle={{ overflow: "hidden" }}
+        push={false}
         open={Boolean(search.selected)}
         onClose={actions.close}
         title="入口详情"

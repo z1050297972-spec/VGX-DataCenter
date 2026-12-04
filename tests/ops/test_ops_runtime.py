@@ -34,7 +34,7 @@ def test_assembly_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     try:
         assert observed
         assert runtime.logging.stderr is False
-        assert len(runtime.registry.definitions()) == 32
+        assert len(runtime.registry.definitions()) == 33
         assert len(runtime.scheduling.schedules.definitions()) == 2
         assert all(path.is_dir() for _, path in runtime.paths.job_logs)
         assert runtime.version == "0.1.0 (aaaaaaa)"
@@ -241,11 +241,12 @@ def test_gpu_empty(tmp_path: Path) -> None:
 
 
 def test_gpu_lookup_faults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """验证契约：命令定位 I/O 归 ExternalError，回调异常/错误类型归 DefectError，释放已创建的引擎。"""
+    """验证契约：命令定位 I/O 归 ExternalError，回调异常归 DefectError。"""
     inputs = runtime_inputs(tmp_path)
-    for which in (Mock(side_effect=RuntimeError("坏回调")), Mock(return_value=7)):
-        with pytest.raises(DefectError):
-            resolve_nvidia_smi(replace(inputs, which=which), gpus=(0,))
+    with pytest.raises(DefectError):
+        resolve_nvidia_smi(
+            replace(inputs, which=Mock(side_effect=RuntimeError("坏回调"))), gpus=(0,)
+        )
     with monkeypatch.context() as patch:
         patch.setattr(Path, "resolve", Mock(side_effect=PermissionError("路径故障")))
         with pytest.raises(ExternalError):

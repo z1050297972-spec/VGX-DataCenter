@@ -68,22 +68,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         shutil.which,
         version,
     )
+
+    def _start_web(runtime: ServiceRuntime, *, api_only: bool = False) -> int:
+        return run_web(runtime, inputs=inputs, runner=_run_uvicorn, api_only=api_only)
+
     return run_cli(
         list(sys.argv[1:] if argv is None else argv),
         inputs=inputs,
         console=Console(sys.stdout, sys.stderr, getpass),
-        web=lambda runtime: run_web(runtime, inputs=inputs, runner=_run_uvicorn),
+        web=_start_web,
         signals=stop_signals,
     )
 
 
-def run_web(runtime: ServiceRuntime, *, inputs: RuntimeInputs, runner: UvicornRunner) -> int:
+def run_web(
+    runtime: ServiceRuntime,
+    *,
+    inputs: RuntimeInputs,
+    runner: UvicornRunner,
+    api_only: bool = False,
+) -> int:
     """把公共运行资源转换为 Web 入口的显式依赖并交接生命周期。
 
     Args:
         runtime: prepare_service 返回的 web 资源，包含真实引擎和完整调度/存储登记。
         inputs: 显式部署布局及 UTC 时钟，不从当前目录查找前端。
         runner: 生产 uvicorn 适配器或测试替身，沿用 UvicornRunner 的日志和单进程约束。
+        api_only: True 时将 dist 设为 None，支持无前端构建产物时启动纯 API 服务。
 
     Returns:
         api.production.start_web 的原样退出码，正常 0、运行或清理失败 1。
@@ -101,7 +112,7 @@ def run_web(runtime: ServiceRuntime, *, inputs: RuntimeInputs, runner: UvicornRu
         同步调用到服务停止；使用 inputs.clock.now，版本使用 runtime 启动快照。
     """
     web_runtime = WebRuntime(
-        inputs.layout.web_dist,
+        None if api_only else inputs.layout.web_dist,
         runtime.loaded.config.web,
         runtime.engine,
         runtime.paths,

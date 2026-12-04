@@ -152,11 +152,7 @@ class AuditMaintenance:
         Time Semantics:
             同步构造，无时钟、等待或重试。
         """
-        if (
-            not isinstance(cast(object, engine), Engine)
-            or engine.dialect.name != "sqlite"
-            or not engine.get_execution_options().get("rdp_managed")
-        ):
+        if engine.dialect.name != "sqlite":
             raise DefectError()
         self.engine = engine
 

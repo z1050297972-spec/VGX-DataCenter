@@ -8,13 +8,13 @@ import hashlib
 import json
 import math
 import os
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
-from typing import Literal, cast
+from typing import Literal
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -46,6 +46,8 @@ from rdp.jobs.types import (
     JobSummary,
     RecoveryMode,
 )
+
+_SUMMARY_ADAPTER = TypeAdapter(JobSummary)
 
 
 @dataclass(frozen=True)
@@ -141,8 +143,6 @@ class JobLog:
         )
         if any(value is not None and len(value) > limit for _, value, limit in values):
             raise DefectError()
-        if not isinstance(cast(object, record.parameters), dict):
-            raise DefectError()
         if (
             metadata.configuration is not None
             and len(metadata.configuration.encode()) > JOB_LOG_HEADER_VALUE_MAX_BYTES
@@ -200,15 +200,40 @@ class JobLog:
             raise DefectError() from None
         self._append(text, now)
 
-    def _append(self, text: str, now: datetime) -> None:
-        """调用方各按字段容量校验；冻结摘要可能大于过程消息上限，仍须完整追加。"""
+    def write_lines(self, texts: Sequence[str], *, now: datetime) -> None:
+        """在单次写锁内批量追加多条输出行并一次 flush，降低高频子进程日志的锁与系统调用开销。"""
+        if not texts:
+            _storage.moment(now)
+            return
+        if len(texts) == 1 or type(self).write_line is not _DEFAULT_WRITE_LINE:
+            for text in texts:
+                self.write_line(text, now=now)
+            return
+        try:
+            for text in texts:
+                if len(text.encode("utf-8")) > JOB_LOG_TAIL_MAX_BYTES:
+                    raise DefectError()
+        except (AttributeError, UnicodeError):
+            raise DefectError() from None
         timestamp = _storage.moment(now).isoformat().replace("+00:00", "Z")
+        payload = "".join(
+            f"{timestamp} {line}\n" for text in texts for line in (text.splitlines() or [""])
+        )
         with self._writing():
             if self._closed:
                 raise DefectError()
-            for line in text.splitlines() or [""]:
-                self._stream.write(f"{timestamp} {line}\n")
-                self._stream.flush()
+            self._stream.write(payload)
+            self._stream.flush()
+
+    def _append(self, text: str, now: datetime) -> None:
+        """调用方各按字段容量校验；冻结摘要可能大于过程消息上限，仍须完整追加。"""
+        timestamp = _storage.moment(now).isoformat().replace("+00:00", "Z")
+        payload = "".join(f"{timestamp} {line}\n" for line in (text.splitlines() or [""]))
+        with self._writing():
+            if self._closed:
+                raise DefectError()
+            self._stream.write(payload)
+            self._stream.flush()
 
     def write_diagnostic(self, diagnostic: Diagnostic, *, now: datetime) -> None:
         """将统一诊断完整写到作业日志，内存聚合不影响原始日志内容。
@@ -307,7 +332,7 @@ class JobLog:
             正常结束和取消/标记中断均调用；数据库终态失败时不调用。锁预算 OUTPUT_JOIN_TIMEOUT_S。
         """
         _validate_summary(summary)
-        data = TypeAdapter(JobSummary).dump_python(summary, mode="json")
+        data = _SUMMARY_ADAPTER.dump_python(summary, mode="json")
         self._append(
             "作业结尾 summary=" + json.dumps(data, ensure_ascii=False, allow_nan=False), now
         )
@@ -364,6 +389,9 @@ class JobLog:
             raise failure from error
         finally:
             self._lock.release()
+
+
+_DEFAULT_WRITE_LINE = JobLog.write_line
 
 
 def open_job_log(paths: StatePaths, record: JobRecord) -> tuple[JobLog, bool]:
@@ -473,6 +501,11 @@ def read_log_tail(paths: StatePaths, relative_path: str | None) -> LogTail:
         tuple(lines[-JOB_LOG_TAIL_LINES:]),
         truncated or len(lines) > JOB_LOG_TAIL_LINES,
     )
+
+
+def safe_log_path(paths: StatePaths, relative: str) -> Path:
+    """校验并返回状态目录 logs 子树下的安全普通文件路径，供接口缓存预检与尾读共用。"""
+    return _safe_path(paths, relative)
 
 
 def _safe_path(paths: StatePaths, relative: str) -> Path:

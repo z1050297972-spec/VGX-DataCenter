@@ -13,6 +13,9 @@ export const ADMINISTRATOR_PAGE_PATHS: ReadonlySet<string> = new Set([
   "/audit/logins",
 ]);
 
+/** 当前应用的身份查询键；登出清空整个 QueryClient，不能跨账号复用。 */
+export const ACCOUNT_QUERY_KEY = ["current-account"] as const;
+
 /** 路由守卫的可注入输入，真实导航由 TanStack Router 完成，测试用内存 history。 */
 export interface AccountGuardInput {
   /** 类型化客户端，必填、无默认。 */
@@ -23,6 +26,8 @@ export interface AccountGuardInput {
   administratorOnly: boolean;
   /** 路由加载的取消信号，必填。 */
   signal: AbortSignal;
+  /** 可选的应用查询缓存；提供时同步读写 ACCOUNT_QUERY_KEY，消除首屏串行二次请求。 */
+  queryClient?: QueryClient;
 }
 
 /** 统一未登录跳转的依赖，禁止硬编码 window.location 造成测试不可控。 */
@@ -73,10 +78,59 @@ export function safeReturnTo(value: unknown): string {
   return pathname === "/login" || pathname === "/change-password" ? "/" : value;
 }
 
-// 复用短时身份缓存避免每次切路由都串行阻塞在 /api/auth/me。
+/**
+ * 同步更新路由守卫的短期身份缓存（供身份 Query 刷新成功后回填）。
+ *
+ * @param client - 当前应用同源客户端。
+ * @param account - 最新核验通过的账号快照。
+ * @returns 无。
+ * @throws 无。
+ * @sideEffects 更新内存 WeakMap 中的身份快照与时间戳。
+ * @timeSemantics 同步更新，有效期受 ACCOUNT_STALE_TIME_MS 控制。
+ */
+export function syncGuardAccountCache(client: HealthClient, account: Account): void {
+  guardAccountCache.set(client, {
+    account,
+    at: Date.now(),
+    generation: guardCacheGeneration,
+  });
+}
+
+/**
+ * 将已核验身份同时写入路由守卫缓存与 TanStack Query 缓存，避免首屏或登录后再次串行请求 /api/auth/me。
+ *
+ * @param client - 当前应用同源客户端。
+ * @param queryClient - 可选的 TanStack Query 缓存实例。
+ * @param account - 已核验通过的账号快照。
+ * @returns 无。
+ * @throws 无。
+ * @sideEffects 写入内存守卫缓存及 ACCOUNT_QUERY_KEY 查询数据，不写浏览器持久存储。
+ * @timeSemantics 同步更新，遵循 ACCOUNT_STALE_TIME_MS 新鲜期。
+ */
+export function cacheAuthenticatedAccount(
+  client: HealthClient,
+  queryClient: QueryClient | undefined,
+  account: Account,
+): void {
+  syncGuardAccountCache(client, account);
+  queryClient?.setQueryData(ACCOUNT_QUERY_KEY, account);
+}
+
+// 复用短时身份缓存与 Query 缓存，消除首屏路由守卫与布局挂载之间的二次 /api/auth/me 瀑布流。
 function readGuardedAccount(input: AccountGuardInput): Promise<Account> {
   const cached = guardAccountCache.get(input.client);
-  if (
+  if (input.queryClient) {
+    const queryState = input.queryClient.getQueryState<Account>(ACCOUNT_QUERY_KEY);
+    if (
+      (!cached || cached.generation === guardCacheGeneration) &&
+      queryState?.status === "success" &&
+      !queryState.isInvalidated &&
+      queryState.data !== undefined &&
+      Date.now() - queryState.dataUpdatedAt < ACCOUNT_STALE_TIME_MS
+    ) {
+      return Promise.resolve(queryState.data);
+    }
+  } else if (
     cached &&
     cached.generation === guardCacheGeneration &&
     Date.now() - cached.at < ACCOUNT_STALE_TIME_MS
@@ -88,11 +142,7 @@ function readGuardedAccount(input: AccountGuardInput): Promise<Account> {
     payload: undefined,
     signal: input.signal,
   }).then((account) => {
-    guardAccountCache.set(input.client, {
-      account,
-      at: Date.now(),
-      generation: guardCacheGeneration,
-    });
+    cacheAuthenticatedAccount(input.client, input.queryClient, account);
     return account;
   });
 }
@@ -103,7 +153,7 @@ function readGuardedAccount(input: AccountGuardInput): Promise<Account> {
  * @param input - 路由守卫输入，字段见 AccountGuardInput。
  * @returns 已登录且满足页面权限的 Account；缓存未过期时直接复用，否则请求 /api/auth/me。
  * @throws TanStack Router redirect：401 去 /login?returnTo=安全目标；成员访问管理员页面去 / 并显示权限提示。
- * @sideEffects 最多一次身份 GET；路由取消时取消请求并忽略迟到结果。
+ * @sideEffects 最多一次身份 GET，并在提供 queryClient 时同步填充 ACCOUNT_QUERY_KEY；路由取消时取消请求并忽略迟到结果。
  * @timeSemantics 使用 ACCOUNT_TIMEOUT_MS 与 ACCOUNT_STALE_TIME_MS 缓存，不轮询、不重试。
  */
 export function guardAccountRoute(input: AccountGuardInput): Promise<Account> {
@@ -117,6 +167,7 @@ export function guardAccountRoute(input: AccountGuardInput): Promise<Account> {
       const failure = toFailureView(error);
       if (failure.kind === "problem" && failure.problem.status === 401) {
         invalidateAccountGuardCache();
+        input.queryClient?.removeQueries({ queryKey: ACCOUNT_QUERY_KEY });
         routeRedirect("/login?returnTo=" + encodeURIComponent(safeReturnTo(input.destination)));
       }
       throw error;

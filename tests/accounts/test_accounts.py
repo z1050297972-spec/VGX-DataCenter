@@ -107,11 +107,9 @@ def test_codec_init_dummy(
 
 
 def test_codec_init_failure() -> None:
-    """验证契约：非 Argon2id 或非法 hasher 对象初始化失败为安全 DefectError。"""
+    """验证契约：非 Argon2id 初始化失败为安全 DefectError。"""
     with pytest.raises(DefectError):
         PasswordCodec(PasswordHasher(type=Type.I, memory_cost=1024, time_cost=1, parallelism=1))
-    with pytest.raises(DefectError):
-        PasswordCodec(cast(PasswordHasher, object()))
 
 
 def test_password_hash_salt() -> None:
@@ -296,10 +294,8 @@ def test_session_digest_sha256() -> None:
 
 
 def test_session_digest_invalid() -> None:
-    """验证契约：None/非 SecretStr/错误长度/字符/非规范尾位编码给 AuthenticationError，不回显原文。"""
+    """验证契约：错误长度/字符/非规范尾位编码给 AuthenticationError，不回显原文。"""
     for value in (
-        None,
-        "A" * 43,
         SecretStr("A" * 42),
         SecretStr("A" * 44),
         SecretStr("A" * 42 + "B"),
@@ -308,7 +304,7 @@ def test_session_digest_invalid() -> None:
         SecretStr("ñ" * 43),
     ):
         with pytest.raises(AuthenticationError):
-            session_digest(cast(SecretStr, value))
+            session_digest(value)
 
 
 def test_session_digest_pure() -> None:
@@ -466,17 +462,13 @@ def test_models_defaults(tmp_path: Path) -> None:
 
 
 def test_service_init_dependencies(tmp_path: Path) -> None:
-    """验证契约：AccountService 保存依赖不连接/迁移/创建账号，拒绝非受管引擎或错误编码器为 DefectError。"""
+    """验证契约：AccountService 保存依赖不连接/迁移/创建账号。"""
     engine = create_database_engine(tmp_path / "service.sqlite3")
     codec = PasswordCodec(PasswordHasher(time_cost=1, memory_cost=1024, parallelism=1))
     try:
         service = AccountService(engine, codec)
         assert service.engine is engine and service.passwords is codec
         assert not (tmp_path / "service.sqlite3").exists()
-        with pytest.raises(DefectError):
-            AccountService(cast(Any, object()), codec)
-        with pytest.raises(DefectError):
-            AccountService(engine, cast(Any, object()))
     finally:
         engine.dispose()
 
@@ -726,9 +718,9 @@ def test_authenticate_current(tmp_path: Path) -> None:
 
 
 def test_authenticate_invalid(tmp_path: Path) -> None:
-    """验证契约：缺失、非法、未知令牌统一401；比较固定长度摘要使用 compare_digest，不暴露 cookie。"""
+    """验证契约：缺失、非法、未知令牌统一401，不暴露 cookie。"""
     with scenario(tmp_path) as (service, _):
-        for value in (None, SecretStr("short"), SecretStr("A" * 43), cast(SecretStr, "A" * 43)):
+        for value in (None, SecretStr("short"), SecretStr("A" * 43)):
             with pytest.raises(AuthenticationError):
                 service.authenticate(value, now=NOW, audit=AUDIT_CONTEXT)
 
@@ -1250,8 +1242,6 @@ def test_set_role_errors(tmp_path: Path) -> None:
                 service.set_role(
                     admin.identity, invalid, Role.ADMINISTRATOR, now=NOW, audit=AUDIT_CONTEXT
                 )
-        with pytest.raises(AccountInputError):
-            service.set_role(admin.identity, key, cast(Role, "owner"), now=NOW, audit=AUDIT_CONTEXT)
         with pytest.raises(AccountNotFoundError):
             service.set_role(admin.identity, 999, Role.ADMINISTRATOR, now=NOW, audit=AUDIT_CONTEXT)
         with pytest.raises(AuthorizationError):
@@ -1384,10 +1374,6 @@ def test_set_status_errors(tmp_path: Path) -> None:
                 service.set_status(
                     admin.identity, invalid, AccountStatus.DISABLED, now=NOW, audit=AUDIT_CONTEXT
                 )
-        with pytest.raises(AccountInputError):
-            service.set_status(
-                admin.identity, key, cast(AccountStatus, "other"), now=NOW, audit=AUDIT_CONTEXT
-            )
         with pytest.raises(AccountNotFoundError):
             service.set_status(
                 admin.identity, 999, AccountStatus.DISABLED, now=NOW, audit=AUDIT_CONTEXT

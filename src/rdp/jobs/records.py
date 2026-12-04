@@ -6,6 +6,7 @@ SQLAlchemy 负责有条件 UPDATE 和事务；不复制队列库，ADR 0005 已�
 """
 
 import json
+from collections.abc import Collection
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
@@ -229,6 +230,44 @@ def find_job(session: Session, job_id: int) -> JobRecord:
         return _views.record(row)
 
 
+def find_jobs(session: Session, job_ids: Collection[int]) -> dict[int, JobRecord]:
+    """按主键集合一次批量读取多条永久作业记录，消除子任务状态轮询的 N+1 单查。
+
+    Args:
+        session: 受管只读或写 Session，不并发使用。
+        job_ids: 待读取的正整数作业编号集合，允许为空或含重复项。
+
+    Returns:
+        作业编号到脱离 Session 的完整 JobRecord 映射；输入为空时返回空字典。
+
+    Raises:
+        JobInputError: 任一编号类型或范围非法。
+        JobNotFoundError: 任一指定编号不存在。
+        InputError: 数据库或存量 JSON 无法解码。
+        ConflictError: 读取锁冲突。
+        ExternalError: 数据库读取失败。
+        DefectError: 行内状态/摘要不一致、映射错误或非受管 Session。
+
+    Side Effects:
+        无；单次 IN 主键查询，不访问日志文件或账号表。
+
+    Time Semantics:
+        只返回当前事务快照中的 UTC 时刻。
+    """
+    ordered = tuple(dict.fromkeys(_storage.identifier(job_id) for job_id in job_ids))
+    if not ordered:
+        return {}
+    with _storage.operation(session):
+        rows = session.scalars(select(JobRow).where(JobRow.job_id.in_(ordered))).all()
+        records = {row.job_id: _views.record(row) for row in rows}
+        for job_id in ordered:
+            if job_id not in records:
+                raise JobNotFoundError(
+                    (_storage.diagnostic(job_id, "作业记录不存在", DiagnosticCategory.INPUT),)
+                )
+        return records
+
+
 def next_queued_job(session: Session) -> JobRecord | None:
     """在只读快照选择提交最早的候选，不预先持有领取写锁。
 
@@ -352,11 +391,7 @@ def return_unstarted_job(
         仅在线程未启动、主循环仍拥有本次领取时调用；BEGIN 使用 PROGRESS_LOCK_TIMEOUT_MS 短预算，无重试。
         清首次领取时间使用 NULL，不读取第二份系统时钟或据墙钟推测线程是否已经启动。
     """
-    if (
-        not isinstance(cast(object, record), JobRecord)
-        or record.state is not JobState.RUNNING
-        or not isinstance(cast(object, mode), ExecutionMode)
-    ):
+    if record.state is not JobState.RUNNING:
         raise DefectError()
     now = _storage.moment(now)
     if mode is ExecutionMode.FRESH and (
@@ -512,12 +547,6 @@ _TERMINAL_STATES = frozenset({JobState.COMPLETED, JobState.CANCELLED, JobState.I
 
 def _validate_change(change: StateChange) -> None:
     """先验证调用意图再读库，非法边和伪造路径不能退化为数据库约束冲突。"""
-    if not isinstance(cast(object, change), StateChange):
-        raise DefectError()
-    if not isinstance(cast(object, change.expected), JobState) or not isinstance(
-        cast(object, change.target), JobState
-    ):
-        raise DefectError()
     if (change.expected, change.target) not in _ALLOWED_TRANSITIONS:
         raise DefectError()
     if type(change.aborted) is not bool or (
@@ -599,11 +628,7 @@ def _transition_values(row: JobRow, change: StateChange, now: datetime) -> dict[
 
 def _claim_log_path(session: Session, record: JobRecord, paths: StatePaths, now: datetime) -> str:
     """在领取写锁中避让已登记及既有文件；只读路径，绝不在事务内创建或覆盖日志。"""
-    if (
-        not isinstance(cast(object, paths), StatePaths)
-        or not paths.root.is_absolute()
-        or paths.logs != paths.root / "logs"
-    ):
+    if not paths.root.is_absolute() or paths.logs != paths.root / "logs":
         raise DefectError()
     if (
         Path(session.get_bind().engine.url.database or "") != paths.database
@@ -650,10 +675,6 @@ def _path_exists(path: Path) -> bool:
 
 def _validate_new_job(command: NewJob) -> None:
     """验证账号或 SYSTEM_ACTOR，拒绝运维和空编号假身份；参数有界且无秘密。"""
-    if not isinstance(cast(object, command), NewJob) or not isinstance(
-        cast(object, command.actor), ActorRef
-    ):
-        raise DefectError()
     if command.actor != SYSTEM_ACTOR:
         _storage.identifier(command.actor.account_id, internal=True)
     if not is_display_name(command.actor.name):
@@ -663,8 +684,6 @@ def _validate_new_job(command: NewJob) -> None:
     registry = JobRegistry()
     registry.register(command.definition)
     try:
-        if not isinstance(cast(object, command.parameters), dict):
-            raise DefectError()
         if (
             len(json.dumps(command.parameters, ensure_ascii=False, allow_nan=False).encode())
             > JOB_PARAMETERS_MAX_BYTES
