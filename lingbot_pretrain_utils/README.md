@@ -7,7 +7,7 @@
 - **RDP 平台内置 `dataset_arch_check`（L1–L3 静态准入，无 ML 依赖）**：严格禁止导入 `torch` / `lerobot` / `torchcodec`，仅用 `pyarrow` + `ffprobe` 完成版本、路径、零 B 帧、NaN/Inf、同帧拷贝、相机数与人工复核摘要，适合入库前快速普筛。
 - **本工具箱（L4 运行时训练管线验证，隔离 `lingbotvla` 环境）**：在通过平台 L1–L3 准入之后，直接实例化 `lingbot-vla-v2` 的 `VLADataset` + `torchcodec 0.6.0`（`use_future_image=True`, `tolerance_s=1e-4`）+ `FeatureTransform` + `Normalizer` + `unapply` 执行真实训练链路验收，并完成高速 `norm_stats` 实算与集群迁移。
 - **复用方式**：
-  1. `verify-group`、`norm-stats` 已内置 [rdp_manifest.py](rdp_manifest.py)，**可直接消费 8601 `/models` 导出的 `PassedManifestExport` JSON**（自动解析 `datasets[].passed_subsets[].subset_path`，支持 `--dataset-id` 与 `--pass-only` 过滤），同时完全兼容传统 `<robot_name> <path>` `.txt` 清单；
+  1. `verify-group`、`norm-stats` 已内置 [rdp_manifest.py](rdp_manifest.py)，**可直接消费 8601 `/models` 导出的 `PassedManifestExport` JSON（v1.0+）**（自动解析 `datasets[].passed_subsets[].subset_path`，支持 `--dataset-id`、`--robot-type`、`--robot-model`、`--pass-only`、`--only-ready`、`--exclude-stale`、`--fail-on-stale` 过滤，以及 `export-txt` 中的 `--state-dim`/`--action-dim` 维度过滤），同时完全兼容传统 `<robot_name> <path>` `.txt` 清单；
   2. 提供 `export-txt` 子命令，一键将 8601 导出 JSON 转为标准 LingBot `.txt` 训练清单；
   3. 后续也可作为 `model_registry` 的可选 L4 外部子进程钩子直接复用，不破坏平台零 ML 依赖边界。
 
@@ -38,13 +38,13 @@ $T norm-stats \
 # 2. 单本体组 L4 端到端验收（支持直接传 8601 /models 导出的 JSON 或 .txt）
 $T verify-group \
   --robot-name molmoact2_yam_30hz \
-  --manifest /path/to/rdp_passed_manifest.json --pass-only
+  --manifest /path/to/rdp_passed_manifest.json --pass-only --only-ready --exclude-stale
 
 # 2b. 将 8601 导出 JSON 转为传统 LingBot .txt 清单
 $T export-txt \
   --input /path/to/rdp_passed_manifest.json \
   --robot-name molmoact2_yam_30hz \
-  --output /mnt/pretrain_datasets/manifests/by_source/molmoact2.txt --pass-only
+  --output /mnt/pretrain_datasets/manifests/by_source/molmoact2.txt --pass-only --only-ready --exclude-stale
 
 # 3. 全仓所有配置端到端冒烟测试
 $T smoke-test --pretrain-root /mnt/pretrain_datasets --require-real-json

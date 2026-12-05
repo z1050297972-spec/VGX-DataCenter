@@ -12,7 +12,7 @@ import pytest
 TOOL_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOL_DIR))
 
-from rdp_manifest import load_dataset_paths  # noqa: E402
+from rdp_manifest import ManifestSubsetEntry, load_dataset_paths, load_manifest_entries  # noqa: E402
 
 
 def test_load_txt_manifest_filters_and_deduplicates(tmp_path: Path) -> None:
@@ -129,3 +129,109 @@ def test_rejects_whitespace_subset_path(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="Invalid subset_path"):
         load_dataset_paths(jf, robot_name="any")
+
+
+def test_only_ready_and_freshness_guardrails(tmp_path: Path) -> None:
+    export = {
+        "schema_version": "1.0",
+        "export_filters": {"only_ready": False, "exclude_stale": False},
+        "arch_slug": "lingbot_vla_v2",
+        "datasets": [
+            {
+                "dataset_id": "ds_ready_fresh",
+                "robot_model": "R1 Lite",
+                "pipeline_decision": "ready",
+                "freshness": "fresh",
+                "passed_subsets": [
+                    {
+                        "subset_path": "/mnt/nas/r1/sub_ok",
+                        "storage_root_name": "nas_platform",
+                        "subset_rel_path": "r1/sub_ok",
+                        "verdict": "pass",
+                        "robot_type": "r1_lite",
+                        "state_dim": 20,
+                        "action_dim": 20,
+                    }
+                ],
+            },
+            {
+                "dataset_id": "ds_needs_adapt",
+                "robot_model": "R1 Lite",
+                "pipeline_decision": "needs_adaptation",
+                "freshness": "fresh",
+                "passed_subsets": [{"subset_path": "/mnt/nas/r1/sub_adapt", "verdict": "pass"}],
+            },
+            {
+                "dataset_id": "ds_ready_stale",
+                "robot_model": "Unitree G1",
+                "pipeline_decision": "ready",
+                "freshness": "stale_data",
+                "passed_subsets": [
+                    {
+                        "subset_path": "/mnt/nas/g1/sub_stale",
+                        "verdict": "pass",
+                        "state_dim": 29,
+                        "action_dim": 29,
+                    }
+                ],
+            },
+        ],
+    }
+    jf = tmp_path / "v1_manifest.json"
+    jf.write_text(json.dumps(export), encoding="utf-8")
+
+    assert load_dataset_paths(jf, robot_name="x", only_ready=True) == [
+        "/mnt/nas/r1/sub_ok",
+        "/mnt/nas/g1/sub_stale",
+    ]
+    assert load_dataset_paths(jf, robot_name="x", only_ready=True, exclude_stale=True) == [
+        "/mnt/nas/r1/sub_ok",
+    ]
+    with pytest.raises(ValueError, match="Stale dataset 'ds_ready_stale'"):
+        load_dataset_paths(jf, robot_name="x", only_ready=True, fail_on_stale=True)
+
+    # Scoped to fresh dataset_id, fail_on_stale passes and returns full v1.0 metadata
+    entries = load_manifest_entries(
+        jf,
+        robot_name="x",
+        dataset_ids={"ds_ready_fresh"},
+        only_ready=True,
+        fail_on_stale=True,
+        robot_models={"R1 Lite"},
+        state_dim=20,
+        action_dim=20,
+    )
+    assert entries == [
+        ManifestSubsetEntry(
+            subset_path="/mnt/nas/r1/sub_ok",
+            dataset_id="ds_ready_fresh",
+            verdict="pass",
+            robot_type="r1_lite",
+            robot_model="R1 Lite",
+            state_dim=20,
+            action_dim=20,
+            storage_root_name="nas_platform",
+            subset_rel_path="r1/sub_ok",
+            pipeline_decision="ready",
+            freshness="fresh",
+        )
+    ]
+
+    # CLI roundtrip with --only-ready --exclude-stale
+    out_txt = tmp_path / "strict.txt"
+    subprocess.run(
+        [
+            str(TOOL_DIR / "bin/lingbot_pretrain_utils"),
+            "export-txt",
+            "--input",
+            str(jf),
+            "--robot-name",
+            "r1lite_30hz",
+            "--output",
+            str(out_txt),
+            "--only-ready",
+            "--exclude-stale",
+        ],
+        check=True,
+    )
+    assert out_txt.read_text(encoding="utf-8") == "r1lite_30hz /mnt/nas/r1/sub_ok\n"

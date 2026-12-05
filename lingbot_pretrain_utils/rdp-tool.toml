@@ -1,7 +1,7 @@
 schema_version = 1
 id = "lingbot_pretrain_utils"
 name = "[L4管线] LingBot-VLA 2.0 验收、归一化与迁移"
-version = "0.2.0"
+version = "0.3.0"
 description = "紧接 8601 /models L1-L3 静态准入：直读其导出的 PassedManifestExport JSON 或 .txt 清单，在隔离 lingbotvla 环境中执行 L4 真训练管线验收、高速 norm_stats 与集群迁移"
 tool_dir = "."
 executable = "bin/lingbot_pretrain_utils"
@@ -98,6 +98,24 @@ kind = "bool"
 default = false
 flag = "--pass-only"
 modes = ["verify_group", "norm_stats", "export_txt"]
+
+[[params]]
+key = "only_ready"
+label = "仅保留人工审核决策为 ready 的数据集"
+kind = "bool"
+default = false
+flag = "--only-ready"
+modes = ["verify_group", "norm_stats", "export_txt"]
+help = "过滤掉 pending_review / needs_adaptation / rejected，防止未确认数据集进入 L4 管线"
+
+[[params]]
+key = "exclude_stale"
+label = "排除非 fresh（数据或规则已变更）的数据集"
+kind = "bool"
+default = false
+flag = "--exclude-stale"
+modes = ["verify_group", "norm_stats", "export_txt"]
+help = "仅保留 freshness=fresh 的数据集（排除 stale_data / stale_spec / stale_both 等）"
 
 [[params]]
 key = "ratio"

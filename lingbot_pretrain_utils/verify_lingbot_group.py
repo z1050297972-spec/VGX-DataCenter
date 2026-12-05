@@ -115,7 +115,12 @@ def main() -> None:
         help="LingBot .txt manifest OR RDP 8601 /models PassedManifestExport .json",
     )
     parser.add_argument("--dataset-id", action="append", default=[], help="Optional dataset_id filter for RDP JSON")
+    parser.add_argument("--robot-type", action="append", default=[], help="Optional subset robot_type filter for RDP JSON")
+    parser.add_argument("--robot-model", action="append", default=[], help="Optional dataset robot_model filter for RDP JSON")
     parser.add_argument("--pass-only", action="store_true", help="For RDP JSON, keep only verdict='pass' subsets")
+    parser.add_argument("--only-ready", action="store_true", help="For RDP JSON, keep only pipeline_decision='ready' datasets")
+    parser.add_argument("--exclude-stale", action="store_true", help="For RDP JSON, exclude freshness!='fresh' datasets")
+    parser.add_argument("--fail-on-stale", action="store_true", help="For RDP JSON, abort if any matching dataset is not 'fresh'")
     parser.add_argument("--repo-root", default="/home/shawn/桌面/lingbot-vla-v2")
     parser.add_argument("--pretrain-root", default="/mnt/pretrain_datasets")
     args = parser.parse_args()
@@ -147,11 +152,18 @@ def main() -> None:
     from rdp_manifest import load_dataset_paths
 
     ds_ids = {x.strip() for x in args.dataset_id if x.strip()} or None
+    rtypes = {x.strip() for x in args.robot_type if x.strip()} or None
+    rmodels = {x.strip() for x in args.robot_model if x.strip()} or None
     ds_paths = load_dataset_paths(
         args.manifest,
         robot_name=args.robot_name,
         dataset_ids=ds_ids,
         include_warn=not args.pass_only,
+        robot_types=rtypes,
+        robot_models=rmodels,
+        only_ready=args.only_ready,
+        exclude_stale=args.exclude_stale,
+        fail_on_stale=args.fail_on_stale,
     )
     assert ds_paths, f"No datasets for {args.robot_name} in {args.manifest}"
 
