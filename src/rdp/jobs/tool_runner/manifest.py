@@ -152,32 +152,20 @@ class ToolModeSpec(BaseModel):
     resume: ToolCommandSpec | None = None
     preflight: ToolCommandSpec | None = None
     requires_gpu: bool | None = None
+    requires_input: bool | None = None
     timeout_s: int | None = Field(default=None, ge=1, le=MAX_TOOL_TIMEOUT_S)
     output_format: str | None = None
     output_version: str | None = Field(default=None, min_length=1, max_length=64)
+    default_target_dir: str | None = Field(default=None, min_length=1, max_length=512)
     default_ingest_mode: IngestMode | None = None
 
     @model_validator(mode="after")
     def validate_mode(self) -> Self:
-        """核对模式覆盖的输出格式已登记。
-
-        Args:
-            无。
-
-        Returns:
-            校验通过的不可变模式定义。
-
-        Raises:
-            ValueError: output_format 不在 FORMAT_DIRECTORIES 中。
-
-        Side Effects:
-            无。
-
-        Time Semantics:
-            清单解析期同步校验。
-        """
+        """核对模式覆盖的输出格式已登记且默认目标相对目录安全。"""
         if self.output_format is not None and self.output_format not in _VALID_FORMATS:
             raise ValueError(f"模式 {self.id} 的 output_format={self.output_format!r} 未登记")
+        if self.default_target_dir is not None:
+            _validate_default_target_dir(self.default_target_dir)
         return self
 
 
@@ -217,12 +205,14 @@ class ToolManifest(BaseModel):
     tool_dir: str = Field(default=".", min_length=1, max_length=512)
     executable: str = Field(min_length=1, max_length=512)
     requires_gpu: bool = False
+    requires_input: bool = True
     allow_network: bool = False
     timeout_s: int = Field(default=DEFAULT_TOOL_TIMEOUT_S, ge=1, le=MAX_TOOL_TIMEOUT_S)
     formats: tuple[str, ...] = ()
     robot_models: tuple[str, ...] = ()
     output_format: str = "lerobot"
     output_version: str | None = Field(default=None, min_length=1, max_length=64)
+    default_target_dir: str = Field(default="转换", min_length=1, max_length=512)
     output_layout: Literal["single", "multi_subdir"] = "single"
     default_ingest_mode: IngestMode = "new_dataset"
     preflight: ToolCommandSpec | None = None
@@ -255,6 +245,7 @@ class ToolManifest(BaseModel):
             raise ValueError("params 中存在重复的参数 key")
         if self.output_format not in _VALID_FORMATS:
             raise ValueError(f"output_format={self.output_format!r} 未在导航格式表中登记")
+        _validate_default_target_dir(self.default_target_dir)
         if self.run is None and not self.modes:
             raise ValueError("必须配置 [run] 或至少一个 [[modes]]")
         mode_ids = [item.id for item in self.modes]
@@ -318,9 +309,11 @@ class ResolvedToolMode:
     resume: ToolCommandSpec | None
     preflight: ToolCommandSpec | None
     requires_gpu: bool
+    requires_input: bool
     timeout_s: int
     output_format: str
     output_version: str | None
+    default_target_dir: str
     default_ingest_mode: IngestMode
     params: tuple[ToolParamSpec, ...]
     uses_output_dir: bool
@@ -332,7 +325,7 @@ class ToolContext:
 
     Attributes:
         tool: 已就绪的 DiscoveredTool，manifest 与 executable_path 非空。
-        input_path: 原始数据目录或文件的绝对路径。
+        input_path: 原始数据目录或文件的绝对路径；无需本地输入的模式为 None。
         output_dir: 暂存输出目录绝对路径（预检时可传本机临时目录）。
         scratch_dir: 本机高速临时目录绝对路径。
         params: 经 normalize_params 校验过的参数值映射。
@@ -340,7 +333,7 @@ class ToolContext:
     """
 
     tool: DiscoveredTool
-    input_path: Path
+    input_path: Path | None
     output_dir: Path
     scratch_dir: Path
     params: Mapping[str, ParamValue]
@@ -480,9 +473,11 @@ def resolve_tool_mode(manifest: ToolManifest, mode_id: str | None = None) -> Res
             resume=manifest.resume,
             preflight=manifest.preflight,
             requires_gpu=manifest.requires_gpu,
+            requires_input=manifest.requires_input,
             timeout_s=manifest.timeout_s,
             output_format=manifest.output_format,
             output_version=manifest.output_version,
+            default_target_dir=manifest.default_target_dir,
             default_ingest_mode=manifest.default_ingest_mode,
             params=manifest.params,
             uses_output_dir=_uses_output_dir(manifest.run.args),
@@ -501,11 +496,15 @@ def resolve_tool_mode(manifest: ToolManifest, mode_id: str | None = None) -> Res
         requires_gpu=(
             manifest.requires_gpu if chosen.requires_gpu is None else chosen.requires_gpu
         ),
+        requires_input=(
+            manifest.requires_input if chosen.requires_input is None else chosen.requires_input
+        ),
         timeout_s=manifest.timeout_s if chosen.timeout_s is None else chosen.timeout_s,
         output_format=chosen.output_format or manifest.output_format,
         output_version=(
             chosen.output_version if chosen.output_version is not None else manifest.output_version
         ),
+        default_target_dir=chosen.default_target_dir or manifest.default_target_dir,
         default_ingest_mode=chosen.default_ingest_mode or manifest.default_ingest_mode,
         params=scoped_params,
         uses_output_dir=_uses_output_dir(chosen.run.args),
@@ -776,6 +775,17 @@ def _validate_cli_flag(value: str | None, field_name: str) -> None:
         raise ValueError(f"{field_name} 不得包含空白或 NUL 字符")
 
 
+def _validate_default_target_dir(value: str) -> None:
+    """校验清单声明的默认输出相对目录不含越界分量且不落入 `暂存/`。"""
+    if "\0" in value or "\\" in value or value.startswith("/"):
+        raise ValueError("default_target_dir 必须是使用 / 分隔的相对路径")
+    parts = tuple(part for part in value.split("/") if part)
+    if not parts or any(part in {".", ".."} or part.startswith(".") for part in parts):
+        raise ValueError("default_target_dir 不能包含 .、.. 或隐藏目录分量")
+    if parts[0] == "暂存":
+        raise ValueError("default_target_dir 不能放在 暂存/ 内")
+
+
 def _uses_output_dir(args: tuple[str, ...]) -> bool:
     """判断命令参数模板是否引用 `{output_dir}` 占位符。"""
     return any("{output_dir}" in token for token in args)
@@ -823,10 +833,11 @@ def _template_variables(context: ToolContext, tool_dir: Path) -> dict[str, str]:
     """构造命令模板可用的固定变量映射。"""
     values: dict[str, str] = {
         "tool_dir": str(tool_dir),
-        "input_path": str(context.input_path),
         "output_dir": str(context.output_dir),
         "scratch_dir": str(context.scratch_dir),
     }
+    if context.input_path is not None:
+        values["input_path"] = str(context.input_path)
     for key, val in context.params.items():
         values[f"param.{key}"] = str(val)
     return values

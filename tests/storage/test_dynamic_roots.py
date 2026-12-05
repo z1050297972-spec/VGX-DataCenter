@@ -4,7 +4,6 @@
 """
 
 import json
-from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,7 +12,7 @@ import pytest
 from sqlalchemy import select
 
 from rdp.infra.actors import ActorRef
-from rdp.infra.config import PlatformConfig, StorageConfig
+from rdp.infra.config import StorageConfig
 from rdp.infra.db.connection import session_scope
 from rdp.infra.storage import (
     DeviceNumber,
@@ -22,12 +21,6 @@ from rdp.infra.storage import (
     read_storage_root,
 )
 from rdp.jobs.datasets.rescan import scan_navigation, scan_storage
-from rdp.jobs.downloads.plan import (
-    DownloadRequest,
-    HttpResponse,
-    PlanDependencies,
-    build_plan,
-)
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.registry import production_registry
@@ -266,61 +259,7 @@ def test_dynamic_roots_propagate_to_rescan_download_tool_runner_and_monitoring(
         assert record.summary is not None and not record.summary.aborted
         assert "hot_writable" in observed_root_names
 
-        # 3. DownloadPlan：config.storage_roots 为旧静态快照，build_plan 仍动态识别 hot_writable。
-        class _FakeTransport:
-            def request(
-                self, method: str, url: str, *, headers: Mapping[str, str], timeout_s: float
-            ) -> HttpResponse:
-                del method, headers, timeout_s
-                if "/revision/" in url:
-                    return HttpResponse(
-                        200,
-                        {},
-                        json.dumps(
-                            {
-                                "sha": "a" * 40,
-                                "gated": False,
-                                "private": False,
-                                "disabled": False,
-                            }
-                        ).encode(),
-                    )
-                if "/tree/" in url:
-                    return HttpResponse(
-                        200,
-                        {},
-                        json.dumps(
-                            [
-                                {
-                                    "type": "file",
-                                    "path": "weights.bin",
-                                    "size": 128,
-                                    "oid": "b" * 40,
-                                }
-                            ]
-                        ).encode(),
-                    )
-                return HttpResponse(200, {}, b"{}")
-
-        static_cfg = PlatformConfig(
-            state_dir=tmp_path / "dl_state", storage_roots=fake_nav.storage_roots
-        )
-        plan_deps = PlanDependencies(
-            static_cfg, checker, _FakeTransport(), lambda _: None, lambda: None
-        )
-        dl_plan = build_plan(
-            DownloadRequest(
-                repo_type="model",
-                repo_id="org/demo",
-                revision="main",
-                storage_root="hot_writable",
-                space_reserve_gib=0,
-            ),
-            plan_deps,
-        )
-        assert dl_plan.staging_dir.is_relative_to(hot_root)
-
-        # 4. ResourceSampler：collect_resources 实时采集热新增可写根 hot_writable 容量。
+        # 3. ResourceSampler：collect_resources 实时采集热新增可写根 hot_writable 容量。
         def _fake_usage(_path: Path) -> DiskSpace:
             return DiskSpace(total_bytes=10_000, free_bytes=6_000)
 

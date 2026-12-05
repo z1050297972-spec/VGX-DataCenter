@@ -25,7 +25,6 @@ from rdp.jobs.types import RecoveryMode
 
 if TYPE_CHECKING:
     from rdp.jobs.datasets.rescan import RescanDependencies
-    from rdp.jobs.downloads.job import DownloadDependencies
     from rdp.jobs.execution import ExecutionContext
     from rdp.jobs.model_registry.dependencies import ModelRegistryDependencies
     from rdp.jobs.navwrite.pipeline import NavWriteDependencies
@@ -235,30 +234,24 @@ class JobRegistry:
 def production_registry(
     rescan_dependencies: RescanDependencies | None = None,
     nav_write_dependencies: NavWriteDependencies | None = None,
-    download_dependencies: DownloadDependencies | None = None,
     *,
     connection_dependencies: ConnectionDependencies | None = None,
     model_registry_dependencies: ModelRegistryDependencies | None = None,
 ) -> JobRegistry:
-    """构造示例与维护作业的生产登记表。
+    """构造示例、维护、数据集、导航、工具运行、存储同步与模型仓库的生产登记表。
 
     Args:
         rescan_dependencies: worker的显式扫描依赖；Web或只提交调用传None，不获得文件访问能力。
         nav_write_dependencies: worker的写导航层依赖（M1-07）；Web传None，只能校验提交参数，
             执行时缺依赖属于程序缺陷。
-        download_dependencies: worker下载边界依赖；Web传None，仅校验参数。
         connection_dependencies: worker 的机器人连接能力；Web 传 None，不生成密钥或联网。
+        model_registry_dependencies: worker 的模型架构检测与权重扫描依赖；Web 传 None。
 
     Returns:
-        新 JobRegistry：示例、维护、数据集扫描与统计，以及 nav_write_apply、
-        两个创建预览、nav_data_origin_preview、nav_repoint_preview 和
-        nav_fields_preview、nav_lineage_preview、自动写入 nav_size_sync，以及 resume 的 download；扫描与预览为 restart，
-        执行能力由入口显式注入。
-        三个示例与 robot_connection_check、robot_preview_start/stop 为 interrupt，两个清除为 restart；
-        只有 example_gpu 需要 GPU，各类默认并发 1。
+        新 JobRegistry：下载能力已按 ADR 0013 收口至独立终端工具 `rdp-dl` 及通用 `tool_*` 作业。
 
     Raises:
-        DefectError: 示例类型的静态定义违反登记契约。
+        DefectError: 类型的静态定义违反登记契约。
 
     Side Effects:
         只在返回对象登记，不创建目录、启动线程或缓存模块级实例。
@@ -269,15 +262,6 @@ def production_registry(
     # 延迟导入避免登记定义和执行上下文的模块环；每次构造都返回独立对象。
     from rdp.jobs.datasets.rescan import build_rescan_definition
     from rdp.jobs.datasets.sizing import build_sizing_definition
-    from rdp.jobs.downloads.cleanup import (
-        DeleteParameters,
-        ProtectedDownloadExecutor,
-        StagingDeleteExecutor,
-    )
-    from rdp.jobs.downloads.ingest import build_ingest_definitions
-    from rdp.jobs.downloads.job import DownloadParameters
-    from rdp.jobs.downloads.preview import PreviewExecutor
-    from rdp.jobs.downloads.staging import ScanParameters, StagingScanner
     from rdp.jobs.example import CountParameters, execute_count
     from rdp.jobs.maintenance import PurgeParameters, execute_purge_errors, execute_purge_logs
     from rdp.jobs.model_registry.jobs import build_model_registry_definitions
@@ -352,52 +336,11 @@ def production_registry(
         ),
     ):
         registry.register(definition)
-    registry.register(
-        JobDefinition(
-            "download",
-            "下载",
-            DownloadParameters,
-            RecoveryMode.RESUME,
-            ProtectedDownloadExecutor(download_dependencies).execute,
-            submission_role=Role.MEMBER,
-        )
-    )
-    registry.register(
-        JobDefinition(
-            "download_preview",
-            "下载预览",
-            DownloadParameters,
-            RecoveryMode.RESTART,
-            PreviewExecutor(download_dependencies).execute,
-            submission_role=Role.MEMBER,
-        )
-    )
-    registry.register(
-        JobDefinition(
-            "download_staging_scan",
-            "扫描下载暂存",
-            ScanParameters,
-            RecoveryMode.RESTART,
-            StagingScanner(download_dependencies).execute,
-            submission_role=Role.MEMBER,
-        )
-    )
-    registry.register(
-        JobDefinition(
-            "download_staging_delete",
-            "删除下载暂存",
-            DeleteParameters,
-            RecoveryMode.INTERRUPT,
-            StagingDeleteExecutor(download_dependencies).execute,
-            submission_role=Role.ADMINISTRATOR,
-        )
-    )
     registry.register(build_rescan_definition(rescan_dependencies))
     registry.register(build_sizing_definition(rescan_dependencies, nav_write_dependencies))
     for definition in (
         *build_navwrite_definitions(nav_write_dependencies),
         *build_creation_definitions(nav_write_dependencies),
-        *build_ingest_definitions(nav_write_dependencies),
     ):
         registry.register(definition)
     registry.register(build_repoint_definition(nav_write_dependencies))

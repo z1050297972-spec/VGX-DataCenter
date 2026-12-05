@@ -30,7 +30,6 @@ from rdp.api.database import configure_database
 from rdp.api.datasets import router as datasets_router
 from rdp.api.datasets.creation import router as dataset_creation_router
 from rdp.api.datasets.fields import router as field_edit_router
-from rdp.api.download_ingest import router as download_ingest_router
 from rdp.api.download_tokens import router as download_tokens_router
 from rdp.api.error_details import get_error_details
 from rdp.api.errors import ErrorBoundary, install_error_handlers
@@ -166,7 +165,6 @@ def _install_job_and_monitoring_routes(app: FastAPI) -> None:
     app.include_router(jobs_router)
     app.include_router(classification_router)
     app.include_router(lineage_router)
-    app.include_router(download_ingest_router)
     app.include_router(download_tokens_router)
     app.include_router(monitoring_router)
     app.include_router(robot_profiles_router)

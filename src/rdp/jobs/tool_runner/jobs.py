@@ -22,6 +22,8 @@ from rdp.infra.diagnostics import (
     DiagnosticLevel,
     DiagnosticObject,
 )
+from rdp.infra.hf_token import read_hf_token
+from rdp.jobs._download_receipt import derive_repo_dataset_name, read_download_receipt
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.outcome import JobOutcome
@@ -30,6 +32,7 @@ from rdp.jobs.records import find_job
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.tool_runner._ingest import IngestTarget, ingest_single_staged_item, map_ingest_error
 from rdp.jobs.tool_runner._runtime import (
+    ResolvedInput,
     cleanup_run_dirs,
     collect_tool_trace,
     prepare_run_dirs,
@@ -42,6 +45,7 @@ from rdp.jobs.tool_runner._runtime import (
 from rdp.jobs.tool_runner.manifest import (
     DiscoveredTool,
     IngestMode,
+    ParamValue,
     ResolvedToolMode,
     ToolContext,
     build_command_argv,
@@ -161,11 +165,14 @@ def _execute_preflight(
         raise DefectError()
     resolved_mode = resolve_tool_mode(tool.manifest, params.mode)
     normalized = normalize_params(tool.manifest, params.params, mode_id=resolved_mode.mode_id)
-    resolved = resolve_input_source(
+    resolved = _resolve_mode_input(
         rescan,
+        tool=tool,
+        resolved_mode=resolved_mode,
         dataset_id=params.dataset_id,
         link_name=params.link_name,
         input_path=params.input_path,
+        normalized_params=normalized,
         checkpoint=context.reporter.check_cancelled,
     )
     trace = collect_tool_trace(tool)
@@ -212,7 +219,12 @@ def _execute_preflight(
                 argv=argv,
                 cwd=tool.tool_dir,
                 timeout_s=float(timeout),
-                env_overrides=_subprocess_env(tool, temp_path / "out", temp_path / "scratch"),
+                env_overrides=_subprocess_env(
+                    tool,
+                    temp_path / "out",
+                    temp_path / "scratch",
+                    state_root=dependencies.nav_write.paths.root,
+                ),
             )
         )
     context.reporter.report(
@@ -242,11 +254,14 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
         raise DefectError()
     resolved_mode = resolve_tool_mode(tool.manifest, params.mode)
     normalized = normalize_params(tool.manifest, params.params, mode_id=resolved_mode.mode_id)
-    resolved = resolve_input_source(
+    resolved = _resolve_mode_input(
         rescan,
+        tool=tool,
+        resolved_mode=resolved_mode,
         dataset_id=params.dataset_id,
         link_name=params.link_name,
         input_path=params.input_path,
+        normalized_params=normalized,
         checkpoint=context.reporter.check_cancelled,
     )
     root = require_writable_root(rescan, params.output_root, context.reporter.check_cancelled)
@@ -275,7 +290,7 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
         command_line=shlex.join(argv),
         input_dataset_id=resolved.dataset_id,
         input_source_id=resolved.source_id,
-        input_path=str(resolved.input_path),
+        input_path=None if resolved.input_path is None else str(resolved.input_path),
         output_root=root.name,
         target_dir=params.target_dir,
         output_format=resolved_mode.output_format,
@@ -294,7 +309,11 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
         resolved_mode.resume if phase == "resume" and resolved_mode.resume else resolved_mode.run
     )
     timeout = cmd_spec.timeout_s or resolved_mode.timeout_s
-    default_single = params.dataset_name or f"{resolved.default_name}_{tool.manifest.id}"
+    default_single = params.dataset_name or (
+        f"{resolved.default_name}_{tool.manifest.id}"
+        if resolved_mode.requires_input
+        else resolved.default_name
+    )
     try:
         context.run_process(
             ToolCommand(
@@ -302,7 +321,12 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
                 argv=argv,
                 cwd=tool.tool_dir,
                 timeout_s=float(timeout),
-                env_overrides=_subprocess_env(tool, output_dir, scratch_dir),
+                env_overrides=_subprocess_env(
+                    tool,
+                    output_dir,
+                    scratch_dir,
+                    state_root=nav_write.paths.root,
+                ),
             )
         )
     finally:
@@ -462,10 +486,55 @@ def _resolve_resume_dir(
     return previous.run_dir_id, previous.items
 
 
+def _resolve_mode_input(
+    rescan: object,
+    *,
+    tool: DiscoveredTool,
+    resolved_mode: ResolvedToolMode,
+    dataset_id: str | None,
+    link_name: str | None,
+    input_path: str | None,
+    normalized_params: dict[str, ParamValue],
+    checkpoint: object,
+) -> ResolvedInput:
+    """依据当前模式是否需要本地输入解析来源，无输入模式自动派生默认产物名。"""
+    from rdp.jobs.datasets.rescan import RescanDependencies
+
+    if not isinstance(rescan, RescanDependencies) or tool.manifest is None:
+        raise DefectError()
+    if resolved_mode.requires_input:
+        return resolve_input_source(
+            rescan,
+            dataset_id=dataset_id,
+            link_name=link_name,
+            input_path=input_path,
+            checkpoint=checkpoint,
+        )
+    repo_val = normalized_params.get("repo")
+    subdir_val = normalized_params.get("subdir")
+    if isinstance(repo_val, str) and repo_val.strip():
+        default_name = derive_repo_dataset_name(
+            repo_val, subdir_val if isinstance(subdir_val, str) else None
+        )
+    else:
+        default_name = tool.manifest.id
+    return ResolvedInput(
+        input_path=None,
+        dataset_id=None,
+        source_id=None,
+        default_name=default_name,
+        data_origin="未知",
+    )
+
+
 def _subprocess_env(
-    tool: DiscoveredTool, output_dir: Path, scratch_dir: Path
+    tool: DiscoveredTool,
+    output_dir: Path,
+    scratch_dir: Path,
+    *,
+    state_root: Path | None = None,
 ) -> tuple[tuple[str, str], ...]:
-    """注入流式无缓冲、路径变量及默认离线开关（不改父进程环境）。"""
+    """注入流式无缓冲、路径变量、默认离线开关及联网工具可选 HF_TOKEN（绝不写入日志）。"""
     if tool.manifest is None:
         raise DefectError()
     pairs: list[tuple[str, str]] = [
@@ -481,6 +550,10 @@ def _subprocess_env(
                 ("DATASETS_OFFLINE", "1"),
             )
         )
+    elif state_root is not None:
+        token = read_hf_token(state_root)
+        if token is not None:
+            pairs.append(("HF_TOKEN", token))
     return tuple(pairs)
 
 
@@ -641,6 +714,8 @@ def _load_ingest_context(
                 if snap.dataset_id == state.input_dataset_id and snap.data_origin:
                     origin = snap.data_origin
                     break
+    elif read_download_receipt(Path(state.staging_dir) / "out") is not None:
+        origin = "开源下载"
     return actor, origin
 
 

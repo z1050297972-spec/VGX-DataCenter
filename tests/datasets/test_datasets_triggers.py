@@ -30,12 +30,12 @@ from tests.support.nav_manifest import FakeNavigation
 @pytest.fixture(autouse=True)
 def offline_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
     """真实 worker 测试只使用假镜像响应，不访问网络。"""
-    from rdp.jobs.downloads.plan import HttpResponse
+    from rdp.monitoring.mirror import HttpResponse
 
     def request(*args: object, **kwargs: object) -> HttpResponse:
         return HttpResponse(200, {}, b"")
 
-    monkeypatch.setattr("rdp.jobs.downloads.plan.UrllibTransport.request", request)
+    monkeypatch.setattr("rdp.monitoring.mirror.UrllibTransport.request", request)
 
 
 def _wait_mirror(engine: Engine, scan_ready: Callable[[], bool]) -> None:

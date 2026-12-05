@@ -9,9 +9,8 @@ from threading import Event
 import pytest
 from sqlalchemy import create_engine, text
 
-from rdp.jobs.downloads.plan import HttpResponse
 from rdp.jobs.types import JobClock
-from rdp.monitoring.mirror import check_mirror, latest_mirror
+from rdp.monitoring.mirror import HttpResponse, UrllibTransport, check_mirror, latest_mirror
 from rdp.monitoring.periodic import MONITOR_POLL_INTERVAL_S, MirrorMonitor
 from rdp.monitoring.resources import DiskSpace, GpuUsage, collect_resources, latest_resources
 from tests.jobs.jobs_api_support import job_api_case
@@ -172,3 +171,32 @@ def test_monitor_collects_resources_on_request_stamp_without_mirror_probe(
         worker = response.json()["worker"]
         assert worker["system"] == {"total_bytes": 100_000, "free_bytes": 40_000}
         assert worker["gpu"][0]["utilization_percent"] == 25.0
+
+
+def test_urllib_transport_attaches_explicit_user_agent_and_blocks_non_mirror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证镜像探测发送显式 User-Agent（规避 Cloudflare 1010）并拒绝非镜像主机。"""
+    from rdp.infra.diagnostics import ExternalError
+    from rdp.monitoring import mirror as mirror_module
+
+    captured_headers: list[dict[str, str]] = []
+
+    def _fake_urllib(
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        timeout_s: float,
+        max_body_bytes: int,
+    ) -> HttpResponse:
+        del method, url, timeout_s, max_body_bytes
+        captured_headers.append(dict(headers))
+        return HttpResponse(200, {}, b"ok")
+
+    monkeypatch.setattr(mirror_module, "_urllib_request", _fake_urllib)
+    transport = UrllibTransport()
+    res = transport.request("HEAD", "https://hf-mirror.com/", headers={}, timeout_s=5.0)
+    assert res.status == 200
+    assert captured_headers == [{"User-Agent": "rdp-mirror-probe/1.0"}]
+    with pytest.raises(ExternalError):
+        transport.request("GET", "https://huggingface.co/", headers={}, timeout_s=5.0)

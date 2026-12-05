@@ -1,4 +1,4 @@
-"""Wave 2 自动后继流水线契约测试：导航写自动生效、下载自动入库。"""
+"""Wave 2 自动后继流水线契约测试：导航写自动生效。"""
 
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,11 +9,6 @@ from rdp.accounts.types import Role
 from rdp.infra.actors import ActorRef
 from rdp.infra.db.connection import session_scope
 from rdp.jobs._followups import submit_followup
-from rdp.jobs.downloads.ingest_models import (
-    INGEST_APPLY_TYPE,
-    INGEST_PREVIEW_TYPE,
-    IngestParameters,
-)
 from rdp.jobs.models import JobRow
 from rdp.jobs.navwrite.jobs import NAV_APPLY_TYPE, NavApplyParameters
 from rdp.jobs.outcome import JobOutcome
@@ -27,21 +22,16 @@ ADMIN = ActorRef(1, "管理员")
 
 def _registry() -> JobRegistry:
     registry = JobRegistry()
-    for kind, model in (
-        (NAV_APPLY_TYPE, NavApplyParameters),
-        (INGEST_PREVIEW_TYPE, IngestParameters),
-        (INGEST_APPLY_TYPE, NavApplyParameters),
-    ):
-        registry.register(
-            JobDefinition(
-                kind,
-                kind,
-                model,
-                RecoveryMode.INTERRUPT,
-                lambda _: None,
-                submission_role=Role.ADMINISTRATOR,
-            )
+    registry.register(
+        JobDefinition(
+            NAV_APPLY_TYPE,
+            NAV_APPLY_TYPE,
+            NavApplyParameters,
+            RecoveryMode.INTERRUPT,
+            lambda _: None,
+            submission_role=Role.ADMINISTRATOR,
         )
+    )
     return registry
 
 
@@ -120,43 +110,3 @@ def test_nav_preview_auto_apply_enqueues_nav_write_apply(tmp_path: Path) -> None
             assert rows[0].type_name == NAV_APPLY_TYPE
             assert rows[0].parameters == {"preview_job_id": 10}
             assert rows[0].submitter_id == ADMIN.account_id
-
-
-def test_download_auto_ingest_chains_preview_and_apply(tmp_path: Path) -> None:
-    """验证契约：数据集下载 auto_ingest=True 串联 download_ingest_preview(auto_apply=True) -> apply；模型下载不触发。"""
-    registry = _registry()
-    with job_api_case(tmp_path) as case:
-        with session_scope(case.engine) as session:
-            submit_followup(
-                session,
-                registry,
-                _completed(20, "download", {"repo_type": "dataset", "auto_ingest": True}),
-                NOW,
-            )
-            submit_followup(
-                session,
-                registry,
-                _completed(21, "download", {"repo_type": "model", "auto_ingest": True}),
-                NOW,
-            )
-            submit_followup(
-                session,
-                registry,
-                _completed(22, INGEST_PREVIEW_TYPE, {"download_job_id": 20, "auto_apply": True}),
-                NOW,
-            )
-        with session_scope(case.engine, read_only=True) as session:
-            rows = session.scalars(select(JobRow).order_by(JobRow.job_id)).all()
-            assert [(r.type_name, r.parameters) for r in rows] == [
-                (
-                    INGEST_PREVIEW_TYPE,
-                    {
-                        "download_job_id": 20,
-                        "dataset_name": None,
-                        "target_subdir": None,
-                        "format_entries": None,
-                        "auto_apply": True,
-                    },
-                ),
-                (INGEST_APPLY_TYPE, {"preview_job_id": 22}),
-            ]

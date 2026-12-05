@@ -12,12 +12,11 @@ from types import FrameType
 from rdp.infra.diagnostics import DefectError
 from rdp.infra.storage import StorageAccessChecker, read_storage_root
 from rdp.jobs.datasets.triggers import RescanTrigger
-from rdp.jobs.downloads.ingest import recover_ingest_moves
-from rdp.jobs.downloads.plan import UrllibTransport
 from rdp.jobs.execution import ExecutorDependencies
 from rdp.jobs.navwrite.wiring import build_navigation_callbacks
 from rdp.jobs.scheduling import WorkerScheduling
 from rdp.jobs.service import JobService
+from rdp.monitoring.mirror import UrllibTransport
 from rdp.monitoring.periodic import MirrorMonitor
 from rdp.monitoring.resources import collect_resources
 from rdp.ops.runtime import RuntimeInputs, ServiceRuntime, resolve_nvidia_smi
@@ -95,10 +94,8 @@ def start_worker(
         )
 
         def recover_all() -> None:
-            """先退回未提交的导航，再按当前动态存储根恢复数据移动；恢复失败时保留现场并停止启动。"""
+            """启动先完成 M1 导航日志恢复；恢复失败时保留现场并停止启动。"""
             recover()
-            if not blocked():
-                recover_ingest_moves(runtime.paths, runtime.inspector.resolved_roots(), storage)
 
         rescan_trigger = RescanTrigger(JobService(runtime.engine, runtime.registry), inputs.clock)
 

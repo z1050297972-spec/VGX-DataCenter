@@ -48,14 +48,14 @@ class ResolvedInput:
     """解析后的只读输入路径及可选血缘来源身份。
 
     Attributes:
-        input_path: 传给工具的绝对输入路径。
-        dataset_id: 来自已登记数据集时的永久编号；直接路径时为 None。
+        input_path: 传给工具的绝对输入路径；无需本地输入的模式为 None。
+        dataset_id: 来自已登记数据集时的永久编号；直接路径或无输入时为 None。
         source_id: 若能定位到对应数据块则为 source_id，否则为 None。
         default_name: 用于单数据集产出时自动推导默认数据集名的基名。
-        data_origin: 继承自源数据集的数据来源，直接路径时默认 `未知`。
+        data_origin: 继承自源数据集的数据来源，直接路径或无输入时默认 `未知`。
     """
 
-    input_path: Path
+    input_path: Path | None
     dataset_id: str | None
     source_id: str | None
     default_name: str

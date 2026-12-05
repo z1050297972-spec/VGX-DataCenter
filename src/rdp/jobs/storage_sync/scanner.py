@@ -29,6 +29,7 @@ from rdp.infra.diagnostics import ExternalError
 from rdp.infra.fs_readonly import scan_directory
 from rdp.infra.storage import StorageAccessChecker, StorageRootStatus
 from rdp.infra.timeutil import ensure_utc
+from rdp.jobs._download_receipt import read_download_receipt
 from rdp.jobs._lerobot_inspect import LeRobotShallowInfo, inspect_lerobot_shallow
 from rdp.jobs.datasets.models import SourceRow
 from rdp.jobs.datasets.reading import discover_entries, read_entry
@@ -1492,6 +1493,14 @@ def _group_root_candidates(
     for leaf in sorted(leaves, key=lambda item: item.rel_path):
         if leaf.abs_path in consumed_paths:
             continue
+        receipt = read_download_receipt(Path(leaf.abs_path))
+        origin = "开源下载" if receipt is not None else "未知"
+        reason = (
+            f"在存储根「{root.name}」发现开源下载数据集"
+            f"（{receipt.repo_id}@{receipt.commit[:8]}，{leaf.detected_format.format_kind}）"
+            if receipt is not None
+            else f"在存储根「{root.name}」发现新的 {leaf.detected_format.format_kind} 数据集"
+        )
         candidates.append(
             NewDatasetCandidate(
                 item_id=_make_id("new", f"{root.name}:{leaf.rel_path}"),
@@ -1500,13 +1509,13 @@ def _group_root_candidates(
                 rel_path=leaf.rel_path,
                 abs_path=leaf.abs_path,
                 suggested_name=leaf.dir_name,
-                default_data_origin="未知",
+                default_data_origin=origin,
                 detected_format=leaf.detected_format,
                 is_container=False,
                 default_container_mode="merged",
                 sub_entries=(),
                 default_selected=True,
-                reason=f"在存储根「{root.name}」发现新的 {leaf.detected_format.format_kind} 数据集",
+                reason=reason,
             )
         )
     return candidates
@@ -1521,6 +1530,15 @@ def _build_container_candidate(
     """将多个同构叶目录打包为默认整合的多子集容器候选，保留完整可拆分 sub_entries。"""
     agg_format = _aggregate_format_info([leaf.detected_format for leaf in leaves])
     sub_entries = tuple(_leaf_to_split_option(leaf) for leaf in leaves)
+    receipt = read_download_receipt(Path(abs_path))
+    origin = "开源下载" if receipt is not None else "未知"
+    reason = (
+        f"在存储根「{root.name}」发现包含 {len(leaves)} 个同构"
+        f" {agg_format.format_kind} 子集的开源下载容器（{receipt.repo_id}@{receipt.commit[:8]}）"
+        if receipt is not None
+        else f"在存储根「{root.name}」发现包含 {len(leaves)} 个同构"
+        f" {agg_format.format_kind} 子集的容器目录（支持切换整合或拆分）"
+    )
     return NewDatasetCandidate(
         item_id=_make_id("new", f"{root.name}:{rel_path}"),
         storage_root_name=root.name,
@@ -1528,16 +1546,13 @@ def _build_container_candidate(
         rel_path=rel_path,
         abs_path=abs_path,
         suggested_name=PurePosixPath(rel_path).name,
-        default_data_origin="未知",
+        default_data_origin=origin,
         detected_format=agg_format,
         is_container=True,
         default_container_mode="merged",
         sub_entries=sub_entries,
         default_selected=True,
-        reason=(
-            f"在存储根「{root.name}」发现包含 {len(leaves)} 个同构"
-            f" {agg_format.format_kind} 子集的容器目录（支持切换整合或拆分）"
-        ),
+        reason=reason,
     )
 
 

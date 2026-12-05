@@ -151,12 +151,6 @@ def test_production_types() -> None:
         ("dataset_arch_check", "检测数据集模型架构准入", "restart", 1, False),
         ("dataset_rescan", "重新扫描数据集", "restart", 1, False),
         ("dataset_sizing", "统计数据集大小", "restart", 1, False),
-        ("download", "下载", "resume", 1, False),
-        ("download_ingest_apply", "下载入库", "interrupt", 1, False),
-        ("download_ingest_preview", "预览下载入库", "restart", 1, False),
-        ("download_preview", "下载预览", "restart", 1, False),
-        ("download_staging_delete", "删除下载暂存", "interrupt", 1, False),
-        ("download_staging_scan", "扫描下载暂存", "restart", 1, False),
         ("example_count", "示例：数数", "interrupt", 1, False),
         ("example_gpu", "示例：占用 GPU", "interrupt", 1, True),
         ("example_navigation", "示例：写锁", "interrupt", 1, False),
@@ -188,7 +182,6 @@ def test_production_types() -> None:
     assert {item.type_name for item in definitions if item.writes_navigation} == {
         "nav_write_apply",
         "nav_size_sync",
-        "download_ingest_apply",
         "tool_ingest",
         "storage_sync_apply",
     }

@@ -1335,25 +1335,18 @@ def test_navwrite_tool_runner_staging_and_jobs_isolation(tmp_path: Path) -> None
     with _acl_app(tmp_path) as env:
         pub_dir = env.roots_dir / "pub"
         sec_dir = env.roots_dir / "sec"
-        work_dir = env.roots_dir / "work"
 
-        # 准备实时下载暂存目录（work 与 sec 各一个），验证动态扫描 + ACL 过滤。
-        (work_dir / "暂存" / "下载" / "dataset" / "org" / "repo_w@abcdef123456").mkdir(
-            parents=True, exist_ok=True
-        )
-        (sec_dir / "暂存" / "下载" / "dataset" / "org" / "repo_s@123456abcdef").mkdir(
-            parents=True, exist_ok=True
-        )
-
-        # 管理员先提交 5 个作业：禁访根下载、禁访数据集重扫、禁访工具运行、可写根下载（模拟已终态）、公共数数作业。
+        # 管理员先提交 5 个作业：禁访根无输入下载工具、禁访数据集重扫、禁访工具运行、可写根无输入下载工具（模拟已终态）、公共数数作业。
         env.login_admin()
         sec_dl = env.client.post(
-            "/api/jobs/download",
+            "/api/jobs",
             json={
-                "repo_type": "dataset",
-                "repo_id": "org/secret_repo",
-                "revision": "main",
-                "storage_root": "root_sec",
+                "type_name": "tool_run",
+                "parameters": {
+                    "tool_id": "rdp-dl",
+                    "params": {"repo": "org/secret_repo"},
+                    "output_root": "root_sec",
+                },
             },
         )
         assert sec_dl.status_code == 201, sec_dl.text
@@ -1378,12 +1371,14 @@ def test_navwrite_tool_runner_staging_and_jobs_isolation(tmp_path: Path) -> None
         sec_tool_id = sec_tool.json()["job_id"]
 
         work_dl = env.client.post(
-            "/api/jobs/download",
+            "/api/jobs",
             json={
-                "repo_type": "dataset",
-                "repo_id": "org/work_repo",
-                "revision": "main",
-                "storage_root": "root_work",
+                "type_name": "tool_run",
+                "parameters": {
+                    "tool_id": "rdp-dl",
+                    "params": {"repo": "org/work_repo"},
+                    "output_root": "root_work",
+                },
             },
         )
         assert work_dl.status_code == 201, work_dl.text
@@ -1490,47 +1485,38 @@ def test_navwrite_tool_runner_staging_and_jobs_isolation(tmp_path: Path) -> None
         )
         assert ok_tool.status_code == 201, ok_tool.text
 
-        # 3. 实时暂存扫描动态生效 + 成员仅见可读根（root_work）。
-        live_staging = env.client.get("/api/jobs/download-staging/live")
-        assert live_staging.status_code == 200, live_staging.text
-        assert [item["storage_root"] for item in live_staging.json()["items"]] == ["root_work"]
-
-        # 4. 下载与下载入库：无权根/只读根 403，有写权限根 201。
+        # 3. 无输入下载工具（rdp-dl）与产物入库 ACL：无权根/只读根 403，有写权限根 201。
+        for bad_root in ("root_sec", "root_pub"):
+            assert (
+                env.client.post(
+                    "/api/jobs",
+                    json={
+                        "type_name": "tool_run",
+                        "parameters": {
+                            "tool_id": "rdp-dl",
+                            "params": {"repo": "org/r"},
+                            "output_root": bad_root,
+                        },
+                    },
+                ).status_code
+                == 403
+            )
         assert (
             env.client.post(
-                "/api/jobs/download",
-                json={
-                    "repo_type": "dataset",
-                    "repo_id": "org/r",
-                    "revision": "main",
-                    "storage_root": "root_sec",
-                },
+                "/api/jobs",
+                json={"type_name": "tool_ingest", "parameters": {"run_job_id": int(sec_dl_id)}},
             ).status_code
-            == 403
-        )
-        assert (
-            env.client.post(
-                "/api/jobs/download",
-                json={
-                    "repo_type": "dataset",
-                    "repo_id": "org/r",
-                    "revision": "main",
-                    "storage_root": "root_pub",
-                },
-            ).status_code
-            == 403
-        )
-        assert (
-            env.client.post(f"/api/jobs/{sec_dl_id}/download-ingest-preview", json={}).status_code
             == 403
         )
         ok_dl = env.client.post(
-            "/api/jobs/download",
+            "/api/jobs",
             json={
-                "repo_type": "dataset",
-                "repo_id": "org/member_repo",
-                "revision": "main",
-                "storage_root": "root_work",
+                "type_name": "tool_run",
+                "parameters": {
+                    "tool_id": "rdp-dl",
+                    "params": {"repo": "org/member_repo"},
+                    "output_root": "root_work",
+                },
             },
         )
         assert ok_dl.status_code == 201, ok_dl.text
@@ -1563,10 +1549,8 @@ def test_navwrite_tool_runner_staging_and_jobs_isolation(tmp_path: Path) -> None
         assert env.client.get(f"/api/jobs/{work_dl_id}").status_code == 200
         assert env.client.post(f"/api/jobs/{work_dl_id}/resubmit").status_code == 403
 
-        # 8. 管理员视角看到全部暂存项与全部作业。
+        # 8. 管理员视角看到全部作业。
         env.login_admin()
-        admin_staging = env.client.get("/api/jobs/download-staging/live").json()["items"]
-        assert {item["storage_root"] for item in admin_staging} == {"root_work", "root_sec"}
         admin_jobs = {item["job_id"] for item in env.client.get("/api/jobs").json()["items"]}
         assert {sec_dl_id, sec_rescan_id, work_dl_id, pub_count_id} <= admin_jobs
         # 确认 accounts/jobs 状态正常无残留异常行。

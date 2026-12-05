@@ -1,16 +1,101 @@
-/* 下载表单、预览与暂存区各自分组，避免相互嵌套。 */
+/* 方案 A 开源下载终端工作台样式，严格复用 --rdp-* 主题变量。 */
 .downloads-page {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-5);
   min-width: 0;
 }
-/* 高级字段原地展开，因此入口不与预览、确认按钮共行。 */
-.downloads-advanced-toggle {
-  display: block;
+
+.downloads-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.downloads-title {
+  margin: 0;
+}
+
+.downloads-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+}
+
+.downloads-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: var(--rdp-space-5);
+  align-items: start;
+  min-width: 0;
+}
+
+.downloads-side-column {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  min-width: 0;
+}
+
+.downloads-advanced-collapse {
   margin-bottom: var(--rdp-space-4);
 }
-.downloads-staging-refresh {
-  margin-right: var(--rdp-space-3);
-  margin-bottom: var(--rdp-space-3);
+
+.downloads-cmd-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  min-width: 0;
+}
+
+.downloads-cmd-block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.downloads-cmd-box {
+  margin: 0;
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-subtle);
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-code);
+  line-height: var(--rdp-code-line-height);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.downloads-cmd-primary {
+  border-color: var(--rdp-accent);
+  background: var(--rdp-accent-soft);
+}
+
+.downloads-target-path {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-caption);
+  overflow-wrap: anywhere;
+}
+
+.downloads-hint-list {
+  margin: 0;
+  padding-left: var(--rdp-space-4);
+  display: grid;
+  gap: var(--rdp-space-1);
+  color: var(--rdp-muted);
+}
+
+@media (max-width: 980px) {
+  .downloads-workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

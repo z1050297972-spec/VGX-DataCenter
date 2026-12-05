@@ -159,6 +159,7 @@ def submit_tool_preflight(
             invalid_field("tool_id", "已声明只读预检命令的工具或模式").diagnostics
         )
         raise failure
+    _validate_mode_input(resolved_mode.requires_input, body.dataset_id, body.input_path)
     normalized = normalize_params(tool.manifest, body.params, mode_id=resolved_mode.mode_id)
     record = context.service.submit(
         _job_request(context),
@@ -214,6 +215,7 @@ def submit_tool_run(
     if tool.manifest is None:
         raise DefectError()
     resolved_mode = resolve_tool_mode(tool.manifest, body.mode)
+    _validate_mode_input(resolved_mode.requires_input, body.dataset_id, body.input_path)
     normalized = normalize_params(tool.manifest, body.params, mode_id=resolved_mode.mode_id)
     ingest_mode = _resolve_submit_ingest_mode(body, resolved_mode.default_ingest_mode)
     job_type = TOOL_RUN_GPU_TYPE if resolved_mode.requires_gpu else TOOL_RUN_TYPE
@@ -442,9 +444,11 @@ def _mode_responses(manifest: ToolManifest) -> tuple[ToolModeResponse, ...]:
                 label=item.label,
                 description=resolved.description,
                 requires_gpu=resolved.requires_gpu,
+                requires_input=resolved.requires_input,
                 timeout_s=resolved.timeout_s,
                 output_format=resolved.output_format,
                 output_version=resolved.output_version,
+                default_target_dir=resolved.default_target_dir,
                 default_ingest_mode=resolved.default_ingest_mode,
                 has_preflight=preflight is not None,
                 uses_output_dir=resolved.uses_output_dir,
@@ -484,12 +488,14 @@ def _to_summary(item: DiscoveredTool) -> ToolSummaryResponse:
         tool_dir=None if item.tool_dir is None else str(item.tool_dir),
         executable_path=None if item.executable_path is None else str(item.executable_path),
         requires_gpu=default_mode.requires_gpu,
+        requires_input=default_mode.requires_input,
         allow_network=manifest.allow_network,
         timeout_s=default_mode.timeout_s,
         formats=manifest.formats,
         robot_models=manifest.robot_models,
         output_format=default_mode.output_format,
         output_version=default_mode.output_version,
+        default_target_dir=default_mode.default_target_dir,
         output_layout=manifest.output_layout,
         default_ingest_mode=default_mode.default_ingest_mode,
         has_preflight=preflight is not None,
@@ -515,6 +521,23 @@ def _to_summary(item: DiscoveredTool) -> ToolSummaryResponse:
             for param in manifest.params
         ),
     )
+
+
+def _validate_mode_input(
+    requires_input: bool, dataset_id: str | None, input_path: str | None
+) -> None:
+    """在 HTTP 提交阶段立即核验输入来源与模式 requires_input 声明一致。"""
+    has_input = dataset_id is not None or input_path is not None
+    if requires_input and not has_input:
+        raise JobInputError(
+            invalid_field("dataset_id", "该工具模式要求提供 dataset_id 或 input_path").diagnostics
+        )
+    if not requires_input and has_input:
+        raise JobInputError(
+            invalid_field(
+                "dataset_id", "该工具模式无需本地输入，请省略 dataset_id 和 input_path"
+            ).diagnostics
+        )
 
 
 def _job_request(context: JobApiContext) -> JobRequest:

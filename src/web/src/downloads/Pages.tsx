@@ -1,687 +1,788 @@
 import "./downloads.css";
-// 下载页只管理表单与作业；计划、容量和文件系统操作均由 worker 完成。
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+// 方案 A 开源下载工作台：实时生成零依赖 rdp-dl 终端命令，并可选通过极简工具引擎（ADR 0013）一键在平台后台执行同一 CLI。
+import { useState, type ReactElement } from "react";
 import {
   Alert,
   Breadcrumb,
   Button,
   Card,
-  Col,
+  Collapse,
   Flex,
-  Row,
-  Checkbox,
   Form,
   Input,
   InputNumber,
+  Radio,
   Select,
   Space,
+  Switch,
+  Tag,
   Typography,
-  type FormInstance,
 } from "antd";
-import { createLink, getRouteApi, useNavigate, useRouter } from "@tanstack/react-router";
-import { useAccountClient } from "../accounts/runtime";
-import { submitDownload, type DownloadInput } from "../api/downloads";
-import { toFailureView, type RequestFailureView } from "../api/problems";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { createLink, getRouteApi, Link, useNavigate } from "@tanstack/react-router";
+import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
+import { getTokenState } from "../api/downloadToken";
+import { toFailureView } from "../api/problems";
+import { canWriteToStorageRoot, type StorageRoot } from "../api/storage";
+import { listTools, submitToolPreflight, submitToolRun, type ToolSummary } from "../api/tools";
 import { DiagnosticCard } from "../DiagnosticCard";
-import { canWriteToStorageRoot } from "../api/storage";
 import { useStorageRoots } from "../storage/queries";
-import { Preview } from "./Preview";
-import { Staging } from "./Staging";
+import {
+  buildRdpDlCommands,
+  parseRepoInput,
+  type BuiltRdpDlCommands,
+  type DownloadRepoType,
+  type RdpDlCommandInput,
+} from "./commandBuilder";
 
-const route = getRouteApi("/downloads");
 const RouteLinkButton = createLink(Button);
-const MIB = 1024 * 1024;
-// 后端总限速上限为 10 GiB/s（10240 MiB/s），非零下限为 1024 B/s。
-const MAX_LIMIT_MIB_PER_S = 10 * 1024;
-const MAX_LIMIT_BYTES_PER_S = MAX_LIMIT_MIB_PER_S * MIB;
-const MIN_NONZERO_LIMIT_BYTES_PER_S = 1024;
-interface Values {
-  repo_type: "dataset" | "model";
-  repo_id: string;
+const downloadsRoute = getRouteApi("/downloads");
+
+type IngestMode = "new_dataset" | "none";
+
+const ENDPOINT_OPTIONS = [
+  { value: "https://hf-mirror.com", label: "国内镜像（https://hf-mirror.com）" },
+  { value: "https://huggingface.co", label: "官方站（https://huggingface.co）" },
+];
+
+const DEFAULT_DATASET_DIR = "开源下载";
+const DEFAULT_MODEL_DIR = "模型权重";
+
+interface WorkbenchState {
+  repoInput: string;
+  repoType: DownloadRepoType;
   revision: string;
-  storage_root: string;
-  target_subdir?: string;
-  exclude_video: boolean;
-  exclude_cameras: string[];
-  include_text: string;
-  exclude_text: string;
-  max_concurrent_downloads: number;
-  max_connection_per_server: number;
-  split: number;
-  min_split_mib: number;
-  max_overall_download_limit_mib_per_s: number;
-  max_tries: number;
-  retry_wait_s: number;
-  space_ratio_percent: number;
-  space_reserve_gib: number;
-  auto_ingest: boolean;
-}
-const defaults: Values = {
-  repo_type: "dataset",
-  repo_id: "",
-  revision: "main",
-  storage_root: "",
-  target_subdir: "",
-  exclude_video: false,
-  exclude_cameras: [],
-  include_text: "",
-  exclude_text: "",
-  max_concurrent_downloads: 4,
-  max_connection_per_server: 4,
-  split: 4,
-  min_split_mib: 20,
-  max_overall_download_limit_mib_per_s: 0,
-  max_tries: 5,
-  retry_wait_s: 10,
-  // M4-07：下载默认预留完整待下载量，再加 1 GiB 偏置。
-  space_ratio_percent: 100,
-  space_reserve_gib: 1,
-  auto_ingest: false,
-};
-
-// 支持直接粘贴 Hugging Face 或 hf-mirror 完整仓库链接并自动提取 org/repo 与仓库类型。
-function parseHuggingFaceRepoInput(
-  raw: string,
-): { repoId: string; repoType?: "dataset" | "model" } | null {
-  const trimmed = raw.trim();
-  const match =
-    /^(?:https?:\/\/)?(?:www\.)?(?:huggingface\.co|hf-mirror\.com)\/([^?#]+)(?:[?#].*)?$/iu.exec(
-      trimmed,
-    );
-  if (!match?.[1]) return null;
-  const segments = match[1]
-    .split("/")
-    .map((segment) => segment.trim())
-    .filter(Boolean);
-  const [first, second, third] = segments;
-  if (first === "datasets" && second && third) {
-    return { repoId: `${second}/${third}`, repoType: "dataset" };
-  }
-  if (first === "models" && second && third) {
-    return { repoId: `${second}/${third}`, repoType: "model" };
-  }
-  if (first && second && first !== "datasets" && first !== "models" && first !== "spaces") {
-    return { repoId: `${first}/${second}` };
-  }
-  return null;
-}
-
-// glob 模式按行录入，空行不成为匹配规则；空数组保持服务端全部语义。
-function patterns(text: string): string[] {
-  return text
-    .split("\n")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-function payload(values: Values): DownloadInput {
-  return {
-    repo_type: values.repo_type,
-    repo_id: values.repo_id.trim(),
-    revision: values.revision.trim(),
-    storage_root: values.storage_root,
-    target_subdir: values.repo_type === "model" ? values.target_subdir?.trim() || null : null,
-    include: patterns(values.include_text),
-    exclude: patterns(values.exclude_text),
-    exclude_video: values.exclude_video,
-    // 只有数据集支持按相机名过滤；模型仓始终清空相机排除项，防止跨类型残留键触发 400。
-    exclude_cameras: values.repo_type === "dataset" ? values.exclude_cameras : [],
-    max_concurrent_downloads: values.max_concurrent_downloads,
-    max_connection_per_server: values.max_connection_per_server,
-    split: values.split,
-    min_split_size_bytes: values.min_split_mib * MIB,
-    max_overall_download_limit_bytes_per_s: Math.round(
-      values.max_overall_download_limit_mib_per_s * MIB,
-    ),
-    max_tries: values.max_tries,
-    retry_wait_s: values.retry_wait_s,
-    space_ratio_percent: values.space_ratio_percent,
-    space_reserve_gib: values.space_reserve_gib,
-    ...(values.repo_type === "dataset" && values.auto_ingest ? { auto_ingest: true } : {}),
-  };
+  outputRoot?: string;
+  targetDir: string;
+  targetDirTouched: boolean;
+  folderName: string;
+  subdir: string;
+  stripSubdir: boolean;
+  excludeVideo: boolean;
+  excludeCamera: string;
+  include: string;
+  exclude: string;
+  workers: number;
+  limitRate: number;
+  endpoint: string;
+  proxy: string;
+  useSystemd: boolean;
+  ingestMode: IngestMode;
 }
 
 /**
- * 在下载页填写参数、提交 worker 预览并确认下载。
- * @returns 参数表单、预览快照及诊断。
- * @throws Error 缺少路由或客户端提供器。
- * @sideEffects 只提交作业和读取状态；不访问存储根，不持久化表单或凭据。
- * @timeSemantics 预览时才观察容量；修改表单后须重新预览；离页取消请求。
+ * 开源下载工作台（方案 A）：终端优先生成 rdp-dl 命令，同时支持在平台一键运行纯 CLI 后台任务。
  */
 export function DownloadPage(): ReactElement {
-  const search = route.useSearch();
-  const navigate = useNavigate();
-  if (search.invalidDownloadSearch) {
-    return (
-      <Alert
-        type="error"
-        showIcon
-        title="下载页面参数不合法"
-        description="当前地址栏中的预览或暂存作业编号格式无效，请重置页面参数后重新操作。"
-        action={
-          <Button
-            size="small"
-            onClick={() => {
-              void navigate({ to: "/downloads", search: {} });
-            }}
-          >
-            重置页面参数
-          </Button>
-        }
-      />
-    );
-  }
-  return (
-    <section className="downloads-page">
-      <header className="app-page-header">
-        <Breadcrumb items={[{ title: "数据" }, { title: "下载" }]} />
-        <Flex justify="space-between" align="center" wrap="wrap" gap="middle">
-          <Typography.Title level={2} className="app-page-title">
-            下载
-          </Typography.Title>
-          <Space wrap>
-            <RouteLinkButton to="/jobs" search={{ type_name: "download" }}>
-              查看下载作业
-            </RouteLinkButton>
-            <RouteLinkButton to="/tools">工具库</RouteLinkButton>
-          </Space>
-        </Flex>
-      </header>
-      <DownloadForm previewId={search.preview_job_id} />
-      <Card>
-        <Staging />
-      </Card>
-    </section>
-  );
-}
-
-interface DownloadDraftMemory {
-  previewId: string;
-  values: Values;
-}
-
-// 按路由实例缓存预览提交时的表单草稿，避免 URL search 更新触发壳层重挂载时丢失已填参数。
-const previewDraftByRouter = new WeakMap<object, DownloadDraftMemory>();
-
-function DownloadForm({ previewId }: { previewId: string | undefined }): ReactElement {
-  const routerInstance = useRouter();
-  const navigate = useNavigate();
-  const roots = useStorageRoots();
-  const savedDraft = previewDraftByRouter.get(routerInstance);
-  const initialFormValues =
-    savedDraft && (!previewId || savedDraft.previewId === previewId) ? savedDraft.values : defaults;
-  const [form] = Form.useForm<Values>();
-  const repoType = Form.useWatch("repo_type", form);
-  // Form.useWatch 在首帧挂载前实际返回 undefined，显式标出可空类型以兜底初始相机列表。
-  const cameras = Form.useWatch("exclude_cameras", form) as string[] | undefined;
-  const [advanced, setAdvanced] = useState(false);
-  const [fields, setFields] = useState<ServerField[]>([]);
-  // 切换仓库或重置参数后隐藏旧仓库预览卡片，避免旧相机复选框再次写回隐藏字段。
-  const [dismissedPreviewId, setDismissedPreviewId] = useState<string | undefined>(undefined);
-  const activePreviewId = previewId && previewId !== dismissedPreviewId ? previewId : undefined;
-  const defaultWritableRoot = (roots.data?.items ?? []).find(
-    (root) => root.online && canWriteToStorageRoot(root),
-  )?.name;
-  // 存储根列表加载后若尚未选择目标存储根，自动默认填入首个在线可写存储根。
-  useEffect(() => {
-    if (!defaultWritableRoot) return;
-    const current = form.getFieldValue("storage_root") as string | undefined;
-    if (!current) {
-      form.setFieldValue("storage_root", defaultWritableRoot);
-    }
-  }, [defaultWritableRoot, form]);
-  const reportFields = useCallback((errors: ServerField[]) => {
-    if (errors.length) {
-      setAdvanced(true);
-      setFields(errors);
-    }
-  }, []);
-  const clearDismissedPreview = useCallback(() => {
-    setDismissedPreviewId(undefined);
-  }, []);
-  // 等高级区域挂载后再设置字段错误，避免收起的字段丢失服务端反馈。
-  useEffect(() => {
-    if (fields.length) form.setFields(fields);
-  }, [form, advanced, fields]);
-  const flow = useDownloadFlow(form, reportFields, clearDismissedPreview);
-  const setCameras = useCallback(
-    (value: string[]) => {
-      form.setFieldValue("exclude_cameras", value);
-    },
-    [form],
-  );
-  // 仓库编号或仓库类型改变时，前序预览勾选的相机列表不再属于新目标，必须清空草稿与隐藏字段。
-  const clearRepoCameraDraft = (): void => {
-    previewDraftByRouter.delete(routerInstance);
-    if (previewId) {
-      setDismissedPreviewId(previewId);
-    }
-  };
-  return (
-    <section className="downloads-page">
-      {roots.isError && <DiagnosticCard failure={toFailureView(roots.error)} />}
-      {flow.failure && <DiagnosticCard failure={flow.failure} />}
-      <Card>
-        <Form
-          form={form}
-          layout="vertical"
-          initialValues={initialFormValues}
-          onValuesChange={(changed: Partial<Values>) => {
-            setFields([]);
-            if (typeof changed.repo_id === "string") {
-              clearRepoCameraDraft();
-              const parsed = parseHuggingFaceRepoInput(changed.repo_id);
-              if (parsed) {
-                form.setFieldsValue({
-                  repo_id: parsed.repoId,
-                  ...(parsed.repoType ? { repo_type: parsed.repoType } : {}),
-                  exclude_cameras: [],
-                });
-                return;
-              }
-              form.setFieldValue("exclude_cameras", []);
-              return;
-            }
-            if (changed.repo_type !== undefined) {
-              clearRepoCameraDraft();
-              form.setFieldValue("exclude_cameras", []);
-            }
-          }}
-        >
-          <Row gutter={16}>
-            <Col xs={24} md={12}>
-              <Form.Item name="repo_type" label="仓库类型" rules={[{ required: true }]}>
-                <Select
-                  options={[
-                    { value: "dataset", label: "数据集" },
-                    { value: "model", label: "模型" },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-            <Col xs={24} md={12}>
-              <Form.Item
-                name="repo_id"
-                label="仓库编号"
-                rules={[{ required: true, whitespace: true, message: "请输入仓库编号" }]}
-              >
-                <Input
-                  placeholder="命名空间/仓库（支持粘贴 Hugging Face 链接）"
-                  onPaste={(event) => {
-                    const pasted = event.clipboardData.getData("text");
-                    const parsed = parseHuggingFaceRepoInput(pasted);
-                    if (parsed) {
-                      event.preventDefault();
-                      setFields([]);
-                      clearRepoCameraDraft();
-                      form.setFieldsValue({
-                        repo_id: parsed.repoId,
-                        ...(parsed.repoType ? { repo_type: parsed.repoType } : {}),
-                        exclude_cameras: [],
-                      });
-                    }
-                  }}
-                />
-              </Form.Item>
-            </Col>
-            <Col xs={24} md={12}>
-              <Form.Item
-                name="revision"
-                label="版本"
-                rules={[{ required: true, whitespace: true, message: "请输入版本" }]}
-              >
-                <Input />
-              </Form.Item>
-            </Col>
-            <Col xs={24} md={12}>
-              <Form.Item
-                name="storage_root"
-                label="目标存储根"
-                rules={[{ required: true, message: "请选择可写存储根" }]}
-              >
-                <Select
-                  options={(roots.data?.items ?? [])
-                    .filter((root) => canWriteToStorageRoot(root))
-                    .map((root) => ({ value: root.name, label: root.name }))}
-                />
-              </Form.Item>
-            </Col>
-            {repoType === "model" && (
-              <Col xs={24} md={12}>
-                <Form.Item
-                  name="target_subdir"
-                  label="子目录"
-                  extra="默认：命名空间/仓库@commit前12位"
-                >
-                  <Input placeholder="命名空间/仓库@commit前12位" />
-                </Form.Item>
-              </Col>
-            )}
-            <Col xs={24} md={12}>
-              <Form.Item name="exclude_video" valuePropName="checked">
-                <Checkbox>不要视频</Checkbox>
-              </Form.Item>
-            </Col>
-            {repoType === "dataset" && (
-              <Col xs={24} md={12}>
-                <Form.Item name="auto_ingest" valuePropName="checked">
-                  <Checkbox>下载完成后自动入库（无路径冲突时）</Checkbox>
-                </Form.Item>
-              </Col>
-            )}
-            <Form.Item name="exclude_cameras" hidden>
-              <Input />
-            </Form.Item>
-            <Col xs={24} md={12}>
-              <Form.Item
-                name="max_overall_download_limit_mib_per_s"
-                label="总限速（MiB/s）"
-                extra="0 表示不限速；上限 10240 MiB/s（10 GiB/s）"
-                rules={[
-                  { required: true, message: "请输入总限速（0 表示不限速）" },
-                  {
-                    validator: (_, value: number) => {
-                      if (!Number.isFinite(value) || value < 0)
-                        return Promise.reject(new Error("限速不能为负数"));
-                      const bytes = Math.round(value * MIB);
-                      if (value > 0 && bytes < MIN_NONZERO_LIMIT_BYTES_PER_S)
-                        return Promise.reject(new Error("限速须为 0 或至少 0.001 MiB/s"));
-                      if (bytes > MAX_LIMIT_BYTES_PER_S)
-                        return Promise.reject(new Error("限速不能超过 10240 MiB/s"));
-                      return Promise.resolve();
-                    },
-                  },
-                ]}
-              >
-                <InputNumber min={0} max={MAX_LIMIT_MIB_PER_S} />
-              </Form.Item>
-            </Col>
-          </Row>
-          <Button
-            className="downloads-advanced-toggle"
-            aria-label="高级参数"
-            onClick={() => {
-              setAdvanced(!advanced);
-            }}
-          >
-            高级参数
-          </Button>
-          {advanced && <AdvancedFields />}
-          <Flex gap="small" wrap="wrap">
-            <Button
-              aria-label="预览"
-              onClick={() => {
-                void flow.send(true);
-              }}
-              loading={flow.busy}
-              disabled={flow.busy}
-            >
-              预览
-            </Button>
-            <Button
-              aria-label="确认下载"
-              type="primary"
-              loading={flow.busy}
-              onClick={() => {
-                void flow.send(false);
-              }}
-              disabled={!flow.canSubmit}
-            >
-              确认下载
-            </Button>
-            <Button
-              aria-label="重置参数"
-              disabled={flow.busy}
-              onClick={() => {
-                previewDraftByRouter.delete(routerInstance);
-                setFields([]);
-                flow.clearFailure();
-                if (previewId) {
-                  setDismissedPreviewId(previewId);
-                  void navigate({
-                    to: "/downloads",
-                    search: (previous) => ({
-                      ...(previous.staging_job_id
-                        ? { staging_job_id: previous.staging_job_id }
-                        : {}),
-                    }),
-                  });
-                }
-                form.resetFields();
-                form.setFieldsValue({
-                  ...defaults,
-                  storage_root: defaultWritableRoot ?? "",
-                });
-              }}
-            >
-              重置参数
-            </Button>
-          </Flex>
-        </Form>
-      </Card>
-      {activePreviewId && (
-        <Preview
-          key={activePreviewId}
-          jobId={activePreviewId}
-          excluded={cameras ?? initialFormValues.exclude_cameras}
-          onChange={setCameras}
-          onReady={flow.onReady}
-        />
-      )}
-    </section>
-  );
-}
-
-function useDownloadFlow(
-  form: FormInstance<Values>,
-  reportFields: (fields: ServerField[]) => void,
-  onPreviewSubmitted: () => void,
-) {
-  const routerInstance = useRouter();
+  const search = downloadsRoute.useSearch();
   const client = useAccountClient();
   const navigate = useNavigate();
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<RequestFailureView | null>(null);
-  const active = useRef<AbortController | null>(null);
-  useEffect(
-    () => () => {
-      active.current?.abort();
-    },
-    [],
+  const account = useCurrentAccount();
+  const roots = useStorageRoots();
+  const tools = useQuery({
+    queryKey: ["tools", "list"],
+    queryFn: ({ signal }) => listTools({ client, payload: undefined, signal }),
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+  });
+  const isAdmin = account.data?.role === "administrator";
+  const tokenQuery = useQuery({
+    queryKey: ["downloads", "token"],
+    queryFn: ({ signal }) => getTokenState(client, signal),
+    enabled: isAdmin,
+    retry: false,
+    staleTime: 0,
+  });
+
+  const initialType: DownloadRepoType = search.type ?? "dataset";
+  const [state, setState] = useState<WorkbenchState>(() =>
+    createInitialState(search.repo, initialType),
   );
-  const onReady = useCallback(() => undefined, []);
-  const clearFailure = useCallback(() => {
-    setFailure(null);
-  }, []);
-  async function send(preview: boolean): Promise<void> {
-    if (active.current) return;
-    try {
-      await form.validateFields();
-    } catch {
-      return;
-    }
-    // getFieldsValue(true) 保留收起的高级字段及其默认值；不再强制要求先跑预览才能确认下载。
-    const values = form.getFieldsValue(true) as Values;
-    const input = payload(values);
-    const controller = new AbortController();
-    active.current = controller;
-    setBusy(true);
-    setFailure(null);
-    try {
-      const job = await submitDownload(client, input, preview, controller.signal);
-      if (controller.signal.aborted) return;
-      if (preview) {
-        previewDraftByRouter.set(routerInstance, { previewId: job.job_id, values });
-        onPreviewSubmitted();
-        await navigate({
-          to: "/downloads",
-          search: (previous) => ({ ...previous, preview_job_id: job.job_id }),
-        });
-      } else {
-        previewDraftByRouter.delete(routerInstance);
-        await navigate({ to: "/jobs/$jobId", params: { jobId: job.job_id } });
-      }
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        const view = toFailureView(error);
-        setFailure(view);
-        reportFields(serverFields(view));
-      }
-    } finally {
-      active.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
+  const writableRoots = (roots.data?.items ?? []).filter((item) => canWriteToStorageRoot(item));
+  const defaultRoot = pickDefaultRoot(writableRoots);
+
+  const effectiveRootName = state.outputRoot ?? defaultRoot;
+  const selectedRoot = writableRoots.find((item) => item.name === effectiveRootName);
+  const rdpDlTool = tools.data?.items.find((item) => item.tool_id === "rdp-dl");
+  const built = buildRdpDlCommands(toCommandInput(state, selectedRoot?.path));
+
+  const runMutation = useMutation({
+    mutationFn: () => {
+      const targetDir = state.targetDir.trim() || defaultTargetDir(state.repoType);
+      const ingestMode: IngestMode = state.repoType === "model" ? "none" : state.ingestMode;
+      const customName = state.folderName.trim() || null;
+      return submitToolRun({
+        client,
+        toolId: "rdp-dl",
+        payload: {
+          mode: "download",
+          dataset_id: null,
+          link_name: null,
+          input_path: null,
+          params: built.toolParams,
+          output_root: effectiveRootName ?? "",
+          target_dir: targetDir,
+          dataset_name: ingestMode === "new_dataset" ? customName : null,
+          ingest_mode: ingestMode,
+          auto_ingest: ingestMode === "new_dataset",
+        },
+        signal: new AbortController().signal,
+      });
+    },
+    onSuccess: (job) => {
+      void navigate({ to: "/jobs/$jobId", params: { jobId: job.job_id } });
+    },
+  });
+
+  const preflightMutation = useMutation({
+    mutationFn: () =>
+      submitToolPreflight({
+        client,
+        toolId: "rdp-dl",
+        payload: {
+          mode: "download",
+          dataset_id: null,
+          link_name: null,
+          input_path: null,
+          params: built.toolParams,
+        },
+        signal: new AbortController().signal,
+      }),
+    onSuccess: (job) => {
+      void navigate({ to: "/jobs/$jobId", params: { jobId: job.job_id } });
+    },
+  });
+
+  function updateRepoInput(raw: string): void {
+    const parsed = parseRepoInput(raw, state.repoType);
+    setState((prev) => {
+      const nextType = parsed.detectedFromUrl ? parsed.repoType : prev.repoType;
+      const nextTargetDir = prev.targetDirTouched ? prev.targetDir : defaultTargetDir(nextType);
+      const nextIngest: IngestMode =
+        nextType === "model" ? "none" : parsed.detectedFromUrl ? "new_dataset" : prev.ingestMode;
+      return {
+        ...prev,
+        repoInput: raw,
+        repoType: nextType,
+        targetDir: nextTargetDir,
+        ingestMode: nextIngest,
+        ...(parsed.revision ? { revision: parsed.revision } : {}),
+        ...(parsed.subdir ? { subdir: parsed.subdir } : {}),
+      };
+    });
   }
+
+  function updateRepoType(nextType: DownloadRepoType): void {
+    setState((prev) => ({
+      ...prev,
+      repoType: nextType,
+      targetDir: prev.targetDirTouched ? prev.targetDir : defaultTargetDir(nextType),
+      ingestMode: nextType === "model" ? "none" : "new_dataset",
+    }));
+  }
+
+  return (
+    <section className="downloads-page">
+      <header className="downloads-header">
+        <Breadcrumb items={[{ title: "开源下载" }]} />
+        <Flex align="center" justify="space-between" wrap gap="middle">
+          <Typography.Title level={2} className="downloads-title">
+            开源下载（rdp-dl 终端工作台）
+          </Typography.Title>
+          <Space wrap>
+            <RouteLinkButton to="/datasets">数据集一键扫描</RouteLinkButton>
+            <RouteLinkButton to="/models">模型权重扫描</RouteLinkButton>
+            <RouteLinkButton to="/tools" search={{ toolId: "rdp-dl" }}>
+              完整工具表单
+            </RouteLinkButton>
+          </Space>
+        </Flex>
+        <Typography.Text type="secondary">
+          推荐复制下方 rdp-dl 命令在服务器终端或 systemd-run 后台直接下载（断网续传、流式 SHA-256
+          校验、自动生成 .download_receipt.json 血缘回执）；也可一键由平台工具引擎后台运行同一 CLI。
+        </Typography.Text>
+      </header>
+
+      <DownloadStatusBar
+        tool={rdpDlTool}
+        toolsLoading={tools.isPending}
+        isAdmin={isAdmin}
+        tokenConfigured={tokenQuery.data?.configured}
+      />
+
+      {roots.isError && <DiagnosticCard failure={toFailureView(roots.error)} />}
+      {tools.isError && <DiagnosticCard failure={toFailureView(tools.error)} />}
+
+      <div className="downloads-workbench">
+        <DownloadConfigCard
+          state={state}
+          effectiveRootName={effectiveRootName}
+          writableRoots={writableRoots}
+          rootsLoading={roots.isPending}
+          built={built}
+          onRepoInputChange={updateRepoInput}
+          onRepoTypeChange={updateRepoType}
+          onPatch={(patch) => {
+            setState((prev) => ({ ...prev, ...patch }));
+          }}
+        />
+        <div className="downloads-side-column">
+          <TerminalCommandsCard
+            built={built}
+            useSystemd={state.useSystemd}
+            repoType={state.repoType}
+            onToggleSystemd={(checked) => {
+              setState((prev) => ({ ...prev, useSystemd: checked }));
+            }}
+          />
+          <PlatformRunCard
+            tool={rdpDlTool}
+            toolsLoading={tools.isPending}
+            repo={built.repo}
+            repoType={state.repoType}
+            outputRoot={effectiveRootName}
+            ingestMode={state.repoType === "model" ? "none" : state.ingestMode}
+            onIngestModeChange={(mode) => {
+              setState((prev) => ({ ...prev, ingestMode: mode }));
+            }}
+            runMutation={runMutation}
+            preflightMutation={preflightMutation}
+          />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function createInitialState(
+  initialRepo: string | undefined,
+  initialType: DownloadRepoType,
+): WorkbenchState {
+  const parsed = initialRepo ? parseRepoInput(initialRepo, initialType) : null;
+  const repoType = parsed?.detectedFromUrl ? parsed.repoType : initialType;
   return {
-    send,
-    busy,
-    failure,
-    clearFailure,
-    onReady,
-    canSubmit: !busy,
+    repoInput: initialRepo ?? "",
+    repoType,
+    revision: parsed?.revision ?? "main",
+    outputRoot: undefined,
+    targetDir: defaultTargetDir(repoType),
+    targetDirTouched: false,
+    folderName: "",
+    subdir: parsed?.subdir ?? "",
+    stripSubdir: false,
+    excludeVideo: false,
+    excludeCamera: "",
+    include: "",
+    exclude: "",
+    workers: 8,
+    limitRate: 0,
+    endpoint: "https://hf-mirror.com",
+    proxy: "none",
+    useSystemd: false,
+    ingestMode: repoType === "model" ? "none" : "new_dataset",
   };
 }
 
-// 接口诊断中的字段位置只匹配已声明的安全白名单，永不把任意键当作表单路径。
-const SERVER_FIELD_NAMES = new Map<string, keyof Values>([
-  ["repo_type", "repo_type"],
-  ["repo_id", "repo_id"],
-  ["revision", "revision"],
-  ["storage_root", "storage_root"],
-  ["target_subdir", "target_subdir"],
-  ["exclude_video", "exclude_video"],
-  ["exclude_cameras", "exclude_cameras"],
-  ["include", "include_text"],
-  ["exclude", "exclude_text"],
-  ["max_concurrent_downloads", "max_concurrent_downloads"],
-  ["max_connection_per_server", "max_connection_per_server"],
-  ["split", "split"],
-  ["min_split_size_bytes", "min_split_mib"],
-  ["max_overall_download_limit_bytes_per_s", "max_overall_download_limit_mib_per_s"],
-  ["max_tries", "max_tries"],
-  ["retry_wait_s", "retry_wait_s"],
-  ["space_ratio_percent", "space_ratio_percent"],
-  ["space_reserve_gib", "space_reserve_gib"],
-  ["auto_ingest", "auto_ingest"],
-]);
-type ServerField = { name: keyof Values; errors: string[] };
-function serverFields(failure: RequestFailureView): ServerField[] {
-  if (failure.kind !== "problem" || failure.problem.status !== 422) return [];
-  const messages = new Map<keyof Values, Set<string>>();
-  for (const diagnostic of failure.problem.diagnostics) {
-    const detail = diagnostic.actual.trim() || "服务器校验未通过，请检查输入。";
-    for (const object of diagnostic.objects) {
-      if (object.key !== "field") continue;
-      const match = /^body\.([a-z0-9_]+)(?:[.\[]|$)/.exec(object.value);
-      const field = match?.[1] ? SERVER_FIELD_NAMES.get(match[1]) : undefined;
-      if (!field) continue;
-      const bucket = messages.get(field) ?? new Set<string>();
-      bucket.add(detail);
-      messages.set(field, bucket);
-    }
-  }
-  return Array.from(messages, ([name, errors]) => ({ name, errors: Array.from(errors) }));
+function defaultTargetDir(repoType: DownloadRepoType): string {
+  return repoType === "model" ? DEFAULT_MODEL_DIR : DEFAULT_DATASET_DIR;
 }
 
-// 数字上限与后端 DownloadParameters 一致；说明明确单位和不可动态修改的原因。
-function AdvancedFields(): ReactElement {
+function pickDefaultRoot(writableRoots: readonly StorageRoot[]): string | undefined {
+  return (writableRoots.find((item) => item.online) ?? writableRoots[0])?.name;
+}
+
+function toCommandInput(state: WorkbenchState, rootPath?: string): RdpDlCommandInput {
+  return {
+    repoInput: state.repoInput,
+    repoType: state.repoType,
+    revision: state.revision,
+    rootPath,
+    targetDir: state.targetDir,
+    folderName: state.folderName,
+    subdir: state.subdir,
+    stripSubdir: state.stripSubdir,
+    excludeVideo: state.excludeVideo,
+    excludeCamera: state.excludeCamera,
+    include: state.include,
+    exclude: state.exclude,
+    workers: state.workers,
+    limitRate: state.limitRate,
+    endpoint: state.endpoint,
+    proxy: state.proxy,
+    useSystemd: state.useSystemd,
+  };
+}
+
+function DownloadStatusBar(props: {
+  tool: ToolSummary | undefined;
+  toolsLoading: boolean;
+  isAdmin: boolean;
+  tokenConfigured: boolean | undefined;
+}): ReactElement {
+  const toolTag = renderToolStatusTag(props.tool, props.toolsLoading);
   return (
-    <section>
-      <Typography.Text>除并发和总限速外，修改须取消后重新提交；续传不受影响。</Typography.Text>
-      {/* M4-07：空间估算由 worker 执行，表单仅校验参数范围。 */}
-      <Typography.Paragraph>
-        空间检查：预览和开始下载时各查一次，按「所需空间 = 待下载大小 × 百分比 +
-        偏置」计算；可用空间小于所需空间就不下载。默认 100%、1 GiB。
-      </Typography.Paragraph>
-      <Row gutter={16}>
-        <Col xs={24} md={12}>
-          <Form.Item
-            name="space_ratio_percent"
-            label="百分比（%）"
-            rules={[{ required: true, type: "integer", min: 0, max: 1000 }]}
-          >
-            <InputNumber min={0} max={1000} precision={0} />
-          </Form.Item>
-        </Col>
-        <Col xs={24} md={12}>
-          <Form.Item
-            name="space_reserve_gib"
-            label="偏置（GiB）"
-            rules={[{ required: true, type: "number", min: 0, max: 1024 }]}
-          >
-            <InputNumber min={0} max={1024} />
-          </Form.Item>
-        </Col>
-        <Col xs={24} md={12}>
-          <Form.Item
-            name="max_concurrent_downloads"
-            label="同时下几个文件"
-            extra="默认 4，范围 1–16，可运行中调整"
-            rules={[{ required: true }]}
-          >
-            <InputNumber min={1} max={16} precision={0} />
-          </Form.Item>
-        </Col>
-        <Col xs={24} md={12}>
-          <Form.Item
-            name="max_connection_per_server"
-            label="每服务器连接数"
-            extra="默认 4，范围 1–16"
-            rules={[{ required: true }]}
-          >
-            <InputNumber min={1} max={16} precision={0} />
-          </Form.Item>
-        </Col>
-        <Col xs={24} md={12}>
-          <Form.Item
-            name="split"
-            label="每文件分段数"
-            extra="默认 4，范围 1–16"
-            rules={[{ required: true }]}
-          >
-            <InputNumber min={1} max={16} precision={0} />
-          </Form.Item>
-        </Col>
-        <Col xs={24} md={12}>
-          <Form.Item
-            name="min_split_mib"
-            label="最小分段大小（MiB）"
-            extra="默认 20 MiB，范围 1–1024 MiB"
-            rules={[{ required: true }]}
-          >
-            <InputNumber min={1} max={1024} precision={0} />
-          </Form.Item>
-        </Col>
-        <Col xs={24} md={12}>
-          <Form.Item
-            name="max_tries"
-            label="重试次数"
-            extra="默认 5，范围 1–20"
-            rules={[{ required: true }]}
-          >
-            <InputNumber min={1} max={20} precision={0} />
-          </Form.Item>
-        </Col>
-        <Col xs={24} md={12}>
-          <Form.Item
-            name="retry_wait_s"
-            label="重试间隔（秒）"
-            extra="默认 10 秒，范围 0–600 秒"
-            rules={[{ required: true }]}
-          >
-            <InputNumber min={0} max={600} precision={0} />
-          </Form.Item>
-        </Col>
-        <Col xs={24} md={12}>
-          <Form.Item name="include_text" label="包含模式" extra="每行一个 glob，留空包含全部">
-            <Input.TextArea />
-          </Form.Item>
-        </Col>
-        <Col xs={24} md={12}>
-          <Form.Item name="exclude_text" label="排除模式" extra="每行一个 glob，排除优先">
-            <Input.TextArea />
-          </Form.Item>
-        </Col>
-      </Row>
-    </section>
+    <div className="downloads-status-bar">
+      <Space wrap size="small">
+        <Typography.Text strong>下载执行器 rdp-dl：</Typography.Text>
+        {toolTag}
+        {props.isAdmin && props.tokenConfigured !== undefined && (
+          <Tag color={props.tokenConfigured ? "success" : "default"}>
+            HF Token：{props.tokenConfigured ? "已配置（后台运行自动注入）" : "未配置"}
+          </Tag>
+        )}
+      </Space>
+      <Space wrap size="small">
+        {props.isAdmin && <Link to="/accounts">配置 Hugging Face Token（受限仓库）</Link>}
+        <Link to="/jobs">查看下载作业日志</Link>
+      </Space>
+    </div>
   );
+}
+
+function renderToolStatusTag(tool: ToolSummary | undefined, loading: boolean): ReactElement {
+  if (loading) return <Tag>检测中…</Tag>;
+  if (!tool) return <Tag color="warning">未登记平台清单（终端命令仍可直接使用）</Tag>;
+  if (tool.status === "ready")
+    return <Tag color="success">平台与终端均就绪（v{tool.version}）</Tag>;
+  if (tool.status === "missing_executable") return <Tag color="warning">缺少可执行文件</Tag>;
+  return <Tag color="error">清单无效</Tag>;
+}
+
+function DownloadConfigCard(props: {
+  state: WorkbenchState;
+  effectiveRootName: string | undefined;
+  writableRoots: readonly StorageRoot[];
+  rootsLoading: boolean;
+  built: BuiltRdpDlCommands;
+  onRepoInputChange: (value: string) => void;
+  onRepoTypeChange: (value: DownloadRepoType) => void;
+  onPatch: (patch: Partial<WorkbenchState>) => void;
+}): ReactElement {
+  const { state, built, onPatch } = props;
+  return (
+    <Card title="1. 下载目标与过滤参数">
+      <Form layout="vertical">
+        <Form.Item
+          label="Hugging Face 仓库标识或链接"
+          required
+          extra="支持 org/repo 或直接粘贴 huggingface.co / hf-mirror.com 链接（含 /tree/<rev>/<subdir> 自动拆解）"
+        >
+          <Input
+            aria-label="仓库标识或链接"
+            placeholder="例如：lerobot/svla_so101_pickplace 或 https://hf-mirror.com/datasets/..."
+            value={state.repoInput}
+            onChange={(event) => {
+              props.onRepoInputChange(event.target.value);
+            }}
+          />
+        </Form.Item>
+
+        <Form.Item label="仓库类型">
+          <Radio.Group
+            value={state.repoType}
+            onChange={(event) => {
+              props.onRepoTypeChange(event.target.value as DownloadRepoType);
+            }}
+            options={[
+              { value: "dataset", label: "数据集（dataset）" },
+              { value: "model", label: "模型权重（model）" },
+            ]}
+          />
+        </Form.Item>
+
+        <Form.Item
+          label="目标可写存储根"
+          required
+          extra={
+            props.writableRoots.length === 0 && !props.rootsLoading
+              ? "当前账号暂无可写存储根，请联系管理员在存储根页配置权限"
+              : undefined
+          }
+        >
+          <Select
+            aria-label="目标可写存储根"
+            placeholder="选择可写存储根"
+            loading={props.rootsLoading}
+            value={props.effectiveRootName}
+            onChange={(value: string) => {
+              onPatch({ outputRoot: value });
+            }}
+            options={props.writableRoots.map((root) => ({
+              value: root.name,
+              label: `${root.name}（${root.path}${root.online ? "" : " · 离线"}）`,
+            }))}
+          />
+        </Form.Item>
+
+        <Form.Item label="相对分类目录">
+          <Input
+            aria-label="相对分类目录"
+            placeholder="例如：开源下载 或 模型权重"
+            value={state.targetDir}
+            onChange={(event) => {
+              onPatch({ targetDir: event.target.value, targetDirTouched: true });
+            }}
+          />
+        </Form.Item>
+
+        <Form.Item
+          label={state.repoType === "model" ? "权重目录名（可选）" : "目标目录 / 数据集名（可选）"}
+          extra={`留空将自动使用：${built.derivedFolderName}`}
+        >
+          <Input
+            aria-label="目标目录名"
+            placeholder={built.derivedFolderName}
+            value={state.folderName}
+            onChange={(event) => {
+              onPatch({ folderName: event.target.value });
+            }}
+          />
+        </Form.Item>
+
+        <Form.Item
+          label="仅下载指定子目录（可选）"
+          extra="多个子目录以空格分隔；单子目录可勾选下方“剥离顶层目录前缀”直接落盘为单根结构"
+        >
+          <Input
+            aria-label="指定子目录"
+            placeholder="例如：r1lite_toast_slice_and_plate_bread"
+            value={state.subdir}
+            onChange={(event) => {
+              onPatch({ subdir: event.target.value });
+            }}
+          />
+        </Form.Item>
+
+        <Flex gap="large" wrap>
+          <Form.Item label="剥离单子目录前缀">
+            <Switch
+              aria-label="剥离单子目录前缀"
+              checked={state.stripSubdir}
+              onChange={(checked) => {
+                onPatch({ stripSubdir: checked });
+              }}
+            />
+          </Form.Item>
+          <Form.Item label="跳过全部视频文件">
+            <Switch
+              aria-label="跳过全部视频文件"
+              checked={state.excludeVideo}
+              onChange={(checked) => {
+                onPatch({ excludeVideo: checked });
+              }}
+            />
+          </Form.Item>
+        </Flex>
+
+        <Form.Item
+          label="排除指定相机（可选）"
+          extra="多个相机名以空格分隔（例如 observation.images.camera_top_right），兼容 LeRobot v3.0 / v2.1"
+        >
+          <Input
+            aria-label="排除指定相机"
+            placeholder="留空则保留全部相机视角"
+            value={state.excludeCamera}
+            onChange={(event) => {
+              onPatch({ excludeCamera: event.target.value });
+            }}
+          />
+        </Form.Item>
+
+        <Collapse
+          className="downloads-advanced-collapse"
+          items={[
+            {
+              key: "advanced",
+              label: "网络、镜像与 Glob 高级选项（展开可编辑）",
+              children: <AdvancedNetworkFields state={state} onPatch={onPatch} />,
+            },
+          ]}
+        />
+      </Form>
+    </Card>
+  );
+}
+
+function AdvancedNetworkFields(props: {
+  state: WorkbenchState;
+  onPatch: (patch: Partial<WorkbenchState>) => void;
+}): ReactElement {
+  const { state, onPatch } = props;
+  return (
+    <>
+      <Form.Item label="分支 / 标签 / Commit">
+        <Input
+          aria-label="分支或Commit"
+          value={state.revision}
+          onChange={(event) => {
+            onPatch({ revision: event.target.value });
+          }}
+        />
+      </Form.Item>
+      <Form.Item label="下载源（镜像 / 官方）">
+        <Select
+          aria-label="下载源"
+          value={state.endpoint}
+          options={ENDPOINT_OPTIONS}
+          onChange={(value: string) => {
+            onPatch({ endpoint: value });
+          }}
+        />
+      </Form.Item>
+      <Form.Item
+        label="代理策略（--proxy）"
+        extra="默认 none 直连镜像绕过残留系统代理；可填 auto 沿用环境变量，或填 http://127.0.0.1:7890"
+      >
+        <Input
+          aria-label="代理策略"
+          value={state.proxy}
+          onChange={(event) => {
+            onPatch({ proxy: event.target.value });
+          }}
+        />
+      </Form.Item>
+      <Flex gap="middle" wrap>
+        <Form.Item label="并发线程数">
+          <InputNumber
+            aria-label="并发线程数"
+            min={1}
+            max={32}
+            precision={0}
+            value={state.workers}
+            onChange={(value) => {
+              onPatch({ workers: value ?? 8 });
+            }}
+          />
+        </Form.Item>
+        <Form.Item label="全局限速（MiB/s，0 不限）">
+          <InputNumber
+            aria-label="全局限速"
+            min={0}
+            step={1}
+            value={state.limitRate}
+            onChange={(value) => {
+              onPatch({ limitRate: value ?? 0 });
+            }}
+          />
+        </Form.Item>
+      </Flex>
+      <Form.Item label="包含 Glob 规则（空格分隔）">
+        <Input
+          aria-label="包含Glob"
+          placeholder="例如：meta/* data/*"
+          value={state.include}
+          onChange={(event) => {
+            onPatch({ include: event.target.value });
+          }}
+        />
+      </Form.Item>
+      <Form.Item label="排除 Glob 规则（空格分隔）">
+        <Input
+          aria-label="排除Glob"
+          placeholder="例如：*.bak *.tmp"
+          value={state.exclude}
+          onChange={(event) => {
+            onPatch({ exclude: event.target.value });
+          }}
+        />
+      </Form.Item>
+    </>
+  );
+}
+
+function TerminalCommandsCard(props: {
+  built: BuiltRdpDlCommands;
+  useSystemd: boolean;
+  repoType: DownloadRepoType;
+  onToggleSystemd: (checked: boolean) => void;
+}): ReactElement {
+  return (
+    <Card
+      title="2. 终端执行命令（推荐）"
+      extra={
+        <Space size="small">
+          <Typography.Text type="secondary">systemd 后台</Typography.Text>
+          <Switch
+            aria-label="systemd后台防断连"
+            size="small"
+            checked={props.useSystemd}
+            onChange={props.onToggleSystemd}
+          />
+        </Space>
+      }
+    >
+      <div className="downloads-cmd-group">
+        <div>
+          <Typography.Text type="secondary">预计落盘路径：</Typography.Text>
+          <Typography.Text code className="downloads-target-path">
+            {props.built.targetPath}
+          </Typography.Text>
+        </div>
+
+        <CommandBlock
+          title="下载命令（自动断点续传 + 流式哈希校验 + 写入 .download_receipt.json）"
+          ariaLabel="终端下载命令"
+          command={props.built.downloadCmd}
+          primary
+        />
+        <CommandBlock
+          title="下载前只读探测（查看文件数、总大小与 LeRobot 相机列表）"
+          ariaLabel="终端探测命令"
+          command={props.built.inspectCmd}
+        />
+        <CommandBlock
+          title="下载后离线核验（按 .download_receipt.json 复算全部文件哈希）"
+          ariaLabel="终端校验命令"
+          command={props.built.verifyCmd}
+        />
+
+        <ul className="downloads-hint-list">
+          <li>
+            终端如访问受限仓库，先执行 <code>export HF_TOKEN=hf_xxx</code> 再运行命令。
+          </li>
+          <li>
+            {props.repoType === "model" ? (
+              <>
+                模型权重下载完毕后，前往 <Link to="/models">模型与权重</Link> 扫描登记权重台账。
+              </>
+            ) : (
+              <>
+                终端下载完毕后，前往 <Link to="/datasets">数据集浏览</Link>{" "}
+                点击「扫描同步」，系统会自动识别 <code>.download_receipt.json</code>{" "}
+                并标记来源为「开源下载」。
+              </>
+            )}
+          </li>
+        </ul>
+      </div>
+    </Card>
+  );
+}
+
+function CommandBlock(props: {
+  title: string;
+  ariaLabel: string;
+  command: string;
+  primary?: boolean;
+}): ReactElement {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="downloads-cmd-block">
+      <Flex justify="space-between" align="center" gap="small" wrap>
+        <Typography.Text strong={props.primary}>{props.title}</Typography.Text>
+        <Button
+          size="small"
+          onClick={() => {
+            void copyToClipboard(props.command, setCopied);
+          }}
+        >
+          {copied ? "已复制" : "复制"}
+        </Button>
+      </Flex>
+      <pre
+        aria-label={props.ariaLabel}
+        className={props.primary ? "downloads-cmd-box downloads-cmd-primary" : "downloads-cmd-box"}
+      >
+        {props.command}
+      </pre>
+    </div>
+  );
+}
+
+function PlatformRunCard(props: {
+  tool: ToolSummary | undefined;
+  toolsLoading: boolean;
+  repo: string;
+  repoType: DownloadRepoType;
+  outputRoot: string | undefined;
+  ingestMode: IngestMode;
+  onIngestModeChange: (mode: IngestMode) => void;
+  runMutation: { isPending: boolean; isError: boolean; error: unknown; mutate: () => void };
+  preflightMutation: { isPending: boolean; isError: boolean; error: unknown; mutate: () => void };
+}): ReactElement {
+  const ready = props.tool?.status === "ready";
+  const canSubmitRun = ready && Boolean(props.repo) && Boolean(props.outputRoot);
+  const canSubmitPreflight = ready && Boolean(props.repo);
+  return (
+    <Card title="3. 平台后台运行（调用同一 rdp-dl CLI）">
+      {!ready && !props.toolsLoading ? (
+        <Alert
+          type="info"
+          showIcon
+          title="平台未启用 rdp-dl 工具清单"
+          description="您仍可直接复制上方终端命令下载；如需在平台后台一键触发，请将 docs/tools/examples/rdp-dl.toml 放入 /mnt/datasets/工具/_manifests/rdp-dl.toml 并刷新。"
+        />
+      ) : (
+        <div className="downloads-cmd-group">
+          <Typography.Text type="secondary">
+            平台仅作为 CLI 调度壳，实时流式展示终端 stdout/stderr，并自动注入管理员已配置的
+            HF_TOKEN（密钥不写入日志）。
+          </Typography.Text>
+
+          {props.repoType === "dataset" ? (
+            <Radio.Group
+              aria-label="下载完成后登记方式"
+              value={props.ingestMode}
+              onChange={(event) => {
+                props.onIngestModeChange(event.target.value as IngestMode);
+              }}
+              options={[
+                { value: "new_dataset", label: "下载完成后自动 O(1) 入库为新数据集（开源下载）" },
+                { value: "none", label: "仅下载到暂存目录（稍后手动入库或浏览）" },
+              ]}
+            />
+          ) : (
+            <Alert
+              type="info"
+              showIcon
+              title="模型权重将仅下载落盘，不自动登记为数据集"
+              description="下载完成后可前往「模型与权重」页执行一键权重扫描。"
+            />
+          )}
+
+          <Flex gap="small" wrap>
+            <Button
+              type="primary"
+              disabled={!canSubmitRun}
+              loading={props.runMutation.isPending}
+              onClick={() => {
+                props.runMutation.mutate();
+              }}
+            >
+              在平台后台下载
+            </Button>
+            <Button
+              disabled={!canSubmitPreflight}
+              loading={props.preflightMutation.isPending}
+              onClick={() => {
+                props.preflightMutation.mutate();
+              }}
+            >
+              平台在线预检（inspect）
+            </Button>
+          </Flex>
+
+          {props.runMutation.isError && (
+            <DiagnosticCard failure={toFailureView(props.runMutation.error)} />
+          )}
+          {props.preflightMutation.isError && (
+            <DiagnosticCard failure={toFailureView(props.preflightMutation.error)} />
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+async function copyToClipboard(text: string, setCopied: (value: boolean) => void): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    setCopied(true);
+    window.setTimeout(() => {
+      setCopied(false);
+    }, 1500);
+  } catch {
+    setCopied(false);
+  }
 }

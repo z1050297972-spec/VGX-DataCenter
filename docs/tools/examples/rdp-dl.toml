@@ -1,0 +1,203 @@
+# 外置清单：rdp-dl（放到 /mnt/datasets/工具/_manifests/rdp-dl.toml，不改动原工具目录）
+schema_version = 1
+id = "rdp-dl"
+name = "开源数据/模型下载 (rdp-dl)"
+version = "0.1.0"
+description = "面向 Hugging Face / hf-mirror.com 的独立零依赖下载 CLI（支持断点续传、流式 SHA-256 校验、多子目录、相机过滤与 .download_receipt.json 血缘回执）"
+tool_dir = "../rdp-dl"
+executable = "bin/rdp-dl"
+requires_gpu = false
+requires_input = false
+allow_network = true
+timeout_s = 604800
+output_format = "lerobot"
+default_target_dir = "开源下载"
+default_ingest_mode = "new_dataset"
+
+[[modes]]
+id = "download"
+label = "下载数据集或模型（download）"
+description = "通过 hf-mirror.com 或官方站并发断点续传下载并逐文件校验，完成后写入 .download_receipt.json 并支持 O(1) 自动入库"
+requires_input = false
+default_target_dir = "开源下载"
+default_ingest_mode = "new_dataset"
+
+[modes.preflight]
+args = [
+  "inspect",
+  "{param.repo}",
+  "--type", "{param.repo_type}",
+  "--revision", "{param.revision}",
+  "--endpoint", "{param.endpoint}",
+  "--proxy", "{param.proxy}",
+]
+append_flags = false
+timeout_s = 300
+
+[modes.run]
+args = ["download", "{param.repo}", "-o", "{output_dir}"]
+
+[modes.resume]
+args = ["download", "{param.repo}", "-o", "{output_dir}"]
+
+[[modes]]
+id = "inspect"
+label = "只读探测仓库与元信息（inspect）"
+description = "只读探测远端仓库 commit、文件数量、体积与 LeRobot 相机/版本摘要，不写磁盘"
+requires_input = false
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["inspect", "{param.repo}"]
+timeout_s = 300
+
+[[modes]]
+id = "verify"
+label = "离线完整性校验（verify）"
+description = "依据目录内 .download_receipt.json 离线核验全部文件体积与 SHA-256 / Git SHA-1，不联网"
+requires_input = true
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["verify", "{input_path}"]
+timeout_s = 7200
+
+# ---------- 常用参数 ----------
+
+[[params]]
+key = "repo"
+label = "仓库标识或完整链接"
+kind = "string"
+required = true
+modes = ["download", "inspect"]
+help = "支持 org/repo 或完整 huggingface.co / hf-mirror.com 链接（含 /tree/<rev>/<subdir>）"
+
+[[params]]
+key = "repo_type"
+label = "仓库类型"
+kind = "select"
+options = ["dataset", "model"]
+default = "dataset"
+flag = "--type"
+required = true
+modes = ["download", "inspect"]
+help = "数据集选择 dataset，模型权重选择 model（下载模型时建议将登记方式设为仅运行输出，并在模型库页面扫描权重）"
+
+[[params]]
+key = "revision"
+label = "分支 / 标签 / Commit"
+kind = "string"
+default = "main"
+flag = "--revision"
+required = false
+modes = ["download", "inspect"]
+
+[[params]]
+key = "subdir"
+label = "仅下载指定子目录（可选）"
+kind = "tokens"
+flag = "--subdir"
+required = false
+modes = ["download", "inspect"]
+help = "多个子目录以空格分隔（如 r1lite_toast_slice_and_plate_bread）；留空下载整个仓库"
+
+[[params]]
+key = "strip_subdir"
+label = "剥离单子目录前缀"
+kind = "bool"
+default = false
+flag = "--strip-subdir"
+modes = ["download"]
+help = "仅选定单个子目录时去掉顶层目录名直接落盘为标准单根数据集结构"
+
+[[params]]
+key = "exclude_video"
+label = "跳过全部视频文件"
+kind = "bool"
+default = false
+flag = "--exclude-video"
+modes = ["download", "inspect"]
+help = "跳过 videos/ 下所有 MP4/AVI 视频文件，仅保留 meta 与 parquet"
+
+[[params]]
+key = "exclude_camera"
+label = "排除指定相机（可选）"
+kind = "tokens"
+flag = "--exclude-camera"
+required = false
+modes = ["download", "inspect"]
+help = "多个相机名以空格分隔（如 observation.images.camera_top_right），兼容 v3.0 / v2.1 与子目录布局"
+
+[[params]]
+key = "verify_hash"
+label = "复算全部文件哈希（--hash）"
+kind = "bool"
+default = true
+flag = "--hash"
+modes = ["verify"]
+help = "逐文件复算 LFS SHA-256 或 Git Blob SHA-1；关闭时仅核验文件存在性与字节大小"
+
+# ---------- 过滤与网络高级选项 ----------
+
+[[params]]
+key = "include"
+label = "包含 Glob 规则（可选）"
+kind = "tokens"
+flag = "--include"
+group = "过滤与网络高级选项"
+required = false
+modes = ["download", "inspect"]
+help = "多个模式以空格分隔（如 'meta/*' 'data/*'）"
+
+[[params]]
+key = "exclude"
+label = "排除 Glob 规则（可选）"
+kind = "tokens"
+flag = "--exclude"
+group = "过滤与网络高级选项"
+required = false
+modes = ["download", "inspect"]
+help = "多个模式以空格分隔，优先级高于包含规则"
+
+[[params]]
+key = "workers"
+label = "并发下载线程数"
+kind = "int"
+default = 8
+flag = "--workers"
+group = "过滤与网络高级选项"
+required = false
+modes = ["download"]
+help = "建议 4-16；大并发或共享带宽环境可调小"
+
+[[params]]
+key = "limit_rate"
+label = "全局限速（MiB/s，0 为不限）"
+kind = "float"
+default = 0.0
+flag = "--limit-rate"
+group = "过滤与网络高级选项"
+required = false
+modes = ["download"]
+
+[[params]]
+key = "endpoint"
+label = "镜像或官方站地址"
+kind = "select"
+options = ["https://hf-mirror.com", "https://huggingface.co"]
+default = "https://hf-mirror.com"
+flag = "--endpoint"
+group = "过滤与网络高级选项"
+required = true
+modes = ["download", "inspect"]
+
+[[params]]
+key = "proxy"
+label = "代理策略"
+kind = "string"
+default = "none"
+flag = "--proxy"
+group = "过滤与网络高级选项"
+required = false
+modes = ["download", "inspect"]
+help = "默认 none（直连镜像，不受 all_proxy/socks 影响）；填 auto 跟随环境代理或填 http://host:port"

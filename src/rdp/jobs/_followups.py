@@ -17,7 +17,6 @@ from rdp.audit.types import (
 )
 from rdp.infra.actors import SYSTEM_ACTOR, ActorRef
 from rdp.jobs import _audit
-from rdp.jobs.downloads.ingest_models import INGEST_APPLY_TYPE, INGEST_PREVIEW_TYPE
 from rdp.jobs.navwrite.policy import NAV_APPLY_TYPE
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.records import NewJob, insert_job
@@ -43,18 +42,6 @@ def _followup_target(
     """根据前驱作业类型与自动标志决定后继作业及审计提交人。"""
     if record.type_name in _NAV_PREVIEW_TYPES and bool(record.parameters.get("auto_apply")):
         return NAV_APPLY_TYPE, {"preview_job_id": record.job_id}, record.submitted_by
-    if (
-        record.type_name == "download"
-        and record.parameters.get("repo_type") == "dataset"
-        and bool(record.parameters.get("auto_ingest"))
-    ):
-        return (
-            INGEST_PREVIEW_TYPE,
-            {"download_job_id": record.job_id, "auto_apply": True},
-            record.submitted_by,
-        )
-    if record.type_name == INGEST_PREVIEW_TYPE and bool(record.parameters.get("auto_apply")):
-        return INGEST_APPLY_TYPE, {"preview_job_id": record.job_id}, record.submitted_by
     return None
 
 

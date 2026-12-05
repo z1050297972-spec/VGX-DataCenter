@@ -80,9 +80,11 @@ class ToolModeResponse(_ToolApiModel):
     label: str
     description: str = ""
     requires_gpu: bool = False
+    requires_input: bool = True
     timeout_s: int = 86_400
     output_format: str = "lerobot"
     output_version: str | None = None
+    default_target_dir: str = "转换"
     default_ingest_mode: IngestMode = "new_dataset"
     has_preflight: bool = False
     uses_output_dir: bool = True
@@ -132,12 +134,14 @@ class ToolSummaryResponse(_ToolApiModel):
     tool_dir: str | None = None
     executable_path: str | None = None
     requires_gpu: bool = False
+    requires_input: bool = True
     allow_network: bool = False
     timeout_s: int = 86_400
     formats: tuple[str, ...] = ()
     robot_models: tuple[str, ...] = ()
     output_format: str = "lerobot"
     output_version: str | None = None
+    default_target_dir: str = "转换"
     output_layout: Literal["single", "multi_subdir"] = "single"
     default_ingest_mode: IngestMode = "new_dataset"
     has_preflight: bool = False

@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import Engine
 
 from rdp.collection.profile import load_robot_profiles
-from rdp.infra.config import LoadedConfig, PlatformConfig, load_config
+from rdp.infra.config import LoadedConfig, load_config
 from rdp.infra.db.connection import create_database_engine
 from rdp.infra.db.migration import check_database_version, ensure_database_migrated
 from rdp.infra.diagnostics import (
@@ -43,17 +43,6 @@ from rdp.infra.storage import (
 from rdp.infra.version import DeploymentLayout, read_platform_version
 from rdp.jobs._clock import ClockReader
 from rdp.jobs.datasets.rescan import RescanDependencies
-from rdp.jobs.downloads._context import current as download_context
-from rdp.jobs.downloads.adapters import (
-    Aria2Supervisor,
-    CurlDownloader,
-    HashFileVerifier,
-    MirrorRangeHttpTransport,
-    RedirectHttpTransport,
-)
-from rdp.jobs.downloads.adjustments import SqlAdjustmentChannel
-from rdp.jobs.downloads.job import DownloadDependencies
-from rdp.jobs.downloads.plan import PlanDependencies, UrllibTransport
 from rdp.jobs.model_registry.dependencies import ModelRegistryDependencies
 from rdp.jobs.navwrite.wiring import build_nav_write_dependencies
 from rdp.jobs.registry import JobRegistry, production_registry
@@ -195,7 +184,7 @@ def prepare_service(
             else None
         )
         zone = local_timezone(inputs.localtime)
-        registry = _job_registry(config, paths, rescan, inputs.layout.root / "profiles", zone)
+        registry = _job_registry(paths, rescan, inputs.layout.root / "profiles", zone)
         try:
             registry.validate_storage_roots(roots=current_roots)
         except ValueError as error:
@@ -221,7 +210,6 @@ def prepare_service(
 
 
 def _job_registry(
-    config: PlatformConfig,
     paths: StatePaths,
     rescan: RescanDependencies | None,
     profiles: Path,
@@ -237,7 +225,6 @@ def _job_registry(
         # Web 不注入存储根访问、进程或散列能力。
         return production_registry()
     engine = rescan.engine
-    download = _download_dependencies(config, rescan, engine, paths)
     model_registry = (
         ModelRegistryDependencies(engine=engine, storage=rescan.storage, paths=paths)
         if rescan.storage is not None
@@ -246,31 +233,10 @@ def _job_registry(
     return production_registry(
         rescan,
         navigation,
-        download,
         connection_dependencies=ConnectionDependencies(
             engine, paths, load_robot_profiles(profiles)
         ),
         model_registry_dependencies=model_registry,
-    )
-
-
-def _download_dependencies(
-    config: PlatformConfig, rescan: RescanDependencies, engine: Engine, paths: StatePaths
-) -> DownloadDependencies:
-    """只在 worker 装配下载存储、子进程、网络与持久化能力。"""
-    if rescan.storage is None:
-        raise DefectError()
-    mirror = MirrorRangeHttpTransport()
-    redirects = RedirectHttpTransport()
-    plan = PlanDependencies(config, rescan.storage, UrllibTransport(), lambda _: None, lambda: None)
-    return DownloadDependencies(
-        plan,
-        mirror,
-        redirects,
-        Aria2Supervisor(config.jobs, paths.root),
-        CurlDownloader(Path("curl"), mirror, redirects),
-        HashFileVerifier(lambda: download_context().reporter.check_cancelled()),
-        SqlAdjustmentChannel(engine),
     )
 
 

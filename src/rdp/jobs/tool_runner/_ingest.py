@@ -13,6 +13,12 @@ from typing import cast
 from rdp.infra.actors import ActorRef
 from rdp.infra.config import StorageRootConfig
 from rdp.infra.diagnostics import ConflictError, InputError
+from rdp.jobs._download_receipt import (
+    DownloadReceipt,
+    build_download_lineage,
+    format_receipt_source_note,
+    read_download_receipt,
+)
 from rdp.jobs._staged_ingest import metadata_fields, rename_noreplace
 from rdp.jobs.datasets._readonly import refresh_directory_cache
 from rdp.jobs.datasets.catalog import FORMAT_DIRECTORIES
@@ -94,6 +100,7 @@ class _NavBuildInput:
     final_path: Path
     dataset_name: str
     metadata: JsonObject
+    receipt: DownloadReceipt | None
     data_origin: str
     now_iso: str
 
@@ -130,6 +137,7 @@ def ingest_single_staged_item(
             None,
         )
     metadata = _read_optional_meta_info(source_path)
+    receipt = read_download_receipt(source_path)
     now = context.clock.now()
     build = _build_nav_creation(
         deps,
@@ -139,6 +147,7 @@ def ingest_single_staged_item(
             final_path=final_path,
             dataset_name=safe_name,
             metadata=metadata,
+            receipt=receipt,
             data_origin=target.data_origin,
             now_iso=utc_iso(now),
         ),
@@ -237,63 +246,100 @@ def _build_nav_creation(
     context: ExecutionContext,
     spec: _NavBuildInput,
 ) -> shared.PreviewBuild:
-    """构造复用 M1 导航写入流水线的创建计划与 `来源.json` 转换血缘。"""
+    """构造复用 M1 导航写入流水线的创建计划与 `来源.json` 血缘（支持下载回执自动识别）。"""
     state, final_path, dataset_name = spec.state, spec.final_path, spec.dataset_name
-    metadata, data_origin, now_iso = spec.metadata, spec.data_origin, spec.now_iso
+    metadata, receipt, now_iso = spec.metadata, spec.receipt, spec.now_iso
+    data_origin = (
+        "开源下载" if receipt is not None and spec.data_origin == "未知" else spec.data_origin
+    )
     format_key = state.output_format
     format_def = next(item for item in FORMAT_DIRECTORIES if item.format == format_key)
+    fallback_version = (
+        receipt.lerobot_version
+        if receipt is not None and receipt.lerobot_version is not None
+        else state.output_version
+    )
     codebase_version, format_version = _resolve_versions(
-        metadata, format_def.has_versions, state.output_version
+        metadata, format_def.has_versions, fallback_version
     )
     fields: dict[str, str] = (
-        metadata_fields(metadata, 0) if metadata else dict.fromkeys(INFORMATION_FIELD_NAMES, "")
+        metadata_fields(metadata, receipt.total_bytes if receipt is not None else 0)
+        if metadata
+        else dict.fromkeys(INFORMATION_FIELD_NAMES, "")
     )
     fields["数据集标识"] = dataset_name
     fields["地址"] = str(final_path)
-    fields["信息来源与核验日期"] = (
-        f"工具 {state.tool.name} ({state.tool.version}) 转换入库，{now_iso[:10]}"
-    )
-    inputs: tuple[dict[str, str], ...] = ()
-    if state.input_dataset_id is not None:
-        entry: dict[str, str] = {"dataset_id": state.input_dataset_id}
-        if state.input_source_id is not None:
-            entry["source_id"] = state.input_source_id
-        inputs = (entry,)
-    lineage_params: dict[str, str | int | float | bool | None] = {
-        "tool_run_job_id": state.job_id,
-        "ingest_job_id": context.job_id,
-        "command": state.command_line,
-        "input_path": state.input_path,
+    tool_trace: dict[str, str | None] = {
+        "name": state.tool.tool_id,
+        "version": state.tool.version,
+        "commit": state.tool.git_commit,
+        "executable_sha256": state.tool.executable_sha256,
     }
-    if state.mode_id is not None:
-        lineage_params["mode"] = state.mode_id
-    lineage = LineageRecord(
-        record_id=1,
-        kind="转换",
-        status="完整",
-        note=f"由独立工具 {state.tool.name} 生成，平台按退出码 0 零内容校验入库（ADR 0013）",
-        inputs=inputs,
-        outputs=({"codebase_version": codebase_version},),
-        tool={
-            "name": state.tool.tool_id,
-            "version": state.tool.version,
-            "commit": state.tool.git_commit,
-            "executable_sha256": state.tool.executable_sha256,
-        },
-        config=None,
-        robot_profile=None,
-        parameters=lineage_params,
-        job_id=state.job_id,
-        started_at=state.updated_at,
-        finished_at=now_iso,
-        ingest_check={"checked_at": now_iso, "result": "信任工具退出码 0，未执行平台二次内容校验"},
-        recorded_by=ActorStamp(kind="worker", account_id=None, account_name=None, at=now_iso),
-    )
+    if receipt is not None:
+        fields["信息来源与核验日期"] = format_receipt_source_note(receipt, now_iso=now_iso)
+        if not fields["数据大小"] and receipt.total_bytes > 0:
+            fields["数据大小"] = f"{receipt.total_bytes} bytes"
+        lineage = build_download_lineage(
+            receipt,
+            codebase_version=codebase_version,
+            now_iso=now_iso,
+            job_id=state.job_id,
+            command_line=state.command_line,
+            tool_trace=tool_trace,
+        )
+        link_name = "下载数据"
+        # 非 LeRobot 下载仓（无 meta/info.json 且回执无 LeRobot 版本）只入按任务视图，不误归类到 lerobot/3.0。
+        has_confirmed_lerobot = bool(metadata) or receipt.lerobot_version is not None
+        format_entries = (
+            (FormatEntrySelection(format=format_key, version=format_version),)
+            if format_key != "lerobot" or has_confirmed_lerobot
+            else ()
+        )
+    else:
+        fields["信息来源与核验日期"] = (
+            f"工具 {state.tool.name} ({state.tool.version}) 转换入库，{now_iso[:10]}"
+        )
+        inputs: tuple[dict[str, str], ...] = ()
+        if state.input_dataset_id is not None:
+            entry: dict[str, str] = {"dataset_id": state.input_dataset_id}
+            if state.input_source_id is not None:
+                entry["source_id"] = state.input_source_id
+            inputs = (entry,)
+        lineage_params: dict[str, str | int | float | bool | None] = {
+            "tool_run_job_id": state.job_id,
+            "ingest_job_id": context.job_id,
+            "command": state.command_line,
+            "input_path": state.input_path,
+        }
+        if state.mode_id is not None:
+            lineage_params["mode"] = state.mode_id
+        lineage = LineageRecord(
+            record_id=1,
+            kind="转换",
+            status="完整",
+            note=f"由独立工具 {state.tool.name} 生成，平台按退出码 0 零内容校验入库（ADR 0013）",
+            inputs=inputs,
+            outputs=({"codebase_version": codebase_version},),
+            tool=tool_trace,
+            config=None,
+            robot_profile=None,
+            parameters=lineage_params,
+            job_id=state.job_id,
+            started_at=state.updated_at,
+            finished_at=now_iso,
+            ingest_check={
+                "checked_at": now_iso,
+                "result": "信任工具退出码 0，未执行平台二次内容校验",
+            },
+            recorded_by=ActorStamp(kind="worker", account_id=None, account_name=None, at=now_iso),
+        )
+        link_name = "转换产物"
+        format_entries = (FormatEntrySelection(format=format_key, version=format_version),)
     creation = DatasetPreviewParameters(
         dataset_name=dataset_name,
         data_origin=data_origin,
-        link=FirstLink(name="转换产物", target_path=str(final_path)),
-        format_entries=(FormatEntrySelection(format=format_key, version=format_version),),
+        link=FirstLink(name=link_name, target_path=str(final_path)),
+        format_entries=format_entries,
     )
     return shared.build_creation(
         deps,
@@ -302,8 +348,8 @@ def _build_nav_creation(
             target=Target(
                 str(final_path),
                 "directory",
-                format_key,
-                format_version,
+                format_key if format_entries else None,
+                format_version if format_entries else None,
                 "meta_info" if metadata else "selected_format",
             ),
             fields=fields,

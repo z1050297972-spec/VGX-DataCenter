@@ -1,7 +1,5 @@
 import "./jobs.css";
 // 作业页面契约（08）：Ant Design 与统一 DiagnosticCard；不直接 fetch、不计算后端结果。
-import { DownloadDetail } from "./DownloadDetail";
-import { IngestDownload } from "../downloads/Ingest";
 import { ToolRunPanel } from "../tools/ToolRunPanel";
 import { ToolStreamLog } from "../tools/ToolStreamLog";
 import { useEffect, useRef, useState, type ReactElement } from "react";
@@ -250,12 +248,6 @@ export function JobDetailPage(): ReactElement {
         <Card title="诊断" className="jobs-diagnostics">
           <JobDiagnosticCard job={job} />
         </Card>
-      )}
-      {job.type_name === "download" && (
-        <>
-          <DownloadDetail job={job} />
-          <IngestDownload job={job} />
-        </>
       )}
       <JobLogSection job={job} />
       {!hasDiagnostics && (
@@ -665,6 +657,15 @@ function jobStatusTagColor(job: Job): "processing" | "success" | "warning" | "er
 
 function summarizeJobTarget(job: Job): string {
   const params = job.parameters;
+  if (typeof params.tool_id === "string" && params.tool_id.trim()) {
+    const nested = params.params;
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+      const repo = (nested as Record<string, unknown>).repo;
+      if (typeof repo === "string" && repo.trim()) {
+        return `${params.tool_id.trim()} · ${repo.trim()}`;
+      }
+    }
+  }
   for (const key of [
     "repo_id",
     "dataset_name",

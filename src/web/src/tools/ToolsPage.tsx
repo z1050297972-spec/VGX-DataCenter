@@ -215,6 +215,8 @@ interface EffectiveModeView {
   modeId: string | null;
   description: string;
   requiresGpu: boolean;
+  requiresInput: boolean;
+  defaultTargetDir: string;
   outputFormat: string;
   defaultIngestMode: IngestMode;
   hasPreflight: boolean;
@@ -229,6 +231,8 @@ function resolveActiveMode(tool: ToolSummary, selectedModeId?: string): Effectiv
     modeId: null,
     description: tool.description,
     requiresGpu: tool.requires_gpu,
+    requiresInput: tool.requires_input,
+    defaultTargetDir: tool.default_target_dir,
     outputFormat: tool.output_format,
     defaultIngestMode: tool.default_ingest_mode,
     hasPreflight: tool.has_preflight,
@@ -242,6 +246,8 @@ function fromModeSummary(tool: ToolSummary, mode: ToolMode): EffectiveModeView {
     modeId: mode.id,
     description: mode.description || tool.description,
     requiresGpu: mode.requires_gpu,
+    requiresInput: mode.requires_input,
+    defaultTargetDir: mode.default_target_dir,
     outputFormat: mode.output_format,
     defaultIngestMode: mode.default_ingest_mode,
     hasPreflight: mode.has_preflight,
@@ -326,7 +332,7 @@ function ReadyToolLaunchCard(props: {
           inputMode: "dataset",
           dataset_id: initialDatasetId,
           output_root: defaultWritableRoot,
-          target_dir: "转换",
+          target_dir: activeMode.defaultTargetDir,
           ingest_mode: activeMode.defaultIngestMode,
           params: defaultParamValues(tool.params),
         }}
@@ -339,19 +345,20 @@ function ReadyToolLaunchCard(props: {
           modes={tool.modes}
           description={activeMode.description}
           onModeChange={(nextModeId) => {
+            const nextMode = resolveActiveMode(tool, nextModeId);
             setActiveModeId(nextModeId);
-            form.setFieldValue(
-              "ingest_mode",
-              resolveActiveMode(tool, nextModeId).defaultIngestMode,
-            );
+            form.setFieldValue("ingest_mode", nextMode.defaultIngestMode);
+            form.setFieldValue("target_dir", nextMode.defaultTargetDir);
           }}
         />
-        <ToolInputFields
-          inputMode={inputMode}
-          onInputModeChange={setInputMode}
-          datasetLoading={datasets.isPending}
-          datasetOptions={datasetOptions}
-        />
+        {activeMode.requiresInput && (
+          <ToolInputFields
+            inputMode={inputMode}
+            onInputModeChange={setInputMode}
+            datasetLoading={datasets.isPending}
+            datasetOptions={datasetOptions}
+          />
+        )}
         <ToolParamFields params={activeParams} />
         <ToolOutputFields
           usesOutputDir={activeMode.usesOutputDir}
@@ -407,10 +414,16 @@ function useDefaultOutputRoot(
   }, [defaultRoot, form]);
 }
 
-function extractInputSource(values: LaunchFormValues): {
+function extractInputSource(
+  values: LaunchFormValues,
+  requiresInput: boolean,
+): {
   dataset_id: string | null;
   input_path: string | null;
 } {
+  if (!requiresInput) {
+    return { dataset_id: null, input_path: null };
+  }
   if (values.inputMode === "dataset") {
     return { dataset_id: values.dataset_id ?? null, input_path: null };
   }
@@ -422,7 +435,7 @@ function buildRunPayload(
   activeMode: EffectiveModeView,
   activeParams: readonly ToolParam[],
 ) {
-  const source = extractInputSource(values);
+  const source = extractInputSource(values, activeMode.requiresInput);
   const ingestMode = values.ingest_mode;
   const targetName = values.dataset_name?.trim() || null;
   return {
@@ -432,7 +445,7 @@ function buildRunPayload(
     input_path: source.input_path,
     params: cleanParams(values.params, activeParams),
     output_root: values.output_root ?? "",
-    target_dir: values.target_dir?.trim() || "转换",
+    target_dir: values.target_dir?.trim() || activeMode.defaultTargetDir,
     dataset_name: ingestMode === "new_dataset" ? targetName : null,
     ingest_mode: ingestMode,
     auto_ingest: ingestMode === "new_dataset",
@@ -444,7 +457,7 @@ function buildPreflightPayload(
   activeMode: EffectiveModeView,
   activeParams: readonly ToolParam[],
 ) {
-  const source = extractInputSource(values);
+  const source = extractInputSource(values, activeMode.requiresInput);
   return {
     mode: activeMode.modeId,
     dataset_id: source.dataset_id,
@@ -495,6 +508,8 @@ function ToolMetaTags(props: { tool: ToolSummary; activeMode: EffectiveModeView 
         <Tag key={model}>型号：{model}</Tag>
       ))}
       {activeMode.requiresGpu && <Tag color="processing">使用 GPU</Tag>}
+      {tool.allow_network && <Tag color="cyan">支持联网</Tag>}
+      {!activeMode.requiresInput && <Tag color="geekblue">无需本地输入</Tag>}
       <Tag>{activeMode.usesOutputDir ? "整包输出（1 个数据集）" : "只读检查模式"}</Tag>
     </Flex>
   );

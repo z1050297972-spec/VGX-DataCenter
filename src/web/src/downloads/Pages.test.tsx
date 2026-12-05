@@ -1,23 +1,103 @@
-// 下载页面使用真实内存 Router 和注入传输，不访问网络或存储根。
+// 方案 A 开源下载终端工作台（rdp-dl）与命令行构造器契约测试。
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createAppRouter } from "../router";
 import { account } from "../accounts/testSupport";
-import { completedJob, onlineWorker } from "../jobs/testSupport";
 import type { FetchImplementation } from "../api/client";
+import type { Job } from "../api/jobs";
+import { onlineWorker } from "../jobs/testSupport";
+import { createAppRouter } from "../router";
+import { buildRdpDlCommands, parseRepoInput } from "./commandBuilder";
+
+const RDP_DL_TOOL = {
+  tool_id: "rdp-dl",
+  name: "开源数据/模型下载 (rdp-dl)",
+  version: "0.1.0",
+  description: "面向 Hugging Face / hf-mirror.com 的独立零依赖下载 CLI",
+  status: "ready" as const,
+  error: null,
+  manifest_path: "/mnt/datasets/工具/_manifests/rdp-dl.toml",
+  tool_dir: "/mnt/datasets/工具/rdp-dl",
+  executable_path: "/mnt/datasets/工具/rdp-dl/bin/rdp-dl",
+  requires_gpu: false,
+  requires_input: false,
+  allow_network: true,
+  timeout_s: 604800,
+  formats: [],
+  robot_models: [],
+  output_format: "lerobot",
+  output_version: null,
+  output_layout: "single" as const,
+  default_target_dir: "开源下载",
+  default_ingest_mode: "new_dataset" as const,
+  has_preflight: true,
+  uses_output_dir: true,
+  run_args: ["download", "{param.repo}", "-o", "{output_dir}"],
+  preflight_args: ["inspect", "{param.repo}"],
+  preflight_append_flags: false,
+  modes: [
+    {
+      id: "download",
+      label: "下载数据集或模型（download）",
+      description: "并发断点续传下载",
+      requires_gpu: false,
+      requires_input: false,
+      default_target_dir: "开源下载",
+      timeout_s: 604800,
+      output_format: "lerobot",
+      output_version: null,
+      default_ingest_mode: "new_dataset" as const,
+      has_preflight: true,
+      uses_output_dir: true,
+      run_args: ["download", "{param.repo}", "-o", "{output_dir}"],
+      preflight_args: ["inspect", "{param.repo}"],
+      preflight_append_flags: false,
+    },
+  ],
+  params: [],
+};
+
+const CREATED_TOOL_JOB: Job = {
+  job_id: "901",
+  type_name: "tool_run",
+  display_name: "运行工具",
+  parameters: { tool_id: "rdp-dl", params: { repo: "lerobot/svla_so101_pickplace" } },
+  submitted_by: { account_id: account.account_id, name: account.display_name, deleted: false },
+  submitted_at: "2026-12-05T00:00:00Z",
+  resubmitted_from: null,
+  state: "completed",
+  started_at: "2026-12-05T00:00:01Z",
+  ended_at: "2026-12-05T00:00:05Z",
+  progress: null,
+  progress_at: null,
+  elapsed_s: 4,
+  artifacts: [],
+  log_path: "logs/运行工具/2026-12-05_000001_000.log",
+  summary: {
+    state: "completed",
+    outcome: "succeeded",
+    progress: null,
+    total_items: 1,
+    failed_items: 0,
+    warning_count: 0,
+    aborted: false,
+    artifacts: [],
+    tool_exit_code: 0,
+    elapsed_s: 4,
+  },
+  diagnostics: [],
+  recovery_mode: "interrupt",
+  recovery_count: 0,
+  gpu_index: null,
+  wait_reason: null,
+  holds_navigation_lock: false,
+  platform_version: "0.1.0 (test)",
+};
 
 beforeEach(() => {
   const computed = window.getComputedStyle.bind(window);
   vi.spyOn(window, "getComputedStyle").mockImplementation((element) => computed(element));
-  vi.stubGlobal("matchMedia", () => ({
-    matches: false,
-    addListener: () => undefined,
-    removeListener: () => undefined,
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
-  }));
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -26,781 +106,254 @@ beforeEach(() => {
       disconnect = vi.fn();
     },
   );
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  }));
 });
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-function mount(path: string, fetchImpl: FetchImplementation) {
+it("纯函数解析 Hugging Face 链接与构造 rdp-dl 命令（含子目录、相机排除与 systemd 包装）", () => {
+  const parsed = parseRepoInput(
+    "https://hf-mirror.com/datasets/IPEC-COMMUNITY/libero_spatial/tree/v2.1/task_a",
+    "model",
+  );
+  expect(parsed).toEqual({
+    repo: "IPEC-COMMUNITY/libero_spatial",
+    repoType: "dataset",
+    revision: "v2.1",
+    subdir: "task_a",
+    detectedFromUrl: true,
+  });
+
+  const built = buildRdpDlCommands({
+    repoInput: "https://hf-mirror.com/datasets/IPEC-COMMUNITY/libero_spatial/tree/v2.1/task_a",
+    repoType: "dataset",
+    revision: "v2.1",
+    rootPath: "/mnt/nas_platform",
+    targetDir: "开源下载",
+    folderName: "",
+    subdir: "task_a",
+    stripSubdir: true,
+    excludeVideo: false,
+    excludeCamera: "observation.images.wrist",
+    include: "",
+    exclude: "*.bak",
+    workers: 12,
+    limitRate: 25,
+    endpoint: "https://huggingface.co",
+    proxy: "http://127.0.0.1:7890",
+    useSystemd: true,
+  });
+
+  expect(built.derivedFolderName).toBe("task_a");
+  expect(built.targetPath).toBe("/mnt/nas_platform/开源下载/task_a");
+  expect(built.downloadCmd).toContain("systemd-run --user --unit=rdp-dl-task-a --collect");
+  expect(built.downloadCmd).toContain(
+    "rdp-dl download IPEC-COMMUNITY/libero_spatial --type dataset",
+  );
+  expect(built.downloadCmd).toContain("--strip-subdir");
+  expect(built.downloadCmd).toContain("--workers 12");
+  expect(built.downloadCmd).toContain("--limit-rate 25");
+  expect(built.downloadCmd).toContain("--exclude-camera observation.images.wrist");
+  expect(built.downloadCmd).toContain("--endpoint https://huggingface.co");
+  expect(built.downloadCmd).toContain("--proxy http://127.0.0.1:7890");
+  expect(built.inspectCmd).toContain("rdp-dl inspect IPEC-COMMUNITY/libero_spatial");
+  expect(built.verifyCmd).toBe("rdp-dl verify '/mnt/nas_platform/开源下载/task_a' --hash");
+});
+
+it("渲染 /downloads 终端工作台：粘贴链接实时生成命令，并一键提交 rdp-dl 后台运行与预检", async () => {
+  let runBody: Record<string, unknown> | null = null;
+  let preflightBody: Record<string, unknown> | null = null;
+  const fetchImpl: FetchImplementation = async (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api/auth/me") return Response.json(account);
+    if (pathname === "/api/worker/status") return Response.json(onlineWorker);
+    if (pathname === "/api/version") return Response.json({ version: "0.1.0" });
+    if (pathname === "/api/navigation/recovery") {
+      return Response.json({ blocked: false, job_id: null, failed_at: null, summary: null });
+    }
+    if (pathname === "/api/downloads/token") return Response.json({ configured: true });
+    if (pathname === "/api/tools") {
+      return Response.json({ tools_dir: "/mnt/datasets/工具", items: [RDP_DL_TOOL] });
+    }
+    if (pathname === "/api/storage-roots") {
+      return Response.json({
+        items: [
+          {
+            name: "ro_root",
+            path: "/mnt/ro",
+            writable: false,
+            effective_permission: "read",
+            online: true,
+            reason: null,
+            checked_at: "2026-12-05T00:00:00Z",
+          },
+          {
+            name: "nas_platform",
+            path: "/mnt/nas_platform",
+            writable: true,
+            effective_permission: "read_write",
+            online: true,
+            reason: null,
+            checked_at: "2026-12-05T00:00:00Z",
+          },
+        ],
+      });
+    }
+    if (pathname === "/api/tools/rdp-dl/preflight" && request.method === "POST") {
+      preflightBody = (await request.json()) as Record<string, unknown>;
+      return Response.json(
+        { ...CREATED_TOOL_JOB, job_id: "900", type_name: "tool_preflight" },
+        { status: 201 },
+      );
+    }
+    if (pathname === "/api/tools/rdp-dl/run" && request.method === "POST") {
+      runBody = (await request.json()) as Record<string, unknown>;
+      return Response.json(CREATED_TOOL_JOB, { status: 201 });
+    }
+    if (pathname === "/api/jobs/901" || pathname === "/api/jobs/900") {
+      return Response.json(CREATED_TOOL_JOB);
+    }
+    if (pathname.endsWith("/log-chunk")) {
+      return Response.json({
+        chunk: {
+          status: "available",
+          offset: 0,
+          next_offset: 12,
+          total_bytes: 12,
+          lines: ["rdp-dl done"],
+          has_more: false,
+        },
+      });
+    }
+    if (pathname.startsWith("/api/tools/runs/")) {
+      return Response.json({ job_id: "901", state: null });
+    }
+    return Response.json({ detail: "Not Found" }, { status: 404 });
+  };
+
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createAppRouter({
     queryClient,
-    history: createMemoryHistory({ initialEntries: [path] }),
     fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/downloads"] }),
   });
-  const view = render(
+  await router.load();
+  render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return {
-    router,
-    close: () => {
-      view.unmount();
-      queryClient.clear();
-      router.history.destroy();
-    },
-  };
-}
 
-const preview = {
-  commit: "a".repeat(40),
-  created_at: "2026-11-01T00:00:00Z",
-  file_count: 10,
-  sufficient: true,
-  dataset: {
-    episodes: 3,
-    frames: 42,
-    fps: 30,
-    robot_type: "robot",
-    codebase_version: "v2.1",
-    cameras: ["front", "side"],
-  },
-  capacity: {
-    selected_bytes: 1000,
-    complete_bytes: 100,
-    remaining_bytes: 900,
-    available_bytes: 5000,
-    reserve_bytes: 1000,
-  },
-};
-function transport(request: Request): Promise<Response> {
-  const path = new URL(request.url).pathname;
-  if (path === "/api/auth/me")
-    return Promise.resolve(Response.json({ ...account, role: "member" }));
-  if (path === "/api/worker/status") return Promise.resolve(Response.json(onlineWorker));
-  if (path === "/api/storage-roots")
-    return Promise.resolve(
-      Response.json({
-        items: [
-          {
-            name: "read",
-            writable: false,
-            online: true,
-            reason: null,
-            path: "/test/read",
-            checked_at: preview.created_at,
-          },
-          {
-            name: "write",
-            writable: true,
-            online: true,
-            reason: null,
-            path: "/test/write",
-            checked_at: preview.created_at,
-          },
-        ],
-        checked_at: preview.created_at,
-      }),
+  expect(
+    await screen.findByRole("heading", { name: "开源下载（rdp-dl 终端工作台）" }),
+  ).toBeTruthy();
+  expect(await screen.findByText(/HF Token：已配置/)).toBeTruthy();
+
+  const repoInput = screen.getByLabelText("仓库标识或链接");
+  fireEvent.change(repoInput, {
+    target: { value: "https://huggingface.co/datasets/lerobot/svla_so101_pickplace" },
+  });
+
+  const downloadCmdBox = await screen.findByLabelText("终端下载命令");
+  await waitFor(() => {
+    expect(downloadCmdBox.textContent).toContain(
+      "rdp-dl download lerobot/svla_so101_pickplace --type dataset -o '/mnt/nas_platform/开源下载/svla_so101_pickplace'",
     );
-  if (path === "/api/jobs/download-staging/live")
-    return Promise.resolve(
-      Response.json({
-        created_at: preview.created_at,
-        items: [
-          {
-            storage_root: "write",
-            repo_type: "dataset",
-            repo_id: "org/repo",
-            commit_prefix: "bbbbbbbbbbbb",
-            size_bytes: 123,
-            modified_at: preview.created_at,
-            in_use: true,
-          },
-        ],
-      }),
-    );
-  if (path === "/api/jobs/42/download-preview") return Promise.resolve(Response.json(preview));
-  if (path === "/api/jobs/42")
-    return Promise.resolve(
-      Response.json({ ...completedJob, job_id: "42", type_name: "download_preview" }),
-    );
-  return Promise.resolve(Response.json({}));
-}
-
-it("表单默认隐藏高级参数，展开后显示默认值和范围", async () => {
-  let sent: unknown = null;
-  let download: unknown = null;
-  let attempts = 0;
-  const view = mount("/downloads", async (request) => {
-    if (
-      new URL(request.url).pathname === "/api/jobs/download-preview" &&
-      request.method === "POST"
-    ) {
-      sent = await request.json();
-      attempts += 1;
-      if (attempts === 1)
-        return Response.json(
-          {
-            type: "about:blank",
-            title: "Unprocessable Entity",
-            status: 422,
-            detail: "请求参数不符合要求，请查看诊断。",
-            category: "input",
-            error_id: "00000000000040008000000000000000",
-            diagnostics: [
-              {
-                level: "error",
-                category: "input",
-                stage: "请求校验",
-                source: "平台",
-                objects: [{ key: "field", value: "body.max_connection_per_server" }],
-                rule: "请求字段必须满足接口声明",
-                actual: "字段缺失或格式不符合要求（原值不回显）",
-                expected: "符合接口声明的类型和约束",
-                consequence: "请求被拒绝，操作未执行",
-                next_step: "对照接口字段定义修正后重试",
-                error_chain: [],
-              },
-            ],
-          },
-          { status: 422, headers: { "Content-Type": "application/problem+json" } },
-        );
-      return Response.json(
-        { ...completedJob, job_id: "42", type_name: "download_preview" },
-        { status: 201 },
-      );
-    }
-    if (new URL(request.url).pathname === "/api/jobs/download" && request.method === "POST") {
-      download = await request.json();
-      return Response.json(
-        { ...completedJob, job_id: "43", type_name: "download" },
-        { status: 201 },
-      );
-    }
-    return transport(request);
   });
-  try {
-    expect(await screen.findByRole("heading", { name: "下载" })).toBeTruthy();
-    expect(screen.queryByLabelText("同时下几个文件")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "高级参数" }));
-    expect(screen.getByLabelText("同时下几个文件")).toHaveProperty("value", "4");
-    expect(screen.getByLabelText("每服务器连接数")).toHaveProperty("value", "4");
-    expect(screen.getByLabelText("每文件分段数")).toHaveProperty("value", "4");
-    expect(screen.getByLabelText("最小分段大小（MiB）")).toHaveProperty("value", "20");
-    expect(screen.getByLabelText("重试次数")).toHaveProperty("value", "5");
-    expect(screen.getByLabelText("重试间隔（秒）")).toHaveProperty("value", "10");
-    expect(screen.getAllByText(/1–16/).length).toBe(3);
-    expect(screen.getByText(/1–1024 MiB/)).toBeTruthy();
-    expect(screen.getByText(/1–20/)).toBeTruthy();
-    expect(screen.getByText(/0–600 秒/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "高级参数" }));
-    fireEvent.change(screen.getByLabelText("仓库编号"), { target: { value: "lerobot/pusht" } });
-    // 存储根加载后已自动默认选中首个在线可写根 write。
-    await waitFor(() => {
-      expect(screen.getAllByText("write").length).toBeGreaterThanOrEqual(2);
-    });
-    fireEvent.click(screen.getByRole("button", { name: "预览" }));
-    expect(
-      await screen.findByText("字段缺失或格式不符合要求（原值不回显）", {
-        selector: ".ant-form-item-explain-error",
-      }),
-    ).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("每服务器连接数"), { target: { value: "5" } });
-    fireEvent.change(screen.getByLabelText("总限速（MiB/s）"), { target: { value: "2.5" } });
-    fireEvent.click(screen.getByRole("button", { name: "预览" }));
-    await waitFor(() => {
-      expect(attempts).toBe(2);
-      expect(sent).toMatchObject({
-        repo_id: "lerobot/pusht",
-        storage_root: "write",
-        min_split_size_bytes: 20971520,
-        max_concurrent_downloads: 4,
-        max_overall_download_limit_bytes_per_s: Math.round(2.5 * 1024 * 1024),
-      });
-    });
-    expect(await screen.findByText(/aaaaaaaaaaaaaaaa/)).toBeTruthy();
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "确认下载" })).toHaveProperty("disabled", false);
-    });
-    fireEvent.click(screen.getByRole("button", { name: "确认下载" }));
-    await waitFor(() => {
-      expect(download).toEqual(sent);
-    });
-  } finally {
-    view.close();
-  }
-});
 
-it("预览展示版本、数据集元数据和容量快照", async () => {
-  const view = mount('/downloads?preview_job_id="42"', transport);
-  try {
-    expect(await screen.findByText(/aaaaaaaaaaaaaaaa/)).toBeTruthy();
-    expect(screen.getByText(/episode：3/)).toBeTruthy();
-    expect(screen.getByText(/帧数：42/)).toBeTruthy();
-    expect(screen.getByText(/FPS：30/)).toBeTruthy();
-    expect(screen.getByText("100.00 B")).toBeTruthy();
-    expect(screen.getByText("900.00 B")).toBeTruthy();
-    expect(screen.getByText("5.00 KB")).toBeTruthy();
-    expect(screen.getByText("front")).toBeTruthy();
-    // 暂存列表直接走同步接口展示，刷新不经异步扫描作业并保留预览 search。
-    fireEvent.click(screen.getByRole("button", { name: "刷新暂存列表" }));
-    expect(await screen.findByText("org/repo")).toBeTruthy();
-    expect(screen.getByRole("columnheader", { name: "大小" })).toBeTruthy();
-    expect(screen.getByText("123.00 B")).toBeTruthy();
-    expect(screen.getByText("bbbbbbbbbbbb")).toBeTruthy();
-    expect(screen.getByText("使用中")).toBeTruthy();
-    expect(screen.getByText(/生成时间/)).toBeTruthy();
-    expect(view.router.state.location.search.preview_job_id).toBe("42");
-  } finally {
-    view.close();
-  }
-});
-
-it("真实 Router 解析 preview_job_id 并按编号读取预览", async () => {
-  const requests: string[] = [];
-  const view = mount('/downloads?preview_job_id="42"', (request) => {
-    requests.push(new URL(request.url).pathname);
-    return transport(request);
+  fireEvent.click(screen.getByRole("button", { name: "在平台后台下载" }));
+  await waitFor(() => {
+    expect(runBody).not.toBeNull();
   });
-  try {
-    expect(await screen.findByText(/aaaaaaaaaaaaaaaa/)).toBeTruthy();
-    expect(requests).toContain("/api/jobs/42/download-preview");
-    expect(view.router.state.location.pathname).toBe("/downloads");
-  } finally {
-    view.close();
-  }
-});
-
-it("管理员删除暂存前必须确认，取消不发送请求，使用中目录不能删除", async () => {
-  // 删除行为必须以实际 worker 作业返回为准，不能乐观删除快照行。
-  const deletes: unknown[] = [];
-  const view = mount('/downloads?staging_job_id="43"', async (request) => {
-    const path = new URL(request.url).pathname;
-    if (path === "/api/auth/me") return Response.json({ ...account, role: "administrator" });
-    if (path === "/api/jobs/43/download-staging" || path === "/api/jobs/download-staging/live")
-      return Response.json({
-        created_at: preview.created_at,
-        items: [
-          {
-            storage_root: "write",
-            repo_type: "dataset",
-            repo_id: "org/busy",
-            commit_prefix: "aaaaaaaaaaaa",
-            size_bytes: 9,
-            modified_at: preview.created_at,
-            in_use: true,
-          },
-          {
-            storage_root: "write",
-            repo_type: "dataset",
-            repo_id: "org/free",
-            commit_prefix: "bbbbbbbbbbbb",
-            size_bytes: 123,
-            modified_at: preview.created_at,
-            in_use: false,
-          },
-        ],
-      });
-    if (path === "/api/jobs/download-staging-delete" && request.method === "POST") {
-      deletes.push(await request.json());
-      return Response.json(
-        { ...completedJob, job_id: "44", type_name: "download_staging_delete" },
-        { status: 201 },
-      );
-    }
-    return transport(request);
-  });
-  try {
-    expect(await screen.findByText("org/free")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "删除 org/busy" })).toHaveProperty("disabled", true);
-    fireEvent.click(screen.getByRole("button", { name: "删除 org/free" }));
-    expect(await screen.findByText("确认删除暂存目录？")).toBeTruthy();
-    expect(deletes).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "取消删除" }));
-    expect(deletes).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "删除 org/free" }));
-    fireEvent.click(await screen.findByRole("button", { name: "确认删除" }));
-    await waitFor(() => {
-      expect(deletes).toEqual([
-        {
-          storage_root: "write",
-          repo_type: "dataset",
-          repo_id: "org/free",
-          commit_prefix: "bbbbbbbbbbbb",
-        },
-      ]);
-    });
-    expect(await screen.findByText("已提交清理作业，目录是否删除以作业结果为准。")).toBeTruthy();
-    expect(screen.getByText("org/free")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "查看清理作业 #44" }).getAttribute("href")).toBe(
-      "/jobs/44",
-    );
-  } finally {
-    view.close();
-  }
-  // 成员可查看快照，但页面不暴露删除入口；服务端仍独立鉴权。
-  const member = mount('/downloads?staging_job_id="43"', transport);
-  try {
-    expect(await screen.findByText("org/repo")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "删除 org/repo" })).toBeNull();
-  } finally {
-    member.close();
-  }
-});
-
-it("成功的数据集下载可入库，预览的名字和同根位置可改，确认后进入写入作业", async () => {
-  // 验收 5：通过真实路由和请求边界检查入库弹窗、worker 预览和重新预览后的确认。
-  const sent: unknown[] = [];
-  const download = {
-    ...completedJob,
-    job_id: "50",
-    type_name: "download",
-    display_name: "下载",
-    parameters: { repo_type: "dataset", repo_id: "org/repo", storage_root: "write" },
-  };
-  function staticResponse(path: string): Response | null {
-    if (path === "/api/jobs/50") return Response.json(download);
-    if (path.endsWith("/log"))
-      return Response.json({ tail: { status: "cleared", lines: [], truncated: false } });
-    if (path === "/api/jobs/50/download-adjustment")
-      return Response.json({
-        requested_version: 0,
-        applied_version: 0,
-        requested: { max_concurrent_downloads: 4, max_overall_download_limit_bytes_per_s: 0 },
-        effective: { max_concurrent_downloads: 4, max_overall_download_limit_bytes_per_s: 0 },
-        speed_bytes_per_s: 0,
-        total_files: 2,
-        completed_files: 2,
-        failed_files: 0,
-        skipped_files: 0,
-      });
-    return null;
-  }
-  const view = mount("/jobs/50", async (request) => {
-    const path = new URL(request.url).pathname;
-    if (path === "/api/jobs/50/download-ingest-preview" && request.method === "POST") {
-      sent.push(await request.json());
-      return Response.json(
-        { ...completedJob, job_id: "82", type_name: "download_ingest_preview" },
-        { status: 201 },
-      );
-    }
-    if (path === "/api/jobs/82")
-      return Response.json({ ...completedJob, job_id: "82", type_name: "download_ingest_preview" });
-    if (path === "/api/jobs/82/download-ingest-preview")
-      return Response.json({
-        preview_job_id: "82",
-        parameters: {
-          download_job_id: 50,
-          dataset_name: sent.length > 1 ? "入库样本" : "repo",
-          target_subdir: sent.length > 1 ? "正式/样本" : "下载/org/repo@aaaaaaaaaaaa",
-          format_entries: [{ format: "lerobot", version: "3.0" }],
-        },
-        fields: { 数据集标识: "org/repo", FPS: "30", 类型与组成: "" },
-        checks: ["清单文件齐全且大小一致"],
-        notices: ["部分下载：排除了视频"],
-        format_entry_options: [{ format: "lerobot", version: "3.0" }],
-      });
-    if (path === "/api/jobs/download-ingest")
-      return Response.json(
-        { ...completedJob, job_id: "83", type_name: "download_ingest_apply" },
-        { status: 201 },
-      );
-    if (path === "/api/jobs/83")
-      return Response.json({ ...completedJob, job_id: "83", type_name: "download_ingest_apply" });
-    return staticResponse(path) ?? transport(request);
-  });
-  try {
-    fireEvent.click(await screen.findByRole("button", { name: "入库" }));
-    expect(await screen.findByRole("dialog", { name: "下载数据集入库" })).toBeTruthy();
-    expect(sent).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "仅预览检查" }));
-    expect(await screen.findByText("清单文件齐全且大小一致")).toBeTruthy();
-    expect(screen.getByText("部分下载：排除了视频")).toBeTruthy();
-    const name = screen.getByLabelText("入库数据集名");
-    const location = screen.getByLabelText("入库存放位置");
-    expect(name).toHaveProperty("value", "repo");
-    expect(location).toHaveProperty("value", "下载/org/repo@aaaaaaaaaaaa");
-    fireEvent.change(name, { target: { value: "入库样本" } });
-    fireEvent.change(location, { target: { value: "正式/样本" } });
-    expect(screen.getByRole("button", { name: "确认入库" })).toHaveProperty("disabled", true);
-    fireEvent.click(screen.getByRole("button", { name: "仅预览检查" }));
-    await waitFor(() => {
-      expect(sent).toHaveLength(2);
-    });
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "确认入库" })).toHaveProperty("disabled", false);
-    });
-    fireEvent.click(screen.getByRole("button", { name: "确认入库" }));
-    await waitFor(() => {
-      expect(view.router.state.location.pathname).toBe("/jobs/83");
-    });
-    expect(sent[0]).toMatchObject({ auto_apply: false });
-    expect(sent[1]).toMatchObject({
-      dataset_name: "入库样本",
-      target_subdir: "正式/样本",
-      auto_apply: false,
-    });
-  } finally {
-    view.close();
-  }
-});
-
-it("入库弹窗一键检查并入库提交 auto_apply: true，等待写入作业完成后跳转到入库作业", async () => {
-  // 验证契约：打开弹窗不强发请求且可关闭；一键检查并入库传递 auto_apply: true，跟踪后继 apply 作业至完成并跳转。
-  const downloadBodies: unknown[] = [];
-  const detailPage = mount("/jobs/50", async (request) => {
-    const url = new URL(request.url);
-    const path = url.pathname;
-    if (path === "/api/jobs/50") {
-      return Response.json({
-        ...completedJob,
-        job_id: "50",
-        type_name: "download",
-        display_name: "下载",
-        parameters: { repo_type: "dataset", repo_id: "org/repo", storage_root: "write" },
-      });
-    }
-    if (path.endsWith("/log")) {
-      return Response.json({ tail: { status: "cleared", lines: [], truncated: false } });
-    }
-    if (path === "/api/jobs/50/download-adjustment") {
-      return Response.json({
-        requested_version: 0,
-        applied_version: 0,
-        requested: { max_concurrent_downloads: 4, max_overall_download_limit_bytes_per_s: 0 },
-        effective: { max_concurrent_downloads: 4, max_overall_download_limit_bytes_per_s: 0 },
-        speed_bytes_per_s: 0,
-        total_files: 2,
-        completed_files: 2,
-        failed_files: 0,
-        skipped_files: 0,
-      });
-    }
-    if (path === "/api/jobs/50/download-ingest-preview" && request.method === "POST") {
-      downloadBodies.push(await request.json());
-      return Response.json(
-        { ...completedJob, job_id: "82", type_name: "download_ingest_preview" },
-        { status: 201 },
-      );
-    }
-    if (path === "/api/jobs/82") {
-      return Response.json({
-        ...completedJob,
-        job_id: "82",
-        type_name: "download_ingest_preview",
-      });
-    }
-    if (path === "/api/jobs" && url.searchParams.get("type_name") === "download_ingest_apply") {
-      return Response.json({
-        items: [
-          {
-            ...completedJob,
-            job_id: "83",
-            type_name: "download_ingest_apply",
-            parameters: { preview_job_id: 82, dataset_name: "repo" },
-          },
-        ],
-        next_cursor: null,
-      });
-    }
-    if (path === "/api/jobs/83") {
-      return Response.json({
-        ...completedJob,
-        job_id: "83",
-        type_name: "download_ingest_apply",
-        parameters: { preview_job_id: 82, dataset_name: "repo" },
-      });
-    }
-    return transport(request);
-  });
-  try {
-    fireEvent.click(await screen.findByRole("button", { name: "入库" }));
-    expect(await screen.findByRole("dialog", { name: "下载数据集入库" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(downloadBodies).toHaveLength(0);
-
-    fireEvent.click(screen.getByRole("button", { name: "入库" }));
-    fireEvent.click(await screen.findByRole("button", { name: "一键检查并入库" }));
-    await waitFor(() => {
-      expect(detailPage.router.state.location.pathname).toBe("/jobs/83");
-    });
-    expect(downloadBodies[0]).toMatchObject({ dataset_name: "repo", auto_apply: true });
-    expect(
-      (await screen.findByRole("link", { name: "前往数据集" })).getAttribute("href"),
-    ).toContain("repo");
-  } finally {
-    detailPage.close();
-  }
-});
-
-it("数据集下载勾选自动入库时提交 auto_ingest: true", async () => {
-  let downloadBody: unknown = null;
-  const page = mount("/downloads", async (request) => {
-    const path = new URL(request.url).pathname;
-    if (path === "/api/jobs/download-preview" && request.method === "POST") {
-      return Response.json(
-        { ...completedJob, job_id: "42", type_name: "download_preview" },
-        { status: 201 },
-      );
-    }
-    if (path === "/api/jobs/download" && request.method === "POST") {
-      downloadBody = await request.json();
-      return Response.json(
-        { ...completedJob, job_id: "90", type_name: "download" },
-        { status: 201 },
-      );
-    }
-    return transport(request);
-  });
-  try {
-    fireEvent.change(await screen.findByLabelText("仓库编号"), { target: { value: "org/repo" } });
-    await waitFor(() => {
-      expect(screen.getAllByText("write").length).toBeGreaterThanOrEqual(2);
-    });
-    fireEvent.click(screen.getByLabelText("下载完成后自动入库（无路径冲突时）"));
-    fireEvent.click(screen.getByRole("button", { name: "预览" }));
-    expect(await screen.findByText(/aaaaaaaaaaaaaaaa/)).toBeTruthy();
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "确认下载" })).toHaveProperty("disabled", false);
-    });
-    fireEvent.click(screen.getByRole("button", { name: "确认下载" }));
-    await waitFor(() => {
-      expect(downloadBody).not.toBeNull();
-    });
-    expect(downloadBody).toMatchObject({
+  expect(runBody).toMatchObject({
+    mode: "download",
+    dataset_id: null,
+    input_path: null,
+    output_root: "nas_platform",
+    target_dir: "开源下载",
+    ingest_mode: "new_dataset",
+    auto_ingest: true,
+    params: {
+      repo: "lerobot/svla_so101_pickplace",
       repo_type: "dataset",
-      repo_id: "org/repo",
-      storage_root: "write",
-      auto_ingest: true,
-    });
-  } finally {
-    page.close();
-  }
-});
-
-it("仓库编号粘贴 Hugging Face 或 hf-mirror 链接时自动剥离前缀并同步仓库类型", async () => {
-  // 验证契约：粘贴/输入完整 URL 自动填入 org/repo，含 /models/ 或 /datasets/ 时同步切换 repo_type。
-  const page = mount("/downloads", transport);
-  try {
-    const repoInput = await screen.findByLabelText<HTMLInputElement>("仓库编号");
-    fireEvent.change(repoInput, {
-      target: { value: "https://hf-mirror.com/models/Qwen/Qwen2.5-7B/tree/main" },
-    });
-    await waitFor(() => {
-      expect(repoInput.value).toBe("Qwen/Qwen2.5-7B");
-    });
-    expect(await screen.findByLabelText("子目录")).toBeTruthy();
-
-    fireEvent.change(repoInput, {
-      target: { value: "https://huggingface.co/datasets/lerobot/aloha" },
-    });
-    await waitFor(() => {
-      expect(repoInput.value).toBe("lerobot/aloha");
-    });
-    expect(screen.queryByLabelText("子目录")).toBeNull();
-  } finally {
-    page.close();
-  }
-});
-
-it("切换仓库或粘贴新链接时清空旧预览相机排除项，并支持重置参数与非法参数恢复", async () => {
-  // 验证契约（P1-5）：前次预览取消勾选相机后，改填或粘贴新仓库再确认下载不会携带旧仓库 exclude_cameras；页头快捷入口不含 /conversions。
-  const downloads: unknown[] = [];
-  const page = mount("/downloads", async (request) => {
-    const path = new URL(request.url).pathname;
-    if (path === "/api/jobs/download-preview" && request.method === "POST") {
-      return Response.json(
-        { ...completedJob, job_id: "42", type_name: "download_preview" },
-        { status: 201 },
-      );
-    }
-    if (path === "/api/jobs/download" && request.method === "POST") {
-      downloads.push(await request.json());
-      return Response.json(
-        { ...completedJob, job_id: "91", type_name: "download" },
-        { status: 201 },
-      );
-    }
-    return transport(request);
+      revision: "main",
+      endpoint: "https://hf-mirror.com",
+      proxy: "none",
+    },
   });
-  try {
-    const main = within(await screen.findByRole("main"));
-    expect(
-      (await main.findByRole("link", { name: "查看下载作业" })).getAttribute("href"),
-    ).toContain("type_name=download");
-    expect(main.getByRole("link", { name: "工具库" }).getAttribute("href")).toBe("/tools");
-    expect(main.queryByRole("link", { name: "转换暂存" })).toBeNull();
-
-    fireEvent.change(screen.getByLabelText("仓库编号"), { target: { value: "lerobot/pusht" } });
-    await waitFor(() => {
-      expect(screen.getAllByText("write").length).toBeGreaterThanOrEqual(2);
-    });
-    fireEvent.click(screen.getByRole("button", { name: "预览" }));
-    const frontCheckbox = await screen.findByRole("checkbox", { name: "front" });
-    fireEvent.click(frontCheckbox);
-
-    // 预览导航后重新获取当前挂载表单输入框，粘贴另一个数据集链接后直接点确认下载，不应残留 exclude_cameras: ["front"]。
-    const activeRepoInput = screen.getByLabelText<HTMLInputElement>("仓库编号");
-    fireEvent.paste(activeRepoInput, {
-      clipboardData: { getData: () => "https://huggingface.co/datasets/lerobot/aloha" },
-    });
-    await waitFor(() => {
-      expect(activeRepoInput.value).toBe("lerobot/aloha");
-    });
-    expect(screen.queryByRole("checkbox", { name: "front" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "确认下载" }));
-    await waitFor(() => {
-      expect(downloads).toHaveLength(1);
-    });
-    expect(downloads[0]).toMatchObject({
-      repo_id: "lerobot/aloha",
-      exclude_cameras: [],
-    });
-  } finally {
-    page.close();
-  }
-
-  const resetPage = mount("/downloads", transport);
-  try {
-    const repoField = await screen.findByLabelText<HTMLInputElement>("仓库编号");
-    await waitFor(() => {
-      expect(screen.getAllByText("write").length).toBeGreaterThanOrEqual(2);
-    });
-    fireEvent.change(repoField, { target: { value: "custom/repo" } });
-    fireEvent.change(screen.getByLabelText("版本"), { target: { value: "v1.0" } });
-    fireEvent.click(screen.getByRole("button", { name: "重置参数" }));
-    expect(screen.getByLabelText<HTMLInputElement>("仓库编号").value).toBe("");
-    expect(screen.getByLabelText<HTMLInputElement>("版本").value).toBe("main");
-    expect(screen.getAllByText("write").length).toBeGreaterThanOrEqual(2);
-  } finally {
-    resetPage.close();
-  }
-
-  const invalid = mount("/downloads?preview_job_id=bad", transport);
-  try {
-    expect(await screen.findByText("下载页面参数不合法")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "重置页面参数" }));
-    expect(await screen.findByRole("heading", { name: "下载" })).toBeTruthy();
-    expect(invalid.router.state.location.search).toEqual({});
-  } finally {
-    invalid.close();
-  }
+  expect(preflightBody).toBeNull();
 });
 
-it("暂存区单行提交删除后不锁死其余空闲行，且每行提供关联作业入口", async () => {
-  // 验证契约（P1-5）：按行记录已提交清理状态，删除第一行后第二行仍可继续删除；所有行可跳下载作业列表。
-  const deletes: unknown[] = [];
-  let nextDeleteId = 44;
-  const view = mount("/downloads", async (request) => {
-    const path = new URL(request.url).pathname;
-    if (path === "/api/auth/me") return Response.json({ ...account, role: "administrator" });
-    if (path === "/api/jobs/download-staging/live") {
-      return Response.json({
-        created_at: preview.created_at,
-        items: [
-          {
-            storage_root: "write",
-            repo_type: "dataset",
-            repo_id: "org/free-a",
-            commit_prefix: "aaaaaaaaaaaa",
-            size_bytes: 100,
-            modified_at: preview.created_at,
-            in_use: false,
-          },
-          {
-            storage_root: "write",
-            repo_type: "dataset",
-            repo_id: "org/free-b",
-            commit_prefix: "bbbbbbbbbbbb",
-            size_bytes: 200,
-            modified_at: preview.created_at,
-            in_use: false,
-          },
-        ],
-      });
+it("普通成员访问 /downloads 不请求管理员 HF Token 接口，且缺少 rdp-dl 清单时仍可使用终端命令", async () => {
+  let tokenRequested = false;
+  const fetchImpl: FetchImplementation = (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api/auth/me") {
+      return Promise.resolve(Response.json({ ...account, role: "member" }));
     }
-    if (path === "/api/jobs/download-staging-delete" && request.method === "POST") {
-      deletes.push(await request.json());
-      const id = String(nextDeleteId++);
-      return Response.json(
-        { ...completedJob, job_id: id, type_name: "download_staging_delete" },
-        { status: 201 },
+    if (pathname === "/api/downloads/token") {
+      tokenRequested = true;
+      return Promise.resolve(Response.json({ detail: "forbidden" }, { status: 403 }));
+    }
+    if (pathname === "/api/worker/status") return Promise.resolve(Response.json(onlineWorker));
+    if (pathname === "/api/version") return Promise.resolve(Response.json({ version: "0.1.0" }));
+    if (pathname === "/api/navigation/recovery") {
+      return Promise.resolve(
+        Response.json({ blocked: false, job_id: null, failed_at: null, summary: null }),
       );
     }
-    return transport(request);
-  });
-  try {
-    expect(await screen.findByText("org/free-a")).toBeTruthy();
-    const jobLinks = screen.getAllByRole("link", { name: "关联作业" });
-    expect(jobLinks).toHaveLength(2);
-    expect(jobLinks[0]?.getAttribute("href")).toContain("type_name=download");
-    expect(jobLinks[0]?.getAttribute("href")).toContain(encodeURIComponent("org/free-a"));
-
-    fireEvent.click(screen.getByRole("button", { name: "删除 org/free-a" }));
-    fireEvent.click(await screen.findByRole("button", { name: "确认删除" }));
-    expect(await screen.findByRole("link", { name: "查看清理作业 #44" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "删除 org/free-a" })).toHaveProperty(
-      "disabled",
-      true,
-    );
-    expect(screen.getByRole("button", { name: "删除 org/free-b" })).toHaveProperty(
-      "disabled",
-      false,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "删除 org/free-b" }));
-    fireEvent.click(await screen.findByRole("button", { name: "确认删除" }));
-    expect(await screen.findByRole("link", { name: "查看清理作业 #45" })).toBeTruthy();
-    expect(deletes).toHaveLength(2);
-  } finally {
-    view.close();
-  }
-});
-
-it("仅对可写且拥有 read_write 有效权限的存储根开放下载目标选择，过滤仅有 read 权限的可写根", async () => {
-  const view = mount("/downloads", (request) => {
-    const path = new URL(request.url).pathname;
-    if (path === "/api/storage-roots") {
+    if (pathname === "/api/tools") {
+      return Promise.resolve(Response.json({ tools_dir: "/mnt/datasets/工具", items: [] }));
+    }
+    if (pathname === "/api/storage-roots") {
       return Promise.resolve(
         Response.json({
           items: [
             {
-              name: "writable_but_read_only_member",
-              writable: true,
-              effective_permission: "read",
-              online: true,
-              reason: null,
-              path: "/test/ro_member",
-              checked_at: preview.created_at,
-            },
-            {
-              name: "writable_and_rw_member",
+              name: "nas_platform",
+              path: "/mnt/nas_platform",
               writable: true,
               effective_permission: "read_write",
               online: true,
               reason: null,
-              path: "/test/rw_member",
-              checked_at: preview.created_at,
+              checked_at: "2026-12-05T00:00:00Z",
             },
           ],
         }),
       );
     }
-    return transport(request);
+    return Promise.resolve(Response.json({}));
+  };
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/downloads?repo=org/model_x&type=model"] }),
   });
-  try {
-    await screen.findByText("writable_and_rw_member");
-    fireEvent.mouseDown(screen.getByRole("combobox", { name: "目标存储根" }));
-    expect(await screen.findByRole("option", { name: "writable_and_rw_member" })).toBeTruthy();
-    expect(screen.queryByRole("option", { name: "writable_but_read_only_member" })).toBeNull();
-  } finally {
-    view.close();
-  }
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByText("平台未启用 rdp-dl 工具清单")).toBeTruthy();
+  const downloadCmdBox = screen.getByLabelText("终端下载命令");
+  await waitFor(() => {
+    expect(downloadCmdBox.textContent).toContain(
+      "rdp-dl download org/model_x --type model -o '/mnt/nas_platform/模型权重/model_x'",
+    );
+  });
+  expect(tokenRequested).toBe(false);
 });

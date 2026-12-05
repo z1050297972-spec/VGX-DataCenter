@@ -20,6 +20,7 @@ const SAMPLE_TOOL = {
   tool_dir: "/mnt/datasets/工具/mcap2lerobot",
   executable_path: "/mnt/datasets/工具/mcap2lerobot/target/release/mcap2lerobot",
   requires_gpu: true,
+  requires_input: true,
   allow_network: false,
   timeout_s: 86400,
   formats: ["mcap"],
@@ -27,6 +28,7 @@ const SAMPLE_TOOL = {
   output_format: "lerobot",
   output_version: "{param.format}",
   output_layout: "single" as const,
+  default_target_dir: "转换",
   default_ingest_mode: "new_dataset" as const,
   has_preflight: true,
   uses_output_dir: true,
@@ -39,6 +41,8 @@ const SAMPLE_TOOL = {
       label: "转换为 LeRobot",
       description: "转换 MCAP 并默认整包登记为 1 个新数据集",
       requires_gpu: true,
+      requires_input: true,
+      default_target_dir: "转换",
       timeout_s: 86400,
       output_format: "lerobot",
       output_version: "{param.format}",
@@ -54,6 +58,8 @@ const SAMPLE_TOOL = {
       label: "只读检查",
       description: "只读检查 topic 与编码",
       requires_gpu: false,
+      requires_input: true,
+      default_target_dir: "转换",
       timeout_s: 3600,
       output_format: "lerobot",
       output_version: null,
@@ -415,4 +421,100 @@ it("验证契约：输出存储根下拉仅开放可写且拥有 read_write 有�
   expect(
     screen.queryByRole("option", { name: "writable_but_ro_member（/mnt/ro_member）" }),
   ).toBeNull();
+});
+
+it("验证契约：无本地输入的联网工具（如 rdp-dl）隐藏源数据选择器并采用清单默认目标目录", async () => {
+  const SOURCE_FREE_TOOL = {
+    ...SAMPLE_TOOL,
+    tool_id: "rdp-dl",
+    name: "开源数据/模型下载 (rdp-dl)",
+    executable_path: "/mnt/datasets/工具/rdp-dl/bin/rdp-dl",
+    requires_gpu: false,
+    requires_input: false,
+    allow_network: true,
+    default_target_dir: "开源下载",
+    run_args: ["download", "{param.repo}", "-o", "{output_dir}"],
+    modes: [
+      {
+        id: "download",
+        label: "下载数据集或模型",
+        description: "并发断点续传下载",
+        requires_gpu: false,
+        requires_input: false,
+        default_target_dir: "开源下载",
+        timeout_s: 604800,
+        output_format: "lerobot",
+        output_version: null,
+        default_ingest_mode: "new_dataset" as const,
+        has_preflight: true,
+        uses_output_dir: true,
+        run_args: ["download", "{param.repo}", "-o", "{output_dir}"],
+        preflight_args: ["inspect", "{param.repo}"],
+        preflight_append_flags: false,
+      },
+    ],
+    params: [
+      {
+        key: "repo",
+        label: "仓库标识或完整链接",
+        kind: "string" as const,
+        default: null,
+        options: [],
+        flag: null,
+        false_flag: null,
+        group: null,
+        modes: ["download"],
+        required: true,
+        help: null,
+      },
+    ],
+  };
+  let submittedBody: Record<string, unknown> | null = null;
+  const fetchImpl: FetchImplementation = async (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api/tools") {
+      return Response.json({ tools_dir: "/mnt/datasets/工具", items: [SOURCE_FREE_TOOL] });
+    }
+    if (pathname === "/api/tools/rdp-dl/run" && request.method === "POST") {
+      submittedBody = (await request.json()) as Record<string, unknown>;
+      return Response.json(TOOL_JOB, { status: 201 });
+    }
+    if (Object.hasOwn(STATIC_JSON_RESPONSES, pathname)) {
+      return Response.json(STATIC_JSON_RESPONSES[pathname]);
+    }
+    return Response.json({ detail: "Not Found" }, { status: 404 });
+  };
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/tools?toolId=rdp-dl"] }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("支持联网")).toBeTruthy();
+  expect(screen.getByText("无需本地输入")).toBeTruthy();
+  expect(screen.queryByLabelText("源数据集")).toBeNull();
+  const repoInput = await screen.findByLabelText("仓库标识或完整链接");
+  fireEvent.change(repoInput, { target: { value: "lerobot/svla_so101_pickplace" } });
+  const previewBox = await screen.findByLabelText("命令行预览");
+  await waitFor(() => {
+    expect(previewBox.textContent).toContain("download lerobot/svla_so101_pickplace");
+  });
+  fireEvent.click(screen.getByRole("button", { name: "运行工具" }));
+  await waitFor(() => {
+    expect(submittedBody).not.toBeNull();
+  });
+  expect(submittedBody).toMatchObject({
+    mode: "download",
+    dataset_id: null,
+    input_path: null,
+    output_root: "nas_platform",
+    target_dir: "开源下载",
+    params: { repo: "lerobot/svla_so101_pickplace" },
+  });
 });

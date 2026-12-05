@@ -9,9 +9,8 @@ from threading import Event
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from rdp.jobs.downloads.plan import HttpTransport
 from rdp.jobs.types import JobClock
-from rdp.monitoring.mirror import check_mirror
+from rdp.monitoring.mirror import HttpTransport, check_mirror
 
 logger = logging.getLogger(__name__)
 # 按需响应手动镜像检查与监控页资源唤醒；空闲仅做本地 stat 与单行查询，2 秒间隔确保开页快速出图。

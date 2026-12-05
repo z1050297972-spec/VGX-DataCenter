@@ -2,7 +2,7 @@
 
 机器人数据管理平台，面向工作站与 NAS 上的数据管理，通过 Web 界面逐步整合数据集浏览、开源数据下载、机器人登记、格式转换、实时预览和采集录制。
 
-**已支持**：数据集管理、动态存储根热管理与用户级彻底隔离、管理员一键扫描存储根与两阶段动态同步、多版本模型架构准入检测与 NAS 权重仓库（`/models`）、开源下载、机器人登记、人工血缘登记、极简通用工具库与实时流式运行（ADR 0012 / ADR 0013，统一纯 CLI 清单接入 `mcap2lerobot` / `agibot2lerobot` / `agibot2026` / `egopro2lerobot`）、R1 Lite 实时预览。采集录制（M6）规划中。
+**已支持**：数据集管理、动态存储根热管理与用户级彻底隔离、管理员一键扫描存储根与两阶段动态同步、多版本模型架构准入检测与 NAS 权重仓库（`/models`）、开源下载（方案 A：零依赖 `rdp-dl` 终端工作台 + 平台一键纯 CLI 后台执行与 `.download_receipt.json` 自动溯源）、机器人登记、人工血缘登记、极简通用工具库与实时流式运行（ADR 0012 / ADR 0013，统一纯 CLI 清单接入 `mcap2lerobot` / `agibot2lerobot` / `agibot2026` / `egopro2lerobot` / `rdp-dl`）、R1 Lite 实时预览。采集录制（M6）规划中。
 
 **Platform v2 核心能力（2026-12-05 交付）**：
 - **动态存储根热管理与用户级彻底隔离（[ADR 0014](docs/adr/0014-动态存储根与用户级彻底隔离.md)）**：存储根迁入 SQLite（首次空表启动自动从 `config.toml` 导入），宿主机挂载后可在 `/storage-roots` 用 5 项可视化只读探针（5 秒超时、绝不写盘）校验并免重启热登记，支持同 NAS 非嵌套兄弟子目录 `mount_point` 继承、`/storage-roots` 与 `/accounts` 双向按盘/按人配权抽屉及 Web + Worker 双端 `none`/`read`/`read_write` 彻底隔离。
@@ -106,6 +106,7 @@ $ curl --noproxy '*' -fsS http://127.0.0.1:8600/api/health
 <details>
 <summary>展开更新记录：功能、修复与历史变更</summary>
 
+- **[2026-12-05]** **开源下载重构（方案 A：`rdp-dl` 终端优先工作台）与本机分支/8601 单实例收口**：退役约 8,600 行旧版内置 `aria2c`/urllib 下载引擎与旧下载页；独立发布零依赖终端工具 `rdp-dl`（`/mnt/datasets/工具/rdp-dl`，支持 `hf-mirror.com`/官方站断点续传、流式 SHA-256/SHA-1 校验、多子目录与相机过滤及 `.download_receipt.json` 血缘回执）；扩展 `tool_runner` 支持 `requires_input = false`、`default_target_dir` 与 `allow_network = true` 时的 `HF_TOKEN` 安全环境变量注入，打通 `tool_ingest` 与存储根扫描器对 `.download_receipt.json` 的 `开源下载` 自动识别；重做 `/downloads` 为实时终端命令生成器 + 一键纯 CLI 平台执行工作台；修复 `monitoring/mirror.py` 缺失 `User-Agent` 导致的 Cloudflare 403/1010；本机移除本地 `main` 分支与旧 8600 服务，统一以 `rdp-tools-optimization` 部署在 `8601` 端口。
 - **[2026-12-05]** **Platform v2 三项核心能力交付（动态存储根与用户级彻底隔离、一键扫描动态同步、多版本模型架构准入与 NAS 权重仓库）**：新增 8 张永久业务表（本分支薄壳迁移 `0023_platform_v2_foundation`，与 `main` 的 `0024_platform_v2_foundation` 共用 `_platform_v2_ddl.py`）与 5 类后台作业；`/storage-roots` 升级免重启热管理与 5 项只读探针、`/accounts` 与 `/storage-roots` 双向配权抽屉、Web+Worker 双端彻底隔离；`/datasets` 顶栏与 `/consistency` 面板新增管理员「一键扫描存储根」宽审阅抽屉、跨进程 `fcntl.flock` 导航锁、批前轻量导航快照与 `rdp restore-nav`；底部主菜单新增 `/models` 三 Tab 与 `/datasets/$id` 嵌入卡片。ADR `0014`–`0016` 转正，详见 [brief 0021](docs/brief/0021-三项新功能需求与架构协调基线.md) 与 [brief 0022](docs/brief/0022-环境事实更新-Platform-v2三功能交付.md)。
 - **[2026-12-02]** **共享工具库整理、移除旧版 Pika 样例清单并接入 `egopro2lerobot` 参考清单**：整理 `/mnt/datasets/工具/`（顶层仅保留 4 个正式转换工具与 `_manifests/`，6 个人体重建实验目录迁至 `实验/人体重建/`）；移除旧版 `pika2lerobot`（改用系统终端命令 `pika`）及 `docs/tools/examples/pika2lerobot.toml`，补齐 `docs/tools/examples/egopro2lerobot.toml` 与对应契约测试，同步更新[2026-12-02 环境事实更新](docs/brief/0020-环境事实更新-工具库整理与Pika停用.md)及各手册。
 - **[2026-11-27 – 2026-11-28]** **极简外部工具库接入架构重构与纯 CLI 流式输出（ADR 0012 / ADR 0013）**：废除硬编码指纹准入锁与专用二次清洗对齐/逐帧区间编辑逻辑，建立统一的独立 CLI 工具声明式清单接入规范（支持 `工具/<工具名>/rdp-tool.toml` 与 `工具/_manifests/<工具名>.toml` 动态扫描）；提供按字节增量读取的实时流式日志查看器、可复制终端复现命令行、只记录不阻断的工具版本/Git HEAD/SHA-256 血缘追踪，以及同根 O(1) 改名入库与原地断点续跑支持。同步部署 8601 端口独立多实例用于新特性安全演练。

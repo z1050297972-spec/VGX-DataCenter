@@ -52,8 +52,8 @@ const WORKBENCH_ENTRIES: readonly WorkbenchEntry[] = [
   {
     to: "/downloads",
     title: "开源下载",
-    tag: "数据入库",
-    description: "从 Hugging Face 预览并批量下载开源数据集到目标存储根。",
+    tag: "终端优先",
+    description: "生成 rdp-dl 终端下载命令或一键在平台后台下载 Hugging Face 开源数据集与模型权重。",
   },
   {
     to: "/jobs",

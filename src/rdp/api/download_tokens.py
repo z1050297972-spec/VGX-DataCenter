@@ -27,7 +27,7 @@ from rdp.audit.types import (
 )
 from rdp.infra.actors import ActorRef
 from rdp.infra.db.connection import session_scope
-from rdp.jobs.downloads.plan import CREDENTIAL_FILENAME
+from rdp.infra.hf_token import CREDENTIAL_FILENAME
 
 router = APIRouter(prefix="/api/downloads", tags=["downloads"])
 Admin = Annotated[AccountRequestContext, Depends(get_admin_context)]

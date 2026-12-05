@@ -58,7 +58,7 @@ def deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Deployment:
     shutil.copytree(REPO_ROOT / "profiles", root / "profiles")
     # 子进程保留真实 worker 生命周期，但镜像检查必须使用内存传输，不能访问外网。
     (root / "src/sitecustomize.py").write_text(
-        "from rdp.jobs.downloads.plan import HttpResponse, UrllibTransport\n"
+        "from rdp.monitoring.mirror import HttpResponse, UrllibTransport\n"
         "def _fake(self, method, url, *, headers, timeout_s):\n"
         "    return HttpResponse(200, {}, b'')\n"
         "UrllibTransport.request = _fake\n"

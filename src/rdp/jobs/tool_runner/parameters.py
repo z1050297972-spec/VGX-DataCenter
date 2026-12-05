@@ -236,9 +236,9 @@ def validate_relative_target_dir(target_dir: str) -> tuple[str, ...]:
 def _validate_source_pair(
     dataset_id: str | None, input_path: str | None, link_name: str | None
 ) -> None:
-    """确认 dataset_id 与 input_path 恰好提供其一，且 link_name 仅配合 dataset_id 使用。"""
-    if (dataset_id is None) == (input_path is None):
-        raise ValueError("dataset_id 与 input_path 必须恰好填写一项")
+    """确认 dataset_id 与 input_path 互斥（无需本地输入的工具模式允许同时留空）。"""
+    if dataset_id is not None and input_path is not None:
+        raise ValueError("dataset_id 与 input_path 不能同时填写")
     if link_name is not None and dataset_id is None:
         raise ValueError("仅选择数据集时才能指定 link_name")
     if input_path is not None and ".." in input_path.split("/"):
