@@ -1,6 +1,6 @@
 # 编码规范
 
-> **状态**：2026-10-23 定稿（M0 第 1 张工单「仓库骨架和检查链」跑通后）。前端部分 2026-10-23 在 M0 第 2 张「Web 骨架与前端检查链」跑通后补全。以后由 `/retro` 修订。
+> **状态**：2026-10-23 定稿，2026-12-03 经负责人授权松绑机械函数契约门禁，2026-12-05 同步 Platform v2 进程边界豁免与当前 11 步 `make check` 检查链。以后由 `/retro` 修订。
 >
 > **依据**：
 > - 「技术栈与工程规范」（`.scratch/platform-v1/issues/03-tech-stack-standards.md`）Answer 里的「`CODING_STANDARDS.md` 的条目要点」。第 1–10 条的编号沿用那份要点。
@@ -22,7 +22,7 @@
 - **1.1** 三层，只能从上往下依赖：入口层（`rdp.api`、`rdp.ops`）→ 领域层 → 基础层（数据库、配置、日志等）。〔机：import-linter〕
 - **1.2** 领域模块之间默认互不 import。确实需要时，在 import-linter 合约里登记方向，不能成环。〔机：import-linter〕〔审：登记的方向在工单或 spec 里有依据〕
 - **1.3** 领域层和基础层不 import 入口层，也不 import FastAPI（ADR 0001："核心函数不依赖入口"）。〔机：import-linter；FastAPI 装上以后加这条合约〕〔审：领域函数的参数和返回值里没有 `Request`、`Response`、`HTTPException` 这类 Web 类型〕
-- **1.4** 进程边界（ADR 0005、0006）：Web 进程只读导航层本身，不写导航层，也不访问存储根。写导航层、碰存储根的代码只在 worker 的作业里运行。〔审：`rdp.api` 调用到的函数里，没有写导航层或访问存储根的〕模块划分定下来以后，用 import-linter 的 forbidden 合约把这条变成〔机〕。
+- **1.4** 进程边界（ADR 0005、0006、0014）：Web 进程只读导航层本身，不写导航层；除两项显式受控只读豁免外不访问存储根——M1.5 原文件只读查看器（`file_viewer`，严格受 `O_NOATIME`、超时槽与路径边界保护）与 ADR 0014 管理员专属 5 项可视化只读挂载探针（`POST /api/storage-roots/probe`，5 秒独立超时预算、绝不写盘）。其余写导航层、碰存储根的代码只在 worker 的作业里运行。〔机：import-linter 禁入合约 + 精确豁免〕〔审：未扩大存储根触达范围〕
 
 ## 2. 规则与副作用分离
 
@@ -46,15 +46,14 @@
 - **静态类型优先**：后端依赖 `basedpyright strict`，前端依赖 `typescript-eslint strictTypeChecked` 与 OpenAPI 生成类型；内部调用方之间直接信任静态类型，不在内部编写 `isinstance(cast(object, x), T)` 这类重复运行时防御检查。
 - **函数粒度**：`pyproject.toml` 与 `eslint.config.js` 已放宽复杂度、参数和语句上限，不再为了应付 40 行/5 参数卡点而人为拆碎内聚逻辑或捏造临时参数袋。
 
-### 3.1 适用范围
+### 3.1 适用范围（评审参考，非机械门禁）
 
-- **公开函数**写六项。"公开"指名字不以 `_` 开头，所在的类和模块路径里也没有以 `_` 开头的部分（`__init__.py` 不算）。公开类的公开方法同样算公开函数。`__init__` 按它所在的类算：类是公开的，`__init__` 就按公开函数查。
-- **私有函数**至少写一句职责。`@property` 也写一句，单位和取值范围写进这一句。
-- **数据类**（`@dataclass`）写 `Attributes:`，每个字段写含义、单位和取值范围。
-- 生成器用 `Yields:` 代替 `Returns:`。
-- 不查：`@overload` 的签名（文档写在实现上）、嵌套函数、`tests/` 下的测试函数（测试的要求见第 7 条）。`src/` 里名字以 `test_` 开头的公开函数照样要写六项。
+- **公开接口、领域核心函数与有副作用/时间敏感函数**：优先写清职责、关键参数约束/单位、异常类别、副作用与时间语义；简单透传或一目了然的函数不必为凑模板填满六段“无”。
+- **私有函数与 `@property`**：复杂逻辑写一句中文职责（含单位或关键约束）。
+- **数据类**（`@dataclass` / Pydantic 模型）：关键字段标明含义、单位和取值范围。
+- **不要求**：`@overload` 签名、嵌套函数、`tests/` 下的测试函数（测试只需一句说明验证哪条契约行为，见第 7 条）。
 
-〔机：`scripts/check_contracts.py` 查小节有没有、顺序对不对、内容是不是空的；ruff 的 docstring 规则查 `Args:` 等小节和签名是否一致。`test_` 开头的函数，只有文件在仓库根的 `tests/` 下时才跳过，按解析软链接后的绝对路径判断〕
+〔审：核对关键公开函数与有副作用函数的 docstring/注释是否真实、清晰且与实现一致；原 `scripts/check_contracts.py` 机械检查器已于 2026-12-03 停用并移除〕
 
 ### 3.2 每项写到什么程度
 
@@ -148,17 +147,11 @@ def _split_sections(docstring: str) -> dict[str, str]:
     """把 docstring 按英文小节标题切成 {标题: 内容}。"""
 ```
 
-### 3.5 前端 TSDoc
+### 3.5 前端 TSDoc（评审参考，非机械门禁）
 
-导出的函数、hook、组件写 TSDoc，同样六项：
+导出的核心函数、hook、组件与具名常量优先用简洁中文 TSDoc 写明职责、关键副作用（发起请求、改动 URL 参数）与时间语义（轮询间隔、缓存过期时间）；props 关键字段注明单位或取值范围。简单组件不必为填满六段模板写“无”。
 
-- 首行写职责；然后是 `@param`、`@returns`、`@throws`。组件的 `@param` 写 `props`，props 类型的每个字段另写 TSDoc，含单位和取值范围。
-- 副作用和时间语义用自定义标签 `@sideEffects`、`@timeSemantics`。组件的副作用写它发出的请求和改动的 URL 参数；时间语义写轮询间隔和缓存过期时间。
-- 不适用的项写"无"。
-
-- 没有参数的函数不写 `@param`。
-
-〔机：eslint-plugin-jsdoc（`src/web/eslint.config.js`）。导出的函数声明、箭头函数、函数表达式都要有 TSDoc（`require-jsdoc`）；首行职责、`@param` 与签名一致（`require-param`、`check-param-names`）；每个函数都要有 `@returns`、`@throws`、`@sideEffects`、`@timeSemantics`（`require-tags`），内容不能是空的（`match-description`）；`check-tag-names` 只认这两个自定义标签。props 字段的 TSDoc 是〔审〕〕
+〔审：原 `eslint-plugin-jsdoc` 强制六段式门禁已于 2026-12-03 停用并移除；前端类型安全由 `tsc --noEmit`、`typescript-eslint strictTypeChecked` 与 OpenAPI 生成类型保障〕
 
 ```ts
 /** 作业进度的轮询间隔，单位毫秒。网页约 1 秒轮询一次（ADR 0001）；worker 每秒最多写一次进度（ADR 0005），轮询再快也拿不到新数据。 */
@@ -221,14 +214,15 @@ export function useJobProgress(jobId: number): UseQueryResult<JobProgress> {
   | 502 | 外部失败 | 依赖的外部东西出错，例如存储根离线、外部工具失败；密码哈希资源繁忙、排队超时（第 6 张，Argon2 并发上限） | problem+json，带诊断 |
   | 500 | 程序缺陷 | 平台自己的 bug，以及任何没被归入前三类的异常 | problem+json，一句话加错误编号，不带内部细节 |
   | 401 | 输入或数据问题 | 没登录、会话过期或已被撤销（第 6 张）；登录时账号或密码错误也用 401，不区分哪一个错 | problem+json，带诊断；同时清掉会话 cookie |
-  | 403 | 输入或数据问题 | 登录了但不允许：角色不够；必须先改密码；写请求的 `Origin` 缺失或不是本站（第 6 张） | problem+json，带诊断 |
-  | 429 | 输入或数据问题 | 同一账号连续输错密码，等待期内又来登录（第 6 张 G2） | problem+json，带诊断；`Retry-After` 头写还要等几秒，向上取整 |
+  | 403 | 输入或数据问题 | 登录了但不允许：角色不够（管理员独占路由）、存储根 ACL 无权限（ADR 0014）、写请求的 `Origin` 缺失或不是本站（不再因 `must_change_password` 拦阻普通业务页面） | problem+json，带诊断 |
+  | 413 | 输入或数据问题 | 请求体或作业参数载荷超过平台上限（例如超过 1 MiB 作业参数上限） | problem+json，带诊断 |
+  | 429 | 输入或数据问题 | 触发频次或并发保护（如账号 G2 改密/登录等待、原文件查看器两路视频转码并发均已占用） | problem+json，带诊断；等待类响应附 `Retry-After` 头 |
   | 404 | （框架） | `/api` 下的路径不存在（已登录时；没登录先得到 401） | 保持框架原格式 `{"detail": …}`；前端显示"请求失败" |
   | 405 | （框架） | `/api` 下路径存在但方法不对（第 6 张 S1），带 `Allow` 头 | 保持框架原格式；前端显示"请求失败" |
   | 405 | （框架） | `/api` 以外的页面路径用了 GET 以外的方法 | 保持框架原格式；前端显示"请求失败" |
 
   - 程序缺陷之外的三类，子类只能用表里本类别的状态码；输入或数据问题的子类在 400、401、403、404、422、429 里选，其他两类不能改。
-  - `/api` 下请求的判定顺序（第 6 张）：写请求先查 `Origin`（403）→ 公开白名单（健康检查、登录）→ 认证（401）→ 必须先改密码（403）→ 角色（403）→ 路由（404、405）。
+  - `/api` 下请求的判定顺序：写请求先查 `Origin`（403）→ 公开白名单（健康检查、登录）→ 认证（401）→ 角色与存储根 ACL（403）→ 路由（404、405）。
   - 每个错误响应都带 `error_id`，就是这次请求的请求编号（响应头 `X-Request-ID`），用来在运行日志里找完整报错。
 - **6.3 补上下文**：在掌握对象身份的那一层补，例如"文件 → 相机 → 编码器 → ffmpeg 退出码"。重新抛出时一律写 `raise … from e`。中间层只补上下文、不打日志；只在三处边界记录和呈现：接口的统一异常处理、作业执行器的最外层、运维命令的入口。〔机：ruff B904〕〔审：三处边界以外，没有"先打日志再重新抛出"〕
 - **6.4 logger**：每个模块写 `logger = logging.getLogger(__name__)`。消息写中文，上下文写成 key=value。作业编号和请求编号由日志配置通过 contextvars 自动带上，不在函数之间手工传递。〔机：ruff T20，禁止 print〕〔审〕
@@ -314,7 +308,7 @@ export function useJobProgress(jobId: number): UseQueryResult<JobProgress> {
 
 ## 10. 前端
 
-前端检查链是 `make check` 的第 7–11 步，全部是〔机〕：OpenAPI 和生成类型的过期检查（改了接口先跑 `make api-types`），TypeScript 严格模式加 `noUncheckedIndexedAccess`，ESLint 的 `strictTypeChecked` 加 react-hooks 和 jsdoc 规则，Prettier，Vitest 加 React Testing Library。v1 不做浏览器端到端测试（03）。TSDoc 见 3.5。
+前端与接口同步检查是 `make check` 的第 6–11 步，全部是〔机〕：第 6 步 OpenAPI 与生成类型过期检查（改了接口先跑 `make api-types`），第 7 步 TypeScript 严格模式（`noUncheckedIndexedAccess`），第 8 步 ESLint（`strictTypeChecked` + `react-hooks`，不再启用 `eslint-plugin-jsdoc`），第 9 步 Prettier，第 10 步 stylelint，第 11 步 Vitest + React Testing Library。v1 不做浏览器端到端测试（03）。TSDoc 见 3.5。
 
 - **10.1** 请求统一经 openapi-fetch 生成的客户端发出，由 TanStack Query 管理。页面和组件里不直接调用 `fetch`。〔机：ESLint `no-restricted-globals` 禁止 `fetch`、`window.fetch`、`globalThis.fetch`，唯一的例外是 `src/api/` 里的客户端工厂〕
 - **10.2** 接口类型只用 openapi-typescript 从 OpenAPI 生成的类型，不手写重复的接口类型。〔机：`make check` 检查生成的类型有没有过期（ADR 0001）〕〔审：没有手写的接口类型〕

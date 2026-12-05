@@ -2,7 +2,9 @@
 
 机器人数据管理平台，面向工作站与 NAS 上的数据管理，通过 Web 界面逐步整合数据集浏览、开源数据下载、机器人登记、格式转换、实时预览和采集录制。
 
-**已支持**：数据集管理、动态存储根热管理与用户级彻底隔离、管理员一键扫描存储根与两阶段动态同步、多版本模型架构准入检测与 NAS 权重仓库（`/models`）、开源下载（方案 A：零依赖 `rdp-dl` 终端工作台 + 平台一键纯 CLI 后台执行与 `.download_receipt.json` 自动溯源）、机器人登记、人工血缘登记、极简通用工具库与实时流式运行（ADR 0012 / ADR 0013，统一纯 CLI 清单接入 `mcap2lerobot` / `agibot2lerobot` / `agibot2026` / `egopro2lerobot` / `rdp-dl`）、R1 Lite 实时预览。采集录制（M6）规划中。
+**已支持**：数据集管理、动态存储根热管理与用户级彻底隔离、管理员一键扫描存储根与两阶段动态同步、多版本模型架构准入检测与 NAS 权重仓库（`/models`）、开源下载（方案 A：零依赖 `rdp-dl` 终端工作台 + 平台一键纯 CLI 后台执行与 `.download_receipt.json` 自动溯源）、机器人登记、人工血缘登记、极简通用工具库与实时流式运行（ADR 0012 / ADR 0013，统一纯 CLI 动态清单接入 `mcap2lerobot` / `agibot2lerobot` / `agibot2026` / `egopro2lerobot` / `rdp-dl` 及 `tool-ensemble` 孤儿分支中的自研工具）、R1 Lite 实时预览。采集录制（M6）规划中。
+
+**分支与部署收口（2026-12-05）**：仓库本地与双远端（`origin` / `personal`）仅保留两条长期分支——唯一平台主线 `main`（由原 `rdp-tools-optimization` 收口更名，数据库迁移头 `0023_platform_v2_foundation`）与独立工具源码孤儿分支 `tool-ensemble`（互不合并）。本机当前单实例部署运行于 `8601` 端口（`~/.local/opt/rdp-8601`）；全新执行 `scripts/setup.sh` 默认安装路径与端口仍为 `~/.local/opt/rdp` 与 `8600`。详见[主分支收口与方案 A 开源下载基线](docs/brief/0023-环境事实更新-主分支收口与方案A开源下载.md)。
 
 **Platform v2 核心能力（2026-12-05 交付）**：
 - **动态存储根热管理与用户级彻底隔离（[ADR 0014](docs/adr/0014-动态存储根与用户级彻底隔离.md)）**：存储根迁入 SQLite（首次空表启动自动从 `config.toml` 导入），宿主机挂载后可在 `/storage-roots` 用 5 项可视化只读探针（5 秒超时、绝不写盘）校验并免重启热登记，支持同 NAS 非嵌套兄弟子目录 `mount_point` 继承、`/storage-roots` 与 `/accounts` 双向按盘/按人配权抽屉及 Web + Worker 双端 `none`/`read`/`read_write` 彻底隔离。
@@ -26,78 +28,124 @@ Python + React，原生运行于 Linux；Python 包、运维命令和服务名�
 
 ## 系统截图与终端示例
 
-本节使用仓库已保存的真实截图，**不是本次重新采集，也不是界面示意图**。正常桌面宽度为 1440 或 1920 像素，长页面单独折叠。图片保持原始内容和比例，页面按宽度缩放，点击图片可查看原图。数量、路径、耗时和状态仅代表各自的采集时刻。
+本节界面截图于 **2026-12-05** 基于当前版本 **`0.1.0 (f800888)`** 在 1440 × 900（2x HiDPI，2880 × 1800）浅色「暖色有机」主题下实机采集（使用隔离只读演练实例挂载真实 `/mnt/datasets` 导航层与动态工具库，不改动线上状态与数据盘）。图片保持原始内容和比例，点击可查看原图；数量、路径与状态仅代表采集时刻。
 
-### R1 Lite 实时预览
+### 平台概览工作台（`/`）
 
-**2026-11-10 真机演练**：头部左目、左右手腕画面，以及关节观测/目标曲线布局。图中是 Lichtblick 查看器，不是带平台“开启预览 / 停止预览”按钮的外层页面；静态截图也不代表所有目标通道都有数据。来源：[M5 第 03 张演练记录](.scratch/m5-live-preview/issues/03-viz-relay.md)，原图 1920 × 1200。
+顶栏提供 `VGX / DATA` 回首页入口与当前账号角色，主体为 9 宫格业务快捷工作台，底部为悬浮珊瑚红胶囊主菜单。
+
+![平台概览工作台：后端健康状态与 9 宫格快捷入口，2026-12-05](docs/manual/images/workbench.png)
+
+### 数据集浏览（`/datasets`）
+
+支持「分栏树表 / 目录大表」双布局切换、按格式/按任务/按场景视图树与 5 维筛选；管理员顶栏可直接点击「一键扫描存储根」打开两阶段批量动态同步抽屉。
+
+![数据集浏览：分栏树表、多维筛选与管理员一键扫描存储根入口，2026-12-05](docs/manual/images/dataset-browser.png)
+
+### 模型与权重（`/models`，Platform v2）
+
+底部主菜单新增 `/models`，集成 `架构与规则`（内置 `LingBot-VLA v2` 与 LeRobot `0.3.x`–`0.6.x+` 共 6 套预置模板）、`数据准入矩阵` 与 `权重仓库` 三大页签。
+
+![模型与权重：架构准入模板、规则版本与全局默认权重目录配置，2026-12-05](docs/manual/images/models-hub.png)
+
+### 开源下载（`rdp-dl` 终端工作台，`/downloads`）
+
+粘贴 Hugging Face / `hf-mirror.com` 链接并选择目标可写存储根与过滤参数，右侧实时生成可直接复制的 `rdp-dl download / inspect / verify` 终端命令，并支持通过平台纯 CLI 工具引擎一键后台运行。
+
+![开源下载：rdp-dl 实时终端命令生成与平台一键后台执行工作台，2026-12-05](docs/manual/images/downloads-workbench.png)
+
+<details open>
+<summary>展开更多界面截图：数据集详情、工具库、存储根热管理、调度与 R1 Lite 真机预览</summary>
+
+### 数据集详情与模型准入卡片
+
+原地展示并可就地编辑导航层人工信息、14 项数据集说明、采集信息、上下游血缘关系，并内嵌「模型架构准入与关联权重」轻量卡片与一键「使用工具处理」入口。
+
+![数据集详情：导航层人工信息、14 项说明、采集信息与转换关系，2026-12-05](docs/manual/images/dataset-detail.png)
+
+### 极简通用工具库（`/tools`，ADR 0012 / ADR 0013）
+
+动态扫描 `<nav_root>/工具/` 下的 `<工具名>/rdp-tool.toml` 与 `_manifests/*.toml`，无需改代码或重启即可渲染多模式选择、分组参数表单与完整 CLI 命令预览。
+
+![极简通用工具库：动态发现的外部 CLI 工具、模式切换与参数表单，2026-12-05](docs/manual/images/tools-library.png)
+
+### 存储根动态热管理（`/storage-roots`，Platform v2）
+
+存储根迁入 SQLite 并按用途（`dataset` / `model_weights` / `mixed`）与成员权限（`none` / `read` / `read_write`）隔离；管理员支持 5 项可视化只读挂载探针、按盘配权与免重启热登记。
+
+![存储根动态热管理：挂载状态、用途许可、5 项探针与按盘配权入口，2026-12-05](docs/manual/images/storage-roots.png)
+
+### 并发与调度（`/scheduling`）
+
+只读展示每类作业并发上限、GPU 名额占用、跨进程导航层写锁与每日定时维护作业（清除过期报错、清除过期日志）。
+
+![并发与调度：并发上限、GPU 名额、导航层写锁与定时维护作业，2026-12-05](docs/manual/images/scheduling.png)
+
+### R1 Lite 实时预览（2026-11-10 真机演练）
+
+头部左目、左右手腕画面，以及关节观测/目标曲线布局。图中是 Lichtblick 查看器，不是带平台“开启预览 / 停止预览”按钮的外层页面；静态截图也不代表所有目标通道都有数据。来源：[M5 第 03 张演练记录](.scratch/m5-live-preview/issues/03-viz-relay.md)，原图 1920 × 1200。
 
 ![R1 Lite 真机实时预览：三路相机与关节曲线，2026-11-10](.scratch/m5-live-preview/assets/03-relay/robot-live.png)
 
-<details>
-<summary>终端示例：当前版本、服务状态与预览组件命令</summary>
+</details>
 
-以下为 **2026-11-11 本机只读检查的实际文本输出**，不是终端截图；未执行安装、迁移、重启、重建索引或机器人连接。非默认安装需替换部署路径或监听地址。
+<details>
+<summary>终端示例：当前版本、服务状态与运维命令（2026-12-05 本机 8601 实测）</summary>
+
+以下为 **2026-12-05 本机活跃 8601 单实例只读检查的实际文本输出**，未执行安装、迁移、重启、重建索引或机器人连接。使用默认 `setup.sh` 安装的实例请将部署路径、服务名与端口分别替换为 `~/.local/opt/rdp`、`rdp-web` / `rdp-worker` 与 `8600`。
 
 ```console
-$ ~/.local/opt/rdp/.venv/bin/rdp --version
-0.1.0 (0680704)
+$ ~/.local/opt/rdp-8601/.venv/bin/rdp --version
+0.1.0 (f800888)
 
-$ systemctl --user is-active rdp-web
+$ systemctl --user is-active rdp-8601-web rdp-8601-worker
+active
 active
 
-$ systemctl --user is-active rdp-worker
-active
-
-$ curl --noproxy '*' -fsS http://127.0.0.1:8600/api/health
+$ curl --noproxy '*' -fsS http://127.0.0.1:8601/api/health
 {"status":"ok"}
+
+$ RDP_CONFIG=~/.config/rdp-8601/config.toml ~/.local/opt/rdp-8601/.venv/bin/rdp status
+平台版本：0.1.0 (f800888)
+配置文件：/home/shawn/.config/rdp-8601/config.toml
+数据库迁移：已最新（0023_platform_v2_foundation，路径：/home/shawn/.local/share/rdp-8601/rdp.sqlite3）
+Web 监听：0.0.0.0:8601（可达，服务正在监听）
+Worker 状态：在线（单实例锁已持有）
+活跃作业数：1
+日志目录：/home/shawn/.local/share/rdp-8601/logs（已存在）
+最近报错：无
 ```
 
-`active` 表示对应 systemd 服务正在运行；`{"status":"ok"}` 只说明 Web 可以响应，不代表 worker 作业、机器人数据流或存储根都正常。worker 是否持续工作还需结合网页心跳、作业进度和日志判断；前台模式不适用上述 systemd 检查。
+`active` 表示对应 systemd 服务正在运行；`{"status":"ok"}` 只说明 Web 可以响应，worker 存活、数据库迁移版本、活跃作业与最近报错可结合无参数 `rdp status` 一次查看。
 
-查看运维命令及新预览组件安装命令的帮助（只显示说明，不执行安装）：
+查看全部运维命令与子命令帮助（只读，不修改任何状态）：
 
 ```bash
-~/.local/opt/rdp/.venv/bin/rdp --help
-~/.local/opt/rdp/.venv/bin/rdp status --help
-~/.local/opt/rdp/.venv/bin/rdp install-lichtblick --help
-~/.local/opt/rdp/.venv/bin/rdp install-viz-relay-wheel --help
+~/.local/opt/rdp-8601/.venv/bin/rdp --help
+~/.local/opt/rdp-8601/.venv/bin/rdp status --help
+~/.local/opt/rdp-8601/.venv/bin/rdp drain --help
+~/.local/opt/rdp-8601/.venv/bin/rdp restore-nav --help
 ```
 
-实际 `rdp --help` 中新增的命令节选：
+当前 `rdp --help` 全部子命令：
 
 ```text
+  {web,worker,migrate,create-admin,reset-password,status,drain,rebuild-index,restore-nav,install-lichtblick,install-viz-relay-wheel}
+    web                 启动 Web 服务（支持 --api-only / --no-stderr）
+    worker              启动后台作业 worker
+    migrate             升级数据库到当前版本
+    create-admin        创建首个管理员
+    reset-password      重置账号密码并撤销旧会话
+    status              只读检查摘要、作业、worker 锁或监听端口
+    drain               通知 worker 完成当前运行中作业后停止领取新作业并退出
+    rebuild-index       停止 worker 后清空并重建数据集索引
+    restore-nav         停止 worker 后从轻量快照恢复导航层
     install-lichtblick  从本地 tar.gz 校验并安装 Lichtblick 网页
     install-viz-relay-wheel
                         从本地 whl 校验并存放机器人预览依赖
 ```
 
-准备组件和首次授权的完整流程见下方“使用示例”。迁移数据库、重建索引和重置密码不是日常只读检查，请先阅读[运维手册](docs/manual/运维手册.md)。
-
-</details>
-
-<details>
-<summary>历史截图：数据集浏览、详情、调度与终端（2026-11-08）</summary>
-
-以下保留 `0.1.0 (80a9b03)` 版本的已有截图，**未重新采集**。前端为窄视口局部截图，不是新的桌面全屏图；终端图片由当时实际命令输出排版生成，并非终端窗口截屏。旧图中的版本、数量和状态不能用于判断当前部署。
-
-**数据集浏览**：按型号、FPS、来源、场景和任务筛选，通过格式、任务或场景目录定位数据集。
-
-![历史数据集浏览：筛选条件与目录](docs/manual/images/dataset-browser.png)
-
-**数据集详情**：结构化字段与部分 14 项说明，数据大小由平台统计。
-
-![历史数据集详情：结构化信息与说明](docs/manual/images/dataset-detail.png)
-
-**后台调度**：作业类型、并发上限与运行数量。
-
-![历史后台调度：并发与运行状态](docs/manual/images/scheduling.png)
-
-**终端输出排版图**：当时的版本、健康检查与运维帮助；最新文本示例见上方折叠区。
-
-![历史终端示例：版本与服务健康检查](docs/manual/images/terminal-health.png)
-
-![历史终端示例：运维命令帮助](docs/manual/images/terminal-cli.png)
+准备组件和首次授权的完整流程见下方“使用示例”。迁移数据库、重建索引、快照恢复和重置密码不是日常只读检查，请先阅读[运维手册](docs/manual/运维手册.md)。
 
 </details>
 
@@ -106,8 +154,9 @@ $ curl --noproxy '*' -fsS http://127.0.0.1:8600/api/health
 <details>
 <summary>展开更新记录：功能、修复与历史变更</summary>
 
-- **[2026-12-05]** **开源下载重构（方案 A：`rdp-dl` 终端优先工作台）与本机分支/8601 单实例收口**：退役约 8,600 行旧版内置 `aria2c`/urllib 下载引擎与旧下载页；独立发布零依赖终端工具 `rdp-dl`（`/mnt/datasets/工具/rdp-dl`，支持 `hf-mirror.com`/官方站断点续传、流式 SHA-256/SHA-1 校验、多子目录与相机过滤及 `.download_receipt.json` 血缘回执）；扩展 `tool_runner` 支持 `requires_input = false`、`default_target_dir` 与 `allow_network = true` 时的 `HF_TOKEN` 安全环境变量注入，打通 `tool_ingest` 与存储根扫描器对 `.download_receipt.json` 的 `开源下载` 自动识别；重做 `/downloads` 为实时终端命令生成器 + 一键纯 CLI 平台执行工作台；修复 `monitoring/mirror.py` 缺失 `User-Agent` 导致的 Cloudflare 403/1010；本机移除本地 `main` 分支与旧 8600 服务，统一以 `rdp-tools-optimization` 部署在 `8601` 端口。
-- **[2026-12-05]** **Platform v2 三项核心能力交付（动态存储根与用户级彻底隔离、一键扫描动态同步、多版本模型架构准入与 NAS 权重仓库）**：新增 8 张永久业务表（本分支薄壳迁移 `0023_platform_v2_foundation`，与 `main` 的 `0024_platform_v2_foundation` 共用 `_platform_v2_ddl.py`）与 5 类后台作业；`/storage-roots` 升级免重启热管理与 5 项只读探针、`/accounts` 与 `/storage-roots` 双向配权抽屉、Web+Worker 双端彻底隔离；`/datasets` 顶栏与 `/consistency` 面板新增管理员「一键扫描存储根」宽审阅抽屉、跨进程 `fcntl.flock` 导航锁、批前轻量导航快照与 `rdp restore-nav`；底部主菜单新增 `/models` 三 Tab 与 `/datasets/$id` 嵌入卡片。ADR `0014`–`0016` 转正，详见 [brief 0021](docs/brief/0021-三项新功能需求与架构协调基线.md) 与 [brief 0022](docs/brief/0022-环境事实更新-Platform-v2三功能交付.md)。
+- **[2026-12-05]** **主分支收口（`main` + `tool-ensemble`）与全套文档/最新实机截图同步**：原 `rdp-tools-optimization` 正式更名为唯一平台主线 `main` 并同步推送至 `origin` 与 `personal` 两个远端，删除旧 8600 专用工作流线及已收尾特性分支；双远端统一仅保留 `main`（平台）与 `tool-ensemble`（非实验自研工具源码孤儿分支）；本机生产部署收口至 `8601` 单实例（`~/.local/opt/rdp-8601`）；新增 [brief 0023](docs/brief/0023-环境事实更新-主分支收口与方案A开源下载.md)，同步更新全部手册、术语、规范与 8 张最新 `0.1.0 (f800888)` 1440×900 暖色有机实机界面截图。
+- **[2026-12-05]** **开源下载重构（方案 A：`rdp-dl` 终端优先工作台）**：退役约 8,600 行旧版内置 `aria2c`/urllib 下载引擎与旧下载页；独立发布零依赖终端工具 `rdp-dl`（`/mnt/datasets/工具/rdp-dl`，支持 `hf-mirror.com`/官方站断点续传、流式 SHA-256/SHA-1 校验、多子目录与相机过滤及 `.download_receipt.json` 血缘回执）；扩展 `tool_runner` 支持 `requires_input = false`、`default_target_dir` 与 `allow_network = true` 时的 `HF_TOKEN` 安全环境变量注入，打通 `tool_ingest` 与存储根扫描器对 `.download_receipt.json` 的 `开源下载` 自动识别；重做 `/downloads` 为实时终端命令生成器 + 一键纯 CLI 平台执行工作台；修复 `monitoring/mirror.py` 缺失 `User-Agent` 导致的 Cloudflare 403/1010。
+- **[2026-12-05]** **Platform v2 三项核心能力交付（动态存储根与用户级彻底隔离、一键扫描动态同步、多版本模型架构准入与 NAS 权重仓库）**：新增 8 张永久业务表（迁移头 `0023_platform_v2_foundation`，基于共享 DDL 模块 `_platform_v2_ddl.py`）与 5 类后台作业；`/storage-roots` 升级免重启热管理与 5 项只读探针、`/accounts` 与 `/storage-roots` 双向配权抽屉、Web+Worker 双端彻底隔离；`/datasets` 顶栏与 `/consistency` 面板新增管理员「一键扫描存储根」宽审阅抽屉、跨进程 `fcntl.flock` 导航锁、批前轻量导航快照与 `rdp restore-nav`；底部主菜单新增 `/models` 三 Tab 与 `/datasets` 详情嵌入卡片。ADR `0014`–`0016` 转正，详见 [brief 0021](docs/brief/0021-三项新功能需求与架构协调基线.md) 与 [brief 0022](docs/brief/0022-环境事实更新-Platform-v2三功能交付.md)。
 - **[2026-12-02]** **共享工具库整理、移除旧版 Pika 样例清单并接入 `egopro2lerobot` 参考清单**：整理 `/mnt/datasets/工具/`（顶层仅保留 4 个正式转换工具与 `_manifests/`，6 个人体重建实验目录迁至 `实验/人体重建/`）；移除旧版 `pika2lerobot`（改用系统终端命令 `pika`）及 `docs/tools/examples/pika2lerobot.toml`，补齐 `docs/tools/examples/egopro2lerobot.toml` 与对应契约测试，同步更新[2026-12-02 环境事实更新](docs/brief/0020-环境事实更新-工具库整理与Pika停用.md)及各手册。
 - **[2026-11-27 – 2026-11-28]** **极简外部工具库接入架构重构与纯 CLI 流式输出（ADR 0012 / ADR 0013）**：废除硬编码指纹准入锁与专用二次清洗对齐/逐帧区间编辑逻辑，建立统一的独立 CLI 工具声明式清单接入规范（支持 `工具/<工具名>/rdp-tool.toml` 与 `工具/_manifests/<工具名>.toml` 动态扫描）；提供按字节增量读取的实时流式日志查看器、可复制终端复现命令行、只记录不阻断的工具版本/Git HEAD/SHA-256 血缘追踪，以及同根 O(1) 改名入库与原地断点续跑支持。同步部署 8601 端口独立多实例用于新特性安全演练。
 - **[2026-11-22]** **M4.7 松灵 Pika 原生托管转换接入**：合并 `t/m4.7-01-pika-integration`，新增 `pika_native` 格式登记、`pika2lerobot` 预检/选集/转换到 LeRobot v3.0（20 维双臂位姿+夹爪、4 路 RGB H.264 + 2 路 uint16 mm 深度、逐集 `hdf5_sha256` 溯源与前缀移动入库）及 `src/rdp/tools/pika_managed/`；管理员按 `src/rdp/tools/pika_managed/README.md` 制作托管副本并完成 `tools/pika2lerobot/` 登记后可用。
@@ -207,7 +256,7 @@ bash scripts/setup.sh
 
 | 功能 | 内容 |
 |---|---|
-| 账号与登录 | 管理员、成员两种角色；账号管理、首次改密提示、会话失效和密码重置；密码长度为 10–128 个字符 |
+| 账号与登录 | 管理员、成员两种角色；账号管理、长效会话（365 天闲置保留）、会话失效、密码重置与 Hugging Face Token 管理；密码长度为 4–128 个字符 |
 | 操作与登录日志 | 管理员查询、筛选日志和设置保留期 |
 | 后台作业 | 提交、排队、进度、日志、取消、重新提交和中断恢复机制 |
 | 调度与资源 | 按作业类型限制并发、分配 GPU、导航层写锁及定时维护作业 |
@@ -219,10 +268,10 @@ bash scripts/setup.sh
 
 ### 页面与交互
 
-- 数据集、作业、下载及管理页面采用 Studio 外观：中性配色、细线卡片、等宽数字与标签，本地打包字体；浅色和深色实时跟随访问设备的系统外观，无手动开关，也不按时钟切换。
-- 首次登录或管理员重置密码后，页面明确提示先设置新密码；完成后恢复菜单并返回原目标页。首个管理员不要求首次改密。
+- 全站采用浅色「暖色有机」外观（暖白画布、细边框大圆角卡片、顶部毛玻璃 `VGX / DATA` 信息条、底部悬浮珊瑚红胶囊主菜单 `.app-menu`、深橙强调色与本地打包字体），浅色和深色实时跟随访问设备的系统外观，无手动开关，也不按时钟切换。
+- 首页（`/`）提供后端健康状态与 9 宫格业务快捷工作台；管理员新建账号或重置密码后不再强制拦截普通业务页面，用户可随时通过菜单「修改密码」更新个人密码。
 - 数据集操作提交后保留当前页面，右下角作业卡片显示状态、进度及详情入口。关闭卡片只隐藏提示，刷新页面也会清除卡片；作业仍可在作业列表查看。
-- 调度页只读展示并发、GPU 占用、导航层写锁及定时作业，帮助定位作业排队和等待原因。
+- 调度页只读展示并发、GPU 占用、跨进程导航层写锁及每日定时维护作业，帮助定位作业排队和等待原因。
 - 操作日志与登录日志的时间筛选可输入 `2026-11-08` 或 `2026-11-08 09:30`；省略的时分秒补零，省略时区时按浏览器本地时间解释，已带时区的输入保留原时区。开始时间包含边界，结束时间不包含边界；查看完整一天可填当天日期到次日日期。
 
 ### 开发路线
@@ -232,11 +281,11 @@ bash scripts/setup.sh
 | M0 | 基础平台 | 基础工单完成；本地备份与恢复尚未开工 |
 | M1 | 数据集索引、浏览、筛选、一致性检查与导航层受控写入 | 已有工单完成 |
 | M1.5 | 就地编辑、统一筛选、多场景、手动排查、分类值管理、大小同步和原文件预览 | 19 张工单完成并合并；一次性回填入口已移除 |
-| M2 | 开源数据下载、入库与网络/资源监控 | 5 张工单完成并合并；真实下载入库待实测 |
-| 界面优化 | 页面布局、样式检查、深色模式与 Studio 视觉重设计 | 8 张工单完成 |
+| M2 → 开源下载方案 A | 零依赖终端 CLI `rdp-dl`、`/downloads` 终端命令生成与一键纯 CLI 后台执行、`.download_receipt.json` 自动溯源与网络/镜像监控 | 已完成重构交付（2026-12-05 退役旧版内置 `aria2c` 重型下载引擎，详见 ADR 0013 与 [brief 0023](docs/brief/0023-环境事实更新-主分支收口与方案A开源下载.md)） |
+| 界面优化 | 页面布局、样式检查、深色模式、Studio 重设计与暖色有机浅色换肤 | 9 张工单全部完成（含 9 宫格工作台与双布局数据集浏览） |
 | M3 | 机器人登记、采集方式/用途词表、采集信息、新建采集任务及人工转换关系 | 6 张工单完成并合并；真实机器人与数据集关联由负责人在页面维护 |
-| 极简工具接口（ADR 0012 / 0013） | 动态扫描 `rdp-tool.toml` / `_manifests/*.toml`、通用参数表单、普通受控子进程实时流式输出、退出码 0 零校验 O(1) 入库与原地续跑 | 已完成；移除旧 M4–M4.7 重型每工具平台代码与硬编码指纹准入锁，独立工具本体留在 `/mnt/datasets/工具/` |
-| Platform v2 | 动态存储根热管理与用户级 ACL 彻底隔离（F3）、管理员一键扫描与两阶段动态同步（F1）、多版本模型架构准入检测与 NAS 权重仓库（F2） | M0–M3 已完成交付（ADR 0014–0016 已转正，本分支迁移 `0023_platform_v2_foundation`，详见 [brief 0022](docs/brief/0022-环境事实更新-Platform-v2三功能交付.md)） |
+| 极简工具接口（ADR 0012 / 0013） | 动态扫描 `rdp-tool.toml` / `_manifests/*.toml`、通用多模式参数表单、普通受控子进程实时流式输出、退出码 0 零校验整包 O(1) 入库与原地续跑 | 已完成并收口为主线 `main`；移除旧 M4–M4.7 重型每工具平台代码与硬编码指纹准入锁，独立工具本体留在 `/mnt/datasets/工具/`（自研工具源码归档于 `tool-ensemble` 孤儿分支） |
+| Platform v2 | 动态存储根热管理与用户级 ACL 彻底隔离（F3）、管理员一键扫描与两阶段动态同步（F1）、多版本模型架构准入检测与 NAS 权重仓库（F2） | M0–M3 已完成交付（ADR 0014–0016 已转正，迁移头 `0023_platform_v2_foundation`，详见 [brief 0022](docs/brief/0022-环境事实更新-Platform-v2三功能交付.md)） |
 | M5 | 机器人连接与实时预览 | 第 01–04、06、08–12 张完成并合并；R1 Lite 真机和按钮启停已有演练，手册已补；第 12 张数据流尚未真机实测，AutoLife 接入待补 |
 | M6 | 采集录制 | 规划中 |
 
@@ -259,9 +308,9 @@ bash scripts/setup.sh
 
 **目标：通过网页浏览、检查和受控维护现有数据集。当前状态：已有工单完成。**
 
-- 扫描导航层并建立可重建索引：worker 启动时全量扫描，写导航层后刷新相关数据集；其余时候手动“排查”或“重新检查”，不再每 10 分钟扫描。大小统计仍在每天本地时间 03:00、相关写入后或手动触发。
+- 扫描导航层并建立可重建索引：worker 启动时全量扫描，写导航层后刷新相关数据集；其余时候手动“排查”或“重新检查”，不再每 10 分钟扫描。大小统计已优化为入库或有效变动后增量触发及按需手动提交，不再夜间 03:00 全量遍历 NAS。
 - 提供按任务、按格式浏览及按场景分组；型号、FPS、数据来源、场景、任务五个筛选全部来自规范副本 `数据集信息.json` 的顶层字段，不解析 14 项说明文字。
-- 展示数据集信息、链接状态、统计大小和一致性检查结果；支持三种页面布局切换。详情页的原文查看入口及编辑方式已由 M1.5 更新。
+- 展示数据集信息、链接状态、统计大小和一致性检查结果；支持「分栏树表」与「目录大表」两种布局切换。详情页的原文查看入口及编辑方式已由 M1.5 更新。
 - 提供索引重建、建链、新增数据集、本地盘之间改指向和数据来源标注。
 - **交付顺序**：先交付扫描、索引、接口与浏览等只读能力，再交付受控写导航层的能力；NAS 相关写入和批量迁移等待相应规则及环境事实确定。
 
@@ -272,7 +321,7 @@ bash scripts/setup.sh
 - **14 项就地编辑**：详情页顶部展示 14 项信息，点“编辑”后，标题、可编辑项和子任务记事本直接变成输入框；点“预览改动”、核对差异后由管理员确认写入。就地编辑只修改 `数据集信息.json`，不再提供独立编辑器和数据块字段分节，也不提供用户撤回。
 - **统一筛选与原文件比对**：数据来源在第 3 项选择，型号在第 5 项填写，场景和任务在第 6 项多选，正整数 FPS 在第 8 项填写。结构化值用于筛选，与说明文字分别保存。原始 `meta/info.json` 的型号/FPS 用于一致性比对，不决定筛选结果；差异只提示，不修改原始文件。一次性回填功能已移除，后续通过详情编辑维护这些字段。
 - **场景和任务管理**：两者均可多选或直接输入自定义值，多场景数据集在各场景分组下出现。“管理场景/任务”可预览并从所有使用它的数据集中移除某个值；内置词表项不会隐藏，自定义值无人使用后从候选中消失。
-- **新建时填写信息**：“新增数据集”表单提供可选的 14 项信息，第 4 项自动计算、不可填写，其余项可留空并以后补充；下载入库表单保持原流程。
+- **新建时填写信息**：“新增数据集”表单提供可选的 14 项信息，第 4 项自动计算、不可填写，其余项可留空并以后补充。
 - **自动统计与同步大小**：第 4 项显示平台统计值，未统计显示“未统计”，仍不可手填。完整统计后自动将大小、口径和日期同步到导航层第 4 项；字节数相同不写，离线或统计不完整时保留旧文字。LeRobot 只计 `data` 下的 Parquet、`videos` 下的 MP4 和 `meta` 文件，忽略隐藏目录；其他格式按全部大小统计。有数据块时不计块外文件，无数据块时按整个目标统计。页面按 1000 进制显示；第 4 项不到 1 TB 只写 GB，达到 1 TB 才写 GB/TB。详细口径见[使用手册](docs/manual/使用手册.md)。
 - **子任务记事本**：以多行纯文本保存到 `数据集信息.json` 的 `subtask_notes`；已修复长文本保存失败，作业参数整体上限为 1 MiB，超过会明确提示。旧 `子任务.json` 原样保留，页面不再提供它的查看和编辑入口。记事本不参与搜索，不影响任务筛选。
 - 只读浏览原文件，支持 JSON、文本、视频和 Parquet 预览；浏览器无法播放 AV1 时可转码预览。
@@ -281,19 +330,17 @@ bash scripts/setup.sh
 
 详细范围和边界见 [M1.5 决定记录](.scratch/m1.5-edit-view-classify/decisions.md)及[工单](.scratch/m1.5-edit-view-classify/issues/)。
 
-#### M2：开源下载与网络/资源监控
+#### M2 → 开源下载方案 A（`rdp-dl` 终端工作台与网络/资源监控）
 
-**目标：从下载前检查到下载后入库，形成可恢复、可观察的开源数据获取流程。当前状态：工单完成并合并，真实环境下载与入库待实测。**
+**目标：以“终端优先、平台轻调度”实现稳定、可断点续传且自动溯源的开源数据集与模型权重获取。当前状态：2026-12-05 已退役旧版内置 `aria2c`/urllib 引擎，全面切换至 `rdp-dl` 方案 A。**
 
-- 经 hf-mirror 获取开源数据集及模型权重，下载前获取文件清单、固定版本并检查存储容量。
-- 下载表单“高级参数”可设置空间估算百分比和偏置；按待下载量计算，默认 100% + 1 GiB。预览与开始下载时分别检查，可用空间不足则不开始下载；具体公式见下方[空间预检参数](#空间预检参数下载)。
-- 按现有需求使用 aria2 下载、curl 兜底，支持断点续传、重试、进度与取消，并核验下载文件。
-- 展示代理/VPN 状态、网络速度和工作站资源占用，帮助判断下载路径与性能瓶颈。
-- 在“网络与资源”页点“立即检查”请求镜像探测；worker 写回新结果后，页面显示“检查完成”、检查时间和镜像状态。“检查完成”不等于镜像一定可用，仍需看具体结论。
-- 将下载接入 worker 作业体系，数据集产物按检查和入库规则登记到导航层。
-- **已知限制**：镜像限流没有自适应降速；重定向检查存在时间窗；大型数据重新提交时可能重新计算已下载文件的哈希。真实下载和入库仍需在目标网络环境演练。详见 [M2 遗留事项](.scratch/m2-downloads/followups.md)。
+- **独立零依赖 CLI（`rdp-dl`）**：仅用 Python 3 标准库实现，支持 `hf-mirror.com` 与官方站并发断点续传、流式 SHA-256 / Git SHA-1 校验、多子目录与 `--strip-subdir` 剥离、按相机/视频/Glob 过滤、NFSv3 写入重试安全与显式代理控制（`--proxy none|auto|<url>`）。
+- **终端优先工作台（`/downloads`）**：粘贴 Hugging Face / `hf-mirror.com` 链接（含 `/tree/<rev>/<subdir>` 自动拆解）并选择有写权限的存储根与过滤参数，右侧实时生成可直接复制的 `rdp-dl download`（支持一键套用 `systemd-run --user` 防断连）、`rdp-dl inspect`（只读探测）和 `rdp-dl verify --hash`（离线复算）三条终端命令。
+- **平台一键纯 CLI 后台执行**：当 `<nav_root>/工具/_manifests/rdp-dl.toml` 就绪时，`/downloads` 可直接由 ADR 0013 统一工具引擎拉起同一 `rdp-dl` CLI，在作业详情页实时流式输出 stdout/stderr；管理员在 `/accounts` 配置的 Hugging Face Token 仅通过子进程环境变量 `HF_TOKEN` 安全注入，绝不写入命令预览或日志。
+- **`.download_receipt.json` 自动溯源与入库**：`rdp-dl download` 校验通过后自动写出 `.download_receipt.json`；无论通过平台后台自动入库还是终端直下后点击「一键扫描存储根」，平台均自动识别该回执、将来源设为「开源下载」并在 `来源.json` 记下仓库、commit 与下载工具版本；模型权重下载后可直接前往 `/models` 权重仓库扫描入账。
+- **网络与资源监控（`/monitoring`）**：展示代理/VPN 状态、磁盘容量、GPU 占用与镜像连通性探测（已补齐 `User-Agent` 修复 Cloudflare 403/1010）；点“立即检查”由 worker 探测并写回结果与时间。
 
-调研依据见 [hf-mirror 下载机制](docs/research/hf-mirror下载机制.md)。
+架构演变见 [ADR 0013（2026-12-05 演进）](docs/adr/0013-极简工具接口与纯CLI流式接入.md) 与 [brief 0023](docs/brief/0023-环境事实更新-主分支收口与方案A开源下载.md)；早期调研归档见 [hf-mirror 下载机制](docs/research/hf-mirror下载机制.md)。
 
 #### M3：机器人与采集任务登记
 
@@ -314,7 +361,7 @@ bash scripts/setup.sh
 
 - **RobotProfile**：按型号维护 `profiles/` 下的 TOML，描述关节来源、顺序、单位、相机编码、ROS 加入方式与就绪条件。已登记 R1 Lite 和 AutoLife 的事实配置；有配置不等于该型号已接入，AutoLife 尚待现场补测。
 - **检查连接**：在机器人页提交后台作业，逐层检查网络、平台公钥登录和 Profile 就绪条件；前层失败即停止，没有 Profile 时跳过就绪检查并提示警告。平台不保存机器人密码，私钥只在状态目录，网页只显示公钥；第一次授权由负责人手动完成，不自动添加公钥。第 4 层“数据流”在开启预览时做：探测各路源话题 5 秒，对照 Profile 标称频率（第 12 张，尚未真机实测）。
-- **实时查看**：工作站自托管 Lichtblick 1.30.0，安装时应用平台补丁，目录版本为 `1.30.0-rdp1`，按 Profile 生成布局；默认 R1 Lite 头部左目、左右手腕三路画面及关节观测/目标曲线，头部右目不进默认布局。预览按 `window.isSecureContext` 限制来源，本阶段只支持工作站本机通过 `http://localhost:8600` 使用，不提供远程 HTTP 预览或 HTTPS 部署方案。
+- **实时查看**：工作站自托管 Lichtblick 1.30.0，安装时应用平台补丁，目录版本为 `1.30.0-rdp1`，按 Profile 生成布局；默认 R1 Lite 头部左目、左右手腕三路画面及关节观测/目标曲线，头部右目不进默认布局。预览按 `window.isSecureContext` 限制来源，本阶段只支持工作站本机通过 `http://localhost:<端口>`（默认 `8600`，本机当前 `8601`）使用，不提供远程 HTTP 预览或 HTTPS 部署方案。
 - **数据流检查**：仅“开启预览”在启动后执行，独立“检查连接”仍为前三层。探测先预热 2 秒再计数 5 秒，不开 WebSocket 端口、不解码或转发；测的是源话题频率，不是预览转发频率。相机/观测有数据且达到标称 50% 为通过，有数据但低于 50% 为警告，0 条为失败；标称未知时有数据即通过。目标 0 条只提示，不因静默判失败。探测本身出错降为警告；某路无数据导致作业失败时，转发程序仍保持运行，不需要时必须点“停止预览”。第 12 张尚未做真机实测，计数精度和高负载表现待验证。
 - **手动启停**：“开启预览”通过 SSH 检查并上传、安装转发程序到机器人普通用户目录 `~/rdp_viz/`，随后启动；“停止预览”先断开页面查看器，再停止对应进程。打开页面不会自动启动；离开页面不等于停止程序，正式采集前必须手动停止预览。运行中的旧包不会热更新，需停止后重新开启。
 - **只读转发**：`viz_relay` 只订阅和转发，不向 ROS 发布消息、调服务或改参数；不使用 sudo、不改厂商配置和原 DDS XML。只有有人订阅某通道才读取它；头部 H.264 只换封装并修正查看器兼容标志、不重编码，腕部 JPEG 当前原样转发、未降采样，关节转发上限为 50 Hz。
@@ -356,14 +403,16 @@ bash scripts/setup.sh
 
 ### 已安装的服务
 
-默认安装会启动 Web 和 worker 两个 systemd 用户服务：
+默认安装（`scripts/setup.sh`）会启动 Web 和 worker 两个 systemd 用户服务（监听默认 `8600` 端口）：
 
 ```bash
 systemctl --user status rdp-web rdp-worker
 curl http://127.0.0.1:8600/api/health
 ```
 
-Web 健康接口正常时返回 `{"status":"ok"}`，只表示 Web 可以响应；worker 状态另见服务状态和网页心跳提示。使用安装时创建的管理员账号登录安装脚本打印的访问地址。
+> **本机当前生产部署说明**：本工作站已将运行实例收口至单实例 `8601` 端口，部署目录为 `~/.local/opt/rdp-8601`，配置在 `~/.config/rdp-8601/config.toml`，服务名为 `rdp-8601-web` / `rdp-8601-worker`（旧 `8600` 服务已停用）。本机日常运维请将下文命令中的路径、服务名与端口替换为 `8601` 实例对应值，或配合 `RDP_CONFIG=~/.config/rdp-8601/config.toml`。
+
+Web 健康接口正常时返回 `{"status":"ok"}`，只表示 Web 可以响应；完整运行摘要可用无参数 `rdp status` 查看。使用安装时创建的管理员账号登录安装脚本打印的访问地址。
 
 ```bash
 # 停止服务
@@ -373,7 +422,7 @@ systemctl --user stop rdp-web rdp-worker
 systemctl --user start rdp-worker rdp-web
 ```
 
-### 前台运行
+### 前台运行与本地热更新联调
 
 首次安装时，可以选择前台模式：
 
@@ -386,14 +435,14 @@ bash scripts/setup.sh --no-systemd
 对于已经安装、且确认两个服务均已停止的部署，也可以在两个终端分别运行：
 
 ```bash
-# 终端一：Web
+# 终端一：Web（纯 API 联调可加 --api-only）
 ~/.local/opt/rdp/.venv/bin/rdp web
 
 # 终端二：worker
 ~/.local/opt/rdp/.venv/bin/rdp worker
 ```
 
-采用非默认配置时，两个终端都应设置相同的 `RDP_CONFIG`，指向对应配置文件。
+开发环境下可直接运行 `make dev` 在单终端拉起纯 API Web、worker 与 Vite HMR 热更新。采用非默认配置时，各终端均应设置相同的 `RDP_CONFIG`。
 
 ### 升级
 
@@ -401,17 +450,19 @@ bash scripts/setup.sh --no-systemd
 
 ```bash
 git pull --ff-only
-bash scripts/upgrade.sh
+bash scripts/upgrade.sh --drain
+# 本机 8601 实例升级：
+# bash scripts/upgrade.sh --deploy-dir ~/.local/opt/rdp-8601 --commit main --drain
 ```
 
-升级脚本默认部署本地 `main`，也可用 `--commit <提交或Tag>` 指定版本。源码更新不会自动改变正在运行的部署。升级前需处理完运行中或正在取消的作业；升级失败时保留现场和数据库迁移备份，按脚本输出及运维手册排查。
+升级脚本默认部署本地 `main`，也可用 `--commit <提交或Tag>` 指定版本；加 `--drain` 会先通知 worker 完成当前运行中作业后再停服升级。源码更新不会自动改变正在运行的部署。升级失败时保留现场和数据库迁移备份，按脚本输出及运维手册排查。
 
 </details>
 
 ## 使用示例
 
 <details>
-<summary>展开操作指南：数据集、机器人预览与下载空间参数</summary>
+<summary>展开操作指南：数据集、开源下载与工具运行、机器人预览</summary>
 
 ### 浏览数据集并查看作业
 
@@ -445,33 +496,29 @@ bash scripts/upgrade.sh
 
 ### 检查机器人连接并开启实时预览
 
-**先准备工作站侧的离线组件**：使用本次部署代码锁定的 Lichtblick 1.30.0 `lichtblick-web.tar.gz` 和 Foxglove SDK 0.30.3 aarch64 wheel。下面两条命令读取本地包、核对摘要后写入平台状态目录，不下载软件，也不会连接机器人；路径需换成已取得的真实文件路径。
+**先准备工作站侧的离线组件**：准备与机器人运行时兼容的 Lichtblick 1.30.0 `lichtblick-web.tar.gz` 和 Foxglove SDK aarch64 wheel（如 `0.30.3`）。下面两条命令检查包结构并将离线组件写入平台状态目录（按 ADR 0012 不再设硬编码 SHA-256 准入锁，安装时自动记录实际摘要到日志），不联网下载软件，也不会连接机器人；路径需换成已取得的真实文件路径。
 
 ```bash
 ~/.local/opt/rdp/.venv/bin/rdp install-lichtblick /本地路径/lichtblick-web.tar.gz
 ~/.local/opt/rdp/.venv/bin/rdp install-viz-relay-wheel /本地路径/foxglove_sdk-0.30.3-cp310-abi3-manylinux_2_28_aarch64.whl
 ```
 
-Lichtblick 仍使用官方 1.30.0 原始包，安装器校验后自动应用 H.264 等待补丁并写入 `lichtblick/1.30.0-rdp1/`；已有未打补丁的 1.30.0 实例需要重新运行安装命令，单纯升级源码不够。浏览器需启用硬件加速。版本与摘要分别锁定在 `src/rdp/infra/lichtblick.py`、`src/rdp/infra/viz_relay.py`，不能随意用其他版本替换；非默认配置需使用与 Web、worker 一致的 `RDP_CONFIG`。普通平台安装或源码推送不会自动完成这两项准备。
+Lichtblick 仍使用官方 1.30.0 原始包，安装器校验包结构后自动应用 H.264 等待补丁并写入 `lichtblick/1.30.0-rdp1/`；已有未打补丁的 1.30.0 实例需要重新运行安装命令，单纯升级源码不够。浏览器需启用硬件加速；非默认配置需使用与 Web、worker 一致的 `RDP_CONFIG`（本机 8601 实例为 `~/.config/rdp-8601/config.toml`）。普通平台安装或源码推送不会自动完成这两项准备。
 
 1. 在“机器人”核对型号、地址、SSH 用户和端口。首次点“检查连接”时 worker 会生成平台密钥；若登录未授权，在“平台公钥”弹窗复制命令，由负责人在工作站终端手动执行，**不要把密码或私钥写入仓库**。
 2. 再点“检查连接”，在作业详情确认网络、登录、就绪检查结果；遇到就绪警告先按诊断核对，不把“SSH 能登录”等同于相机和关节数据都正常。
-3. 在工作站本机用 `http://localhost:8600` 登录，打开该机器人的“实时预览”，手动点“开启预览”。此操作会在机器人 `~/rdp_viz/` 安装必要文件并启动程序，操作前应确认机器人可供预览。
+3. 在工作站本机用 `http://localhost:<端口>`（默认 `8600`，本机当前 `8601`）登录，打开该机器人的“实时预览”，手动点“开启预览”。此操作会在机器人 `~/rdp_viz/` 安装必要文件并启动程序，操作前应确认机器人可供预览。
 4. 开启作业在启动程序后检查数据流，成功或带警告成功后页面连接机器人并显示查看器；若程序已经在运行，可点“连接”只重连查看器。默认看三路相机及关节曲线；型号未知的单位以页面提示为准。
 5. 使用结束或正式采集前点“停止预览”，等待停止作业成功。关闭标签页不会代替停止操作；失败时查看作业诊断，不要直接终止其他机器人进程。
 
 本阶段不支持控制机器人或开始录制。“检查连接”只做前三层；数据流第 4 层在“开启预览”里执行。数据流失败不自动停止转发程序，按日志诊断处理或手动停止；频率通过也不等于解码、画面和曲线都正常，仍需在查看器确认。详见[使用手册](docs/manual/使用手册.md)第 11 章及[运维手册](docs/manual/运维手册.md)8.3、11.10。
 
-### 空间预检参数（下载）
+### 开源下载（`rdp-dl`）与外部工具运行
 
-下载表单在“高级参数”中提供“百分比（%）”“偏置（GiB）”，按待下载字节量（扣除已完成部分）估算所需空间，默认 `100% + 1 GiB`，在下载预览和开始下载时各检查一次：
-
-```text
-所需字节 = ceil(待下载字节 × 百分比 / 100) + ceil(偏置 GiB × 1024³)
-可用字节 < 所需字节：检查失败（download.insufficient_space），不开始下载
-```
-
-百分比允许 **0–1000 的整数**，偏置允许 **0–1024 GiB**（可填小数）；这里的 GiB 是 1024³ 字节，与数据集页面的十进制 GB 不同。参数只是容量估算，不会实际锁定预留空间。
+1. **开源下载（`/downloads`）**：粘贴 Hugging Face / `hf-mirror.com` 仓库标识或链接，选择有写权限的目标存储根、分类目录及可选的子目录/相机过滤参数：
+   - **终端直接运行（推荐大仓库）**：复制右侧生成的 `rdp-dl download ...`（可一键切换 `systemd-run --user` 后台运行）、`rdp-dl inspect ...` 或 `rdp-dl verify ... --hash` 命令在服务器终端执行；下载完成后在 `/datasets` 点「一键扫描存储根」即可由 `.download_receipt.json` 自动识别为「开源下载」，或下载权重后前往 `/models` 权重仓库扫描入账。
+   - **平台一键后台执行**：确认 `<nav_root>/工具/_manifests/rdp-dl.toml` 就绪后，直接点「在平台后台下载」或「平台在线预检（inspect）」在作业详情页实时查看流式日志；受限仓库由管理员在 `/accounts` 配置 Hugging Face Token，通过子进程 `HF_TOKEN` 环境变量注入且绝不入日志。
+2. **外部转换/清洗工具（`/tools`）**：工具清单放在 `<nav_root>/工具/<工具名>/rdp-tool.toml` 或 `<nav_root>/工具/_manifests/<工具名>.toml`（参考样例见 [docs/tools/examples/](docs/tools/examples/)）。在网页选择工具、切换模式、调整参数并核对底部 CLI 预览后提交，在 `/jobs/<id>` 约每 500 ms 实时流式查看 stdout/stderr；退出码为 0 时按模式整包 O(1) 改名入库或保留在暂存区供原地续跑/改名入库/清理。
 
 ### 查看存储与诊断
 
@@ -500,11 +547,11 @@ Lichtblick 仍使用官方 1.30.0 原始包，安装器校验后自动应用 H.2
 | 作业执行与存储写入边界 | [ADR：独立 worker](docs/adr/0005-作业由独立worker执行且是导航层唯一写者.md) |
 | 数据集事实与索引 | [ADR：导航层](docs/adr/0006-导航层是数据集的唯一事实来源.md) |
 | 极简工具库与纯 CLI 接入 | [ADR 0012：移除硬编码指纹锁](docs/adr/0012-去掉工具与离线包的硬编码指纹准入锁.md) · [ADR 0013：极简工具接口](docs/adr/0013-极简工具接口与纯CLI流式接入.md) |
-| Platform v2 需求与交付基线 | [需求与协调基线（0021）](docs/brief/0021-三项新功能需求与架构协调基线.md) · [三功能交付基线（0022）](docs/brief/0022-环境事实更新-Platform-v2三功能交付.md) |
+| Platform v2 需求与交付基线 | [需求与协调基线（0021）](docs/brief/0021-三项新功能需求与架构协调基线.md) · [三功能交付基线（0022）](docs/brief/0022-环境事实更新-Platform-v2三功能交付.md) · [主分支收口与方案 A 下载（0023）](docs/brief/0023-环境事实更新-主分支收口与方案A开源下载.md) |
 | Platform v2 架构决策 | [ADR 0014：动态存储根与隔离](docs/adr/0014-动态存储根与用户级彻底隔离.md) · [ADR 0015：一键扫描动态同步](docs/adr/0015-存储根一键扫描与批量动态同步.md) · [ADR 0016：模型架构准入与权重库](docs/adr/0016-多版本模型架构准入检测与权重仓库.md) |
 | 调研材料及其参考来源 | [调研目录](docs/research/) |
 | 术语解释 | [术语表](GLOSSARY.md) |
-| 接口文档 | 待补充 |
+| 接口文档 | [OpenAPI 导出](src/web/src/api/openapi.json)（随代码自动生成，不手写） |
 | 全部文档分类 | [文档地图](docs/README.md) |
 
 </details>
@@ -558,7 +605,7 @@ make check-changed WEB_CHANGED="src/time.ts src/audit/Pages.tsx"
 make check
 ```
 
-`make check` 包括安装脚本语法、Python 格式与静态检查、类型与依赖边界、函数契约、Python 测试、OpenAPI 类型同步、前端类型与格式检查、CSS 样式检查及前端测试。
+`make check` 包括安装/升级脚本语法检查及 11 步前后端检查：Python 格式与静态检查（ruff）、类型检查（basedpyright）、依赖边界（import-linter）、并行 pytest、OpenAPI 类型过期检查、前端 TypeScript 严格检查、ESLint、Prettier、stylelint 及 Vitest 测试。本地开发还可用 `make dev` 单终端启动纯 API Web、worker 与 Vite HMR。
 
 Git 提交钩子可通过以下命令启用：
 
@@ -575,16 +622,18 @@ git config core.hooksPath .githooks
 ### 项目结构
 
 ```text
-src/rdp/          Python 后端：接口、账号、日志、作业、基础设施与运维入口
-src/web/          React + TypeScript 前端
+src/rdp/          Python 后端：接口、账号、日志、存储隔离、模型仓库、作业、基础设施与运维入口
+src/web/          React + TypeScript 前端（含 /models、/storage-roots、/downloads、/tools 等）
 tests/            按功能模块组织的 Python 测试及假导航层（见 tests/README.md）；前端测试随前端源码存放
-scripts/          契约检查、安装升级和 systemd 服务模板
+scripts/          安装、升级、一键部署和 systemd 服务模板
 profiles/         按机器人型号维护的 RobotProfile 事实配置
 src/rdp/robot_side/viz_relay/  部署到机器人侧的只读预览转发程序
-docs/             需求、架构决策、调研、手册、规范及协作说明
+docs/             需求（brief）、架构决策（adr）、工具样例清单（tools/examples）、调研、手册、规范及协作说明
 .scratch/         随版本管理的规划、阶段计划、工单及评审记录
 GLOSSARY.md       统一术语
 ```
+
+独立自研数据转换/清洗/重打包/L4 管线工具源码另存放于同仓库的独立孤儿分支 `tool-ensemble`（与 `main` 互不合并，运行期通过 `<nav_root>/工具/` 动态清单解耦接入）。
 
 查看已实现范围可从 [M1 数据集计划](.scratch/m1-datasets/spec.md)、[M1.5 决定记录](.scratch/m1.5-edit-view-classify/decisions.md)、[M2 下载计划](.scratch/m2-downloads/spec.md)、[M3 决定记录](.scratch/m3-robots-collection/decisions.md)、[M5 地图](.scratch/m5-live-preview/map.md)和 [Platform v2 规格](.scratch/platform-v2/spec.md)开始；具体任务和进度以对应工单的 `Status:` 为准。
 

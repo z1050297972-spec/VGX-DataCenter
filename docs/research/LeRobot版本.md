@@ -1,5 +1,7 @@
 # LeRobot 版本：数据集格式 v2.1 vs v3.0，配套 lerobot 库版本
 
+> **2026-12-05 状态说明**：本文保留为 2026-10-21 的版本与格式调研归档。2026-12-05 Platform v2（[ADR 0016](../adr/0016-多版本模型架构准入检测与权重仓库.md)）已交付零 `lerobot` 依赖的多版本只读准入检测内核 `rdp.jobs._lerobot_inspect`，统一覆盖 LeRobot `0.3.x`（`v2.0`）、`0.4.x`（`v2.1`）、`0.5.x`（`v3.0`）及 `0.6.x+`；各转换/清洗工具独立运行于 `<nav_root>/工具/`（详见 [ADR 0013](../adr/0013-极简工具接口与纯CLI流式接入.md) 与 `tool-ensemble` 孤儿分支）。
+
 - 对应决策票：`.scratch/platform-v1/issues/07-lerobot-version.md`
 - 调研日期：2026-10-21
 - 一手来源：huggingface/lerobot 官方仓库（源码、文档、发布说明）、PyPI，以及各训练框架的官方仓库。lerobot 源码引用固定在 tag `v0.6.1`，第三方仓库固定在调研当天的 commit。
