@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# rdp-dl 启动器：零三方依赖，优先使用本机 Python 3，不写入字节码，不依赖任何特定虚拟环境。
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONUNBUFFERED=1
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+
+PYTHON_BIN="${RDP_DL_PYTHON:-$(command -v python3 || echo /usr/bin/python3)}"
+exec "${PYTHON_BIN}" -B -m rdp_dl "$@"
