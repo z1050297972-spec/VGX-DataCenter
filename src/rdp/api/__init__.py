@@ -41,6 +41,7 @@ from rdp.api.jobs import worker_router
 from rdp.api.lichtblick import router as lichtblick_router
 from rdp.api.lichtblick import with_lichtblick_cache_control
 from rdp.api.lineage import router as lineage_router
+from rdp.api.models import router as models_router
 from rdp.api.monitoring import ResourceSampler
 from rdp.api.monitoring import router as monitoring_router
 from rdp.api.navigation import router as navigation_router
@@ -48,6 +49,7 @@ from rdp.api.navigation_writes import router as navigation_writes_router
 from rdp.api.preview import router as preview_router
 from rdp.api.robot_profiles import router as robot_profiles_router
 from rdp.api.storage import router as storage_router
+from rdp.api.storage_sync import router as storage_sync_router
 from rdp.api.tools import router as tools_router
 from rdp.api.version import configure_version
 from rdp.infra.db.records import ErrorRecord
@@ -282,6 +284,8 @@ def create_app(
     app.include_router(navigation_writes_router)
     app.include_router(file_viewer_router)
     app.include_router(storage_router)
+    app.include_router(storage_sync_router)
+    app.include_router(models_router)
     app.include_router(worker_router)
     # M1-07：导航层恢复失败标记；读全员、确认仅管理员，只碰数据库和状态目录。
     app.include_router(navigation_router)

@@ -40,6 +40,7 @@ from rdp.api.scheduling_schemas import (
     SchedulingResponse,
     TypeUsageResponse,
 )
+from rdp.infra.db.connection import session_scope
 from rdp.infra.db.validation import invalid_field
 from rdp.infra.diagnostics import (
     DefectError,
@@ -50,6 +51,7 @@ from rdp.infra.diagnostics import (
 )
 from rdp.infra.ids import MAX_SQLITE_INTEGER
 from rdp.infra.state import StatePaths
+from rdp.jobs import _acl
 from rdp.jobs.downloads.adjustments import SqlAdjustmentChannel
 from rdp.jobs.downloads.cleanup import DeleteParameters
 from rdp.jobs.downloads.job import DownloadAdjustment, DownloadParameters, DownloadStatus
@@ -63,6 +65,7 @@ from rdp.jobs.downloads.staging import (
 from rdp.jobs.errors import JobInputError
 from rdp.jobs.example import CountParameters
 from rdp.jobs.logs import LogChunk, LogTail, read_log_chunk, read_log_tail, safe_log_path
+from rdp.jobs.models import JobRow
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.policy import JOB_LOG_TAIL_MAX_BYTES
 from rdp.jobs.registry import JobRegistry
@@ -72,6 +75,8 @@ from rdp.jobs.service import JobRequest, JobService
 from rdp.jobs.tool_runner.parameters import TOOL_STREAM_JOB_TYPES
 from rdp.jobs.types import JobQuery, JobRecord, JobState
 from rdp.jobs.worker import heartbeat_online
+from rdp.storage_access.acl import is_acl_enforced_for_member, readable_root_names
+from rdp.storage_access.provider import StorageRootProvider
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 worker_router = APIRouter(prefix="/api/worker", tags=["worker"])
@@ -451,7 +456,17 @@ def get_download_staging(request: Request, context: JobContext, job_id: str) -> 
     ):
         problem = invalid_field("job_id", "已成功完成的暂存扫描")
         raise problem
-    return read_staging_snapshot(request.app.state.database_engine, identifier)
+    snapshot = read_staging_snapshot(request.app.state.database_engine, identifier)
+    who = identity(context.account).account
+    with session_scope(request.app.state.database_engine, read_only=True) as session:
+        if is_acl_enforced_for_member(session, account_id=who.account_id, role=who.role.value):
+            allowed = readable_root_names(session, account_id=who.account_id, role=who.role.value)
+            snapshot = snapshot.model_copy(
+                update={
+                    "items": tuple(item for item in snapshot.items if item.storage_root in allowed)
+                }
+            )
+    return snapshot
 
 
 @router.get(
@@ -478,10 +493,18 @@ def list_download_staging_live(request: Request, context: JobContext) -> Staging
     Time Semantics:
         同步返回当前目录快照。
     """
+    engine = request.app.state.database_engine
     inspector = getattr(request.app.state, "storage_inspector", None)
-    roots = () if inspector is None else inspector.roots
+    fallback_roots = () if inspector is None else inspector.roots
+    # 动态从数据库读取当前存储根，表为空时回退启动快照；成员仅扫描并展示可读根下的暂存项。
+    roots = StorageRootProvider(engine, fallback_roots=fallback_roots).to_config_roots()
+    who = identity(context.account).account
+    with session_scope(engine, read_only=True) as session:
+        if is_acl_enforced_for_member(session, account_id=who.account_id, role=who.role.value):
+            allowed = readable_root_names(session, account_id=who.account_id, role=who.role.value)
+            roots = tuple(root for root in roots if root.name in allowed)
     return scan_live_staging(
-        request.app.state.database_engine,
+        engine,
         roots,
         context.account.now,
     )
@@ -588,7 +611,21 @@ def get_download_adjustment(request: Request, context: JobContext, job_id: str) 
     Time Semantics:
         返回最近提交的快照，不保证实时。
     """
-    return SqlAdjustmentChannel(request.app.state.database_engine).read(_identifier(job_id))
+    identifier = _identifier(job_id)
+    who = identity(context.account).account
+    with session_scope(request.app.state.database_engine, read_only=True) as session:
+        row = session.get(JobRow, identifier)
+        if row is not None:
+            _acl.require_job_visible(
+                session,
+                job_id=row.job_id,
+                type_name=row.type_name,
+                parameters=row.parameters,
+                account_id=who.account_id,
+                role=who.role.value,
+                definition=context.service.registry.lookup(row.type_name),
+            )
+    return SqlAdjustmentChannel(request.app.state.database_engine).read(identifier)
 
 
 @router.post(
@@ -621,8 +658,20 @@ def set_download_adjustment(
     Time Semantics:
         写事务提交后可见，由 worker 异步应用。
     """
-    channel = SqlAdjustmentChannel(request.app.state.database_engine)
     identifier = _identifier(job_id)
+    who = identity(context.account).account
+    with session_scope(request.app.state.database_engine, read_only=True) as session:
+        row = session.get(JobRow, identifier)
+        if row is not None:
+            _acl.require_job_submittable(
+                session,
+                type_name=row.type_name,
+                parameters=row.parameters,
+                account_id=who.account_id,
+                role=who.role.value,
+                definition=context.service.registry.lookup(row.type_name),
+            )
+    channel = SqlAdjustmentChannel(request.app.state.database_engine)
     channel.submit(identifier, body)
     return channel.read(identifier)
 

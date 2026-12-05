@@ -42,6 +42,7 @@ from rdp.jobs.navwrite.policy import PREVIEW_LISTED_CHANGE_LIMIT, REPOINT_LISTED
 from rdp.jobs.navwrite.preview_state import capture_preview_state, verify_preview_state
 from rdp.jobs.navwrite.replica import generate_format_entry
 from rdp.jobs.navwrite.repoint_models import RepointParameters
+from rdp.storage_access.provider import StorageRootProvider
 
 _TARGET_RULE = "NAV_REPOINT_TARGET"
 # 正文结束字符直接来自 L17；普通字符串只认斜杠或串尾。
@@ -356,9 +357,11 @@ def check_targets(
     )
 
 
-def _target_root(deps: RescanDependencies, path: Path) -> StorageRootConfig:
+def _target_root(
+    deps: RescanDependencies, active_roots: tuple[StorageRootConfig, ...], path: Path
+) -> StorageRootConfig:
     """选择已登记的本地或 NAS 根，拒绝根外和导航层内部路径。"""
-    roots = [root for root in deps.roots if path.is_relative_to(root.path)]
+    roots = [root for root in active_roots if path.is_relative_to(root.path)]
     if not roots or path.is_relative_to(deps.nav_root):
         raise nav_input_error(
             _TARGET_RULE, "路径必须在登记根下且不能在导航层内", objects=(("path", str(path)),)
@@ -372,20 +375,22 @@ def _observe_targets(
     """每个根在同一次总预算内只读观察，离线与读失败不得伪装成不存在。"""
     if deps.storage is None:
         raise DefectError()
+    active_roots = StorageRootProvider(deps.engine, fallback_roots=deps.roots).to_config_roots()
     grouped: dict[str, tuple[StorageRootConfig, list[tuple[str, Path]]]] = {}
     for text in dict.fromkeys(paths):
         checkpoint()
-        path = locate_path(Path(text), tuple(root.path for root in deps.roots))
-        root = _target_root(deps, path)
+        path = locate_path(Path(text), tuple(root.path for root in active_roots))
+        root = _target_root(deps, active_roots, path)
         grouped.setdefault(root.name, (root, []))[1].append((text, path))
     result: dict[str, bool] = {}
     for root, candidates in grouped.values():
-        result.update(_observe_target_root(deps, root, candidates, checkpoint))
+        result.update(_observe_target_root(deps, active_roots, root, candidates, checkpoint))
     return result
 
 
 def _observe_target_root(
     deps: RescanDependencies,
+    active_roots: tuple[StorageRootConfig, ...],
     root: StorageRootConfig,
     candidates: list[tuple[str, Path]],
     checkpoint: Callable[[], None],
@@ -410,7 +415,12 @@ def _observe_target_root(
                 return
             observed[text] = item.exists
 
-    status = replace(deps.storage, access=access).check(root.name, checkpoint=checkpoint)
+    active_checker = replace(
+        deps.storage,
+        mounts=replace(deps.storage.mounts, roots=active_roots),
+        access=access,
+    )
+    status = active_checker.check(root.name, checkpoint=checkpoint)
     if not status.online:
         raise nav_external_error(
             _TARGET_RULE,

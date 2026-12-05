@@ -48,6 +48,7 @@ def capture_preview_state(
     dataset_ids: tuple[str, ...],
     new_destination: str | None,
     *,
+    new_destinations: tuple[str, ...] = (),
     checkpoint: Callable[[], None],
 ) -> PreviewState:
     """记下受影响数据集的入口位置及新增数据集的分配状态。
@@ -55,7 +56,8 @@ def capture_preview_state(
     Args:
         nav_root: 导航层根目录绝对路径，不是软链接。
         dataset_ids: 受影响的永久编号，不重复；新增数据集时为空元组。
-        new_destination: 新增数据集预计的按任务入口（相对 nav_root）；其余操作为 None。
+        new_destination: 单个新增数据集预计的按任务入口（相对 nav_root）；其余操作为 None。
+        new_destinations: 批量新增多个数据集预计的按任务入口元组，默认空元组。
         checkpoint: 必填的有界检查点，每个入口观察之间调用。
 
     Returns:
@@ -88,14 +90,30 @@ def capture_preview_state(
             raise problem
         fingerprints.append(fingerprint)
     new_dataset = None
-    if new_destination is not None:
-        new_dataset = NewDatasetState(
-            destination_path=new_destination,
-            destination_absent=not os.path.lexists(nav_root / new_destination),
-            max_number=scan_max_dataset_number(nav_root),
-        )
+    new_datasets: tuple[NewDatasetState, ...] = ()
+    if new_destination is not None or new_destinations:
+        # 批量新增共用一次最大编号扫描，保证同批计划的基线编号一致且不重复扫目录。
+        max_number = scan_max_dataset_number(nav_root)
+        if new_destination is not None:
+            new_dataset = NewDatasetState(
+                destination_path=new_destination,
+                destination_absent=not os.path.lexists(nav_root / new_destination),
+                max_number=max_number,
+            )
+        if new_destinations:
+            new_datasets = tuple(
+                NewDatasetState(
+                    destination_path=dest,
+                    destination_absent=not os.path.lexists(nav_root / dest),
+                    max_number=max_number,
+                )
+                for dest in new_destinations
+            )
     return PreviewState(
-        nav_root=str(nav_root), datasets=tuple(fingerprints), new_dataset=new_dataset
+        nav_root=str(nav_root),
+        datasets=tuple(fingerprints),
+        new_dataset=new_dataset,
+        new_datasets=new_datasets,
     )
 
 
@@ -138,13 +156,21 @@ def diff_preview_state(
                     _RULE, "预览状态里的路径逃逸导航根", objects=(("path", path),)
                 )
                 raise problem
+    pending_new: list[NewDatasetState] = []
     if expected.new_dataset is not None:
-        destination = Path(expected.new_dataset.destination_path)
-        if destination.is_absolute() or ".." in destination.parts:
-            problem = nav_input_error(_RULE, "预览目的路径逃逸导航根")
-            raise problem
-        checkpoint()
-        differences.extend(_diff_new_dataset(nav_root, expected.new_dataset))
+        pending_new.append(expected.new_dataset)
+    pending_new.extend(expected.new_datasets)
+    if pending_new:
+        for item in pending_new:
+            destination = Path(item.destination_path)
+            if destination.is_absolute() or ".." in destination.parts:
+                problem = nav_input_error(
+                    _RULE,
+                    "预览目的路径逃逸导航根",
+                    objects=(("path", item.destination_path),),
+                )
+                raise problem
+        differences.extend(_diff_new_datasets(nav_root, pending_new, checkpoint=checkpoint))
     return tuple(
         sorted(
             differences,
@@ -201,45 +227,55 @@ def verify_preview_state(
     raise problem
 
 
-def _diff_new_dataset(nav_root: Path, expected: NewDatasetState) -> list[StateDifference]:
-    """新增数据集另记的两样：目的目录不存在、当时的最大编号。"""
+def _diff_new_datasets(
+    nav_root: Path,
+    expected_items: list[NewDatasetState],
+    *,
+    checkpoint: Callable[[], None],
+) -> list[StateDifference]:
+    """核对单个或批量新增数据集的目的目录存在性与当前最大编号，共用一次目录编号扫描。"""
     result: list[StateDifference] = []
-    exists = os.path.lexists(nav_root / expected.destination_path)
-    if exists == expected.destination_absent:
-        result.append(
-            StateDifference(
-                None,
-                expected.destination_path,
-                "destination_exists",
-                None,
-                "目的目录不存在" if expected.destination_absent else "目的目录存在",
-                "目的目录存在" if exists else "目的目录不存在",
+    for expected in expected_items:
+        checkpoint()
+        exists = os.path.lexists(nav_root / expected.destination_path)
+        if exists == expected.destination_absent:
+            result.append(
+                StateDifference(
+                    None,
+                    expected.destination_path,
+                    "destination_exists",
+                    None,
+                    "目的目录不存在" if expected.destination_absent else "目的目录存在",
+                    "目的目录存在" if exists else "目的目录不存在",
+                )
             )
-        )
+    distinct_max = tuple(dict.fromkeys(item.max_number for item in expected_items))
     try:
         current = scan_max_dataset_number(nav_root)
     except InputError:
         # 有入口读不出编号：现在无法确认最大编号，不能证明没变。
-        result.append(
-            StateDifference(
-                None,
-                None,
-                "unverifiable",
-                None,
-                f"最大编号 {expected.max_number}",
-                "无法确认最大编号",
+        for expected_max in distinct_max:
+            result.append(
+                StateDifference(
+                    None,
+                    None,
+                    "unverifiable",
+                    None,
+                    f"最大编号 {expected_max}",
+                    "无法确认最大编号",
+                )
             )
-        )
         return result
-    if current != expected.max_number:
-        result.append(
-            StateDifference(
-                None,
-                None,
-                "max_number_changed",
-                None,
-                f"最大编号 {expected.max_number}",
-                f"最大编号 {current}",
+    for expected_max in distinct_max:
+        if current != expected_max:
+            result.append(
+                StateDifference(
+                    None,
+                    None,
+                    "max_number_changed",
+                    None,
+                    f"最大编号 {expected_max}",
+                    f"最大编号 {current}",
+                )
             )
-        )
     return result

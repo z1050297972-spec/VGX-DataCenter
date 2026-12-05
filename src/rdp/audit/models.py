@@ -24,7 +24,7 @@ class OperationLogRow(Base):
         actor_id: 操作人编号，正整数；运维/系统 NULL，不建外键。
         actor_name: 当时显示名，1-64 码点，必填；空编号固定“运维”或“系统”。
         operation: OperationType 文本，1-64 字符，必填。
-        object_kind: account/audit_settings/job/dataset_index/navigation_write/robot/collection_method/collection_purpose，必填；job不是账号。
+        object_kind: account/audit_settings/job/dataset_index/navigation_write/robot/collection_method/collection_purpose/storage_root/storage_root_acl/model_architecture/model_weight/dataset_arch_check，必填；job不是账号。
         object_id: 1-64 字符；新建执行失败尚无编号时 NULL，不建外键。
         object_name: 当时对象名字，1-64 码点，必填。
         result: success/failure，必填。
@@ -42,7 +42,7 @@ class OperationLogRow(Base):
         CheckConstraint("actor_id IS NOT NULL OR actor_name IN ('运维','系统')", name="ops_actor"),
         CheckConstraint("length(operation) BETWEEN 1 AND 64", name="operation_length"),
         CheckConstraint(
-            "object_kind IN ('account','audit_settings','job','dataset_index','navigation_write','robot','collection_method','collection_purpose')",
+            "object_kind IN ('account','audit_settings','job','dataset_index','navigation_write','robot','collection_method','collection_purpose','storage_root','storage_root_acl','model_architecture','model_weight','dataset_arch_check')",
             name="object_kind",
         ),
         CheckConstraint(
@@ -81,7 +81,7 @@ class OperationLogRow(Base):
     actor_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     actor_name: Mapped[str] = mapped_column(String(64), nullable=False)
     operation: Mapped[str] = mapped_column(String(64), nullable=False)
-    object_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    object_kind: Mapped[str] = mapped_column(String(32), nullable=False)
     object_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     object_name: Mapped[str] = mapped_column(String(64), nullable=False)
     result: Mapped[str] = mapped_column(String(7), nullable=False)

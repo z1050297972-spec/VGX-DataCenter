@@ -4,7 +4,7 @@
 删除标记与历史名字分开传输，由页面安全显示“名字（已删除）”，不接受写日志请求体。
 """
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -15,7 +15,14 @@ from rdp.audit.policy import (
     MAX_RETENTION_DAYS,
     MIN_RETENTION_DAYS,
 )
-from rdp.audit.types import LoginKind, LoginResult, OperationDetails, OperationResult, OperationType
+from rdp.audit.types import (
+    AuditObjectKind,
+    LoginKind,
+    LoginResult,
+    OperationDetails,
+    OperationResult,
+    OperationType,
+)
 from rdp.infra.diagnostics import DiagnosticCategory
 
 CursorText = Annotated[str, Field(min_length=1, max_length=AUDIT_CURSOR_MAX_CHARS)]
@@ -100,16 +107,7 @@ class ObjectResponse(AuditPayload):
         deleted: 账号编号已不存在为 True；设置、作业或未分配编号为 False。
     """
 
-    kind: Literal[
-        "account",
-        "audit_settings",
-        "job",
-        "dataset_index",
-        "navigation_write",
-        "robot",
-        "collection_method",
-        "collection_purpose",
-    ]
+    kind: AuditObjectKind
     object_id: str | None = Field(max_length=64)
     name: DisplayName
     deleted: bool

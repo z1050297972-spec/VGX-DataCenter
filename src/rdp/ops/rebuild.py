@@ -29,6 +29,7 @@ from rdp.jobs.datasets.rebuild import clear_index, plan_rebuild
 from rdp.jobs.datasets.rescan import RescanDependencies
 from rdp.jobs.worker import worker_lock
 from rdp.ops.runtime import RuntimeInputs
+from rdp.storage_access.provider import StorageRootProvider
 
 logger = logging.getLogger(__name__)
 
@@ -90,16 +91,18 @@ def _rebuild_locked(
     check_database_version(paths.database)
     engine = create_database_engine(paths.database)
     try:
+        root_provider = StorageRootProvider(engine, fallback_roots=config.storage_roots)
         inspector = MountInspector(
             config.storage_roots,
             inputs.mounts.read_mountinfo,
             inputs.mounts.resolve_uuid_device,
             inputs.clock.now,
+            roots_provider=root_provider.to_config_roots,
         )
         dependencies = RescanDependencies(
             engine,
             config.nav_root,
-            config.storage_roots,
+            inspector.resolved_roots(),
             StorageAccessChecker(inspector, config.storage, read_storage_root),
         )
         started = inputs.clock.monotonic()

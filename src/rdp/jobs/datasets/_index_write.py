@@ -1,5 +1,9 @@
 """已核对计划的SQL执行；全部写入由外层单事务提交，不读导航或存储根。"""
 
+import hashlib
+import json
+from collections.abc import Iterable
+from pathlib import Path
 from typing import cast
 
 from sqlalchemy import delete, select, update
@@ -7,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from rdp.collection._references import references as collection_references
 from rdp.collection.index_models import DatasetCollectionRobotRow, DatasetCollectionRow
+from rdp.infra.config import StorageRootConfig
 from rdp.infra.diagnostics import DefectError
 from rdp.jobs.datasets._issues import finding
 from rdp.jobs.datasets.lineage_models import DatasetLineageRow
@@ -25,10 +30,37 @@ from rdp.jobs.datasets.scan_types import (
     DatasetObservation,
     IndexReplacement,
     LinkCheck,
+    LinkStatus,
     ScanPublication,
     SourceCheck,
+    SourceStatus,
+    StorageStage,
 )
 from rdp.jobs.datasets.types import EntrySnapshot, Finding, FindingGroup, View
+
+
+def compute_data_signature(
+    sources: Iterable[tuple[str, str, str | None, str | None, float | None, str | None, str]],
+    links: Iterable[tuple[str, str]],
+) -> str:
+    """基于按任务入口的客观数据块与链接快照计算确定性 SHA-256 签名。
+
+    仅纳入客观数据结构与已测元信息，不纳入主观描述或标签字段，避免编辑文本误触发模型重检。
+    """
+    ordered_sources = sorted(
+        sources,
+        key=lambda item: (item[0], item[1], item[2] or "", item[3] or "", item[6]),
+    )
+    ordered_links = sorted(links, key=lambda item: (item[0], item[1]))
+    payload = {
+        "sources": [
+            [source_id, direct_path, fmt, version, meta_fps, meta_robot_type, status]
+            for source_id, direct_path, fmt, version, meta_fps, meta_robot_type, status in ordered_sources
+        ],
+        "links": [[name, source_path] for name, source_path in ordered_links],
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def apply(session: Session, plan: IndexReplacement) -> ScanPublication:
@@ -79,8 +111,21 @@ def apply(session: Session, plan: IndexReplacement) -> ScanPublication:
         if check.entry_path in accepted_paths
     }
     storage_checks = (link_checks, source_checks)
+    # 仅本次扫描完整执行了第二段且确认在线的已登记存储根，才视为“本次已在线检查”。
+    online_root_names: frozenset[str] = (
+        frozenset(root.name for root in plan.storage.roots if root.online)
+        if plan.storage.stage is StorageStage.COMPLETED
+        else frozenset()
+    )
     collection_count = sum(
-        _dataset(session, observation, scan.scan_id, storage_checks)
+        _dataset(
+            session,
+            observation,
+            scan.scan_id,
+            storage_checks,
+            nav.registered_roots,
+            online_root_names,
+        )
         for observation in plan.accepted
     )
     if nav.requested_dataset_id is None:
@@ -144,6 +189,8 @@ def _dataset(
     item: DatasetObservation,
     scan_id: int,
     storage_checks: tuple[dict[tuple[str, int], LinkCheck], dict[tuple[str, int], SourceCheck]],
+    registered_roots: tuple[StorageRootConfig, ...],
+    online_root_names: frozenset[str],
 ) -> int:
     """规范副本唯一才取其数据集属性；重复或缺失时保留全部入口供面板处理。"""
     if not item.entries:
@@ -177,6 +224,16 @@ def _dataset(
         same = selected is not None and _same_links(
             selected, item, tuple(old_links_by_path.get(str(selected.location.path), ()))
         )
+        data_signature = _dataset_data_signature(
+            selected,
+            old,
+            tuple(old_sources_by_path.get(str(selected.location.path), ()))
+            if selected is not None
+            else (),
+            storage_checks,
+            registered_roots,
+            online_root_names,
+        )
         values = DatasetRow(
             dataset_id=item.dataset_id,
             name=selected.location.dataset_name
@@ -190,6 +247,7 @@ def _dataset(
             tasks=list(selected.tasks) if selected else [],
             robot_model=selected.robot_model if selected else None,
             fps=selected.fps if selected else None,
+            data_signature=data_signature,
             recorded_size_bytes=None,
             size_bytes=old.size_bytes if old and same else None,
             size_checked_at=old.size_checked_at if old and same else None,
@@ -223,6 +281,84 @@ def _dataset(
     _findings(session, owner, item.findings, scan_id, clear=True)
     _findings(session, owner, aggregate_findings(collection_findings), scan_id, clear=False)
     return len(collection_findings)
+
+
+def _dataset_data_signature(
+    selected: EntrySnapshot | None,
+    old: DatasetRow | None,
+    old_sources: tuple[SourceRow, ...],
+    storage_checks: tuple[dict[tuple[str, int], LinkCheck], dict[tuple[str, int], SourceCheck]],
+    registered_roots: tuple[StorageRootConfig, ...],
+    online_root_names: frozenset[str],
+) -> str | None:
+    """计算规范入口的客观 data_signature；任一关联已登记存储根离线或未检查时保留旧值。"""
+    if selected is None:
+        return None
+    link_checks, source_checks = storage_checks
+    entry_path = str(selected.location.path)
+    registered_names = {root.name for root in registered_roots}
+    involved_roots: set[str] = set()
+
+    def _match_registered(raw_path: str) -> None:
+        if not raw_path.startswith("/"):
+            return
+        candidate = Path(raw_path)
+        for root in registered_roots:
+            if candidate.is_relative_to(root.path):
+                involved_roots.add(root.name)
+
+    for root_path in selected.dataset_roots:
+        _match_registered(root_path)
+
+    has_offline_observation = False
+    for ordinal, link in enumerate(selected.links):
+        _match_registered(link.source_path)
+        link_check = link_checks.get((entry_path, ordinal))
+        if link_check is not None:
+            if link_check.storage_root_name in registered_names:
+                involved_roots.add(link_check.storage_root_name)
+            if link_check.status is LinkStatus.OFFLINE:
+                has_offline_observation = True
+
+    old_sources_map: dict[tuple[str, str], SourceRow] = {}
+    for row in old_sources:
+        old_sources_map.setdefault((row.source_id, row.direct_path), row)
+
+    source_items: list[tuple[str, str, str | None, str | None, float | None, str | None, str]] = []
+    for ordinal, source in enumerate(selected.sources):
+        _match_registered(source.direct_path)
+        source_check = source_checks.get((entry_path, ordinal))
+        if source_check is not None:
+            if source_check.storage_root_name in registered_names:
+                involved_roots.add(source_check.storage_root_name)
+            if source_check.status is SourceStatus.OFFLINE:
+                has_offline_observation = True
+        prior = old_sources_map.get((source.source_id, source.direct_path))
+        meta_fps = source_check.fps if source_check else prior.fps if prior else None
+        meta_robot_type = (
+            source_check.robot_type if source_check else prior.robot_type if prior else None
+        )
+        status = (
+            source_check.status.value if source_check else prior.status if prior else "unchecked"
+        )
+        source_items.append(
+            (
+                source.source_id,
+                source.direct_path,
+                source.format,
+                source.version,
+                meta_fps,
+                meta_robot_type,
+                status,
+            )
+        )
+
+    # 涉及任一本次离线或未检查的已登记存储根时，不能用不完整或 offline 状态覆写历史客观签名。
+    if has_offline_observation or not (involved_roots <= online_root_names):
+        return old.data_signature if old is not None else None
+
+    link_items = [(link.name, link.source_path) for link in selected.links]
+    return compute_data_signature(source_items, link_items)
 
 
 def _replace_collection_index(

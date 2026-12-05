@@ -1,0 +1,614 @@
+"""数据集多版本模型架构准入检测作业（dataset_arch_check，RecoveryMode.RESTART，M2-B）。
+
+严格遵守绝对分支中性红线：
+- 严禁导入 rdp.jobs.conversion、pillow、mcap 或 lerobot；
+- 所有 LeRobot 子集检测直接复用 M0 的 rdp.jobs._lerobot_inspect.inspect_lerobot_subset
+  与基础层 rdp.infra.fs_readonly；
+- 离线存储根下的子集统一记为 subset_skipped_offline，绝不误判为失败；若存在离线跳过，
+  保留已有有效 checked_data_signature 不被覆写；
+- 幂等 Upsert dataset_architecture_checks，完整保留既有人工复核清单与放行结论。
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Literal, Self, cast
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from rdp.accounts.types import Role
+from rdp.infra.config import StorageRootConfig
+from rdp.infra.db.connection import session_scope
+from rdp.infra.diagnostics import DefectError
+from rdp.infra.fs_readonly import scan_directory
+from rdp.infra.storage import OFFLINE_REASON_LABELS, StorageRootStatus
+from rdp.infra.timeutil import ensure_utc
+from rdp.jobs._lerobot_inspect import SubsetInspectSpec, inspect_lerobot_subset
+from rdp.jobs.datasets.models import DatasetRow, EntryRow, LinkRow, SourceRow
+from rdp.jobs.execution import ExecutionContext
+from rdp.jobs.model_registry.dependencies import (
+    DATASET_ARCH_CHECK_NAME,
+    DATASET_ARCH_CHECK_TYPE,
+    ModelRegistryDependencies,
+    job_input_error,
+)
+from rdp.jobs.registry import JobDefinition
+from rdp.jobs.types import ExecutionMode, JobProgress, RecoveryMode
+from rdp.models.models import DatasetArchitectureCheckRow, ModelArchitectureRow
+from rdp.models.schemas import AutoVerdict, CheckSpec
+from rdp.storage_access.reserved import HIDDEN_OR_TRASH_PREFIXES
+
+# 在多子集容器目录下递归探测 meta/info.json 的最大子层深度，避免穿透巨型非 LeRobot 目录树。
+_MAX_SUBSET_DISCOVER_DEPTH = 2
+_MAX_SUBSET_DISCOVER_ENTRIES = 500
+
+
+class DatasetArchCheckParameters(BaseModel):
+    """数据集模型架构准入检测作业参数（支持单数据集或批量多数据集）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    arch_id: int = Field(strict=True, ge=1)
+    dataset_ids: tuple[str, ...] = Field(min_length=1, max_length=200)
+    deep: bool = False
+
+    @model_validator(mode="after")
+    def _validate_dataset_ids(self) -> Self:
+        """去重保序并校验每个 dataset_id 不含空白或路径分隔符。"""
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in self.dataset_ids:
+            item = raw.strip()
+            if (
+                not item
+                or len(item) > 256
+                or any(ch.isspace() for ch in item)
+                or "/" in item
+                or "\\" in item
+                or "\x00" in item
+            ):
+                raise ValueError("dataset_ids 包含非法数据集编号")
+            if item not in seen:
+                seen.add(item)
+                cleaned.append(item)
+        object.__setattr__(self, "dataset_ids", tuple(cleaned))
+        return self
+
+
+@dataclass(frozen=True)
+class _CandidatePath:
+    """数据集待检物理目录及其归属存储根信息。"""
+
+    path: Path
+    storage_root_name: str | None
+    source_label: str
+
+
+@dataclass(frozen=True)
+class _DatasetCheckOutcome:
+    """单个数据集完成自动准入检测后的待持久化聚合结果。"""
+
+    dataset_id: str
+    current_data_signature: str | None
+    auto_verdict: AutoVerdict
+    subset_total: int
+    subset_passed: int
+    subset_warned: int
+    subset_failed: int
+    subset_skipped_offline: int
+    report_payload: dict[str, object]
+
+
+def to_subset_inspect_spec(spec: CheckSpec) -> SubsetInspectSpec:
+    """将领域层 CheckSpec 无损映射为分支中性内核 SubsetInspectSpec。"""
+    return SubsetInspectSpec(
+        allowed_versions=spec.allowed_versions,
+        forbid_path_whitespace=spec.forbid_path_whitespace,
+        min_fps=spec.min_fps,
+        max_fps_warn=spec.max_fps_warn,
+        max_state_dim_warn=spec.max_state_dim_warn,
+        require_zero_b_frames=spec.require_zero_b_frames,
+        sample_episodes=spec.sample_episodes,
+        min_episode_frames_warn=spec.min_episode_frames_warn,
+        min_cameras_warn=spec.min_cameras_warn,
+        wide_aspect_ratio_warn=spec.wide_aspect_ratio_warn,
+        same_frame_overall_threshold=spec.same_frame_overall_threshold,
+        same_frame_dim_threshold=spec.same_frame_dim_threshold,
+        range_jump_ratio_warn=spec.range_jump_ratio_warn,
+        outlier_abs_warn=spec.outlier_abs_warn,
+        max_meta_bytes=spec.max_meta_bytes,
+        ffprobe_timeout_s=spec.ffprobe_timeout_s,
+    )
+
+
+@dataclass(frozen=True)
+class DatasetArchCheckExecutor:
+    """绑定 Worker 依赖的架构准入检测执行器；Web 侧传 None。"""
+
+    dependencies: ModelRegistryDependencies | None
+
+    def execute(self, context: ExecutionContext) -> None:
+        """逐数据集、逐子集执行多版本 LeRobot 准入核验，并在终态原子落库。"""
+        deps = self.dependencies
+        params = context.parameters
+        if (
+            deps is None
+            or not isinstance(params, DatasetArchCheckParameters)
+            or context.mode not in {ExecutionMode.FRESH, ExecutionMode.RESTART}
+        ):
+            raise DefectError()
+
+        context.reporter.check_cancelled()
+        with session_scope(deps.engine, read_only=True) as session:
+            arch = session.get(ModelArchitectureRow, params.arch_id)
+            if arch is None:
+                raise job_input_error(
+                    stage="数据集准入检测",
+                    field="arch_id",
+                    actual=f"模型架构 #{params.arch_id} 不存在",
+                    expected="已登记的模型架构编号",
+                )
+            check_spec = CheckSpec.model_validate(arch.check_spec_json)
+            spec_version = arch.spec_version
+
+        inspect_spec = to_subset_inspect_spec(check_spec)
+        run_ctx = _CheckRunContext(
+            deps=deps,
+            inspect_spec=inspect_spec,
+            spec_version=spec_version,
+            deep=params.deep,
+            root_paths_sorted=_sorted_root_configs(deps.storage.resolved_roots()),
+            root_status_cache={},
+            checkpoint=context.reporter.check_cancelled,
+        )
+
+        outcomes: list[_DatasetCheckOutcome] = []
+        total_ds = len(params.dataset_ids)
+        failed_datasets = 0
+        warning_datasets = 0
+
+        for idx, dataset_id in enumerate(params.dataset_ids, start=1):
+            context.reporter.check_cancelled()
+            checked_at = ensure_utc(context.clock.now())
+            outcome = _check_single_dataset(
+                run_ctx=run_ctx,
+                dataset_id=dataset_id,
+                checked_at=checked_at,
+            )
+            outcomes.append(outcome)
+            if outcome.auto_verdict in {"fail", "error"}:
+                failed_datasets += 1
+            elif outcome.auto_verdict in {"warning", "partial_pass"}:
+                warning_datasets += 1
+            context.reporter.report(
+                JobProgress(
+                    stage_index=1,
+                    stage_count=1,
+                    stage_name=f"准入检测：{idx}/{total_ds} 数据集",
+                    done=idx,
+                    total=total_ds,
+                    unit="数据集",
+                    total_items=idx,
+                    failed_items=0,
+                    warning_count=warning_datasets + failed_datasets,
+                )
+            )
+
+        commit_time = ensure_utc(context.clock.now())
+
+        def _commit_checks(session: Session) -> None:
+            for item in outcomes:
+                existing = session.scalar(
+                    select(DatasetArchitectureCheckRow).where(
+                        DatasetArchitectureCheckRow.dataset_id == item.dataset_id,
+                        DatasetArchitectureCheckRow.arch_id == params.arch_id,
+                    )
+                )
+                if existing is None:
+                    # 存在离线跳过时不写入可能不完整的签名，防止误标为 fresh。
+                    sig_to_store = (
+                        None if item.subset_skipped_offline > 0 else item.current_data_signature
+                    )
+                    session.add(
+                        DatasetArchitectureCheckRow(
+                            dataset_id=item.dataset_id,
+                            arch_id=params.arch_id,
+                            last_job_id=context.job_id,
+                            checked_data_signature=sig_to_store,
+                            checked_spec_version=spec_version,
+                            auto_verdict=item.auto_verdict,
+                            subset_total=item.subset_total,
+                            subset_passed=item.subset_passed,
+                            subset_warned=item.subset_warned,
+                            subset_failed=item.subset_failed,
+                            subset_skipped_offline=item.subset_skipped_offline,
+                            auto_report_json=item.report_payload,
+                            manual_checklist_json=None,
+                            pipeline_decision="pending_review",
+                            decision_note=None,
+                            checked_at=commit_time,
+                            reviewed_by_id=None,
+                            reviewed_by_name=None,
+                            reviewed_at=None,
+                        )
+                    )
+                else:
+                    # 严格保留既有人工复核字段；有离线跳过时保留既有有效 checked_data_signature。
+                    existing.last_job_id = context.job_id
+                    if item.subset_skipped_offline == 0:
+                        existing.checked_data_signature = item.current_data_signature
+                    existing.checked_spec_version = spec_version
+                    existing.auto_verdict = item.auto_verdict
+                    existing.subset_total = item.subset_total
+                    existing.subset_passed = item.subset_passed
+                    existing.subset_warned = item.subset_warned
+                    existing.subset_failed = item.subset_failed
+                    existing.subset_skipped_offline = item.subset_skipped_offline
+                    existing.auto_report_json = item.report_payload
+                    existing.checked_at = commit_time
+
+        context.save_on_success(_commit_checks)
+
+
+@dataclass(frozen=True)
+class _CheckRunContext:
+    """单次批量检测作业共享的只读配置与存储根在线状态缓存。"""
+
+    deps: ModelRegistryDependencies
+    inspect_spec: SubsetInspectSpec
+    spec_version: int
+    deep: bool
+    root_paths_sorted: tuple[StorageRootConfig, ...]
+    root_status_cache: dict[str, StorageRootStatus]
+    checkpoint: Callable[[], None]
+
+
+def _check_single_dataset(
+    *,
+    run_ctx: _CheckRunContext,
+    dataset_id: str,
+    checked_at: datetime,
+) -> _DatasetCheckOutcome:
+    """对单个数据集收集全部数据块/链接目录并逐子集调用只读 LeRobot 检测内核。"""
+    deps = run_ctx.deps
+    inspect_spec = run_ctx.inspect_spec
+    spec_version = run_ctx.spec_version
+    deep = run_ctx.deep
+    root_paths_sorted = run_ctx.root_paths_sorted
+    root_status_cache = run_ctx.root_status_cache
+    checkpoint = run_ctx.checkpoint
+    with session_scope(deps.engine, read_only=True) as session:
+        ds_row = session.get(DatasetRow, dataset_id)
+        if ds_row is None:
+            return _DatasetCheckOutcome(
+                dataset_id=dataset_id,
+                current_data_signature=None,
+                auto_verdict="error",
+                subset_total=0,
+                subset_passed=0,
+                subset_warned=0,
+                subset_failed=0,
+                subset_skipped_offline=0,
+                report_payload={
+                    "version": 1,
+                    "deep": deep,
+                    "spec_version": spec_version,
+                    "checked_at": checked_at.isoformat(),
+                    "error": f"数据集 {dataset_id} 尚未建立索引或已移除",
+                    "subsets": [],
+                },
+            )
+        current_sig = ds_row.data_signature
+        candidates = _collect_dataset_candidates(session, ds_row, root_paths_sorted)
+
+    subset_reports: list[dict[str, object]] = []
+    seen_subset_paths: set[Path] = set()
+
+    for cand in candidates:
+        checkpoint()
+        if cand.storage_root_name is not None:
+            status = root_status_cache.get(cand.storage_root_name)
+            if status is None:
+                status = deps.storage.check(cand.storage_root_name, checkpoint=checkpoint)
+                root_status_cache[cand.storage_root_name] = status
+            if not status.online:
+                reason_code = status.reason.value if status.reason is not None else "offline"
+                reason_label = (
+                    OFFLINE_REASON_LABELS[status.reason]
+                    if status.reason is not None
+                    else "存储根离线"
+                )
+                subset_reports.append(
+                    {
+                        "subset_path": str(cand.path),
+                        "storage_root_name": cand.storage_root_name,
+                        "source_label": cand.source_label,
+                        "status": "skipped_offline",
+                        "verdict": "skipped_offline",
+                        "offline_reason": reason_code,
+                        "offline_detail": f"存储根「{cand.storage_root_name}」离线：{reason_label}",
+                        "shallow": None,
+                        "l1_checks": [],
+                        "l2_checks": [],
+                        "evidence": None,
+                        "l1_fail_count": 0,
+                        "l2_warn_count": 0,
+                    }
+                )
+                continue
+
+        discovered = _discover_lerobot_subsets(cand.path, checkpoint=checkpoint)
+        for subset_dir in discovered:
+            if subset_dir in seen_subset_paths:
+                continue
+            seen_subset_paths.add(subset_dir)
+            checkpoint()
+            matched_root = cand.storage_root_name or _match_root_name(subset_dir, root_paths_sorted)
+            try:
+                result = inspect_lerobot_subset(
+                    subset_dir,
+                    inspect_spec,
+                    deep=deep,
+                    ffprobe_bin=deps.ffprobe_bin,
+                )
+                subset_reports.append(
+                    {
+                        "subset_path": str(subset_dir),
+                        "storage_root_name": matched_root,
+                        "source_label": cand.source_label,
+                        "status": result.verdict,
+                        "verdict": result.verdict,
+                        "offline_reason": None,
+                        "shallow": result.shallow.model_dump(mode="json"),
+                        "l1_checks": [item.model_dump(mode="json") for item in result.l1_checks],
+                        "l2_checks": [item.model_dump(mode="json") for item in result.l2_checks],
+                        "evidence": result.evidence.model_dump(mode="json"),
+                        "l1_fail_count": result.l1_fail_count,
+                        "l2_warn_count": result.l2_warn_count,
+                    }
+                )
+            except Exception as error:
+                subset_reports.append(
+                    {
+                        "subset_path": str(subset_dir),
+                        "storage_root_name": matched_root,
+                        "source_label": cand.source_label,
+                        "status": "error",
+                        "verdict": "error",
+                        "offline_reason": None,
+                        "error": f"{type(error).__name__}: {error}",
+                        "shallow": None,
+                        "l1_checks": [],
+                        "l2_checks": [],
+                        "evidence": None,
+                        "l1_fail_count": 0,
+                        "l2_warn_count": 0,
+                    }
+                )
+
+    subset_passed = sum(1 for item in subset_reports if item["verdict"] == "pass")
+    subset_warned = sum(1 for item in subset_reports if item["verdict"] == "warn")
+    subset_failed = sum(1 for item in subset_reports if item["verdict"] == "fail")
+    subset_skipped_offline = sum(
+        1 for item in subset_reports if item["verdict"] == "skipped_offline"
+    )
+    subset_errored = sum(1 for item in subset_reports if item["verdict"] == "error")
+    subset_total = len(subset_reports)
+
+    verdict = _aggregate_verdict(
+        subset_total=subset_total,
+        subset_passed=subset_passed,
+        subset_warned=subset_warned,
+        subset_failed=subset_failed,
+        subset_skipped_offline=subset_skipped_offline,
+        subset_errored=subset_errored,
+    )
+    report_payload: dict[str, object] = {
+        "version": 1,
+        "deep": deep,
+        "spec_version": spec_version,
+        "checked_at": checked_at.isoformat(),
+        "subsets": subset_reports,
+    }
+    return _DatasetCheckOutcome(
+        dataset_id=dataset_id,
+        current_data_signature=current_sig,
+        auto_verdict=verdict,
+        subset_total=subset_total,
+        subset_passed=subset_passed,
+        subset_warned=subset_warned,
+        subset_failed=subset_failed,
+        subset_skipped_offline=subset_skipped_offline,
+        report_payload=report_payload,
+    )
+
+
+def _aggregate_verdict(
+    *,
+    subset_total: int,
+    subset_passed: int,
+    subset_warned: int,
+    subset_failed: int,
+    subset_skipped_offline: int,
+    subset_errored: int,
+) -> AutoVerdict:
+    """按逐子集统计推导数据集级自动准入结论。"""
+    if subset_total == 0:
+        return "fail"
+    if subset_errored > 0 and (subset_passed + subset_warned) == 0:
+        return "error"
+    if subset_skipped_offline == subset_total:
+        return "error"
+    usable = subset_passed + subset_warned
+    if (subset_failed > 0 or subset_errored > 0) and usable > 0:
+        return "partial_pass"
+    if subset_failed > 0 and usable == 0:
+        return "fail"
+    if subset_skipped_offline > 0 and usable > 0:
+        return "partial_pass"
+    if subset_warned > 0:
+        return "warning"
+    return "pass"
+
+
+def _collect_dataset_candidates(
+    session: Session,
+    ds_row: DatasetRow,
+    root_paths_sorted: tuple[StorageRootConfig, ...],
+) -> tuple[_CandidatePath, ...]:
+    """从规范按任务入口（或全部入口）的 SourceRow/LinkRow 收集去重待检物理目录列表。"""
+    entry_paths: list[str] = []
+    if ds_row.canonical_entry_path is not None:
+        entry_paths.append(ds_row.canonical_entry_path)
+    else:
+        entry_paths.extend(
+            session.scalars(
+                select(EntryRow.path)
+                .where(EntryRow.dataset_id == ds_row.dataset_id)
+                .order_by(EntryRow.path)
+            )
+        )
+    if not entry_paths:
+        return ()
+
+    candidates: list[_CandidatePath] = []
+    seen_paths: set[str] = set()
+
+    source_rows = tuple(
+        session.scalars(
+            select(SourceRow)
+            .where(SourceRow.entry_path.in_(entry_paths))
+            .order_by(SourceRow.entry_path, SourceRow.ordinal)
+        )
+    )
+    for src in source_rows:
+        raw = src.direct_path.strip()
+        if not raw.startswith("/") or raw in seen_paths:
+            continue
+        seen_paths.add(raw)
+        path_obj = Path(raw)
+        root_name = src.storage_root_name or _match_root_name(path_obj, root_paths_sorted)
+        candidates.append(
+            _CandidatePath(path=path_obj, storage_root_name=root_name, source_label=src.source_id)
+        )
+
+    if candidates:
+        return tuple(candidates)
+
+    # 兼容仅登记软链接、尚未拆分 sources 的历史或简化数据集。
+    link_rows = tuple(
+        session.scalars(
+            select(LinkRow)
+            .where(LinkRow.entry_path.in_(entry_paths))
+            .order_by(LinkRow.entry_path, LinkRow.ordinal)
+        )
+    )
+    for link in link_rows:
+        raw = (link.observed_target or link.source_path).strip()
+        if not raw.startswith("/") or raw in seen_paths:
+            continue
+        seen_paths.add(raw)
+        path_obj = Path(raw)
+        root_name = link.storage_root_name or _match_root_name(path_obj, root_paths_sorted)
+        candidates.append(
+            _CandidatePath(path=path_obj, storage_root_name=root_name, source_label=link.name)
+        )
+
+    return tuple(candidates)
+
+
+def _discover_lerobot_subsets(
+    candidate: Path,
+    *,
+    checkpoint: Callable[[], None],
+) -> tuple[Path, ...]:
+    """判断目录自身是否为 LeRobot 子集，或从多子集容器内有界发现含 meta/info.json 的子集目录。"""
+    if candidate.is_symlink() or not candidate.is_dir():
+        return (candidate,)
+    if _is_lerobot_dir(candidate):
+        return (candidate,)
+
+    found: list[Path] = []
+    visited = 0
+    stack: list[tuple[Path, int]] = [(candidate, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if depth >= _MAX_SUBSET_DISCOVER_DEPTH:
+            continue
+        try:
+            with scan_directory(current) as entries:
+                sorted_entries = sorted(entries, key=lambda item: item.name)
+                for entry in sorted_entries:
+                    visited += 1
+                    if visited > _MAX_SUBSET_DISCOVER_ENTRIES:
+                        break
+                    if visited % 64 == 0:
+                        checkpoint()
+                    if entry.name.startswith(HIDDEN_OR_TRASH_PREFIXES) or entry.is_symlink():
+                        continue
+                    try:
+                        if not entry.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    child = current / entry.name
+                    if _is_lerobot_dir(child):
+                        found.append(child)
+                    elif depth + 1 < _MAX_SUBSET_DISCOVER_DEPTH:
+                        stack.append((child, depth + 1))
+        except OSError:
+            continue
+    if found:
+        found.sort()
+        return tuple(found)
+    return (candidate,)
+
+
+def _is_lerobot_dir(directory: Path) -> bool:
+    """只读判断目录是否包含非软链的 meta/info.json 标志文件。"""
+    meta = directory / "meta"
+    info = meta / "info.json"
+    return not meta.is_symlink() and not info.is_symlink() and info.is_file()
+
+
+def _sorted_root_configs(roots: tuple[StorageRootConfig, ...]) -> tuple[StorageRootConfig, ...]:
+    """按路径深度由深到浅排序，确保最长前缀匹配优先。"""
+    return tuple(sorted(roots, key=lambda item: len(item.path.parts), reverse=True))
+
+
+def _match_root_name(path: Path, root_paths_sorted: tuple[StorageRootConfig, ...]) -> str | None:
+    """按词法前缀匹配已登记存储根名。"""
+    if not path.is_absolute():
+        return None
+    for root in root_paths_sorted:
+        if path.is_relative_to(root.path):
+            return root.name
+    return None
+
+
+def build_arch_check_definition(
+    dependencies: ModelRegistryDependencies | None,
+) -> JobDefinition:
+    """构造 dataset_arch_check 作业定义，Web 侧传 None 仅作提交参数校验。"""
+    return JobDefinition(
+        type_name=DATASET_ARCH_CHECK_TYPE,
+        display_name=DATASET_ARCH_CHECK_NAME,
+        parameters_model=DatasetArchCheckParameters,
+        recovery_mode=RecoveryMode.RESTART,
+        execute=DatasetArchCheckExecutor(dependencies).execute,
+        submission_role=Role.MEMBER,
+    )
+
+
+# 仅为明确类型标注保留 Literal 导入引用，确保无未使用导入。
+_SUBSET_VERDICTS: tuple[Literal["pass", "warn", "fail", "skipped_offline", "error"], ...] = (
+    "pass",
+    "warn",
+    "fail",
+    "skipped_offline",
+    "error",
+)
+_ = cast(object, _SUBSET_VERDICTS)

@@ -264,6 +264,30 @@ export interface paths {
         patch: operations["set_account_status"];
         trace?: never;
     };
+    "/api/accounts/{account_id}/storage-permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Account Storage Permissions
+         * @description 管理员按账号视角查询指定账号对全部动态存储根的访问权限。
+         */
+        get: operations["get_account_storage_permissions"];
+        /**
+         * Update Account Storage Permissions
+         * @description 管理员按账号视角批量修改普通成员对存储根的访问权限（拒绝修改管理员账号权限）。
+         */
+        put: operations["update_account_storage_permissions"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/audit/logins": {
         parameters: {
             query?: never;
@@ -2908,6 +2932,386 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/models/architectures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Model Architectures
+         * @description 列出模型架构及当前账号可见的权重汇总（对成员自动屏蔽禁访根路径）。
+         */
+        get: operations["list_model_architectures"];
+        put?: never;
+        /**
+         * Post Model Architecture
+         * @description 管理员新建模型架构（支持空白、模板或克隆，支持先留空或继承全局默认权重根）。
+         */
+        post: operations["create_model_architecture"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/architectures/{arch_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Model Architecture Detail
+         * @description 读取单个模型架构详情。
+         */
+        get: operations["get_model_architecture"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Model Architecture
+         * @description 管理员更新模型架构；修改检测规范自动递增 spec_version，变更目录绑定重置 pending_create。
+         */
+        patch: operations["update_model_architecture"];
+        trace?: never;
+    };
+    "/api/models/architectures/{arch_id}/admission-matrix": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Model Admission Matrix
+         * @description 获取某模型架构下的全部可见数据集准入矩阵与实时新鲜度（ACL 彻底隔离）。
+         */
+        get: operations["get_model_admission_matrix"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/architectures/{arch_id}/checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Dataset Arch Checks
+         * @description 提交多版本 LeRobot 准入检测作业（校验架构存在且全部目标数据集对调用方可见）。
+         */
+        post: operations["submit_dataset_arch_checks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/architectures/{arch_id}/checks/{dataset_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Dataset Arch Check Detail
+         * @description 获取单数据集在指定模型架构下的完整自动检测报告（L1/L2/L3）与人工审核状态。
+         */
+        get: operations["get_dataset_arch_check"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/architectures/{arch_id}/checks/{dataset_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Dataset Arch Review
+         * @description 保存人工复核清单与放行结论，并记录操作审计日志。
+         */
+        put: operations["save_dataset_arch_review"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/architectures/{arch_id}/ensure-dir": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Ensure Model Architecture Dir
+         * @description 提交创建架构物理目录作业（需对绑定权重根具备 read_write 权限或管理员角色）。
+         */
+        post: operations["ensure_model_architecture_dir"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/architectures/{arch_id}/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Model Passed Manifest
+         * @description 导出经 ACL 严格过滤与跨根子集裁剪后的通过子集清单 JSON。
+         */
+        get: operations["export_model_passed_manifest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/architectures/{arch_id}/reactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Reactivate Model Architecture
+         * @description 管理员重新启用已停用的模型架构。
+         */
+        post: operations["reactivate_model_architecture"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/architectures/{arch_id}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Retire Model Architecture
+         * @description 管理员停用模型架构（绝不删除物理目录）。
+         */
+        post: operations["retire_model_architecture"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/architectures/{arch_id}/weights/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Scan Model Weights
+         * @description 提交模型架构一级权重目录扫描作业（普通扫描需权重根 read，auto_register 需 read_write）。
+         */
+        post: operations["scan_model_architecture_weights"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/architectures/{arch_id}/weights/scan/latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Latest Model Weights Scan
+         * @description 返回指定模型架构最近一次权重扫描作业状态及未登记一级目录候选快照。
+         */
+        get: operations["get_latest_model_weights_scan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/datasets/{dataset_id}/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Dataset Model Summary Endpoint
+         * @description 供数据集详情页嵌入卡片消费：返回各架构准入状态与 ACL 过滤后的关联权重列表。
+         */
+        get: operations["get_dataset_model_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Model Settings
+         * @description 读取全局默认模型权重存储设置（所有已登录账号可读）。
+         */
+        get: operations["get_model_settings"];
+        /**
+         * Put Model Settings
+         * @description 管理员更新全局默认模型权重存储设置并写审计日志。
+         */
+        put: operations["update_model_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Model Templates
+         * @description 返回内置预置模型架构模板（含 LingBot-VLA v2 与 LeRobot 各版本基础档位）。
+         */
+        get: operations["list_model_templates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/weights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Model Weights
+         * @description 列出当前账号有权读取的权重台账及总计数/总字节数（ACL 过滤）。
+         */
+        get: operations["list_model_weights"];
+        put?: never;
+        /**
+         * Post Model Weight
+         * @description 手动登记或占位模型权重并返回完整落盘路径（供 rsync 复制）。
+         */
+        post: operations["create_model_weight"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/weights/{weight_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Model Weight Detail
+         * @description 读取单条权重详情（无对应存储根读权限报 403）。
+         */
+        get: operations["get_model_weight"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Model Weight
+         * @description 编辑权重元数据（name/description/weight_kind/dataset_ids/status），不触碰磁盘。
+         */
+        patch: operations["update_model_weight"];
+        trace?: never;
+    };
+    "/api/models/weights/{weight_id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Model Weight Status
+         * @description 归档、停用或恢复权重状态（绝不提供物理删盘）。
+         */
+        post: operations["set_model_weight_status"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/monitoring/mirror": {
         parameters: {
             query?: never;
@@ -3825,26 +4229,265 @@ export interface paths {
         };
         /**
          * List Storage Roots
-         * @description 现场返回每个登记根的挂载状态摘要。
-         *
-         *     Args:
-         *         inspector: 已认证且完成依赖装配的请求检查器，没有根目录访问回调。
-         *
-         *     Returns:
-         *         配置顺序的名字、路径、写许可、在线标志、原因和 UTC 时刻；空配置 items 为空。
-         *         一次请求调用一次 inspect；不暴露挂载表原文、UUID 或 NFS 来源，不返回 timeout。
-         *
-         *     Raises:
-         *         ExternalError: 系统表/UUID 元数据读取或解析失败，统一 502 与结构化诊断。
-         *         DefectError: 注入时钟、依赖或结果不合法，统一 500，不吞成离线。
-         *
-         *     Side Effects:
-         *         无（只读挂载表和设备节点元数据）；不 stat 存储根，不记操作日志，不缓存响应。
-         *
-         *     Time Semantics:
-         *         每次请求现场检查，未发生根目录访问，不能据此承诺 NAS 响应正常；浏览器显示本地时间。
+         * @description 现场返回当前账号可见存储根的挂载状态与管理摘要，不泄露 UUID/NFS 原始来源。
          */
         get: operations["list_storage_roots"];
+        put?: never;
+        /**
+         * Create Storage Root Endpoint
+         * @description 管理员新增动态存储根、初始化成员权限、记录审计日志并自动触发一次重扫。
+         */
+        post: operations["create_storage_root"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage-roots/host-mounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Storage Host Mounts
+         * @description 管理员列出宿主机全部外部 ext4/nfs/nfs4 挂载点及已登记存储根关联状态。
+         */
+        get: operations["list_storage_host_mounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage-roots/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Probe Storage Root Path
+         * @description 管理员执行 5 项只读挂载路径检测（带 5 秒超时保护，绝不写磁盘）。
+         */
+        post: operations["probe_storage_root_path"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage-roots/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Storage Root Endpoint
+         * @description 管理员解绑动态存储根（绝不删除磁盘真实文件），强校验 confirm_name 并触发重扫。
+         */
+        delete: operations["delete_storage_root"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Storage Root Endpoint
+         * @description 管理员更新动态存储根配置（高危操作强校验根名、自动降权、记录路径迁移并触发重扫）。
+         */
+        patch: operations["update_storage_root"];
+        trace?: never;
+    };
+    "/api/storage-roots/{name}/impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Storage Root Impact
+         * @description 管理员获取编辑或解绑指定存储根前的实时影响评估与挂载指纹。
+         */
+        get: operations["get_storage_root_impact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage-roots/{name}/path-migration/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss Storage Root Migration
+         * @description 管理员关闭指定存储根的待处理路径迁移提醒并写审计日志。
+         */
+        post: operations["dismiss_storage_root_path_migration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage-roots/{name}/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Storage Root Permissions
+         * @description 管理员按存储根视角读取全部账号的访问权限配置。
+         */
+        get: operations["get_storage_root_permissions"];
+        /**
+         * Put Storage Root Permissions
+         * @description 管理员按存储根批量更新成员访问权限，并写入操作审计日志。
+         */
+        put: operations["update_storage_root_permissions"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage-roots/{name}/scan-ignores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Storage Root Scan Ignores
+         * @description 管理员读取指定存储根的动态扫描忽略相对路径列表。
+         */
+        get: operations["list_storage_root_scan_ignores"];
+        put?: never;
+        /**
+         * Add Storage Root Scan Ignore
+         * @description 管理员新增一条存储根动态扫描忽略路径并写审计日志。
+         */
+        post: operations["add_storage_root_scan_ignore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage-roots/{name}/scan-ignores/{ignore_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Storage Root Scan Ignore
+         * @description 管理员删除指定存储根的一条扫描忽略项并写审计日志。
+         */
+        delete: operations["delete_storage_root_scan_ignore"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage-sync/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Apply
+         * @description 管理员提交审阅勾选后的存储同步应用作业，返回排队作业记录（含 job_id）。
+         */
+        post: operations["submit_storage_sync_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage-sync/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Scan
+         * @description 管理员发起存储根一键只读扫描作业，返回排队作业记录（含 job_id）。
+         */
+        post: operations["submit_storage_sync_scan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage-sync/scans/latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Latest Scan
+         * @description 管理员查询最近一次存储根扫描作业状态、进度与冻结预览报告。
+         */
+        get: operations["get_latest_storage_sync_scan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage-sync/scans/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Scan
+         * @description 管理员查询指定扫描作业编号的状态、进度与预览报告。
+         */
+        get: operations["get_storage_sync_scan"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4305,6 +4948,42 @@ export interface components {
          */
         AccountStatus: "enabled" | "disabled";
         /**
+         * AccountStoragePermissionEntryResponse
+         * @description 按账号视角展示的单存储根权限条目。
+         */
+        AccountStoragePermissionEntryResponse: {
+            default_member_permission: components["schemas"]["StoragePermission"];
+            explicit_permission: components["schemas"]["StoragePermission"] | null;
+            /** Path */
+            path: string;
+            permission: components["schemas"]["StoragePermission"];
+            /** Storage Root Name */
+            storage_root_name: string;
+            /** Updated At */
+            updated_at: string | null;
+            /** Updated By Account Id */
+            updated_by_account_id: string | null;
+            usage_kind: components["schemas"]["StorageUsageKind"];
+            /** Writable */
+            writable: boolean;
+        };
+        /**
+         * AccountStoragePermissionsResponse
+         * @description 按账号视角的全量存储根权限配置。
+         */
+        AccountStoragePermissionsResponse: {
+            /** Account Id */
+            account_id: string;
+            /** Display Name */
+            display_name: string;
+            /** Items */
+            items: components["schemas"]["AccountStoragePermissionEntryResponse"][];
+            /** Login Name */
+            login_name: string;
+            /** Role */
+            role: string;
+        };
+        /**
          * AcknowledgeResponse
          * @description 管理员确认的结果。
          *
@@ -4314,6 +4993,18 @@ export interface components {
         AcknowledgeResponse: {
             /** Cleared Job Ids */
             cleared_job_ids: string[];
+        };
+        /**
+         * ActiveRootJobResponse
+         * @description 占用存储根的活跃作业条目。
+         */
+        ActiveRootJobResponse: {
+            /** Job Id */
+            job_id: string;
+            /** Job Type */
+            job_type: string;
+            /** Status */
+            status: string;
         };
         /**
          * ActorResponse
@@ -4328,6 +5019,129 @@ export interface components {
             account_id: string | null;
             /** Name */
             name: string;
+        };
+        /**
+         * AdmissionMatrixItem
+         * @description 准入矩阵单行摘要（不含大体积逐子集明细 JSON，保障大库列表轻快）。
+         */
+        AdmissionMatrixItem: {
+            /**
+             * Auto Verdict
+             * @enum {string}
+             */
+            auto_verdict: "unchecked" | "pass" | "partial_pass" | "warning" | "fail" | "error";
+            /** Check Id */
+            check_id: number | null;
+            /** Checked At */
+            checked_at: string | null;
+            /** Checked Data Signature */
+            checked_data_signature: string | null;
+            /** Checked Spec Version */
+            checked_spec_version: number | null;
+            /** Current Data Signature */
+            current_data_signature: string | null;
+            /** Data Origin */
+            data_origin: string | null;
+            /** Dataset Id */
+            dataset_id: string;
+            /** Dataset Name */
+            dataset_name: string;
+            /**
+             * Dataset Removed
+             * @default false
+             */
+            dataset_removed: boolean;
+            /** Decision Note */
+            decision_note: string | null;
+            /** Fps */
+            fps: number | null;
+            /**
+             * Freshness
+             * @enum {string}
+             */
+            freshness: "unchecked" | "fresh" | "stale_data" | "stale_spec" | "stale_both" | "dataset_removed";
+            /** Last Job Id */
+            last_job_id: number | null;
+            /**
+             * Pipeline Decision
+             * @enum {string}
+             */
+            pipeline_decision: "pending_review" | "ready" | "needs_adaptation" | "rejected";
+            /** Reviewed At */
+            reviewed_at: string | null;
+            /** Reviewed By Name */
+            reviewed_by_name: string | null;
+            /** Robot Model */
+            robot_model: string | null;
+            /** Subset Failed */
+            subset_failed: number;
+            /** Subset Passed */
+            subset_passed: number;
+            /** Subset Skipped Offline */
+            subset_skipped_offline: number;
+            /** Subset Total */
+            subset_total: number;
+            /** Subset Warned */
+            subset_warned: number;
+        };
+        /**
+         * AdmissionMatrixResult
+         * @description 某模型架构下全部可见数据集的准入矩阵与聚合计数。
+         */
+        AdmissionMatrixResult: {
+            /** Arch Id */
+            arch_id: number;
+            /** Arch Name */
+            arch_name: string;
+            /** Arch Slug */
+            arch_slug: string;
+            /** Decision Counts */
+            decision_counts: {
+                [key: string]: number;
+            };
+            /** Freshness Counts */
+            freshness_counts: {
+                [key: string]: number;
+            };
+            /** Items */
+            items: components["schemas"]["AdmissionMatrixItem"][];
+            /** Spec Version */
+            spec_version: number;
+            /** Total Count */
+            total_count: number;
+            /** Verdict Counts */
+            verdict_counts: {
+                [key: string]: number;
+            };
+        };
+        /**
+         * ApplyItemSelection
+         * @description 管理员在阶段二提交的单条勾选与覆盖配置。
+         */
+        ApplyItemSelection: {
+            /** Container Mode */
+            container_mode?: ("merged" | "split") | null;
+            /** Data Origin */
+            data_origin?: string | null;
+            /** Dataset Name */
+            dataset_name?: string | null;
+            /** Item Id */
+            item_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "new_dataset" | "rename_or_replacement" | "existing_update" | "suspected_removal" | "path_migration";
+            /** Link Name */
+            link_name?: string | null;
+            /** Rename Mode */
+            rename_mode?: ("rename" | "split_new_and_remove") | null;
+            /** Robot Model */
+            robot_model?: string | null;
+            /** Scene */
+            scene?: string[] | null;
+            /** Tasks */
+            tasks?: string[] | null;
         };
         /**
          * AuditValues
@@ -4351,8 +5165,23 @@ export interface components {
          *         link_count: 写导航层实际建或改的链接数，非负整数，默认 None。
          *         change_record_id: 变更记录编号文本（等于写入作业编号），默认 None；没有生成变更记录时不提供。
          *         reverts_job_id: 撤回作业才提供：被撤回的写入作业编号文本，默认 None。
+         *         storage_root_name: 存储根稳定名，1-64 字符；默认 None。
+         *         storage_path: 存储根或忽略/模型关联路径摘要，1-512 字符；默认 None。
+         *         storage_writable: 存储根写许可布尔标记；默认 None。
+         *         storage_usage_kind: 存储根用途编码 dataset/model_weights/mixed；默认 None。
+         *         storage_mount_kind: 存储根挂载识别类型摘要，1-32 字符；默认 None。
+         *         affected_count: 受影响的记录或条目总数，非负整数；默认 None。
+         *         permission_summary: 权限变更摘要文本，1-256 字符；默认 None。
+         *         arch_slug: 模型架构唯一标识 slug，1-64 字符；默认 None。
+         *         weight_kind: 模型权重类别 base/pretrain/posttrain/teacher/other；默认 None。
+         *         pipeline_decision: 数据集架构审核决定 pending_review/ready/needs_adaptation/rejected；默认 None。
+         *         spec_version: 模型架构检查规范正整数版本号；默认 None。
          */
         AuditValues: {
+            /** Affected Count */
+            affected_count?: number | null;
+            /** Arch Slug */
+            arch_slug?: string | null;
             /** Change Record Id */
             change_record_id?: string | null;
             /** Dataset Count */
@@ -4375,6 +5204,10 @@ export interface components {
             login_name?: string | null;
             /** Must Change Password */
             must_change_password?: boolean | null;
+            /** Permission Summary */
+            permission_summary?: string | null;
+            /** Pipeline Decision */
+            pipeline_decision?: ("pending_review" | "ready" | "needs_adaptation" | "rejected") | null;
             /** Resubmitted From */
             resubmitted_from?: string | null;
             /** Retention Days */
@@ -4383,8 +5216,22 @@ export interface components {
             reverts_job_id?: string | null;
             /** Role */
             role?: ("administrator" | "member") | null;
+            /** Spec Version */
+            spec_version?: number | null;
             /** Status */
             status?: ("enabled" | "disabled") | null;
+            /** Storage Mount Kind */
+            storage_mount_kind?: string | null;
+            /** Storage Path */
+            storage_path?: string | null;
+            /** Storage Root Name */
+            storage_root_name?: string | null;
+            /** Storage Usage Kind */
+            storage_usage_kind?: ("dataset" | "model_weights" | "mixed") | null;
+            /** Storage Writable */
+            storage_writable?: boolean | null;
+            /** Weight Kind */
+            weight_kind?: ("base" | "pretrain" | "posttrain" | "teacher" | "other") | null;
         };
         /**
          * BatchCancelRequest
@@ -4496,6 +5343,108 @@ export interface components {
          * @enum {string}
          */
         CheckScope: "full" | "sampled" | "after_execution";
+        /**
+         * CheckSpec
+         * @description 模型架构三层准入检测规范（持久化于 model_architectures.check_spec_json）。
+         *
+         *     L1/L2 阈值字段与 rdp.jobs._lerobot_inspect.SubsetInspectSpec 保持严格一一对应。
+         */
+        CheckSpec: {
+            /**
+             * Allowed Versions
+             * @default [
+             *       "2.1",
+             *       "3.0"
+             *     ]
+             */
+            allowed_versions: string[];
+            /**
+             * Ffprobe Timeout S
+             * @default 15
+             */
+            ffprobe_timeout_s: number;
+            /**
+             * Forbid Path Whitespace
+             * @default true
+             */
+            forbid_path_whitespace: boolean;
+            /**
+             * Lerobot Profile
+             * @default lerobot_0_4
+             * @enum {string}
+             */
+            lerobot_profile: "lerobot_0_3" | "lerobot_0_4" | "lerobot_0_5" | "lerobot_0_6_plus" | "custom";
+            /**
+             * Manual Checklist
+             * @default []
+             */
+            manual_checklist: components["schemas"]["ManualChecklistItemDef"][];
+            /**
+             * Max Fps Warn
+             * @default 60
+             */
+            max_fps_warn: number | null;
+            /**
+             * Max Meta Bytes
+             * @default 4194304
+             */
+            max_meta_bytes: number;
+            /**
+             * Max State Dim Warn
+             * @default 32
+             */
+            max_state_dim_warn: number | null;
+            /**
+             * Min Cameras Warn
+             * @default 3
+             */
+            min_cameras_warn: number;
+            /**
+             * Min Episode Frames Warn
+             * @default 50
+             */
+            min_episode_frames_warn: number;
+            /**
+             * Min Fps
+             * @default 1
+             */
+            min_fps: number;
+            /**
+             * Outlier Abs Warn
+             * @default 10000
+             */
+            outlier_abs_warn: number;
+            /**
+             * Range Jump Ratio Warn
+             * @default 10
+             */
+            range_jump_ratio_warn: number;
+            /**
+             * Require Zero B Frames
+             * @default true
+             */
+            require_zero_b_frames: boolean;
+            /**
+             * Same Frame Dim Threshold
+             * @default 0.7
+             */
+            same_frame_dim_threshold: number;
+            /**
+             * Same Frame Overall Threshold
+             * @default 0.95
+             */
+            same_frame_overall_threshold: number;
+            /**
+             * Sample Episodes
+             * @default 3
+             */
+            sample_episodes: number;
+            /**
+             * Wide Aspect Ratio Warn
+             * @default 2.4
+             */
+            wide_aspect_ratio_warn: number;
+        };
         /**
          * ClassificationRemoveParameters
          * @description 删除所有规范副本中指定的一个分类值。
@@ -4622,6 +5571,21 @@ export interface components {
             preview_job_id: string;
         };
         /**
+         * ContainerSplitOption
+         * @description 多子集同构容器候选中的单个子数据集条目，用于前端切换整合或拆分。
+         */
+        ContainerSplitOption: {
+            /** Abs Path */
+            abs_path: string;
+            detected_format: components["schemas"]["DetectedFormatInfo"];
+            /** Name */
+            name: string;
+            /** Rel Path */
+            rel_path: string;
+            /** Sub Id */
+            sub_id: string;
+        };
+        /**
          * CountParameters
          * @description 示例作业参数，序号从 1 开始，所有整数拒绝 bool。
          *
@@ -4660,10 +5624,15 @@ export interface components {
          *         password: 继承的初始 SecretStr，不可空、无默认、10-128 个码点。
          *         display_name: 1-64 个码点，无首尾空白/控制字符、不可空、无默认。
          *         role: administrator/member，无单位、不可空、无默认。
+         *         initial_storage_permissions: 可选的初始存储根权限覆盖映射（仅 member 生效）。
          */
         CreateAccountRequest: {
             /** Display Name */
             display_name: string;
+            /** Initial Storage Permissions */
+            initial_storage_permissions?: {
+                [key: string]: components["schemas"]["StoragePermission"];
+            } | null;
             /** Login Name */
             login_name: string;
             /**
@@ -4672,6 +5641,98 @@ export interface components {
              */
             password: string;
             role: components["schemas"]["Role"];
+        };
+        /**
+         * CreateArchitectureRequest
+         * @description 管理员创建模型架构请求体（支持空白、从预置模板或克隆已有架构）。
+         */
+        CreateArchitectureRequest: {
+            /** Base Rel Dir */
+            base_rel_dir?: string | null;
+            check_spec?: components["schemas"]["CheckSpec"] | null;
+            /** Clone From Arch Id */
+            clone_from_arch_id?: number | null;
+            /** Description */
+            description?: string | null;
+            /**
+             * Inherit Default Storage
+             * @default true
+             */
+            inherit_default_storage: boolean;
+            /** Name */
+            name: string;
+            /** Slug */
+            slug: string;
+            /** Storage Root Name */
+            storage_root_name?: string | null;
+            /** Template Id */
+            template_id?: string | null;
+            /** Weights Rel Dir */
+            weights_rel_dir?: string | null;
+        };
+        /**
+         * CreateScanIgnoreRequest
+         * @description 新增一条动态扫描忽略相对路径请求体。
+         */
+        CreateScanIgnoreRequest: {
+            /** Rel Path */
+            rel_path: string;
+        };
+        /**
+         * CreateStorageRootRequest
+         * @description 管理员新增存储根请求体。
+         */
+        CreateStorageRootRequest: {
+            /** Acknowledge Local Dir */
+            acknowledge_local_dir?: boolean | null;
+            /** @default read */
+            default_member_permission: components["schemas"]["StoragePermission"];
+            /** Member Permissions */
+            member_permissions?: {
+                [key: string]: components["schemas"]["StoragePermission"];
+            } | null;
+            /** Mount Point */
+            mount_point?: string | null;
+            /** Name */
+            name: string;
+            /** Nfs Export */
+            nfs_export?: string | null;
+            /** Path */
+            path: string;
+            /** @default dataset */
+            usage_kind: components["schemas"]["StorageUsageKind"];
+            /** Uuid */
+            uuid?: string | null;
+            /**
+             * Writable
+             * @default false
+             */
+            writable: boolean;
+        };
+        /**
+         * CreateWeightRequest
+         * @description 手动登记或占位模型权重请求体（严格精简：5 核心字段 + weight_kind + dataset_ids）。
+         */
+        CreateWeightRequest: {
+            /** Arch Id */
+            arch_id: number;
+            /**
+             * Dataset Ids
+             * @default []
+             */
+            dataset_ids: string[];
+            /** Description */
+            description?: string | null;
+            /** Name */
+            name: string;
+            /** Storage Rel Path */
+            storage_rel_path: string;
+            /**
+             * Weight Kind
+             * @default other
+             * @enum {string}
+             */
+            weight_kind: "base" | "pretrain" | "posttrain" | "teacher" | "other";
         };
         /**
          * CreationDetails
@@ -4789,6 +5850,77 @@ export interface components {
          * @enum {string}
          */
         DataOrigin: "real" | "umi" | "ego" | "simulation" | "open_source" | "unknown";
+        /**
+         * DatasetArchCheckView
+         * @description 单个数据集与单个模型架构的完整核验、证据包与人工复核视图。
+         */
+        DatasetArchCheckView: {
+            /** Arch Id */
+            arch_id: number;
+            /** Arch Name */
+            arch_name: string;
+            /** Arch Slug */
+            arch_slug: string;
+            /** Auto Report */
+            auto_report: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /**
+             * Auto Verdict
+             * @enum {string}
+             */
+            auto_verdict: "unchecked" | "pass" | "partial_pass" | "warning" | "fail" | "error";
+            /** Check Id */
+            check_id: number | null;
+            /** Checked At */
+            checked_at: string | null;
+            /** Checked Data Signature */
+            checked_data_signature: string | null;
+            /** Checked Spec Version */
+            checked_spec_version: number | null;
+            /** Current Data Signature */
+            current_data_signature: string | null;
+            /** Current Spec Version */
+            current_spec_version: number;
+            /** Dataset Id */
+            dataset_id: string;
+            /** Dataset Name */
+            dataset_name: string | null;
+            /** Decision Note */
+            decision_note: string | null;
+            /**
+             * Freshness
+             * @enum {string}
+             */
+            freshness: "unchecked" | "fresh" | "stale_data" | "stale_spec" | "stale_both" | "dataset_removed";
+            /** Last Job Id */
+            last_job_id: number | null;
+            /** Manual Checklist */
+            manual_checklist: {
+                [key: string]: components["schemas"]["JsonValue"];
+            } | null;
+            /**
+             * Pipeline Decision
+             * @enum {string}
+             */
+            pipeline_decision: "pending_review" | "ready" | "needs_adaptation" | "rejected";
+            /** Reviewed At */
+            reviewed_at: string | null;
+            /** Reviewed By Id */
+            reviewed_by_id: number | null;
+            /** Reviewed By Name */
+            reviewed_by_name: string | null;
+            /** Subset Failed */
+            subset_failed: number;
+            /** Subset Passed */
+            subset_passed: number;
+            /** Subset Skipped Offline */
+            subset_skipped_offline: number;
+            /** Subset Total */
+            subset_total: number;
+            /** Subset Warned */
+            subset_warned: number;
+        };
         /**
          * DatasetCollection
          * @description 采集索引和当前登记名称的联合投影，robots 保留原编号顺序。
@@ -5031,6 +6163,18 @@ export interface components {
             total: number;
         };
         /**
+         * DatasetModelSummary
+         * @description 供数据集详情页（/datasets/$id）嵌入卡片消费的跨架构准入与关联权重摘要。
+         */
+        DatasetModelSummary: {
+            /** Checks */
+            checks: components["schemas"]["DatasetArchCheckView"][];
+            /** Dataset Id */
+            dataset_id: string;
+            /** Weights */
+            weights: components["schemas"]["ModelWeightView"][];
+        };
+        /**
          * DatasetPanelResponse
          * @description 四组两级按组/级别/来源/规则合并，DiagnosticGroup.total 完整、样例复用既有上限。
          */
@@ -5233,6 +6377,57 @@ export interface components {
             repo_type: "dataset" | "model";
             /** Storage Root */
             storage_root: string;
+        };
+        /**
+         * DeleteStorageRootResponse
+         * @description 解绑存储根的响应结果（仅解绑平台登记，不删除磁盘文件）。
+         */
+        DeleteStorageRootResponse: {
+            /** Affected Dataset Count */
+            affected_dataset_count: number;
+            /** Deleted Name */
+            deleted_name: string;
+            /** Rescan Job Id */
+            rescan_job_id?: string | null;
+        };
+        /**
+         * DetectedFormatInfo
+         * @description 只读嗅探得到的目录格式与多版本 LeRobot 浅层元信息摘要。
+         */
+        DetectedFormatInfo: {
+            /** Codebase Version */
+            codebase_version?: string | null;
+            /** Format Kind */
+            format_kind: string;
+            /** Fps */
+            fps?: number | null;
+            /**
+             * Has Lerobot 06 Features
+             * @default false
+             */
+            has_lerobot_06_features: boolean;
+            /**
+             * Is Complete
+             * @default true
+             */
+            is_complete: boolean;
+            /**
+             * Missing Items
+             * @default []
+             */
+            missing_items: string[];
+            /** Nav Format Key */
+            nav_format_key?: string | null;
+            /** Nav Format Version */
+            nav_format_version?: string | null;
+            /** Normalized Version */
+            normalized_version?: string | null;
+            /** Robot Type */
+            robot_type?: string | null;
+            /** Total Episodes */
+            total_episodes?: number | null;
+            /** Total Frames */
+            total_frames?: number | null;
         };
         /**
          * Diagnostic
@@ -5626,6 +6821,60 @@ export interface components {
             summary: string;
         };
         /**
+         * ExistingUpdateCandidate
+         * @description 发现组 3：既有数据集的新增子集、元信息变更或部分链接丢失候选。
+         */
+        ExistingUpdateCandidate: {
+            /**
+             * Added Subsets
+             * @default []
+             */
+            added_subsets: components["schemas"]["ContainerSplitOption"][];
+            /** Canonical Entry Path */
+            canonical_entry_path: string;
+            /** Dataset Id */
+            dataset_id: string;
+            /** Dataset Name */
+            dataset_name: string;
+            /**
+             * Default Selected
+             * @default true
+             */
+            default_selected: boolean;
+            detected_format?: components["schemas"]["DetectedFormatInfo"] | null;
+            /**
+             * Expected Link Targets
+             * @default []
+             */
+            expected_link_targets: string[];
+            /** Item Id */
+            item_id: string;
+            /**
+             * Meta Changes
+             * @default []
+             */
+            meta_changes: string[];
+            /**
+             * Missing Links
+             * @default []
+             */
+            missing_links: string[];
+            /** Storage Root Name */
+            storage_root_name: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Surviving Links
+             * @default []
+             */
+            surviving_links: string[];
+            /** Update Kinds */
+            update_kinds: ("new_subsets" | "meta_changed" | "partial_missing")[];
+        };
+        /**
          * FieldChangeCount
          * @description 按字段分组的改动数量（L18：预览按字段分组给数量）。
          *
@@ -5853,6 +7102,44 @@ export interface components {
             deleted: boolean;
             /** Name */
             name: string;
+        };
+        /**
+         * HostMountResponse
+         * @description 管理员视角下的单个宿主机外部挂载点摘要。
+         */
+        HostMountResponse: {
+            /** Filesystem */
+            filesystem: string;
+            /** Is Autofs Stacked */
+            is_autofs_stacked: boolean;
+            /**
+             * Mount Kind
+             * @enum {string}
+             */
+            mount_kind: "ext4" | "nfs";
+            /** Mount Point */
+            mount_point: string;
+            /** Nfs Export */
+            nfs_export: string | null;
+            /** Read Only */
+            read_only: boolean;
+            /**
+             * Registered Roots
+             * @default []
+             */
+            registered_roots: string[];
+            /** Source */
+            source: string;
+            /** Uuid */
+            uuid: string | null;
+        };
+        /**
+         * HostMountsResponse
+         * @description 宿主机全部外部 ext4/nfs/nfs4 挂载点列表。
+         */
+        HostMountsResponse: {
+            /** Items */
+            items: components["schemas"]["HostMountResponse"][];
         };
         /**
          * IndexedStorageRoot
@@ -6214,6 +7501,16 @@ export interface components {
         };
         JsonValue: unknown;
         /**
+         * LatestWeightsScanResponse
+         * @description 某模型架构最近一次权重扫描作业与未登记一级候选目录快照响应。
+         */
+        LatestWeightsScanResponse: {
+            /** Arch Id */
+            arch_id: number;
+            job?: components["schemas"]["JobResponse"] | null;
+            snapshot?: components["schemas"]["WeightsScanSnapshot"] | null;
+        };
+        /**
          * LayoutRequest
          * @description 当前账号的布局选择，不接受account_id或会话标识。
          */
@@ -6489,6 +7786,45 @@ export interface components {
          */
         LoginResult: "success" | "wrong_password" | "disabled" | "waiting" | "account_missing" | "failure";
         /**
+         * ManualChecklistAnswer
+         * @description 人工核验某条 L3 清单的复核结论与备注。
+         */
+        ManualChecklistAnswer: {
+            /** Key */
+            key: string;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /**
+             * Status
+             * @default pending
+             * @enum {string}
+             */
+            status: "pending" | "pass" | "warn" | "fail" | "na";
+        };
+        /**
+         * ManualChecklistItemDef
+         * @description 架构模板定义的一条 L3 人工复核清单条目。
+         */
+        ManualChecklistItemDef: {
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Key */
+            key: string;
+            /**
+             * Required
+             * @default true
+             */
+            required: boolean;
+            /** Title */
+            title: string;
+        };
+        /**
          * MethodInput
          * @description 采集方式必须明确选择平台自产数据的四种来源之一。
          */
@@ -6573,12 +7909,240 @@ export interface components {
             step_index: number;
         };
         /**
+         * ModelArchitectureRefResponse
+         * @description 引用存储根的模型架构摘要。
+         */
+        ModelArchitectureRefResponse: {
+            /** Arch Id */
+            arch_id: number;
+            /** Name */
+            name: string;
+            /** Slug */
+            slug: string;
+            /** Status */
+            status: string;
+        };
+        /**
+         * ModelArchitectureView
+         * @description 模型架构详情视图（包含目录解析路径与可见权重汇总统计）。
+         */
+        ModelArchitectureView: {
+            /** Arch Id */
+            arch_id: number;
+            /** Base Rel Dir */
+            base_rel_dir: string | null;
+            check_spec: components["schemas"]["CheckSpec"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By Id */
+            created_by_id: number | null;
+            /** Created By Name */
+            created_by_name: string;
+            /** Description */
+            description: string | null;
+            /** Dir Checked At */
+            dir_checked_at: string | null;
+            /**
+             * Dir Status
+             * @enum {string}
+             */
+            dir_status: "pending_create" | "ready" | "missing" | "offline";
+            /** Effective Weights Rel Dir */
+            effective_weights_rel_dir: string | null;
+            /** Full Base Path */
+            full_base_path: string | null;
+            /** Full Weights Path */
+            full_weights_path: string | null;
+            /** Name */
+            name: string;
+            /** Slug */
+            slug: string;
+            /** Spec Version */
+            spec_version: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "retired";
+            /** Storage Root Name */
+            storage_root_name: string | null;
+            /**
+             * Total Weight Size Bytes
+             * @default 0
+             */
+            total_weight_size_bytes: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Updated By Id */
+            updated_by_id: number | null;
+            /** Updated By Name */
+            updated_by_name: string;
+            /**
+             * Weight Count
+             * @default 0
+             */
+            weight_count: number;
+            /** Weights Rel Dir */
+            weights_rel_dir: string | null;
+        };
+        /**
+         * ModelArchitecturesResponse
+         * @description 模型架构列表响应。
+         */
+        ModelArchitecturesResponse: {
+            /** Items */
+            items: components["schemas"]["ModelArchitectureView"][];
+        };
+        /**
          * ModelOptionsResponse
          * @description 登记型号与数据集索引型号合并、去重、排序后的候选。
          */
         ModelOptionsResponse: {
             /** Items */
             items: string[];
+        };
+        /**
+         * ModelSettingsView
+         * @description 全局默认模型权重存储配置视图。
+         */
+        ModelSettingsView: {
+            /** Default Base Rel Dir */
+            default_base_rel_dir?: string | null;
+            /** Default Storage Root Name */
+            default_storage_root_name?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Updated By Account Id */
+            updated_by_account_id?: number | null;
+        };
+        /**
+         * ModelTemplate
+         * @description 内置预置模型架构模板（供新建架构时一键带入）。
+         */
+        ModelTemplate: {
+            check_spec: components["schemas"]["CheckSpec"];
+            /** Description */
+            description: string;
+            /**
+             * Lerobot Profile
+             * @enum {string}
+             */
+            lerobot_profile: "lerobot_0_3" | "lerobot_0_4" | "lerobot_0_5" | "lerobot_0_6_plus" | "custom";
+            /** Name */
+            name: string;
+            /** Slug */
+            slug: string;
+            /** Summary */
+            summary: string;
+            /** Template Id */
+            template_id: string;
+        };
+        /**
+         * ModelTemplatesResponse
+         * @description 内置模型架构预设模板列表响应。
+         */
+        ModelTemplatesResponse: {
+            /** Items */
+            items: components["schemas"]["ModelTemplate"][];
+        };
+        /**
+         * ModelWeightListResult
+         * @description ACL 过滤后的权重台账列表与汇总指标。
+         */
+        ModelWeightListResult: {
+            /** Items */
+            items: components["schemas"]["ModelWeightView"][];
+            /** Total Count */
+            total_count: number;
+            /** Total Size Bytes */
+            total_size_bytes: number;
+        };
+        /**
+         * ModelWeightRefResponse
+         * @description 引用存储根的模型权重摘要。
+         */
+        ModelWeightRefResponse: {
+            /** Arch Id */
+            arch_id: number;
+            /** Name */
+            name: string;
+            /** Status */
+            status: string;
+            /** Weight Id */
+            weight_id: number;
+        };
+        /**
+         * ModelWeightView
+         * @description 精简模型权重资产视图（5 核心字段 + weight_kind + dataset_ids + 磁盘观测与审计）。
+         */
+        ModelWeightView: {
+            /** Arch Id */
+            arch_id: number;
+            /** Arch Name */
+            arch_name: string;
+            /** Arch Slug */
+            arch_slug: string;
+            /** Base Rel Dir */
+            base_rel_dir: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By Id */
+            created_by_id: number | null;
+            /** Created By Name */
+            created_by_name: string;
+            /** Dataset Ids */
+            dataset_ids: string[];
+            /** Description */
+            description: string | null;
+            /**
+             * Disk Status
+             * @enum {string}
+             */
+            disk_status: "unchecked" | "present" | "missing" | "offline" | "transferring";
+            /** File Count */
+            file_count: number | null;
+            /** Full Disk Path */
+            full_disk_path: string | null;
+            /** Name */
+            name: string;
+            /** Size Bytes */
+            size_bytes: number | null;
+            /** Size Checked At */
+            size_checked_at: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "archived" | "retired";
+            /** Storage Rel Path */
+            storage_rel_path: string;
+            /** Storage Root Name */
+            storage_root_name: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Updated By Id */
+            updated_by_id: number | null;
+            /** Updated By Name */
+            updated_by_name: string;
+            /** Weight Id */
+            weight_id: number;
+            /**
+             * Weight Kind
+             * @enum {string}
+             */
+            weight_kind: "base" | "pretrain" | "posttrain" | "teacher" | "other";
         };
         Name: string;
         /**
@@ -6593,9 +8157,10 @@ export interface components {
          *         CONSOLIDATE_TASK_DATASETS: consolidate_task_datasets，把任务产物归并到父数据集；兼容已写入的导航变更与操作日志。
          *         SET_DATA_ORIGIN: set_data_origin，历史来源标注变更；仅为读取历史变更保留。
          *         REVERT_CHANGE: revert_change，历史撤回操作码，仅为解析已有日志和变更记录保留。
+         *         SYNC_STORAGE_DATASETS: sync_storage_datasets，按存储扫描结果批量同步导航数据集入口。
          * @enum {string}
          */
-        NavOperation: "create_link" | "create_dataset" | "repoint_dataset" | "edit_dataset_fields" | "consolidate_task_datasets" | "set_data_origin" | "revert_change";
+        NavOperation: "create_link" | "create_dataset" | "repoint_dataset" | "edit_dataset_fields" | "consolidate_task_datasets" | "set_data_origin" | "revert_change" | "sync_storage_datasets";
         /**
          * NavigationDocument
          * @description 导航文件原文；非UTF-8或不可读时content为空并附诊断，坏JSON文本仍可查看。
@@ -6669,6 +8234,56 @@ export interface components {
             report: components["schemas"]["PlanReport"];
         };
         /**
+         * NewDatasetCandidate
+         * @description 发现组 1：存储根上新发现的有效数据集（或同构多子集容器）候选。
+         */
+        NewDatasetCandidate: {
+            /** Abs Path */
+            abs_path: string;
+            /**
+             * Default Container Mode
+             * @default merged
+             * @enum {string}
+             */
+            default_container_mode: "merged" | "split";
+            /**
+             * Default Data Origin
+             * @default 未知
+             */
+            default_data_origin: string;
+            /**
+             * Default Selected
+             * @default true
+             */
+            default_selected: boolean;
+            detected_format: components["schemas"]["DetectedFormatInfo"];
+            /**
+             * Is Container
+             * @default false
+             */
+            is_container: boolean;
+            /** Item Id */
+            item_id: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /** Rel Path */
+            rel_path: string;
+            /** Storage Root Name */
+            storage_root_name: string;
+            /** Storage Root Path */
+            storage_root_path: string;
+            /**
+             * Sub Entries
+             * @default []
+             */
+            sub_entries: components["schemas"]["ContainerSplitOption"][];
+            /** Suggested Name */
+            suggested_name: string;
+        };
+        /**
          * NoTarget
          * @description 确认没有目标的组；不能用来表示目标尚未补测。
          *
@@ -6699,7 +8314,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "account" | "audit_settings" | "job" | "dataset_index" | "navigation_write" | "robot" | "collection_method" | "collection_purpose";
+            kind: "account" | "audit_settings" | "job" | "dataset_index" | "navigation_write" | "robot" | "collection_method" | "collection_purpose" | "storage_root" | "storage_root_acl" | "model_architecture" | "model_weight" | "dataset_arch_check";
             /** Name */
             name: string;
             /** Object Id */
@@ -6790,7 +8405,7 @@ export interface components {
          * @description 稳定的操作码；新增操作用新增枚举值，不改历史值（第 8 张可增加作业操作）。
          * @enum {string}
          */
-        OperationType: "create_robot" | "update_robot" | "retire_robot" | "restore_robot" | "delete_robot" | "create_collection_term" | "update_collection_term" | "retire_collection_term" | "restore_collection_term" | "delete_collection_term" | "create_account" | "set_role" | "disable_account" | "enable_account" | "reset_password" | "reset_password_from_ops" | "delete_account" | "change_password" | "create_first_admin" | "set_retention" | "set_download_token" | "clear_download_token" | "submit_job" | "cancel_job" | "rebuild_index" | "create_link" | "create_dataset" | "repoint_dataset" | "edit_dataset_fields" | "consolidate_task_datasets" | "set_data_origin" | "revert_change" | "rollback_navigation_write" | "confirm_navigation_recovery";
+        OperationType: "create_robot" | "update_robot" | "retire_robot" | "restore_robot" | "delete_robot" | "create_collection_term" | "update_collection_term" | "retire_collection_term" | "restore_collection_term" | "delete_collection_term" | "create_account" | "set_role" | "disable_account" | "enable_account" | "reset_password" | "reset_password_from_ops" | "delete_account" | "change_password" | "create_first_admin" | "set_retention" | "set_download_token" | "clear_download_token" | "submit_job" | "cancel_job" | "rebuild_index" | "create_link" | "create_dataset" | "repoint_dataset" | "edit_dataset_fields" | "consolidate_task_datasets" | "set_data_origin" | "revert_change" | "rollback_navigation_write" | "confirm_navigation_recovery" | "sync_storage_datasets" | "create_storage_root" | "update_storage_root" | "delete_storage_root" | "set_storage_root_permissions" | "add_storage_scan_ignore" | "remove_storage_scan_ignore" | "dismiss_storage_path_migration" | "create_model_architecture" | "update_model_architecture" | "retire_model_architecture" | "restore_model_architecture" | "create_model_weight" | "update_model_weight" | "retire_model_weight" | "restore_model_weight" | "review_dataset_architecture" | "update_model_settings";
         /**
          * PanelGroup
          * @description 面板四组；存储相关两组由扫描第二段提供。
@@ -6850,6 +8465,161 @@ export interface components {
             schema_only: boolean;
             /** Total Rows */
             total_rows: number;
+        };
+        /**
+         * PassedDatasetManifestEntry
+         * @description 清单导出中的单个可见数据集及其通过子集列表。
+         */
+        PassedDatasetManifestEntry: {
+            /**
+             * Auto Verdict
+             * @enum {string}
+             */
+            auto_verdict: "unchecked" | "pass" | "partial_pass" | "warning" | "fail" | "error";
+            /** Data Signature */
+            data_signature: string | null;
+            /** Dataset Id */
+            dataset_id: string;
+            /** Dataset Name */
+            dataset_name: string | null;
+            /**
+             * Freshness
+             * @enum {string}
+             */
+            freshness: "unchecked" | "fresh" | "stale_data" | "stale_spec" | "stale_both" | "dataset_removed";
+            /** Passed Subsets */
+            passed_subsets: components["schemas"]["PassedSubsetManifestEntry"][];
+            /**
+             * Pipeline Decision
+             * @enum {string}
+             */
+            pipeline_decision: "pending_review" | "ready" | "needs_adaptation" | "rejected";
+        };
+        /**
+         * PassedManifestExport
+         * @description 面向训练脚本直接消费的 ACL 过滤通过子集清单 JSON。
+         */
+        PassedManifestExport: {
+            /** Arch Id */
+            arch_id: number;
+            /** Arch Name */
+            arch_name: string;
+            /** Arch Slug */
+            arch_slug: string;
+            /** Dataset Count */
+            dataset_count: number;
+            /** Datasets */
+            datasets: components["schemas"]["PassedDatasetManifestEntry"][];
+            /**
+             * Exported At
+             * Format: date-time
+             */
+            exported_at: string;
+            /** Spec Version */
+            spec_version: number;
+            /** Subset Count */
+            subset_count: number;
+        };
+        /**
+         * PassedSubsetManifestEntry
+         * @description 清单导出中的单个通过子集条目（已按 ACL 裁剪）。
+         */
+        PassedSubsetManifestEntry: {
+            /**
+             * Camera Keys
+             * @default []
+             */
+            camera_keys: string[];
+            /** Codebase Version */
+            codebase_version?: string | null;
+            /** Fps */
+            fps?: number | null;
+            /** Normalized Version */
+            normalized_version?: string | null;
+            /** Robot Type */
+            robot_type?: string | null;
+            /** Storage Root Name */
+            storage_root_name?: string | null;
+            /** Subset Path */
+            subset_path: string;
+            /** Total Episodes */
+            total_episodes?: number | null;
+            /** Total Frames */
+            total_frames?: number | null;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "pass" | "warn";
+        };
+        /**
+         * PathMigrationCandidate
+         * @description 发现组 5：由 F3 待处理路径迁移单折叠生成的批量改指向候选。
+         */
+        PathMigrationCandidate: {
+            /** Canonical Entry Path */
+            canonical_entry_path: string;
+            /** Dataset Id */
+            dataset_id: string;
+            /** Dataset Name */
+            dataset_name: string;
+            /**
+             * Default Selected
+             * @default true
+             */
+            default_selected: boolean;
+            /**
+             * Expected Link Targets
+             * @default []
+             */
+            expected_link_targets: string[];
+            /** Item Id */
+            item_id: string;
+            /** Migration Id */
+            migration_id: number;
+            /** New Paths */
+            new_paths: string[];
+            /** New Root Path */
+            new_root_path: string;
+            /** Old Paths */
+            old_paths: string[];
+            /** Old Root Path */
+            old_root_path: string;
+            /** Storage Root Name */
+            storage_root_name: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+        };
+        /**
+         * PathMigrationStatus
+         * @description 存储根路径变更迁移记录的状态。
+         * @enum {string}
+         */
+        PathMigrationStatus: "pending" | "applied" | "dismissed";
+        /**
+         * PendingPathMigrationResponse
+         * @description 存储根待处理或已解决的路径迁移单响应。
+         */
+        PendingPathMigrationResponse: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Migration Id */
+            migration_id: number;
+            /** New Path */
+            new_path: string;
+            /** Old Path */
+            old_path: string;
+            /** Resolved At */
+            resolved_at: string | null;
+            status: components["schemas"]["PathMigrationStatus"];
+            /** Storage Root Name */
+            storage_root_name: string;
         };
         /**
          * PlanReport
@@ -6931,6 +8701,30 @@ export interface components {
             /** Sufficient */
             sufficient: boolean;
         };
+        /**
+         * ProbeCheckItemResponse
+         * @description 5 项挂载路径探针的单条红/黄/绿/跳过检查结果。
+         */
+        ProbeCheckItemResponse: {
+            /** Hint */
+            hint?: string | null;
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "exists" | "mount_identity" | "mount_health" | "writable" | "path_conflict";
+            /** Label */
+            label: string;
+            /** Message */
+            message: string;
+            status: components["schemas"]["ProbeItemStatus"];
+        };
+        /**
+         * ProbeItemStatus
+         * @description 5 项挂载路径探针单条检查结果的红黄绿/跳过状态。
+         * @enum {string}
+         */
+        ProbeItemStatus: "pass" | "warn" | "fail" | "skip";
         /**
          * ProblemResponse
          * @description RFC 9457 的不可变错误载荷；字段固定，不包含 traceback、错误链或请求内容。
@@ -7123,6 +8917,59 @@ export interface components {
         RecoveryMode: "resume" | "restart" | "interrupt";
         /** @enum {string} */
         RegistryStatus: "active" | "retired";
+        /**
+         * RenameCandidate
+         * @description 发现组 2：同存储根内既有数据集确认消失且匹配到新目录的改名/替换候选。
+         */
+        RenameCandidate: {
+            /** Canonical Entry Path */
+            canonical_entry_path: string;
+            /** Dataset Id */
+            dataset_id: string;
+            /**
+             * Default Rename Mode
+             * @default rename
+             * @enum {string}
+             */
+            default_rename_mode: "rename" | "split_new_and_remove";
+            /**
+             * Default Selected
+             * @default true
+             */
+            default_selected: boolean;
+            detected_format: components["schemas"]["DetectedFormatInfo"];
+            /** Existing Dataset Name */
+            existing_dataset_name: string;
+            /**
+             * Expected Link Targets
+             * @default []
+             */
+            expected_link_targets: string[];
+            /** Item Id */
+            item_id: string;
+            /**
+             * Match Reason
+             * @default
+             */
+            match_reason: string;
+            /** New Abs Path */
+            new_abs_path: string;
+            /** New Dir Name */
+            new_dir_name: string;
+            /** New Rel Path */
+            new_rel_path: string;
+            /** Old Paths */
+            old_paths: string[];
+            /** Similarity Score */
+            similarity_score: number;
+            /** Storage Root Name */
+            storage_root_name: string;
+            /**
+             * Sub Entries
+             * @default []
+             */
+            sub_entries: components["schemas"]["ContainerSplitOption"][];
+        };
         /**
          * RepointParameters
          * @description 一次一个数据集的前缀替换输入。
@@ -7385,6 +9232,41 @@ export interface components {
             role: components["schemas"]["Role"];
         };
         /**
+         * RootPermissionEntryResponse
+         * @description 按存储根视角展示的单账号权限条目。
+         */
+        RootPermissionEntryResponse: {
+            /** Account Id */
+            account_id: string;
+            /** Display Name */
+            display_name: string;
+            explicit_permission: components["schemas"]["StoragePermission"] | null;
+            /** Login Name */
+            login_name: string;
+            permission: components["schemas"]["StoragePermission"];
+            /** Role */
+            role: string;
+            /** Status */
+            status: string;
+            /** Updated At */
+            updated_at: string | null;
+            /** Updated By Account Id */
+            updated_by_account_id: string | null;
+        };
+        /**
+         * RootPermissionsResponse
+         * @description 按存储根视角的全量账号权限配置。
+         */
+        RootPermissionsResponse: {
+            default_member_permission: components["schemas"]["StoragePermission"];
+            /** Items */
+            items: components["schemas"]["RootPermissionEntryResponse"][];
+            /** Storage Root Name */
+            storage_root_name: string;
+            /** Writable */
+            writable: boolean;
+        };
+        /**
          * RosGraph
          * @description ROS 图的加入方式，仅保存事实，不执行 shell 或连接 DDS。
          *
@@ -7437,10 +9319,135 @@ export interface components {
             setup_script: string;
         };
         /**
+         * RunArchChecksRequest
+         * @description 提交数据集模型架构准入检测作业请求体。
+         */
+        RunArchChecksRequest: {
+            /** Dataset Ids */
+            dataset_ids: string[];
+            /**
+             * Deep
+             * @default false
+             */
+            deep: boolean;
+        };
+        /**
+         * SaveManualReviewRequest
+         * @description 保存数据集在指定模型架构下的人工复核清单与放行结论请求体。
+         */
+        SaveManualReviewRequest: {
+            /** Decision Note */
+            decision_note?: string | null;
+            /** Manual Checklist */
+            manual_checklist?: components["schemas"]["ManualChecklistAnswer"][] | null;
+            /**
+             * Pipeline Decision
+             * @enum {string}
+             */
+            pipeline_decision: "pending_review" | "ready" | "needs_adaptation" | "rejected";
+        };
+        /**
+         * ScanDiagnosticItem
+         * @description 发现组 6：离线根、在途目录、不完整目录、权限受限与命中忽略/权重/保留规则的诊断项。
+         */
+        ScanDiagnosticItem: {
+            /** Abs Path */
+            abs_path?: string | null;
+            /**
+             * Category
+             * @enum {string}
+             */
+            category: "offline_root" | "skipped_root" | "in_progress" | "incomplete" | "permission_denied" | "ignored_hit" | "reserved_dir" | "weight_dir" | "unrecognized";
+            /** Detail */
+            detail?: string | null;
+            /** Layer */
+            layer?: ("system_builtin" | "root_usage_policy" | "admin_ignore_rule" | "storage_probe" | "format_inspect") | null;
+            /**
+             * Missing Items
+             * @default []
+             */
+            missing_items: string[];
+            /** Reason */
+            reason: string;
+            /** Rel Path */
+            rel_path?: string | null;
+            /** Storage Root Name */
+            storage_root_name: string;
+        };
+        /**
+         * ScanIgnoreEntryResponse
+         * @description 单条动态扫描忽略相对路径响应。
+         */
+        ScanIgnoreEntryResponse: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By Account Id */
+            created_by_account_id: string | null;
+            /** Ignore Id */
+            ignore_id: number;
+            /** Rel Path */
+            rel_path: string;
+            /** Storage Root Name */
+            storage_root_name: string;
+        };
+        /**
+         * ScanIgnoresResponse
+         * @description 某存储根下全部动态扫描忽略项列表。
+         */
+        ScanIgnoresResponse: {
+            /** Items */
+            items: components["schemas"]["ScanIgnoreEntryResponse"][];
+            /** Storage Root Name */
+            storage_root_name: string;
+        };
+        /**
+         * ScanModelWeightsRequest
+         * @description 发起模型架构权重一级目录扫描作业请求体。
+         */
+        ScanModelWeightsRequest: {
+            /**
+             * Auto Register
+             * @default false
+             */
+            auto_register: boolean;
+            /**
+             * Default Weight Kind
+             * @default other
+             * @enum {string}
+             */
+            default_weight_kind: "base" | "pretrain" | "posttrain" | "teacher" | "other";
+        };
+        /**
          * ScanParameters
          * @description 扫描所有已登记可写根，客户端不指定任意路径。
          */
         ScanParameters: Record<string, never>;
+        /**
+         * ScannedRootSummary
+         * @description 单个存储根在本次扫描中的在线状态与跳过说明。
+         */
+        ScannedRootSummary: {
+            /** Name */
+            name: string;
+            /** Offline Reason */
+            offline_reason?: string | null;
+            /** Online */
+            online: boolean;
+            /** Path */
+            path: string;
+            /** Skip Reason */
+            skip_reason?: string | null;
+            /**
+             * Skipped
+             * @default false
+             */
+            skipped: boolean;
+            /** Usage Kind */
+            usage_kind: string;
+        };
         /**
          * ScheduleResponse
          * @description 每日计划及最近一次提交的结果。
@@ -7499,6 +9506,17 @@ export interface components {
             types: components["schemas"]["TypeUsageResponse"][];
             /** Worker Online */
             worker_online: boolean;
+        };
+        /**
+         * SetWeightStatusRequest
+         * @description 切换权重归档/停用/恢复状态请求体（不删除磁盘文件）。
+         */
+        SetWeightStatusRequest: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "archived" | "retired";
         };
         ShortName: string;
         /**
@@ -7631,8 +9649,126 @@ export interface components {
             status: components["schemas"]["AccountStatus"];
         };
         /**
+         * StoragePermission
+         * @description 成员对单个存储根的访问权限级别。
+         * @enum {string}
+         */
+        StoragePermission: "none" | "read" | "read_write";
+        /**
+         * StorageProbeRequest
+         * @description 管理员发起 5 项只读挂载路径检测的请求体。
+         */
+        StorageProbeRequest: {
+            /** Exclude Root Name */
+            exclude_root_name?: string | null;
+            /** Path */
+            path: string;
+            /**
+             * Writable
+             * @default false
+             */
+            writable: boolean;
+        };
+        /**
+         * StorageProbeResponse
+         * @description 5 项只读挂载路径检测响应，支持一键带入添加/编辑表单。
+         */
+        StorageProbeResponse: {
+            /** Can Submit */
+            can_submit: boolean;
+            /** Checks */
+            checks: components["schemas"]["ProbeCheckItemResponse"][];
+            /** Is Autofs Stacked */
+            is_autofs_stacked: boolean;
+            /** Is Read Only Mount */
+            is_read_only_mount: boolean;
+            /** Is Subdirectory */
+            is_subdirectory: boolean;
+            /**
+             * Mount Kind
+             * @enum {string}
+             */
+            mount_kind: "ext4" | "nfs" | "local";
+            /** Mount Point */
+            mount_point: string | null;
+            /** Nfs Export */
+            nfs_export: string | null;
+            /** Normalized Path */
+            normalized_path: string;
+            /**
+             * Overall Status
+             * @enum {string}
+             */
+            overall_status: "pass" | "warn" | "fail";
+            /** Path */
+            path: string;
+            /** Requires Local Dir Ack */
+            requires_local_dir_ack: boolean;
+            /** Uuid */
+            uuid: string | null;
+        };
+        /**
+         * StorageRootImpactResponse
+         * @description 编辑或解绑存储根前的管理员专属实时影响评估。
+         */
+        StorageRootImpactResponse: {
+            /** Active Jobs */
+            active_jobs: components["schemas"]["ActiveRootJobResponse"][];
+            /** Affected Dataset Count */
+            affected_dataset_count: number;
+            /** Affected Dataset Ids */
+            affected_dataset_ids: string[];
+            /** Can Delete */
+            can_delete: boolean;
+            default_member_permission: components["schemas"]["StoragePermission"];
+            /** Delete Block Reasons */
+            delete_block_reasons: string[];
+            /** Model Architectures */
+            model_architectures: components["schemas"]["ModelArchitectureRefResponse"][];
+            /** Model Weights */
+            model_weights: components["schemas"]["ModelWeightRefResponse"][];
+            /**
+             * Mount Kind
+             * @enum {string}
+             */
+            mount_kind: "ext4" | "nfs" | "local";
+            /** Mount Point */
+            mount_point: string | null;
+            /** Nfs Export */
+            nfs_export: string | null;
+            /** Path */
+            path: string;
+            pending_migration: components["schemas"]["PendingPathMigrationResponse"] | null;
+            /** Root Name */
+            root_name: string;
+            /** Scan Ignore Count */
+            scan_ignore_count: number;
+            usage_kind: components["schemas"]["StorageUsageKind"];
+            /** Uuid */
+            uuid: string | null;
+            /** Writable */
+            writable: boolean;
+            /** Write Member Count */
+            write_member_count: number;
+        };
+        /**
+         * StorageRootMutationResponse
+         * @description 新增或编辑存储根的提交结果，附带自动触发的 dataset_rescan 作业编号与联动摘要。
+         */
+        StorageRootMutationResponse: {
+            /**
+             * Downgraded Member Count
+             * @default 0
+             */
+            downgraded_member_count: number;
+            pending_migration?: components["schemas"]["PendingPathMigrationResponse"] | null;
+            /** Rescan Job Id */
+            rescan_job_id?: string | null;
+            root: components["schemas"]["StorageRootResponse"];
+        };
+        /**
          * StorageRootResponse
-         * @description 页面上的单根状态，时间由服务器提供。
+         * @description 页面上的单根状态与管理摘要，时间由服务器提供。
          *
          *     Attributes:
          *         name: 配置里的稳定名字。
@@ -7641,6 +9777,15 @@ export interface components {
          *         online: 此次挂载身份核对是否通过。
          *         reason: 在线为 None，离线为三种 OfflineReason 之一；本 GET 不产生 timeout。
          *         checked_at: aware UTC 检查结束时刻，浏览器仅在展示时转本地时间。
+         *         usage_kind: 存储根用途（dataset / model_weights / mixed）。
+         *         mount_point: 绑定的独立或祖先挂载点路径；本地系统盘目录为 None。
+         *         default_member_permission: 该根针对新建普通成员的默认权限。
+         *         effective_permission: 当前登录账号对该根的最终生效权限。
+         *         mount_kind: 挂载识别类型摘要（ext4 / nfs / local），不泄露原始 UUID 或 NFS 来源。
+         *         has_pending_path_migration: 是否存在待处理的路径迁移提醒。
+         *         pending_migration_old_path: 待处理路径迁移的原始路径。
+         *         pending_migration_new_path: 待处理路径迁移的新路径。
+         *         scan_ignore_count: 该存储根下当前登记的动态扫描忽略项数量。
          */
         StorageRootResponse: {
             /**
@@ -7648,22 +9793,47 @@ export interface components {
              * Format: date-time
              */
             checked_at: string;
+            /** @default read */
+            default_member_permission: components["schemas"]["StoragePermission"];
+            /** @default read */
+            effective_permission: components["schemas"]["StoragePermission"];
+            /**
+             * Has Pending Path Migration
+             * @default false
+             */
+            has_pending_path_migration: boolean;
+            /**
+             * Mount Kind
+             * @default local
+             * @enum {string}
+             */
+            mount_kind: "ext4" | "nfs" | "local";
+            /** Mount Point */
+            mount_point?: string | null;
             /** Name */
             name: string;
             /** Online */
             online: boolean;
             /** Path */
             path: string;
+            /** Pending Migration New Path */
+            pending_migration_new_path?: string | null;
+            /** Pending Migration Old Path */
+            pending_migration_old_path?: string | null;
             reason: components["schemas"]["OfflineReason"] | null;
+            /**
+             * Scan Ignore Count
+             * @default 0
+             */
+            scan_ignore_count: number;
+            /** @default dataset */
+            usage_kind: components["schemas"]["StorageUsageKind"];
             /** Writable */
             writable: boolean;
         };
         /**
          * StorageRootsResponse
-         * @description 按配置顺序返回全部存储根，不分页、不缓存。
-         *
-         *     Attributes:
-         *         items: 每个登记根一条，配置为空时为空元组；不包含表外挂载点。
+         * @description 按配置顺序返回存储根列表，不分页、不缓存。
          */
         StorageRootsResponse: {
             /** Items */
@@ -7684,6 +9854,188 @@ export interface components {
             /** Total Bytes */
             total_bytes: number | null;
         };
+        /**
+         * StorageSyncApplyRequest
+         * @description POST /api/storage-sync/apply 请求体。
+         */
+        StorageSyncApplyRequest: {
+            /** Batch Data Origin */
+            batch_data_origin?: string | null;
+            /** Items */
+            items: components["schemas"]["ApplyItemSelection"][];
+            /** Scan Job Id */
+            scan_job_id: string;
+        };
+        /**
+         * StorageSyncPreviewReport
+         * @description 阶段一只读扫描生成的完整冻结预览报告（6 组发现项 + 存储根状态 + 汇总统计）。
+         */
+        StorageSyncPreviewReport: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Diagnostics
+             * @default []
+             */
+            diagnostics: components["schemas"]["ScanDiagnosticItem"][];
+            /**
+             * Existing Updates
+             * @default []
+             */
+            existing_updates: components["schemas"]["ExistingUpdateCandidate"][];
+            /**
+             * Format Version
+             * @default 1
+             * @constant
+             */
+            format_version: 1;
+            /** Nav Root */
+            nav_root: string;
+            /**
+             * New Datasets
+             * @default []
+             */
+            new_datasets: components["schemas"]["NewDatasetCandidate"][];
+            /**
+             * Offline Roots
+             * @default []
+             */
+            offline_roots: string[];
+            /**
+             * Path Migrations
+             * @default []
+             */
+            path_migrations: components["schemas"]["PathMigrationCandidate"][];
+            /**
+             * Renames Or Replacements
+             * @default []
+             */
+            renames_or_replacements: components["schemas"]["RenameCandidate"][];
+            /** Scan Job Id */
+            scan_job_id: number;
+            /**
+             * Scanned Roots
+             * @default []
+             */
+            scanned_roots: components["schemas"]["ScannedRootSummary"][];
+            summary: components["schemas"]["StorageSyncReportSummary"];
+            /**
+             * Suspected Removals
+             * @default []
+             */
+            suspected_removals: components["schemas"]["SuspectedRemovalCandidate"][];
+        };
+        /**
+         * StorageSyncReportSummary
+         * @description 扫描预览报告各分组数量汇总，便于前端角标与顶部概览直接展示。
+         */
+        StorageSyncReportSummary: {
+            /**
+             * Diagnostic Count
+             * @default 0
+             */
+            diagnostic_count: number;
+            /**
+             * Existing Update Count
+             * @default 0
+             */
+            existing_update_count: number;
+            /**
+             * Ignored Hit Count
+             * @default 0
+             */
+            ignored_hit_count: number;
+            /**
+             * In Progress Count
+             * @default 0
+             */
+            in_progress_count: number;
+            /**
+             * Incomplete Count
+             * @default 0
+             */
+            incomplete_count: number;
+            /**
+             * New Dataset Count
+             * @default 0
+             */
+            new_dataset_count: number;
+            /**
+             * Offline Root Count
+             * @default 0
+             */
+            offline_root_count: number;
+            /**
+             * Online Root Count
+             * @default 0
+             */
+            online_root_count: number;
+            /**
+             * Path Migration Count
+             * @default 0
+             */
+            path_migration_count: number;
+            /**
+             * Permission Denied Count
+             * @default 0
+             */
+            permission_denied_count: number;
+            /**
+             * Rename Count
+             * @default 0
+             */
+            rename_count: number;
+            /**
+             * Scanned Root Count
+             * @default 0
+             */
+            scanned_root_count: number;
+            /**
+             * Skipped Root Count
+             * @default 0
+             */
+            skipped_root_count: number;
+            /**
+             * Suspected Removal Count
+             * @default 0
+             */
+            suspected_removal_count: number;
+        };
+        /**
+         * StorageSyncScanRequest
+         * @description POST /api/storage-sync/scan 请求体。
+         *
+         *     Attributes:
+         *         root_names: 可选存储根名称列表；省略或为 null 时扫描全部活跃的 dataset / mixed 存储根。
+         */
+        StorageSyncScanRequest: {
+            /** Root Names */
+            root_names?: string[] | null;
+        };
+        /**
+         * StorageSyncScanResultResponse
+         * @description GET /api/storage-sync/scans/latest 与 /{job_id} 响应体。
+         */
+        StorageSyncScanResultResponse: {
+            job?: components["schemas"]["JobResponse"] | null;
+            report?: components["schemas"]["StorageSyncPreviewReport"] | null;
+            /**
+             * Report Available
+             * @default false
+             */
+            report_available: boolean;
+            /** Report Error */
+            report_error?: string | null;
+        };
+        /**
+         * StorageUsageKind
+         * @description 存储根业务用途分类。
+         * @enum {string}
+         */
+        StorageUsageKind: "dataset" | "model_weights" | "mixed";
         /**
          * SubmitJobPayload
          * @description 提交载荷；类型模型的进一步校验由领域服务执行。
@@ -7783,6 +10135,46 @@ export interface components {
              * @default 转换
              */
             target_dir: string;
+        };
+        /**
+         * SuspectedRemovalCandidate
+         * @description 发现组 4：在线存储根上全部关联数据确认消失的疑似整库移除候选（默认绝不勾选）。
+         */
+        SuspectedRemovalCandidate: {
+            /** Canonical Entry Path */
+            canonical_entry_path: string;
+            /** Dataset Id */
+            dataset_id: string;
+            /** Dataset Name */
+            dataset_name: string;
+            /**
+             * Default Selected
+             * @default false
+             */
+            default_selected: boolean;
+            /**
+             * Expected Link Targets
+             * @default []
+             */
+            expected_link_targets: string[];
+            /**
+             * Format Entry Paths
+             * @default []
+             */
+            format_entry_paths: string[];
+            /** Item Id */
+            item_id: string;
+            /** Missing Paths */
+            missing_paths: string[];
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /** Removed Target Dir */
+            removed_target_dir: string;
+            /** Storage Root Names */
+            storage_root_names: string[];
         };
         /**
          * TokenInput
@@ -8248,6 +10640,91 @@ export interface components {
             /** Type Name */
             type_name: string;
         };
+        /**
+         * UpdateAccountStoragePermissionsRequest
+         * @description 按账号批量更新各存储根权限请求体（键为存储根稳定名称）。
+         */
+        UpdateAccountStoragePermissionsRequest: {
+            /** Permissions */
+            permissions: {
+                [key: string]: components["schemas"]["StoragePermission"];
+            };
+        };
+        /**
+         * UpdateArchitectureRequest
+         * @description 管理员更新模型架构请求体；未传字段保持原值。
+         */
+        UpdateArchitectureRequest: {
+            /** Base Rel Dir */
+            base_rel_dir?: string | null;
+            check_spec?: components["schemas"]["CheckSpec"] | null;
+            /** Description */
+            description?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Storage Root Name */
+            storage_root_name?: string | null;
+            /** Weights Rel Dir */
+            weights_rel_dir?: string | null;
+        };
+        /**
+         * UpdateModelSettingsRequest
+         * @description 管理员更新全局默认模型权重存储配置请求体。
+         */
+        UpdateModelSettingsRequest: {
+            /** Default Base Rel Dir */
+            default_base_rel_dir?: string | null;
+            /** Default Storage Root Name */
+            default_storage_root_name?: string | null;
+        };
+        /**
+         * UpdateRootPermissionsRequest
+         * @description 按存储根批量更新成员权限请求体（键为账号编号十进制文本）。
+         */
+        UpdateRootPermissionsRequest: {
+            /** Permissions */
+            permissions: {
+                [key: string]: components["schemas"]["StoragePermission"];
+            };
+        };
+        /**
+         * UpdateStorageRootRequest
+         * @description 管理员编辑存储根请求体；未传字段保持原值，显式传 null 可清空对应挂载身份。
+         */
+        UpdateStorageRootRequest: {
+            /** Acknowledge Local Dir */
+            acknowledge_local_dir?: boolean | null;
+            /** Confirm Root Name */
+            confirm_root_name?: string | null;
+            default_member_permission?: components["schemas"]["StoragePermission"] | null;
+            /** Mount Point */
+            mount_point?: string | null;
+            /** Nfs Export */
+            nfs_export?: string | null;
+            /** Path */
+            path?: string | null;
+            usage_kind?: components["schemas"]["StorageUsageKind"] | null;
+            /** Uuid */
+            uuid?: string | null;
+            /** Writable */
+            writable?: boolean | null;
+        };
+        /**
+         * UpdateWeightRequest
+         * @description 编辑模型权重元数据请求体；未传字段保持原值。
+         */
+        UpdateWeightRequest: {
+            /** Dataset Ids */
+            dataset_ids?: string[] | null;
+            /** Description */
+            description?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Status */
+            status?: ("active" | "archived" | "retired") | null;
+            /** Weight Kind */
+            weight_kind?: ("base" | "pretrain" | "posttrain" | "teacher" | "other") | null;
+        };
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -8343,6 +10820,72 @@ export interface components {
          * @enum {string}
          */
         WaitReason: "gpu" | "navigation_lock";
+        /**
+         * WeightsScanCandidate
+         * @description 磁盘上已存在但尚未在台账登记的第 1 层一级权重目录候选。
+         */
+        WeightsScanCandidate: {
+            /**
+             * Disk Status
+             * @enum {string}
+             */
+            disk_status: "present" | "transferring";
+            /** File Count */
+            file_count: number;
+            /** Full Disk Path */
+            full_disk_path: string;
+            /** Latest Mtime */
+            latest_mtime?: string | null;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Storage Rel Path */
+            storage_rel_path: string;
+            /** Transferring Reason */
+            transferring_reason?: string | null;
+        };
+        /**
+         * WeightsScanSnapshot
+         * @description 最近一次权重扫描作业输出的结构化快照（保存于状态目录供前端预览一键入账）。
+         */
+        WeightsScanSnapshot: {
+            /** Arch Id */
+            arch_id: number;
+            /** Arch Slug */
+            arch_slug: string;
+            /** Auto Registered Count */
+            auto_registered_count: number;
+            /**
+             * Bare File Count
+             * @default 0
+             */
+            bare_file_count: number;
+            /** Dir Exists */
+            dir_exists: boolean;
+            /** Existing Updated */
+            existing_updated: number;
+            /** Job Id */
+            job_id: number;
+            /** Missing Marked */
+            missing_marked: number;
+            /** Root Online */
+            root_online: boolean;
+            /**
+             * Scanned At
+             * Format: date-time
+             */
+            scanned_at: string;
+            /** Storage Root Name */
+            storage_root_name: string;
+            /** Transferring Count */
+            transferring_count: number;
+            /**
+             * Unregistered Candidates
+             * @default []
+             */
+            unregistered_candidates: components["schemas"]["WeightsScanCandidate"][];
+            /** Weights Base Rel Dir */
+            weights_base_rel_dir: string;
+        };
         /**
          * WorkerResourceSnapshot
          * @description worker 最后一次资源观察。
@@ -9003,6 +11546,238 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description 等待后重试 */
+            429: {
+                headers: {
+                    /** @description 向上取整的剩余秒数，1-60 */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_account_storage_permissions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountStoragePermissionsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description 等待后重试 */
+            429: {
+                headers: {
+                    /** @description 向上取整的剩余秒数，1-60 */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    update_account_storage_permissions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAccountStoragePermissionsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountStoragePermissionsResponse"];
                 };
             };
             /** @description Bad Request */
@@ -16754,6 +19529,2625 @@ export interface operations {
             };
         };
     };
+    list_model_architectures: {
+        parameters: {
+            query?: {
+                include_retired?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelArchitecturesResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    create_model_architecture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateArchitectureRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelArchitectureView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_model_architecture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                arch_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelArchitectureView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    update_model_architecture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                arch_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateArchitectureRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelArchitectureView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_model_admission_matrix: {
+        parameters: {
+            query?: {
+                only_stale?: boolean;
+                auto_verdict?: ("unchecked" | "pass" | "partial_pass" | "warning" | "fail" | "error") | null;
+                pipeline_decision?: ("pending_review" | "ready" | "needs_adaptation" | "rejected") | null;
+                search?: string | null;
+                include_removed?: boolean;
+            };
+            header?: never;
+            path: {
+                arch_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdmissionMatrixResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    submit_dataset_arch_checks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                arch_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunArchChecksRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_dataset_arch_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                arch_id: number;
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetArchCheckView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    save_dataset_arch_review: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                arch_id: number;
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveManualReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetArchCheckView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    ensure_model_architecture_dir: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                arch_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    export_model_passed_manifest: {
+        parameters: {
+            query?: {
+                only_ready_decision?: boolean;
+                include_warn?: boolean;
+                only_fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                arch_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PassedManifestExport"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    reactivate_model_architecture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                arch_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelArchitectureView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    retire_model_architecture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                arch_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelArchitectureView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    scan_model_architecture_weights: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                arch_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ScanModelWeightsRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_latest_model_weights_scan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                arch_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LatestWeightsScanResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_dataset_model_summary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetModelSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_model_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelSettingsView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    update_model_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateModelSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelSettingsView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    list_model_templates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelTemplatesResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    list_model_weights: {
+        parameters: {
+            query?: {
+                arch_id?: number | null;
+                weight_kind?: ("base" | "pretrain" | "posttrain" | "teacher" | "other") | null;
+                disk_status?: ("unchecked" | "present" | "missing" | "offline" | "transferring") | null;
+                status?: ("active" | "archived" | "retired") | null;
+                storage_root_name?: string | null;
+                search?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelWeightListResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    create_model_weight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateWeightRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelWeightView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_model_weight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                weight_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelWeightView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    update_model_weight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                weight_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateWeightRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelWeightView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    set_model_weight_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                weight_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetWeightStatusRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelWeightView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
     get_monitoring_mirror: {
         parameters: {
             query?: never;
@@ -19513,6 +24907,1815 @@ export interface operations {
                 };
             };
             /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    create_storage_root: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateStorageRootRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageRootMutationResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    list_storage_host_mounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostMountsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    probe_storage_root_path: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StorageProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageProbeResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    delete_storage_root: {
+        parameters: {
+            query?: {
+                confirm_name?: string | null;
+            };
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteStorageRootResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    update_storage_root: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateStorageRootRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageRootMutationResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_storage_root_impact: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageRootImpactResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    dismiss_storage_root_path_migration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingPathMigrationResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_storage_root_permissions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RootPermissionsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    update_storage_root_permissions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRootPermissionsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RootPermissionsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    list_storage_root_scan_ignores: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanIgnoresResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    add_storage_root_scan_ignore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateScanIgnoreRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanIgnoreEntryResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    delete_storage_root_scan_ignore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+                ignore_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    submit_storage_sync_apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StorageSyncApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    submit_storage_sync_scan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["StorageSyncScanRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_latest_storage_sync_scan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageSyncScanResultResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_storage_sync_scan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageSyncScanResultResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;

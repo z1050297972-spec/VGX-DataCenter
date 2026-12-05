@@ -5,7 +5,7 @@ import hashlib
 import json
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Literal, cast
+from typing import cast
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.orm import Session
@@ -16,6 +16,7 @@ from rdp.audit.models import LoginLogRow, OperationLogRow
 from rdp.audit.policy import AUDIT_CURSOR_MAX_CHARS, AUDIT_PAGE_LIMIT
 from rdp.audit.types import (
     AuditContext,
+    AuditObjectKind,
     ExistingAccounts,
     LoginEvent,
     LoginKind,
@@ -172,12 +173,7 @@ def operation_event(row: OperationLogRow) -> OperationEvent:
             ActorRef(row.actor_id, row.actor_name),
             OperationType(row.operation),
             ObjectRef(
-                cast(
-                    Literal[
-                        "account", "audit_settings", "job", "dataset_index", "navigation_write"
-                    ],
-                    row.object_kind,
-                ),
+                cast(AuditObjectKind, row.object_kind),
                 row.object_id,
                 row.object_name,
             ),

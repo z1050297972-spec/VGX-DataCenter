@@ -763,3 +763,44 @@ it("暂存区单行提交删除后不锁死其余空闲行，且每行提供关�
     view.close();
   }
 });
+
+it("仅对可写且拥有 read_write 有效权限的存储根开放下载目标选择，过滤仅有 read 权限的可写根", async () => {
+  const view = mount("/downloads", (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/storage-roots") {
+      return Promise.resolve(
+        Response.json({
+          items: [
+            {
+              name: "writable_but_read_only_member",
+              writable: true,
+              effective_permission: "read",
+              online: true,
+              reason: null,
+              path: "/test/ro_member",
+              checked_at: preview.created_at,
+            },
+            {
+              name: "writable_and_rw_member",
+              writable: true,
+              effective_permission: "read_write",
+              online: true,
+              reason: null,
+              path: "/test/rw_member",
+              checked_at: preview.created_at,
+            },
+          ],
+        }),
+      );
+    }
+    return transport(request);
+  });
+  try {
+    await screen.findByText("writable_and_rw_member");
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "目标存储根" }));
+    expect(await screen.findByRole("option", { name: "writable_and_rw_member" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "writable_but_read_only_member" })).toBeNull();
+  } finally {
+    view.close();
+  }
+});

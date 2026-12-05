@@ -7,6 +7,7 @@ from rdp.api._job_views import response
 from rdp.api.datasets import DatasetContext
 from rdp.api.job_schemas import JobResponse
 from rdp.api.jobs import JobContext
+from rdp.infra.db.connection import session_scope
 from rdp.jobs.navwrite.classification_parameters import (
     CLASSIFICATION_REMOVE_PREVIEW_TYPE,
     CLASSIFICATION_RENAME_PREVIEW_TYPE,
@@ -15,8 +16,28 @@ from rdp.jobs.navwrite.classification_parameters import (
 )
 from rdp.jobs.navwrite.classification_read import classification_dataset_ids
 from rdp.jobs.service import JobRequest
+from rdp.storage_access.acl import (
+    is_acl_enforced_for_member,
+    resolve_dataset_access,
+    storage_access_denied,
+)
 
 router = APIRouter(prefix="/api/navigation", tags=["navigation"])
+
+
+def _require_affected_datasets_visible(
+    context: JobContext, datasets: DatasetContext, affected_ids: tuple[str, ...]
+) -> None:
+    """全局修改或删除分类值前，确保受影响的全部数据集均对当前成员可见。"""
+    who = identity(context.account).account
+    with session_scope(datasets.service.queries.engine, read_only=True) as session:
+        if not is_acl_enforced_for_member(session, account_id=who.account_id, role=who.role.value):
+            return
+        scopes = resolve_dataset_access(
+            session, affected_ids, account_id=who.account_id, role=who.role.value
+        )
+        if any(not scopes[ds_id].visible for ds_id in affected_ids):
+            raise storage_access_denied("该分类值关联无权访问的数据集，当前账号不可全局修改或删除")
 
 
 @router.post(
@@ -54,7 +75,10 @@ def preview_classification_remove(
     Time Semantics:
         使用请求唯一 UTC 时刻；worker 会重新核对范围，响应不等待预览完成。
     """
-    classification_dataset_ids(datasets.service.queries.nav_root, body, checkpoint=lambda: None)
+    affected_ids = classification_dataset_ids(
+        datasets.service.queries.nav_root, body, checkpoint=lambda: None
+    )
+    _require_affected_datasets_visible(context, datasets, affected_ids)
     request = JobRequest(identity(context.account), context.account.now, context.account.audit)
     return response(
         context.service.submit(
@@ -73,7 +97,10 @@ def preview_classification_rename(
     context: JobContext, datasets: DatasetContext, body: ClassificationRenameParameters
 ) -> JobResponse:
     """提交指定场景或任务值的全局重命名或合并（支持 auto_apply 一键生效）。"""
-    classification_dataset_ids(datasets.service.queries.nav_root, body, checkpoint=lambda: None)
+    affected_ids = classification_dataset_ids(
+        datasets.service.queries.nav_root, body, checkpoint=lambda: None
+    )
+    _require_affected_datasets_visible(context, datasets, affected_ids)
     request = JobRequest(identity(context.account), context.account.now, context.account.audit)
     return response(
         context.service.submit(

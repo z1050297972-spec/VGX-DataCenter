@@ -22,6 +22,7 @@ from rdp.infra.db.validation import invalid_field
 from rdp.infra.diagnostics import DefectError
 from rdp.infra.state import state_paths
 from rdp.jobs.downloads.job import DownloadDependencies
+from rdp.jobs.downloads.plan import resolve_download_roots
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.models import DownloadStagingSnapshotRow, JobRow
 from rdp.jobs.registry import StorageUse
@@ -91,8 +92,9 @@ class StagingScanner:
         if self.dependencies is None or not isinstance(context.parameters, ScanParameters):
             raise DefectError()
         plan = self.dependencies.plan
+        available_roots = resolve_download_roots(plan.checker, plan.config.storage_roots)
         entries: list[StagingEntry] = []
-        for root in plan.config.storage_roots:
+        for root in available_roots:
             if root.writable:
                 entries.extend(_check_and_scan(root, plan.checker, context))
         context.reporter.check_cancelled()

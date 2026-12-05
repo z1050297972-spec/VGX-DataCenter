@@ -20,6 +20,7 @@ export interface HealthPageProps {
 
 type WorkbenchPath =
   | "/datasets"
+  | "/models"
   | "/downloads"
   | "/jobs"
   | "/storage-roots"
@@ -43,6 +44,12 @@ const WORKBENCH_ENTRIES: readonly WorkbenchEntry[] = [
     description: "按场景与任务浏览目录树、筛选检索、查看详情及管理导航层。",
   },
   {
+    to: "/models",
+    title: "模型与权重",
+    tag: "模型准入",
+    description: "管理模型架构准入规范、多版本 LeRobot 数据核验矩阵与 NAS 权重台账。",
+  },
+  {
     to: "/downloads",
     title: "开源下载",
     tag: "数据入库",
@@ -58,7 +65,7 @@ const WORKBENCH_ENTRIES: readonly WorkbenchEntry[] = [
     to: "/storage-roots",
     title: "存储根",
     tag: "存储管理",
-    description: "查看已登记的数据盘与 NAS 存储根挂载状态及可写配置。",
+    description: "查看挂载状态、用途与访问权限，管理员可检测挂载路径并免重启热登记存储根。",
   },
   {
     to: "/robots",

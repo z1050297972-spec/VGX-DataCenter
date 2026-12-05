@@ -48,6 +48,7 @@ from rdp.jobs.navwrite.previews import read_preview
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.service import JobRequest, JobService
 from rdp.jobs.types import JobRecord, JobState
+from rdp.storage_access.acl import require_dataset_visible, require_path_readable
 
 
 @dataclass(frozen=True)
@@ -150,8 +151,21 @@ def submit_link_preview(
     """
     validate_access(access)
     _audit.validate_request(request)
+    account = request.identity.account
     with session_scope(access.engine, read_only=True) as session:
         _scope.require_dataset(session, parameters.dataset_id)
+        require_dataset_visible(
+            session,
+            parameters.dataset_id,
+            account_id=account.account_id,
+            role=account.role.value,
+        )
+        require_path_readable(
+            session,
+            parameters.link.target_path,
+            account_id=account.account_id,
+            role=account.role.value,
+        )
     return access.jobs.submit(request, LINK_PREVIEW_TYPE, parameters.model_dump(mode="json"))
 
 
@@ -184,6 +198,15 @@ def submit_dataset_preview(
         请求提交后立即返回；使用同一次 request.now，不因目标不可达阻塞 Web。
     """
     validate_access(access)
+    if parameters.link is not None:
+        account = request.identity.account
+        with session_scope(access.engine, read_only=True) as session:
+            require_path_readable(
+                session,
+                parameters.link.target_path,
+                account_id=account.account_id,
+                role=account.role.value,
+            )
     return access.jobs.submit(request, DATASET_PREVIEW_TYPE, parameters.model_dump(mode="json"))
 
 
@@ -333,6 +356,28 @@ def _load_creation_preview(
     except ValidationError as error:
         raise nav_input_error("NAV_CREATE_PREVIEW", "保存的创建参数不符合契约") from error
     _verify_creation_report(preview)
+    account = request.identity.account
+    with session_scope(access.engine, read_only=True) as session:
+        if isinstance(parameters, LinkPreviewParameters):
+            require_dataset_visible(
+                session,
+                parameters.dataset_id,
+                account_id=account.account_id,
+                role=account.role.value,
+            )
+            require_path_readable(
+                session,
+                parameters.link.target_path,
+                account_id=account.account_id,
+                role=account.role.value,
+            )
+        elif parameters.link is not None:
+            require_path_readable(
+                session,
+                parameters.link.target_path,
+                account_id=account.account_id,
+                role=account.role.value,
+            )
     return preview, parameters
 
 

@@ -19,6 +19,7 @@ import { useDatasetDetail } from "./queries";
 import { formatDateTime } from "../time";
 import { InlineEditSession, InlineEditActions } from "./FieldEditing";
 import type { FieldEditingState } from "./fieldEditingState";
+import { DatasetModelsCard } from "../models/DatasetModelsCard";
 
 const LazyFileViewer = lazy(() =>
   import("./FileViewer").then((module) => ({ default: module.FileViewer })),
@@ -143,6 +144,9 @@ function DetailSession(props: {
           editing={state}
           rawInfoOpen={rawInfoOpen}
           onRawInfoOpenChange={setRawInfoOpen}
+          onOpenFileViewer={() => {
+            setFileViewerOpen(true);
+          }}
           onRefresh={props.refresh}
         />
         {state && <InlineEditActions state={state} onCancel={finish} />}
@@ -164,6 +168,7 @@ function DetailContent({
   editing,
   rawInfoOpen,
   onRawInfoOpenChange,
+  onOpenFileViewer,
   onRefresh,
 }: {
   detail: DatasetDetail;
@@ -171,6 +176,7 @@ function DetailContent({
   editing?: FieldEditingState;
   rawInfoOpen: boolean;
   onRawInfoOpenChange: (open: boolean) => void;
+  onOpenFileViewer: () => void;
   onRefresh: () => void;
 }): ReactElement {
   const client = useAccountClient();
@@ -209,6 +215,11 @@ function DetailContent({
       </div>
       <CollectionInformation collection={detail.collection} editing={editing} />
       <DatasetLineage datasetId={detail.entry.dataset_id} lineage={detail.lineage} />
+      <DatasetModelsCard
+        datasetId={detail.entry.dataset_id}
+        entryPath={detail.entry.entry_path}
+        onOpenFileViewer={onOpenFileViewer}
+      />
       {detail.index_stale && (
         <Alert
           type="warning"

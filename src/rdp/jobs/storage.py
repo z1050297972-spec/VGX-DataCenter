@@ -60,7 +60,7 @@ def check_storage_before_job(
         return
     if not isinstance(checker, StorageAccessChecker):
         raise DefectError()
-    roots = {root.name: root for root in checker.mounts.roots}
+    roots = {root.name: root for root in checker.resolved_roots()}
     for use in uses:
         root = roots.get(use.name)
         if root is None:

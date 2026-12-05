@@ -10,10 +10,10 @@ from pathlib import Path
 from sqlalchemy import Engine, select
 
 from rdp.infra.db.connection import session_scope
-from rdp.infra.diagnostics import InputError
+from rdp.infra.diagnostics import DiagnosticObject, InputError
 from rdp.jobs import _audit
 from rdp.jobs.datasets import _io
-from rdp.jobs.datasets.models import EntryRow, SourceRow
+from rdp.jobs.datasets.models import DatasetRow, EntryRow, SourceRow
 from rdp.jobs.datasets.types import View
 from rdp.jobs.navwrite._field_rules import page_fields
 from rdp.jobs.navwrite.errors import nav_conflict_error, nav_external_error, nav_input_error
@@ -23,6 +23,12 @@ from rdp.jobs.navwrite.field_models import (
 )
 from rdp.jobs.navwrite.jsonio import load_navigation_json
 from rdp.jobs.service import JobRequest
+from rdp.storage_access.acl import (
+    denied_root_paths,
+    redact_denied_text,
+    require_dataset_visible,
+    storage_access_denied,
+)
 
 
 def read_editable_fields(
@@ -59,7 +65,22 @@ def read_editable_fields(
     """
     _audit.validate_request(request)
     document, offset, limit = query.document, query.offset, query.limit
+    cropped_denied: tuple[Path, ...] = ()
     with session_scope(engine, read_only=True) as session:
+        account = request.identity.account
+        if session.get(DatasetRow, dataset_id) is not None:
+            scope = require_dataset_visible(
+                session, dataset_id, account_id=account.account_id, role=account.role.value
+            )
+            if scope.cropped:
+                if document == "原始路径.json":
+                    raise storage_access_denied(
+                        "跨根裁剪数据集不支持成员直接编辑原始路径文件",
+                        objects=(DiagnosticObject(key="dataset_id", value=dataset_id),),
+                    )
+                cropped_denied = denied_root_paths(
+                    session, account_id=account.account_id, role=account.role.value
+                )
         rows = tuple(
             session.scalars(
                 select(EntryRow.path).where(
@@ -107,6 +128,13 @@ def read_editable_fields(
         )
         raise problem
     total, fields = page_fields(document, payload, offset, limit)
+    if cropped_denied:
+        fields = [
+            field.model_copy(update={"value": redact_denied_text(field.value, cropped_denied)})
+            if isinstance(field.value, str)
+            else field
+            for field in fields
+        ]
     return EditableFieldsPage(
         dataset_id=dataset_id,
         entry_path=path,

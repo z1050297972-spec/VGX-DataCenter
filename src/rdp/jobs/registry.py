@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from rdp.jobs.datasets.rescan import RescanDependencies
     from rdp.jobs.downloads.job import DownloadDependencies
     from rdp.jobs.execution import ExecutionContext
+    from rdp.jobs.model_registry.dependencies import ModelRegistryDependencies
     from rdp.jobs.navwrite.pipeline import NavWriteDependencies
     from rdp.jobs.robot_connection.job import ConnectionDependencies
 
@@ -237,6 +238,7 @@ def production_registry(
     download_dependencies: DownloadDependencies | None = None,
     *,
     connection_dependencies: ConnectionDependencies | None = None,
+    model_registry_dependencies: ModelRegistryDependencies | None = None,
 ) -> JobRegistry:
     """构造示例与维护作业的生产登记表。
 
@@ -278,6 +280,7 @@ def production_registry(
     from rdp.jobs.downloads.staging import ScanParameters, StagingScanner
     from rdp.jobs.example import CountParameters, execute_count
     from rdp.jobs.maintenance import PurgeParameters, execute_purge_errors, execute_purge_logs
+    from rdp.jobs.model_registry.jobs import build_model_registry_definitions
     from rdp.jobs.navwrite.classification_remove import (
         build_classification_remove_definition,
         build_classification_rename_definition,
@@ -296,6 +299,7 @@ def production_registry(
     )
     from rdp.jobs.robot_connection.job import build_connection_definition
     from rdp.jobs.robot_connection.preview import build_preview_definitions
+    from rdp.jobs.storage_sync.jobs import build_storage_sync_definitions
     from rdp.jobs.tool_runner.jobs import ToolRunnerDependencies, build_tool_definitions
 
     registry = JobRegistry()
@@ -408,6 +412,10 @@ def production_registry(
         else None
     )
     for definition in build_tool_definitions(tool_deps):
+        registry.register(definition)
+    for definition in build_storage_sync_definitions(nav_write_dependencies):
+        registry.register(definition)
+    for definition in build_model_registry_definitions(model_registry_dependencies):
         registry.register(definition)
     return registry
 

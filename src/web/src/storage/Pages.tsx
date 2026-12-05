@@ -1,48 +1,344 @@
 import "./storage.css";
-// 存储根只读页面（10、L3）：成员与管理员相同，不提供配置编辑或文件访问入口。
-import type { ReactElement } from "react";
-import { Breadcrumb, Button, Card, Flex, Table, Typography } from "antd";
-import { OFFLINE_REASON_LABELS, type StorageRoot } from "../api/storage";
-import { useStorageRoots } from "./queries";
+// 存储根页面（功能 3）：成员仅见有权访问的只读清单；管理员可执行 5 项挂载路径探针、动态增删改、按盘配权与扫描忽略管理。
+import { useState, type ReactElement } from "react";
+import { Link } from "@tanstack/react-router";
+import { Alert, Breadcrumb, Button, Card, Flex, Space, Table, Tag, Typography } from "antd";
+import type { ColumnsType } from "antd/es/table";
+import {
+  OFFLINE_REASON_LABELS,
+  STORAGE_MOUNT_KIND_LABELS,
+  STORAGE_PERMISSION_LABELS,
+  STORAGE_USAGE_KIND_LABELS,
+  type DeleteStorageRootResult,
+  type StorageRoot,
+  type StorageRootMutationResult,
+} from "../api/storage";
+import { useCurrentAccount } from "../accounts/runtime";
+import { useDismissStoragePathMigration, useStorageRoots } from "./queries";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
 import { formatDateTime } from "../time";
 import { NasGuide } from "./NasGuide";
+import { StorageProbePanel, type ProbePrefill } from "./ProbePanel";
+import { RootFormModal } from "./RootFormModal";
+import { DeleteRootModal } from "./DeleteRootModal";
+import { RootPermissionsDrawer } from "./RootPermissionsDrawer";
+import { ScanIgnoresDrawer } from "./ScanIgnoresDrawer";
 
 // 中文文案与后端唯一映射一致，生成类型负责核对枚举覆盖完整，测试与 openapi.json 对账。
 const offlineLabels: Record<NonNullable<StorageRoot["reason"]>, string> = OFFLINE_REASON_LABELS;
 
-/**
- * 展示登记根的许可、挂载状态与检查时间。
- * @returns Ant Design 表格，含名字、路径、只读或可写、在线或离线原因、浏览器本地检查时间；空列表显示未登记存储根。
- * @throws 无；请求失败交 DiagnosticCard，不能把失败显示成没挂载。
- * @sideEffects 调用 useStorageRoots，打开页面检查一次；重新检查按钮在请求中禁用；不写配置，不改变 URL search。
- * @timeSemantics 不轮询；等待时显示加载状态，失败保留上次数据和旧时刻并提示失败，不把旧结果标成新检查。
- * 原因逐项显示为“没挂载”“挂错了盘”“超时”；说明本页只核对挂载身份，访问超时只能由作业检查发现。
- */
+interface ActionNotice {
+  readonly message: string;
+  readonly rescanJobId?: string | null;
+}
+
+interface FormModalState {
+  readonly open: boolean;
+  readonly sessionId: number;
+  readonly mode: "create" | "edit";
+  readonly root: StorageRoot | null;
+  readonly prefill: ProbePrefill | null;
+}
+
+const INITIAL_FORM_STATE: FormModalState = {
+  open: false,
+  sessionId: 0,
+  mode: "create",
+  root: null,
+  prefill: null,
+};
+
+function renderStatus(root: StorageRoot): string {
+  return root.online ? "在线" : root.reason ? offlineLabels[root.reason] : "离线";
+}
+
+function buildMemberColumns(): ColumnsType<StorageRoot> {
+  return [
+    { title: "名字", dataIndex: "name" },
+    { title: "路径", dataIndex: "path", className: "storage-path" },
+    {
+      title: "用途",
+      render: (_, root) => <Tag>{STORAGE_USAGE_KIND_LABELS[root.usage_kind]}</Tag>,
+    },
+    {
+      title: "挂载方式",
+      render: (_, root) => <Tag>{STORAGE_MOUNT_KIND_LABELS[root.mount_kind]}</Tag>,
+    },
+    {
+      title: "我的权限",
+      render: (_, root) => <Tag>{STORAGE_PERMISSION_LABELS[root.effective_permission]}</Tag>,
+    },
+    { title: "状态", render: (_, root) => renderStatus(root) },
+    {
+      title: "检查时间",
+      render: (_, root) => (
+        <time dateTime={root.checked_at}>{formatDateTime(root.checked_at)}</time>
+      ),
+    },
+  ];
+}
+
+function buildAdminColumns(handlers: {
+  readonly onEdit: (root: StorageRoot) => void;
+  readonly onPermissions: (root: StorageRoot) => void;
+  readonly onIgnores: (root: StorageRoot) => void;
+  readonly onDelete: (root: StorageRoot) => void;
+}): ColumnsType<StorageRoot> {
+  return [
+    { title: "名字", dataIndex: "name" },
+    {
+      title: "路径",
+      className: "storage-path",
+      render: (_, root) => (
+        <div className="storage-path-cell">
+          <span>{root.path}</span>
+          {root.mount_point && root.mount_point !== root.path && (
+            <Typography.Text type="secondary" className="storage-sub-caption">
+              挂载点：{root.mount_point}
+            </Typography.Text>
+          )}
+        </div>
+      ),
+    },
+    {
+      title: "用途",
+      render: (_, root) => <Tag>{STORAGE_USAGE_KIND_LABELS[root.usage_kind]}</Tag>,
+    },
+    {
+      title: "挂载方式",
+      render: (_, root) => <Tag>{STORAGE_MOUNT_KIND_LABELS[root.mount_kind]}</Tag>,
+    },
+    { title: "许可", render: (_, root) => (root.writable ? "可写" : "只读") },
+    {
+      title: "默认成员权限",
+      render: (_, root) => (
+        <Tag>默认{STORAGE_PERMISSION_LABELS[root.default_member_permission]}</Tag>
+      ),
+    },
+    { title: "状态", render: (_, root) => renderStatus(root) },
+    {
+      title: "检查时间",
+      render: (_, root) => (
+        <time dateTime={root.checked_at}>{formatDateTime(root.checked_at)}</time>
+      ),
+    },
+    {
+      title: "操作",
+      render: (_, root) => (
+        <Space wrap size="small">
+          <Button
+            aria-label="编辑"
+            size="small"
+            onClick={() => {
+              handlers.onEdit(root);
+            }}
+          >
+            编辑
+          </Button>
+          <Button
+            size="small"
+            onClick={() => {
+              handlers.onPermissions(root);
+            }}
+          >
+            访问权限
+          </Button>
+          <Button
+            size="small"
+            onClick={() => {
+              handlers.onIgnores(root);
+            }}
+          >
+            {root.scan_ignore_count > 0
+              ? `扫描忽略 (${String(root.scan_ignore_count)})`
+              : "扫描忽略"}
+          </Button>
+          <Button
+            aria-label="删除"
+            size="small"
+            danger
+            onClick={() => {
+              handlers.onDelete(root);
+            }}
+          >
+            删除
+          </Button>
+        </Space>
+      ),
+    },
+  ];
+}
+
+/** 展示存储根列表及（管理员专属）挂载路径 5 项检测、动态登记编辑解绑、按盘配权与扫描忽略管理。 */
 export function StorageRootsPage(): ReactElement {
+  const identity = useCurrentAccount();
+  const isAdmin = identity.data?.role === "administrator";
   const query = useStorageRoots();
+  const dismissMigration = useDismissStoragePathMigration();
+
+  const [formState, setFormState] = useState<FormModalState>(INITIAL_FORM_STATE);
+  const [deleteTarget, setDeleteTarget] = useState<StorageRoot | null>(null);
+  const [permissionsTarget, setPermissionsTarget] = useState<StorageRoot | null>(null);
+  const [ignoresTarget, setIgnoresTarget] = useState<StorageRoot | null>(null);
+  const [notice, setNotice] = useState<ActionNotice | null>(null);
+
+  function closeForm(): void {
+    setFormState((prev) => ({ ...prev, open: false }));
+  }
+
+  function openForm(
+    mode: "create" | "edit",
+    root: StorageRoot | null,
+    prefill: ProbePrefill | null,
+  ): void {
+    setNotice(null);
+    setFormState((prev) => ({
+      open: true,
+      sessionId: prev.sessionId + 1,
+      mode,
+      root,
+      prefill,
+    }));
+  }
+
+  const pendingMigrations = isAdmin
+    ? (query.data?.items ?? []).filter((item) => item.has_pending_path_migration)
+    : [];
+
+  const columns = isAdmin
+    ? buildAdminColumns({
+        onEdit: (root) => {
+          openForm("edit", root, null);
+        },
+        onPermissions: setPermissionsTarget,
+        onIgnores: setIgnoresTarget,
+        onDelete: (root) => {
+          setNotice(null);
+          setDeleteTarget(root);
+        },
+      })
+    : buildMemberColumns();
+
+  function handleMutationSuccess(
+    result: StorageRootMutationResult,
+    action: "create" | "edit",
+  ): void {
+    closeForm();
+    const baseText =
+      action === "create"
+        ? `已新增存储根 ${result.root.name} 并即时生效。`
+        : `已更新存储根 ${result.root.name}。`;
+    const downgradeText =
+      result.downgraded_member_count > 0
+        ? `已同步将 ${String(result.downgraded_member_count)} 名成员的读写权限降为只读。`
+        : "";
+    setNotice({
+      message: `${baseText}${downgradeText}`,
+      rescanJobId: result.rescan_job_id,
+    });
+  }
+
+  function handleDeleted(result: DeleteStorageRootResult): void {
+    setDeleteTarget(null);
+    setNotice({
+      message: `已解绑存储根 ${result.deleted_name}（未删除磁盘任何文件，关联数据集 ${String(result.affected_dataset_count)} 个）。`,
+      rescanJobId: result.rescan_job_id,
+    });
+  }
+
   return (
     <section className="storage-page">
       <header className="app-page-header">
         <Breadcrumb items={[{ title: "数据" }, { title: "存储根" }]} />
-        <Flex justify="space-between" align="center" wrap="wrap">
+        <Flex justify="space-between" align="center" wrap="wrap" gap="small">
           <Typography.Title level={2} className="app-page-title">
             存储根
           </Typography.Title>
-          <Button
-            aria-label="重新检查"
-            disabled={query.isFetching}
-            loading={query.isFetching}
-            onClick={() => {
-              void query.refetch();
-            }}
-          >
-            重新检查
-          </Button>
+          <Space wrap>
+            {isAdmin && (
+              <Button
+                type="primary"
+                onClick={() => {
+                  openForm("create", null, null);
+                }}
+              >
+                添加存储根
+              </Button>
+            )}
+            <Button
+              aria-label="重新检查"
+              disabled={query.isFetching}
+              loading={query.isFetching}
+              onClick={() => {
+                void query.refetch();
+              }}
+            >
+              重新检查
+            </Button>
+          </Space>
         </Flex>
       </header>
+
       {query.error && <DiagnosticCard failure={toFailureView(query.error)} />}
+      {dismissMigration.error && <DiagnosticCard failure={toFailureView(dismissMigration.error)} />}
+
+      {notice && (
+        <Alert
+          type="success"
+          showIcon
+          closable={{
+            onClose: () => {
+              setNotice(null);
+            },
+          }}
+          title={notice.message}
+          description={
+            notice.rescanJobId ? (
+              <Space wrap size="small">
+                <Typography.Text>已自动触发重扫作业 #{notice.rescanJobId}：</Typography.Text>
+                <Link to="/jobs/$jobId" params={{ jobId: notice.rescanJobId }}>
+                  查看重扫作业
+                </Link>
+              </Space>
+            ) : undefined
+          }
+        />
+      )}
+
+      {pendingMigrations.map((root) => (
+        <Alert
+          key={`migration-${root.name}`}
+          type="warning"
+          showIcon
+          title={`存储根 ${root.name} 存在待处理的路径迁移`}
+          description={
+            <Space wrap size="small">
+              <span className="storage-path">
+                {root.pending_migration_old_path ?? "原路径"} →{" "}
+                {root.pending_migration_new_path ?? root.path}
+              </span>
+              <Link to="/datasets">前往数据集改指向</Link>
+            </Space>
+          }
+          action={
+            <Button
+              size="small"
+              loading={dismissMigration.isPending && dismissMigration.variables === root.name}
+              onClick={() => {
+                dismissMigration.mutate(root.name, {
+                  onSuccess: () => {
+                    setNotice({ message: `已关闭存储根 ${root.name} 的路径迁移提醒。` });
+                  },
+                });
+              }}
+            >
+              关闭提醒
+            </Button>
+          }
+        />
+      ))}
+
       <Card>
         <Typography.Paragraph>
           本页只核对挂载身份，访问超时只能由作业检查发现。
@@ -54,25 +350,53 @@ export function StorageRootsPage(): ReactElement {
           pagination={false}
           dataSource={query.data?.items}
           locale={{ emptyText: query.data ? "未登记存储根" : "暂无检查结果" }}
-          columns={[
-            { title: "名字", dataIndex: "name" },
-            { title: "路径", dataIndex: "path", className: "storage-path" },
-            { title: "许可", render: (_, root) => (root.writable ? "可写" : "只读") },
-            {
-              title: "状态",
-              render: (_, root) =>
-                root.online ? "在线" : root.reason ? offlineLabels[root.reason] : "离线",
-            },
-            {
-              title: "检查时间",
-              render: (_, root) => (
-                <time dateTime={root.checked_at}>{formatDateTime(root.checked_at)}</time>
-              ),
-            },
-          ]}
+          columns={columns}
         />
       </Card>
+
+      {isAdmin && (
+        <StorageProbePanel
+          mode="standalone"
+          onApplyToCreate={(prefill) => {
+            openForm("create", null, prefill);
+          }}
+        />
+      )}
+
       <NasGuide />
+
+      {isAdmin && (
+        <>
+          <RootFormModal
+            open={formState.open}
+            sessionId={formState.sessionId}
+            mode={formState.mode}
+            root={formState.root}
+            prefill={formState.prefill}
+            onClose={closeForm}
+            onSuccess={handleMutationSuccess}
+          />
+          <DeleteRootModal
+            root={deleteTarget}
+            onClose={() => {
+              setDeleteTarget(null);
+            }}
+            onDeleted={handleDeleted}
+          />
+          <RootPermissionsDrawer
+            root={permissionsTarget}
+            onClose={() => {
+              setPermissionsTarget(null);
+            }}
+          />
+          <ScanIgnoresDrawer
+            root={ignoresTarget}
+            onClose={() => {
+              setIgnoresTarget(null);
+            }}
+          />
+        </>
+      )}
     </section>
   );
 }

@@ -331,6 +331,10 @@ export function datasetFetch(
             url.searchParams.get("entry_path") === formatEntry.entry_path ? formatEntry : taskEntry,
         }),
       );
+    if (url.pathname.startsWith("/api/models/datasets/") && url.pathname.endsWith("/summary")) {
+      const datasetId = url.pathname.slice("/api/models/datasets/".length, -"/summary".length);
+      return Promise.resolve(Response.json({ dataset_id: datasetId, checks: [], weights: [] }));
+    }
     if (url.pathname === "/api/datasets") {
       const q = url.searchParams.get("q")?.trim().toLowerCase();
       const selected = datasets.items.filter(

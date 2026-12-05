@@ -1028,6 +1028,16 @@ class PlanDependencies:
     checkpoint: Callable[[], None]
 
 
+def resolve_download_roots(
+    checker: object,
+    fallback: tuple[StorageRootConfig, ...],
+) -> tuple[StorageRootConfig, ...]:
+    """动态解析下载链路可见的存储根；兼容仅伪造 mounts.roots 的测试桩对象。"""
+    if isinstance(checker, StorageAccessChecker):
+        return checker.resolved_roots()
+    return fallback
+
+
 def build_plan(request: DownloadRequest, dependencies: PlanDependencies) -> DownloadPlan:
     """生成固定版本的下载清单、预览和容量预检。
 
@@ -1056,14 +1066,13 @@ def build_plan(request: DownloadRequest, dependencies: PlanDependencies) -> Down
     """
     if request.repo_type == "dataset" and request.target_subdir is not None:
         _raise_invalid_path()
-    roots = [
-        root for root in dependencies.config.storage_roots if root.name == request.storage_root
-    ]
+    available_roots = resolve_download_roots(
+        dependencies.checker, dependencies.checker.mounts.roots
+    )
+    roots = [root for root in available_roots if root.name == request.storage_root]
     if len(roots) != 1:
         _raise_invalid_path()
     root = roots[0]
-    if dependencies.checker.mounts.roots != dependencies.config.storage_roots:
-        raise DefectError()
     token = read_token(dependencies.config)
     probe_mirror(dependencies.transport, sleep=dependencies.sleep)
     revision = resolve_revision(

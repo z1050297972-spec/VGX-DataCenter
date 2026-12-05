@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from rdp.infra.diagnostics import DefectError
 from rdp.jobs import _storage
 from rdp.jobs.datasets import _index_write
+from rdp.jobs.datasets._index_write import compute_data_signature as compute_data_signature
 from rdp.jobs.datasets._issues import finding, input_error
 from rdp.jobs.datasets.catalog import MAX_SCAN_ENTRIES
 from rdp.jobs.datasets.fingerprint import DatasetFingerprint, EntryFingerprint

@@ -93,8 +93,8 @@ class ScanRootRow(Base):
         CheckConstraint("length(name) > 0 AND length(path) > 0", name="identity"),
         CheckConstraint("writable IN (0,1)", name="writable"),
         CheckConstraint(
-            "(uuid IS NOT NULL AND length(uuid) > 0 AND nfs_export IS NULL) OR "
-            "(uuid IS NULL AND nfs_export IS NOT NULL AND length(nfs_export) > 0)",
+            "NOT (uuid IS NOT NULL AND nfs_export IS NOT NULL) AND "
+            "(uuid IS NULL OR length(uuid) > 0) AND (nfs_export IS NULL OR length(nfs_export) > 0)",
             name="source",
         ),
         CheckConstraint(
@@ -137,6 +137,8 @@ class DatasetRow(Base):
         tasks: 规范副本的任务原值数组，去重保序；未填写为空数组，永不为NULL。
         robot_model: 规范副本的机器人型号去首尾空白后的值；未填写为None。
         fps: 规范信息顶层正整数帧率，单位帧/秒；未填写为None。
+        data_signature: 纯客观数据签名（SHA-256 hex），基于按任务入口数据块与链接快照计算；
+            关联存储根离线或未检查时保留旧值，无规范入口或从未完整观测时为None。
     """
 
     __tablename__ = "datasets"
@@ -172,6 +174,7 @@ class DatasetRow(Base):
     tasks: Mapped[list[str]] = mapped_column(JSON, server_default=text("'[]'"))
     robot_model: Mapped[str | None] = mapped_column(Text)
     fps: Mapped[int | None] = mapped_column(Integer)
+    data_signature: Mapped[str | None] = mapped_column(Text)
 
 
 class EntryRow(Base):

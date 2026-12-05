@@ -23,6 +23,7 @@ import { useAccountClient } from "../accounts/runtime";
 import { submitDownload, type DownloadInput } from "../api/downloads";
 import { toFailureView, type RequestFailureView } from "../api/problems";
 import { DiagnosticCard } from "../DiagnosticCard";
+import { canWriteToStorageRoot } from "../api/storage";
 import { useStorageRoots } from "../storage/queries";
 import { Preview } from "./Preview";
 import { Staging } from "./Staging";
@@ -218,7 +219,7 @@ function DownloadForm({ previewId }: { previewId: string | undefined }): ReactEl
   const [dismissedPreviewId, setDismissedPreviewId] = useState<string | undefined>(undefined);
   const activePreviewId = previewId && previewId !== dismissedPreviewId ? previewId : undefined;
   const defaultWritableRoot = (roots.data?.items ?? []).find(
-    (root) => root.online && root.writable,
+    (root) => root.online && canWriteToStorageRoot(root),
   )?.name;
   // 存储根列表加载后若尚未选择目标存储根，自动默认填入首个在线可写存储根。
   useEffect(() => {
@@ -339,7 +340,7 @@ function DownloadForm({ previewId }: { previewId: string | undefined }): ReactEl
               >
                 <Select
                   options={(roots.data?.items ?? [])
-                    .filter((root) => root.writable)
+                    .filter((root) => canWriteToStorageRoot(root))
                     .map((root) => ({ value: root.name, label: root.name }))}
                 />
               </Form.Item>

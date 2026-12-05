@@ -2,7 +2,23 @@
 import { describe, it, expect, vi } from "vitest";
 import { createAccountClient } from "./accounts";
 import { defaultFetch, type FetchImplementation } from "./client";
-import { getStorageRoots, OFFLINE_REASON_LABELS } from "./storage";
+import {
+  addStorageScanIgnore,
+  canWriteToStorageRoot,
+  createStorageRoot,
+  deleteStorageRoot,
+  dismissStoragePathMigration,
+  getStorageRootImpact,
+  getStorageRootPermissions,
+  getStorageRoots,
+  listHostMounts,
+  listStorageScanIgnores,
+  OFFLINE_REASON_LABELS,
+  probeStoragePath,
+  removeStorageScanIgnore,
+  updateStorageRoot,
+  updateStorageRootPermissions,
+} from "./storage";
 import { storageRoots } from "../storage/testSupport";
 import { problemResponse } from "../accounts/testSupport";
 import apiSchema from "./openapi.json";
@@ -105,14 +121,11 @@ describe("存储根传输", () => {
         signal: new AbortController().signal,
       });
       expect(result).toEqual(storageRoots);
-      expect(Object.keys(result.items[0] ?? {})).toEqual([
-        "name",
-        "path",
-        "writable",
-        "online",
-        "reason",
-        "checked_at",
-      ]);
+      const keys = Object.keys(result.items[0] ?? {});
+      expect(keys).not.toContain("uuid");
+      expect(keys).not.toContain("nfs_export");
+      expect(keys).not.toContain("mountinfo");
+      expect(keys).toEqual(Object.keys(storageRoots.items[0] ?? {}));
     } finally {
       vi.unstubAllGlobals();
     }
@@ -121,5 +134,108 @@ describe("存储根传输", () => {
     expect(OFFLINE_REASON_LABELS).toEqual(
       apiSchema.components.schemas.StorageRootResponse.properties.reason["x-display-labels"],
     );
+  });
+  // 验证可写目标根权限过滤器同时检查 writable 与 effective_permission。
+  it("canWriteToStorageRoot 拦截仅有 read/none 权限的可写根并兼容缺省 effective_permission", () => {
+    expect(canWriteToStorageRoot({ writable: true, effective_permission: "read_write" })).toBe(
+      true,
+    );
+    expect(canWriteToStorageRoot({ writable: true, effective_permission: "read" })).toBe(false);
+    expect(canWriteToStorageRoot({ writable: true, effective_permission: "none" })).toBe(false);
+    expect(canWriteToStorageRoot({ writable: false, effective_permission: "read_write" })).toBe(
+      false,
+    );
+    expect(canWriteToStorageRoot({ writable: true })).toBe(true);
+    expect(canWriteToStorageRoot({ writable: false })).toBe(false);
+  });
+  // 验证功能 3 新增的存储根管理、探针、影响评估、权限、扫描忽略与迁移关闭端点全部使用正确方法与路径。
+  it("功能 3 存储根管理与权限端点发送正确的 HTTP 方法、路径、查询参数与载荷", async () => {
+    const calls: { method: string; url: string; body: unknown }[] = [];
+    const transport = vi.fn<FetchImplementation>(async (request) => {
+      const url = new URL(request.url);
+      const body: unknown =
+        request.method === "GET" || request.method === "DELETE"
+          ? null
+          : await request
+              .clone()
+              .json()
+              .catch(() => null);
+      calls.push({ method: request.method, url: `${url.pathname}${url.search}`, body });
+      if (request.method === "DELETE" && url.pathname.includes("/scan-ignores/")) {
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({ items: [], ok: true });
+    });
+    const client = createAccountClient({ fetchImpl: transport, onUnauthorized: vi.fn() });
+    const signal = new AbortController().signal;
+
+    await listHostMounts({ client, payload: undefined, signal });
+    await probeStoragePath({ client, payload: { path: "/mnt/nas", writable: true }, signal });
+    await getStorageRootImpact({ client, name: "nas", payload: undefined, signal });
+    await createStorageRoot({
+      client,
+      payload: {
+        name: "nas",
+        path: "/mnt/nas",
+        writable: true,
+        usage_kind: "mixed",
+        default_member_permission: "read",
+      },
+      signal,
+    });
+    await updateStorageRoot({
+      client,
+      name: "nas",
+      payload: { path: "/mnt/nas2", confirm_root_name: "nas" },
+      signal,
+    });
+    await deleteStorageRoot({
+      client,
+      name: "nas",
+      confirmName: "nas",
+      payload: undefined,
+      signal,
+    });
+    await getStorageRootPermissions({ client, name: "nas", payload: undefined, signal });
+    await updateStorageRootPermissions({
+      client,
+      name: "nas",
+      payload: { permissions: { "2": "read_write" } },
+      signal,
+    });
+    await listStorageScanIgnores({ client, name: "nas", payload: undefined, signal });
+    await addStorageScanIgnore({
+      client,
+      name: "nas",
+      payload: { rel_path: "tmp/cache" },
+      signal,
+    });
+    await removeStorageScanIgnore({
+      client,
+      name: "nas",
+      ignoreId: 7,
+      payload: undefined,
+      signal,
+    });
+    await dismissStoragePathMigration({ client, name: "nas", payload: undefined, signal });
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET /api/storage-roots/host-mounts",
+      "POST /api/storage-roots/probe",
+      "GET /api/storage-roots/nas/impact",
+      "POST /api/storage-roots",
+      "PATCH /api/storage-roots/nas",
+      "DELETE /api/storage-roots/nas?confirm_name=nas",
+      "GET /api/storage-roots/nas/permissions",
+      "PUT /api/storage-roots/nas/permissions",
+      "GET /api/storage-roots/nas/scan-ignores",
+      "POST /api/storage-roots/nas/scan-ignores",
+      "DELETE /api/storage-roots/nas/scan-ignores/7",
+      "POST /api/storage-roots/nas/path-migration/dismiss",
+    ]);
+    expect(calls[1]?.body).toEqual({ path: "/mnt/nas", writable: true });
+    expect(calls[4]?.body).toEqual({ path: "/mnt/nas2", confirm_root_name: "nas" });
+    expect(calls[7]?.body).toEqual({ permissions: { "2": "read_write" } });
+    expect(calls[9]?.body).toEqual({ rel_path: "tmp/cache" });
   });
 });

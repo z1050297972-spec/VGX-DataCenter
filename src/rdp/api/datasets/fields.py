@@ -9,9 +9,12 @@ from rdp.api._job_views import response
 from rdp.api.datasets import DatasetContext
 from rdp.api.job_schemas import JobResponse
 from rdp.api.jobs import JobContext
+from rdp.infra.db.connection import session_scope
 from rdp.infra.db.validation import invalid_field
+from rdp.infra.diagnostics import DiagnosticObject
 from rdp.infra.ids import error_source_kind
 from rdp.jobs.dataset_browser.schemas import DatasetId
+from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.errors import JobInputError
 from rdp.jobs.navwrite.field_models import (
     FIELD_PAGE_LIMIT,
@@ -24,6 +27,7 @@ from rdp.jobs.navwrite.field_models import (
 from rdp.jobs.navwrite.field_read import read_editable_fields
 from rdp.jobs.navwrite.field_service import submit_field_write
 from rdp.jobs.service import JobRequest
+from rdp.storage_access.acl import require_dataset_visible, storage_access_denied
 
 router = APIRouter(tags=["datasets"])
 
@@ -106,6 +110,17 @@ def preview_field_edits(context: JobContext, body: FieldEditParameters) -> JobRe
     Time Semantics:
         使用请求唯一 UTC 时刻；不等待 worker 或重试。
     """
+    who = identity(context.account).account
+    with session_scope(context.service.engine, read_only=True) as session:
+        if session.get(DatasetRow, body.dataset_id) is not None:
+            scope = require_dataset_visible(
+                session, body.dataset_id, account_id=who.account_id, role=who.role.value
+            )
+            if scope.cropped and any(change.document == "原始路径.json" for change in body.changes):
+                raise storage_access_denied(
+                    "跨根裁剪数据集不支持成员直接编辑原始路径文件",
+                    objects=(DiagnosticObject(key="dataset_id", value=body.dataset_id),),
+                )
     request = JobRequest(identity(context.account), context.account.now, context.account.audit)
     return response(
         context.service.submit(request, FIELD_PREVIEW_TYPE, body.model_dump(mode="json"))

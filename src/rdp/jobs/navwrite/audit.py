@@ -28,7 +28,25 @@ from rdp.audit.types import (
 from rdp.infra.actors import SYSTEM_ACTOR, ActorRef
 from rdp.infra.db.connection import session_scope_with_lock_timeout
 from rdp.infra.diagnostics import DiagnosticCategory
+from rdp.jobs.navwrite.models import NavOperation
 from rdp.jobs.navwrite.policy import AUDIT_DATASET_ID_LIMIT
+
+# 写导航层操作码到审计操作码的稳定映射，涵盖批量存储同步 sync_storage_datasets（与 M0-A 枚举一致）。
+_NAV_OPERATION_AUDIT_CODES: dict[NavOperation, str] = {
+    NavOperation.CREATE_LINK: "create_link",
+    NavOperation.CREATE_DATASET: "create_dataset",
+    NavOperation.REPOINT_DATASET: "repoint_dataset",
+    NavOperation.EDIT_DATASET_FIELDS: "edit_dataset_fields",
+    NavOperation.CONSOLIDATE_TASK_DATASETS: "consolidate_task_datasets",
+    NavOperation.SET_DATA_ORIGIN: "set_data_origin",
+    NavOperation.REVERT_CHANGE: "revert_change",
+    NavOperation.SYNC_STORAGE_DATASETS: "sync_storage_datasets",
+}
+
+
+def nav_operation_to_audit(operation: NavOperation) -> OperationType:
+    """将写导航层的 NavOperation 转换为审计域 OperationType。"""
+    return OperationType(_NAV_OPERATION_AUDIT_CODES[operation])
 
 
 @dataclass(frozen=True)
@@ -36,7 +54,8 @@ class NavigationAuditFacts:
     """构造一条写导航层操作日志所需的事实，全部由调用方显式给出。
 
     Attributes:
-        operation: 操作码：create_link、create_dataset、repoint_dataset、set_data_origin、revert_change、
+        operation: 操作码：create_link、create_dataset、repoint_dataset、set_data_origin、edit_dataset_fields、
+            consolidate_task_datasets、sync_storage_datasets、revert_change、
             rollback_navigation_write（中断恢复的回滚）、confirm_navigation_recovery（管理员确认）之一。
         job_id: 写入作业编号，≥ 1；确认操作填被清掉日志的作业中最小的一个。
         actor: 提交人身份快照；中断恢复的回滚记为"系统"（ActorRef(None, "系统")）。

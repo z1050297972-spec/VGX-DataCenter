@@ -401,6 +401,7 @@ it("验证契约：AccountMenu顶部展示可点击品牌字标与账号信息�
     expect(nav.className).toContain("app-menu");
     const menu = within(nav);
     expect(menu.getByRole("link", { name: "修改密码" })).toBeTruthy();
+    expect(menu.getByRole("link", { name: "模型与权重" }).getAttribute("href")).toBe("/models");
     expect(menu.getByRole("link", { name: "工具库" })).toBeTruthy();
     expect(Boolean(menu.queryByRole("link", { name: "账号管理" }))).toBe(role === "administrator");
     expect(Boolean(menu.queryByRole("link", { name: "操作日志" }))).toBe(role === "administrator");
@@ -757,6 +758,7 @@ it.each(["administrator", "member"] as const)(
       "网络与资源",
       "调度",
       "数据集",
+      "模型与权重",
       "机器人",
       "采集词表",
       "存储根",
@@ -784,6 +786,7 @@ it.each(["administrator", "member"] as const)(
       "网络与资源",
       "调度",
       "数据集",
+      "模型与权重",
       "机器人",
       "采集词表",
       "存储根",
@@ -821,6 +824,7 @@ it("验证验收14：改密码成功后回到 returnTo 目标页并保持完整�
     "网络与资源",
     "调度",
     "数据集",
+    "模型与权重",
     "机器人",
     "采集词表",
     "存储根",
@@ -847,6 +851,180 @@ it("验证契约：普通成员访问管理员页面被拦截回首页时显示�
       screen.getByText("当前账号为普通成员，无法访问系统管理页面；如需执行管理操作请联系管理员。"),
     ).toBeTruthy();
     expect(view.router.state.location.pathname).toBe("/");
+  } finally {
+    view.unmount();
+  }
+});
+
+it("验证功能3：账号管理页按人配盘抽屉支持修改普通成员存储权限，管理员行展示默认全部权限不可降权", async () => {
+  const memberRow: Account = {
+    ...account,
+    account_id: "2",
+    login_name: "member_a",
+    display_name: "普通成员甲",
+    role: "member",
+  };
+  const putPayloads: unknown[] = [];
+  const transport = vi.fn<FetchImplementation>(async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/auth/me") return Response.json(account);
+    if (path === "/api/accounts")
+      return Response.json({ items: [account, memberRow], next_after_id: null });
+    if (path === "/api/downloads/token") return Response.json({ configured: false });
+    if (path === "/api/accounts/2/storage-permissions" && request.method === "GET") {
+      return Response.json({
+        account_id: "2",
+        login_name: "member_a",
+        display_name: "普通成员甲",
+        role: "member",
+        items: [
+          {
+            storage_root_name: "ro_disk",
+            path: "/mnt/ro_disk",
+            writable: false,
+            usage_kind: "dataset",
+            default_member_permission: "read",
+            explicit_permission: null,
+            permission: "read",
+            updated_at: null,
+            updated_by_account_id: null,
+          },
+          {
+            storage_root_name: "rw_nas",
+            path: "/mnt/rw_nas",
+            writable: true,
+            usage_kind: "mixed",
+            default_member_permission: "read",
+            explicit_permission: "read",
+            permission: "read",
+            updated_at: "2026-12-01T00:00:00Z",
+            updated_by_account_id: "1",
+          },
+        ],
+      });
+    }
+    if (path === "/api/accounts/2/storage-permissions" && request.method === "PUT") {
+      putPayloads.push(await request.json());
+      return Response.json({
+        account_id: "2",
+        login_name: "member_a",
+        display_name: "普通成员甲",
+        role: "member",
+        items: [],
+      });
+    }
+    return Response.json({ status: "ok" });
+  });
+
+  const view = mount("/accounts", transport);
+  try {
+    expect(await screen.findByText("普通成员甲")).toBeTruthy();
+    expect(screen.getByText("管理员默认拥有全部权限")).toBeTruthy();
+    const permButtons = screen.getAllByRole("button", { name: "存储权限" });
+    expect(permButtons).toHaveLength(1);
+    fireEvent.click(permButtons[0] as HTMLElement);
+
+    const drawer = await screen.findByRole("dialog");
+    expect(await within(drawer).findByText("ro_disk")).toBeTruthy();
+    expect(within(drawer).getByText("rw_nas")).toBeTruthy();
+
+    // 只读根应禁用“读写”选项。
+    fireEvent.mouseDown(within(drawer).getByRole("combobox", { name: "存储根 ro_disk 权限" }));
+    const rwOption = await screen.findByRole("option", { name: "读写" });
+    expect(rwOption.getAttribute("aria-disabled")).toBe("true");
+
+    // 修改可写根为读写并提交保存。
+    fireEvent.mouseDown(within(drawer).getByRole("combobox", { name: "存储根 rw_nas 权限" }));
+    const rwOptionNodes = await screen.findAllByText("读写");
+    const enabledRw = rwOptionNodes.find((node) => {
+      const optionEl = node.closest(".ant-select-item-option");
+      return optionEl !== null && !optionEl.classList.contains("ant-select-item-option-disabled");
+    });
+    if (!enabledRw) throw new Error("未找到可选的读写选项");
+    fireEvent.click(enabledRw);
+
+    fireEvent.click(within(drawer).getByRole("button", { name: "保存存储权限" }));
+    await waitFor(() => {
+      expect(putPayloads).toEqual([{ permissions: { ro_disk: "read", rw_nas: "read_write" } }]);
+    });
+  } finally {
+    view.unmount();
+  }
+});
+
+it("验证功能3：新建普通成员弹窗提供可折叠初始存储根权限并随 POST /api/accounts 一并提交", async () => {
+  const createBodies: unknown[] = [];
+  const transport = vi.fn<FetchImplementation>(async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/auth/me") return Response.json(account);
+    if (path === "/api/accounts" && request.method === "GET")
+      return Response.json({ items: [account], next_after_id: null });
+    if (path === "/api/accounts" && request.method === "POST") {
+      createBodies.push(await request.json());
+      return Response.json(
+        {
+          ...account,
+          account_id: "9",
+          login_name: "m_init",
+          display_name: "带权成员",
+          role: "member",
+        },
+        { status: 201 },
+      );
+    }
+    if (path === "/api/downloads/token") return Response.json({ configured: false });
+    if (path === "/api/storage-roots") {
+      return Response.json({
+        items: [
+          {
+            name: "nas_rw",
+            path: "/mnt/nas_rw",
+            writable: true,
+            online: true,
+            reason: null,
+            checked_at: "2026-12-01T00:00:00Z",
+            usage_kind: "mixed",
+            mount_point: "/mnt/nas_rw",
+            default_member_permission: "read",
+            effective_permission: "read_write",
+            mount_kind: "nfs",
+            has_pending_path_migration: false,
+            scan_ignore_count: 0,
+          },
+        ],
+      });
+    }
+    return Response.json({ status: "ok" });
+  });
+
+  const view = mount("/accounts", transport);
+  try {
+    await screen.findByText("管理员");
+    fireEvent.click(screen.getByRole("button", { name: "新建账号" }));
+    const modal = await screen.findByRole("dialog");
+    fireEvent.change(within(modal).getByLabelText("登录名"), { target: { value: "m_init" } });
+    fireEvent.change(within(modal).getByLabelText("显示名"), { target: { value: "带权成员" } });
+    fireEvent.change(within(modal).getByLabelText("初始密码"), {
+      target: { value: "init-password" },
+    });
+
+    fireEvent.click(within(modal).getByRole("button", { name: /初始存储根权限/ }));
+    expect(await within(modal).findByText("nas_rw")).toBeTruthy();
+    fireEvent.mouseDown(within(modal).getByRole("combobox", { name: "初始存储根 nas_rw 权限" }));
+    const noneOptionNodes = await screen.findAllByText("禁止访问");
+    const clickableNone = noneOptionNodes.find((node) => node.closest(".ant-select-item-option"));
+    if (!clickableNone) throw new Error("未找到可点击的禁止访问选项");
+    fireEvent.click(clickableNone);
+
+    fireEvent.click(within(modal).getByRole("button", { name: "保存账号" }));
+    await waitFor(() => {
+      expect(createBodies).toHaveLength(1);
+    });
+    expect(createBodies[0]).toMatchObject({
+      login_name: "m_init",
+      role: "member",
+      initial_storage_permissions: { nas_rw: "none" },
+    });
   } finally {
     view.unmount();
   }

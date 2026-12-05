@@ -32,6 +32,7 @@ import {
   type ToolSummary,
 } from "../api/tools";
 import { DiagnosticCard } from "../DiagnosticCard";
+import { canWriteToStorageRoot } from "../api/storage";
 import { useStorageRoots } from "../storage/queries";
 import { buildCommandPreview } from "./commandPreview";
 
@@ -284,7 +285,7 @@ function ReadyToolLaunchCard(props: {
     retry: false,
     staleTime: 0,
   });
-  const writableRoots = (roots.data?.items ?? []).filter((item) => item.writable);
+  const writableRoots = (roots.data?.items ?? []).filter((item) => canWriteToStorageRoot(item));
   const defaultWritableRoot = pickDefaultWritableRoot(writableRoots);
   useDefaultOutputRoot(form, defaultWritableRoot);
   const watchedValues = Form.useWatch([], form) as Partial<LaunchFormValues> | undefined;

@@ -29,6 +29,7 @@ class NavOperation(StrEnum):
         CONSOLIDATE_TASK_DATASETS: consolidate_task_datasets，把任务产物归并到父数据集；兼容已写入的导航变更与操作日志。
         SET_DATA_ORIGIN: set_data_origin，历史来源标注变更；仅为读取历史变更保留。
         REVERT_CHANGE: revert_change，历史撤回操作码，仅为解析已有日志和变更记录保留。
+        SYNC_STORAGE_DATASETS: sync_storage_datasets，按存储扫描结果批量同步导航数据集入口。
     """
 
     CREATE_LINK = "create_link"
@@ -38,6 +39,7 @@ class NavOperation(StrEnum):
     CONSOLIDATE_TASK_DATASETS = "consolidate_task_datasets"
     SET_DATA_ORIGIN = "set_data_origin"
     REVERT_CHANGE = "revert_change"
+    SYNC_STORAGE_DATASETS = "sync_storage_datasets"
 
 
 class FileImage(BaseModel):
@@ -179,13 +181,15 @@ class PreviewState(BaseModel):
         nav_root: 预览所用导航根的绝对路径文本；不同根的预览不能互用。
         datasets: 受影响数据集的轻量入口记录；旧字段仍接受但不作为内容门禁，
             新记录不含逐文件摘要。按 dataset_id 升序；新增数据集时为空元组。
-        new_dataset: 仅新增数据集时有值，其余为 None。
+        new_dataset: 仅单个新增数据集时有值，其余为 None（向后兼容旧预览文件）。
+        new_datasets: 批量新增多个数据集时的分配状态元组，默认空元组。
     """
 
     model_config = _FROZEN
     nav_root: str = Field(min_length=1)
     datasets: tuple[DatasetFingerprint, ...]
     new_dataset: NewDatasetState | None
+    new_datasets: tuple[NewDatasetState, ...] = ()
 
 
 class NavWritePlan(BaseModel):
@@ -199,6 +203,8 @@ class NavWritePlan(BaseModel):
             先写规范副本，再写按格式入口（ADR 0006）。
         state: 预览状态，供执行前核对。
         reverts_job_id: 仅撤回计划有值，被撤回的作业编号；其余为 None。
+        sizing_dataset_ids: 可选的大小统计目标编号子集；None 沿用 dataset_ids，
+            非 None 时只对该子集核对并提交 dataset_sizing，允许批量同步跳过未变动/已移除数据集。
     """
 
     model_config = _FROZEN
@@ -207,6 +213,7 @@ class NavWritePlan(BaseModel):
     steps: tuple[Step, ...]
     state: PreviewState
     reverts_job_id: int | None = Field(default=None, ge=1)
+    sizing_dataset_ids: tuple[str, ...] | None = None
 
 
 class CheckScope(StrEnum):

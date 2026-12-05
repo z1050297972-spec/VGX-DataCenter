@@ -52,6 +52,12 @@
   --rdp-status-ok: #1f7a4c;
   --rdp-status-ok-bg: #eaf7ef;
   --rdp-status-ok-border: #b7e4c7;
+  /* 5 项挂载路径探针的黄/红/待检状态语义色（浅色模式）。 */
+  --rdp-status-warn: #a66208;
+  --rdp-status-fail: #c4322b;
+  --rdp-status-fail-bg: #fff1f0;
+  --rdp-status-fail-border: #f5bdb8;
+  --rdp-status-neutral: #8c7d78;
   /* 卡片标题前的圆点，纯装饰。 */
   --rdp-marker: #ffa62b;
   --rdp-radius-card: 24px;
@@ -205,6 +211,12 @@
     --rdp-status-ok: #52c48c;
     --rdp-status-ok-bg: #132a1d;
     --rdp-status-ok-border: #214d34;
+    /* 5 项挂载路径探针的黄/红/待检状态语义色（深色模式）。 */
+    --rdp-status-warn: #f0b429;
+    --rdp-status-fail: #ff6b6b;
+    --rdp-status-fail-bg: #2c1517;
+    --rdp-status-fail-border: #5c262a;
+    --rdp-status-neutral: #7c7c82;
   }
 }
 

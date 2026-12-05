@@ -63,12 +63,17 @@ def execute_link_preview(
         or context.mode not in (ExecutionMode.FRESH, ExecutionMode.RESTART)
     ):
         raise DefectError()
+    with session_scope(dependencies.rescan.engine, read_only=True) as session:
+        actor = find_job(session, context.job_id).submitted_by
     parameters = context.parameters
     preview = run_preview(
         context,
         dependencies,
         lambda checkpoint: build_link_preview(
-            dependencies.rescan, parameters, checkpoint=checkpoint
+            dependencies.rescan,
+            parameters,
+            checkpoint=checkpoint,
+            actor_account_id=actor.account_id,
         ),
     )
     _finished(context, preview.report.file_count, preview.report.link_count)
@@ -124,7 +129,11 @@ def execute_dataset_preview(
         context,
         dependencies,
         lambda checkpoint: build_dataset_preview(
-            dependencies.rescan, parameters, set_by, checkpoint=checkpoint
+            dependencies.rescan,
+            parameters,
+            set_by,
+            checkpoint=checkpoint,
+            actor_account_id=actor.account_id,
         ),
     )
     _finished(context, preview.report.file_count, preview.report.link_count)

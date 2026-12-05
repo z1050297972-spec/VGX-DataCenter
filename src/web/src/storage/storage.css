@@ -5,11 +5,202 @@
   gap: var(--rdp-space-5);
   min-width: 0;
 }
+
 /* 存储根路径供核对挂载身份，必须完整显示而不是省略。 */
 .storage-path {
   font-family: var(--rdp-mono);
-  font-size: 12px;
+  font-size: var(--rdp-font-caption);
   overflow-wrap: anywhere;
+}
+
+.storage-path-cell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-1);
+  min-width: 0;
+}
+
+.storage-sub-caption {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-label);
+}
+
+/* 5 项可视化挂载路径探针面板。 */
+.storage-probe-card {
+  min-width: 0;
+}
+
+.storage-probe-embedded {
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.storage-probe-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.storage-probe-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.storage-probe-row {
+  min-width: 0;
+}
+
+.storage-mount-select {
+  min-width: 240px;
+  flex: 1 1 320px;
+  max-width: 100%;
+}
+
+.storage-probe-path-input {
+  min-width: 220px;
+  flex: 1 1 300px;
+}
+
+.storage-probe-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.storage-probe-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-1);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.storage-probe-pass {
+  background: var(--rdp-status-ok-bg);
+  border-color: var(--rdp-status-ok-border);
+}
+
+.storage-probe-warn {
+  background: var(--rdp-warning-bg);
+  border-color: var(--rdp-warning-border);
+}
+
+.storage-probe-fail {
+  background: var(--rdp-status-fail-bg);
+  border-color: var(--rdp-status-fail-border);
+}
+
+.storage-probe-item-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--rdp-space-2);
+}
+
+.storage-probe-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--rdp-radius-pill);
+  flex: 0 0 auto;
+  background: var(--rdp-status-neutral);
+}
+
+.storage-probe-pass .storage-probe-dot {
+  background: var(--rdp-status-ok);
+}
+
+.storage-probe-warn .storage-probe-dot {
+  background: var(--rdp-status-warn);
+}
+
+.storage-probe-fail .storage-probe-dot {
+  background: var(--rdp-status-fail);
+}
+
+.storage-probe-item-msg,
+.storage-probe-item-hint {
+  font-size: var(--rdp-font-caption);
+  overflow-wrap: anywhere;
+}
+
+.storage-probe-summary {
+  padding-top: var(--rdp-space-1);
+}
+
+.storage-mono-tag {
+  font-family: var(--rdp-mono);
+  overflow-wrap: anywhere;
+}
+
+/* 添加 / 编辑 / 解绑弹窗与抽屉布局。 */
+.storage-modal-body,
+.storage-drawer-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  min-width: 0;
+}
+
+.storage-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.storage-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-1);
+  min-width: 0;
+}
+
+.storage-field-hint {
+  font-size: var(--rdp-font-caption);
+}
+
+.storage-impact-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.storage-member-overrides {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.storage-perm-row {
+  padding: var(--rdp-space-2) 0;
+  border-bottom: var(--rdp-line) solid var(--rdp-border);
+}
+
+.storage-perm-select {
+  min-width: 132px;
+}
+
+.storage-confirm-box {
+  width: 100%;
 }
 
 /* 折叠面板允许在网格中收缩，长路径可换行，避免说明撑破窄屏。 */
@@ -27,4 +218,10 @@
   background: var(--rdp-surface);
   font-family: var(--rdp-mono);
   white-space: pre;
+}
+
+@media (max-width: 640px) {
+  .storage-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

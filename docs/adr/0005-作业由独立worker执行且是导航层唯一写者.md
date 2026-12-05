@@ -96,3 +96,11 @@ Status: accepted（2026-10-22，决策票「作业模型」）
   - 解除前，提交写导航层的作业只排队，不开始。
 - **写锁**：写入日志的落盘、逐个文件的原子替换、中途失败时的逆序退回，都在同一次持有导航层写锁的期间完成。持锁范围仍是原文的"只在写导航层的那一步"。
 - **预览状态记什么**：原文"写导航层的作业在提交时记下预览时看到的状态"，具体是 12 的 L12，见 ADR 0009。
+
+## 修订记录（2026-12-05，Platform v2）
+
+依据 [ADR 0014](0014-动态存储根与用户级彻底隔离.md)、[ADR 0015](0015-存储根一键扫描与批量动态同步.md) 与 [ADR 0016](0016-多版本模型架构准入检测与权重仓库.md)，本节补充以下运行时契约，原文不改，冲突处以本节为准：
+
+- **跨进程导航层写锁**：`NavigationWriter` 在原有进程内 `threading.Lock` 之上叠加基于 `fcntl.flock` 的跨进程文件锁（锁文件按 `realpath(nav_root)` SHA-256 前 16 位落于 `/run/user/<uid>/rdp-nav-<hash16>.lock`，不可用时回退系统临时目录，绝不写入 `/mnt/datasets` 顶层），使同机并行的 `8600`/`8601` 或多 worker 实例严格串行写导航层（ADR 0015）。
+- **Worker 执行前动态存储根与 ACL 二次复核**：作业提交时经 Web 鉴权后，Worker 真正出队执行前按需加载 SQLite 最新 `StorageRootSnapshot` 并重查提交账号角色与 `storage_root_permissions`，阻止队列等待期间权限收回或存储根属性变更导致的越权访问（ADR 0014）。
+- **新增 5 类 Platform v2 作业**：`storage_sync_scan`（只读扫描，重跑恢复）、`storage_sync_apply`（批量写导航层，仅管理员，中断回滚）、`model_arch_ensure_dir`（可写权重根创建架构目录，重跑恢复）、`model_weights_scan`（一层权重只读扫描，重跑恢复）、`dataset_arch_check`（多版本 LeRobot 准入只读检测，重跑恢复），均遵守单写者与存储根在线检查规则（ADR 0015、ADR 0016）。

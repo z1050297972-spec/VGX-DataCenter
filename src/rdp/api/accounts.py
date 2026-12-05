@@ -13,11 +13,14 @@ from typing import Annotated
 import anyio
 from fastapi import APIRouter, Depends, Path, Query
 from fastapi.responses import Response
+from sqlalchemy.orm import Session
 
 from rdp.accounts._issues import problem
-from rdp.accounts.errors import AccountInputError
+from rdp.accounts._sessions import authorize
+from rdp.accounts.errors import AccountInputError, AccountNotFoundError
+from rdp.accounts.models import AccountRow
 from rdp.accounts.policy import ARGON2_MAX_CONCURRENCY, ARGON2_QUEUE_TIMEOUT_S
-from rdp.accounts.types import Credentials, NewAccount, PasswordChange
+from rdp.accounts.types import AccountView, Credentials, NewAccount, PasswordChange, Role
 from rdp.api._account_context import identity as _identity
 from rdp.api.account_auth import (
     AccountRequestContext,
@@ -38,8 +41,23 @@ from rdp.api.account_schemas import (
     StatusRequest,
     account_response,
 )
+from rdp.api.storage_schemas import (
+    AccountStoragePermissionEntryResponse,
+    AccountStoragePermissionsResponse,
+    UpdateAccountStoragePermissionsRequest,
+)
+from rdp.infra.actors import ActorRef
+from rdp.infra.db.connection import session_scope
+from rdp.infra.db.validation import invalid_field
 from rdp.infra.diagnostics import ExternalError
 from rdp.infra.ids import MAX_SQLITE_INTEGER
+from rdp.storage_access.service import (
+    AccountPermissionItem,
+    StorageInputError,
+    initialize_new_account_storage_permissions,
+    list_account_permissions,
+    update_account_permissions,
+)
 
 # 所有失败响应由 install_error_handlers 合并 ProblemResponse；这里额外声明 G2 的安全重试头。
 router = APIRouter(
@@ -310,7 +328,30 @@ async def create_account(body: CreateAccountRequest, context: AdminContext) -> A
         以 context.now 作为创建和修改的 UTC 时刻；事务内重验管理员权限，回拨不拒绝。
         哈希入场最多排队 1 秒且不持数据库事务，完成后才申请约 5 秒预算的写锁；提交后发 201，不建目标 cookie、不重试。
     """
+    if body.role is Role.ADMINISTRATOR and body.initial_storage_permissions:
+        raise StorageInputError(
+            invalid_field(
+                "initial_storage_permissions",
+                "管理员账号天然具备全部存储根最高权限，不可设置初始权限覆盖",
+            ).diagnostics
+        )
     command = NewAccount(Credentials(body.login_name, body.password), body.display_name, body.role)
+
+    def _init_storage_permissions(
+        session: Session, created: AccountView, actor_ref: ActorRef
+    ) -> None:
+        """在创建账号同一写事务中初始化各存储根权限并记录审计日志。"""
+        initialize_new_account_storage_permissions(
+            session,
+            account_id=created.account_id,
+            display_name=created.display_name,
+            role=created.role.value,
+            overrides=body.initial_storage_permissions,
+            actor=actor_ref,
+            audit=context.audit,
+            now=context.now,
+        )
+
     return account_response(
         await _password_work(
             partial(
@@ -319,6 +360,7 @@ async def create_account(body: CreateAccountRequest, context: AdminContext) -> A
                 command,
                 now=context.now,
                 audit=context.audit,
+                on_created=_init_storage_permissions,
             )
         )
     )
@@ -513,6 +555,84 @@ def delete_account(account_id: TargetId, context: AdminContext) -> Response:
         _identity(context), _identifier(account_id), now=context.now, audit=context.audit
     )
     return Response(status_code=204)
+
+
+@router.get(
+    "/accounts/{account_id}/storage-permissions",
+    response_model=AccountStoragePermissionsResponse,
+    status_code=200,
+    operation_id="get_account_storage_permissions",
+)
+def get_account_storage_permissions(
+    account_id: TargetId, context: AdminContext
+) -> AccountStoragePermissionsResponse:
+    """管理员按账号视角查询指定账号对全部动态存储根的访问权限。"""
+    target_id = _identifier(account_id)
+    with session_scope(context.service.engine, read_only=True) as session:
+        authorize(session, _identity(context), context.now, admin=True)
+        target = session.get(AccountRow, target_id)
+        if target is None:
+            raise problem(AccountNotFoundError, "目标账号不存在", field="account_id")
+        items = list_account_permissions(session, target_id)
+        return _account_storage_permissions_response(target, items)
+
+
+@router.put(
+    "/accounts/{account_id}/storage-permissions",
+    response_model=AccountStoragePermissionsResponse,
+    status_code=200,
+    operation_id="update_account_storage_permissions",
+)
+def update_account_storage_permissions(
+    account_id: TargetId,
+    body: UpdateAccountStoragePermissionsRequest,
+    context: AdminContext,
+) -> AccountStoragePermissionsResponse:
+    """管理员按账号视角批量修改普通成员对存储根的访问权限（拒绝修改管理员账号权限）。"""
+    target_id = _identifier(account_id)
+    with session_scope(context.service.engine) as session:
+        actor_row = authorize(session, _identity(context), context.now, admin=True)
+        actor_ref = ActorRef(actor_row.account_id, actor_row.display_name)
+        items = update_account_permissions(
+            session,
+            target_id,
+            body.permissions,
+            actor=actor_ref,
+            audit=context.audit,
+            now=context.now,
+        )
+        target = session.get(AccountRow, target_id)
+        if target is None:
+            raise problem(AccountNotFoundError, "目标账号不存在", field="account_id")
+        return _account_storage_permissions_response(target, items)
+
+
+def _account_storage_permissions_response(
+    account: AccountRow, items: tuple[AccountPermissionItem, ...]
+) -> AccountStoragePermissionsResponse:
+    """将账号存储根权限领域条目转换为安全 HTTP 响应。"""
+    return AccountStoragePermissionsResponse(
+        account_id=str(account.account_id),
+        login_name=account.login_name,
+        display_name=account.display_name,
+        role=account.role,
+        items=tuple(
+            AccountStoragePermissionEntryResponse(
+                storage_root_name=item.storage_root_name,
+                path=item.path,
+                writable=item.writable,
+                usage_kind=item.usage_kind,
+                default_member_permission=item.default_member_permission,
+                permission=item.permission,
+                explicit_permission=item.explicit_permission,
+                updated_at=item.updated_at,
+                updated_by_account_id=(
+                    None if item.updated_by_account_id is None else str(item.updated_by_account_id)
+                ),
+            )
+            for item in items
+        ),
+    )
 
 
 def _identifier(value: str, *, cursor: bool = False) -> int:

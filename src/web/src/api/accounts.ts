@@ -26,6 +26,14 @@ export type RoleInput = components["schemas"]["RoleRequest"];
 export type StatusInput = components["schemas"]["StatusRequest"];
 /** 重置密码请求，只在内存里使用。 */
 export type ResetInput = components["schemas"]["ResetPasswordRequest"];
+/** 按账号视角展示的单存储根权限条目。 */
+export type AccountStoragePermissionEntry =
+  components["schemas"]["AccountStoragePermissionEntryResponse"];
+/** 按账号视角的全量存储根权限配置。 */
+export type AccountStoragePermissions = components["schemas"]["AccountStoragePermissionsResponse"];
+/** 按账号批量更新存储根权限的请求体。 */
+export type UpdateAccountStoragePermissionsInput =
+  components["schemas"]["UpdateAccountStoragePermissionsRequest"];
 
 /** 交互请求上限 10 秒，单位毫秒；超时只能说明客户端未收到结果，不证明服务器回滚。 */
 export const ACCOUNT_TIMEOUT_MS = 10000;
@@ -250,4 +258,29 @@ export function deleteAccount(input: TargetAccountCall): Promise<void> {
     });
     if (result.response.status !== 204) throw new Error("请求失败", { cause: toFailureView(null) });
   });
+}
+
+/** 管理员按账号视角查询指定账号对全部动态存储根的访问权限。 */
+export function getAccountStoragePermissions(
+  input: TargetAccountCall,
+): Promise<AccountStoragePermissions> {
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/accounts/{account_id}/storage-permissions", {
+      params: { path: { account_id: input.accountId } },
+      signal,
+    }),
+  );
+}
+
+/** 管理员按账号视角批量修改普通成员对存储根的访问权限（服务端拒绝修改管理员权限）。 */
+export function updateAccountStoragePermissions(
+  input: TargetAccountCall<UpdateAccountStoragePermissionsInput>,
+): Promise<AccountStoragePermissions> {
+  return requestData(input.signal, ACCOUNT_TIMEOUT_MS, (signal) =>
+    input.client.PUT("/api/accounts/{account_id}/storage-permissions", {
+      params: { path: { account_id: input.accountId } },
+      body: input.payload,
+      signal,
+    }),
+  );
 }

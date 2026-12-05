@@ -114,7 +114,7 @@ def require_writable_root(
     from collections.abc import Callable
     from typing import cast
 
-    matched = next((item for item in rescan.roots if item.name == root_name), None)
+    matched = next((item for item in rescan.resolved_roots() if item.name == root_name), None)
     if matched is None:
         raise _runner_input_error(
             "TOOL_OUTPUT_ROOT",
@@ -322,7 +322,9 @@ def _verify_input_path_readable(
     from collections.abc import Callable
     from typing import cast
 
-    matched = next((root for root in rescan.roots if target.is_relative_to(root.path)), None)
+    matched = next(
+        (root for root in rescan.resolved_roots() if target.is_relative_to(root.path)), None
+    )
     if matched is None:
         raise _runner_input_error(
             "TOOL_INPUT_OUTSIDE_STORAGE",

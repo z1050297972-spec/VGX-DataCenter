@@ -154,6 +154,7 @@ export function AccountMenu(): ReactElement {
         <Link to="/monitoring">网络与资源</Link>
         <Link to="/scheduling">调度</Link>
         <Link to="/datasets">数据集</Link>
+        <Link to="/models">模型与权重</Link>
         <Link to="/robots">机器人</Link>
         <Link to="/collection-vocabulary" search={{ tab: "methods" }}>
           采集词表

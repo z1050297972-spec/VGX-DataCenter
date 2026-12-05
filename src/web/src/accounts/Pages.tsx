@@ -13,6 +13,7 @@ import {
   Select,
   Space,
   Table,
+  Tag,
   Typography,
 } from "antd";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -45,6 +46,11 @@ import {
   useAccountAction,
 } from "./AccountLayout";
 import { formatDateTime } from "../time";
+import type { StoragePermission } from "../api/storage";
+import {
+  AccountStoragePermissionsDrawer,
+  InitialStoragePermissionsSection,
+} from "./StoragePermissionsDrawer";
 
 export { AccountLayout, AccountMenu, LoginPage };
 
@@ -190,8 +196,13 @@ export function AccountsPage(): ReactElement {
   const action = useAccountAction();
   const [modal, holder] = Modal.useModal();
   const [editor, setEditor] = useState<"create" | Account | null>(null);
+  const [permissionTarget, setPermissionTarget] = useState<Account | null>(null);
+  const [initialPermissions, setInitialPermissions] = useState<Record<string, StoragePermission>>(
+    {},
+  );
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [form] = Form.useForm<NewAccountInput>();
+  const watchedRole = Form.useWatch("role", form) as NewAccountInput["role"] | undefined;
   function refresh(): void {
     void cache.invalidateQueries({ queryKey: ["accounts"] });
     void cache.invalidateQueries({ queryKey: ACCOUNT_QUERY_KEY });
@@ -289,6 +300,18 @@ export function AccountsPage(): ReactElement {
           >
             重置密码
           </Button>
+          {row.role === "member" ? (
+            <Button
+              disabled={action.busy}
+              onClick={() => {
+                setPermissionTarget(row);
+              }}
+            >
+              存储权限
+            </Button>
+          ) : (
+            <Tag>管理员默认拥有全部权限</Tag>
+          )}
           <Button
             aria-label="删除"
             danger
@@ -315,6 +338,7 @@ export function AccountsPage(): ReactElement {
             type="primary"
             onClick={() => {
               setSuccessMessage(null);
+              setInitialPermissions({});
               form.resetFields();
               setEditor("create");
             }}
@@ -370,6 +394,7 @@ export function AccountsPage(): ReactElement {
         onCancel={() => {
           if (!action.busy) {
             form.resetFields();
+            setInitialPermissions({});
             setEditor(null);
           }
         }}
@@ -382,10 +407,14 @@ export function AccountsPage(): ReactElement {
           onFinish={(values: NewAccountInput) => {
             const selected = editor;
             if (selected === null) return;
+            const createPayload: NewAccountInput =
+              values.role === "member" && Object.keys(initialPermissions).length > 0
+                ? { ...values, initial_storage_permissions: initialPermissions }
+                : values;
             void action.run(
               (signal) =>
                 selected === "create"
-                  ? createAccount({ client, signal, payload: values })
+                  ? createAccount({ client, signal, payload: createPayload })
                   : resetAccountPassword({
                       client,
                       signal,
@@ -394,6 +423,7 @@ export function AccountsPage(): ReactElement {
                     }),
               () => {
                 setEditor(null);
+                setInitialPermissions({});
                 setSuccessMessage(
                   `${selected === "create" ? "账号创建成功" : "密码重置成功"}；该用户下次登录时需要先修改密码。`,
                 );
@@ -423,12 +453,23 @@ export function AccountsPage(): ReactElement {
               </Form.Item>
               <Form.Item name="role" label="角色">
                 <Select
+                  onChange={(nextRole: NewAccountInput["role"]) => {
+                    if (nextRole === "administrator") {
+                      setInitialPermissions({});
+                    }
+                  }}
                   options={[
                     { value: "member", label: "成员" },
                     { value: "administrator", label: "管理员" },
                   ]}
                 />
               </Form.Item>
+              {(watchedRole ?? "member") === "member" && (
+                <InitialStoragePermissionsSection
+                  value={initialPermissions}
+                  onChange={setInitialPermissions}
+                />
+              )}
             </>
           )}
           <Form.Item name="password" label="初始密码" validateFirst rules={NEW_PASSWORD_RULES}>
@@ -439,6 +480,12 @@ export function AccountsPage(): ReactElement {
           </Button>
         </Form>
       </Modal>
+      <AccountStoragePermissionsDrawer
+        account={permissionTarget}
+        onClose={() => {
+          setPermissionTarget(null);
+        }}
+      />
     </section>
   );
 }

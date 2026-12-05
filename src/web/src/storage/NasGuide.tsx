@@ -65,35 +65,36 @@ findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/nas_platform`}</pre>
                 注意：不要加 x-systemd.automount（会多一层
                 autofs，平台判为叠加挂载）；挂载点不能放在别的存储根或 /mnt/datasets 里面。
               </Typography.Paragraph>
-              <Typography.Title level={4}>第 3 步　平台：登记存储根</Typography.Title>
+              <Typography.Title level={4}>
+                第 3 步　平台页面：检测挂载路径并登记（免重启即时生效）
+              </Typography.Title>
               <Typography.Paragraph>
-                存储根不能在网页上登记。在 ~/.config/rdp/config.toml 加一段（先备份）：
+                宿主机完成挂载后，管理员无需手动修改配置文件或重启服务，直接在当前页面即可完成登记并即时生效：
               </Typography.Paragraph>
-              <pre className="storage-nas-code">{`[[storage_roots]]
-name = "nas_platform"
-path = "/mnt/nas_platform"
-nfs_export = "192.168.0.247:/volume1/rdp-dataset"
-writable = true`}</pre>
               <ul>
                 <li>
-                  nfs_export 要和 findmnt
-                  显示的来源逐字一致，末尾不带斜杠；平台靠它确认挂的是登记的那个共享，NAS
-                  没挂上时不会把数据写进本地空目录。
+                  在本页「检测挂载路径」面板选择宿主机已挂载盘，或手动输入目标绝对路径（支持独立挂载点及已挂载盘下的非嵌套兄弟子目录，如{" "}
+                  <code>/mnt/nas/rdp_datasets</code> 与 <code>/mnt/nas/rdp_models</code>）。
                 </li>
-                <li>writable = true 表示允许平台写入（平台区）；只读数据不写这一项。</li>
-                <li>改完重启：</li>
+                <li>
+                  勾选是否可写并点击「检测挂载路径」，核对 5
+                  项可视化检查清单（目录存在、挂载身份、挂载方式与响应、实际写入权限、路径冲突预检）。
+                </li>
+                <li>
+                  检测通过后点击「一键带入添加存储根」，自动回填路径、祖先挂载点与 UUID/NFS
+                  身份；确认用途、默认成员权限后提交即可免重启生效，并自动触发重扫。
+                </li>
               </ul>
-              <pre className="storage-nas-code">systemctl --user restart rdp-web rdp-worker</pre>
-              <Typography.Paragraph>
-                然后回到本页点“重新检查”，应显示在线、可写。
-              </Typography.Paragraph>
               <Typography.Title level={4}>以后要改时</Typography.Title>
               <ul>
                 <li>
-                  NAS 换了地址：/etc/fstab 那一行和 nfs_export
-                  都改成新地址，重新挂载并重启两个服务。建议在路由器里给 NAS 绑定固定地址。
+                  NAS 换了地址：先更新 /etc/fstab 并重新挂载，再回到本页点击对应存储根的「编辑」，
+                  重新检测挂载路径并保存即可免重启生效。建议在路由器里给 NAS 绑定固定地址。
                 </li>
-                <li>再加一个共享文件夹：重复三步，换一个挂载点和名字。</li>
+                <li>
+                  再加一个共享文件夹或兄弟子目录：完成宿主机挂载（或在已挂载盘下新建子目录）后，
+                  直接在本页检测并添加存储根。
+                </li>
               </ul>
             </>
           ),

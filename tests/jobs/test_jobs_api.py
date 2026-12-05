@@ -241,6 +241,11 @@ def test_openapi_job_schema() -> None:
         "robot",
         "collection_method",
         "collection_purpose",
+        "storage_root",
+        "storage_root_acl",
+        "model_architecture",
+        "model_weight",
+        "dataset_arch_check",
     ]
     assert components["JobResponse"]["properties"]["job_id"]["type"] == "string"
     assert components["JobResponse"]["properties"]["recovery_count"]["maximum"] == 3

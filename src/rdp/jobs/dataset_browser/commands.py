@@ -9,6 +9,7 @@ from rdp.jobs.datasets.catalog import RESCAN_TYPE, SIZING_TYPE
 from rdp.jobs.datasets.sizing import SizingParameters
 from rdp.jobs.service import JobRequest, JobService
 from rdp.jobs.types import JobRecord
+from rdp.storage_access.acl import require_dataset_visible
 
 
 class DatasetCommands:
@@ -102,7 +103,15 @@ class DatasetCommands:
         return self.jobs.submit(request, SIZING_TYPE, parameters.model_dump(mode="json"))
 
     def _check_scope(self, request: JobRequest, dataset_id: str | None) -> None:
-        """提交前只读检查身份和编号，实际执行资格与导航变化仍由worker处理。"""
+        """提交前只读检查身份、编号及成员存储根可见性，实际执行资格与导航变化仍由worker处理。"""
         with session_scope(self.engine, read_only=True) as session:
             authorize_job_actor(session, request.identity, now=request.now)
             _scope.require_dataset(session, dataset_id)
+            if dataset_id is not None:
+                account = request.identity.account
+                require_dataset_visible(
+                    session,
+                    dataset_id,
+                    account_id=account.account_id,
+                    role=account.role.value,
+                )

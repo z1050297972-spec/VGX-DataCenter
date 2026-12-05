@@ -39,6 +39,7 @@ from rdp.jobs.downloads.plan import (
     build_plan,
     model_weights_path,
     read_token,
+    resolve_download_roots,
 )
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.types import JobProgress
@@ -761,9 +762,12 @@ class _DownloadRun:
         self.last_progress = context.previous_progress
         self.cache_path = plan.staging_dir / VERIFIED_CACHE_NAME
         self.verified_entries: dict[str, dict[str, object]] = {}
+        available_roots = resolve_download_roots(
+            dependencies.plan.checker, dependencies.plan.config.storage_roots
+        )
         roots = [
             root
-            for root in dependencies.plan.config.storage_roots
+            for root in available_roots
             if root.name == plan.request.storage_root and root.writable
         ]
         if len(roots) != 1:

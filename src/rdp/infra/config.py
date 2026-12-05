@@ -48,7 +48,8 @@ class StorageRootConfig(BaseModel):
     Attributes:
         name: 复用 JOB_TYPE_KEY_PATTERN，1-64 个 ASCII 小写字母、数字或下划线，首字符为字母。
         path: 绝对 Path，不含 NUL、..，不展开 home、不解析软链接、不要求存在。
-        uuid: ext4 的小写标准连字符 UUID 文本；与 nfs_export 恰好填一项。
+        mount_point: 可选绝对 Path，表示绑定的独立或祖先挂载点；非空时须无 NUL/.. 且 path 位于其下。
+        uuid: ext4 的小写标准连字符 UUID 文本；与 nfs_export 互斥，可同为空表示普通本地目录。
         nfs_export: NFS 来源，服务器:绝对导出路径，服务器非空，IPv6 用方括号；
             不含空白/NUL、不做 DNS、别名或末尾斜杠归一化，与挂载表逐字比较。
         writable: 严格 bool，默认 False；表示平台写入许可，不等于内核挂载选项。
@@ -58,31 +59,19 @@ class StorageRootConfig(BaseModel):
     # Pydantic 的 pattern 是搜索语义，必须加锚点才能沿用类型键的整串匹配契约。
     name: str = Field(pattern=f"^{JOB_TYPE_KEY_PATTERN}$")
     path: Path
+    mount_point: Path | None = None
     uuid: str | None = None
     nfs_export: str | None = None
     writable: bool = False
 
     @model_validator(mode="after")
     def validate_registration(self) -> Self:
-        """校验单个登记的路径与互斥挂载来源。
-
-        Args:
-            无。
-
-        Returns:
-            当前不可变登记；UUID 形状由标准库 uuid.UUID 核验，不尝试找设备。
-
-        Raises:
-            ValueError: 路径不是绝对路径或含 NUL/..，两种来源同填或都不填，
-                UUID 不是小写标准连字符形式，或 NFS 来源形状不合法；模型包装为 ValidationError。
-
-        Side Effects:
-            无；不 stat 路径，也不读取挂载表。
-
-        Time Semantics:
-            仅配置解析期校验，无等待或重试。
-        """
+        """校验单个登记的路径、可选祖先挂载点与互斥挂载来源。"""
         PlatformConfig.validate_state_dir(self.path)
+        if self.mount_point is not None:
+            PlatformConfig.validate_state_dir(self.mount_point)
+            if not self.path.is_relative_to(self.mount_point):
+                raise ValueError("存储根 path 必须位于 mount_point 之下或等于 mount_point")
         if self.uuid is not None and self.nfs_export is not None:
             raise ValueError("uuid 与 nfs_export 不能同时填写")
         if self.uuid is not None and str(UUID(self.uuid)) != self.uuid:
@@ -454,6 +443,9 @@ def _root_path(value: object) -> object:
     """只转换TOML根登记的已知路径字段，坏形状保留给模型提供诊断。"""
     if not isinstance(value, dict):
         return value
-    entry = cast(dict[str, object], value)
-    path = entry.get("path")
-    return {**entry, "path": Path(path)} if isinstance(path, str) else entry
+    entry = dict(cast(dict[str, object], value))
+    if isinstance(entry.get("path"), str):
+        entry["path"] = Path(cast(str, entry["path"]))
+    if isinstance(entry.get("mount_point"), str):
+        entry["mount_point"] = Path(cast(str, entry["mount_point"]))
+    return entry

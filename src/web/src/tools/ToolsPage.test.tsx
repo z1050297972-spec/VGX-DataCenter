@@ -353,3 +353,66 @@ it("验证契约：切换只读模式自动切为不登记并实时更新命令�
     params: {},
   });
 });
+
+it("验证契约：输出存储根下拉仅开放可写且拥有 read_write 有效权限的根，过滤仅有 read 权限的可写根", async () => {
+  const fetchImpl: FetchImplementation = (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api/auth/me") {
+      return Promise.resolve(Response.json({ ...account, role: "member" }));
+    }
+    if (pathname === "/api/storage-roots") {
+      return Promise.resolve(
+        Response.json({
+          items: [
+            {
+              name: "writable_but_ro_member",
+              path: "/mnt/ro_member",
+              writable: true,
+              effective_permission: "read",
+              online: true,
+              reason: null,
+              checked_at: "2026-11-26T00:00:00Z",
+            },
+            {
+              name: "writable_and_rw_member",
+              path: "/mnt/rw_member",
+              writable: true,
+              effective_permission: "read_write",
+              online: true,
+              reason: null,
+              checked_at: "2026-11-26T00:00:00Z",
+            },
+          ],
+        }),
+      );
+    }
+    if (Object.hasOwn(STATIC_JSON_RESPONSES, pathname)) {
+      return Promise.resolve(Response.json(STATIC_JSON_RESPONSES[pathname]));
+    }
+    return Promise.resolve(Response.json({ detail: "Not Found" }, { status: 404 }));
+  };
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/tools?datasetId=dataset-1"] }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  const previewBox = await screen.findByLabelText("命令行预览");
+  await waitFor(() => {
+    expect(previewBox.textContent).toContain("writable_and_rw_member/暂存/工具/");
+  });
+  expect(previewBox.textContent).not.toContain("writable_but_ro_member");
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "输出可写存储根" }));
+  expect(
+    await screen.findByRole("option", { name: "writable_and_rw_member（/mnt/rw_member）" }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("option", { name: "writable_but_ro_member（/mnt/ro_member）" }),
+  ).toBeNull();
+});

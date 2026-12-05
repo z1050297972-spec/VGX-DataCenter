@@ -180,8 +180,8 @@ def ingest_single_staged_item(
 
 
 def _find_root(deps: NavWriteDependencies, root_name: str) -> StorageRootConfig:
-    """从 worker 依赖中查找输出可写根配置。"""
-    matched = next((item for item in deps.rescan.roots if item.name == root_name), None)
+    """从 worker 依赖中实时查找输出可写根配置。"""
+    matched = next((item for item in deps.rescan.resolved_roots() if item.name == root_name), None)
     if matched is None or not matched.writable:
         raise ConflictError(())
     return matched

@@ -1,6 +1,6 @@
 // 共用一致性面板（11 Q14、M1-04）；直接展示后端合并结果，不把样例数当问题总数。
 import type { ReactElement } from "react";
-import { Alert, Button, Card, Flex, Typography } from "antd";
+import { Alert, Button, Card, Flex, Space, Typography } from "antd";
 import { rescanAllDatasets, type DatasetPanel } from "../api/datasets";
 import { DiagnosticCard, DiagnosticEntries } from "../DiagnosticCard";
 import { formatDateTime } from "../time";
@@ -9,6 +9,7 @@ import { useAccountClient } from "../accounts/runtime";
 import { toFailureView } from "../api/problems";
 import { useJobAction } from "../jobs/_actions";
 import { ManualCheckHelp } from "./ManualCheckHelp";
+import { StorageSyncEntry } from "./StorageSyncDrawer";
 
 const GROUP_LABELS = {
   json: "JSON 本身",
@@ -59,17 +60,20 @@ export function ConsistencyPanel(props: {
           {props.data.indexed_at ? formatDateTime(props.data.indexed_at) : "尚未排查"}
           （最近结果发布时间，含自动刷新）
         </p>
-        <Button
-          aria-label="排查"
-          type="primary"
-          loading={rescan.isPending}
-          disabled={rescan.isPending}
-          onClick={() => {
-            rescan.mutate(undefined);
-          }}
-        >
-          排查
-        </Button>
+        <Space wrap>
+          <StorageSyncEntry />
+          <Button
+            aria-label="排查"
+            type="primary"
+            loading={rescan.isPending}
+            disabled={rescan.isPending}
+            onClick={() => {
+              rescan.mutate(undefined);
+            }}
+          >
+            排查
+          </Button>
+        </Space>
       </Flex>
       {rescan.error && <DiagnosticCard failure={toFailureView(rescan.error)} />}
       <ManualCheckHelp />

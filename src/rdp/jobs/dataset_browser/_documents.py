@@ -1,14 +1,22 @@
 """详情只读导航适配：只读所选入口和规范信息，不扫描其他入口或重新核验文件。"""
 
 import hashlib
+import json
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Literal, cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from rdp.infra.db.validation import invalid_field
-from rdp.infra.diagnostics import DiagnosticCategory, ExternalError, InputError
+from rdp.infra.diagnostics import (
+    Diagnostic,
+    DiagnosticCategory,
+    DiagnosticObject,
+    ExternalError,
+    InputError,
+)
 from rdp.jobs.dataset_browser import _index, _listing
 from rdp.jobs.dataset_browser.errors import DatasetNotFoundError
 from rdp.jobs.dataset_browser.schemas import (
@@ -23,6 +31,11 @@ from rdp.jobs.datasets._issues import input_error as navigation_input_error
 from rdp.jobs.datasets.models import EntryRow, LinkRow
 from rdp.jobs.datasets.types import EntryLocation, JsonDocument, ProvenanceState, View
 from rdp.jobs.navwrite.provenance import read_provenance
+from rdp.storage_access.acl import (
+    redact_denied_json_value,
+    redact_denied_path,
+    redact_denied_text,
+)
 
 # 手册第5节的历史标签，不能被本次路径检查改写。
 VALIDATION_STATUS_LABELS = {
@@ -224,4 +237,184 @@ def project(row: EntryRow, manifest: JsonDocument | None) -> tuple[DatasetSource
             ),
         )
         for ordinal, source in enumerate(reading.project_sources(location(row), manifest.payload))
+    )
+
+
+def _path_in_roots(raw_path: str | None, roots: Sequence[Path]) -> bool:
+    """按词法前缀判断绝对路径是否落在指定存储根路径集合内。"""
+    if not raw_path or not raw_path.startswith("/") or "\x00" in raw_path:
+        return False
+    target = Path(raw_path)
+    return any(target.is_relative_to(root_path) for root_path in roots)
+
+
+def crop_links(
+    items: tuple[DatasetLink, ...],
+    *,
+    readable_names: frozenset[str],
+    readable_paths: tuple[Path, ...],
+    denied_paths: tuple[Path, ...],
+) -> tuple[DatasetLink, ...]:
+    """历史跨根数据集局部裁剪：仅保留归属当前成员可读存储根的链接，剔除禁访侧与未登记侧链接。"""
+    kept: list[DatasetLink] = []
+    for item in items:
+        if _path_in_roots(item.source_path, denied_paths) or _path_in_roots(
+            item.observed_target, denied_paths
+        ):
+            continue
+        if item.storage_root_name is not None:
+            if item.storage_root_name not in readable_names:
+                continue
+        elif not _path_in_roots(item.source_path, readable_paths):
+            continue
+        kept.append(item)
+    return tuple(kept)
+
+
+def crop_sources(
+    items: tuple[DatasetSource, ...],
+    *,
+    readable_paths: tuple[Path, ...],
+    denied_paths: tuple[Path, ...],
+) -> tuple[DatasetSource, ...]:
+    """历史跨根数据集局部裁剪：仅保留当前位置在可读根内的数据块，并对历史禁访路径做脱敏。"""
+    kept: list[DatasetSource] = []
+    for item in items:
+        if _path_in_roots(item.direct_path, denied_paths) or not _path_in_roots(
+            item.direct_path, readable_paths
+        ):
+            continue
+        redacted_orig = redact_denied_path(item.original_path, denied_paths)
+        if redacted_orig != item.original_path:
+            item = item.model_copy(update={"original_path": redacted_orig})
+        kept.append(item)
+    return tuple(kept)
+
+
+def _redact_doc_diagnostics(
+    diagnostics: tuple[Diagnostic, ...], denied_paths: tuple[Path, ...]
+) -> tuple[Diagnostic, ...]:
+    """脱敏导航文档解析诊断中可能带出的禁访存储根路径。"""
+    if not denied_paths or not diagnostics:
+        return diagnostics
+    result: list[Diagnostic] = []
+    for item in diagnostics:
+        objects = tuple(
+            DiagnosticObject(key=obj.key, value=redact_denied_text(obj.value, denied_paths))
+            for obj in item.objects
+        )
+        result.append(
+            item.model_copy(
+                update={
+                    "objects": objects,
+                    "actual": redact_denied_text(item.actual, denied_paths),
+                    "expected": None
+                    if item.expected is None
+                    else redact_denied_text(item.expected, denied_paths),
+                }
+            )
+        )
+    return tuple(result)
+
+
+def crop_original_document(
+    doc: NavigationDocument,
+    *,
+    readable_paths: tuple[Path, ...],
+    denied_paths: tuple[Path, ...],
+) -> NavigationDocument:
+    """裁剪并脱敏跨根数据集的原始路径.json：隐藏禁访侧 dataset_roots/links/sources 并脱敏残余路径。"""
+    diagnostics = _redact_doc_diagnostics(doc.diagnostics, denied_paths)
+    if doc.content is None:
+        return doc.model_copy(update={"diagnostics": diagnostics})
+    try:
+        parsed: object = json.loads(doc.content)
+    except ValueError:
+        redacted = redact_denied_text(doc.content, denied_paths)
+        return doc.model_copy(
+            update={
+                "content": redacted,
+                "sha256": hashlib.sha256(redacted.encode("utf-8")).hexdigest(),
+                "diagnostics": diagnostics,
+            }
+        )
+    if not isinstance(parsed, dict):
+        redacted = redact_denied_text(doc.content, denied_paths)
+        return doc.model_copy(
+            update={
+                "content": redacted,
+                "sha256": hashlib.sha256(redacted.encode("utf-8")).hexdigest(),
+                "diagnostics": diagnostics,
+            }
+        )
+    payload = dict(cast(dict[str, object], parsed))
+    raw_roots = payload.get("dataset_roots")
+    if isinstance(raw_roots, list):
+        payload["dataset_roots"] = [
+            item
+            for item in cast(list[object], raw_roots)
+            if isinstance(item, str)
+            and _path_in_roots(item, readable_paths)
+            and not _path_in_roots(item, denied_paths)
+        ]
+    raw_links = payload.get("links")
+    if isinstance(raw_links, list):
+        kept_links: list[object] = []
+        for entry in cast(list[object], raw_links):
+            if not isinstance(entry, dict):
+                continue
+            entry_dict = cast(dict[str, object], entry)
+            src = entry_dict.get("source_path")
+            if (
+                isinstance(src, str)
+                and _path_in_roots(src, readable_paths)
+                and not _path_in_roots(src, denied_paths)
+            ):
+                kept_links.append(entry_dict)
+        payload["links"] = kept_links
+    raw_sources = payload.get("sources")
+    if isinstance(raw_sources, list):
+        kept_sources: list[object] = []
+        for entry in cast(list[object], raw_sources):
+            if not isinstance(entry, dict):
+                continue
+            entry_dict = cast(dict[str, object], entry)
+            direct = entry_dict.get("direct_path")
+            if (
+                isinstance(direct, str)
+                and _path_in_roots(direct, readable_paths)
+                and not _path_in_roots(direct, denied_paths)
+            ):
+                kept_sources.append(entry_dict)
+        payload["sources"] = kept_sources
+    sanitized = redact_denied_json_value(payload, denied_paths)
+    rendered = json.dumps(sanitized, ensure_ascii=False, indent=2)
+    return doc.model_copy(
+        update={
+            "content": rendered,
+            "sha256": hashlib.sha256(rendered.encode("utf-8")).hexdigest(),
+            "diagnostics": diagnostics,
+        }
+    )
+
+
+def redact_document(
+    doc: NavigationDocument, *, denied_paths: tuple[Path, ...]
+) -> NavigationDocument:
+    """脱敏跨根数据集信息文档正文与诊断中的禁访根路径。"""
+    diagnostics = _redact_doc_diagnostics(doc.diagnostics, denied_paths)
+    if doc.content is None or not denied_paths:
+        return doc.model_copy(update={"diagnostics": diagnostics})
+    try:
+        parsed: object = json.loads(doc.content)
+        sanitized = redact_denied_json_value(parsed, denied_paths)
+        redacted = json.dumps(sanitized, ensure_ascii=False, indent=2)
+    except ValueError:
+        redacted = redact_denied_text(doc.content, denied_paths)
+    return doc.model_copy(
+        update={
+            "content": redacted,
+            "sha256": hashlib.sha256(redacted.encode("utf-8")).hexdigest(),
+            "diagnostics": diagnostics,
+        }
     )

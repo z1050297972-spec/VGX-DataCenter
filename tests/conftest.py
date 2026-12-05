@@ -13,13 +13,42 @@ from typing import cast
 
 import pytest
 
+from rdp.accounts import models as _accounts_models
+from rdp.audit import models as _audit_models
+from rdp.collection import index_models as _collection_index_models
+from rdp.collection import models as _collection_models
 from rdp.infra import logging as runtime_logging
 from rdp.infra.config import PlatformConfig
 from rdp.infra.db import migration as db_migration
 from rdp.infra.db._constants import BACKUPS_DIRECTORY_NAME
 from rdp.infra.state import STATE_DIRECTORY_MODE, StatePaths, initialize_state, state_paths
+from rdp.jobs import models as _jobs_models
+from rdp.jobs import scheduling_models as _scheduling_models
+from rdp.jobs.dataset_browser import preference_models as _preference_models
+from rdp.jobs.datasets import lineage_models as _lineage_models
+from rdp.jobs.datasets import models as _datasets_models
+from rdp.jobs.navwrite import marker as _navwrite_marker_models
+from rdp.models import models as _model_registry_models
+from rdp.storage_access import models as _storage_access_models
 from tests._paths import FIXTURES_DIR
 from tests.support.nav_manifest import FakeNavigation, expand_fake_nav
+
+# 保证任意子集 pytest（如 pytest tests/infra 或 pytest tests/datasets）运行 compare_metadata 时，
+# 全部领域 ORM 表声明都已登记到共享 Base.metadata，不因测试收集范围不同而产生假性表缺失差异。
+_REGISTERED_ORM_MODULES = (
+    _accounts_models,
+    _audit_models,
+    _collection_index_models,
+    _collection_models,
+    _jobs_models,
+    _scheduling_models,
+    _preference_models,
+    _lineage_models,
+    _datasets_models,
+    _navwrite_marker_models,
+    _model_registry_models,
+    _storage_access_models,
+)
 
 _TEMPLATE_MIGRATION_TIME = datetime(2026, 10, 28, 12, tzinfo=UTC)
 _DEFAULT_MIGRATION_FILE = Path(db_migration.__file__).resolve()

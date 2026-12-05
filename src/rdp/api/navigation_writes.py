@@ -9,6 +9,7 @@ from rdp.api.datasets.creation import CreationContext
 from rdp.api.datasets.creation_schemas import ConfirmCreationRequest
 from rdp.api.job_schemas import JobResponse
 from rdp.api.jobs import JobContext
+from rdp.infra.db.connection import session_scope
 from rdp.infra.db.validation import invalid_field
 from rdp.infra.ids import error_source_kind
 from rdp.jobs.errors import JobInputError
@@ -16,12 +17,13 @@ from rdp.jobs.navwrite import write_service as service
 from rdp.jobs.navwrite.create_service import CreationAccess
 from rdp.jobs.navwrite.create_views import QueuedNavigationJob
 from rdp.jobs.navwrite.errors import nav_input_error
-from rdp.jobs.navwrite.models import ListedChange, NavOperation, PlanReport
+from rdp.jobs.navwrite.models import ListedChange, NavOperation, PlanReport, SetLinkStep
 from rdp.jobs.navwrite.previews import read_preview
 from rdp.jobs.navwrite.repoint_models import REPOINT_PREVIEW_TYPE, RepointParameters
 from rdp.jobs.navwrite.write_service import read_navigation_preview
 from rdp.jobs.service import JobRequest
 from rdp.jobs.types import JobState
+from rdp.storage_access.acl import require_dataset_visible, require_path_readable
 
 router = APIRouter(prefix="/api", tags=["navigation-writes"])
 
@@ -190,6 +192,15 @@ def get_navigation_preview(context: JobContext, job_id: str) -> NavigationPrevie
         )
         return NavigationPreviewResponse.model_validate(view.model_dump())
     preview = read_preview(context.paths, identifier)
+    who = identity(context.account).account
+    with session_scope(context.service.engine, read_only=True) as session:
+        for ds_id in preview.plan.dataset_ids:
+            require_dataset_visible(session, ds_id, account_id=who.account_id, role=who.role.value)
+        for step in preview.plan.steps:
+            if isinstance(step, SetLinkStep):
+                require_path_readable(
+                    session, step.after_target, account_id=who.account_id, role=who.role.value
+                )
     return NavigationPreviewResponse(
         preview_job_id=str(preview.preview_job_id),
         created_at=preview.created_at,

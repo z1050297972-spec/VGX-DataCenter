@@ -24,6 +24,7 @@ from rdp.infra.ids import JOB_TYPE_KEY_PATTERN
 from rdp.infra.state import DATABASE_FILENAME, state_paths
 from rdp.jobs.downloads.coordination import download_guard, open_lock
 from rdp.jobs.downloads.job import DownloadDependencies, DownloadExecutor
+from rdp.jobs.downloads.plan import resolve_download_roots
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.models import JobRow
 from rdp.jobs.registry import StorageUse
@@ -136,9 +137,8 @@ class StagingDeleteExecutor:
             raise DefectError()
         plan = self.dependencies.plan
         parameters = context.parameters
-        if plan.checker.mounts.roots != plan.config.storage_roots:
-            raise DefectError()
-        roots = [root for root in plan.config.storage_roots if root.name == parameters.storage_root]
+        available_roots = resolve_download_roots(plan.checker, plan.checker.mounts.roots)
+        roots = [root for root in available_roots if root.name == parameters.storage_root]
         if len(roots) != 1:
             raise DefectError()
         check_storage_before_job(

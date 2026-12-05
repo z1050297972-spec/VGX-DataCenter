@@ -10,6 +10,7 @@ const DATASET_WRITE_JOB_TYPES = new Set([
   "dataset_sizing",
   "download_ingest_apply",
   "tool_ingest",
+  "storage_sync_apply",
 ]);
 
 /**
@@ -33,6 +34,7 @@ export function useDatasetWriteRefresh(job: Job | undefined): void {
       return;
     refreshed.current = job.job_id;
     void cache.invalidateQueries({ queryKey: ["datasets"] });
+    void cache.invalidateQueries({ queryKey: ["storage-roots"] });
     void cache.invalidateQueries({ queryKey: ["downloads"] });
     void cache.invalidateQueries({ queryKey: ["jobs", "list"] });
   }, [job, cache]);

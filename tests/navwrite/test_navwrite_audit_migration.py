@@ -54,6 +54,7 @@ NAV_CODES = {
     "revert_change",
     "rollback_navigation_write",
     "confirm_navigation_recovery",
+    "sync_storage_datasets",
 }
 OLD_CODES = {
     "create_account": "create_account",
@@ -115,7 +116,32 @@ def test_new_operation_codes_are_stable_strings() -> None:
         "restore_collection_term",
         "delete_collection_term",
     }
-    assert new == NAV_CODES | {"set_download_token", "clear_download_token"} | collection_codes
+    platform_v2_codes = {
+        "create_storage_root",
+        "update_storage_root",
+        "delete_storage_root",
+        "set_storage_root_permissions",
+        "add_storage_scan_ignore",
+        "remove_storage_scan_ignore",
+        "dismiss_storage_path_migration",
+        "create_model_architecture",
+        "update_model_architecture",
+        "retire_model_architecture",
+        "restore_model_architecture",
+        "create_model_weight",
+        "update_model_weight",
+        "retire_model_weight",
+        "restore_model_weight",
+        "review_dataset_architecture",
+        "update_model_settings",
+    }
+    assert (
+        new
+        == NAV_CODES
+        | {"set_download_token", "clear_download_token"}
+        | collection_codes
+        | platform_v2_codes
+    )
     for name, value in OLD_CODES.items():
         assert OperationType(value).name == name.upper()
     assert OperationType.REVERT_CHANGE.value == "revert_change"
@@ -239,7 +265,7 @@ def test_old_rows_unchanged_by_0010(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                 }
             result = migrate(paths, now=NOW)
             assert result.previous_revision == "0009_rebuild_index_audit"
-            assert result.current_revision == "0022_query_indexes"
+            assert result.current_revision == "0023_platform_v2_foundation"
             with session_scope(engine, read_only=True) as session:
                 after = query_operations(
                     session, OperationQuery(LogQuery()), lambda _s, _i: frozenset()
@@ -366,14 +392,19 @@ def test_import_boundary_contract_present() -> None:
         "rdp.jobs.navwrite.pipeline",
         "rdp.jobs.navwrite.jobs",
         "rdp.jobs.navwrite.field_jobs",
+        "rdp.jobs.storage_sync.apply",
+        "rdp.jobs.storage_sync.jobs",
     }
-    # 直接依赖：api、ops 的源文件里没有任何一行 import 这四个模块（合约本身由 make check 的 lint-imports 执行）。
+    # 直接依赖：api、ops 的源文件里没有任何一行 import 这些 worker 专属模块（合约本身由 make check 的 lint-imports 执行）。
     for package in ("api", "ops"):
         for source in (ROOT / "src/rdp" / package).rglob("*.py"):
             content = source.read_text(encoding="utf-8")
             for module in ("atomic", "recovery", "pipeline", "jobs"):
                 assert f"rdp.jobs.navwrite.{module}" not in content, source
                 assert f"from rdp.jobs.navwrite import {module}" not in content, source
+            for module in ("apply", "jobs"):
+                assert f"rdp.jobs.storage_sync.{module}" not in content, source
+                assert f"from rdp.jobs.storage_sync import {module}" not in content, source
 
 
 def test_api_audit_schema_accepts_navigation_write_kind() -> None:

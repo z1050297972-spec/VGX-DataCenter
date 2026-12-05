@@ -365,8 +365,8 @@ class DatasetBrowserService:
 
 def _read_access(request: JobRequest) -> QueryAccess:
     """只读查询复用入口已认证身份，省去在业务读事务内二次查库核验会话。"""
-    account_id = request.identity.account.account_id
-    return QueryAccess(request.now, lambda _session: account_id)
+    account = request.identity.account
+    return QueryAccess(request.now, lambda _session: account.account_id, role=account.role.value)
 
 
 def _write_access(request: JobRequest) -> QueryAccess:
@@ -378,4 +378,4 @@ def _write_access(request: JobRequest) -> QueryAccess:
             raise DefectError()
         return actor.account_id
 
-    return QueryAccess(request.now, authorize)
+    return QueryAccess(request.now, authorize, role=request.identity.account.role.value)

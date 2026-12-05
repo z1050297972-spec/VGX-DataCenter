@@ -168,10 +168,15 @@ def enforce_api_access(request: Request) -> None:
     request.state.account_context = context
     request.state.account_cookie = SecretStr(raw)
     matched = _matched_routes(request)
-    if (
-        any(_requires_admin(route) for route in matched)
-        and identity.account.role is not Role.ADMINISTRATOR
-    ):
+    # 同一路径若按 HTTP 方法拆分权限（例如 GET /api/storage-roots 成员可读，POST 仅管理员），
+    # 命中方法时按该方法的路由判定；方法未命中时仅当该路径全部路由均限管理员才在 405 前返回 403。
+    method_matched = [route for route in matched if request.method in (route.methods or set())]
+    requires_admin = (
+        any(_requires_admin(route) for route in method_matched)
+        if method_matched
+        else (bool(matched) and all(_requires_admin(route) for route in matched))
+    )
+    if requires_admin and identity.account.role is not Role.ADMINISTRATOR:
         failure = problem(AuthorizationError, "需要管理员权限")
         raise failure
     request.state.account_auth_phase = False

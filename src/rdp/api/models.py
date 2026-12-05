@@ -1,0 +1,940 @@
+"""模型架构准入检测与 NAS 权重仓库 HTTP 入口（入口层，M2-B）。
+
+严格遵守入口层边界：
+- 仅操作数据库、读取状态目录扫描快照与通过 JobService 提交异步作业，绝不直接触碰存储根或物理删除权重文件；
+- 管理员写端点通过 get_admin_context + 写事务内 authorize(..., admin=True) 双重拦截；
+- 成员端点全部执行 F3 存储根与数据集 ACL 严格过滤/拦截。
+"""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Body, Depends, FastAPI, Query, Request
+from sqlalchemy import Engine, select
+
+from rdp.accounts._sessions import authorize
+from rdp.accounts.types import Role
+from rdp.api._account_context import identity
+from rdp.api._job_views import response as _job_response
+from rdp.api.account_auth import (
+    AccountRequestContext,
+    get_admin_context,
+    get_authenticated_context,
+)
+from rdp.api.job_schemas import JobResponse
+from rdp.api.model_schemas import (
+    CreateArchitectureRequest,
+    CreateWeightRequest,
+    LatestWeightsScanResponse,
+    ModelArchitecturesResponse,
+    ModelTemplatesResponse,
+    RunArchChecksRequest,
+    SaveManualReviewRequest,
+    ScanModelWeightsRequest,
+    SetWeightStatusRequest,
+    UpdateArchitectureRequest,
+    UpdateModelSettingsRequest,
+    UpdateWeightRequest,
+)
+from rdp.infra.actors import ActorRef
+from rdp.infra.db.connection import session_scope
+from rdp.infra.diagnostics import (
+    DefectError,
+    Diagnostic,
+    DiagnosticCategory,
+    DiagnosticLevel,
+    ExternalError,
+)
+from rdp.infra.ids import MAX_SQLITE_INTEGER
+from rdp.infra.state import StatePaths
+from rdp.jobs.model_registry.dependencies import (
+    DATASET_ARCH_CHECK_TYPE,
+    MODEL_ARCH_ENSURE_DIR_TYPE,
+    MODEL_WEIGHTS_SCAN_TYPE,
+)
+from rdp.jobs.model_registry.weights_scan import read_weights_scan_snapshot
+from rdp.jobs.models import JobRow
+from rdp.jobs.records import find_job
+from rdp.jobs.service import JobRequest, JobService
+from rdp.models.errors import model_input_error, model_not_found
+from rdp.models.models import ModelArchitectureRow
+from rdp.models.schemas import (
+    AdmissionMatrixResult,
+    AutoVerdict,
+    DatasetArchCheckView,
+    DatasetModelSummary,
+    ModelArchitectureView,
+    ModelSettingsView,
+    ModelWeightListResult,
+    ModelWeightView,
+    PassedManifestExport,
+    PipelineDecision,
+    WeightDiskStatus,
+    WeightKind,
+    WeightStatus,
+)
+from rdp.models.service import (
+    UNSET,
+    ActorScope,
+    AdmissionMatrixFilter,
+    CreateArchitectureInput,
+    CreateWeightInput,
+    ManifestExportOptions,
+    ManualReviewInput,
+    UpdateArchitectureInput,
+    UpdateWeightInput,
+    WeightFilter,
+    WriteContext,
+    create_architecture,
+    create_weight,
+    export_passed_manifest,
+    get_architecture,
+    get_dataset_arch_check,
+    get_dataset_model_summary,
+    get_model_settings,
+    get_weight,
+    list_admission_matrix,
+    list_architectures,
+    list_weights,
+    reactivate_architecture,
+    resolve_arch_weights_rel_dir,
+    retire_architecture,
+    save_manual_review,
+    set_weight_status,
+    update_architecture,
+    update_model_settings,
+    update_weight,
+)
+from rdp.models.templates import list_templates
+from rdp.storage_access.acl import (
+    require_dataset_visible,
+    require_root_readable,
+    require_root_writable,
+)
+from rdp.storage_access.models import StorageRootRow, StorageUsageKind
+
+router = APIRouter(prefix="/api/models", tags=["models"])
+AuthenticatedContext = Annotated[AccountRequestContext, Depends(get_authenticated_context)]
+AdminContext = Annotated[AccountRequestContext, Depends(get_admin_context)]
+_WEIGHT_USAGES = frozenset({StorageUsageKind.MODEL_WEIGHTS.value, StorageUsageKind.MIXED.value})
+
+
+def configure_models(
+    app: FastAPI,
+    *,
+    engine: Engine | None = None,
+    job_service: JobService | None = None,
+    paths: StatePaths | None = None,
+) -> None:
+    """显式装配模型管理路由可选覆盖依赖；默认直接复用应用已配置的数据库与作业服务。"""
+    if app.middleware_stack is not None:
+        raise DefectError()
+    if engine is not None:
+        app.state.models_engine = engine
+    if job_service is not None:
+        app.state.models_job_service = job_service
+    if paths is not None:
+        app.state.models_paths = paths
+
+
+@router.get(
+    "/templates",
+    response_model=ModelTemplatesResponse,
+    operation_id="list_model_templates",
+)
+def get_model_templates(context: AuthenticatedContext) -> ModelTemplatesResponse:
+    """返回内置预置模型架构模板（含 LingBot-VLA v2 与 LeRobot 各版本基础档位）。"""
+    del context
+    return ModelTemplatesResponse(items=list_templates())
+
+
+@router.get(
+    "/settings",
+    response_model=ModelSettingsView,
+    operation_id="get_model_settings",
+)
+def read_model_settings(request: Request, context: AuthenticatedContext) -> ModelSettingsView:
+    """读取全局默认模型权重存储设置（所有已登录账号可读）。"""
+    del context
+    engine = _require_engine(request)
+    with session_scope(engine, read_only=True) as session:
+        return get_model_settings(session)
+
+
+@router.put(
+    "/settings",
+    response_model=ModelSettingsView,
+    operation_id="update_model_settings",
+)
+def put_model_settings(
+    body: UpdateModelSettingsRequest, request: Request, context: AdminContext
+) -> ModelSettingsView:
+    """管理员更新全局默认模型权重存储设置并写审计日志。"""
+    engine = _require_engine(request)
+    with session_scope(engine) as session:
+        actor_row = authorize(session, identity(context), context.now, admin=True)
+        ctx = WriteContext(
+            actor=ActorRef(actor_row.account_id, actor_row.display_name),
+            audit=context.audit,
+            now=context.now,
+            role=actor_row.role,
+        )
+        return update_model_settings(
+            session,
+            default_storage_root_name=body.default_storage_root_name,
+            default_base_rel_dir=body.default_base_rel_dir,
+            ctx=ctx,
+        )
+
+
+@router.get(
+    "/architectures",
+    response_model=ModelArchitecturesResponse,
+    operation_id="list_model_architectures",
+)
+def get_model_architectures(
+    request: Request,
+    context: AuthenticatedContext,
+    include_retired: Annotated[bool, Query()] = False,
+) -> ModelArchitecturesResponse:
+    """列出模型架构及当前账号可见的权重汇总（对成员自动屏蔽禁访根路径）。"""
+    engine = _require_engine(request)
+    scope = _actor_scope(context)
+    with session_scope(engine, read_only=True) as session:
+        items = list_architectures(session, include_retired=include_retired, scope=scope)
+    return ModelArchitecturesResponse(items=items)
+
+
+@router.post(
+    "/architectures",
+    response_model=ModelArchitectureView,
+    status_code=201,
+    operation_id="create_model_architecture",
+)
+def post_model_architecture(
+    body: CreateArchitectureRequest, request: Request, context: AdminContext
+) -> ModelArchitectureView:
+    """管理员新建模型架构（支持空白、模板或克隆，支持先留空或继承全局默认权重根）。"""
+    engine = _require_engine(request)
+    with session_scope(engine) as session:
+        actor_row = authorize(session, identity(context), context.now, admin=True)
+        ctx = WriteContext(
+            actor=ActorRef(actor_row.account_id, actor_row.display_name),
+            audit=context.audit,
+            now=context.now,
+            role=actor_row.role,
+        )
+        return create_architecture(
+            session,
+            CreateArchitectureInput(
+                slug=body.slug,
+                name=body.name,
+                description=body.description,
+                storage_root_name=body.storage_root_name,
+                base_rel_dir=body.base_rel_dir,
+                weights_rel_dir=body.weights_rel_dir,
+                inherit_default_storage=body.inherit_default_storage,
+                template_id=body.template_id,
+                clone_from_arch_id=body.clone_from_arch_id,
+                check_spec=body.check_spec,
+            ),
+            ctx=ctx,
+        )
+
+
+@router.get(
+    "/architectures/{arch_id}",
+    response_model=ModelArchitectureView,
+    operation_id="get_model_architecture",
+)
+def get_model_architecture_detail(
+    arch_id: int, request: Request, context: AuthenticatedContext
+) -> ModelArchitectureView:
+    """读取单个模型架构详情。"""
+    _validate_positive_id(arch_id, "arch_id")
+    engine = _require_engine(request)
+    scope = _actor_scope(context)
+    with session_scope(engine, read_only=True) as session:
+        return get_architecture(session, arch_id, scope=scope)
+
+
+@router.patch(
+    "/architectures/{arch_id}",
+    response_model=ModelArchitectureView,
+    operation_id="update_model_architecture",
+)
+def patch_model_architecture(
+    arch_id: int,
+    body: UpdateArchitectureRequest,
+    request: Request,
+    context: AdminContext,
+) -> ModelArchitectureView:
+    """管理员更新模型架构；修改检测规范自动递增 spec_version，变更目录绑定重置 pending_create。"""
+    _validate_positive_id(arch_id, "arch_id")
+    fields = body.model_fields_set
+    if "name" in fields and body.name is None:
+        raise model_input_error(
+            stage="更新模型架构",
+            field="name",
+            actual="name 不允许为 null",
+            expected="1-64 字符非空显示名",
+        )
+    if "check_spec" in fields and body.check_spec is None:
+        raise model_input_error(
+            stage="更新模型架构",
+            field="check_spec",
+            actual="check_spec 不允许为 null",
+            expected="合法的 CheckSpec 对象",
+        )
+    engine = _require_engine(request)
+    with session_scope(engine) as session:
+        actor_row = authorize(session, identity(context), context.now, admin=True)
+        ctx = WriteContext(
+            actor=ActorRef(actor_row.account_id, actor_row.display_name),
+            audit=context.audit,
+            now=context.now,
+            role=actor_row.role,
+        )
+        return update_architecture(
+            session,
+            arch_id,
+            UpdateArchitectureInput(
+                name=body.name if "name" in fields and body.name is not None else UNSET,
+                description=body.description if "description" in fields else UNSET,
+                storage_root_name=body.storage_root_name
+                if "storage_root_name" in fields
+                else UNSET,
+                base_rel_dir=body.base_rel_dir if "base_rel_dir" in fields else UNSET,
+                weights_rel_dir=body.weights_rel_dir if "weights_rel_dir" in fields else UNSET,
+                check_spec=(
+                    body.check_spec
+                    if "check_spec" in fields and body.check_spec is not None
+                    else UNSET
+                ),
+            ),
+            ctx=ctx,
+        )
+
+
+@router.post(
+    "/architectures/{arch_id}/retire",
+    response_model=ModelArchitectureView,
+    operation_id="retire_model_architecture",
+)
+def post_retire_model_architecture(
+    arch_id: int, request: Request, context: AdminContext
+) -> ModelArchitectureView:
+    """管理员停用模型架构（绝不删除物理目录）。"""
+    _validate_positive_id(arch_id, "arch_id")
+    engine = _require_engine(request)
+    with session_scope(engine) as session:
+        actor_row = authorize(session, identity(context), context.now, admin=True)
+        ctx = WriteContext(
+            actor=ActorRef(actor_row.account_id, actor_row.display_name),
+            audit=context.audit,
+            now=context.now,
+            role=actor_row.role,
+        )
+        return retire_architecture(session, arch_id, ctx=ctx)
+
+
+@router.post(
+    "/architectures/{arch_id}/reactivate",
+    response_model=ModelArchitectureView,
+    operation_id="reactivate_model_architecture",
+)
+def post_reactivate_model_architecture(
+    arch_id: int, request: Request, context: AdminContext
+) -> ModelArchitectureView:
+    """管理员重新启用已停用的模型架构。"""
+    _validate_positive_id(arch_id, "arch_id")
+    engine = _require_engine(request)
+    with session_scope(engine) as session:
+        actor_row = authorize(session, identity(context), context.now, admin=True)
+        ctx = WriteContext(
+            actor=ActorRef(actor_row.account_id, actor_row.display_name),
+            audit=context.audit,
+            now=context.now,
+            role=actor_row.role,
+        )
+        return reactivate_architecture(session, arch_id, ctx=ctx)
+
+
+@router.post(
+    "/architectures/{arch_id}/ensure-dir",
+    response_model=JobResponse,
+    status_code=202,
+    operation_id="ensure_model_architecture_dir",
+)
+def post_ensure_model_architecture_dir(
+    arch_id: int, request: Request, context: AuthenticatedContext
+) -> JobResponse:
+    """提交创建架构物理目录作业（需对绑定权重根具备 read_write 权限或管理员角色）。"""
+    _validate_positive_id(arch_id, "arch_id")
+    engine = _require_engine(request)
+    job_service = _require_job_service(request)
+    actor_identity = identity(context)
+    scope = _actor_scope(context)
+
+    with session_scope(engine, read_only=True) as session:
+        arch = _require_arch_row(session, arch_id, stage="创建模型架构目录")
+        if not arch.storage_root_name or not arch.base_rel_dir:
+            raise model_input_error(
+                stage="创建模型架构目录",
+                field="storage_root_name",
+                actual="该模型架构尚未配置权重存储根与基础目录",
+                expected="先为架构绑定权重存储根与基础目录",
+            )
+        root = session.get(StorageRootRow, arch.storage_root_name)
+        if root is None or root.usage_kind not in _WEIGHT_USAGES or not root.writable:
+            raise model_input_error(
+                stage="创建模型架构目录",
+                field="storage_root_name",
+                actual="目标权重存储根不存在、用途不匹配或处于只读状态",
+                expected="可写且用途为 model_weights 或 mixed 的存储根",
+            )
+        require_root_writable(session, root.name, account_id=scope.account_id, role=scope.role)
+
+    record = job_service.submit(
+        JobRequest(actor_identity, context.now, context.audit),
+        MODEL_ARCH_ENSURE_DIR_TYPE,
+        {"arch_id": arch_id},
+    )
+    return _job_response(record, role=actor_identity.account.role)
+
+
+@router.get(
+    "/architectures/{arch_id}/admission-matrix",
+    response_model=AdmissionMatrixResult,
+    operation_id="get_model_admission_matrix",
+)
+def get_model_admission_matrix(
+    arch_id: int,
+    request: Request,
+    context: AuthenticatedContext,
+    only_stale: Annotated[bool, Query()] = False,
+    auto_verdict: Annotated[AutoVerdict | None, Query()] = None,
+    pipeline_decision: Annotated[PipelineDecision | None, Query()] = None,
+    search: Annotated[str | None, Query(max_length=128)] = None,
+    include_removed: Annotated[bool, Query()] = False,
+) -> AdmissionMatrixResult:
+    """获取某模型架构下的全部可见数据集准入矩阵与实时新鲜度（ACL 彻底隔离）。"""
+    _validate_positive_id(arch_id, "arch_id")
+    engine = _require_engine(request)
+    scope = _actor_scope(context)
+    with session_scope(engine, read_only=True) as session:
+        return list_admission_matrix(
+            session,
+            arch_id,
+            scope=scope,
+            filters=AdmissionMatrixFilter(
+                only_stale=only_stale,
+                auto_verdict=auto_verdict,
+                pipeline_decision=pipeline_decision,
+                search=search,
+                include_removed=include_removed,
+            ),
+        )
+
+
+@router.post(
+    "/architectures/{arch_id}/checks",
+    response_model=JobResponse,
+    status_code=202,
+    operation_id="submit_dataset_arch_checks",
+)
+def post_dataset_arch_checks(
+    arch_id: int,
+    body: RunArchChecksRequest,
+    request: Request,
+    context: AuthenticatedContext,
+) -> JobResponse:
+    """提交多版本 LeRobot 准入检测作业（校验架构存在且全部目标数据集对调用方可见）。"""
+    _validate_positive_id(arch_id, "arch_id")
+    engine = _require_engine(request)
+    job_service = _require_job_service(request)
+    actor_identity = identity(context)
+    scope = _actor_scope(context)
+
+    with session_scope(engine, read_only=True) as session:
+        _require_arch_row(session, arch_id, stage="提交准入检测")
+        for ds_id in body.dataset_ids:
+            require_dataset_visible(session, ds_id, account_id=scope.account_id, role=scope.role)
+
+    record = job_service.submit(
+        JobRequest(actor_identity, context.now, context.audit),
+        DATASET_ARCH_CHECK_TYPE,
+        {
+            "arch_id": arch_id,
+            "dataset_ids": list(body.dataset_ids),
+            "deep": body.deep,
+        },
+    )
+    return _job_response(record, role=actor_identity.account.role)
+
+
+@router.get(
+    "/architectures/{arch_id}/checks/{dataset_id}",
+    response_model=DatasetArchCheckView,
+    operation_id="get_dataset_arch_check",
+)
+def get_dataset_arch_check_detail(
+    arch_id: int, dataset_id: str, request: Request, context: AuthenticatedContext
+) -> DatasetArchCheckView:
+    """获取单数据集在指定模型架构下的完整自动检测报告（L1/L2/L3）与人工审核状态。"""
+    _validate_positive_id(arch_id, "arch_id")
+    engine = _require_engine(request)
+    scope = _actor_scope(context)
+    with session_scope(engine, read_only=True) as session:
+        return get_dataset_arch_check(session, arch_id, dataset_id, scope=scope)
+
+
+@router.put(
+    "/architectures/{arch_id}/checks/{dataset_id}/review",
+    response_model=DatasetArchCheckView,
+    operation_id="save_dataset_arch_review",
+)
+def put_dataset_arch_review(
+    arch_id: int,
+    dataset_id: str,
+    body: SaveManualReviewRequest,
+    request: Request,
+    context: AuthenticatedContext,
+) -> DatasetArchCheckView:
+    """保存人工复核清单与放行结论，并记录操作审计日志。"""
+    _validate_positive_id(arch_id, "arch_id")
+    engine = _require_engine(request)
+    with session_scope(engine) as session:
+        actor_row = authorize(session, identity(context), context.now, admin=False)
+        ctx = WriteContext(
+            actor=ActorRef(actor_row.account_id, actor_row.display_name),
+            audit=context.audit,
+            now=context.now,
+            role=actor_row.role,
+        )
+        return save_manual_review(
+            session,
+            arch_id,
+            dataset_id,
+            ManualReviewInput(
+                manual_checklist=body.manual_checklist,
+                pipeline_decision=body.pipeline_decision,
+                decision_note=body.decision_note,
+            ),
+            ctx=ctx,
+        )
+
+
+@router.get(
+    "/architectures/{arch_id}/manifest",
+    response_model=PassedManifestExport,
+    operation_id="export_model_passed_manifest",
+)
+def get_model_passed_manifest(
+    arch_id: int,
+    request: Request,
+    context: AuthenticatedContext,
+    only_ready_decision: Annotated[bool, Query()] = False,
+    include_warn: Annotated[bool, Query()] = True,
+    only_fresh: Annotated[bool, Query()] = False,
+) -> PassedManifestExport:
+    """导出经 ACL 严格过滤与跨根子集裁剪后的通过子集清单 JSON。"""
+    _validate_positive_id(arch_id, "arch_id")
+    engine = _require_engine(request)
+    scope = _actor_scope(context)
+    with session_scope(engine, read_only=True) as session:
+        return export_passed_manifest(
+            session,
+            arch_id,
+            scope=scope,
+            now=context.now,
+            options=ManifestExportOptions(
+                only_ready_decision=only_ready_decision,
+                include_warn=include_warn,
+                only_fresh=only_fresh,
+            ),
+        )
+
+
+@router.get(
+    "/datasets/{dataset_id}/summary",
+    response_model=DatasetModelSummary,
+    operation_id="get_dataset_model_summary",
+)
+def get_dataset_model_summary_endpoint(
+    dataset_id: str, request: Request, context: AuthenticatedContext
+) -> DatasetModelSummary:
+    """供数据集详情页嵌入卡片消费：返回各架构准入状态与 ACL 过滤后的关联权重列表。"""
+    engine = _require_engine(request)
+    scope = _actor_scope(context)
+    with session_scope(engine, read_only=True) as session:
+        return get_dataset_model_summary(session, dataset_id, scope=scope)
+
+
+@router.get(
+    "/weights",
+    response_model=ModelWeightListResult,
+    operation_id="list_model_weights",
+)
+def get_model_weights(
+    request: Request,
+    context: AuthenticatedContext,
+    arch_id: Annotated[int | None, Query(ge=1)] = None,
+    weight_kind: Annotated[WeightKind | None, Query()] = None,
+    disk_status: Annotated[WeightDiskStatus | None, Query()] = None,
+    status: Annotated[WeightStatus | None, Query()] = None,
+    storage_root_name: Annotated[str | None, Query(max_length=64)] = None,
+    search: Annotated[str | None, Query(max_length=128)] = None,
+) -> ModelWeightListResult:
+    """列出当前账号有权读取的权重台账及总计数/总字节数（ACL 过滤）。"""
+    engine = _require_engine(request)
+    scope = _actor_scope(context)
+    with session_scope(engine, read_only=True) as session:
+        return list_weights(
+            session,
+            scope=scope,
+            filters=WeightFilter(
+                arch_id=arch_id,
+                weight_kind=weight_kind,
+                disk_status=disk_status,
+                status=status,
+                storage_root_name=storage_root_name,
+                search=search,
+            ),
+        )
+
+
+@router.get(
+    "/weights/{weight_id}",
+    response_model=ModelWeightView,
+    operation_id="get_model_weight",
+)
+def get_model_weight_detail(
+    weight_id: int, request: Request, context: AuthenticatedContext
+) -> ModelWeightView:
+    """读取单条权重详情（无对应存储根读权限报 403）。"""
+    _validate_positive_id(weight_id, "weight_id")
+    engine = _require_engine(request)
+    scope = _actor_scope(context)
+    with session_scope(engine, read_only=True) as session:
+        return get_weight(session, weight_id, scope=scope)
+
+
+@router.post(
+    "/weights",
+    response_model=ModelWeightView,
+    status_code=201,
+    operation_id="create_model_weight",
+)
+def post_model_weight(
+    body: CreateWeightRequest, request: Request, context: AuthenticatedContext
+) -> ModelWeightView:
+    """手动登记或占位模型权重并返回完整落盘路径（供 rsync 复制）。"""
+    engine = _require_engine(request)
+    with session_scope(engine) as session:
+        actor_row = authorize(session, identity(context), context.now, admin=False)
+        ctx = WriteContext(
+            actor=ActorRef(actor_row.account_id, actor_row.display_name),
+            audit=context.audit,
+            now=context.now,
+            role=actor_row.role,
+        )
+        return create_weight(
+            session,
+            CreateWeightInput(
+                arch_id=body.arch_id,
+                name=body.name,
+                storage_rel_path=body.storage_rel_path,
+                description=body.description,
+                weight_kind=body.weight_kind,
+                dataset_ids=body.dataset_ids,
+            ),
+            ctx=ctx,
+        )
+
+
+@router.patch(
+    "/weights/{weight_id}",
+    response_model=ModelWeightView,
+    operation_id="update_model_weight",
+)
+def patch_model_weight(
+    weight_id: int,
+    body: UpdateWeightRequest,
+    request: Request,
+    context: AuthenticatedContext,
+) -> ModelWeightView:
+    """编辑权重元数据（name/description/weight_kind/dataset_ids/status），不触碰磁盘。"""
+    _validate_positive_id(weight_id, "weight_id")
+    fields = body.model_fields_set
+    if "name" in fields and body.name is None:
+        raise model_input_error(
+            stage="更新模型权重", field="name", actual="name 不允许为 null", expected="非空权重名"
+        )
+    if "weight_kind" in fields and body.weight_kind is None:
+        raise model_input_error(
+            stage="更新模型权重",
+            field="weight_kind",
+            actual="weight_kind 不允许为 null",
+            expected="合法权重类别",
+        )
+    if "dataset_ids" in fields and body.dataset_ids is None:
+        raise model_input_error(
+            stage="更新模型权重",
+            field="dataset_ids",
+            actual="dataset_ids 不允许为 null",
+            expected="字符串数组",
+        )
+    if "status" in fields and body.status is None:
+        raise model_input_error(
+            stage="更新模型权重", field="status", actual="status 不允许为 null", expected="合法状态"
+        )
+    engine = _require_engine(request)
+    with session_scope(engine) as session:
+        actor_row = authorize(session, identity(context), context.now, admin=False)
+        ctx = WriteContext(
+            actor=ActorRef(actor_row.account_id, actor_row.display_name),
+            audit=context.audit,
+            now=context.now,
+            role=actor_row.role,
+        )
+        return update_weight(
+            session,
+            weight_id,
+            UpdateWeightInput(
+                name=body.name if "name" in fields and body.name is not None else UNSET,
+                description=body.description if "description" in fields else UNSET,
+                weight_kind=(
+                    body.weight_kind
+                    if "weight_kind" in fields and body.weight_kind is not None
+                    else UNSET
+                ),
+                dataset_ids=(
+                    body.dataset_ids
+                    if "dataset_ids" in fields and body.dataset_ids is not None
+                    else UNSET
+                ),
+                status=body.status if "status" in fields and body.status is not None else UNSET,
+            ),
+            ctx=ctx,
+        )
+
+
+@router.post(
+    "/weights/{weight_id}/status",
+    response_model=ModelWeightView,
+    operation_id="set_model_weight_status",
+)
+def post_model_weight_status(
+    weight_id: int,
+    body: SetWeightStatusRequest,
+    request: Request,
+    context: AuthenticatedContext,
+) -> ModelWeightView:
+    """归档、停用或恢复权重状态（绝不提供物理删盘）。"""
+    _validate_positive_id(weight_id, "weight_id")
+    engine = _require_engine(request)
+    with session_scope(engine) as session:
+        actor_row = authorize(session, identity(context), context.now, admin=False)
+        ctx = WriteContext(
+            actor=ActorRef(actor_row.account_id, actor_row.display_name),
+            audit=context.audit,
+            now=context.now,
+            role=actor_row.role,
+        )
+        return set_weight_status(session, weight_id, status=body.status, ctx=ctx)
+
+
+@router.post(
+    "/architectures/{arch_id}/weights/scan",
+    response_model=JobResponse,
+    status_code=202,
+    operation_id="scan_model_architecture_weights",
+)
+def post_scan_model_weights(
+    arch_id: int,
+    request: Request,
+    context: AuthenticatedContext,
+    body: Annotated[ScanModelWeightsRequest | None, Body()] = None,
+) -> JobResponse:
+    """提交模型架构一级权重目录扫描作业（普通扫描需权重根 read，auto_register 需 read_write）。"""
+    _validate_positive_id(arch_id, "arch_id")
+    payload = body or ScanModelWeightsRequest()
+    engine = _require_engine(request)
+    job_service = _require_job_service(request)
+    actor_identity = identity(context)
+    scope = _actor_scope(context)
+
+    with session_scope(engine, read_only=True) as session:
+        arch = _require_arch_row(session, arch_id, stage="扫描模型权重")
+        weights_rel = resolve_arch_weights_rel_dir(arch.base_rel_dir, arch.weights_rel_dir)
+        if not arch.storage_root_name or not weights_rel:
+            raise model_input_error(
+                stage="扫描模型权重",
+                field="storage_root_name",
+                actual="该模型架构尚未配置权重存储根与基础目录",
+                expected="先为架构绑定权重存储根与目录",
+            )
+        root = session.get(StorageRootRow, arch.storage_root_name)
+        if root is None or root.usage_kind not in _WEIGHT_USAGES:
+            raise model_input_error(
+                stage="扫描模型权重",
+                field="storage_root_name",
+                actual="目标权重存储根不存在或用途不支持权重扫描",
+                expected="usage_kind 为 model_weights 或 mixed 的存储根",
+            )
+        if payload.auto_register:
+            if not root.writable:
+                raise model_input_error(
+                    stage="扫描模型权重",
+                    field="auto_register",
+                    actual="只读存储根不允许开启 auto_register 自动入账",
+                    expected="可写存储根或关闭 auto_register",
+                )
+            require_root_writable(session, root.name, account_id=scope.account_id, role=scope.role)
+        else:
+            require_root_readable(session, root.name, account_id=scope.account_id, role=scope.role)
+
+    record = job_service.submit(
+        JobRequest(actor_identity, context.now, context.audit),
+        MODEL_WEIGHTS_SCAN_TYPE,
+        {
+            "arch_id": arch_id,
+            "auto_register": payload.auto_register,
+            "default_weight_kind": payload.default_weight_kind,
+        },
+    )
+    return _job_response(record, role=actor_identity.account.role)
+
+
+@router.get(
+    "/architectures/{arch_id}/weights/scan/latest",
+    response_model=LatestWeightsScanResponse,
+    operation_id="get_latest_model_weights_scan",
+)
+def get_latest_model_weights_scan(
+    arch_id: int, request: Request, context: AuthenticatedContext
+) -> LatestWeightsScanResponse:
+    """返回指定模型架构最近一次权重扫描作业状态及未登记一级目录候选快照。"""
+    _validate_positive_id(arch_id, "arch_id")
+    engine = _require_engine(request)
+    paths = _optional_paths(request)
+    actor_identity = identity(context)
+    scope = _actor_scope(context)
+
+    latest_record = None
+    with session_scope(engine, read_only=True) as session:
+        arch = _require_arch_row(session, arch_id, stage="读取权重扫描结果")
+        if arch.storage_root_name:
+            require_root_readable(
+                session, arch.storage_root_name, account_id=scope.account_id, role=scope.role
+            )
+        rows = session.scalars(
+            select(JobRow)
+            .where(JobRow.type_name == MODEL_WEIGHTS_SCAN_TYPE)
+            .order_by(JobRow.job_id.desc())
+        )
+        matched_job_id: int | None = None
+        for row in rows:
+            if row.parameters.get("arch_id") == arch_id:
+                matched_job_id = row.job_id
+                break
+        if matched_job_id is not None:
+            latest_record = find_job(session, matched_job_id)
+
+    if latest_record is None:
+        return LatestWeightsScanResponse(arch_id=arch_id, job=None, snapshot=None)
+    snapshot = (
+        read_weights_scan_snapshot(paths, latest_record.job_id) if paths is not None else None
+    )
+    return LatestWeightsScanResponse(
+        arch_id=arch_id,
+        job=_job_response(latest_record, role=Role(actor_identity.account.role)),
+        snapshot=snapshot,
+    )
+
+
+def _actor_scope(context: AccountRequestContext) -> ActorScope:
+    """提取已认证账号的 ACL 查询视角。"""
+    ident = identity(context)
+    return ActorScope(account_id=ident.account.account_id, role=ident.account.role.value)
+
+
+def _require_arch_row(session: object, arch_id: int, *, stage: str) -> ModelArchitectureRow:
+    """在当前 Session 中查架构行，不存在抛 404。"""
+    from sqlalchemy.orm import Session
+
+    if not isinstance(session, Session):
+        raise DefectError()
+    row = session.get(ModelArchitectureRow, arch_id)
+    if row is None:
+        raise model_not_found(
+            stage=stage, key="arch_id", value=str(arch_id), actual=f"模型架构 #{arch_id} 不存在"
+        )
+    return row
+
+
+def _validate_positive_id(value: int, field: str) -> None:
+    """校验路径参数为 SQLite 合法正整数编号。"""
+    if value < 1 or value > MAX_SQLITE_INTEGER:
+        raise model_input_error(
+            stage="参数校验",
+            field=field,
+            actual=f"{field} 必须是合法正整数编号",
+            expected=f"1 至 {MAX_SQLITE_INTEGER} 之间的整数",
+        )
+
+
+def _require_engine(request: Request) -> Engine:
+    """提取应用数据库引擎；离线或未装配时返回 502。"""
+    engine = getattr(request.app.state, "models_engine", None) or getattr(
+        request.app.state, "database_engine", None
+    )
+    if engine is None:
+        raise _service_unavailable("数据库未启用，无法处理模型管理请求")
+    if not isinstance(engine, Engine):
+        raise DefectError()
+    return engine
+
+
+def _require_job_service(request: Request) -> JobService:
+    """提取应用作业提交服务；未装配时返回 502。"""
+    service = getattr(request.app.state, "models_job_service", None) or getattr(
+        request.app.state, "job_service", None
+    )
+    if service is None:
+        raise _service_unavailable("作业服务尚未装配，无法提交后台检测或扫描任务")
+    if not isinstance(service, JobService):
+        raise DefectError()
+    return service
+
+
+def _optional_paths(request: Request) -> StatePaths | None:
+    """提取可选状态目录布局（用于读取权重扫描结果快照）。"""
+    paths = getattr(request.app.state, "models_paths", None) or getattr(
+        request.app.state, "job_paths", None
+    )
+    if paths is None:
+        return None
+    if not isinstance(paths, StatePaths):
+        raise DefectError()
+    return paths
+
+
+def _service_unavailable(actual: str) -> ExternalError:
+    """构造 502 外部依赖未就绪诊断。"""
+    return ExternalError(
+        (
+            Diagnostic(
+                level=DiagnosticLevel.ERROR,
+                category=DiagnosticCategory.EXTERNAL,
+                stage="模型管理入口",
+                source="平台",
+                objects=(),
+                rule="models.configuration",
+                actual=actual,
+                expected="Web 服务已完整装配数据库与作业服务",
+                consequence="当前请求未执行",
+                next_step="检查服务启动装配并重试",
+            ),
+        )
+    )

@@ -6,14 +6,16 @@
 只写 nav_root 和状态目录，从不写存储根。import 本模块的只能是 worker 一侧（import-linter 合约）。
 """
 
+import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from typing import cast
 from zoneinfo import ZoneInfo
 
-from rdp.audit.types import OPS_AUDIT_CONTEXT, OperationResult, OperationType
+from rdp.audit.types import OPS_AUDIT_CONTEXT, OperationResult
 from rdp.infra.actors import ActorRef
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import (
@@ -40,6 +42,7 @@ from rdp.jobs.navwrite.atomic import apply_plan, capture_write_state, rollback_j
 from rdp.jobs.navwrite.audit import (
     NavigationAuditFacts,
     append_navigation_audit,
+    nav_operation_to_audit,
     navigation_operation_event,
 )
 from rdp.jobs.navwrite.changes import ArchiveRequest, ChangeOutcome, archive_journal
@@ -57,10 +60,12 @@ from rdp.jobs.navwrite.models import (
     NavOperation,
     NavPreview,
     NavWritePlan,
+    WriteFileStep,
 )
-from rdp.jobs.navwrite.policy import AUDIT_DATASET_ID_LIMIT
+from rdp.jobs.navwrite.policy import AUDIT_DATASET_ID_LIMIT, REMOVED_DIRNAME
 from rdp.jobs.navwrite.preview_state import verify_preview_state
 from rdp.jobs.navwrite.previews import read_preview
+from rdp.jobs.navwrite.snapshot import create_nav_snapshot
 from rdp.jobs.policy import JOB_TEXT_MAX_CHARS
 from rdp.jobs.records import find_job
 from rdp.jobs.service import JobService
@@ -70,6 +75,8 @@ logger = logging.getLogger(__name__)
 _RULE = "NAV_PIPELINE"
 # 写入作业的五个阶段，进度按阶段上报（ADR 0009 的"一个作业的阶段"）。
 STAGES = ("核对并写入", "更新索引", "提交统计大小", "记操作日志")
+# 单次写入涉及超过 3 个数据集时，串行逐个扫描反而慢于一次全量扫描，自动合并为全量重扫。
+_BATCH_REINDEX_FULL_THRESHOLD = 3
 
 
 @dataclass(frozen=True)
@@ -175,6 +182,13 @@ def write_plan_locked(
         # 正常执行不再比较预览摘要；日志必须记录实际被覆盖的内容，才能正确回滚。
         plan, images = capture_write_state(nav_root, plan)
         preview = preview.model_copy(update={"plan": plan})
+        if plan.operation is NavOperation.SYNC_STORAGE_DATASETS:
+            # 批量同步涉及多数据集结构变更，拿锁后、落写入日志前自动留存轻量恢复快照。
+            create_nav_snapshot(
+                dependencies.rescan.nav_root,
+                dependencies.paths.root / "nav-snapshots",
+                label=f"job-{context.job_id}",
+            )
         journal = write_journal(paths, plan, images, job_id, started)
         current = _InFlight(
             context,
@@ -226,10 +240,26 @@ def reindex_after_write(
     Time Semantics:
         在 write_plan_locked 返回、写锁已释放之后调用；是 ADR 0009 阶段 4。第二段访问存储根有超时并按离线处理。
     """
+    if len(dataset_ids) > _BATCH_REINDEX_FULL_THRESHOLD:
+        scoped = replace(context, parameters=RescanParameters(dataset_id=None))
+        navigation = scan_navigation(scoped, rescan)
+        storage = scan_storage(navigation, rescan, checkpoint=context.reporter.check_cancelled)
+        publish_scan(scoped, rescan, navigation, storage)
+        return dataset_ids
     done: list[str] = []
     for dataset_id in dataset_ids:
         scoped = replace(context, parameters=RescanParameters(dataset_id=dataset_id))
-        navigation = scan_navigation(scoped, rescan)
+        try:
+            navigation = scan_navigation(scoped, rescan)
+        except InputError as error:
+            # 移入 已移除/ 且从未进过索引表的数据集在导航与索引两端均不存在，跳过即可，避免误中断后续数据集入库索引。
+            if error.diagnostics and all(
+                d.rule == "NAV_INPUT" and d.actual == "导航及索引均没有此数据集"
+                for d in error.diagnostics
+            ):
+                done.append(dataset_id)
+                continue
+            raise
         storage = scan_storage(navigation, rescan, checkpoint=context.reporter.check_cancelled)
         publish_scan(scoped, rescan, navigation, storage)
         done.append(dataset_id)
@@ -339,27 +369,34 @@ def run_write_plan(
             (),
         )
         progress.stage(3)
-        # 仅当写入涉及建数据集、建链或改指向时才触发大小统计；纯字段/分类/血缘文本编辑不再空跑统计。
-        needs_sizing = (
+        # 仅当写入涉及建数据集、建链、改指向、归并任务产物或批量同步时才触发大小统计；纯字段/分类/血缘文本编辑不再空跑统计。
+        needs_sizing = plan.operation in (
+            NavOperation.CONSOLIDATE_TASK_DATASETS,
+            NavOperation.SYNC_STORAGE_DATASETS,
+        ) or (
             plan.operation
             in (NavOperation.CREATE_DATASET, NavOperation.CREATE_LINK, NavOperation.REPOINT_DATASET)
             and locked.link_count > 0
         )
         if needs_sizing:
-            remaining, skipped = _after_commit(
-                progress,
-                "核对统计范围",
-                lambda: _sizing_scope(context, dependencies, plan),
-                ((), ()),
+            target_ids = (
+                plan.dataset_ids if plan.sizing_dataset_ids is None else plan.sizing_dataset_ids
             )
-            sizing = _after_commit(
-                progress,
-                "提交统计大小",
-                lambda: submit_sizing_jobs(
-                    dependencies.service, remaining, now=context.clock.now()
-                ),
-                (),
-            )
+            if target_ids:
+                remaining, skipped = _after_commit(
+                    progress,
+                    "核对统计范围",
+                    lambda: _sizing_scope(context, dependencies, plan, dataset_ids=target_ids),
+                    ((), ()),
+                )
+                sizing = _after_commit(
+                    progress,
+                    "提交统计大小",
+                    lambda: submit_sizing_jobs(
+                        dependencies.service, remaining, now=context.clock.now()
+                    ),
+                    (),
+                )
     progress.stage(4)
     result = ApplyResult(
         job_id=context.job_id,
@@ -594,7 +631,7 @@ def _audit_success(
     """成功（含无事可做）的操作日志，带变更记录编号。"""
     event = navigation_operation_event(
         NavigationAuditFacts(
-            operation=OperationType(result.operation.value),
+            operation=nav_operation_to_audit(result.operation),
             job_id=result.job_id,
             actor=submitter,
             context=OPS_AUDIT_CONTEXT,
@@ -626,7 +663,7 @@ def _audit_failure(
     try:
         event = navigation_operation_event(
             NavigationAuditFacts(
-                operation=OperationType(plan.operation.value),
+                operation=nav_operation_to_audit(plan.operation),
                 job_id=context.job_id,
                 actor=submitter,
                 context=OPS_AUDIT_CONTEXT,
@@ -646,22 +683,65 @@ def _audit_failure(
         logger.error("写导航层失败的操作日志补记失败 job_id=%s", context.job_id, exc_info=True)
 
 
+def _new_dataset_paths_by_id(
+    plan: NavWritePlan,
+) -> tuple[dict[str, tuple[str, ...]], tuple[str, ...]]:
+    """把 new_dataset / new_datasets 目的路径尽量关联到对应 dataset_id，避免误算到已移除数据集。"""
+    candidates: list[str] = []
+    if plan.state.new_dataset is not None:
+        candidates.append(plan.state.new_dataset.destination_path)
+    for item in plan.state.new_datasets:
+        if item.destination_path not in candidates:
+            candidates.append(item.destination_path)
+    if not candidates:
+        return {}, ()
+    mapped: dict[str, list[str]] = {}
+    bound_paths: set[str] = set()
+    for step in plan.steps:
+        if not isinstance(step, WriteFileStep):
+            continue
+        step_path = Path(step.path)
+        if step_path.name not in ("数据集信息.json", "原始路径.json"):
+            continue
+        parent = str(step_path.parent)
+        if parent not in candidates or parent in bound_paths:
+            continue
+        try:
+            payload = cast(object, json.loads(step.after_content))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict):
+            raw_id = cast(dict[str, object], payload).get("dataset_id")
+            if isinstance(raw_id, str) and raw_id:
+                mapped.setdefault(raw_id, []).append(parent)
+                bound_paths.add(parent)
+    unmapped = tuple(path for path in candidates if path not in bound_paths)
+    return {key: tuple(paths) for key, paths in mapped.items()}, unmapped
+
+
 def _sizing_scope(
-    context: ExecutionContext, dependencies: NavWriteDependencies, plan: NavWritePlan
+    context: ExecutionContext,
+    dependencies: NavWriteDependencies,
+    plan: NavWritePlan,
+    *,
+    dataset_ids: tuple[str, ...] | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """以导航事实核对统计范围；索引发布失败时也不能给已删除入口提交统计。"""
+    """以导航事实核对统计范围；已移入 `已移除/` 或已删除入口不提交统计。"""
     remaining: list[str] = []
     removed: list[str] = []
-    for identifier in plan.dataset_ids:
+    target_ids = plan.dataset_ids if dataset_ids is None else dataset_ids
+    existing_ids = {dataset.dataset_id for dataset in plan.state.datasets}
+    mapped_new, unmapped_new = _new_dataset_paths_by_id(plan)
+    for identifier in target_ids:
         known = tuple(
             entry.path
             for dataset in plan.state.datasets
             if dataset.dataset_id == identifier
             for entry in dataset.entries
         )
-        if plan.state.new_dataset is not None:
-            known = (*known, plan.state.new_dataset.destination_path)
-        # 已确认计划提供范围；改名时跟随计划内的目录移动，不再扫描所有数据集JSON。
+        if identifier not in existing_ids:
+            known = (*known, *mapped_new.get(identifier, ()), *unmapped_new)
+        # 已确认计划提供范围；改名或移除时跟随计划内的目录移动，不再扫描所有数据集 JSON。
         for step in plan.steps:
             if isinstance(step, MovePathStep):
                 source = Path(step.path)
@@ -674,8 +754,12 @@ def _sizing_scope(
         exists = False
         for path in known:
             context.reporter.check_cancelled()
-            if Path(path).is_absolute() or ".." in Path(path).parts:
+            relative = Path(path)
+            if relative.is_absolute() or ".." in relative.parts:
                 raise nav_input_error("NAV_SIZING_SCOPE", "统计入口路径逃逸导航根")
+            # 移入 已移除/ 的入口虽仍在磁盘上，但不再是活跃数据集，必须视为已移除以免误提 dataset_sizing。
+            if relative.parts[:1] == (REMOVED_DIRNAME,):
+                continue
             try:
                 with _io.directory(dependencies.rescan.nav_root / path):
                     exists = True

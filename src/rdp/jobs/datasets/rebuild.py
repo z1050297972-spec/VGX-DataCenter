@@ -72,9 +72,11 @@ def plan_rebuild(dependencies: RescanDependencies, *, clock: JobClock) -> IndexR
     # 重建不复用旧索引；空基线只采用当前导航观察，旧行留到发布事务才清空。
     datasets, findings = _stage.observe(dependencies.nav_root, None, (), _checkpoint)
     elapsed_s = max(0.0, clock.monotonic() - started)
+    # 实时解析动态存储根快照，确保运维重建与常规扫描对 F3 动态根的 data_signature 与根归属口径一致。
+    current_roots = dependencies.resolved_roots()
     navigation = NavigationScan(
         None,
-        dependencies.roots,
+        current_roots,
         (),
         datasets,
         findings,

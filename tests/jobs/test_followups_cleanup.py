@@ -40,9 +40,10 @@ def test_removed_backfill_cannot_be_submitted(tmp_path: Path) -> None:
 
 
 def test_production_submission_roles_and_member_write_rejection(tmp_path: Path) -> None:
-    """验证24个生产类型的角色及集合精确匹配，成员不能经通用接口提交写入作业或留下记录。"""
+    """验证35个生产类型的角色及集合精确匹配，成员不能经通用接口提交写入作业或留下记录。"""
     # 期望来自工单D2及已交付的归类表，不能从类型属性推导，否则降权变异会一起改变期望。
     expected_roles = {
+        "dataset_arch_check": Role.MEMBER,
         "dataset_rescan": Role.MEMBER,
         "dataset_sizing": Role.MEMBER,
         "download": Role.MEMBER,
@@ -54,6 +55,8 @@ def test_production_submission_roles_and_member_write_rejection(tmp_path: Path) 
         "example_count": Role.MEMBER,
         "example_gpu": Role.ADMINISTRATOR,
         "example_navigation": Role.ADMINISTRATOR,
+        "model_arch_ensure_dir": Role.MEMBER,
+        "model_weights_scan": Role.MEMBER,
         "nav_classification_remove_preview": Role.MEMBER,
         "nav_classification_rename_preview": Role.MEMBER,
         "nav_create_dataset_preview": Role.MEMBER,
@@ -68,6 +71,8 @@ def test_production_submission_roles_and_member_write_rejection(tmp_path: Path) 
         "robot_connection_check": Role.MEMBER,
         "robot_preview_start": Role.MEMBER,
         "robot_preview_stop": Role.MEMBER,
+        "storage_sync_apply": Role.ADMINISTRATOR,
+        "storage_sync_scan": Role.ADMINISTRATOR,
         "tool_cleanup": Role.MEMBER,
         "tool_ingest": Role.MEMBER,
         "tool_preflight": Role.MEMBER,

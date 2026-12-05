@@ -14,7 +14,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from rdp.infra.db.connection import session_scope
-from rdp.infra.diagnostics import DefectError
+from rdp.infra.diagnostics import DefectError, DiagnosticObject
 from rdp.infra.timeutil import ensure_utc
 from rdp.jobs.dataset_browser import (
     _classification,
@@ -43,6 +43,16 @@ from rdp.jobs.dataset_browser.schemas import (
     LayoutResponse,
 )
 from rdp.jobs.datasets import vocabulary
+from rdp.storage_access.acl import (
+    denied_root_paths,
+    is_acl_enforced_for_member,
+    is_entry_visible_for_member,
+    readable_root_names,
+    readable_root_paths,
+    redact_denied_text,
+    require_dataset_visible,
+    storage_access_denied,
+)
 
 
 @dataclass(frozen=True)
@@ -52,10 +62,12 @@ class QueryAccess:
     Attributes:
         now: 请求唯一aware时刻，UTC微秒。
         authorize: 账号授权回调，传当前Session并返回当前账号正整数编号；只读查询可直通入口已认证编号，写事务在回调内重验会话。
+        role: 可选账号角色（administrator/member）；省略时在事务内按 account_id 查询数据库。
     """
 
     now: datetime
     authorize: Callable[[Session], int]
+    role: str | None = None
 
 
 @dataclass(frozen=True)
@@ -137,8 +149,10 @@ class DatasetQueries:
         _listing.validate(filters)
         _moment(request.now)
         with session_scope(self.engine, read_only=True) as session:
-            request.authorize(session)
-            index = _index.load(session)
+            account_id = request.authorize(session)
+            index = _index.filter_for_acl(
+                session, _index.load(session), account_id=account_id, role=request.role
+            )
             items = tuple(
                 item
                 for item in _listing.items(index)
@@ -191,8 +205,10 @@ class DatasetQueries:
         _listing.validate(query)
         _moment(request.now)
         with session_scope(self.engine, read_only=True) as session:
-            request.authorize(session)
-            index = _index.load(session)
+            account_id = request.authorize(session)
+            index = _index.filter_for_acl(
+                session, _index.load(session), account_id=account_id, role=request.role
+            )
             rows = tuple(
                 item
                 for item in _listing.items(index)
@@ -233,8 +249,10 @@ class DatasetQueries:
         """
         _moment(request.now)
         with session_scope(self.engine, read_only=True) as session:
-            request.authorize(session)
-            index = _index.load(session)
+            account_id = request.authorize(session)
+            index = _index.filter_for_acl(
+                session, _index.load(session), account_id=account_id, role=request.role
+            )
             collection_options = _collection.options(session, index)
         return DatasetFilterOptions(
             **collection_options,
@@ -295,9 +313,13 @@ class DatasetQueries:
         """
         _moment(request.now)
         with session_scope(self.engine, read_only=True) as session:
-            request.authorize(session)
+            account_id = request.authorize(session)
             _scope.require_dataset(session, dataset_id)
-            return _panel.snapshot(session, dataset_id)
+            if dataset_id is not None:
+                require_dataset_visible(
+                    session, dataset_id, account_id=account_id, role=request.role
+                )
+            return _panel.snapshot(session, dataset_id, account_id=account_id, role=request.role)
 
     def detail(self, request: QueryAccess, entry_path: str) -> DatasetDetailResponse:
         """读取选中入口及规范信息，复用原始路径原文投影数据块。
@@ -335,13 +357,49 @@ class DatasetQueries:
             不重试，无法保证多个文件原子快照；读期间改变按该文档不可用处理。
         """
         _moment(request.now)
+        cropped = False
+        readable_names: frozenset[str] = frozenset()
+        readable_paths: tuple[Path, ...] = ()
+        denied_paths: tuple[Path, ...] = ()
         with session_scope(self.engine, read_only=True) as session:
-            request.authorize(session)
+            account_id = request.authorize(session)
             index = _index.load_for_entry(session, entry_path)
             row = _documents.selected(index, entry_path)
+            if is_acl_enforced_for_member(session, account_id=account_id, role=request.role):
+                if row.dataset_id is None:
+                    raise storage_access_denied("当前账号无权访问无编号损坏入口")
+                scope = require_dataset_visible(
+                    session, row.dataset_id, account_id=account_id, role=request.role
+                )
+                if scope.cropped:
+                    if not is_entry_visible_for_member(
+                        session, row.path, account_id=account_id, role=request.role
+                    ):
+                        raise storage_access_denied(
+                            "当前账号无权访问该数据集的禁访根入口",
+                            objects=(DiagnosticObject(key="dataset_id", value=row.dataset_id),),
+                        )
+                    cropped = True
+                    readable_names = readable_root_names(
+                        session, account_id=account_id, role=request.role
+                    )
+                    readable_paths = tuple(
+                        root_path
+                        for _, root_path in readable_root_paths(
+                            session, account_id=account_id, role=request.role
+                        )
+                    )
+                    denied_paths = denied_root_paths(
+                        session, account_id=account_id, role=request.role
+                    )
+                    index = _index.filter_for_acl(
+                        session, index, account_id=account_id, role=request.role
+                    )
             collection = _collection.detail(session, index.collections.get(row.dataset_id or ""))
             links = _documents.links(session, row.path)
-            lineage = _lineage.detail(session, row.dataset_id)
+            lineage = _lineage.detail(
+                session, row.dataset_id, account_id=account_id, role=request.role
+            )
             item = next(
                 item
                 for item in _listing.items(index)
@@ -360,6 +418,30 @@ class DatasetQueries:
             else _documents.document(self.nav_root, canonical_row, "数据集信息.json")[0]
         )
         sources = _documents.project(row, manifest)
+        if cropped:
+            links = _documents.crop_links(
+                links,
+                readable_names=readable_names,
+                readable_paths=readable_paths,
+                denied_paths=denied_paths,
+            )
+            sources = _documents.crop_sources(
+                sources,
+                readable_paths=readable_paths,
+                denied_paths=denied_paths,
+            )
+            original = _documents.crop_original_document(
+                original,
+                readable_paths=readable_paths,
+                denied_paths=denied_paths,
+            )
+            information = _documents.redact_document(information, denied_paths=denied_paths)
+            if canonical is not None:
+                canonical = (
+                    information
+                    if canonical_row is not None and canonical_row.path == row.path
+                    else _documents.redact_document(canonical, denied_paths=denied_paths)
+                )
         documents = (original, information) + ((canonical,) if canonical is not None else ())
         stale = any(not document.usable for document in documents)
         return DatasetDetailResponse(
@@ -413,11 +495,32 @@ class DatasetQueries:
             无压缩、后台任务或自动重试；客户端收到text/plain后在工作线程解析。
         """
         _moment(request.now)
+        cropped_denied_paths: tuple[Path, ...] = ()
         with session_scope(self.engine, read_only=True) as session:
-            request.authorize(session)
+            account_id = request.authorize(session)
             index = _index.load_for_entry(session, entry_path)
             row = _documents.selected(index, entry_path)
+            if is_acl_enforced_for_member(session, account_id=account_id, role=request.role):
+                if row.dataset_id is None:
+                    raise storage_access_denied("当前账号无权访问无编号损坏入口")
+                scope = require_dataset_visible(
+                    session, row.dataset_id, account_id=account_id, role=request.role
+                )
+                if scope.cropped:
+                    if not is_entry_visible_for_member(
+                        session, row.path, account_id=account_id, role=request.role
+                    ):
+                        raise storage_access_denied(
+                            "当前账号无权访问该数据集的禁访根入口",
+                            objects=(DiagnosticObject(key="dataset_id", value=row.dataset_id),),
+                        )
+                    cropped_denied_paths = denied_root_paths(
+                        session, account_id=account_id, role=request.role
+                    )
         content = _documents.subtasks_bytes(self.nav_root, row)
+        if cropped_denied_paths:
+            redacted = redact_denied_text(content.decode("utf-8"), cropped_denied_paths)
+            content = redacted.encode("utf-8")
         return SubtasksDocument(
             content,
             hashlib.sha256(content).hexdigest(),

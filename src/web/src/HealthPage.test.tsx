@@ -305,6 +305,7 @@ it("验证概览工作台：渲染八宫格快捷入口卡片并指向正确路�
   const workbench = within(screen.getByRole("region", { name: "快捷入口" }));
   const expected: ReadonlyArray<readonly [string, string]> = [
     ["数据集浏览", "/datasets"],
+    ["模型与权重", "/models"],
     ["开源下载", "/downloads"],
     ["作业队列", "/jobs"],
     ["存储根", "/storage-roots"],
@@ -317,6 +318,8 @@ it("验证概览工作台：渲染八宫格快捷入口卡片并指向正确路�
     const link = workbench.getByRole("link", { name: new RegExp(`^${title}`) });
     expect(link.getAttribute("href")).toBe(href);
   }
+  expect(workbench.getByText("模型准入")).toBeTruthy();
+  expect(workbench.getByText("存储管理")).toBeTruthy();
 });
 
 it("验证概览工作台：在路由环境中展示页头快捷按钮组并支持快捷入口客户端跳转", async () => {

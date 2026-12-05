@@ -11,6 +11,7 @@ from rdp.audit.errors import AuditInputError
 from rdp.audit.job_contracts import validate_job_operation
 from rdp.audit.policy import MAX_DETAILS_BYTES
 from rdp.audit.types import (
+    AUDIT_OBJECT_KINDS,
     NAVIGATION_OPERATIONS,
     OPERATION_DETAIL_FIELDS,
     AuditValues,
@@ -69,18 +70,21 @@ def actor(value: object) -> None:
         identifier(value.account_id)
 
 
+# Platform v2 新增的 5 类对象允许使用非纯数字稳定标识（如存储根名、复合核验键或 settings）。
+_NON_DECIMAL_OBJECT_KINDS = frozenset(
+    {
+        "storage_root",
+        "storage_root_acl",
+        "model_architecture",
+        "model_weight",
+        "dataset_arch_check",
+    }
+)
+
+
 def target(value: object) -> None:
     """限定对象类型及规范账号/作业编号文本，不把设置对象的键当作账号。"""
-    if not isinstance(value, ObjectRef) or value.kind not in {
-        "account",
-        "audit_settings",
-        "job",
-        "dataset_index",
-        "navigation_write",
-        "robot",
-        "collection_method",
-        "collection_purpose",
-    }:
+    if not isinstance(value, ObjectRef) or value.kind not in AUDIT_OBJECT_KINDS:
         raise invalid("target")
     name(value.name)
     if value.kind == "dataset_index":
@@ -88,6 +92,9 @@ def target(value: object) -> None:
             raise invalid("target")
     elif value.kind == "audit_settings":
         if value.object_id != "retention" or value.name != "日志保留期":
+            raise invalid("target")
+    elif value.kind in _NON_DECIMAL_OBJECT_KINDS:
+        if value.object_id is not None and not is_display_name(value.object_id):
             raise invalid("target")
     elif value.object_id is not None:
         key = value.object_id
@@ -158,6 +165,7 @@ def operation_shape(value: OperationEvent, checked: OperationDetails) -> None:
     if (value.operation in NAVIGATION_OPERATIONS) != (value.target.kind == "navigation_write"):
         raise invalid("target")
     _collection_target(value)
+    _platform_v2_target(value)
     creating = value.operation in {OperationType.CREATE_ACCOUNT, OperationType.CREATE_FIRST_ADMIN}
     if creating and checked.before.model_dump(exclude_none=True):
         raise invalid("before")
@@ -193,6 +201,47 @@ def _collection_target(value: OperationEvent) -> None:
         value.target.kind in {"collection_method", "collection_purpose"}
     ):
         raise invalid("target")
+
+
+def _platform_v2_target(value: OperationEvent) -> None:
+    """Platform v2 的存储根、权限及模型操作须与各自对象种类严格对应。"""
+    groups = (
+        (
+            {
+                OperationType.CREATE_STORAGE_ROOT,
+                OperationType.UPDATE_STORAGE_ROOT,
+                OperationType.DELETE_STORAGE_ROOT,
+                OperationType.ADD_STORAGE_SCAN_IGNORE,
+                OperationType.REMOVE_STORAGE_SCAN_IGNORE,
+                OperationType.DISMISS_STORAGE_PATH_MIGRATION,
+            },
+            "storage_root",
+        ),
+        ({OperationType.SET_STORAGE_ROOT_PERMISSIONS}, "storage_root_acl"),
+        (
+            {
+                OperationType.CREATE_MODEL_ARCHITECTURE,
+                OperationType.UPDATE_MODEL_ARCHITECTURE,
+                OperationType.RETIRE_MODEL_ARCHITECTURE,
+                OperationType.RESTORE_MODEL_ARCHITECTURE,
+                OperationType.UPDATE_MODEL_SETTINGS,
+            },
+            "model_architecture",
+        ),
+        (
+            {
+                OperationType.CREATE_MODEL_WEIGHT,
+                OperationType.UPDATE_MODEL_WEIGHT,
+                OperationType.RETIRE_MODEL_WEIGHT,
+                OperationType.RESTORE_MODEL_WEIGHT,
+            },
+            "model_weight",
+        ),
+        ({OperationType.REVIEW_DATASET_ARCHITECTURE}, "dataset_arch_check"),
+    )
+    for operations, kind in groups:
+        if (value.operation in operations) != (value.target.kind == kind):
+            raise invalid("target")
 
 
 def login(value: LoginEvent) -> LoginEvent:

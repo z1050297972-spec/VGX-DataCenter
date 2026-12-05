@@ -232,7 +232,7 @@ def _start_resources(
             scheduling.catalog.settings,
             available_gpus=scheduling.catalog.settings.gpus,
         ),
-        NavigationWriter(),
+        NavigationWriter(nav_root=dependencies.nav_root),
     )
 
 

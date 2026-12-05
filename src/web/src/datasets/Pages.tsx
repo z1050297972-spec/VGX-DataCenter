@@ -9,6 +9,7 @@ import { LayoutA } from "./LayoutA";
 import { LayoutB } from "./LayoutB";
 import { ClassificationManagementEntry } from "./ClassificationManagement";
 import { CreateDatasetEntry } from "./CreationEntries";
+import { StorageSyncEntry } from "./StorageSyncDrawer";
 import { rememberDatasetSearch } from "./search";
 import { formatDateTime } from "../time";
 import "./browser.css";
@@ -119,6 +120,7 @@ function BrowserContent(): ReactElement {
             刷新
           </Button>
           <Link to="/downloads">开源下载</Link>
+          <StorageSyncEntry />
           <ClassificationManagementEntry />
           <CreateDatasetEntry />
         </Flex>

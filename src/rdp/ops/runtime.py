@@ -54,6 +54,7 @@ from rdp.jobs.downloads.adapters import (
 from rdp.jobs.downloads.adjustments import SqlAdjustmentChannel
 from rdp.jobs.downloads.job import DownloadDependencies
 from rdp.jobs.downloads.plan import PlanDependencies, UrllibTransport
+from rdp.jobs.model_registry.dependencies import ModelRegistryDependencies
 from rdp.jobs.navwrite.wiring import build_nav_write_dependencies
 from rdp.jobs.registry import JobRegistry, production_registry
 from rdp.jobs.robot_connection.job import ConnectionDependencies
@@ -61,6 +62,7 @@ from rdp.jobs.schedules import local_timezone, production_schedules
 from rdp.jobs.scheduling import resolve_scheduling
 from rdp.jobs.scheduling_types import SchedulingCatalog
 from rdp.jobs.types import JobClock
+from rdp.storage_access.provider import StorageRootProvider, seed_storage_roots_from_config
 
 logger = logging.getLogger(__name__)
 
@@ -171,17 +173,22 @@ def prepare_service(
     engine = create_database_engine(paths.database)
     try:
         check_database_version(paths.database)
+        # 首次启动或空表时从 config.toml 幂等导入初始存储根，随后统一以数据库为事实来源。
+        seed_storage_roots_from_config(engine, config.storage_roots, inputs.clock.now())
+        root_provider = StorageRootProvider(engine, fallback_roots=config.storage_roots)
         inspector = MountInspector(
             config.storage_roots,
             inputs.mounts.read_mountinfo,
             inputs.mounts.resolve_uuid_device,
             inputs.clock.now,
+            roots_provider=root_provider.to_config_roots,
         )
+        current_roots = inspector.resolved_roots()
         rescan = (
             RescanDependencies(
                 engine,
                 config.nav_root,
-                config.storage_roots,
+                current_roots,
                 StorageAccessChecker(inspector, config.storage, read_storage_root),
             )
             if process == "worker"
@@ -190,7 +197,7 @@ def prepare_service(
         zone = local_timezone(inputs.localtime)
         registry = _job_registry(config, paths, rescan, inputs.layout.root / "profiles", zone)
         try:
-            registry.validate_storage_roots(roots=config.storage_roots)
+            registry.validate_storage_roots(roots=current_roots)
         except ValueError as error:
             problem = _input_error("storage_roots", str(error), "配置全部作业声明的根名字")
             raise problem from error
@@ -231,6 +238,11 @@ def _job_registry(
         return production_registry()
     engine = rescan.engine
     download = _download_dependencies(config, rescan, engine, paths)
+    model_registry = (
+        ModelRegistryDependencies(engine=engine, storage=rescan.storage, paths=paths)
+        if rescan.storage is not None
+        else None
+    )
     return production_registry(
         rescan,
         navigation,
@@ -238,6 +250,7 @@ def _job_registry(
         connection_dependencies=ConnectionDependencies(
             engine, paths, load_robot_profiles(profiles)
         ),
+        model_registry_dependencies=model_registry,
     )
 
 

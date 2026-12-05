@@ -29,6 +29,7 @@ from rdp.collection.types import MethodInput, PurposeInput, RobotInput
 from rdp.infra.ids import MAX_SQLITE_INTEGER
 from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.robot_connection.keys import SshPublicKey, read_public_key
+from rdp.storage_access.acl import is_acl_enforced_for_member, resolve_dataset_access
 
 router = APIRouter(prefix="/api", tags=["机器人与采集词表"])
 Context = Annotated[AccountRequestContext, Depends(get_authenticated_context)]
@@ -133,13 +134,30 @@ def robot_model_options(session: ReadSession, context: Context) -> ModelOptionsR
         两组候选来自同一数据库快照，不等待新扫描。
     """
     values = set(session.scalars(select(RobotRow.robot_model).distinct()))
-    values.update(
-        value
-        for value in session.scalars(
-            select(DatasetRow.robot_model).where(DatasetRow.robot_model.is_not(None)).distinct()
+    who = identity(context).account
+    if is_acl_enforced_for_member(session, account_id=who.account_id, role=who.role.value):
+        ds_models = tuple(
+            session.execute(
+                select(DatasetRow.dataset_id, DatasetRow.robot_model).where(
+                    DatasetRow.robot_model.is_not(None)
+                )
+            ).all()
         )
-        if value
-    )
+        scopes = resolve_dataset_access(
+            session,
+            (ds_id for ds_id, _ in ds_models),
+            account_id=who.account_id,
+            role=who.role.value,
+        )
+        values.update(model for ds_id, model in ds_models if model and scopes[ds_id].visible)
+    else:
+        values.update(
+            value
+            for value in session.scalars(
+                select(DatasetRow.robot_model).where(DatasetRow.robot_model.is_not(None)).distinct()
+            )
+            if value
+        )
     return ModelOptionsResponse(items=tuple(sorted(values)))
 
 

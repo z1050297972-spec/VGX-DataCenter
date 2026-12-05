@@ -11,13 +11,14 @@ import stat
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
 from typing import TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine
 
 from rdp.infra.config import StorageConfig
 from rdp.infra.db.connection import session_scope
@@ -39,6 +40,13 @@ from rdp.jobs.datasets._readonly import open_fd
 from rdp.jobs.datasets._storage_paths import inspect_path
 from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.service import JobRequest
+from rdp.storage_access.acl import (
+    can_read_root,
+    is_acl_enforced_for_member,
+    require_dataset_visible,
+    storage_access_denied,
+)
+from rdp.storage_access.provider import StorageRootProvider
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -176,12 +184,16 @@ def _checkpoint() -> None:
 def _target(
     engine: Engine, nav_root: Path, request: JobRequest, dataset_id: str, name: str
 ) -> Path:
-    """复用入口已认证身份读取规范清单，只接受已登记且实际链接与声明一致的目标。"""
+    """复用入口已认证身份校验数据集可见性并读取规范清单，只接受已登记且实际链接与声明一致的目标。"""
     _audit.validate_request(request)
+    account = request.identity.account
     with session_scope(engine, read_only=True) as session:
-        entry = session.scalar(
-            select(DatasetRow.canonical_entry_path).where(DatasetRow.dataset_id == dataset_id)
-        )
+        dataset = session.get(DatasetRow, dataset_id)
+        if dataset is not None:
+            require_dataset_visible(
+                session, dataset_id, account_id=account.account_id, role=account.role.value
+            )
+        entry = None if dataset is None else dataset.canonical_entry_path
     if entry is None:
         raise DatasetNotFoundError(
             invalid_field("dataset_id", "有唯一规范入口的数据集").diagnostics
@@ -569,9 +581,32 @@ class FileViewerService:
         started = time.monotonic()
         _validate(query)
         target = _target(self.engine, self.nav_root, request, dataset_id, query.link_name)
-        root = next((item for item in self.mounts.roots if target.is_relative_to(item.path)), None)
+        # 动态读取当前数据库存储根配置以实现免重启热生效，表空时回退启动快照。
+        dynamic_roots = StorageRootProvider(
+            self.engine, fallback_roots=self.mounts.roots
+        ).to_config_roots()
+        matching = [item for item in dynamic_roots if target.is_relative_to(item.path)]
+        root = max(matching, key=lambda item: len(item.path.parts), default=None)
+        account = request.identity.account
+        with session_scope(self.engine, read_only=True) as session:
+            if is_acl_enforced_for_member(
+                session, account_id=account.account_id, role=account.role.value
+            ):
+                if root is None:
+                    raise storage_access_denied("当前账号无权访问目标链接所在存储根")
+                if not can_read_root(
+                    session,
+                    account_id=account.account_id,
+                    root_name=root.name,
+                    role=account.role.value,
+                ):
+                    raise storage_access_denied(
+                        "当前账号无权读取目标链接所在存储根",
+                        objects=(DiagnosticObject(key="storage_root", value=root.name),),
+                    )
         if root is None or target.is_relative_to(self.nav_root):
             raise _reject("目标必须在登记存储根内且不在导航层内")
+        active_mounts = replace(self.mounts, roots=dynamic_roots)
         slot = _AccessSlot()
         results: list[_T | InputError | ExternalError] = []
         deadline = time.monotonic() + self.options.access_timeout_s
@@ -587,7 +622,7 @@ class FileViewerService:
                 slot.release()
 
         try:
-            status = StorageAccessChecker(self.mounts, self.options, observe).check(
+            status = StorageAccessChecker(active_mounts, self.options, observe).check(
                 root.name, checkpoint=_checkpoint
             )
         finally:

@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
+from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError, InputError
 from rdp.jobs.datasets import _json
 from rdp.jobs.datasets._readonly import open_file
@@ -23,6 +24,8 @@ from rdp.jobs.navwrite.create_models import (
 )
 from rdp.jobs.navwrite.errors import nav_external_error, nav_input_error
 from rdp.jobs.navwrite.models import PreviewState
+from rdp.storage_access.acl import require_path_readable
+from rdp.storage_access.provider import StorageRootProvider
 
 _RULE = "NAV_CREATE"
 
@@ -52,12 +55,17 @@ def target(
     checkpoint: Callable[[], None],
     *,
     metadata: bool = True,
+    actor_account_id: int | None = None,
 ) -> Target:
-    """在同一次 M0 总预算内核对根、目标及元信息；迟到结果不发布。"""
+    """在同一次 M0 总预算内核对动态存储根、权限、目标及元信息；迟到结果不发布。"""
     if deps.storage is None or not deps.nav_root.is_absolute():
         raise DefectError()
-    path = locate_path(Path(link.target_path), tuple(root.path for root in deps.roots))
-    roots = [root for root in deps.roots if path.is_relative_to(root.path)]
+    active_roots = StorageRootProvider(deps.engine, fallback_roots=deps.roots).to_config_roots()
+    path = locate_path(Path(link.target_path), tuple(root.path for root in active_roots))
+    if actor_account_id is not None:
+        with session_scope(deps.engine, read_only=True) as session:
+            require_path_readable(session, path, account_id=actor_account_id)
+    roots = [root for root in active_roots if path.is_relative_to(root.path)]
     if not path.is_absolute() or path.is_relative_to(deps.nav_root) or not roots:
         raise nav_input_error(_RULE, "目标必须在登记根下且不能在导航层内")
     root = max(roots, key=lambda item: len(item.path.parts))
@@ -71,7 +79,12 @@ def target(
         except InputError as error:
             problems.append(error)
 
-    status = replace(deps.storage, access=observe).check(root.name, checkpoint=checkpoint)
+    active_checker = replace(
+        deps.storage,
+        mounts=replace(deps.storage.mounts, roots=active_roots),
+        access=observe,
+    )
+    status = active_checker.check(root.name, checkpoint=checkpoint)
     if not status.online:
         raise nav_external_error(
             _RULE, f"存储根离线：{status.reason}", objects=(("storage_root", root.name),)

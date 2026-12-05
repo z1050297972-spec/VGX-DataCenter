@@ -62,6 +62,27 @@ class OperationType(StrEnum):
     REVERT_CHANGE = "revert_change"
     ROLLBACK_NAVIGATION_WRITE = "rollback_navigation_write"
     CONFIRM_NAVIGATION_RECOVERY = "confirm_navigation_recovery"
+    # Platform v2 F1：基于存储根同步导航层数据集入口（仍归属写导航层审计流）。
+    SYNC_STORAGE_DATASETS = "sync_storage_datasets"
+    # Platform v2 F3：动态存储根、成员 ACL、扫描忽略项与路径迁移管理。
+    CREATE_STORAGE_ROOT = "create_storage_root"
+    UPDATE_STORAGE_ROOT = "update_storage_root"
+    DELETE_STORAGE_ROOT = "delete_storage_root"
+    SET_STORAGE_ROOT_PERMISSIONS = "set_storage_root_permissions"
+    ADD_STORAGE_SCAN_IGNORE = "add_storage_scan_ignore"
+    REMOVE_STORAGE_SCAN_IGNORE = "remove_storage_scan_ignore"
+    DISMISS_STORAGE_PATH_MIGRATION = "dismiss_storage_path_migration"
+    # Platform v2 F2：模型架构、权重登记、数据集架构人工核验与默认模型设置。
+    CREATE_MODEL_ARCHITECTURE = "create_model_architecture"
+    UPDATE_MODEL_ARCHITECTURE = "update_model_architecture"
+    RETIRE_MODEL_ARCHITECTURE = "retire_model_architecture"
+    RESTORE_MODEL_ARCHITECTURE = "restore_model_architecture"
+    CREATE_MODEL_WEIGHT = "create_model_weight"
+    UPDATE_MODEL_WEIGHT = "update_model_weight"
+    RETIRE_MODEL_WEIGHT = "retire_model_weight"
+    RESTORE_MODEL_WEIGHT = "restore_model_weight"
+    REVIEW_DATASET_ARCHITECTURE = "review_dataset_architecture"
+    UPDATE_MODEL_SETTINGS = "update_model_settings"
 
 
 class OperationResult(StrEnum):
@@ -111,6 +132,17 @@ class AuditValues(BaseModel):
         link_count: 写导航层实际建或改的链接数，非负整数，默认 None。
         change_record_id: 变更记录编号文本（等于写入作业编号），默认 None；没有生成变更记录时不提供。
         reverts_job_id: 撤回作业才提供：被撤回的写入作业编号文本，默认 None。
+        storage_root_name: 存储根稳定名，1-64 字符；默认 None。
+        storage_path: 存储根或忽略/模型关联路径摘要，1-512 字符；默认 None。
+        storage_writable: 存储根写许可布尔标记；默认 None。
+        storage_usage_kind: 存储根用途编码 dataset/model_weights/mixed；默认 None。
+        storage_mount_kind: 存储根挂载识别类型摘要，1-32 字符；默认 None。
+        affected_count: 受影响的记录或条目总数，非负整数；默认 None。
+        permission_summary: 权限变更摘要文本，1-256 字符；默认 None。
+        arch_slug: 模型架构唯一标识 slug，1-64 字符；默认 None。
+        weight_kind: 模型权重类别 base/pretrain/posttrain/teacher/other；默认 None。
+        pipeline_decision: 数据集架构审核决定 pending_review/ready/needs_adaptation/rejected；默认 None。
+        spec_version: 模型架构检查规范正整数版本号；默认 None。
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
@@ -136,6 +168,20 @@ class AuditValues(BaseModel):
     link_count: int | None = Field(default=None, strict=True, ge=0)
     change_record_id: str | None = Field(default=None, strict=True, pattern=r"^[1-9][0-9]{0,18}$")
     reverts_job_id: str | None = Field(default=None, strict=True, pattern=r"^[1-9][0-9]{0,18}$")
+
+    storage_root_name: str | None = Field(default=None, strict=True, min_length=1, max_length=64)
+    storage_path: str | None = Field(default=None, strict=True, min_length=1, max_length=512)
+    storage_writable: bool | None = Field(default=None, strict=True)
+    storage_usage_kind: Literal["dataset", "model_weights", "mixed"] | None = None
+    storage_mount_kind: str | None = Field(default=None, strict=True, min_length=1, max_length=32)
+    affected_count: int | None = Field(default=None, strict=True, ge=0)
+    permission_summary: str | None = Field(default=None, strict=True, min_length=1, max_length=256)
+    arch_slug: str | None = Field(default=None, strict=True, min_length=1, max_length=64)
+    weight_kind: Literal["base", "pretrain", "posttrain", "teacher", "other"] | None = None
+    pipeline_decision: Literal["pending_review", "ready", "needs_adaptation", "rejected"] | None = (
+        None
+    )
+    spec_version: int | None = Field(default=None, strict=True, ge=1)
 
 
 class OperationDetails(BaseModel):
@@ -185,7 +231,7 @@ OPERATION_DETAIL_FIELDS: dict[OperationType, frozenset[str]] = {
     OperationType.CANCEL_JOB: frozenset({"job_id", "job_type", "job_state"}),
     OperationType.REBUILD_INDEX: frozenset(),
 }
-# 对象是 navigation_write 的操作码；新增字段编辑后仍与对象种类一一对应。
+# 对象是 navigation_write 的操作码；新增字段编辑与存储同步后仍与对象种类一一对应。
 NAVIGATION_OPERATIONS = frozenset(
     {
         OperationType.CREATE_LINK,
@@ -197,11 +243,36 @@ NAVIGATION_OPERATIONS = frozenset(
         OperationType.REVERT_CHANGE,
         OperationType.ROLLBACK_NAVIGATION_WRITE,
         OperationType.CONFIRM_NAVIGATION_RECOVERY,
+        OperationType.SYNC_STORAGE_DATASETS,
     }
 )
 # M1-07：写导航层各操作码共用同一组摘要字段（L15），撤回另有 reverts_job_id。
 _NAVIGATION_DETAIL_FIELDS = frozenset(
     {"dataset_ids", "dataset_count", "file_count", "link_count", "change_record_id"}
+)
+_STORAGE_ROOT_DETAIL_FIELDS = frozenset(
+    {
+        "storage_root_name",
+        "storage_path",
+        "storage_writable",
+        "storage_usage_kind",
+        "storage_mount_kind",
+        "affected_count",
+        "permission_summary",
+    }
+)
+_MODEL_ARCH_DETAIL_FIELDS = frozenset(
+    {"arch_slug", "storage_root_name", "storage_path", "spec_version"}
+)
+_MODEL_WEIGHT_DETAIL_FIELDS = frozenset(
+    {
+        "arch_slug",
+        "storage_root_name",
+        "storage_path",
+        "weight_kind",
+        "dataset_ids",
+        "dataset_count",
+    }
 )
 OPERATION_DETAIL_FIELDS.update(
     {
@@ -214,6 +285,66 @@ OPERATION_DETAIL_FIELDS.update(
         OperationType.REVERT_CHANGE: _NAVIGATION_DETAIL_FIELDS | {"reverts_job_id"},
         OperationType.ROLLBACK_NAVIGATION_WRITE: _NAVIGATION_DETAIL_FIELDS,
         OperationType.CONFIRM_NAVIGATION_RECOVERY: _NAVIGATION_DETAIL_FIELDS,
+        OperationType.SYNC_STORAGE_DATASETS: _NAVIGATION_DETAIL_FIELDS,
+        OperationType.CREATE_STORAGE_ROOT: _STORAGE_ROOT_DETAIL_FIELDS,
+        OperationType.UPDATE_STORAGE_ROOT: _STORAGE_ROOT_DETAIL_FIELDS,
+        OperationType.DELETE_STORAGE_ROOT: _STORAGE_ROOT_DETAIL_FIELDS,
+        OperationType.SET_STORAGE_ROOT_PERMISSIONS: frozenset(
+            {"storage_root_name", "affected_count", "permission_summary"}
+        ),
+        OperationType.ADD_STORAGE_SCAN_IGNORE: frozenset({"storage_root_name", "storage_path"}),
+        OperationType.REMOVE_STORAGE_SCAN_IGNORE: frozenset({"storage_root_name", "storage_path"}),
+        OperationType.DISMISS_STORAGE_PATH_MIGRATION: frozenset(
+            {"storage_root_name", "storage_path"}
+        ),
+        OperationType.CREATE_MODEL_ARCHITECTURE: _MODEL_ARCH_DETAIL_FIELDS,
+        OperationType.UPDATE_MODEL_ARCHITECTURE: _MODEL_ARCH_DETAIL_FIELDS,
+        OperationType.RETIRE_MODEL_ARCHITECTURE: _MODEL_ARCH_DETAIL_FIELDS,
+        OperationType.RESTORE_MODEL_ARCHITECTURE: _MODEL_ARCH_DETAIL_FIELDS,
+        OperationType.CREATE_MODEL_WEIGHT: _MODEL_WEIGHT_DETAIL_FIELDS,
+        OperationType.UPDATE_MODEL_WEIGHT: _MODEL_WEIGHT_DETAIL_FIELDS,
+        OperationType.RETIRE_MODEL_WEIGHT: _MODEL_WEIGHT_DETAIL_FIELDS,
+        OperationType.RESTORE_MODEL_WEIGHT: _MODEL_WEIGHT_DETAIL_FIELDS,
+        OperationType.REVIEW_DATASET_ARCHITECTURE: frozenset(
+            {"arch_slug", "pipeline_decision", "spec_version"}
+        ),
+        OperationType.UPDATE_MODEL_SETTINGS: frozenset({"storage_root_name", "storage_path"}),
+    }
+)
+
+
+# 全部合法的操作日志对象种类，供类型、校验、查询解码和 API schema 共享（非 PEP 695 别名以便 OpenAPI 内联 enum）。
+AuditObjectKind = Literal[
+    "account",
+    "audit_settings",
+    "job",
+    "dataset_index",
+    "navigation_write",
+    "robot",
+    "collection_method",
+    "collection_purpose",
+    "storage_root",
+    "storage_root_acl",
+    "model_architecture",
+    "model_weight",
+    "dataset_arch_check",
+]
+
+AUDIT_OBJECT_KINDS: frozenset[str] = frozenset(
+    {
+        "account",
+        "audit_settings",
+        "job",
+        "dataset_index",
+        "navigation_write",
+        "robot",
+        "collection_method",
+        "collection_purpose",
+        "storage_root",
+        "storage_root_acl",
+        "model_architecture",
+        "model_weight",
+        "dataset_arch_check",
     }
 )
 
@@ -250,16 +381,7 @@ class ObjectRef:
         name: 已确认显示名或固定“日志保留期”，1-64 码点；job 为“显示名 #编号”，最多 61 码点；失败新建account固定“新账号”，job尚无编号固定“新作业”；dataset_index固定“数据集索引”，不抄输入；navigation_write 为“写导航层 #编号”，系统自动写入可加“平台自动：”前缀。
     """
 
-    kind: Literal[
-        "account",
-        "audit_settings",
-        "job",
-        "dataset_index",
-        "navigation_write",
-        "robot",
-        "collection_method",
-        "collection_purpose",
-    ]
+    kind: AuditObjectKind
     object_id: str | None
     name: str
 

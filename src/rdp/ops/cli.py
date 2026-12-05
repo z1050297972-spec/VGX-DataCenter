@@ -37,7 +37,9 @@ from rdp.infra.state import StatePaths, initialize_state, state_paths
 from rdp.infra.timeutil import ensure_utc
 from rdp.infra.version import read_platform_version
 from rdp.jobs._storage import heartbeat_is_online
+from rdp.jobs.navwrite.snapshot import restore_nav_snapshot
 from rdp.jobs.types import WorkerHeartbeat
+from rdp.jobs.worker import worker_lock
 from rdp.ops.accounts import create_first_admin, reset_account_password
 from rdp.ops.lichtblick import install_lichtblick
 from rdp.ops.lifecycle import start_worker
@@ -54,7 +56,7 @@ class Command:
     """解析后的运维动作；不持有原始密码或 argparse Namespace。
 
     Attributes:
-        name: web、worker、migrate、create-admin、reset-password、status、drain、rebuild-index、install-lichtblick、install-viz-relay-wheel 或 version。
+        name: web、worker、migrate、create-admin、reset-password、status、drain、rebuild-index、restore-nav、install-lichtblick、install-viz-relay-wheel 或 version。
         no_stderr: 只适用于 web/worker；其他命令必须为 False。
         login_name: 账号命令的登录名；其他命令为 None，领域函数负责账号字段校验。
         display_name: create-admin 的显示名，其他命令为 None。
@@ -64,6 +66,7 @@ class Command:
         drain_wait: drain 是否阻塞等待运行中作业结束且 worker 释放锁；其他命令为 False。
         drain_timeout: drain --wait 的最长等待秒数；None 表示不限时长。
         api_only: 仅适用于 web，True 时不挂载前端构建产物而直接提供纯 API 服务。
+        snapshot: restore-nav 的导航快照 .tar.gz 路径；其他命令为 None。
     """
 
     name: Literal[
@@ -76,6 +79,7 @@ class Command:
         "drain",
         "version",
         "rebuild-index",
+        "restore-nav",
         "install-lichtblick",
         "install-viz-relay-wheel",
     ]
@@ -88,6 +92,7 @@ class Command:
     drain_wait: bool = False
     drain_timeout: float | None = None
     api_only: bool = False
+    snapshot: str | None = None
 
 
 @dataclass(frozen=True)
@@ -155,6 +160,7 @@ def parse_command(argv: Sequence[str], *, console: Console) -> Command:
         drain_wait,
         drain_timeout,
         getattr(arguments, "api_only", False),
+        getattr(arguments, "snapshot", None),
     )
 
 
@@ -235,6 +241,8 @@ def _run_local_command(command: Command, *, inputs: RuntimeInputs, console: Cons
         return _drain(command, inputs=inputs, console=console)
     if command.name == "rebuild-index":
         return rebuild_index(inputs, stdout=console.stdout)
+    if command.name == "restore-nav":
+        return _restore_nav(command, inputs=inputs, console=console)
     if command.name in ("install-lichtblick", "install-viz-relay-wheel"):
         if command.package is None:
             raise DefectError
@@ -348,6 +356,7 @@ def _parser(console: Console) -> _Parser:
         "status": "只读检查作业、worker 锁或监听端口",
         "drain": "通知 worker 完成当前运行中作业后停止领取新作业并退出",
         "rebuild-index": "停止 worker 后清空并重建数据集索引",
+        "restore-nav": "停止 worker 后从轻量快照恢复导航层",
         "install-lichtblick": "从本地 tar.gz 校验并安装 Lichtblick 网页",
         "install-viz-relay-wheel": "从本地 whl 校验并存放机器人预览依赖",
     }
@@ -369,6 +378,8 @@ def _parser(console: Console) -> _Parser:
             child.add_argument("login_name", help="登录名")
         if name == "create-admin":
             child.add_argument("display_name", help="显示名")
+        if name == "restore-nav":
+            child.add_argument("snapshot", help="导航层轻量快照 .tar.gz 路径")
         if name in ("install-lichtblick", "install-viz-relay-wheel"):
             package_help = (
                 "本地 lichtblick-web.tar.gz 路径"
@@ -597,6 +608,26 @@ def _inspect_readonly_database(
             "未知",
             [],
         )
+
+
+def _restore_nav(command: Command, *, inputs: RuntimeInputs, console: Console) -> int:
+    """确认 worker 已停止后从轻量导航快照恢复导航层目录。"""
+    if command.snapshot is None:
+        raise DefectError
+    config = load_config(environ=inputs.environ, home=inputs.home).config
+    paths = state_paths(config, ())
+    availability = check_worker_stopped(paths.worker_lock)
+    if not availability.allowed:
+        raise ConflictError(availability.diagnostics)
+    # 状态目录存在时同步持有 worker 单实例锁，避免恢复中途新 worker 启动并发写入。
+    lock = worker_lock(paths) if paths.root.is_dir() else None
+    try:
+        restored = restore_nav_snapshot(Path(command.snapshot), config.nav_root)
+    finally:
+        if lock is not None:
+            lock.finish(())
+    console.stdout.write(f"导航层快照恢复完成：共恢复 {restored} 项 -> {config.nav_root}\n")
+    return 0
 
 
 def _drain(command: Command, *, inputs: RuntimeInputs, console: Console) -> int:

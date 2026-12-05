@@ -7,7 +7,7 @@
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -59,6 +59,12 @@ class RescanDependencies:
     nav_root: Path
     roots: tuple[StorageRootConfig, ...]
     storage: StorageAccessChecker | None
+
+    def resolved_roots(self) -> tuple[StorageRootConfig, ...]:
+        """解析本次扫描作业生效的存储根快照；装配了动态检查器时实时读取，否则回退静态根。"""
+        if self.storage is not None:
+            return self.storage.resolved_roots()
+        return self.roots
 
 
 @dataclass(frozen=True)
@@ -247,10 +253,11 @@ def scan_navigation(context: ExecutionContext, dependencies: RescanDependencies)
         datasets, findings = _stage.observe(
             dependencies.nav_root, parameters.dataset_id, baseline, context.reporter.check_cancelled
         )
+        current_roots = dependencies.resolved_roots()
         ended = context.clock.monotonic()
         return NavigationScan(
             parameters.dataset_id,
-            dependencies.roots,
+            current_roots,
             baseline,
             datasets,
             findings,
@@ -300,13 +307,19 @@ def scan_storage(
     checkpoint()
     if dependencies.storage is None:
         return StorageScan(StorageStage.NOT_RUN, (), (), (), (), 0)
+    # 第二段复用第一段冻结的作业级存储根快照，既支持免重启动态生效，也防止作业中途配置变更引发不一致。
+    checker = dependencies.storage
     if (
-        navigation.registered_roots != dependencies.roots
-        or dependencies.storage.mounts.roots != dependencies.roots
+        checker.roots_provider is not None
+        or checker.mounts.roots_provider is not None
+        or checker.mounts.roots != navigation.registered_roots
     ):
-        raise DefectError()
+        snapshot_mounts = replace(
+            checker.mounts, roots=navigation.registered_roots, roots_provider=None
+        )
+        checker = replace(checker, mounts=snapshot_mounts, roots_provider=None)
     started = time.monotonic()
-    result = _storage_scan.scan(navigation, dependencies.storage, checkpoint)
+    result = _storage_scan.scan(navigation, checker, checkpoint)
     logger.info(
         "存储扫描完成",
         extra={

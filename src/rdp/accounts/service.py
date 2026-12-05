@@ -9,6 +9,7 @@
 """
 
 import sqlite3
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 
@@ -608,6 +609,7 @@ class AccountService:
         *,
         now: datetime,
         audit: AuditContext,
+        on_created: Callable[[Session, AccountView, ActorRef], None] | None = None,
     ) -> AccountView:
         """由管理员新建启用账号并强制首次改密码。
 
@@ -667,6 +669,8 @@ class AccountService:
                 session.flush()
                 result = records.view(row)
                 audit_log.finish(session, audit_event, row)
+                if on_created is not None:
+                    on_created(session, result, ActorRef(actor.account_id, actor.display_name))
         return result
 
     @protect

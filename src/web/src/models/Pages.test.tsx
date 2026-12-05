@@ -1,0 +1,312 @@
+// M2-B 模型架构准入与权重仓库前端契约测试：通过真实 Router、Query 与内存 HTTP 替身覆盖全部三页签与数据集详情嵌入卡片。
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { mountPage } from "../scheduling/pageTestSupport";
+import { createModelsFetch, memberAccount, type RecordedCall } from "./testSupport";
+
+function firstElement<T extends HTMLElement>(elements: T[]): T {
+  const first = elements[0];
+  expect(first).toBeDefined();
+  if (!first) throw new Error("未找到预期元素");
+  return first;
+}
+
+describe("模型与权重页面（/models）", () => {
+  // 契约：底部胶囊主菜单仅新增 1 个“模型与权重”入口；/models 支持 URL query tab 切换三页签。
+  it("支持三页签 URL 切换并保留底部主菜单单一入口", async () => {
+    const page = mountPage("/models", createModelsFetch());
+    try {
+      expect(await screen.findByRole("heading", { name: "模型与权重" })).toBeTruthy();
+      const nav = screen.getByRole("navigation", { name: "主菜单" });
+      expect(within(nav).getAllByRole("link", { name: /模型/ })).toHaveLength(1);
+      expect(within(nav).getByRole("link", { name: "模型与权重" }).getAttribute("href")).toBe(
+        "/models",
+      );
+
+      fireEvent.click(screen.getByRole("tab", { name: "数据准入矩阵" }));
+      await waitFor(() => {
+        expect(page.router.state.location.search).toMatchObject({ tab: "admission" });
+      });
+      expect(await screen.findByText("libero_10")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("tab", { name: "权重仓库" }));
+      await waitFor(() => {
+        expect(page.router.state.location.search).toMatchObject({ tab: "weights" });
+      });
+      expect(await screen.findByText("LingBot-VLA v2 基座权重")).toBeTruthy();
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：Tab 1 管理员可保存全局默认权重根（仅列 model_weights/mixed 且可写根）、发起补建目录、模板新建、编辑与停用恢复。
+  it("Tab 1 管理员完成全局默认配置、补建目录、模板新建架构与编辑提示验证", async () => {
+    const calls: RecordedCall[] = [];
+    const page = mountPage("/models?tab=architectures", createModelsFetch({ calls }));
+    try {
+      expect(await screen.findByText("lingbot_vla_v2")).toBeTruthy();
+
+      // 验证默认权重存储根下拉过滤掉了 dataset 根与只读权重根。
+      fireEvent.mouseDown(screen.getByRole("combobox", { name: "默认权重存储根" }));
+      expect(await screen.findByRole("option", { name: /nas_weights/ })).toBeTruthy();
+      expect(screen.getByRole("option", { name: /nas_mixed/ })).toBeTruthy();
+      expect(screen.queryByRole("option", { name: /dataset1/ })).toBeNull();
+      expect(screen.queryByRole("option", { name: /nas_readonly_weights/ })).toBeNull();
+      fireEvent.click(screen.getByRole("option", { name: /nas_mixed/ }));
+      fireEvent.click(screen.getByRole("button", { name: "保存默认配置" }));
+      expect(await screen.findByText("全局默认权重存储配置已保存。")).toBeTruthy();
+      expect(calls.some((c) => c.method === "PUT" && c.pathname === "/api/models/settings")).toBe(
+        true,
+      );
+
+      // 点击「补建目录」提交 /ensure-dir。
+      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "补建目录" })));
+      expect(await screen.findByText(/物理目录补建作业（#501）/)).toBeTruthy();
+
+      // 管理员新建架构：验证模板带入、增删 L3 人工清单项并提交 POST。
+      fireEvent.click(screen.getByRole("button", { name: "新建架构" }));
+      const modal = await screen.findByRole("dialog", { name: "新建模型架构" });
+      expect(within(modal).getByDisplayValue("lingbot_vla_v2")).toBeTruthy();
+      fireEvent.click(within(modal).getByRole("button", { name: "新增清单项" }));
+      expect(within(modal).getByDisplayValue("custom_check_3")).toBeTruthy();
+      fireEvent.change(within(modal).getByLabelText("稳定标识 slug"), {
+        target: { value: "custom_vla_v3" },
+      });
+      fireEvent.change(within(modal).getByLabelText("架构显示名称"), {
+        target: { value: "Custom VLA v3" },
+      });
+      fireEvent.click(within(modal).getByRole("button", { name: "创建架构" }));
+      expect(await screen.findByText(/已创建模型架构「Custom VLA v3」/)).toBeTruthy();
+      expect(
+        calls.some((c) => c.method === "POST" && c.pathname === "/api/models/architectures"),
+      ).toBe(true);
+
+      // 管理员编辑架构：明确提示不移动物理目录、修改规则递增 spec_version，且 slug 禁用。
+      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "编辑" })));
+      const editDialog = await screen.findByRole("dialog", { name: /编辑模型架构/ });
+      expect(within(editDialog).getByText(/不会重命名或移动磁盘物理目录/)).toBeTruthy();
+      expect(within(editDialog).getByText(/自动递增规则版本号 spec_version/)).toBeTruthy();
+      expect(within(editDialog).getByLabelText<HTMLInputElement>("稳定标识 slug").disabled).toBe(
+        true,
+      );
+      fireEvent.click(within(editDialog).getByRole("button", { name: "保存修改" }));
+      expect(await screen.findByText(/已更新模型架构/)).toBeTruthy();
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：普通成员在 Tab 1 只读查看默认权重配置、隐藏管理员按钮，仅对有写权的架构可见“补建目录”。
+  it("Tab 1 普通成员隐藏管理员按钮且按存储根写权控制补建目录按钮", async () => {
+    const page = mountPage(
+      "/models?tab=architectures",
+      createModelsFetch({ account: memberAccount }),
+    );
+    try {
+      expect(await screen.findByText("LingBot-VLA v2")).toBeTruthy();
+      expect(screen.getByText("全局默认模型权重存储配置")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "保存默认配置" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "新建架构" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "编辑" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "停用" })).toBeNull();
+      // 成员对 nas_weights 有 read_write，对 nas_mixed 仅 read，因此只有 1 个补建目录按钮。
+      expect(screen.getAllByRole("button", { name: "补建目录" })).toHaveLength(1);
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：Tab 2 准入矩阵支持仅看过期筛选、勾选批量快速/深度检查、一键重检过期、导出 ACL 清单及审核抽屉完整 L1/L2/L3 与保存。
+  it("Tab 2 准入矩阵筛选、批量/过期重检、导出清单与审核抽屉 L3 证据及保存", async () => {
+    const calls: RecordedCall[] = [];
+    const createUrlSpy = vi.fn(() => "blob:mock-manifest");
+    const revokeUrlSpy = vi.fn();
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, { createObjectURL: createUrlSpy, revokeObjectURL: revokeUrlSpy }),
+    );
+
+    const page = mountPage("/models?tab=admission", createModelsFetch({ calls }));
+    try {
+      expect(await screen.findByText("libero_10")).toBeTruthy();
+      expect(screen.getByText("kitchen_stale")).toBeTruthy();
+      expect(screen.getByText("数据与规则均变更")).toBeTruthy();
+      expect(screen.getByText("3/4")).toBeTruthy();
+
+      // 勾选第一行发起深度全检。
+      const tableBody = document.querySelector("tbody");
+      expect(tableBody).not.toBeNull();
+      const firstRowBox = firstElement(within(tableBody as HTMLElement).getAllByRole("checkbox"));
+      fireEvent.click(firstRowBox);
+      fireEvent.click(screen.getByRole("button", { name: "深度全检" }));
+      expect(await screen.findByText(/已提交「批量深度全检」作业/)).toBeTruthy();
+      const deepCall = calls.find(
+        (c) => c.method === "POST" && c.pathname === "/api/models/architectures/1/checks",
+      );
+      expect(deepCall?.body).toEqual({ dataset_ids: ["dataset-14"], deep: true });
+
+      // 一键重检过期数据集仅提交 kitchen_stale (dataset-20)。
+      fireEvent.click(screen.getByRole("button", { name: /一键重检过期数据集/ }));
+      await waitFor(() => {
+        const staleCall = calls.filter(
+          (c) => c.method === "POST" && c.pathname === "/api/models/architectures/1/checks",
+        )[1];
+        expect(staleCall?.body).toEqual({ dataset_ids: ["dataset-20"], deep: false });
+      });
+
+      // 导出通过子集清单并校验 ACL 权限过滤提示。
+      const anchorClickSpy = vi
+        .spyOn(HTMLAnchorElement.prototype, "click")
+        .mockImplementation(() => undefined);
+      fireEvent.click(screen.getByRole("button", { name: "导出通过子集清单" }));
+      expect(
+        await screen.findByText(/已按当前账号存储根权限过滤并附带 data_signature/),
+      ).toBeTruthy();
+      expect(createUrlSpy).toHaveBeenCalledTimes(1);
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      anchorClickSpy.mockRestore();
+
+      // 打开审核抽屉：验证左栏 L1/L2 与离线跳过，右栏 L3 证据、原文件直达链接与人工审核保存。
+      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "审核抽屉" })));
+      expect(await screen.findByText("LeRobot 版本允许")).toBeTruthy();
+      expect(screen.getByText("相机路数告警")).toBeTruthy();
+      expect(screen.getByText(/left_joint_0, gripper/)).toBeTruthy();
+      expect(screen.getByText("observation.images.top")).toBeTruthy();
+      expect(screen.getByText("640×480")).toBeTruthy();
+      expect(screen.getByText("0 B 帧")).toBeTruthy();
+      expect(screen.getByText("pick up the red block")).toBeTruthy();
+      expect(
+        screen.getByRole("link", { name: "前往数据集详情 / 原文件查看器" }).getAttribute("href"),
+      ).toContain("/datasets");
+
+      // 展开第二个离线跳过子集，确认展示离线跳过提示而非失败。
+      fireEvent.click(screen.getByText("/mnt/offline_nas/libero_10_sub2"));
+      expect(await screen.findByText("存储根离线已跳过（未计为不通过）")).toBeTruthy();
+
+      // 填写备注并保存人工审核。
+      fireEvent.change(screen.getByLabelText("审核总备注"), {
+        target: { value: "视角与夹爪语义核验通过，可进管线" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "保存人工审核" }));
+      expect(await screen.findByText("人工复核清单与准入结论已保存。")).toBeTruthy();
+      expect(
+        calls.some(
+          (c) =>
+            c.method === "PUT" &&
+            c.pathname === "/api/models/architectures/1/checks/dataset-14/review",
+        ),
+      ).toBe(true);
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：Tab 3 权重仓库严格遵守精简表单契约（无 weight_format/source_note/物理删盘），支持扫描 transferring 防呆与手动占位复制路径。
+  it("Tab 3 权重仓库验证扫描 transferring 防呆、手动占位路径复制及无删盘/多余字段契约", async () => {
+    const calls: RecordedCall[] = [];
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const page = mountPage("/models?tab=weights", createModelsFetch({ calls }));
+    try {
+      expect(await screen.findByText("LingBot-VLA v2 基座权重")).toBeTruthy();
+      expect(screen.getAllByText("5.00 GB").length).toBeGreaterThan(0);
+
+      // 严禁出现物理删除文件按钮。
+      expect(screen.queryByRole("button", { name: /删除/ })).toBeNull();
+
+      // 关联数据集标签可跳转 /datasets。
+      const datasetLink = screen.getByRole("link", { name: "dataset-14" });
+      expect(datasetLink.getAttribute("href")).toContain("/datasets");
+
+      // 打开「扫描新权重并入账」：验证 transferring 候选被防呆禁用，干净候选可一键预填登记。
+      fireEvent.click(screen.getByRole("button", { name: "扫描新权重并入账" }));
+      const scanDialog = await screen.findByRole("dialog", { name: /扫描新权重并入账/ });
+      expect(await within(scanDialog).findByText("ckpt_syncing_now")).toBeTruthy();
+      expect(within(scanDialog).getByText("检测到文件可能仍在传输中（防呆保护）")).toBeTruthy();
+      expect(
+        within(scanDialog).getByRole<HTMLButtonElement>("button", { name: "传输中暂禁入账" })
+          .disabled,
+      ).toBe(true);
+
+      // 点击干净候选「一键预填登记」，弹出预填好的精简权重表单。
+      fireEvent.click(within(scanDialog).getByRole("button", { name: "一键预填登记" }));
+      const formDialog = await screen.findByRole("dialog", { name: "手动登记 / 占位模型权重" });
+      expect(within(formDialog).getByLabelText<HTMLInputElement>("一级权重目录名").value).toBe(
+        "ckpt_posttrain_clean",
+      );
+      expect(within(formDialog).getByLabelText<HTMLInputElement>("权重名称").value).toBe(
+        "ckpt_posttrain_clean",
+      );
+      // 严禁出现 weight_format 或 source_note 字段。
+      expect(
+        within(formDialog).queryByText(/weight_format|权重格式|source_note|来源备注/i),
+      ).toBeNull();
+
+      fireEvent.change(within(formDialog).getByLabelText("权重名称"), {
+        target: { value: "LingBot 微调实验 01" },
+      });
+      fireEvent.click(within(formDialog).getByRole("button", { name: "提交登记 / 占位" }));
+
+      // 提交后突出展示完整落盘路径并提供一键复制按钮。
+      expect(
+        await within(formDialog).findByText(
+          "/mnt/nas_weights/models/lingbot_vla_v2/weights/ckpt_posttrain_clean",
+        ),
+      ).toBeTruthy();
+      fireEvent.click(within(formDialog).getByRole("button", { name: "一键复制路径" }));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(
+          "/mnt/nas_weights/models/lingbot_vla_v2/weights/ckpt_posttrain_clean",
+        );
+      });
+      fireEvent.click(within(formDialog).getByRole("button", { name: /完\s*成/ }));
+
+      // 编辑已有权重元信息并归档（不删盘）。
+      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "编辑" })));
+      const editWeightDialog = await screen.findByRole("dialog", { name: /编辑权重/ });
+      expect(
+        within(editWeightDialog).queryByText(/weight_format|权重格式|source_note|来源备注/i),
+      ).toBeNull();
+      fireEvent.change(within(editWeightDialog).getByLabelText("权重说明"), {
+        target: { value: "已核验基座权重" },
+      });
+      fireEvent.click(within(editWeightDialog).getByRole("button", { name: "保存权重信息" }));
+      expect(await screen.findByText(/已更新权重/)).toBeTruthy();
+      expect(
+        calls.some((c) => c.method === "PATCH" && c.pathname === "/api/models/weights/101"),
+      ).toBe(true);
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：数据集详情页嵌入「模型架构准入与关联权重」卡片，展示准入状态、支持快速检查与打开审核抽屉及权重反查跳转。
+  it("数据集详情页嵌入 DatasetModelsCard 并支持快速检查、审核抽屉与权重反查跳转", async () => {
+    const calls: RecordedCall[] = [];
+    const page = mountPage(
+      "/datasets?selected=%E6%8C%89%E4%BB%BB%E5%8A%A1/libero_10",
+      createModelsFetch({ calls }),
+    );
+    try {
+      const region = await screen.findByRole("region", { name: "模型架构准入与关联权重" });
+      expect(within(region).getAllByText("LingBot-VLA v2").length).toBeGreaterThan(0);
+      expect(within(region).getByText("部分通过")).toBeTruthy();
+      const weightLink = within(region).getByRole("link", { name: "LingBot-VLA v2 基座权重" });
+      expect(weightLink.getAttribute("href")).toContain("/models?tab=weights");
+
+      fireEvent.click(within(region).getByRole("button", { name: "快速检查" }));
+      expect(
+        await within(region).findByText(/已提交「LingBot-VLA v2」快速准入检查作业/),
+      ).toBeTruthy();
+
+      fireEvent.click(within(region).getByRole("button", { name: "审核抽屉" }));
+      expect(await screen.findByText("LeRobot 版本允许")).toBeTruthy();
+    } finally {
+      page.close();
+    }
+  });
+});

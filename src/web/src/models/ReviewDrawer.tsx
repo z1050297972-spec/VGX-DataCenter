@@ -1,0 +1,806 @@
+// 数据集模型准入审核抽屉（左栏：逐子集 L1/L2 诊断与离线跳过提示；右栏：L3 证据卡片 + 人工清单 + 放行结论保存）。
+import { useState, type ReactElement } from "react";
+import { Link } from "@tanstack/react-router";
+import {
+  Alert,
+  Button,
+  Card,
+  Checkbox,
+  Collapse,
+  Drawer,
+  Empty,
+  Flex,
+  Input,
+  Select,
+  Space,
+  Spin,
+  Table,
+  Tag,
+  Typography,
+} from "antd";
+import type { ColumnsType } from "antd/es/table";
+import {
+  MANUAL_CHECK_STATUS_LABELS,
+  PIPELINE_DECISION_LABELS,
+  type CheckSpec,
+  type DatasetArchCheck,
+  type ManualCheckStatus,
+  type ManualChecklistAnswer,
+  type ManualChecklistItemDef,
+  type PipelineDecision,
+} from "../api/models";
+import { toFailureView } from "../api/problems";
+import { DiagnosticCard } from "../DiagnosticCard";
+import { formatDateTime } from "../time";
+import {
+  parseAutoReport,
+  parseManualChecklist,
+  type ParsedCheckItem,
+  type ParsedDimRange,
+  type ParsedEvidence,
+  type ParsedSubsetReport,
+  type ParsedVideoKey,
+} from "./reportParser";
+import {
+  useDatasetArchCheck,
+  useModelArchitecture,
+  useSaveDatasetArchReview,
+  useSubmitDatasetArchChecks,
+} from "./queries";
+import { AutoVerdictTag, FreshnessTag, PipelineDecisionTag } from "./badges";
+
+const DECISION_OPTIONS = (Object.keys(PIPELINE_DECISION_LABELS) as PipelineDecision[]).map(
+  (value) => ({
+    value,
+    label: PIPELINE_DECISION_LABELS[value],
+  }),
+);
+
+const CHECK_STATUS_OPTIONS = (Object.keys(MANUAL_CHECK_STATUS_LABELS) as ManualCheckStatus[]).map(
+  (value) => ({
+    value,
+    label: MANUAL_CHECK_STATUS_LABELS[value],
+  }),
+);
+
+export interface ReviewDrawerProps {
+  readonly open: boolean;
+  readonly archId: number | null;
+  readonly datasetId: string | null;
+  /** 可选传入当前架构 CheckSpec；若省略则由抽屉按 archId 自动加载以展示完整 L3 清单。 */
+  readonly checkSpec?: CheckSpec;
+  /** 从数据集详情页打开时可传入规范入口路径以精确定位。 */
+  readonly entryPath?: string;
+  /** 从数据集详情页打开时可直接触发页内原文件查看器。 */
+  readonly onOpenFileViewer?: () => void;
+  readonly onClose: () => void;
+}
+
+/** 准入审核抽屉，供「数据准入矩阵」与「数据集详情页」共同复用。 */
+export function ReviewDrawer({
+  open,
+  archId,
+  datasetId,
+  checkSpec,
+  entryPath,
+  onOpenFileViewer,
+  onClose,
+}: ReviewDrawerProps): ReactElement {
+  const checkQuery = useDatasetArchCheck(archId, datasetId, open);
+  const archQuery = useModelArchitecture(archId, open && !checkSpec);
+  const effectiveSpec = checkSpec ?? archQuery.data?.check_spec;
+
+  const title = checkQuery.data
+    ? `准入审核：${checkQuery.data.dataset_name ?? checkQuery.data.dataset_id} · ${checkQuery.data.arch_name}`
+    : "数据集准入审核";
+
+  return (
+    <Drawer open={open} title={title} size={1120} destroyOnHidden onClose={onClose}>
+      {checkQuery.isPending && (
+        <Flex justify="center" align="center">
+          <Spin description="正在加载准入检测报告与人工复核状态…" />
+        </Flex>
+      )}
+      {checkQuery.error && <DiagnosticCard failure={toFailureView(checkQuery.error)} />}
+      {checkQuery.data && (
+        <ReviewDrawerContent
+          key={`${String(checkQuery.data.arch_id)}-${checkQuery.data.dataset_id}-${checkQuery.data.reviewed_at ?? "none"}-${checkQuery.data.checked_at ?? "none"}`}
+          check={checkQuery.data}
+          checklistDefs={effectiveSpec?.manual_checklist ?? []}
+          entryPath={entryPath}
+          onOpenFileViewer={onOpenFileViewer}
+          onClose={onClose}
+        />
+      )}
+    </Drawer>
+  );
+}
+
+interface ReviewDrawerContentProps {
+  readonly check: DatasetArchCheck;
+  readonly checklistDefs: readonly ManualChecklistItemDef[];
+  readonly entryPath?: string;
+  readonly onOpenFileViewer?: () => void;
+  readonly onClose: () => void;
+}
+
+function buildInitialAnswers(
+  defs: readonly ManualChecklistItemDef[],
+  saved: readonly ManualChecklistAnswer[],
+): Record<string, ManualChecklistAnswer> {
+  const byKey: Record<string, ManualChecklistAnswer> = {};
+  for (const def of defs) {
+    byKey[def.key] = { key: def.key, status: "pending", note: "" };
+  }
+  for (const item of saved) {
+    byKey[item.key] = { ...item };
+  }
+  return byKey;
+}
+
+function ReviewDrawerContent({
+  check,
+  checklistDefs,
+  entryPath,
+  onOpenFileViewer,
+  onClose,
+}: ReviewDrawerContentProps): ReactElement {
+  const report = parseAutoReport(check.auto_report);
+  const savedAnswers = parseManualChecklist(check.manual_checklist);
+
+  const [answers, setAnswers] = useState<Record<string, ManualChecklistAnswer>>(() =>
+    buildInitialAnswers(checklistDefs, savedAnswers),
+  );
+  const [decision, setDecision] = useState<PipelineDecision>(check.pipeline_decision);
+  const [decisionNote, setDecisionNote] = useState<string>(check.decision_note ?? "");
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const saveReview = useSaveDatasetArchReview();
+  const submitCheck = useSubmitDatasetArchChecks();
+
+  const subsetsWithEvidence = (report?.subsets ?? []).filter((item) => item.evidence !== null);
+  const [selectedEvidenceIdx, setSelectedEvidenceIdx] = useState<number>(0);
+  const activeEvidenceSubset =
+    subsetsWithEvidence[selectedEvidenceIdx] ?? subsetsWithEvidence[0] ?? null;
+
+  // 合并架构定义项与历史已作答的自定义项，防止规则升级后丢失既有审核痕迹。
+  const extraKeys = Object.keys(answers).filter(
+    (key) => !checklistDefs.some((def) => def.key === key),
+  );
+  const displayChecklist: ManualChecklistItemDef[] = [
+    ...checklistDefs,
+    ...extraKeys.map((key) => ({
+      key,
+      title: `${key}（历史规则项）`,
+      description: "",
+      required: false,
+    })),
+  ];
+
+  function updateAnswer(key: string, partial: Partial<ManualChecklistAnswer>): void {
+    setAnswers((prev) => {
+      const current = prev[key] ?? { key, status: "pending" as const, note: "" };
+      return { ...prev, [key]: { ...current, ...partial } };
+    });
+  }
+
+  function handleSaveReview(): void {
+    setNotice(null);
+    const ordered: ManualChecklistAnswer[] = displayChecklist.map((item) => {
+      const ans = answers[item.key];
+      return {
+        key: item.key,
+        status: ans?.status ?? "pending",
+        note: ans?.note ?? "",
+      };
+    });
+    saveReview.mutate(
+      {
+        archId: check.arch_id,
+        datasetId: check.dataset_id,
+        payload: {
+          manual_checklist: ordered,
+          pipeline_decision: decision,
+          decision_note: decisionNote.trim() || null,
+        },
+      },
+      {
+        onSuccess: () => {
+          setNotice("人工复核清单与准入结论已保存。");
+        },
+      },
+    );
+  }
+
+  function handleRunCheck(deep: boolean): void {
+    setNotice(null);
+    submitCheck.mutate(
+      {
+        archId: check.arch_id,
+        payload: { dataset_ids: [check.dataset_id], deep },
+      },
+      {
+        onSuccess: (job) => {
+          setNotice(
+            `已提交${deep ? "深度全检" : "快速抽样检查"}作业（#${job.job_id}），完成后可刷新查看最新结果。`,
+          );
+        },
+      },
+    );
+  }
+
+  const actionError = saveReview.error ?? submitCheck.error;
+
+  return (
+    <div className="models-stack">
+      <ReviewHeaderCard
+        check={check}
+        entryPath={entryPath}
+        submitting={submitCheck.isPending}
+        onOpenFileViewer={onOpenFileViewer}
+        onClose={onClose}
+        onRunCheck={handleRunCheck}
+      />
+
+      {notice && <Alert type="success" showIcon title={notice} />}
+      {actionError && <DiagnosticCard failure={toFailureView(actionError)} />}
+
+      <div className="models-review-grid">
+        <div className="models-review-column">
+          <Card size="small" title="逐子集自动检测明细（L1 硬门槛 / L2 软探测）">
+            <SubsetDiagnosticsPanel
+              subsets={report?.subsets ?? []}
+              reportError={report?.error ?? null}
+            />
+          </Card>
+        </div>
+
+        <div className="models-review-column">
+          <Card
+            size="small"
+            title="L3 证据摘要包"
+            extra={
+              subsetsWithEvidence.length > 1 ? (
+                <Select<number>
+                  size="small"
+                  aria-label="切换 L3 证据子集"
+                  value={Math.min(selectedEvidenceIdx, subsetsWithEvidence.length - 1)}
+                  options={subsetsWithEvidence.map((sub, idx) => ({
+                    value: idx,
+                    label: sub.subsetPath || `子集 ${String(idx + 1)}`,
+                  }))}
+                  onChange={setSelectedEvidenceIdx}
+                />
+              ) : null
+            }
+          >
+            {activeEvidenceSubset?.evidence ? (
+              <EvidenceCard evidence={activeEvidenceSubset.evidence} />
+            ) : (
+              <Empty description="暂无 L3 证据数据，请先执行一次准入检测。" />
+            )}
+          </Card>
+
+          <ManualChecklistCard
+            displayChecklist={displayChecklist}
+            answers={answers}
+            decision={decision}
+            decisionNote={decisionNote}
+            saving={saveReview.isPending}
+            onUpdateAnswer={updateAnswer}
+            onDecisionChange={setDecision}
+            onNoteChange={setDecisionNote}
+            onSave={handleSaveReview}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ReviewHeaderCard({
+  check,
+  entryPath,
+  submitting,
+  onOpenFileViewer,
+  onClose,
+  onRunCheck,
+}: {
+  readonly check: DatasetArchCheck;
+  readonly entryPath?: string;
+  readonly submitting: boolean;
+  readonly onOpenFileViewer?: () => void;
+  readonly onClose: () => void;
+  readonly onRunCheck: (deep: boolean) => void;
+}): ReactElement {
+  return (
+    <Card size="small">
+      <Flex justify="space-between" align="center" gap="middle" wrap>
+        <Space wrap size="small">
+          <Typography.Text strong>{check.dataset_name ?? check.dataset_id}</Typography.Text>
+          <Tag className="models-mono">{check.dataset_id}</Tag>
+          <Tag className="models-mono">
+            {check.arch_slug} · v{String(check.current_spec_version)}
+          </Tag>
+          <AutoVerdictTag verdict={check.auto_verdict} />
+          <FreshnessTag freshness={check.freshness} />
+          <PipelineDecisionTag decision={check.pipeline_decision} />
+        </Space>
+        <Space wrap size="small">
+          <Link
+            to="/datasets"
+            search={
+              entryPath ? { selected: entryPath, tree_view: "task" } : { q: check.dataset_id }
+            }
+            onClick={onClose}
+          >
+            前往数据集详情 / 原文件查看器
+          </Link>
+          {onOpenFileViewer && (
+            <Button
+              size="small"
+              onClick={() => {
+                onClose();
+                onOpenFileViewer();
+              }}
+            >
+              打开原文件查看器
+            </Button>
+          )}
+          <Button
+            size="small"
+            loading={submitting}
+            onClick={() => {
+              onRunCheck(false);
+            }}
+          >
+            快速抽样检查
+          </Button>
+          <Button
+            size="small"
+            loading={submitting}
+            onClick={() => {
+              onRunCheck(true);
+            }}
+          >
+            深度全检
+          </Button>
+        </Space>
+      </Flex>
+      <div className="models-sub-caption">
+        子集统计：共 {String(check.subset_total)} 个（通过 {String(check.subset_passed)} · 告警{" "}
+        {String(check.subset_warned)} · 不通过 {String(check.subset_failed)} · 离线跳过{" "}
+        {String(check.subset_skipped_offline)}）
+        {check.checked_at
+          ? ` · 检测时间：${formatDateTime(check.checked_at)}`
+          : " · 尚未执行自动检测"}
+        {check.reviewed_by_name && check.reviewed_at
+          ? ` · 最近审核：${check.reviewed_by_name}（${formatDateTime(check.reviewed_at)}）`
+          : ""}
+      </div>
+    </Card>
+  );
+}
+
+function ManualChecklistCard({
+  displayChecklist,
+  answers,
+  decision,
+  decisionNote,
+  saving,
+  onUpdateAnswer,
+  onDecisionChange,
+  onNoteChange,
+  onSave,
+}: {
+  readonly displayChecklist: readonly ManualChecklistItemDef[];
+  readonly answers: Readonly<Record<string, ManualChecklistAnswer>>;
+  readonly decision: PipelineDecision;
+  readonly decisionNote: string;
+  readonly saving: boolean;
+  readonly onUpdateAnswer: (key: string, partial: Partial<ManualChecklistAnswer>) => void;
+  readonly onDecisionChange: (value: PipelineDecision) => void;
+  readonly onNoteChange: (value: string) => void;
+  readonly onSave: () => void;
+}): ReactElement {
+  return (
+    <Card size="small" title="L3 人工复核清单与放行结论">
+      <div className="models-stack">
+        {displayChecklist.length === 0 ? (
+          <Typography.Text type="secondary">
+            当前架构未配置 L3 人工清单项，可直接给出放行结论。
+          </Typography.Text>
+        ) : (
+          displayChecklist.map((item) => {
+            const ans = answers[item.key] ?? {
+              key: item.key,
+              status: "pending" as const,
+              note: "",
+            };
+            return (
+              <div key={item.key} className="models-checklist-item">
+                <Flex justify="space-between" align="center" gap="small" wrap>
+                  <Checkbox
+                    checked={ans.status === "pass"}
+                    onChange={(event) => {
+                      onUpdateAnswer(item.key, {
+                        status: event.target.checked ? "pass" : "pending",
+                      });
+                    }}
+                  >
+                    <Typography.Text strong>{item.title}</Typography.Text>
+                    {item.required && <Tag color="orange">必核</Tag>}
+                  </Checkbox>
+                  <Select<ManualCheckStatus>
+                    size="small"
+                    aria-label={`${item.title} 复核状态`}
+                    value={ans.status}
+                    options={CHECK_STATUS_OPTIONS}
+                    onChange={(next) => {
+                      onUpdateAnswer(item.key, { status: next });
+                    }}
+                  />
+                </Flex>
+                {item.description && <div className="models-sub-caption">{item.description}</div>}
+                <Input
+                  size="small"
+                  aria-label={`${item.title} 备注`}
+                  placeholder="填写逐项核对备注（可选）"
+                  value={ans.note}
+                  maxLength={1000}
+                  onChange={(event) => {
+                    onUpdateAnswer(item.key, { note: event.target.value });
+                  }}
+                />
+              </div>
+            );
+          })
+        )}
+
+        <div className="models-field">
+          <label htmlFor="review-pipeline-decision" className="models-field-label">
+            人工准入放行结论
+          </label>
+          <Select<PipelineDecision>
+            id="review-pipeline-decision"
+            aria-label="人工准入放行结论"
+            value={decision}
+            options={DECISION_OPTIONS}
+            onChange={onDecisionChange}
+          />
+        </div>
+
+        <div className="models-field">
+          <label htmlFor="review-decision-note" className="models-field-label">
+            审核总备注
+          </label>
+          <Input.TextArea
+            id="review-decision-note"
+            aria-label="审核总备注"
+            rows={3}
+            value={decisionNote}
+            maxLength={4000}
+            placeholder="记录需要适配的字段、维度映射说明或拒收原因…"
+            onChange={(event) => {
+              onNoteChange(event.target.value);
+            }}
+          />
+        </div>
+
+        <Flex justify="end">
+          <Button type="primary" loading={saving} onClick={onSave}>
+            保存人工审核
+          </Button>
+        </Flex>
+      </div>
+    </Card>
+  );
+}
+
+function SubsetDiagnosticsPanel({
+  subsets,
+  reportError,
+}: {
+  readonly subsets: readonly ParsedSubsetReport[];
+  readonly reportError: string | null;
+}): ReactElement {
+  if (reportError) {
+    return <Alert type="error" showIcon title="自动检测异常" description={reportError} />;
+  }
+  if (subsets.length === 0) {
+    return <Empty description="暂无子集自动检测结果，请先点击“快速抽样检查”或“深度全检”。" />;
+  }
+  const items = subsets.map((subset, idx) => ({
+    key: String(idx),
+    label: (
+      <Flex justify="space-between" align="center" gap="small" wrap>
+        <span className="models-mono">{subset.subsetPath || `子集 ${String(idx + 1)}`}</span>
+        <Space size="small" wrap>
+          {subset.storageRootName && <Tag>{subset.storageRootName}</Tag>}
+          <SubsetVerdictBadge verdict={subset.verdict} />
+        </Space>
+      </Flex>
+    ),
+    children: <SubsetDetailBody subset={subset} />,
+  }));
+  return <Collapse defaultActiveKey={["0"]} items={items} />;
+}
+
+function SubsetVerdictBadge({
+  verdict,
+}: {
+  readonly verdict: ParsedSubsetReport["verdict"];
+}): ReactElement {
+  if (verdict === "pass") return <Tag color="success">通过</Tag>;
+  if (verdict === "warn") return <Tag color="warning">告警</Tag>;
+  if (verdict === "fail") return <Tag color="error">不通过</Tag>;
+  if (verdict === "skipped_offline") return <Tag color="orange">离线跳过</Tag>;
+  return <Tag color="error">异常</Tag>;
+}
+
+function SubsetDetailBody({ subset }: { readonly subset: ParsedSubsetReport }): ReactElement {
+  return (
+    <div className="models-stack">
+      {subset.verdict === "skipped_offline" && (
+        <Alert
+          type="warning"
+          showIcon
+          title="存储根离线已跳过（未计为不通过）"
+          description={
+            subset.offlineDetail ??
+            subset.offlineReason ??
+            "目标存储根当前离线，请恢复挂载后重新检查。"
+          }
+        />
+      )}
+      {subset.error && (
+        <Alert type="error" showIcon title="子集读取异常" description={subset.error} />
+      )}
+      {subset.shallow && (
+        <Space wrap size="small">
+          {subset.shallow.codebaseVersion && <Tag>版本：{subset.shallow.codebaseVersion}</Tag>}
+          {subset.shallow.robotType && <Tag>机型：{subset.shallow.robotType}</Tag>}
+          {subset.shallow.fps !== null && <Tag>FPS：{String(subset.shallow.fps)}</Tag>}
+          {subset.shallow.totalEpisodes !== null && (
+            <Tag>集数：{String(subset.shallow.totalEpisodes)}</Tag>
+          )}
+          {subset.shallow.totalFrames !== null && (
+            <Tag>总帧数：{String(subset.shallow.totalFrames)}</Tag>
+          )}
+        </Space>
+      )}
+      <CheckListBlock title="L1 硬门槛明细" items={subset.l1Checks} />
+      <CheckListBlock title="L2 软探测明细" items={subset.l2Checks} />
+    </div>
+  );
+}
+
+function CheckListBlock({
+  title,
+  items,
+}: {
+  readonly title: string;
+  readonly items: readonly ParsedCheckItem[];
+}): ReactElement {
+  if (items.length === 0) return <></>;
+  return (
+    <div className="models-stack">
+      <Typography.Text strong>{title}</Typography.Text>
+      {items.map((item, idx) => {
+        const cls =
+          item.status === "pass"
+            ? "models-check-row models-check-pass"
+            : item.status === "warn"
+              ? "models-check-row models-check-warn"
+              : item.status === "fail"
+                ? "models-check-row models-check-fail"
+                : "models-check-row";
+        return (
+          <div key={`${item.code}-${String(idx)}`} className={cls}>
+            <Flex justify="space-between" align="center" gap="small" wrap>
+              <Typography.Text strong>{item.title}</Typography.Text>
+              <Space size="small">
+                {item.code && <span className="models-mono">{item.code}</span>}
+                <Tag
+                  color={
+                    item.status === "pass"
+                      ? "success"
+                      : item.status === "warn"
+                        ? "warning"
+                        : item.status === "fail"
+                          ? "error"
+                          : "default"
+                  }
+                >
+                  {item.status === "pass"
+                    ? "通过"
+                    : item.status === "warn"
+                      ? "告警"
+                      : item.status === "fail"
+                        ? "不通过"
+                        : "跳过"}
+                </Tag>
+              </Space>
+            </Flex>
+            {item.detail && <div className="models-sub-caption">{item.detail}</div>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function formatFloat(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(3);
+}
+
+function dimColumns(): ColumnsType<ParsedDimRange> {
+  return [
+    {
+      title: "维",
+      dataIndex: "index",
+      width: 52,
+      render: (idx: number) => <span className="models-mono">{String(idx)}</span>,
+    },
+    {
+      title: "维度名称",
+      dataIndex: "name",
+      render: (name: string | null) => <span className="models-mono">{name ?? "未命名"}</span>,
+    },
+    {
+      title: "min",
+      dataIndex: "minValue",
+      render: (v: number) => <span className="models-mono">{formatFloat(v)}</span>,
+    },
+    {
+      title: "p50",
+      dataIndex: "p50Value",
+      render: (v: number) => <span className="models-mono">{formatFloat(v)}</span>,
+    },
+    {
+      title: "max",
+      dataIndex: "maxValue",
+      render: (v: number) => <span className="models-mono">{formatFloat(v)}</span>,
+    },
+    {
+      title: "std",
+      dataIndex: "stdValue",
+      render: (v: number) => <span className="models-mono">{formatFloat(v)}</span>,
+    },
+  ];
+}
+
+function videoColumns(): ColumnsType<ParsedVideoKey> {
+  return [
+    {
+      title: "相机键",
+      dataIndex: "key",
+      render: (key: string, row) => (
+        <Space size="small" wrap>
+          <span className="models-mono">{key}</span>
+          {row.isDepthMap && <Tag>深度图</Tag>}
+        </Space>
+      ),
+    },
+    {
+      title: "分辨率",
+      key: "res",
+      render: (_, row) => {
+        const w = row.probedWidth ?? row.declaredWidth;
+        const h = row.probedHeight ?? row.declaredHeight;
+        return (
+          <span className="models-mono">
+            {w !== null && h !== null ? `${String(w)}×${String(h)}` : "未知"}
+          </span>
+        );
+      },
+    },
+    {
+      title: "编码",
+      key: "codec",
+      render: (_, row) => (
+        <span className="models-mono">{row.probedCodec ?? row.declaredCodec ?? "未知"}</span>
+      ),
+    },
+    {
+      title: "画幅比",
+      key: "aspect",
+      render: (_, row) => (
+        <span className="models-mono">
+          {row.aspectRatio !== null ? row.aspectRatio.toFixed(2) : "-"}
+        </span>
+      ),
+    },
+    {
+      title: "B 帧",
+      key: "bframes",
+      render: (_, row) => {
+        if (row.hasBFrames === false) return <Tag color="success">0 B 帧</Tag>;
+        if (row.hasBFrames === true) return <Tag color="error">含 B 帧</Tag>;
+        return <Tag>未探测</Tag>;
+      },
+    },
+  ];
+}
+
+function EvidenceCard({ evidence }: { readonly evidence: ParsedEvidence }): ReactElement {
+  return (
+    <div className="models-stack">
+      <div className="models-sub-caption">
+        已抽样 {String(evidence.sampledEpisodeIndices.length)} 集 / 共{" "}
+        {String(evidence.sampledFrameCount)} 帧
+      </div>
+
+      <div>
+        <Typography.Text strong>
+          状态维度 state_names（{String(evidence.stateNames.length)}）与量程 [min, p50, max, std]
+        </Typography.Text>
+        {evidence.stateNames.length > 0 && (
+          <div className="models-sub-caption models-mono">{evidence.stateNames.join(", ")}</div>
+        )}
+        {evidence.stateDimRanges.length > 0 && (
+          <Table<ParsedDimRange>
+            size="small"
+            rowKey="index"
+            pagination={false}
+            dataSource={[...evidence.stateDimRanges]}
+            columns={dimColumns()}
+            scroll={{ x: "max-content" }}
+          />
+        )}
+      </div>
+
+      <div>
+        <Typography.Text strong>
+          动作维度 action_names（{String(evidence.actionNames.length)}）与量程 [min, p50, max, std]
+        </Typography.Text>
+        {evidence.actionNames.length > 0 && (
+          <div className="models-sub-caption models-mono">{evidence.actionNames.join(", ")}</div>
+        )}
+        {evidence.actionDimRanges.length > 0 && (
+          <Table<ParsedDimRange>
+            size="small"
+            rowKey="index"
+            pagination={false}
+            dataSource={[...evidence.actionDimRanges]}
+            columns={dimColumns()}
+            scroll={{ x: "max-content" }}
+          />
+        )}
+      </div>
+
+      <div>
+        <Typography.Text strong>
+          相机与视频流 video_keys（{String(evidence.videoKeys.length)}）
+        </Typography.Text>
+        {evidence.videoKeys.length > 0 ? (
+          <Table<ParsedVideoKey>
+            size="small"
+            rowKey="key"
+            pagination={false}
+            dataSource={[...evidence.videoKeys]}
+            columns={videoColumns()}
+            scroll={{ x: "max-content" }}
+          />
+        ) : (
+          <div className="models-sub-caption">未探测到视频流特征。</div>
+        )}
+      </div>
+
+      <div>
+        <Typography.Text strong>
+          代表性任务指令 sample_tasks（{String(evidence.sampleTasks.length)}）
+        </Typography.Text>
+        {evidence.sampleTasks.length > 0 ? (
+          <Flex wrap gap="small">
+            {evidence.sampleTasks.map((task, idx) => (
+              <Tag key={`${task}-${String(idx)}`}>{task}</Tag>
+            ))}
+          </Flex>
+        ) : (
+          <div className="models-sub-caption">未抽样到任务指令文本。</div>
+        )}
+      </div>
+    </div>
+  );
+}

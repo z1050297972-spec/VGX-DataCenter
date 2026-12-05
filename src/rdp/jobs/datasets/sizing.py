@@ -183,7 +183,9 @@ def _collect(
     """每个链接先核对挂载；离线或缺失使整个数据集保留旧统计，避免部分和冒充总和。"""
     if deps.storage is None:
         raise DefectError()
-    root_paths = tuple(root.path for root in deps.roots)
+    # 实时读取动态存储根，保证 F3 免重启新增/迁移存储根后，F1 自动提交的 dataset_sizing 能识别新根路径。
+    active_roots = deps.resolved_roots()
+    root_paths = tuple(root.path for root in active_roots)
     observed_roots = checked_roots if checked_roots is not None else {}
     values: dict[tuple[str, int], SizeValue] = {}
     for entry in dataset.entries:
@@ -191,7 +193,7 @@ def _collect(
             if link.target is None:
                 raise FileNotFoundError(f"入口{entry.path}的链接序号{link.ordinal}不存在")
             target = locate_path(deps.nav_root / entry.path / link.target, root_paths)
-            root = next((root for root in deps.roots if target.is_relative_to(root.path)), None)
+            root = next((root for root in active_roots if target.is_relative_to(root.path)), None)
             if root is None:
                 raise OSError(f"链接目标不在登记根内：{target}")
             status = observed_roots.get(root.name)

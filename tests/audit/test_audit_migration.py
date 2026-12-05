@@ -13,7 +13,7 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import CheckConstraint, Engine, event, inspect, text
+from sqlalchemy import CheckConstraint, Engine, String, event, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from rdp.accounts.models import AccountRow
@@ -65,10 +65,18 @@ def historical_audit_schema(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
             "robots",
             "collection_methods",
             "collection_purposes",
+            "storage_roots",
+            "storage_root_permissions",
+            "storage_scan_ignores",
+            "storage_root_path_migrations",
+            "model_architectures",
+            "model_settings",
+            "model_weights",
         }
         and not name.startswith("dataset")
     }
     monkeypatch.setattr(metadata, "tables", tables)
+    monkeypatch.setattr(metadata.tables["operation_logs"].c.object_kind, "type", String(16))
     # 唯一新增的历史CHECK值由0004负责；旧票仍核对0003的完整SQL，不改成最新版再冒充历史覆盖。
     for constraint in metadata.tables["operation_logs"].constraints:
         if (

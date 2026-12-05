@@ -95,10 +95,10 @@ def start_worker(
         )
 
         def recover_all() -> None:
-            """先退回未提交的导航，再处理数据移动；恢复失败时保留现场并停止启动。"""
+            """先退回未提交的导航，再按当前动态存储根恢复数据移动；恢复失败时保留现场并停止启动。"""
             recover()
             if not blocked():
-                recover_ingest_moves(runtime.paths, config.storage_roots, storage)
+                recover_ingest_moves(runtime.paths, runtime.inspector.resolved_roots(), storage)
 
         rescan_trigger = RescanTrigger(JobService(runtime.engine, runtime.registry), inputs.clock)
 
@@ -125,6 +125,7 @@ def start_worker(
             recover_navigation=recover_all,
             navigation_blocked=blocked,
             monitoring_loop=monitor.run,
+            nav_root=config.nav_root,
         )
         stop = Event()
         with signals(stop):

@@ -8,6 +8,7 @@
 from collections.abc import Callable
 from pathlib import PurePosixPath
 
+from rdp.infra.db.connection import session_scope
 from rdp.jobs.datasets.catalog import REQUIRED_DOCUMENTS
 from rdp.jobs.datasets.reading import discover_entries
 from rdp.jobs.datasets.rescan import RescanDependencies
@@ -24,6 +25,7 @@ from rdp.jobs.navwrite.models import NavOperation, NavWritePlan
 from rdp.jobs.navwrite.preview_state import capture_preview_state, verify_preview_state
 from rdp.jobs.navwrite.previews import preview_differences
 from rdp.jobs.navwrite.provenance import ActorStamp, dump_provenance, new_provenance
+from rdp.storage_access.acl import require_dataset_visible, require_path_readable
 
 
 def build_link_preview(
@@ -31,6 +33,7 @@ def build_link_preview(
     parameters: LinkPreviewParameters,
     *,
     checkpoint: Callable[[], None],
+    actor_account_id: int | None = None,
 ) -> PreviewBuild:
     """为现有数据集构造建链计划与同源预览报告。
 
@@ -79,6 +82,10 @@ def build_link_preview(
         取消检查间隔遵循作业框架预算。
         不读墙钟；执行时由 nav_write_apply 持锁复核同一份计划，不重新选择格式或重算规则。
     """
+    if actor_account_id is not None:
+        with session_scope(dependencies.engine, read_only=True) as session:
+            require_dataset_visible(session, parameters.dataset_id, account_id=actor_account_id)
+            require_path_readable(session, parameters.link.target_path, account_id=actor_account_id)
     state = capture_preview_state(
         dependencies.nav_root, (parameters.dataset_id,), None, checkpoint=checkpoint
     )
@@ -109,7 +116,13 @@ def build_link_preview(
     if reads.present(destination) and not noop:
         problem = nav_input_error("NAV_CREATE", "目的路径已存在，请改走改指向")
         raise problem
-    target = reads.target(dependencies, parameters.link, checkpoint, metadata=not noop)
+    target = reads.target(
+        dependencies,
+        parameters.link,
+        checkpoint,
+        metadata=not noop,
+        actor_account_id=actor_account_id,
+    )
     planning = plans.Planning(dependencies.nav_root, current)
     formats: tuple[str, ...] = ()
     if not noop:
@@ -145,6 +158,7 @@ def build_dataset_preview(
     set_by: ActorStamp,
     *,
     checkpoint: Callable[[], None],
+    actor_account_id: int | None = None,
 ) -> PreviewBuild:
     """构造新增数据集全套入口及可选第一条链接的预览计划。
 
@@ -191,6 +205,9 @@ def build_dataset_preview(
         变化则冲突，一行不写并要求重新预览，不把编号悄悄换成下一个。
         set_by.at 是预览记录时刻，不冒充实际写入时间；目标访问超时采用登记值。
     """
+    if actor_account_id is not None and parameters.link is not None:
+        with session_scope(dependencies.engine, read_only=True) as session:
+            require_path_readable(session, parameters.link.target_path, account_id=actor_account_id)
     location = EntryLocation(
         PurePosixPath("按任务", parameters.dataset_name),
         View.TASK,
@@ -221,7 +238,7 @@ def build_dataset_preview(
         information["collection"] = parameters.collection.model_dump(mode="json")
     selected = plans.format_locations(parameters.dataset_name, parameters.format_entries)
     target = (
-        reads.target(dependencies, parameters.link, checkpoint)
+        reads.target(dependencies, parameters.link, checkpoint, actor_account_id=actor_account_id)
         if parameters.link is not None
         else None
     )

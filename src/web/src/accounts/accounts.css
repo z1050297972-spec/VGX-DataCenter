@@ -54,3 +54,31 @@
     gap: var(--rdp-space-2);
   }
 }
+
+/* 按人配盘抽屉与新建成员初始存储根权限区。 */
+.accounts-perm-drawer,
+.accounts-initial-perms-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.accounts-perm-path {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-caption);
+  overflow-wrap: anywhere;
+}
+
+.accounts-perm-select {
+  min-width: 132px;
+}
+
+.accounts-initial-perms {
+  margin-bottom: var(--rdp-space-4);
+}
+
+.accounts-initial-perm-row {
+  padding: var(--rdp-space-2) 0;
+  border-bottom: var(--rdp-line) solid var(--rdp-border);
+}

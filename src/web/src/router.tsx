@@ -63,6 +63,8 @@ const NavigationRecoveryPage = lazyRouteComponent(
 );
 import { validateToolsSearch } from "./tools/ToolsPage";
 const ToolsPage = lazyRouteComponent(() => import("./tools/ToolsPage"), "ToolsPage");
+import { validateModelsSearch } from "./models/search";
+const ModelsPage = lazyRouteComponent(() => import("./models/Pages"), "ModelsPage");
 
 /** 路由装配输入；测试使用内存 history 与注入传输，不启动服务器。 */
 interface AppRouterOptions {
@@ -243,6 +245,12 @@ export function createAppRouter(options: AppRouterOptions) {
     validateSearch: validateToolsSearch,
     component: ToolsPage,
   });
+  const models = createRoute({
+    getParentRoute: () => root,
+    path: "/models",
+    validateSearch: validateModelsSearch,
+    component: ModelsPage,
+  });
   const instance = createRouter({
     routeTree: root.addChildren([
       index,
@@ -259,6 +267,7 @@ export function createAppRouter(options: AppRouterOptions) {
       storageRoots,
       datasets,
       tools,
+      models,
       robots,
       preview,
       vocabulary,

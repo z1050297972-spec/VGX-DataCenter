@@ -1,26 +1,58 @@
-// 页面查询生命周期（10）：只在进入页面与显式点击时检查，复用账号隔离缓存。
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+// 存储根与权限查询及变更钩子（10）：统一按账号编号隔离缓存，变更后同步刷新双向权限与目标根视图。
 import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type UseMutationResult,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import {
+  addStorageScanIgnore,
+  createStorageRoot,
+  deleteStorageRoot,
+  dismissStoragePathMigration,
+  getStorageRootImpact,
+  getStorageRootPermissions,
   getStorageRoots,
-  STORAGE_STALE_TIME_MS,
+  listHostMounts,
+  listStorageScanIgnores,
+  probeStoragePath,
+  removeStorageScanIgnore,
   STORAGE_GC_TIME_MS,
+  STORAGE_STALE_TIME_MS,
+  updateStorageRoot,
+  updateStorageRootPermissions,
+  type CreateScanIgnoreInput,
+  type CreateStorageRootInput,
+  type DeleteStorageRootResult,
+  type HostMounts,
+  type PendingPathMigration,
+  type RootPermissions,
+  type ScanIgnoreEntry,
+  type ScanIgnores,
+  type StorageProbeInput,
+  type StorageProbeResult,
+  type StorageRootImpact,
+  type StorageRootMutationResult,
   type StorageRoots,
+  type UpdateRootPermissionsInput,
+  type UpdateStorageRootInput,
 } from "../api/storage";
+import {
+  getAccountStoragePermissions,
+  updateAccountStoragePermissions,
+  type AccountStoragePermissions,
+  type UpdateAccountStoragePermissionsInput,
+} from "../api/accounts";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 
-/**
- * 为当前账号提供一次挂载检查和手动重新检查能力。
- * @returns StorageRoots 查询状态及 refetch；失败保留 error，不合成在线或空状态。
- * @throws Error 账号 Provider 缺失；传输故障通过查询结果交 DiagnosticCard。
- * @sideEffects 使用当前账号客户端，queryKey 前缀 storage-roots 并包含账号编号；换号清理、卸载取消；不改 URL。
- * @timeSemantics 进入页面必查一次，重新检查按钮触发 refetch；无轮询、重试、聚焦或重连刷新，STORAGE_STALE_TIME_MS=0、STORAGE_GC_TIME_MS=0 防止重入复用旧状态。
- */
-export function useStorageRoots(): UseQueryResult<StorageRoots> {
+/** 为当前账号提供一次挂载检查和手动重新检查能力；可选 enabled 供弹窗按需加载。 */
+export function useStorageRoots(enabled = true): UseQueryResult<StorageRoots> {
   const client = useAccountClient();
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["storage-roots", identity.data?.account_id],
-    enabled: !!identity.data && !identity.data.must_change_password,
+    enabled: enabled && !!identity.data && !identity.data.must_change_password,
     queryFn: ({ signal }) => getStorageRoots({ client, payload: undefined, signal }),
     staleTime: STORAGE_STALE_TIME_MS,
     gcTime: STORAGE_GC_TIME_MS,
@@ -28,5 +60,309 @@ export function useStorageRoots(): UseQueryResult<StorageRoots> {
     refetchInterval: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
+  });
+}
+
+/** 管理员按需查询宿主机外部 ext4/nfs 挂载点列表。 */
+export function useHostMounts(enabled: boolean): UseQueryResult<HostMounts> {
+  const client = useAccountClient();
+  const identity = useCurrentAccount();
+  return useQuery({
+    queryKey: ["storage-host-mounts", identity.data?.account_id],
+    enabled:
+      enabled && identity.data?.role === "administrator" && !identity.data.must_change_password,
+    queryFn: ({ signal }) => listHostMounts({ client, payload: undefined, signal }),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+}
+
+/** 管理员编辑或解绑存储根前实时拉取影响评估（每次打开强制拉取最新快照，防止误判活跃作业）。 */
+export function useStorageRootImpact(
+  name: string | null,
+  sessionId = 0,
+): UseQueryResult<StorageRootImpact> {
+  const client = useAccountClient();
+  const identity = useCurrentAccount();
+  return useQuery({
+    queryKey: ["storage-root-impact", identity.data?.account_id, name, sessionId],
+    enabled:
+      Boolean(name) &&
+      identity.data?.role === "administrator" &&
+      !identity.data.must_change_password,
+    queryFn: ({ signal }) =>
+      getStorageRootImpact({ client, name: name ?? "", payload: undefined, signal }),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchOnMount: "always",
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+}
+
+/** 管理员按盘视角读取指定存储根下的全体账号权限。 */
+export function useStorageRootPermissions(name: string | null): UseQueryResult<RootPermissions> {
+  const client = useAccountClient();
+  const identity = useCurrentAccount();
+  return useQuery({
+    queryKey: ["storage-root-permissions", identity.data?.account_id, name],
+    enabled:
+      Boolean(name) &&
+      identity.data?.role === "administrator" &&
+      !identity.data.must_change_password,
+    queryFn: ({ signal }) =>
+      getStorageRootPermissions({ client, name: name ?? "", payload: undefined, signal }),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+}
+
+/** 管理员读取指定存储根的动态扫描忽略项列表。 */
+export function useStorageScanIgnores(name: string | null): UseQueryResult<ScanIgnores> {
+  const client = useAccountClient();
+  const identity = useCurrentAccount();
+  return useQuery({
+    queryKey: ["storage-scan-ignores", identity.data?.account_id, name],
+    enabled:
+      Boolean(name) &&
+      identity.data?.role === "administrator" &&
+      !identity.data.must_change_password,
+    queryFn: ({ signal }) =>
+      listStorageScanIgnores({ client, name: name ?? "", payload: undefined, signal }),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+}
+
+/** 管理员按人视角读取指定账号对全部动态存储根的访问权限。 */
+export function useAccountStoragePermissions(
+  accountId: string | null,
+): UseQueryResult<AccountStoragePermissions> {
+  const client = useAccountClient();
+  const identity = useCurrentAccount();
+  return useQuery({
+    queryKey: ["account-storage-permissions", identity.data?.account_id, accountId],
+    enabled:
+      Boolean(accountId) &&
+      identity.data?.role === "administrator" &&
+      !identity.data.must_change_password,
+    queryFn: ({ signal }) =>
+      getAccountStoragePermissions({
+        client,
+        accountId: accountId ?? "",
+        payload: undefined,
+        signal,
+      }),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+}
+
+/** 管理员执行 5 项挂载路径探针。 */
+export function useProbeStoragePath(): UseMutationResult<
+  StorageProbeResult,
+  Error,
+  StorageProbeInput
+> {
+  const client = useAccountClient();
+  return useMutation({
+    mutationFn: (payload) =>
+      probeStoragePath({ client, payload, signal: new AbortController().signal }),
+  });
+}
+
+/** 管理员新增存储根并刷新存储根、宿主机挂载与双向权限缓存。 */
+export function useCreateStorageRoot(): UseMutationResult<
+  StorageRootMutationResult,
+  Error,
+  CreateStorageRootInput
+> {
+  const client = useAccountClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload) =>
+      createStorageRoot({ client, payload, signal: new AbortController().signal }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["storage-roots"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-host-mounts"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-root-permissions"] });
+      void queryClient.invalidateQueries({ queryKey: ["account-storage-permissions"] });
+    },
+  });
+}
+
+/** 管理员更新存储根配置并刷新关联缓存。 */
+export function useUpdateStorageRoot(): UseMutationResult<
+  StorageRootMutationResult,
+  Error,
+  { name: string; payload: UpdateStorageRootInput }
+> {
+  const client = useAccountClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, payload }) =>
+      updateStorageRoot({ client, name, payload, signal: new AbortController().signal }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["storage-roots"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-host-mounts"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-root-impact"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-root-permissions"] });
+      void queryClient.invalidateQueries({ queryKey: ["account-storage-permissions"] });
+    },
+  });
+}
+
+/** 管理员解绑存储根（不删磁盘文件）并刷新关联缓存。 */
+export function useDeleteStorageRoot(): UseMutationResult<
+  DeleteStorageRootResult,
+  Error,
+  { name: string; confirmName: string }
+> {
+  const client = useAccountClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, confirmName }) =>
+      deleteStorageRoot({
+        client,
+        name,
+        confirmName,
+        payload: undefined,
+        signal: new AbortController().signal,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["storage-roots"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-host-mounts"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-root-impact"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-root-permissions"] });
+      void queryClient.invalidateQueries({ queryKey: ["account-storage-permissions"] });
+    },
+  });
+}
+
+/** 管理员按盘批量保存成员权限，同步刷新存储根与账号双视角缓存。 */
+export function useUpdateStorageRootPermissions(): UseMutationResult<
+  RootPermissions,
+  Error,
+  { name: string; payload: UpdateRootPermissionsInput }
+> {
+  const client = useAccountClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, payload }) =>
+      updateStorageRootPermissions({ client, name, payload, signal: new AbortController().signal }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["storage-root-permissions"] });
+      void queryClient.invalidateQueries({ queryKey: ["account-storage-permissions"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-roots"] });
+    },
+  });
+}
+
+/** 管理员按人批量保存存储根权限，同步刷新账号与存储根双视角缓存。 */
+export function useUpdateAccountStoragePermissions(): UseMutationResult<
+  AccountStoragePermissions,
+  Error,
+  { accountId: string; payload: UpdateAccountStoragePermissionsInput }
+> {
+  const client = useAccountClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ accountId, payload }) =>
+      updateAccountStoragePermissions({
+        client,
+        accountId,
+        payload,
+        signal: new AbortController().signal,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["account-storage-permissions"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-root-permissions"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-roots"] });
+    },
+  });
+}
+
+/** 管理员新增存储根动态扫描忽略路径并刷新忽略列表与存储根计数。 */
+export function useAddStorageScanIgnore(): UseMutationResult<
+  ScanIgnoreEntry,
+  Error,
+  { name: string; payload: CreateScanIgnoreInput }
+> {
+  const client = useAccountClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, payload }) =>
+      addStorageScanIgnore({ client, name, payload, signal: new AbortController().signal }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["storage-scan-ignores"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-roots"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-root-impact"] });
+    },
+  });
+}
+
+/** 管理员删除存储根动态扫描忽略路径并刷新忽略列表与存储根计数。 */
+export function useRemoveStorageScanIgnore(): UseMutationResult<
+  void,
+  Error,
+  { name: string; ignoreId: number }
+> {
+  const client = useAccountClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, ignoreId }) =>
+      removeStorageScanIgnore({
+        client,
+        name,
+        ignoreId,
+        payload: undefined,
+        signal: new AbortController().signal,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["storage-scan-ignores"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-roots"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-root-impact"] });
+    },
+  });
+}
+
+/** 管理员关闭待处理路径迁移提醒并刷新存储根列表。 */
+export function useDismissStoragePathMigration(): UseMutationResult<
+  PendingPathMigration,
+  Error,
+  string
+> {
+  const client = useAccountClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (name) =>
+      dismissStoragePathMigration({
+        client,
+        name,
+        payload: undefined,
+        signal: new AbortController().signal,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["storage-roots"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-root-impact"] });
+    },
   });
 }

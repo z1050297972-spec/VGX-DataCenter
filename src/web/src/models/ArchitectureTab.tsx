@@ -1,0 +1,468 @@
+// Tab 1 · 架构与规则：全局默认权重存储根配置、模型架构台账、补建目录与管理员 CRUD/停用恢复。
+import { useCallback, useState, type ReactElement } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  Alert,
+  Button,
+  Card,
+  Flex,
+  Input,
+  Popconfirm,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tag,
+  Tooltip,
+  Typography,
+} from "antd";
+import type { ColumnsType } from "antd/es/table";
+import { useCurrentAccount } from "../accounts/runtime";
+import { LEROBOT_PROFILE_LABELS, type ModelArchitecture, type ModelSettings } from "../api/models";
+import { canWriteToStorageRoot, type StorageRoot } from "../api/storage";
+import { toFailureView } from "../api/problems";
+import { DiagnosticCard } from "../DiagnosticCard";
+import { formatBytes } from "../datasets/formatBytes";
+import { useStorageRoots } from "../storage/queries";
+import {
+  useEnsureModelArchitectureDir,
+  useModelArchitectures,
+  useModelSettings,
+  useModelTemplates,
+  useReactivateModelArchitecture,
+  useRetireModelArchitecture,
+  useTrackedModelJob,
+  useUpdateModelSettings,
+} from "./queries";
+import { ArchDirStatusTag, ArchStatusTag, isWritableWeightRoot } from "./badges";
+import { ArchitectureFormModal } from "./ArchitectureFormModal";
+
+interface FormModalState {
+  readonly open: boolean;
+  readonly sessionId: number;
+  readonly mode: "create" | "edit";
+  readonly arch: ModelArchitecture | null;
+}
+
+const INITIAL_MODAL: FormModalState = {
+  open: false,
+  sessionId: 0,
+  mode: "create",
+  arch: null,
+};
+
+function GlobalWeightSettingsCard({
+  isAdmin,
+  settings,
+  storageRoots,
+}: {
+  readonly isAdmin: boolean;
+  readonly settings: ModelSettings | undefined;
+  readonly storageRoots: readonly StorageRoot[];
+}): ReactElement {
+  const updateSettings = useUpdateModelSettings();
+  const eligibleRoots = storageRoots.filter(isWritableWeightRoot);
+  const settingsKey = `${settings?.default_storage_root_name ?? ""}|${settings?.default_base_rel_dir ?? ""}`;
+
+  if (!isAdmin) {
+    return (
+      <Card size="small" title="全局默认模型权重存储配置">
+        <Space wrap size="middle">
+          <Typography.Text>
+            默认权重存储根：
+            <Typography.Text strong className="models-mono">
+              {settings?.default_storage_root_name ?? "未配置"}
+            </Typography.Text>
+          </Typography.Text>
+          <Typography.Text>
+            默认基础目录：
+            <Typography.Text strong className="models-mono">
+              {settings?.default_base_rel_dir ?? "未配置"}
+            </Typography.Text>
+          </Typography.Text>
+        </Space>
+      </Card>
+    );
+  }
+
+  return (
+    <AdminWeightSettingsEditor
+      key={settingsKey}
+      settings={settings}
+      eligibleRoots={eligibleRoots}
+      updateSettings={updateSettings}
+    />
+  );
+}
+
+function AdminWeightSettingsEditor({
+  settings,
+  eligibleRoots,
+  updateSettings,
+}: {
+  readonly settings: ModelSettings | undefined;
+  readonly eligibleRoots: readonly StorageRoot[];
+  readonly updateSettings: ReturnType<typeof useUpdateModelSettings>;
+}): ReactElement {
+  const [rootName, setRootName] = useState<string | null>(
+    settings?.default_storage_root_name ?? null,
+  );
+  const [baseDir, setBaseDir] = useState<string>(settings?.default_base_rel_dir ?? "");
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  function handleSave(): void {
+    setSavedNotice(null);
+    updateSettings.mutate(
+      {
+        default_storage_root_name: rootName,
+        default_base_rel_dir: baseDir.trim() || null,
+      },
+      {
+        onSuccess: () => {
+          setSavedNotice("全局默认权重存储配置已保存。");
+        },
+      },
+    );
+  }
+
+  return (
+    <Card size="small" title="全局默认模型权重存储配置（新建架构默认继承）">
+      <div className="models-stack">
+        {updateSettings.error && <DiagnosticCard failure={toFailureView(updateSettings.error)} />}
+        {savedNotice && <Alert type="success" showIcon title={savedNotice} />}
+        <div className="models-filter-bar">
+          <div className="models-field">
+            <label htmlFor="default-weight-root" className="models-field-label">
+              默认权重存储根（仅列出可写的模型权重/混合根）
+            </label>
+            <Select<string | undefined>
+              id="default-weight-root"
+              aria-label="默认权重存储根"
+              className="models-select-wide"
+              allowClear
+              placeholder="选择默认权重存储根"
+              value={rootName ?? undefined}
+              disabled={updateSettings.isPending}
+              options={eligibleRoots.map((root) => ({
+                value: root.name,
+                label: `${root.name} (${root.path})`,
+              }))}
+              onChange={(next) => {
+                setRootName(next ?? null);
+              }}
+            />
+          </div>
+          <div className="models-field">
+            <label htmlFor="default-weight-base-dir" className="models-field-label">
+              默认基础相对目录
+            </label>
+            <Input
+              id="default-weight-base-dir"
+              aria-label="默认基础相对目录"
+              className="models-search-input"
+              value={baseDir}
+              disabled={updateSettings.isPending}
+              placeholder="例如 models"
+              onChange={(event) => {
+                setBaseDir(event.target.value);
+              }}
+            />
+          </div>
+          <Button type="primary" loading={updateSettings.isPending} onClick={handleSave}>
+            保存默认配置
+          </Button>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+/** Tab 1：模型架构与准入规则管理页签。 */
+export function ArchitectureTab(): ReactElement {
+  const identity = useCurrentAccount();
+  const isAdmin = identity.data?.role === "administrator";
+  const queryClient = useQueryClient();
+
+  const [includeRetired, setIncludeRetired] = useState(false);
+  const [modalState, setModalState] = useState<FormModalState>(INITIAL_MODAL);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
+
+  const settingsQuery = useModelSettings();
+  const archQuery = useModelArchitectures(includeRetired);
+  const templatesQuery = useModelTemplates(isAdmin);
+  const rootsQuery = useStorageRoots();
+
+  const ensureDir = useEnsureModelArchitectureDir();
+  const retireMutation = useRetireModelArchitecture();
+  const reactivateMutation = useReactivateModelArchitecture();
+
+  const handleDirJobSettled = useCallback(() => {
+    setNotice("架构目录补建作业已结束，已刷新最新目录状态。");
+    void queryClient.invalidateQueries({ queryKey: ["models"] });
+  }, [queryClient]);
+
+  useTrackedModelJob(trackedJobId, handleDirJobSettled);
+
+  const storageRoots = rootsQuery.data?.items ?? [];
+  const rootByName = new Map(storageRoots.map((root) => [root.name, root]));
+
+  function canEnsureDir(arch: ModelArchitecture): boolean {
+    if (!arch.storage_root_name || !arch.base_rel_dir) return false;
+    if (isAdmin) return true;
+    const root = rootByName.get(arch.storage_root_name);
+    return root ? canWriteToStorageRoot(root) : false;
+  }
+
+  function openModal(mode: "create" | "edit", arch: ModelArchitecture | null): void {
+    setNotice(null);
+    setModalState((prev) => ({
+      open: true,
+      sessionId: prev.sessionId + 1,
+      mode,
+      arch,
+    }));
+  }
+
+  const columns: ColumnsType<ModelArchitecture> = [
+    {
+      title: "架构名称与标识",
+      key: "name",
+      render: (_, arch) => (
+        <div className="models-stack">
+          <Space size="small" wrap>
+            <Typography.Text strong>{arch.name}</Typography.Text>
+            <Tag className="models-mono">{arch.slug}</Tag>
+          </Space>
+          {arch.description && (
+            <Typography.Text type="secondary" className="models-sub-caption">
+              {arch.description}
+            </Typography.Text>
+          )}
+        </div>
+      ),
+    },
+    {
+      title: "LeRobot 兼容档位",
+      key: "profile",
+      render: (_, arch) => (
+        <Flex vertical gap={2}>
+          <Tag>{LEROBOT_PROFILE_LABELS[arch.check_spec.lerobot_profile]}</Tag>
+          <span className="models-sub-caption">
+            版本：{arch.check_spec.allowed_versions.join(" / ")} · L3 清单{" "}
+            {String(arch.check_spec.manual_checklist.length)} 项
+          </span>
+        </Flex>
+      ),
+    },
+    {
+      title: "规则版本",
+      key: "spec_version",
+      render: (_, arch) => <Tag className="models-mono">v{String(arch.spec_version)}</Tag>,
+    },
+    {
+      title: "绑定权重根与相对目录",
+      key: "storage",
+      render: (_, arch) =>
+        arch.storage_root_name ? (
+          <div className="models-stack">
+            <span className="models-mono">{arch.storage_root_name}</span>
+            <Tooltip title={arch.full_weights_path ?? arch.full_base_path ?? undefined}>
+              <span className="models-sub-caption models-mono">
+                {arch.effective_weights_rel_dir ?? arch.base_rel_dir ?? "未配置目录"}
+              </span>
+            </Tooltip>
+          </div>
+        ) : (
+          <Typography.Text type="secondary">未绑定</Typography.Text>
+        ),
+    },
+    {
+      title: "目录状态",
+      key: "dir_status",
+      render: (_, arch) => (
+        <Space size="small" wrap>
+          <ArchDirStatusTag status={arch.dir_status} />
+          {canEnsureDir(arch) && (
+            <Button
+              size="small"
+              loading={ensureDir.isPending && ensureDir.variables === arch.arch_id}
+              onClick={() => {
+                setNotice(null);
+                ensureDir.mutate(arch.arch_id, {
+                  onSuccess: (job) => {
+                    setTrackedJobId(job.job_id);
+                    setNotice(`已提交「${arch.name}」物理目录补建作业（#${job.job_id}）。`);
+                  },
+                });
+              }}
+            >
+              补建目录
+            </Button>
+          )}
+        </Space>
+      ),
+    },
+    {
+      title: "权重汇总",
+      key: "weights",
+      render: (_, arch) => (
+        <span className="models-mono">
+          {String(arch.weight_count)} 个 / {formatBytes(arch.total_weight_size_bytes)}
+        </span>
+      ),
+    },
+    {
+      title: "状态",
+      key: "status",
+      render: (_, arch) => <ArchStatusTag status={arch.status} />,
+    },
+  ];
+
+  if (isAdmin) {
+    columns.push({
+      title: "操作",
+      key: "actions",
+      render: (_, arch) => (
+        <Space size="small" wrap>
+          <Button
+            aria-label="编辑"
+            size="small"
+            onClick={() => {
+              openModal("edit", arch);
+            }}
+          >
+            编辑
+          </Button>
+          {arch.status === "active" ? (
+            <Popconfirm
+              title={`确认停用架构「${arch.name}」？`}
+              description="仅在平台台账停用，绝不会删除或移动磁盘上的任何物理目录与权重文件。"
+              okText="确认停用"
+              cancelText="取消"
+              onConfirm={() => {
+                setNotice(null);
+                retireMutation.mutate(arch.arch_id, {
+                  onSuccess: () => {
+                    setNotice(`已停用架构「${arch.name}」（未删除任何磁盘文件）。`);
+                  },
+                });
+              }}
+            >
+              <Button
+                aria-label="停用"
+                size="small"
+                danger
+                loading={retireMutation.isPending && retireMutation.variables === arch.arch_id}
+              >
+                停用
+              </Button>
+            </Popconfirm>
+          ) : (
+            <Button
+              aria-label="恢复"
+              size="small"
+              loading={
+                reactivateMutation.isPending && reactivateMutation.variables === arch.arch_id
+              }
+              onClick={() => {
+                setNotice(null);
+                reactivateMutation.mutate(arch.arch_id, {
+                  onSuccess: () => {
+                    setNotice(`已恢复启用架构「${arch.name}」。`);
+                  },
+                });
+              }}
+            >
+              恢复
+            </Button>
+          )}
+        </Space>
+      ),
+    });
+  }
+
+  const actionError = ensureDir.error ?? retireMutation.error ?? reactivateMutation.error;
+
+  return (
+    <div className="models-tab-body">
+      {settingsQuery.error && <DiagnosticCard failure={toFailureView(settingsQuery.error)} />}
+      <GlobalWeightSettingsCard
+        isAdmin={isAdmin}
+        settings={settingsQuery.data}
+        storageRoots={storageRoots}
+      />
+
+      {notice && <Alert type="success" showIcon title={notice} />}
+      {actionError && <DiagnosticCard failure={toFailureView(actionError)} />}
+      {archQuery.error && <DiagnosticCard failure={toFailureView(archQuery.error)} />}
+
+      <Card
+        title="模型架构与准入规则列表"
+        extra={
+          <Flex align="center" gap="middle" wrap>
+            <Space size="small">
+              <Switch
+                aria-label="显示已停用架构"
+                checked={includeRetired}
+                onChange={setIncludeRetired}
+              />
+              <span>显示已停用</span>
+            </Space>
+            <Button
+              loading={archQuery.isFetching}
+              onClick={() => {
+                void archQuery.refetch();
+              }}
+            >
+              刷新
+            </Button>
+            {isAdmin && (
+              <Button
+                type="primary"
+                onClick={() => {
+                  openModal("create", null);
+                }}
+              >
+                新建架构
+              </Button>
+            )}
+          </Flex>
+        }
+      >
+        <Table<ModelArchitecture>
+          rowKey="arch_id"
+          loading={archQuery.isPending}
+          dataSource={archQuery.data?.items ?? []}
+          columns={columns}
+          pagination={false}
+          scroll={{ x: "max-content" }}
+        />
+      </Card>
+
+      {isAdmin && (
+        <ArchitectureFormModal
+          open={modalState.open}
+          sessionId={modalState.sessionId}
+          mode={modalState.mode}
+          architecture={modalState.arch}
+          architectures={archQuery.data?.items ?? []}
+          templates={templatesQuery.data?.items ?? []}
+          settings={settingsQuery.data}
+          storageRoots={storageRoots}
+          onClose={() => {
+            setModalState((prev) => ({ ...prev, open: false }));
+          }}
+          onSuccess={(arch, action) => {
+            setModalState((prev) => ({ ...prev, open: false }));
+            setNotice(
+              action === "create"
+                ? `已创建模型架构「${arch.name}」（slug: ${arch.slug}）。`
+                : `已更新模型架构「${arch.name}」（当前规则版本 v${String(arch.spec_version)}）。`,
+            );
+          }}
+        />
+      )}
+    </div>
+  );
+}

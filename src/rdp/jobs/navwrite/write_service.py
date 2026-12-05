@@ -34,6 +34,7 @@ from rdp.jobs.navwrite.repoint_models import REPOINT_PREVIEW_TYPE, RepointParame
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.service import JobRequest
 from rdp.jobs.types import JobRecord, JobState
+from rdp.storage_access.acl import require_dataset_visible, require_path_readable
 
 
 class NavigationPreviewView(CreationValue):
@@ -79,9 +80,28 @@ def submit_repoint_preview(
         使用 request.now；提交后立即返回，无轮询或 POST 重试。
     """
     validate_access(access)
+    account = request.identity.account
     with session_scope(access.engine, read_only=True) as session:
         authorize_job_actor(session, request.identity, now=request.now)
         _scope.require_dataset(session, parameters.dataset_id)
+        require_dataset_visible(
+            session,
+            parameters.dataset_id,
+            account_id=account.account_id,
+            role=account.role.value,
+        )
+        require_path_readable(
+            session,
+            parameters.old_prefix,
+            account_id=account.account_id,
+            role=account.role.value,
+        )
+        require_path_readable(
+            session,
+            parameters.new_prefix,
+            account_id=account.account_id,
+            role=account.role.value,
+        )
     return access.jobs.submit(request, REPOINT_PREVIEW_TYPE, parameters.model_dump(mode="json"))
 
 
@@ -201,6 +221,27 @@ def _load(access: CreationAccess, request: JobRequest, identifier: int) -> NavPr
     ):
         raise nav_input_error("NAV_WRITE_PREVIEW", "预览编号、类型或参数关联不一致")
     _association(preview)
+    params = RepointParameters.model_validate(preview.parameters)
+    account = request.identity.account
+    with session_scope(access.engine, read_only=True) as session:
+        require_dataset_visible(
+            session,
+            params.dataset_id,
+            account_id=account.account_id,
+            role=account.role.value,
+        )
+        require_path_readable(
+            session,
+            params.old_prefix,
+            account_id=account.account_id,
+            role=account.role.value,
+        )
+        require_path_readable(
+            session,
+            params.new_prefix,
+            account_id=account.account_id,
+            role=account.role.value,
+        )
     return preview
 
 

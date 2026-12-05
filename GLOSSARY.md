@@ -326,3 +326,37 @@ _Avoid_: 产物编号、仅原集号
 **Native Exclusion 原生剔集**：
 转换工具在生成产物前直接跳过用户剔除的整集，不先产出它再删除；与转换后删除 episode 不同。
 _Avoid_: 帧裁切、转换后删段
+
+### 存储治理、动态同步与模型准入
+
+**Usage Kind 存储根用途**：
+动态存储根在平台中的业务分工，只有三种：`dataset`（仅存放数据集，参与一键扫描与数据集入库）、`model_weights`（仅存放模型权重，只走权重放法 1 一级扫描，不进入数据集扫描）、`mixed`（同一根下的不同一级目录可分别存放数据集与权重，已登记模型/权重目录与保留目录自动从数据集扫描中排除）。
+_Avoid_: 存储类型、盘类型
+
+**Scan Ignore Path 扫描忽略路径**：
+管理员为某个存储根在 `storage_scan_ignores` 表中登记的规范化相对路径（匹配自身及其任意子路径），构成三层动态排除的第 3 层；一键扫描时自动跳过命中目录并在审阅抽屉的「诊断与跳过项」中透明回显，支持在 `/storage-roots` 与同步抽屉双向维护，不修改磁盘文件。
+_Avoid_: 黑名单目录、排除表
+
+**Storage Root Path Migration 存储根路径迁移**：
+在 `/storage-roots` 变更已登记存储根路径时自动写入 `storage_root_path_migrations` 的新旧路径映射记录（`old_path -> new_path`，支持连续改路径链式合并）；用于让一键扫描把旧根下的既有链接自动折叠为批量改指向，保留原有 `dataset_id`、人工标注与历史血缘，不误判为旧库移除加新库新增。
+_Avoid_: 搬盘、数据拷贝
+
+**Data Signature 数据事实签名**：
+仅由数据集按任务入口的客观数据块与链接快照计算出的确定性 SHA-256 指纹（保存在 `datasets.data_signature`），刻意排除人工标注、大小统计时间与扫描代次；与 `dataset_architecture_checks.checked_data_signature` 零耦合比对，自动识别数据变动后的准入记录失效。
+_Avoid_: 导航指纹、文件校验和
+
+**Partial Pass 部分通过**：
+多子集数据集在模型架构准入检查中的一种自动结论（`partial_pass`）：至少有一个子集通过准入规则、同时存在未通过的子集。平台保留逐子集 L1/L2/L3 报告，并允许一键导出经当前账号存储根权限过滤的通过子集 JSON 清单供训练使用，不因个别坏子集否定整库可用部分。
+_Avoid_: 半通过、警告通过
+
+**Model Architecture 模型架构**：
+在 `model_architectures` 持久化登记的一份面向特定训练模型的准入规范与权重目录规划（可从含 `LingBot-VLA v2` 及 LeRobot `0.3.x`–`0.6.x+` 在内的 6 套内置预置模板创建或自定义），通过结构化 `check_spec_json` 与递增整型 `spec_version` 声明 L1 硬门槛、L2 软探测阈值与 L3 人工复核清单。
+_Avoid_: 模型配置、校验脚本
+
+**Model Weight 模型权重**：
+存放在 `model_weights` 或 `mixed` 用途动态存储根下架构权重目录第 1 层一级子目录（放法 1）中的权重资产，在 `model_weights` 精简台账中记录 5 核心业务属性（关联架构、展示名、所属存储根、目录定位、备注）+ `weight_kind`（`base`/`pretrain`/`posttrain`/`teacher`/`other`）+ 软引用的训练数据集编号数组 `dataset_ids_json`，扫描带 `transferring` 防呆。
+_Avoid_: 检查点文件、模型文件
+
+**Dataset Architecture Check 准入检查记录**：
+保存在永久表 `dataset_architecture_checks` 中的数据集×架构自动检测与人工审核记录（严禁建指向可重建 `datasets` 索引表的外键），记录 `checked_data_signature`、`checked_spec_version`、`auto_verdict`、逐子集统计、L1/L2/L3 报告、L3 人工复核清单与 `pipeline_decision` 放行结论。
+_Avoid_: 质检记录、入库检查记录

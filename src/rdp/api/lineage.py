@@ -1,15 +1,20 @@
 """人工血缘 HTTP 入口；只读核对后提交预览，确认沿用通用 nav_write_apply。"""
 
 from fastapi import APIRouter
+from sqlalchemy import select
 
 from rdp.api._account_context import identity
 from rdp.api._job_views import response
 from rdp.api.datasets import DatasetContext
 from rdp.api.job_schemas import JobResponse
 from rdp.api.jobs import JobContext
+from rdp.infra.db.connection import session_scope
+from rdp.jobs.datasets.lineage_models import DatasetLineageRow
+from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.navwrite import _lineage_read
 from rdp.jobs.navwrite.lineage_parameters import LINEAGE_PREVIEW_TYPE, LineageParameters
 from rdp.jobs.service import JobRequest
+from rdp.storage_access.acl import require_dataset_visible
 
 router = APIRouter(prefix="/api/navigation", tags=["navigation"])
 
@@ -50,6 +55,32 @@ def preview_lineage(
         文件读取不持数据库事务；worker 重新核对并记录指纹，立即返回不轮询。
     """
     queries = datasets.service.queries
+    who = identity(context.account).account
+    with session_scope(queries.engine, read_only=True) as session:
+        if session.get(DatasetRow, body.dataset_id) is not None:
+            require_dataset_visible(
+                session, body.dataset_id, account_id=who.account_id, role=who.role.value
+            )
+        if body.action == "add":
+            for input_id in body.input_dataset_ids:
+                if session.get(DatasetRow, input_id) is not None:
+                    require_dataset_visible(
+                        session, input_id, account_id=who.account_id, role=who.role.value
+                    )
+        elif body.record_id is not None:
+            # 删除血缘记录时，若该记录关联禁访数据集，同样禁止普通成员编辑。
+            linked_inputs = tuple(
+                session.scalars(
+                    select(DatasetLineageRow.input_dataset_id).where(
+                        DatasetLineageRow.dataset_id == body.dataset_id,
+                        DatasetLineageRow.record_id == body.record_id,
+                    )
+                )
+            )
+            for input_id in linked_inputs:
+                require_dataset_visible(
+                    session, input_id, account_id=who.account_id, role=who.role.value
+                )
     _lineage_read.read(queries.engine, queries.nav_root, body, lambda: None)
     request = JobRequest(identity(context.account), context.account.now, context.account.audit)
     return response(

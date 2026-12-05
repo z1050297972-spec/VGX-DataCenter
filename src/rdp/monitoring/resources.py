@@ -90,7 +90,9 @@ def _storage_space(
         checker.access(path)
         observed.append(_usage(path))
 
-    bounded = StorageAccessChecker(checker.mounts, checker.options, access)
+    bounded = StorageAccessChecker(
+        checker.mounts, checker.options, access, roots_provider=checker.roots_provider
+    )
     try:
         status = bounded.check(name, checkpoint=checkpoint)
     except ExternalError:
@@ -168,7 +170,7 @@ def collect_resources(
         if checker is None
         else [
             _storage_space(checker, root.name, checkpoint)
-            for root in checker.mounts.roots
+            for root in checker.resolved_roots()
             if root.writable
         ]
     )

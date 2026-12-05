@@ -1,0 +1,257 @@
+/* 模型架构准入与权重仓库页面样式（M2-B，沿用 --rdp-* 设计令牌与 minmax(0, 1fr) 防溢出约束）。 */
+.models-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-5);
+  min-width: 0;
+}
+
+.models-tab-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  min-width: 0;
+}
+
+.models-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.models-mono {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-caption);
+  overflow-wrap: anywhere;
+}
+
+.models-sub-caption {
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+  overflow-wrap: anywhere;
+}
+
+/* 顶部汇总指标卡片网格（自适应列，保证窄屏不溢出）。 */
+.models-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.models-stat-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-1);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.models-stat-label {
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+}
+
+.models-stat-value {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-login-title);
+  font-weight: 600;
+  color: var(--rdp-text);
+  overflow-wrap: anywhere;
+}
+
+/* 筛选条与控制项。 */
+.models-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.models-select-medium {
+  min-width: var(--rdp-width-filter-wide);
+  max-width: 100%;
+}
+
+.models-select-wide {
+  min-width: var(--rdp-width-filter-tasks);
+  max-width: 100%;
+}
+
+.models-search-input {
+  width: var(--rdp-width-filter-tasks);
+  max-width: 100%;
+}
+
+/* 弹窗双列表单与区块容器。 */
+.models-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.models-form-grid-three {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.models-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-1);
+  min-width: 0;
+}
+
+.models-field-label {
+  font-size: var(--rdp-font-caption);
+  font-weight: 500;
+  color: var(--rdp-text);
+}
+
+.models-section-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.models-checklist-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-subtle);
+  min-width: 0;
+}
+
+/* 准入审核抽屉双栏布局（左 L1/L2 子集明细，右 L3 证据与人工复核）。 */
+.models-review-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  align-items: start;
+  min-width: 0;
+}
+
+.models-review-column {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.models-check-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-1);
+  padding: var(--rdp-space-2) var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.models-check-pass {
+  background: var(--rdp-status-ok-bg);
+  border-color: var(--rdp-status-ok-border);
+}
+
+.models-check-warn {
+  background: var(--rdp-warning-bg);
+  border-color: var(--rdp-warning-border);
+}
+
+.models-check-fail {
+  background: var(--rdp-status-fail-bg);
+  border-color: var(--rdp-status-fail-border);
+}
+
+/* 路径复制高亮块与权重扫描候选提示块。 */
+.models-path-callout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-accent-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-accent-soft);
+  min-width: 0;
+}
+
+.models-path-code {
+  margin: 0;
+  padding: var(--rdp-space-2) var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-surface);
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-code);
+  overflow-wrap: anywhere;
+}
+
+.models-candidate-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.models-candidate-transferring {
+  background: var(--rdp-warning-bg);
+  border-color: var(--rdp-warning-border);
+}
+
+/* 数据集详情页内嵌「模型架构准入与关联权重」轻量卡片。 */
+.models-dataset-card {
+  min-width: 0;
+}
+
+.models-dataset-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-2) 0;
+  border-bottom: var(--rdp-line) solid var(--rdp-border);
+  min-width: 0;
+}
+
+.models-dataset-row:last-child {
+  border-bottom: none;
+}
+
+.models-full-width {
+  width: 100%;
+}
+
+@media (max-width: 960px) {
+  .models-review-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .models-form-grid,
+  .models-form-grid-three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

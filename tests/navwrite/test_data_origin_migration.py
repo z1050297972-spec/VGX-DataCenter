@@ -40,6 +40,7 @@ def test_migration_preserves_populated_index_and_expands_origins(
             "v0020*",
             "v0021*",
             "v0022*",
+            "v0023*",
         ),
     )
     with monkeypatch.context() as patch:
@@ -70,7 +71,7 @@ def test_migration_preserves_populated_index_and_expands_origins(
                     str(REPO_ROOT / "src/rdp/infra/db/migration.py"),
                 )
                 result = migrate(paths, now=NOW)
-                assert result.changed and result.current_revision == "0022_query_indexes"
+                assert result.changed and result.current_revision == "0023_platform_v2_foundation"
                 with session_scope(engine, read_only=True) as session:
                     after = {
                         table: session.execute(
@@ -81,11 +82,12 @@ def test_migration_preserves_populated_index_and_expands_origins(
                         for table in tables
                     }
                     assert {
-                        key: [tuple(row[:-4]) for row in rows] if key == "datasets" else rows
+                        key: [tuple(row[:-5]) for row in rows] if key == "datasets" else rows
                         for key, rows in after.items()
                     } == before
                     assert all(
-                        tuple(row[-4:]) == ("[]", None, "[]", None) for row in after["datasets"]
+                        tuple(row[-5:]) == ("[]", None, "[]", None, None)
+                        for row in after["datasets"]
                     )
                     assert session.execute(text("PRAGMA foreign_key_check")).all() == []
                 for origin in ("real", "umi", "ego", "simulation", "open_source", "unknown"):

@@ -22,6 +22,7 @@ from rdp.accounts.policy import (
 from rdp.accounts.types import AccountStatus, AccountView, Role
 from rdp.infra.diagnostics import DefectError
 from rdp.infra.timeutil import ensure_utc
+from rdp.storage_access.models import StoragePermission
 
 AccountId = Annotated[str, Field(strict=True, pattern=r"^[1-9][0-9]{0,18}$", max_length=19)]
 LoginName = Annotated[
@@ -70,10 +71,12 @@ class CreateAccountRequest(LoginRequest):
         password: 继承的初始 SecretStr，不可空、无默认、10-128 个码点。
         display_name: 1-64 个码点，无首尾空白/控制字符、不可空、无默认。
         role: administrator/member，无单位、不可空、无默认。
+        initial_storage_permissions: 可选的初始存储根权限覆盖映射（仅 member 生效）。
     """
 
     display_name: DisplayName
     role: Role
+    initial_storage_permissions: dict[str, StoragePermission] | None = None
 
 
 class RoleRequest(AccountPayload):

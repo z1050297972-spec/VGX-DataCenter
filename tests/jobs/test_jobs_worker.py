@@ -1185,7 +1185,9 @@ def _retained_process(tmp_path: Path, mode: str) -> None:
             case.wait_running(PROCESS_READY_TIMEOUT_S)
             case.stop()
         pid = first.pid
-        wait_for(lambda: (tmp_path / f"returned-{pid}.json").exists(), timeout_s=3)
+        wait_for(
+            lambda: (tmp_path / f"returned-{pid}.json").exists(), timeout_s=PROCESS_READY_TIMEOUT_S
+        )
         returned = case.wait_worker_return(1)
         # 简化停机行为：超时退出仍返回非零码，但正常释放实例锁，不永久阻塞新 worker 启动。
         assert returned.code == 1 and not returned.lock_retained and first.poll() is None

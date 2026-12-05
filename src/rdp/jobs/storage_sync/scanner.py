@@ -1,0 +1,1880 @@
+"""存储根纯只读扫描器与差异归类引擎（领域层，Platform v2 F1）。
+
+职责边界：
+- 仅执行只读目录枚举与浅层格式识别（全部经 rdp.infra.fs_readonly 兼容绿联 NAS NFSv3 缓存刷新），
+  绝不创建、修改或删除存储根或导航层上的任何文件；
+- 严禁导入 rdp.jobs.conversion、pillow、mcap 或 lerobot，保持双分支中性；
+- 严格执行三层动态排除（系统/平台保留+在途标记 → 存储根用途与混合根权重目录 → 管理员动态忽略）、
+  F3 路径迁移折叠、同构优先容器分组、绝不跨根合库、同根改名匹配与离线根安全保护。
+"""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import os
+import posixpath
+import re
+import stat
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from pathlib import Path, PurePosixPath
+from typing import Literal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from rdp.infra.diagnostics import ExternalError
+from rdp.infra.fs_readonly import scan_directory
+from rdp.infra.storage import StorageAccessChecker, StorageRootStatus
+from rdp.infra.timeutil import ensure_utc
+from rdp.jobs._lerobot_inspect import LeRobotShallowInfo, inspect_lerobot_shallow
+from rdp.jobs.datasets.models import SourceRow
+from rdp.jobs.datasets.reading import discover_entries, read_entry
+from rdp.jobs.datasets.rescan import RescanDependencies
+from rdp.jobs.datasets.types import EntrySnapshot, View
+from rdp.jobs.navwrite.errors import nav_input_error
+from rdp.jobs.navwrite.policy import REMOVED_DIRNAME
+from rdp.jobs.storage_sync.models import (
+    ContainerSplitOption,
+    DetectedFormatInfo,
+    ExistingUpdateCandidate,
+    ExistingUpdateKind,
+    NewDatasetCandidate,
+    PathMigrationCandidate,
+    RenameCandidate,
+    ScanDiagnosticItem,
+    ScannedRootSummary,
+    StorageSyncPreviewReport,
+    StorageSyncScanParams,
+    SuspectedRemovalCandidate,
+    build_report_summary,
+)
+from rdp.models.models import ModelArchitectureRow, ModelWeightRow
+from rdp.storage_access.covered import CoveredPathIndex, normalize_storage_path
+from rdp.storage_access.exclusion import (
+    StorageRootPathMigration,
+    list_pending_path_migrations,
+    list_scan_ignores,
+)
+from rdp.storage_access.models import DynamicStorageRoot, StorageRootSnapshot, StorageUsageKind
+from rdp.storage_access.provider import StorageRootProvider
+from rdp.storage_access.reserved import (
+    HIDDEN_OR_TRASH_PREFIXES,
+    is_in_progress_marker,
+    is_reserved_top_dir,
+)
+
+_RULE = "STORAGE_SYNC_SCAN"
+# 扫描遍历有界预算，防止海量深层子目录耗尽时间或内存。
+_MAX_DISCOVERY_DEPTH = 6
+_MAX_DISCOVERY_DIRS = 20_000
+_MAX_CONTAINER_SUBSET_DEPTH = 3
+# 同根改名/替换匹配的综合相似度门槛（0.0-1.0）。
+_RENAME_MIN_SCORE = 0.45
+# 第一层补充系统与平台保留顶层目录名（叠加 storage_access.reserved 常量）。
+_EXTRA_RESERVED_TOP_DIRS: frozenset[str] = frozenset(
+    {
+        "临时",
+        "转换输出",
+        "@eaDir",
+        "lost+found",
+        "__pycache__",
+        "System Volume Information",
+        "$RECYCLE.BIN",
+    }
+)
+# 任意层级均应跳过的常见系统/元数据目录名。
+_ANY_DEPTH_RESERVED_DIRS: frozenset[str] = frozenset(
+    {"@eaDir", "lost+found", "#recycle", "__pycache__", ".git", ".cache", ".DS_Store"}
+)
+# 归档格式后缀白名单（不含 .part / .aria2 / .tmp 等在途后缀）。
+_ARCHIVE_SUFFIXES: tuple[str, ...] = (".tar", ".tar.gz", ".tgz", ".tar.zst", ".tar.lz4", ".zip")
+# AgiBot 原生目录特征子目录集合。
+_AGIBOT_NATIVE_MARKERS: frozenset[str] = frozenset(
+    {"observations", "proprio_stats", "parameters", "task_info"}
+)
+# 名称切词正则，用于同根改名相似度评估。
+_TOKEN_SPLIT_RE = re.compile(r"[^0-9A-Za-z\u4e00-\u9fff]+")
+
+
+@dataclass(frozen=True)
+class _ExistingDataset:
+    """从导航层按任务与按格式入口聚合得到的既有数据集事实视图。"""
+
+    dataset_id: str
+    dataset_name: str
+    canonical_entry_path: str
+    canonical: EntrySnapshot
+    format_entry_paths: tuple[str, ...]
+    link_targets: tuple[str, ...]
+    source_paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _DiscoveredLeaf:
+    """在单个在线存储根下发现的一个未覆盖叶级数据集目录。"""
+
+    root_name: str
+    root_path: Path
+    rel_path: str
+    abs_path: str
+    dir_name: str
+    detected_format: DetectedFormatInfo
+
+
+@dataclass
+class _ExistingUpdateAccumulator:
+    """单个既有数据集在扫描期间累积的增量更新事实。"""
+
+    dataset: _ExistingDataset
+    storage_root_name: str
+    update_kinds: list[ExistingUpdateKind] = field(default_factory=list)
+    added_subsets: list[ContainerSplitOption] = field(default_factory=list)
+    missing_links: list[str] = field(default_factory=list)
+    surviving_links: list[str] = field(default_factory=list)
+    meta_changes: list[str] = field(default_factory=list)
+    detected_format: DetectedFormatInfo | None = None
+
+    def add_kind(self, kind: ExistingUpdateKind) -> None:
+        if kind not in self.update_kinds:
+            self.update_kinds.append(kind)
+
+
+@dataclass(frozen=True)
+class _DbScanContext:
+    """一次性在只读数据库事务内加载的动态根、排除规则、迁移单与已索引元信息。"""
+
+    all_roots: StorageRootSnapshot
+    target_roots: tuple[DynamicStorageRoot, ...]
+    weight_exclusions: dict[str, frozenset[str]]
+    admin_ignores: dict[str, frozenset[str]]
+    pending_migrations: tuple[StorageRootPathMigration, ...]
+    indexed_source_meta: dict[tuple[str, str], tuple[float | None, str | None]]
+
+
+def scan_storage_roots(
+    dependencies: RescanDependencies,
+    params: StorageSyncScanParams,
+    *,
+    scan_job_id: int,
+    now: datetime,
+    checkpoint: Callable[[], None],
+    retry_delays: tuple[float, ...] | None = None,
+) -> StorageSyncPreviewReport:
+    """执行只读存储根扫描并与导航层比对，产出 6 组结构化预览报告。
+
+    Args:
+        dependencies: Worker 只读扫描依赖（数据库引擎、导航根、挂载/访问检查器）。
+        params: 可选限定存储根名称集合的扫描参数。
+        scan_job_id: 本次扫描作业正编号。
+        now: 注入的 aware UTC 时刻。
+        checkpoint: 取消与停止检查点，在根/目录遍历边界触发。
+        retry_delays: 可选 NFSv3 退避重试序列覆盖；None 时沿用 fs_readonly 默认 5 档重试。
+
+    Returns:
+        冻结的 StorageSyncPreviewReport，绝不修改任何磁盘或数据库状态。
+    """
+    checkpoint()
+    utc_now = ensure_utc(now)
+    db_ctx = _load_db_context(dependencies, params)
+    diagnostics: list[ScanDiagnosticItem] = []
+
+    scanned_roots, online_roots, offline_root_names = _probe_target_roots(
+        dependencies, db_ctx, diagnostics, checkpoint=checkpoint
+    )
+    existing_datasets, base_covered = _load_navigation_datasets(dependencies.nav_root, checkpoint)
+
+    # 第一步：先执行 F3 路径迁移折叠，把待迁移目标路径记入有效覆盖集，避免误报“删除+新增”。
+    path_migrations, migrated_links, migrated_covered_pairs = _fold_path_migrations(
+        existing_datasets,
+        db_ctx.pending_migrations,
+        online_roots,
+        retry_delays=retry_delays,
+        checkpoint=checkpoint,
+    )
+    effective_covered = _merge_covered(base_covered, migrated_covered_pairs)
+
+    # 第二步：检查既有数据集在在线根上的存活、缺失、容器新增子集与元信息变化。
+    inspection = _ExistingInspectionState(diagnostics=diagnostics)
+    _inspect_existing_datasets(
+        existing_datasets,
+        db_ctx=db_ctx,
+        online_roots=online_roots,
+        migrated_links=migrated_links,
+        state=inspection,
+        retry_delays=retry_delays,
+        checkpoint=checkpoint,
+    )
+    updates_by_id = inspection.updates_by_id
+    disappeared_by_root = inspection.disappeared_by_root
+    multi_root_removals = inspection.multi_root_removals
+
+    # 第三步：逐个在线存储根发现未覆盖数据集，绝不跨根归并。
+    existing_names = {ds.dataset_name for ds in existing_datasets}
+    raw_new_by_root: dict[str, list[NewDatasetCandidate]] = {}
+    for root in online_roots.values():
+        checkpoint()
+        leaves = _discover_uncovered_leaves(
+            root,
+            covered=effective_covered,
+            weight_exclusions=db_ctx.weight_exclusions.get(root.name, frozenset()),
+            admin_ignores=db_ctx.admin_ignores.get(root.name, frozenset()),
+            diagnostics=diagnostics,
+            retry_delays=retry_delays,
+            checkpoint=checkpoint,
+        )
+        remaining = _attribute_sibling_subsets(
+            root, leaves, existing_datasets, updates_by_id=updates_by_id
+        )
+        raw_new_by_root[root.name] = _group_root_candidates(
+            root, remaining, covered=effective_covered
+        )
+
+    # 第四步：同存储根内将确认消失的数据集与未覆盖新候选做改名/替换匹配。
+    renames: list[RenameCandidate] = []
+    removals: list[SuspectedRemovalCandidate] = list(multi_root_removals)
+    unmatched_new: list[NewDatasetCandidate] = []
+    for root_name in sorted(online_roots):
+        root_renames, root_removals, root_new = _match_same_root_renames(
+            root_name,
+            disappeared_by_root.get(root_name, []),
+            raw_new_by_root.get(root_name, []),
+        )
+        renames.extend(root_renames)
+        removals.extend(root_removals)
+        unmatched_new.extend(root_new)
+
+    # 第五步：对跨根同名或与既有导航重名的新候选自动按存储根后缀去重命名（独立变体）。
+    final_new = _disambiguate_new_names(unmatched_new, existing_names)
+    final_updates = _finalize_existing_updates(updates_by_id)
+
+    scanned_tuple = tuple(scanned_roots)
+    new_tuple = tuple(sorted(final_new, key=lambda item: (item.storage_root_name, item.rel_path)))
+    rename_tuple = tuple(
+        sorted(renames, key=lambda item: (item.storage_root_name, item.dataset_id))
+    )
+    update_tuple = tuple(sorted(final_updates, key=lambda item: item.dataset_id))
+    removal_tuple = tuple(sorted(removals, key=lambda item: item.dataset_id))
+    migration_tuple = tuple(
+        sorted(path_migrations, key=lambda item: (item.storage_root_name, item.dataset_id))
+    )
+    diag_tuple = tuple(
+        sorted(
+            diagnostics,
+            key=lambda item: (item.category, item.storage_root_name, item.rel_path or ""),
+        )
+    )
+    summary = build_report_summary(
+        scanned_roots=scanned_tuple,
+        new_datasets=new_tuple,
+        renames_or_replacements=rename_tuple,
+        existing_updates=update_tuple,
+        suspected_removals=removal_tuple,
+        path_migrations=migration_tuple,
+        diagnostics=diag_tuple,
+    )
+    return StorageSyncPreviewReport(
+        scan_job_id=scan_job_id,
+        nav_root=str(dependencies.nav_root),
+        created_at=utc_now,
+        scanned_roots=scanned_tuple,
+        offline_roots=tuple(sorted(offline_root_names)),
+        new_datasets=new_tuple,
+        renames_or_replacements=rename_tuple,
+        existing_updates=update_tuple,
+        suspected_removals=removal_tuple,
+        path_migrations=migration_tuple,
+        diagnostics=diag_tuple,
+        summary=summary,
+    )
+
+
+def _load_db_context(
+    dependencies: RescanDependencies, params: StorageSyncScanParams
+) -> _DbScanContext:
+    """在单次只读数据库事务中读取动态存储根、混合根权重路径、管理员忽略项与挂起迁移单。"""
+    from rdp.infra.db.connection import session_scope
+
+    provider = StorageRootProvider(dependencies.engine, fallback_roots=dependencies.roots)
+    with session_scope(dependencies.engine, read_only=True) as session:
+        all_roots = provider.snapshot(session)
+        if params.root_names is not None:
+            selected: list[DynamicStorageRoot] = []
+            for name in params.root_names:
+                found = all_roots.get(name)
+                if found is None:
+                    raise nav_input_error(
+                        _RULE,
+                        f"指定的存储根未登记：{name}",
+                        objects=(("storage_root", name),),
+                    )
+                selected.append(found)
+            target_roots = tuple(selected)
+        else:
+            target_roots = all_roots.roots
+
+        mixed_names = frozenset(
+            root.name for root in target_roots if root.usage_kind is StorageUsageKind.MIXED
+        )
+        weight_exclusions = _load_mixed_weight_exclusions(session, mixed_names)
+        admin_ignores = _load_admin_ignores(session)
+        pending_migrations = list_pending_path_migrations(session)
+        indexed_source_meta = _load_indexed_source_meta(session)
+
+    return _DbScanContext(
+        all_roots=all_roots,
+        target_roots=target_roots,
+        weight_exclusions=weight_exclusions,
+        admin_ignores=admin_ignores,
+        pending_migrations=pending_migrations,
+        indexed_source_meta=indexed_source_meta,
+    )
+
+
+def _load_mixed_weight_exclusions(
+    session: Session, mixed_root_names: frozenset[str]
+) -> dict[str, frozenset[str]]:
+    """查询混合用途根上已登记的模型架构基础目录与权重目录，作为第 2 层动态排除集合。"""
+    if not mixed_root_names:
+        return {}
+    buckets: dict[str, set[str]] = {name: set() for name in mixed_root_names}
+
+    arch_rows = session.execute(
+        select(
+            ModelArchitectureRow.storage_root_name,
+            ModelArchitectureRow.base_rel_dir,
+            ModelArchitectureRow.weights_rel_dir,
+        ).where(ModelArchitectureRow.storage_root_name.in_(mixed_root_names))
+    ).all()
+    for root_name, base_rel, weights_rel in arch_rows:
+        if not isinstance(root_name, str) or root_name not in buckets:
+            continue
+        norm_base = _clean_rel_dir(base_rel)
+        norm_weights = _clean_rel_dir(weights_rel)
+        if norm_base:
+            buckets[root_name].add(norm_base)
+        if norm_weights:
+            buckets[root_name].add(norm_weights)
+            if norm_base and not norm_weights.startswith(norm_base + "/"):
+                buckets[root_name].add(f"{norm_base}/{norm_weights}")
+
+    weight_rows = session.execute(
+        select(
+            ModelWeightRow.storage_root_name,
+            ModelWeightRow.base_rel_dir,
+            ModelWeightRow.storage_rel_path,
+        ).where(ModelWeightRow.storage_root_name.in_(mixed_root_names))
+    ).all()
+    for root_name, base_rel, rel_path in weight_rows:
+        if root_name not in buckets:
+            continue
+        norm_base = _clean_rel_dir(base_rel)
+        norm_sub = _clean_rel_dir(rel_path)
+        if norm_base:
+            buckets[root_name].add(norm_base)
+            if norm_sub:
+                buckets[root_name].add(f"{norm_base}/{norm_sub}")
+        elif norm_sub:
+            buckets[root_name].add(norm_sub)
+
+    return {name: frozenset(paths) for name, paths in buckets.items() if paths}
+
+
+def _load_admin_ignores(session: Session) -> dict[str, frozenset[str]]:
+    """按存储根聚合管理员维护的扫描忽略相对路径（第 3 层动态排除）。"""
+    buckets: dict[str, set[str]] = {}
+    for item in list_scan_ignores(session):
+        norm = _clean_rel_dir(item.rel_path)
+        if norm:
+            buckets.setdefault(item.storage_root_name, set()).add(norm)
+    return {name: frozenset(paths) for name, paths in buckets.items()}
+
+
+def _load_indexed_source_meta(
+    session: Session,
+) -> dict[tuple[str, str], tuple[float | None, str | None]]:
+    """加载已索引数据块的 (entry_path, direct_path) -> (fps, codebase_version) 基线用于变更比对。"""
+    result: dict[tuple[str, str], tuple[float | None, str | None]] = {}
+    rows = session.execute(
+        select(
+            SourceRow.entry_path,
+            SourceRow.direct_path,
+            SourceRow.fps,
+            SourceRow.codebase_version,
+        )
+    ).all()
+    for entry_path, direct_path, fps, codebase_version in rows:
+        if fps is not None or codebase_version is not None:
+            result[(entry_path, normalize_storage_path(direct_path))] = (fps, codebase_version)
+    return result
+
+
+def _probe_target_roots(
+    dependencies: RescanDependencies,
+    db_ctx: _DbScanContext,
+    diagnostics: list[ScanDiagnosticItem],
+    *,
+    checkpoint: Callable[[], None],
+) -> tuple[list[ScannedRootSummary], dict[str, DynamicStorageRoot], list[str]]:
+    """按用途筛选并核对目标存储根在线状态；model_weights 跳过，离线根记入诊断且绝不判删。"""
+    scanned: list[ScannedRootSummary] = []
+    online_roots: dict[str, DynamicStorageRoot] = {}
+    offline_names: list[str] = []
+
+    checker = _snapshot_checker(dependencies.storage, db_ctx.all_roots)
+    for root in db_ctx.target_roots:
+        checkpoint()
+        if root.usage_kind is StorageUsageKind.MODEL_WEIGHTS:
+            reason = "存储根用途为模型权重（model_weights），跳过数据集扫描"
+            scanned.append(
+                ScannedRootSummary(
+                    name=root.name,
+                    path=str(root.path),
+                    usage_kind=root.usage_kind.value,
+                    online=True,
+                    skipped=True,
+                    skip_reason=reason,
+                )
+            )
+            diagnostics.append(
+                ScanDiagnosticItem(
+                    category="skipped_root",
+                    storage_root_name=root.name,
+                    abs_path=str(root.path),
+                    layer="root_usage_policy",
+                    reason=reason,
+                )
+            )
+            continue
+
+        status = _check_root_online(root, checker, checkpoint=checkpoint)
+        if not status.online:
+            offline_reason = status.reason.value if status.reason is not None else "not_mounted"
+            offline_names.append(root.name)
+            scanned.append(
+                ScannedRootSummary(
+                    name=root.name,
+                    path=str(root.path),
+                    usage_kind=root.usage_kind.value,
+                    online=False,
+                    offline_reason=offline_reason,
+                )
+            )
+            diagnostics.append(
+                ScanDiagnosticItem(
+                    category="offline_root",
+                    storage_root_name=root.name,
+                    abs_path=str(root.path),
+                    layer="storage_probe",
+                    reason=f"存储根当前离线或访问超时（{offline_reason}），已跳过扫描且不产生移除建议",
+                    detail=offline_reason,
+                )
+            )
+            continue
+
+        scanned.append(
+            ScannedRootSummary(
+                name=root.name,
+                path=str(root.path),
+                usage_kind=root.usage_kind.value,
+                online=True,
+            )
+        )
+        online_roots[root.name] = root
+    return scanned, online_roots, offline_names
+
+
+def _snapshot_checker(
+    checker: StorageAccessChecker | None, all_roots: StorageRootSnapshot
+) -> StorageAccessChecker | None:
+    """将动态存储根快照绑定到挂载检查器，保证本次扫描全程使用同一份根清单。"""
+    if checker is None:
+        return None
+    config_roots = all_roots.to_config_roots()
+    snapshot_mounts = replace(checker.mounts, roots=config_roots, roots_provider=None)
+    return replace(checker, mounts=snapshot_mounts, roots_provider=None)
+
+
+def _check_root_online(
+    root: DynamicStorageRoot,
+    checker: StorageAccessChecker | None,
+    *,
+    checkpoint: Callable[[], None],
+) -> StorageRootStatus:
+    """检查单个存储根是否在线可读；挂载探测异常转为离线状态而不中断其他健康根扫描。"""
+    from datetime import UTC
+
+    from rdp.infra.storage import OfflineReason
+
+    if checker is not None:
+        try:
+            return checker.check(root.name, checkpoint=checkpoint)
+        except ExternalError:
+            return StorageRootStatus(
+                root.name,
+                root.path,
+                root.writable,
+                False,
+                OfflineReason.NOT_MOUNTED,
+                datetime.now(UTC),
+            )
+    try:
+        is_dir = root.path.is_dir()
+    except OSError:
+        is_dir = False
+    return StorageRootStatus(
+        root.name,
+        root.path,
+        root.writable,
+        is_dir,
+        None if is_dir else OfflineReason.NOT_MOUNTED,
+        datetime.now(UTC),
+    )
+
+
+def _load_navigation_datasets(
+    nav_root: Path, checkpoint: Callable[[], None]
+) -> tuple[tuple[_ExistingDataset, ...], CoveredPathIndex]:
+    """直接读取导航层作为数据集唯一事实来源，构造既有数据集视图与已覆盖路径索引。"""
+    catalog = discover_entries(nav_root)
+    by_id: dict[str, list[EntrySnapshot]] = {}
+    covered_pairs: list[tuple[str, str | None]] = []
+
+    for location in catalog.entries:
+        checkpoint()
+        try:
+            snap = read_entry(nav_root, location, checkpoint=checkpoint)
+        except ExternalError:
+            continue
+        ds_id = snap.dataset_id
+        for link in snap.links:
+            if link.source_path.startswith("/"):
+                covered_pairs.append((link.source_path, ds_id))
+        for _name, observed_target in snap.observed_links:
+            if observed_target is not None and observed_target.startswith("/"):
+                covered_pairs.append((observed_target, ds_id))
+        for source in snap.sources:
+            if source.direct_path.startswith("/"):
+                covered_pairs.append((source.direct_path, ds_id))
+        if ds_id is not None:
+            by_id.setdefault(ds_id, []).append(snap)
+
+    datasets: list[_ExistingDataset] = []
+    for ds_id, entries in sorted(by_id.items()):
+        task_entries = [item for item in entries if item.location.view is View.TASK]
+        if len(task_entries) != 1:
+            continue
+        canonical = task_entries[0]
+        fmt_paths = tuple(
+            sorted(str(item.location.path) for item in entries if item.location.view is View.FORMAT)
+        )
+        link_targets = tuple(
+            dict.fromkeys(
+                normalize_storage_path(link.source_path)
+                for link in canonical.links
+                if normalize_storage_path(link.source_path)
+            )
+        )
+        source_paths = tuple(
+            dict.fromkeys(
+                normalize_storage_path(source.direct_path)
+                for source in canonical.sources
+                if normalize_storage_path(source.direct_path)
+            )
+        )
+        datasets.append(
+            _ExistingDataset(
+                dataset_id=ds_id,
+                dataset_name=canonical.location.dataset_name,
+                canonical_entry_path=str(canonical.location.path),
+                canonical=canonical,
+                format_entry_paths=fmt_paths,
+                link_targets=link_targets,
+                source_paths=source_paths,
+            )
+        )
+    return tuple(datasets), CoveredPathIndex.from_pairs(covered_pairs)
+
+
+def _fold_path_migrations(
+    datasets: Sequence[_ExistingDataset],
+    pending_migrations: Sequence[StorageRootPathMigration],
+    online_roots: dict[str, DynamicStorageRoot],
+    *,
+    retry_delays: tuple[float, ...] | None,
+    checkpoint: Callable[[], None],
+) -> tuple[
+    list[PathMigrationCandidate],
+    set[tuple[str, str]],
+    list[tuple[str, str | None]],
+]:
+    """将挂起路径迁移单下新位置已存在的既有数据集直接折叠为改指向候选。"""
+    del retry_delays
+    candidates: list[PathMigrationCandidate] = []
+    migrated_links: set[tuple[str, str]] = set()
+    extra_covered: list[tuple[str, str | None]] = []
+
+    for migration in pending_migrations:
+        if migration.storage_root_name not in online_roots:
+            continue
+        old_prefix = normalize_storage_path(migration.old_path)
+        new_prefix = normalize_storage_path(migration.new_path)
+        if not old_prefix or not new_prefix:
+            continue
+        for dataset in datasets:
+            checkpoint()
+            matched_old: list[str] = []
+            mapped_new: list[str] = []
+            for target in dataset.link_targets:
+                if _is_path_under(target, old_prefix):
+                    rel_suffix = target[len(old_prefix) :]
+                    new_target = normalize_storage_path(new_prefix + rel_suffix)
+                    matched_old.append(target)
+                    mapped_new.append(new_target)
+            if not matched_old:
+                continue
+            # 只有所有待迁移链接在新根路径下均真实存在时才折叠为改指向，避免误掩盖真实丢失。
+            if not all(_path_exists_readonly(Path(path))[0] for path in mapped_new):
+                continue
+            item_id = _make_id(
+                "migration", f"{migration.migration_id}:{dataset.dataset_id}:{old_prefix}"
+            )
+            candidates.append(
+                PathMigrationCandidate(
+                    item_id=item_id,
+                    migration_id=migration.migration_id,
+                    dataset_id=dataset.dataset_id,
+                    dataset_name=dataset.dataset_name,
+                    canonical_entry_path=dataset.canonical_entry_path,
+                    storage_root_name=migration.storage_root_name,
+                    old_root_path=old_prefix,
+                    new_root_path=new_prefix,
+                    old_paths=tuple(matched_old),
+                    new_paths=tuple(mapped_new),
+                    default_selected=True,
+                    summary=(
+                        f"存储根「{migration.storage_root_name}」路径已迁移，"
+                        f"共 {len(matched_old)} 条链接将从旧路径改指向新路径"
+                    ),
+                    expected_link_targets=tuple(sorted(dataset.link_targets)),
+                )
+            )
+            for old_p, new_p in zip(matched_old, mapped_new, strict=True):
+                migrated_links.add((dataset.dataset_id, old_p))
+                extra_covered.append((new_p, dataset.dataset_id))
+            # 同时把旧路径下 sources[] 对应的新位置也纳入有效覆盖，防止子集被重复报新增。
+            for src_path in dataset.source_paths:
+                if _is_path_under(src_path, old_prefix):
+                    new_src = normalize_storage_path(new_prefix + src_path[len(old_prefix) :])
+                    if new_src:
+                        extra_covered.append((new_src, dataset.dataset_id))
+    return candidates, migrated_links, extra_covered
+
+
+def _merge_covered(
+    base: CoveredPathIndex, extra: Sequence[tuple[str, str | None]]
+) -> CoveredPathIndex:
+    """将路径迁移折叠后的新位置并入已覆盖路径索引。"""
+    if not extra:
+        return base
+    pairs: list[tuple[str, str | None]] = []
+    for path in base.paths:
+        owners = base.covering_dataset_ids(path)
+        if owners:
+            for owner in owners:
+                pairs.append((path, owner))
+        else:
+            pairs.append((path, None))
+    pairs.extend(extra)
+    return CoveredPathIndex.from_pairs(pairs)
+
+
+@dataclass
+class _ExistingInspectionState:
+    """既有数据集巡检期间的可变累积容器，避免向巡检函数传递过多散落输出参数。"""
+
+    diagnostics: list[ScanDiagnosticItem]
+    updates_by_id: dict[str, _ExistingUpdateAccumulator] = field(default_factory=dict)
+    disappeared_by_root: dict[str, list[_ExistingDataset]] = field(default_factory=dict)
+    multi_root_removals: list[SuspectedRemovalCandidate] = field(default_factory=list)
+
+
+def _inspect_existing_datasets(
+    datasets: Sequence[_ExistingDataset],
+    *,
+    db_ctx: _DbScanContext,
+    online_roots: dict[str, DynamicStorageRoot],
+    migrated_links: set[tuple[str, str]],
+    state: _ExistingInspectionState,
+    retry_delays: tuple[float, ...] | None,
+    checkpoint: Callable[[], None],
+) -> None:
+    """核对既有数据集的存活、部分缺失、容器新增子集与元信息变化；离线根绝不产生移除项。"""
+    updates_by_id = state.updates_by_id
+    disappeared_by_root = state.disappeared_by_root
+    multi_root_removals = state.multi_root_removals
+    diagnostics = state.diagnostics
+    for dataset in datasets:
+        checkpoint()
+        if not dataset.link_targets:
+            continue
+        present_targets: list[tuple[str, DynamicStorageRoot]] = []
+        missing_targets: list[tuple[str, DynamicStorageRoot]] = []
+        unverified_targets: list[str] = []
+        migrated_count = 0
+
+        for target in dataset.link_targets:
+            if (dataset.dataset_id, target) in migrated_links:
+                migrated_count += 1
+                continue
+            matched_root = db_ctx.all_roots.match_path(target)
+            if matched_root is None or matched_root.name not in online_roots:
+                unverified_targets.append(target)
+                continue
+            exists, perm_err = _path_exists_readonly(Path(target))
+            if perm_err is not None:
+                # 遇到 EACCES 记权限诊断并视为存活，严禁把无权限目录误判为磁盘删除。
+                present_targets.append((target, matched_root))
+                diagnostics.append(
+                    ScanDiagnosticItem(
+                        category="permission_denied",
+                        storage_root_name=matched_root.name,
+                        rel_path=_relative_posix(matched_root.path, Path(target)),
+                        abs_path=target,
+                        layer="format_inspect",
+                        reason=f"访问既有数据集路径权限不足：{perm_err}",
+                        detail=perm_err,
+                    )
+                )
+            elif exists:
+                present_targets.append((target, matched_root))
+            else:
+                missing_targets.append((target, matched_root))
+
+        # 全部链接均位于在线扫描根且确认不存在：进入同根改名匹配或疑似整库移除。
+        if (
+            missing_targets
+            and not present_targets
+            and not unverified_targets
+            and not migrated_count
+        ):
+            distinct_roots = sorted({root.name for _, root in missing_targets})
+            if len(distinct_roots) == 1:
+                disappeared_by_root.setdefault(distinct_roots[0], []).append(dataset)
+            else:
+                multi_root_removals.append(_build_removal_candidate(dataset, distinct_roots))
+            continue
+
+        # 部分链接丢失但仍有存活/离线/迁移链接：计入既有数据集增量更新。
+        if missing_targets:
+            root_name = missing_targets[0][1].name
+            acc = _get_update_acc(updates_by_id, dataset, root_name)
+            acc.add_kind("partial_missing")
+            for target, _ in missing_targets:
+                acc.missing_links.append(target)
+            for target, _ in present_targets:
+                acc.surviving_links.append(target)
+            acc.surviving_links.extend(unverified_targets)
+
+        # 对存活的在线链接检测容器内新增子集与 LeRobot 元信息变更。
+        if present_targets:
+            _check_existing_subsets_and_meta(
+                dataset,
+                present_targets,
+                db_ctx=db_ctx,
+                updates_by_id=updates_by_id,
+                diagnostics=diagnostics,
+                retry_delays=retry_delays,
+                checkpoint=checkpoint,
+            )
+
+
+def _check_existing_subsets_and_meta(
+    dataset: _ExistingDataset,
+    present_targets: Sequence[tuple[str, DynamicStorageRoot]],
+    *,
+    db_ctx: _DbScanContext,
+    updates_by_id: dict[str, _ExistingUpdateAccumulator],
+    diagnostics: list[ScanDiagnosticItem],
+    retry_delays: tuple[float, ...] | None,
+    checkpoint: Callable[[], None],
+) -> None:
+    """检查已有容器下是否新增同构子集，以及 LeRobot 元信息（版本/fps）是否发生变更。"""
+    covered_sources = CoveredPathIndex.from_pairs(
+        (path, dataset.dataset_id) for path in dataset.source_paths
+    )
+    for target, root in present_targets:
+        checkpoint()
+        target_path = Path(target)
+        if not target_path.is_dir() or target_path.is_symlink():
+            continue
+        direct_kind, _direct_fmt = _classify_directory(
+            target_path,
+            root=root,
+            diagnostics=diagnostics,
+            retry_delays=retry_delays,
+            emit_diagnostics=False,
+        )
+        if direct_kind == "container_candidate":
+            sub_leaves = _scan_container_children(
+                target_path,
+                root=root,
+                weight_exclusions=db_ctx.weight_exclusions.get(root.name, frozenset()),
+                admin_ignores=db_ctx.admin_ignores.get(root.name, frozenset()),
+                diagnostics=diagnostics,
+                retry_delays=retry_delays,
+                checkpoint=checkpoint,
+            )
+            new_subs = [
+                leaf
+                for leaf in sub_leaves
+                if not covered_sources.is_covered(leaf.abs_path)
+                and leaf.abs_path not in dataset.link_targets
+            ]
+            if new_subs:
+                acc = _get_update_acc(updates_by_id, dataset, root.name)
+                acc.add_kind("new_subsets")
+                for leaf in new_subs:
+                    acc.added_subsets.append(_leaf_to_split_option(leaf))
+
+    # 检查既有 sources[] 的 LeRobot 元信息是否相对导航/索引基线变化。
+    for source in dataset.canonical.sources:
+        checkpoint()
+        norm_direct = normalize_storage_path(source.direct_path)
+        if not norm_direct:
+            continue
+        matched_root = db_ctx.all_roots.match_path(norm_direct)
+        if matched_root is None or matched_root.name not in {r.name for _, r in present_targets}:
+            continue
+        src_path = Path(norm_direct)
+        if not src_path.is_dir() or src_path.is_symlink():
+            continue
+        if source.format != "lerobot" and not (src_path / "meta" / "info.json").is_file():
+            continue
+        shallow = inspect_lerobot_shallow(src_path)
+        if shallow.permission_error is not None or not shallow.is_complete:
+            continue
+        changes = _compare_source_meta(
+            dataset.canonical_entry_path,
+            norm_direct,
+            source.version,
+            shallow,
+            db_ctx.indexed_source_meta,
+        )
+        if changes:
+            acc = _get_update_acc(updates_by_id, dataset, matched_root.name)
+            acc.add_kind("meta_changed")
+            acc.meta_changes.extend(changes)
+            if acc.detected_format is None:
+                acc.detected_format = _lerobot_format_info(shallow)
+
+
+def _compare_source_meta(
+    canonical_entry_path: str,
+    norm_direct: str,
+    recorded_version: str | None,
+    shallow: LeRobotShallowInfo,
+    indexed_meta: dict[tuple[str, str], tuple[float | None, str | None]],
+) -> list[str]:
+    """比对 LeRobot 实际观测元信息与既有记录的版本/fps 差异。"""
+    diffs: list[str] = []
+    label = PurePosixPath(norm_direct).name
+    if (
+        shallow.normalized_version is not None
+        and recorded_version is not None
+        and recorded_version.lstrip("vV") != shallow.normalized_version
+    ):
+        diffs.append(f"{label} 版本变更：{recorded_version} -> {shallow.normalized_version}")
+    indexed = indexed_meta.get((canonical_entry_path, norm_direct))
+    if indexed is not None:
+        old_fps, old_codebase = indexed
+        if (
+            old_codebase is not None
+            and shallow.codebase_version is not None
+            and old_codebase != shallow.codebase_version
+            and not diffs
+        ):
+            diffs.append(
+                f"{label} codebase_version 变更：{old_codebase} -> {shallow.codebase_version}"
+            )
+        if old_fps is not None and shallow.fps is not None and abs(old_fps - shallow.fps) > 1e-6:
+            diffs.append(f"{label} FPS 变更：{old_fps:g} -> {shallow.fps:g}")
+    return diffs
+
+
+def _discover_uncovered_leaves(
+    root: DynamicStorageRoot,
+    *,
+    covered: CoveredPathIndex,
+    weight_exclusions: frozenset[str],
+    admin_ignores: frozenset[str],
+    diagnostics: list[ScanDiagnosticItem],
+    retry_delays: tuple[float, ...] | None,
+    checkpoint: Callable[[], None],
+) -> list[_DiscoveredLeaf]:
+    """在单个在线存储根内有界 DFS 发现所有未被导航覆盖的叶级数据集目录。"""
+    found: list[_DiscoveredLeaf] = []
+    visited = 0
+    # 栈元素为 (当前目录路径, 相对存储根的 POSIX 路径, 深度)
+    stack: list[tuple[Path, str, int]] = [(root.path, "", 0)]
+
+    while stack:
+        checkpoint()
+        current, rel_path, depth = stack.pop()
+        if visited >= _MAX_DISCOVERY_DIRS:
+            break
+        visited += 1
+
+        if depth > 0:
+            abs_str = normalize_storage_path(current)
+            # 先执行三层动态排除（第 1 层系统/在途 → 第 2 层权重目录 → 第 3 层管理员忽略）。
+            if _check_path_exclusions(
+                root,
+                rel_path,
+                abs_str,
+                depth=depth,
+                weight_exclusions=weight_exclusions,
+                admin_ignores=admin_ignores,
+                diagnostics=diagnostics,
+            ):
+                continue
+            # 已被既有导航入口覆盖：不再当作新数据集发现（其内部变化由既有数据集巡检负责）。
+            if covered.is_covered(abs_str):
+                continue
+            # 若此目录严格之下有已覆盖子路径，则它本身不能整体当作叶数据集，必须下钻找未覆盖兄弟。
+            if not covered.has_covered_descendant(abs_str):
+                kind, fmt = _classify_directory(
+                    current,
+                    root=root,
+                    diagnostics=diagnostics,
+                    retry_delays=retry_delays,
+                    emit_diagnostics=True,
+                )
+                if kind == "leaf" and fmt is not None:
+                    found.append(
+                        _DiscoveredLeaf(
+                            root_name=root.name,
+                            root_path=root.path,
+                            rel_path=rel_path,
+                            abs_path=abs_str,
+                            dir_name=current.name,
+                            detected_format=fmt,
+                        )
+                    )
+                    continue
+                if kind in {"in_progress", "incomplete", "permission_denied"}:
+                    continue
+
+        if depth >= _MAX_DISCOVERY_DEPTH:
+            continue
+
+        children = _list_child_dirs(
+            current,
+            root=root,
+            rel_path=rel_path,
+            diagnostics=diagnostics,
+            retry_delays=retry_delays,
+        )
+        if children is None:
+            continue
+        # 逆序入栈以保持名称升序遍历。
+        for child_name in reversed(children):
+            child_rel = child_name if not rel_path else f"{rel_path}/{child_name}"
+            stack.append((current / child_name, child_rel, depth + 1))
+
+    return found
+
+
+def _scan_container_children(
+    container_dir: Path,
+    *,
+    root: DynamicStorageRoot,
+    weight_exclusions: frozenset[str],
+    admin_ignores: frozenset[str],
+    diagnostics: list[ScanDiagnosticItem],
+    retry_delays: tuple[float, ...] | None,
+    checkpoint: Callable[[], None],
+) -> list[_DiscoveredLeaf]:
+    """在既有容器目录内有界下钻，发现新增的完整子数据集。"""
+    found: list[_DiscoveredLeaf] = []
+    stack: list[tuple[Path, int]] = [(container_dir, 0)]
+    while stack:
+        checkpoint()
+        current, depth = stack.pop()
+        if depth > 0:
+            rel_path = _relative_posix(root.path, current) or current.name
+            abs_str = normalize_storage_path(current)
+            if _check_path_exclusions(
+                root,
+                rel_path,
+                abs_str,
+                depth=len(PurePosixPath(rel_path).parts),
+                weight_exclusions=weight_exclusions,
+                admin_ignores=admin_ignores,
+                diagnostics=diagnostics,
+            ):
+                continue
+            kind, fmt = _classify_directory(
+                current,
+                root=root,
+                diagnostics=diagnostics,
+                retry_delays=retry_delays,
+                emit_diagnostics=False,
+            )
+            if kind == "leaf" and fmt is not None:
+                found.append(
+                    _DiscoveredLeaf(
+                        root_name=root.name,
+                        root_path=root.path,
+                        rel_path=rel_path,
+                        abs_path=abs_str,
+                        dir_name=current.name,
+                        detected_format=fmt,
+                    )
+                )
+                continue
+            if kind in {"in_progress", "incomplete", "permission_denied"}:
+                continue
+        if depth >= _MAX_CONTAINER_SUBSET_DEPTH:
+            continue
+        rel_cur = _relative_posix(root.path, current) or ""
+        children = _list_child_dirs(
+            current,
+            root=root,
+            rel_path=rel_cur,
+            diagnostics=diagnostics,
+            retry_delays=retry_delays,
+            emit_error=False,
+        )
+        if children is None:
+            continue
+        for child_name in reversed(children):
+            stack.append((current / child_name, depth + 1))
+    return found
+
+
+def _check_path_exclusions(
+    root: DynamicStorageRoot,
+    rel_path: str,
+    abs_str: str,
+    *,
+    depth: int,
+    weight_exclusions: frozenset[str],
+    admin_ignores: frozenset[str],
+    diagnostics: list[ScanDiagnosticItem],
+) -> bool:
+    """按 1 -> 2 -> 3 三层短路规则判断目录是否应排除；命中即记诊断并返回 True。"""
+    name = PurePosixPath(rel_path).name
+
+    # 第 1 层（在途目录名优先识别，便于在诊断面板清晰归入 in_progress）。
+    if _is_in_progress_name(name):
+        diagnostics.append(
+            ScanDiagnosticItem(
+                category="in_progress",
+                storage_root_name=root.name,
+                rel_path=rel_path,
+                abs_path=abs_str,
+                layer="system_builtin",
+                reason=f"目录名称命中在途标记（{name}），等待完成后再同步",
+            )
+        )
+        return True
+
+    # 第 1 层（系统/平台保留与隐藏/回收站目录）。
+    if (
+        (depth == 1 and (is_reserved_top_dir(name) or name in _EXTRA_RESERVED_TOP_DIRS))
+        or name in _ANY_DEPTH_RESERVED_DIRS
+        or name.startswith(HIDDEN_OR_TRASH_PREFIXES)
+    ):
+        diagnostics.append(
+            ScanDiagnosticItem(
+                category="reserved_dir",
+                storage_root_name=root.name,
+                rel_path=rel_path,
+                abs_path=abs_str,
+                layer="system_builtin",
+                reason=f"命中系统或平台保留目录（{name}）",
+            )
+        )
+        return True
+
+    # 第 2 层（混合根已登记的模型架构/权重目录保护）。
+    for prefix in weight_exclusions:
+        if rel_path == prefix or rel_path.startswith(prefix + "/"):
+            diagnostics.append(
+                ScanDiagnosticItem(
+                    category="weight_dir",
+                    storage_root_name=root.name,
+                    rel_path=rel_path,
+                    abs_path=abs_str,
+                    layer="root_usage_policy",
+                    reason=f"命中混合存储根模型权重目录保护规则（{prefix}）",
+                )
+            )
+            return True
+
+    # 第 3 层（管理员动态忽略路径）。
+    for ignored in admin_ignores:
+        if rel_path == ignored or rel_path.startswith(ignored + "/"):
+            diagnostics.append(
+                ScanDiagnosticItem(
+                    category="ignored_hit",
+                    storage_root_name=root.name,
+                    rel_path=rel_path,
+                    abs_path=abs_str,
+                    layer="admin_ignore_rule",
+                    reason=f"命中管理员动态忽略规则（{ignored}）",
+                )
+            )
+            return True
+
+    return False
+
+
+def _read_dir_children_for_classify(
+    directory: Path,
+    *,
+    root: DynamicStorageRoot,
+    rel_path: str | None,
+    abs_str: str,
+    diagnostics: list[ScanDiagnosticItem],
+    retry_delays: tuple[float, ...] | None,
+    emit_diagnostics: bool,
+) -> tuple[
+    Literal["ok", "in_progress", "permission_denied", "os_error"],
+    set[str],
+    set[str],
+]:
+    """枚举目录直接子项并识别在途标记或权限错误，降低目录分类函数圈复杂度。"""
+    child_dirs: set[str] = set()
+    child_files: set[str] = set()
+    try:
+        with scan_directory(directory, retry_delays=retry_delays) as entries:
+            for entry in entries:
+                if _is_in_progress_name(entry.name):
+                    if emit_diagnostics:
+                        diagnostics.append(
+                            ScanDiagnosticItem(
+                                category="in_progress",
+                                storage_root_name=root.name,
+                                rel_path=rel_path,
+                                abs_path=abs_str,
+                                layer="system_builtin",
+                                reason=f"目录内存在在途写入标记（{entry.name}），暂不入库",
+                                detail=entry.name,
+                            )
+                        )
+                    return "in_progress", child_dirs, child_files
+                if entry.is_symlink():
+                    continue
+                try:
+                    mode = entry.stat(follow_symlinks=False).st_mode
+                except PermissionError as error:
+                    if emit_diagnostics:
+                        diagnostics.append(
+                            ScanDiagnosticItem(
+                                category="permission_denied",
+                                storage_root_name=root.name,
+                                rel_path=rel_path,
+                                abs_path=abs_str,
+                                layer="format_inspect",
+                                reason=f"读取子项 {entry.name} 权限不足",
+                                detail=str(error),
+                            )
+                        )
+                    return "permission_denied", child_dirs, child_files
+                except OSError:
+                    continue
+                if stat.S_ISDIR(mode):
+                    child_dirs.add(entry.name)
+                elif stat.S_ISREG(mode):
+                    child_files.add(entry.name)
+    except PermissionError as error:
+        if emit_diagnostics:
+            diagnostics.append(
+                ScanDiagnosticItem(
+                    category="permission_denied",
+                    storage_root_name=root.name,
+                    rel_path=rel_path,
+                    abs_path=abs_str,
+                    layer="format_inspect",
+                    reason="读取目录权限不足（EACCES）",
+                    detail=str(error),
+                )
+            )
+        return "permission_denied", child_dirs, child_files
+    except OSError:
+        return "os_error", child_dirs, child_files
+    return "ok", child_dirs, child_files
+
+
+def _classify_directory(
+    directory: Path,
+    *,
+    root: DynamicStorageRoot,
+    diagnostics: list[ScanDiagnosticItem],
+    retry_delays: tuple[float, ...] | None,
+    emit_diagnostics: bool,
+) -> tuple[
+    Literal["leaf", "container_candidate", "in_progress", "incomplete", "permission_denied"],
+    DetectedFormatInfo | None,
+]:
+    """只读判定单个目录是完整叶数据集、在途目录、不完整目录、无权限目录，还是待下钻容器。"""
+    rel_path = _relative_posix(root.path, directory)
+    abs_str = normalize_storage_path(directory)
+    read_status, child_dirs, child_files = _read_dir_children_for_classify(
+        directory,
+        root=root,
+        rel_path=rel_path,
+        abs_str=abs_str,
+        diagnostics=diagnostics,
+        retry_delays=retry_delays,
+        emit_diagnostics=emit_diagnostics,
+    )
+    if read_status == "in_progress":
+        return "in_progress", None
+    if read_status == "permission_denied":
+        return "permission_denied", None
+    if read_status == "os_error":
+        return "container_candidate", None
+
+    # 1. 多版本 LeRobot 识别（meta/ 目录或 data/ 下直接存在 parquet/chunk-* 时触发浅层检查）。
+    if "meta" in child_dirs or (
+        "data" in child_dirs and _looks_like_lerobot_data_dir(directory / "data", retry_delays)
+    ):
+        shallow = inspect_lerobot_shallow(directory)
+        if shallow.permission_error is not None:
+            if emit_diagnostics:
+                diagnostics.append(
+                    ScanDiagnosticItem(
+                        category="permission_denied",
+                        storage_root_name=root.name,
+                        rel_path=rel_path,
+                        abs_path=abs_str,
+                        layer="format_inspect",
+                        reason="检查 LeRobot 数据集时权限不足",
+                        detail=shallow.permission_error,
+                    )
+                )
+            return "permission_denied", None
+        if shallow.is_complete:
+            return "leaf", _lerobot_format_info(shallow)
+        if emit_diagnostics:
+            detail = shallow.parse_error or (
+                "缺失项：" + "、".join(shallow.missing_items) if shallow.missing_items else None
+            )
+            diagnostics.append(
+                ScanDiagnosticItem(
+                    category="incomplete",
+                    storage_root_name=root.name,
+                    rel_path=rel_path,
+                    abs_path=abs_str,
+                    layer="format_inspect",
+                    reason="LeRobot 目录结构不完整，缺少必需元信息或数据文件",
+                    detail=detail,
+                    missing_items=shallow.missing_items,
+                )
+            )
+        return "incomplete", None
+
+    # 2. 非 LeRobot 白名单格式轻量只读嗅探（不导入 mcap/h5py/pillow/lerobot）。
+    sniffed = _sniff_non_lerobot_format(directory.name, child_dirs, child_files)
+    if sniffed is not None:
+        return "leaf", sniffed
+
+    return "container_candidate", None
+
+
+def _looks_like_lerobot_data_dir(data_dir: Path, retry_delays: tuple[float, ...] | None) -> bool:
+    """判断 data/ 目录是否具备 LeRobot chunk-* 或 parquet 特征，以捕获缺失 meta/ 的残缺集。"""
+    try:
+        with scan_directory(data_dir, retry_delays=retry_delays) as entries:
+            for entry in entries:
+                lower = entry.name.lower()
+                if lower.startswith("chunk-") or lower.endswith(".parquet"):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _sniff_non_lerobot_format(
+    dir_name: str, child_dirs: set[str], child_files: set[str]
+) -> DetectedFormatInfo | None:
+    """基于直接子项名称轻量识别 Zarr / RLDS / AgiBot Native / MCAP / HDF5 / 归档格式。"""
+    lower_files = {name.lower() for name in child_files}
+
+    if dir_name.lower().endswith(".zarr") or bool(
+        {".zgroup", ".zarray", "zarr.json"} & lower_files
+    ):
+        return DetectedFormatInfo(format_kind="zarr", is_complete=True)
+
+    if "dataset_info.json" in lower_files and (
+        "features.json" in lower_files or any(".tfrecord" in name for name in lower_files)
+    ):
+        return DetectedFormatInfo(format_kind="rlds", is_complete=True)
+
+    if len(_AGIBOT_NATIVE_MARKERS & child_dirs) >= 2:
+        return DetectedFormatInfo(format_kind="agibot_native", is_complete=True)
+
+    if any(name.endswith(".mcap") for name in lower_files):
+        return DetectedFormatInfo(format_kind="mcap", is_complete=True, nav_format_key="mcap")
+
+    if any(name.endswith((".hdf5", ".h5")) for name in lower_files):
+        return DetectedFormatInfo(format_kind="hdf5", is_complete=True)
+
+    if any(name.endswith(_ARCHIVE_SUFFIXES) for name in lower_files):
+        return DetectedFormatInfo(
+            format_kind="archives", is_complete=True, nav_format_key="archives"
+        )
+
+    return None
+
+
+def _lerobot_format_info(shallow: LeRobotShallowInfo) -> DetectedFormatInfo:
+    """将 inspect_lerobot_shallow 结果投影为标准格式摘要。"""
+    norm_ver = shallow.normalized_version
+    return DetectedFormatInfo(
+        format_kind="lerobot",
+        codebase_version=shallow.codebase_version,
+        normalized_version=norm_ver,
+        robot_type=shallow.robot_type,
+        fps=shallow.fps,
+        total_episodes=shallow.total_episodes,
+        total_frames=shallow.total_frames,
+        is_complete=shallow.is_complete,
+        missing_items=shallow.missing_items,
+        has_lerobot_06_features=shallow.has_lerobot_06_features,
+        nav_format_key="lerobot" if norm_ver else None,
+        nav_format_version=norm_ver,
+    )
+
+
+def _list_child_dirs(
+    directory: Path,
+    *,
+    root: DynamicStorageRoot,
+    rel_path: str,
+    diagnostics: list[ScanDiagnosticItem],
+    retry_delays: tuple[float, ...] | None,
+    emit_error: bool = True,
+) -> list[str] | None:
+    """只读枚举当前目录下的直接子目录名（跳过软链接），遇 EACCES 记入诊断。"""
+    names: list[str] = []
+    try:
+        with scan_directory(directory, retry_delays=retry_delays) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        names.append(entry.name)
+                except OSError:
+                    continue
+    except PermissionError as error:
+        if emit_error:
+            diagnostics.append(
+                ScanDiagnosticItem(
+                    category="permission_denied",
+                    storage_root_name=root.name,
+                    rel_path=rel_path or None,
+                    abs_path=normalize_storage_path(directory),
+                    layer="format_inspect",
+                    reason="枚举目录子项权限不足（EACCES）",
+                    detail=str(error),
+                )
+            )
+        return None
+    except OSError:
+        return None
+    names.sort()
+    return names
+
+
+def _attribute_sibling_subsets(
+    root: DynamicStorageRoot,
+    leaves: list[_DiscoveredLeaf],
+    existing_datasets: Sequence[_ExistingDataset],
+    *,
+    updates_by_id: dict[str, _ExistingUpdateAccumulator],
+) -> list[_DiscoveredLeaf]:
+    """若既有数据集在同一父目录下已独占多条链接，则同父目录新增同构子集归入其增量更新。"""
+    parent_owners: dict[str, set[str]] = {}
+    owner_link_counts: dict[tuple[str, str], int] = {}
+    dataset_by_id = {ds.dataset_id: ds for ds in existing_datasets}
+    norm_root = normalize_storage_path(root.path)
+
+    for ds in existing_datasets:
+        for target in ds.link_targets:
+            if not _is_path_under(target, norm_root) or target == norm_root:
+                continue
+            parent = posixpath.dirname(target)
+            if parent == norm_root:
+                continue
+            parent_owners.setdefault(parent, set()).add(ds.dataset_id)
+            owner_link_counts[(parent, ds.dataset_id)] = (
+                owner_link_counts.get((parent, ds.dataset_id), 0) + 1
+            )
+
+    remaining: list[_DiscoveredLeaf] = []
+    for leaf in leaves:
+        parent = posixpath.dirname(leaf.abs_path)
+        owners = parent_owners.get(parent)
+        if owners and len(owners) == 1:
+            owner_id = next(iter(owners))
+            if owner_link_counts.get((parent, owner_id), 0) >= 2:
+                ds = dataset_by_id[owner_id]
+                acc = _get_update_acc(updates_by_id, ds, root.name)
+                acc.add_kind("new_subsets")
+                acc.added_subsets.append(_leaf_to_split_option(leaf))
+                continue
+        remaining.append(leaf)
+    return remaining
+
+
+def _group_root_candidates(
+    root: DynamicStorageRoot,
+    leaves: list[_DiscoveredLeaf],
+    *,
+    covered: CoveredPathIndex,
+) -> list[NewDatasetCandidate]:
+    """在单存储根内按“同构优先”归并容器候选，同时附带可拆分 sub_entries；严禁跨根。"""
+    if not leaves:
+        return []
+    by_parent: dict[str, list[_DiscoveredLeaf]] = {}
+    for leaf in leaves:
+        parent_rel = PurePosixPath(leaf.rel_path).parent.as_posix()
+        key = "" if parent_rel == "." else parent_rel
+        by_parent.setdefault(key, []).append(leaf)
+
+    candidates: list[NewDatasetCandidate] = []
+    consumed_paths: set[str] = set()
+
+    # 1. 同直接父目录包含 >=2 个同构子集且父目录无已覆盖子路径 → 归并为多子集容器候选。
+    for parent_rel, group in sorted(by_parent.items()):
+        if not parent_rel or len(group) < 2:
+            continue
+        parent_abs = normalize_storage_path(root.path / parent_rel)
+        if covered.has_covered_descendant(parent_abs):
+            continue
+        format_kinds = {item.detected_format.format_kind for item in group}
+        if len(format_kinds) != 1:
+            continue
+        sorted_group = sorted(group, key=lambda item: item.rel_path)
+        candidates.append(_build_container_candidate(root, parent_rel, parent_abs, sorted_group))
+        for item in sorted_group:
+            consumed_paths.add(item.abs_path)
+
+    # 2. 对多层嵌套（如 top/sub/leaf）且顶层目录无已覆盖子路径的同构叶集合，归并到顶层容器。
+    unconsumed = [leaf for leaf in leaves if leaf.abs_path not in consumed_paths]
+    by_top: dict[str, list[_DiscoveredLeaf]] = {}
+    for leaf in unconsumed:
+        parts = PurePosixPath(leaf.rel_path).parts
+        if len(parts) >= 3:
+            by_top.setdefault(parts[0], []).append(leaf)
+    for top_rel, group in sorted(by_top.items()):
+        if len(group) < 2:
+            continue
+        top_abs = normalize_storage_path(root.path / top_rel)
+        if covered.has_covered_descendant(top_abs):
+            continue
+        format_kinds = {item.detected_format.format_kind for item in group}
+        if len(format_kinds) != 1:
+            continue
+        sorted_group = sorted(group, key=lambda item: item.rel_path)
+        candidates.append(_build_container_candidate(root, top_rel, top_abs, sorted_group))
+        for item in sorted_group:
+            consumed_paths.add(item.abs_path)
+
+    # 3. 其余未归并叶目录各自独立产出单个新数据集候选。
+    for leaf in sorted(leaves, key=lambda item: item.rel_path):
+        if leaf.abs_path in consumed_paths:
+            continue
+        candidates.append(
+            NewDatasetCandidate(
+                item_id=_make_id("new", f"{root.name}:{leaf.rel_path}"),
+                storage_root_name=root.name,
+                storage_root_path=normalize_storage_path(root.path),
+                rel_path=leaf.rel_path,
+                abs_path=leaf.abs_path,
+                suggested_name=leaf.dir_name,
+                default_data_origin="未知",
+                detected_format=leaf.detected_format,
+                is_container=False,
+                default_container_mode="merged",
+                sub_entries=(),
+                default_selected=True,
+                reason=f"在存储根「{root.name}」发现新的 {leaf.detected_format.format_kind} 数据集",
+            )
+        )
+    return candidates
+
+
+def _build_container_candidate(
+    root: DynamicStorageRoot,
+    rel_path: str,
+    abs_path: str,
+    leaves: Sequence[_DiscoveredLeaf],
+) -> NewDatasetCandidate:
+    """将多个同构叶目录打包为默认整合的多子集容器候选，保留完整可拆分 sub_entries。"""
+    agg_format = _aggregate_format_info([leaf.detected_format for leaf in leaves])
+    sub_entries = tuple(_leaf_to_split_option(leaf) for leaf in leaves)
+    return NewDatasetCandidate(
+        item_id=_make_id("new", f"{root.name}:{rel_path}"),
+        storage_root_name=root.name,
+        storage_root_path=normalize_storage_path(root.path),
+        rel_path=rel_path,
+        abs_path=abs_path,
+        suggested_name=PurePosixPath(rel_path).name,
+        default_data_origin="未知",
+        detected_format=agg_format,
+        is_container=True,
+        default_container_mode="merged",
+        sub_entries=sub_entries,
+        default_selected=True,
+        reason=(
+            f"在存储根「{root.name}」发现包含 {len(leaves)} 个同构"
+            f" {agg_format.format_kind} 子集的容器目录（支持切换整合或拆分）"
+        ),
+    )
+
+
+def _aggregate_format_info(formats: Sequence[DetectedFormatInfo]) -> DetectedFormatInfo:
+    """聚合多个同构子集的格式元信息（一致字段保留，episode/frame 计数求和）。"""
+    first = formats[0]
+    codebase_versions = {item.codebase_version for item in formats if item.codebase_version}
+    norm_versions = {item.normalized_version for item in formats if item.normalized_version}
+    robots = {item.robot_type for item in formats if item.robot_type}
+    fps_values = {item.fps for item in formats if item.fps is not None}
+    episodes = [item.total_episodes for item in formats if item.total_episodes is not None]
+    frames = [item.total_frames for item in formats if item.total_frames is not None]
+    norm_ver = next(iter(norm_versions)) if len(norm_versions) == 1 else None
+    nav_keys = {item.nav_format_key for item in formats if item.nav_format_key}
+    nav_key = next(iter(nav_keys)) if len(nav_keys) == 1 else None
+    return DetectedFormatInfo(
+        format_kind=first.format_kind,
+        codebase_version=next(iter(codebase_versions)) if len(codebase_versions) == 1 else None,
+        normalized_version=norm_ver,
+        robot_type=next(iter(robots)) if len(robots) == 1 else None,
+        fps=next(iter(fps_values)) if len(fps_values) == 1 else None,
+        total_episodes=sum(episodes) if episodes else None,
+        total_frames=sum(frames) if frames else None,
+        is_complete=all(item.is_complete for item in formats),
+        has_lerobot_06_features=any(item.has_lerobot_06_features for item in formats),
+        nav_format_key=nav_key if (nav_key != "lerobot" or norm_ver is not None) else None,
+        nav_format_version=norm_ver if nav_key == "lerobot" else None,
+    )
+
+
+def _match_same_root_renames(
+    root_name: str,
+    disappeared: list[_ExistingDataset],
+    new_candidates: list[NewDatasetCandidate],
+) -> tuple[list[RenameCandidate], list[SuspectedRemovalCandidate], list[NewDatasetCandidate]]:
+    """仅在同一存储根内将确认消失的数据集与未覆盖新候选按名称/子集相似度匹配改名或替换。"""
+    if not disappeared or not new_candidates:
+        removals = [_build_removal_candidate(ds, [root_name]) for ds in disappeared]
+        return [], removals, list(new_candidates)
+
+    scored_pairs: list[tuple[float, str, int, int]] = []
+    for ds_idx, ds in enumerate(disappeared):
+        for cand_idx, cand in enumerate(new_candidates):
+            score, reason = _rename_similarity(ds, cand)
+            if score >= _RENAME_MIN_SCORE:
+                scored_pairs.append((score, reason, ds_idx, cand_idx))
+
+    scored_pairs.sort(key=lambda item: (-item[0], item[2], item[3]))
+    matched_ds: set[int] = set()
+    matched_cand: set[int] = set()
+    renames: list[RenameCandidate] = []
+
+    for score, reason, ds_idx, cand_idx in scored_pairs:
+        if ds_idx in matched_ds or cand_idx in matched_cand:
+            continue
+        matched_ds.add(ds_idx)
+        matched_cand.add(cand_idx)
+        ds = disappeared[ds_idx]
+        cand = new_candidates[cand_idx]
+        renames.append(
+            RenameCandidate(
+                item_id=_make_id("rename", f"{root_name}:{ds.dataset_id}:{cand.rel_path}"),
+                dataset_id=ds.dataset_id,
+                existing_dataset_name=ds.dataset_name,
+                canonical_entry_path=ds.canonical_entry_path,
+                storage_root_name=root_name,
+                old_paths=ds.link_targets,
+                new_rel_path=cand.rel_path,
+                new_abs_path=cand.abs_path,
+                new_dir_name=PurePosixPath(cand.rel_path).name,
+                detected_format=cand.detected_format,
+                sub_entries=cand.sub_entries,
+                similarity_score=round(min(1.0, score), 4),
+                match_reason=reason,
+                default_rename_mode="rename",
+                default_selected=True,
+                expected_link_targets=tuple(sorted(ds.link_targets)),
+            )
+        )
+
+    unmatched_removals = [
+        _build_removal_candidate(ds, [root_name])
+        for idx, ds in enumerate(disappeared)
+        if idx not in matched_ds
+    ]
+    remaining_new = [cand for idx, cand in enumerate(new_candidates) if idx not in matched_cand]
+    return renames, unmatched_removals, remaining_new
+
+
+def _rename_similarity(
+    dataset: _ExistingDataset, candidate: NewDatasetCandidate
+) -> tuple[float, str]:
+    """结合子集交集、名称词元/序列相似度、同父目录邻近度与格式一致性计算改名得分。"""
+    ds_formats = {src.format for src in dataset.canonical.sources if src.format}
+    cand_fmt = candidate.detected_format.format_kind
+    if ds_formats and cand_fmt not in ds_formats:
+        return 0.0, ""
+
+    # 1. 子集名集合 Jaccard（容器改名/版本升级最强证据）。
+    old_subs = {PurePosixPath(path).name.lower() for path in dataset.source_paths}
+    new_subs = {sub.name.lower() for sub in candidate.sub_entries}
+    subset_score = 0.0
+    if old_subs and new_subs:
+        union = old_subs | new_subs
+        subset_score = len(old_subs & new_subs) / len(union)
+
+    # 2. 名称相似度（同时比较数据集规范名和旧目录基名 vs 新目录名）。
+    old_names = {dataset.dataset_name.lower()} | {
+        PurePosixPath(path).name.lower() for path in dataset.link_targets
+    }
+    new_name = PurePosixPath(candidate.rel_path).name.lower()
+    best_name_score = 0.0
+    for old_name in old_names:
+        seq_ratio = difflib.SequenceMatcher(None, old_name, new_name).ratio()
+        old_tokens = _name_tokens(old_name)
+        new_tokens = _name_tokens(new_name)
+        token_jaccard = (
+            len(old_tokens & new_tokens) / len(old_tokens | new_tokens)
+            if (old_tokens and new_tokens)
+            else 0.0
+        )
+        best_name_score = max(best_name_score, 0.55 * seq_ratio + 0.45 * token_jaccard)
+
+    # 3. 同父目录邻近加分（例如 /root/libero_v2 -> /root/libero_v3）。
+    cand_parent = posixpath.dirname(candidate.abs_path)
+    same_parent = any(posixpath.dirname(path) == cand_parent for path in dataset.link_targets)
+    parent_bonus = 0.12 if same_parent else 0.0
+
+    score = max(subset_score, best_name_score + parent_bonus)
+    if subset_score > 0 and best_name_score > 0:
+        score = max(score, 0.5 * subset_score + 0.5 * best_name_score + parent_bonus)
+
+    reasons: list[str] = []
+    if subset_score >= 0.3:
+        reasons.append(f"子集重叠度 {subset_score:.0%}")
+    if best_name_score >= 0.35:
+        reasons.append(f"目录名相似度 {best_name_score:.0%}")
+    if same_parent:
+        reasons.append("位于同一父目录")
+    return min(1.0, score), "；".join(reasons) or "同存储根格式与结构相似"
+
+
+def _name_tokens(value: str) -> set[str]:
+    """把目录或数据集名称拆成小写语义词元集合。"""
+    return {token for token in _TOKEN_SPLIT_RE.split(value.lower()) if token}
+
+
+def _disambiguate_new_names(
+    candidates: list[NewDatasetCandidate], existing_names: set[str]
+) -> list[NewDatasetCandidate]:
+    """跨存储根同名或与既有数据集重名的新候选自动附带 __<root_name> 独立变体后缀。"""
+    counts: dict[str, int] = {}
+    for cand in candidates:
+        counts[cand.suggested_name] = counts.get(cand.suggested_name, 0) + 1
+
+    used: set[str] = set(existing_names)
+    result: list[NewDatasetCandidate] = []
+    for cand in sorted(candidates, key=lambda item: (item.storage_root_name, item.rel_path)):
+        base = cand.suggested_name
+        chosen = base
+        if counts[base] > 1 or chosen in used:
+            chosen = f"{base}__{cand.storage_root_name}"
+        seq = 2
+        while chosen in used:
+            chosen = f"{base}__{cand.storage_root_name}_{seq}"
+            seq += 1
+        used.add(chosen)
+        if chosen != cand.suggested_name:
+            cand = cand.model_copy(update={"suggested_name": chosen})
+        result.append(cand)
+    return result
+
+
+def _finalize_existing_updates(
+    updates_by_id: dict[str, _ExistingUpdateAccumulator],
+) -> list[ExistingUpdateCandidate]:
+    """把累积的既有数据集变更投影为不可变 ExistingUpdateCandidate 列表。"""
+    result: list[ExistingUpdateCandidate] = []
+    for ds_id, acc in sorted(updates_by_id.items()):
+        if not acc.update_kinds:
+            continue
+        # 去重保序
+        dedup_subs: dict[str, ContainerSplitOption] = {
+            sub.abs_path: sub for sub in acc.added_subsets
+        }
+        missing = tuple(dict.fromkeys(acc.missing_links))
+        surviving = tuple(dict.fromkeys(acc.surviving_links))
+        meta = tuple(dict.fromkeys(acc.meta_changes))
+        parts: list[str] = []
+        if dedup_subs:
+            parts.append(f"新增 {len(dedup_subs)} 个子集")
+        if missing:
+            parts.append(f"部分链接丢失（{len(missing)} 条缺失 / {len(surviving)} 条存活）")
+        if meta:
+            parts.append("元信息变化：" + "；".join(meta[:3]))
+        result.append(
+            ExistingUpdateCandidate(
+                item_id=_make_id("update", f"{acc.storage_root_name}:{ds_id}"),
+                dataset_id=ds_id,
+                dataset_name=acc.dataset.dataset_name,
+                canonical_entry_path=acc.dataset.canonical_entry_path,
+                storage_root_name=acc.storage_root_name,
+                update_kinds=tuple(acc.update_kinds),
+                added_subsets=tuple(sorted(dedup_subs.values(), key=lambda item: item.rel_path)),
+                missing_links=missing,
+                surviving_links=surviving,
+                meta_changes=meta,
+                detected_format=acc.detected_format,
+                default_selected=True,
+                summary="；".join(parts) or "检测到客观结构变更",
+                expected_link_targets=tuple(sorted(acc.dataset.link_targets)),
+            )
+        )
+    return result
+
+
+def _build_removal_candidate(
+    dataset: _ExistingDataset, root_names: Sequence[str]
+) -> SuspectedRemovalCandidate:
+    """构造默认不勾选（default_selected=False）的疑似整库移除候选。"""
+    removed_dir = (
+        f"{REMOVED_DIRNAME}/{removed_target_dirname(dataset.dataset_id, dataset.dataset_name)}"
+    )
+    return SuspectedRemovalCandidate(
+        item_id=_make_id("removal", dataset.dataset_id),
+        dataset_id=dataset.dataset_id,
+        dataset_name=dataset.dataset_name,
+        canonical_entry_path=dataset.canonical_entry_path,
+        format_entry_paths=dataset.format_entry_paths,
+        storage_root_names=tuple(sorted(set(root_names))),
+        missing_paths=dataset.link_targets,
+        removed_target_dir=removed_dir,
+        default_selected=False,
+        reason="该数据集在在线存储根上的全部关联路径均已不存在（默认不勾选，确认后仅移入已移除目录）",
+        expected_link_targets=tuple(sorted(dataset.link_targets)),
+    )
+
+
+def removed_target_dirname(dataset_id: str, dataset_name: str) -> str:
+    """生成符合 navwrite.allocation 编号不复用正则 `^dataset-<N>_` 的已移除隔离目录名。"""
+    safe_name = dataset_name.replace("/", "_").replace("\\", "_").replace("\x00", "").strip()
+    if not safe_name or safe_name in {".", ".."}:
+        safe_name = "dataset"
+    prefix = f"{dataset_id}_"
+    max_bytes = 220
+    budget = max(16, max_bytes - len(prefix.encode("utf-8")))
+    encoded = safe_name.encode("utf-8")
+    if len(encoded) > budget:
+        chars: list[str] = []
+        used = 0
+        for ch in safe_name:
+            size = len(ch.encode("utf-8"))
+            if used + size > budget:
+                break
+            chars.append(ch)
+            used += size
+        safe_name = "".join(chars).rstrip() or "dataset"
+    return f"{prefix}{safe_name}"
+
+
+def _leaf_to_split_option(leaf: _DiscoveredLeaf) -> ContainerSplitOption:
+    """把发现的叶级数据集目录转换为容器拆合选项对象。"""
+    return ContainerSplitOption(
+        sub_id=_make_id("sub", f"{leaf.root_name}:{leaf.rel_path}"),
+        name=leaf.dir_name,
+        rel_path=leaf.rel_path,
+        abs_path=leaf.abs_path,
+        detected_format=leaf.detected_format,
+    )
+
+
+def _get_update_acc(
+    updates_by_id: dict[str, _ExistingUpdateAccumulator],
+    dataset: _ExistingDataset,
+    storage_root_name: str,
+) -> _ExistingUpdateAccumulator:
+    """获取或初始化既有数据集的增量更新累积器。"""
+    existing = updates_by_id.get(dataset.dataset_id)
+    if existing is None:
+        existing = _ExistingUpdateAccumulator(dataset=dataset, storage_root_name=storage_root_name)
+        updates_by_id[dataset.dataset_id] = existing
+    return existing
+
+
+def _is_in_progress_name(name: str) -> bool:
+    """判断目录或文件名是否命中在途写入/重打包/下载标记。"""
+    return (
+        is_in_progress_marker(name)
+        or name == ".tmp"
+        or name.lower().endswith((".tmp", ".part", ".aria2", ".incomplete", ".partial"))
+    )
+
+
+def _path_exists_readonly(path: Path) -> tuple[bool, str | None]:
+    """只读检查绝对路径是否存在（不跟随末级软链接），区分缺失与 EACCES 权限错误。"""
+    try:
+        os.lstat(path)
+        return True, None
+    except FileNotFoundError:
+        return False, None
+    except NotADirectoryError:
+        return False, None
+    except PermissionError as error:
+        return False, str(error)
+    except OSError:
+        return False, None
+
+
+def _is_path_under(path: str, prefix: str) -> bool:
+    """按 POSIX 路径分量边界判断 path 是否等于或位于 prefix 之下。"""
+    base = prefix.rstrip("/") or "/"
+    if base == "/":
+        return path.startswith("/")
+    return path == base or path.startswith(base + "/")
+
+
+def _relative_posix(root_path: Path, target_path: Path) -> str | None:
+    """计算 target_path 相对 root_path 的 POSIX 相对路径；不在其下或相等时返回 None。"""
+    try:
+        rel = target_path.relative_to(root_path).as_posix()
+    except ValueError:
+        return None
+    return None if rel in {"", "."} else rel
+
+
+def _clean_rel_dir(raw: str | None) -> str:
+    """将数据库中的相对目录字段规范为无首尾斜杠的 POSIX 文本；根/空返回空串。"""
+    if not isinstance(raw, str):
+        return ""
+    stripped = raw.strip().strip("/")
+    if not stripped or stripped == ".":
+        return ""
+    norm = PurePosixPath(stripped).as_posix()
+    return "" if norm in {"", ".", ".."} or norm.startswith("/") else norm
+
+
+def _make_id(prefix: str, seed: str) -> str:
+    """生成稳定、简短且确定的扫描条目编号，便于前后端勾选回传。"""
+    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
+    return f"{prefix}:{digest}"

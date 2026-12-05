@@ -102,7 +102,10 @@ layers = [
     "rdp.jobs",
     # M3：机器人与采集词表登记（数据库对象）。数据集的采集信息校验和索引要引用它，所以在 jobs 之下；
     # 它记创建人和操作日志，所以在 accounts、audit 之上。
-    "rdp.collection",
+    # Platform v2 M0：模型架构与权重表领域声明（rdp.models）与 collection 同层独立。
+    "rdp.collection | rdp.models",
+    # Platform v2 M0：动态存储根、ACL 与忽略项的纯数据库领域层，位于上层业务与账号/审计之间。
+    "rdp.storage_access",
     "rdp.accounts",
     "rdp.audit",
     "rdp.infra",
@@ -115,6 +118,9 @@ source_modules = [
     "rdp.infra",
     # M0 工单 04：作业结果必须可脱离入口调用，领域层同样禁用 Web 框架（规范 1.3）。
     "rdp.jobs",
+    # Platform v2 M0：模型架构与权重领域及纯 DB 存储访问层均不得依赖 Web 框架。
+    "rdp.models",
+    "rdp.storage_access",
     # M0 工单 06：账号领域不依赖 Web 框架，禁止反向依赖 jobs。
     "rdp.accounts",
     # M0 第 7 张：日志可由运维和未来 worker 调用，不依赖 Web 框架。
@@ -123,6 +129,19 @@ source_modules = [
     "rdp.collection",
 ]
 forbidden_modules = ["fastapi", "starlette", "uvicorn"]
+
+# Platform v2 M0：storage_access 是纯数据库权限与配置视图层，不直接探测系统挂载、不读数据盘，也不依赖上层领域。
+[[tool.importlinter.contracts]]
+name = "存储访问纯数据库层不得访问系统挂载或上层领域"
+type = "forbidden"
+source_modules = ["rdp.storage_access"]
+forbidden_modules = [
+    "rdp.infra.storage",
+    "rdp.infra.fs_readonly",
+    "rdp.jobs",
+    "rdp.models",
+]
+allow_indirect_imports = false
 
 # M0 工单 06 前置：日志和编号规则须独立于数据库包（负责人 2026-10-25 批准挪出，本合同由执行线加）。
 [[tool.importlinter.contracts]]
@@ -148,6 +167,9 @@ forbidden_modules = [
     "rdp.jobs.navwrite.jobs",
     # M1.5-02：编辑预览仅在 worker 执行，Web 只能导入参数和只读表单/确认服务。
     "rdp.jobs.navwrite.field_jobs",
+    # Platform v2 F1：存储同步写入计划构造、执行与作业登记仅在 worker 执行，Web 只能读报告并提交作业。
+    "rdp.jobs.storage_sync.apply",
+    "rdp.jobs.storage_sync.jobs",
 ]
 allow_indirect_imports = true
 
@@ -170,6 +192,7 @@ forbidden_modules = [
     "rdp.jobs.file_viewer",
     "rdp.jobs.storage",
     "rdp.infra.storage",
+    "rdp.infra.fs_readonly",
     "rdp.jobs.execution",
     "rdp.jobs.worker",
     "rdp.jobs.registry",

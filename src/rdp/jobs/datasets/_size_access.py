@@ -141,11 +141,12 @@ def _resolve(
     root_checked: bool = False,
 ) -> Path:
     """目标软链接按realpath解析，每次跨根都核对挂载，内部链接则由walk保持不跟随。"""
-    roots = tuple(root.path for root in checker.mounts.roots)
+    current_roots = checker.resolved_roots()
+    roots = tuple(root.path for root in current_roots)
     for hop in range(MAX_SYMLINKS):
         pulse()
         path = locate_path(path, roots)
-        root = next((root for root in checker.mounts.roots if path.is_relative_to(root.path)), None)
+        root = next((root for root in current_roots if path.is_relative_to(root.path)), None)
         if root is None:
             raise OSError("目标根未登记或离线")
         if (hop > 0 or not root_checked) and not checker.check(root.name, checkpoint=pulse).online:

@@ -33,7 +33,7 @@ from rdp.infra.exception_report import format_exception_report
 from rdp.infra.logging import log_context
 from rdp.infra.state import StatePaths
 from rdp.infra.storage import StorageAccessChecker
-from rdp.jobs import _diagnostics, _storage, policy
+from rdp.jobs import _acl, _diagnostics, _storage, policy
 from rdp.jobs.errors import JobCancelledError, WorkerStoppingError
 from rdp.jobs.logs import JobLog, JobLogMetadata, open_job_log
 from rdp.jobs.outcome import JobOutcome
@@ -223,6 +223,7 @@ class ExecutorDependencies:
         monitoring_loop: 可选监控线程回调，接收停止事件；仅 worker 入口注入。
         navigation_blocked: 无参回调，默认 None。每轮领取前调用，返回 True 表示"导航层恢复失败"标记在，
             此时 writes_navigation 的作业类型整类跳过、留在排队中；回调只读数据库，抛出异常时同样整实例失败。
+        nav_root: 导航层根目录绝对路径，默认 None（测试仅用进程内锁）；生产入口传入以启用跨进程导航写锁。
     """
 
     engine: Engine
@@ -236,6 +237,7 @@ class ExecutorDependencies:
     recover_navigation: Callable[[], None] | None = field(default=None, kw_only=True)
     navigation_blocked: Callable[[], bool] | None = field(default=None, kw_only=True)
     monitoring_loop: Callable[[Event], None] | None = field(default=None, kw_only=True)
+    nav_root: Path | None = field(default=None, kw_only=True)
 
 
 def execute_job(
@@ -419,6 +421,14 @@ class _ExecutionRun:
             raise InputError(
                 (_execution_diagnostic(record, "历史参数不满足当前类型模型"),)
             ) from None
+        # Worker 领取后、访问磁盘或执行具体逻辑前，按提交人实时账号状态与存储根 ACL 二次复验。
+        _acl.recheck_worker_job_acl(
+            dependencies.engine,
+            dependencies.paths,
+            record,
+            definition,
+            parameters=record.parameters,
+        )
         gpu_example_command = None
         if definition.requires_gpu:
             if record.gpu_index is None:

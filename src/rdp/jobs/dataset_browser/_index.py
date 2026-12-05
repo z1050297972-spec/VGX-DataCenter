@@ -10,6 +10,11 @@ from rdp.collection.information import MAX_COLLECTION_ROBOTS, CollectionInformat
 from rdp.infra.db.validation import invalid_field
 from rdp.jobs.datasets.catalog import MAX_ENTRY_MEMBERS, MAX_SCAN_ENTRIES
 from rdp.jobs.datasets.models import DatasetRow, DatasetScanRow, EntryRow, SourceRow
+from rdp.storage_access.acl import (
+    is_acl_enforced_for_member,
+    is_entry_visible_for_member,
+    resolve_dataset_access,
+)
 
 
 @dataclass(frozen=True)
@@ -140,3 +145,41 @@ def _load_collections(session: Session, dataset_id: str | None) -> dict[str, Col
             )
         )
     }
+
+
+def filter_for_acl(
+    session: Session,
+    index: Index,
+    *,
+    account_id: int,
+    role: str | None = None,
+) -> Index:
+    """按当前成员存储根 ACL 彻底过滤索引：隐藏禁访数据集与损坏无编号入口，跨根数据集剔除纯禁访侧格式入口。"""
+    if not is_acl_enforced_for_member(session, account_id=account_id, role=role):
+        return index
+    candidate_ids = tuple(
+        dict.fromkeys(
+            [
+                *(row.dataset_id for row in index.datasets),
+                *(row.dataset_id for row in index.entries if row.dataset_id is not None),
+            ]
+        )
+    )
+    scopes = resolve_dataset_access(session, candidate_ids, account_id=account_id, role=role)
+    visible_ids = {ds_id for ds_id, scope in scopes.items() if scope.visible}
+    cropped_ids = {ds_id for ds_id, scope in scopes.items() if scope.visible and scope.cropped}
+    datasets = tuple(row for row in index.datasets if row.dataset_id in visible_ids)
+    entries = tuple(
+        row
+        for row in index.entries
+        if row.dataset_id is not None
+        and row.dataset_id in visible_ids
+        and (
+            row.dataset_id not in cropped_ids
+            or is_entry_visible_for_member(session, row.path, account_id=account_id, role=role)
+        )
+    )
+    collections = {
+        ds_id: value for ds_id, value in index.collections.items() if ds_id in visible_ids
+    }
+    return Index(datasets, entries, index.sources, index.scans, collections)

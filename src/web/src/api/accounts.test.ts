@@ -490,3 +490,67 @@ it("验证契约：PASSWORD_MIN_CHARS 与 PASSWORD_MAX_CHARS 同 openapi.json �
   expect(api.PASSWORD_MIN_CHARS).toBe(properties.current_password.minLength);
   expect(api.PASSWORD_MAX_CHARS).toBe(properties.current_password.maxLength);
 });
+
+it("验证契约：按账号读写存储根权限及新建账号附带初始存储根权限发送正确载荷", async () => {
+  const samplePermissions: api.AccountStoragePermissions = {
+    account_id: "2",
+    login_name: "member",
+    display_name: "成员",
+    role: "member",
+    items: [
+      {
+        storage_root_name: "nas",
+        path: "/mnt/nas",
+        writable: true,
+        usage_kind: "mixed",
+        default_member_permission: "read",
+        explicit_permission: "read_write",
+        permission: "read_write",
+        updated_at: "2026-12-01T00:00:00Z",
+        updated_by_account_id: "1",
+      },
+    ],
+  };
+  const transport = vi.fn<FetchImplementation>((request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/accounts") return Promise.resolve(Response.json(account, { status: 201 }));
+    return Promise.resolve(Response.json(samplePermissions));
+  });
+  const client = api.createAccountClient({ fetchImpl: transport, onUnauthorized: vi.fn() });
+  const signal = new AbortController().signal;
+
+  expect(
+    await api.getAccountStoragePermissions({ client, accountId: "2", payload: undefined, signal }),
+  ).toEqual(samplePermissions);
+  expect(
+    await api.updateAccountStoragePermissions({
+      client,
+      accountId: "2",
+      payload: { permissions: { nas: "read_write" } },
+      signal,
+    }),
+  ).toEqual(samplePermissions);
+  await api.createAccount({
+    client,
+    payload: {
+      login_name: "new_m",
+      display_name: "新成员",
+      role: "member",
+      password: "private-credential",
+      initial_storage_permissions: { nas: "read" },
+    },
+    signal,
+  });
+
+  expect(transport.mock.calls.map(([req]) => `${req.method} ${new URL(req.url).pathname}`)).toEqual(
+    [
+      "GET /api/accounts/2/storage-permissions",
+      "PUT /api/accounts/2/storage-permissions",
+      "POST /api/accounts",
+    ],
+  );
+  expect(await transport.mock.calls[1]?.[0].json()).toEqual({ permissions: { nas: "read_write" } });
+  expect(await transport.mock.calls[2]?.[0].json()).toMatchObject({
+    initial_storage_permissions: { nas: "read" },
+  });
+});

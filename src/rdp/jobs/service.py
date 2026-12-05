@@ -24,7 +24,7 @@ from rdp.audit.types import (
 from rdp.infra.actors import SYSTEM_ACTOR, is_display_name
 from rdp.infra.db.connection import session_scope, session_scope_with_lock_timeout
 from rdp.infra.diagnostics import ConflictError, DefectError, DiagnosticCategory
-from rdp.jobs import _audit, _download_cleanup, _pagination, _storage, _views, policy
+from rdp.jobs import _acl, _audit, _download_cleanup, _pagination, _storage, _views, policy
 from rdp.jobs._parameters import validate as validate_parameters
 from rdp.jobs.errors import JobNotFoundError
 from rdp.jobs.models import JobRow, WorkerHeartbeatRow
@@ -34,6 +34,7 @@ from rdp.jobs.schedule_records import insert_submission
 from rdp.jobs.scheduling_models import ScheduleSubmissionRow
 from rdp.jobs.scheduling_types import ScheduledJob, ScheduleSubmission
 from rdp.jobs.types import JobPage, JobQuery, JobRecord, JobState, WorkerHeartbeat
+from rdp.storage_access.acl import is_acl_enforced_for_member
 
 
 @dataclass(frozen=True)
@@ -132,6 +133,13 @@ class JobService:
                     request.identity,
                     now=request.now,
                     admin=not confirmed_write and definition.submission_role is Role.ADMINISTRATOR,
+                )
+                _acl.require_job_submittable(
+                    session,
+                    type_name=type_name,
+                    parameters=checked,
+                    account_id=request.identity.account.account_id,
+                    definition=definition,
                 )
                 if type_name == _download_cleanup.DELETE_TYPE:
                     # 管理员权限由类型声明统一重验；占用检查与插入同事务，避免并发绕过。
@@ -335,6 +343,14 @@ class JobService:
             with session_scope(self.engine) as session:
                 actor = authorize_job_actor(session, request.identity, now=request.now)
                 current = find_job(session, job_id)
+                _acl.require_job_visible(
+                    session,
+                    job_id=job_id,
+                    type_name=current.type_name,
+                    parameters=current.parameters,
+                    account_id=request.identity.account.account_id,
+                    definition=self.registry.lookup(current.type_name),
+                )
                 if current.state not in {JobState.QUEUED, JobState.RUNNING}:
                     raise ConflictError(
                         (
@@ -392,6 +408,16 @@ class JobService:
         try:
             with session_scope(self.engine) as session:
                 original = find_job(session, job_id)
+                original_def = self.registry.lookup(original.type_name)
+                _acl.require_job_visible(
+                    session,
+                    job_id=job_id,
+                    type_name=original.type_name,
+                    parameters=original.parameters,
+                    account_id=request.identity.account.account_id,
+                    role=request.identity.account.role.value,
+                    definition=original_def,
+                )
                 if original.state not in {
                     JobState.COMPLETED,
                     JobState.CANCELLED,
@@ -404,7 +430,7 @@ class JobService:
                             ),
                         )
                     )
-                definition = self.registry.lookup(original.type_name)
+                definition = original_def
                 actor = authorize_job_actor(
                     session,
                     request.identity,
@@ -412,7 +438,17 @@ class JobService:
                     admin=definition is not None
                     and definition.submission_role is Role.ADMINISTRATOR,
                 )
-                definition, _ = _parameters(self.registry, original.type_name, original.parameters)
+                definition, checked = _parameters(
+                    self.registry, original.type_name, original.parameters
+                )
+                # 重跑必须按当前提交人的实时存储根读写权限重新校验，避免撤权后绕过。
+                _acl.require_job_submittable(
+                    session,
+                    type_name=original.type_name,
+                    parameters=checked,
+                    account_id=request.identity.account.account_id,
+                    definition=definition,
+                )
                 if original.type_name == _download_cleanup.DELETE_TYPE:
                     # 重提仍按类型声明校验管理员，并与首次提交共用事务内占用检查。
                     _download_cleanup.check_busy(session, original.parameters)
@@ -457,6 +493,16 @@ class JobService:
         _storage.identifier(job_id)
         with session_scope(self.engine, read_only=True) as session:
             record = find_job(session, job_id)
+            account = request.identity.account
+            _acl.require_job_visible(
+                session,
+                job_id=record.job_id,
+                type_name=record.type_name,
+                parameters=record.parameters,
+                account_id=account.account_id,
+                role=account.role.value,
+                definition=self.registry.lookup(record.type_name),
+            )
             identifier = record.submitted_by.account_id
             present = existing_account_ids(
                 session, frozenset(() if identifier is None else (identifier,))
@@ -471,13 +517,25 @@ class JobService:
         _storage.identifier(job_id)
         with session_scope(self.engine, read_only=True) as session, _storage.operation(session):
             row = session.execute(
-                select(JobRow.job_id, JobRow.log_path).where(JobRow.job_id == job_id)
+                select(JobRow.job_id, JobRow.type_name, JobRow.parameters, JobRow.log_path).where(
+                    JobRow.job_id == job_id
+                )
             ).one_or_none()
             if row is None:
                 raise JobNotFoundError(
                     (_storage.diagnostic(job_id, "作业记录不存在", DiagnosticCategory.INPUT),)
                 )
-            return row[1]
+            account = request.identity.account
+            _acl.require_job_visible(
+                session,
+                job_id=row[0],
+                type_name=row[1],
+                parameters=row[2],
+                account_id=account.account_id,
+                role=account.role.value,
+                definition=self.registry.lookup(row[1]),
+            )
+            return row[3]
 
     def list(self, request: JobRequest, query: JobQuery) -> JobPage:
         """按状态和稳定游标查询所有提交人的作业。
@@ -543,9 +601,48 @@ class JobService:
                 statement = statement.where(or_(*clauses))
             if cursor is not None:
                 statement = statement.where(JobRow.job_id < cursor[1])
-            rows = session.scalars(
-                statement.order_by(JobRow.job_id.desc()).limit(query.limit + 1)
-            ).all()
+            account = request.identity.account
+            enforced = is_acl_enforced_for_member(
+                session, account_id=account.account_id, role=account.role.value
+            )
+            rows: list[JobRow]
+            if not enforced:
+                rows = list(
+                    session.scalars(
+                        statement.order_by(JobRow.job_id.desc()).limit(query.limit + 1)
+                    ).all()
+                )
+            else:
+                # 成员视图分批扫描并按存储根 ACL 过滤，确保游标翻页不出现空页或泄露隐藏作业。
+                rows = []
+                batch_size = max(query.limit * 2, 50)
+                scan_before: int | None = None
+                while len(rows) <= query.limit:
+                    batch_stmt = statement
+                    if scan_before is not None:
+                        batch_stmt = batch_stmt.where(JobRow.job_id < scan_before)
+                    batch = tuple(
+                        session.scalars(
+                            batch_stmt.order_by(JobRow.job_id.desc()).limit(batch_size)
+                        ).all()
+                    )
+                    if not batch:
+                        break
+                    for candidate in batch:
+                        if _acl.is_job_visible(
+                            session,
+                            type_name=candidate.type_name,
+                            parameters=candidate.parameters,
+                            account_id=account.account_id,
+                            role=account.role.value,
+                            definition=self.registry.lookup(candidate.type_name),
+                        ):
+                            rows.append(candidate)
+                            if len(rows) > query.limit:
+                                break
+                    if len(batch) < batch_size:
+                        break
+                    scan_before = batch[-1].job_id
             records = tuple(_views.record(row) for row in rows[: query.limit])
             present = existing_account_ids(
                 session,

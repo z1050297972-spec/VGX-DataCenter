@@ -136,7 +136,7 @@ def test_state_path(tmp_path: Path) -> None:
 
 
 def test_production_types() -> None:
-    """契约：生产登记三十种类型，工具 GPU 作业与 example_gpu 需卡，tool_ingest 等四个写入型持导航写锁。"""
+    """契约：生产登记三十五种类型，工具 GPU 作业与 example_gpu 需卡，tool_ingest 与 storage_sync_apply 等五个写入型持导航写锁。"""
     definitions = production_registry().definitions()
     assert [
         (
@@ -148,6 +148,7 @@ def test_production_types() -> None:
         )
         for item in definitions
     ] == [
+        ("dataset_arch_check", "检测数据集模型架构准入", "restart", 1, False),
         ("dataset_rescan", "重新扫描数据集", "restart", 1, False),
         ("dataset_sizing", "统计数据集大小", "restart", 1, False),
         ("download", "下载", "resume", 1, False),
@@ -159,6 +160,8 @@ def test_production_types() -> None:
         ("example_count", "示例：数数", "interrupt", 1, False),
         ("example_gpu", "示例：占用 GPU", "interrupt", 1, True),
         ("example_navigation", "示例：写锁", "interrupt", 1, False),
+        ("model_arch_ensure_dir", "创建模型架构目录", "restart", 1, False),
+        ("model_weights_scan", "扫描模型权重目录", "restart", 1, False),
         ("nav_classification_remove_preview", "预览删除场景或任务值", "restart", 1, False),
         ("nav_classification_rename_preview", "预览重命名或合并场景与任务值", "restart", 1, False),
         ("nav_create_dataset_preview", "预览新增数据集", "restart", 1, False),
@@ -173,6 +176,8 @@ def test_production_types() -> None:
         ("robot_connection_check", "检查机器人连接", "interrupt", 1, False),
         ("robot_preview_start", "开启机器人预览", "interrupt", 1, False),
         ("robot_preview_stop", "停止机器人预览", "interrupt", 1, False),
+        ("storage_sync_apply", "应用存储根同步", "interrupt", 1, False),
+        ("storage_sync_scan", "扫描存储根同步", "restart", 1, False),
         ("tool_cleanup", "清理工具暂存", "interrupt", 1, False),
         ("tool_ingest", "工具产物入库", "interrupt", 1, False),
         ("tool_preflight", "工具预检", "interrupt", 1, False),
@@ -185,6 +190,7 @@ def test_production_types() -> None:
         "nav_size_sync",
         "download_ingest_apply",
         "tool_ingest",
+        "storage_sync_apply",
     }
 
 

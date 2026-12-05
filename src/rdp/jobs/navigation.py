@@ -1,10 +1,18 @@
 """导航层写锁执行边界（领域层，ADR 0005）；锁在 worker 实例内，不是模块单例。
 
-标准库 threading.Lock 提供互斥；框架只控制顺序，预览核对与实际写入由作业类型提供。
+标准库 threading.Lock 提供进程内互斥；传入 nav_root 时额外叠加基于 fcntl.flock 的跨进程文件锁，
+使共享同一导航根的多 worker（如 8600/8601）严格串行。框架只控制顺序，预览核对与实际写入由作业类型提供。
 """
 
+import errno
+import fcntl
+import hashlib
+import os
+import tempfile
+import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from pathlib import Path
 from threading import Lock, get_ident
 
 from rdp.infra.diagnostics import (
@@ -14,6 +22,7 @@ from rdp.infra.diagnostics import (
     DiagnosticCategory,
     DiagnosticLevel,
     DiagnosticObject,
+    ExternalError,
 )
 from rdp.jobs import _storage, policy
 from rdp.jobs._clock import ClockReader
@@ -22,14 +31,29 @@ from rdp.jobs.scheduling_types import ResourceDisplay
 from rdp.jobs.types import WaitReason
 
 
+def navigation_lock_path(nav_root: Path) -> Path:
+    """按导航根真实路径的 SHA-256 前 16 位推导跨进程锁文件路径。
+
+    优先落在 /run/user/<uid>/，目录不可用或不可写时回退系统临时目录。
+    """
+    canonical = os.path.realpath(nav_root)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+    filename = f"rdp-nav-{digest}.lock"
+    run_user = Path(f"/run/user/{os.getuid()}")
+    if run_user.is_dir() and os.access(run_user, os.W_OK | os.X_OK):
+        return run_user / filename
+    return Path(tempfile.gettempdir()) / filename
+
+
 class NavigationWriter:
     """整个导航层共用的一把非可重入锁，执行上下文由 worker 注入同一对象。"""
 
-    def __init__(self) -> None:
+    def __init__(self, nav_root: Path | None = None) -> None:
         """构造一个尚无人持有的导航层写锁。
 
         Args:
-            无。
+            nav_root: 导航层根目录；默认 None 仅使用进程内 Lock（完全兼容既有单测），
+                传入路径时同时启用跨进程 flock 锁文件。
 
         Returns:
             无；每次构造互相隔离，worker 仅构造一次。
@@ -38,14 +62,22 @@ class NavigationWriter:
             无。
 
         Side Effects:
-            只建立进程内 Lock；不创建文件锁、不访问导航层或数据库。
+            建立进程内 Lock；若传入 nav_root 仅计算锁文件路径，实际打开/加锁发生在 run 期间。
 
         Time Semantics:
-            在线程启动之前调用，崩溃后内存锁随进程消失。
+            在线程启动之前调用，进程退出后内存锁与 flock 文件锁均由内核自动回收。
         """
         self._lock = Lock()
         self._owner_lock = Lock()
         self._owner: tuple[int, int] | None = None
+        self._nav_root = nav_root
+        self._lock_path: Path | None = None if nav_root is None else navigation_lock_path(nav_root)
+        self._file_lock_fd: int | None = None
+
+    @property
+    def lock_path(self) -> Path | None:
+        """当前实例绑定的跨进程锁文件路径；未启用跨进程锁时为 None。"""
+        return self._lock_path
 
     def run[T](
         self,
@@ -118,11 +150,12 @@ class NavigationWriter:
                 self._finish_release(reporter, primary)
 
     def _acquire(self, reporter: ProgressReporter) -> None:
-        """只分段等待，取消和到期补写都在每次拿锁尝试之前检查。"""
+        """先拿进程内线程锁，再按需非阻塞轮询跨进程 flock；取消在每次轮询前检查。"""
         reader = ClockReader(reporter.clock)
         started = reader.read()
         deadline = started + policy.NAVIGATION_LOCK_TIMEOUT_S
         acquired = False
+        file_fd: int | None = None
         try:
             reporter.check_cancelled()
             reporter.set_resource_display(ResourceDisplay(WaitReason.NAVIGATION_LOCK, False))
@@ -134,14 +167,73 @@ class NavigationWriter:
                     raise self._timeout(reporter.job_id, now - started)
                 if self._lock.acquire(timeout=min(policy.NAVIGATION_LOCK_POLL_S, remaining)):
                     acquired = True
-                    with self._owner_guard():
-                        self._owner = (get_ident(), reporter.job_id)
-                    return
+                    break
+            if self._lock_path is not None:
+                file_fd = self._acquire_file_lock(reporter, reader, started, deadline)
+                self._file_lock_fd = file_fd
+            with self._owner_guard():
+                self._owner = (get_ident(), reporter.job_id)
         except BaseException as error:
+            if file_fd is not None:
+                self._file_lock_fd = None
+                self._unlock_and_close_file_lock(file_fd)
             if acquired:
                 self._lock.release()
             _clear_display(reporter, error)
             raise
+
+    def _acquire_file_lock(
+        self,
+        reporter: ProgressReporter,
+        reader: ClockReader,
+        started: float,
+        deadline: float,
+    ) -> int:
+        """非阻塞轮询获取跨进程 flock(LOCK_EX | LOCK_NB)，共用总超时与取消检查点。"""
+        lock_path = self._lock_path
+        if lock_path is None:
+            raise DefectError()
+        try:
+            # O_CLOEXEC 防止子进程继承锁句柄；不删除锁文件避免多进程 inode 竞争。
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+        except OSError as error:
+            raise self._file_lock_error(reporter.job_id, lock_path, error) from error
+        try:
+            while True:
+                reporter.check_cancelled()
+                now = reader.read()
+                remaining = deadline - now
+                if remaining <= 0:
+                    raise self._timeout(reporter.job_id, now - started, cross_process=True)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return fd
+                except BlockingIOError:
+                    pass
+                except OSError as error:
+                    if error.errno not in (errno.EACCES, errno.EAGAIN):
+                        raise self._file_lock_error(reporter.job_id, lock_path, error) from error
+                sleep_s = min(policy.NAVIGATION_LOCK_POLL_S, remaining)
+                if sleep_s > 0:
+                    time.sleep(sleep_s)
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def _unlock_and_close_file_lock(self, fd: int) -> OSError | None:
+        """对称解除 flock 并关闭原始 fd；记录 I/O 错误但不中断线程锁释放。"""
+        failure: OSError | None = None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError as error:
+            failure = error
+        finally:
+            try:
+                os.close(fd)
+            except OSError as error:
+                if failure is None:
+                    failure = error
+        return failure
 
     def _finish_release(self, reporter: ProgressReporter, primary: BaseException | None) -> None:
         """释放只尝试一次；持有人清理和展示清理的故障都不能替换业务原异常。"""
@@ -157,12 +249,19 @@ class NavigationWriter:
             _clear_display(reporter, cleanup_primary)
 
     def _release(self) -> None:
-        """所有异常路径都释放实际写锁，持有人元数据故障不能令锁永久占用。"""
+        """所有异常路径都对称释放跨进程文件锁与进程内写锁，避免锁永久占用。"""
+        file_error: OSError | None = None
         try:
             with self._owner_guard():
                 self._owner = None
         finally:
+            fd = self._file_lock_fd
+            self._file_lock_fd = None
+            if fd is not None:
+                file_error = self._unlock_and_close_file_lock(fd)
             self._lock.release()
+        if file_error is not None and self._lock_path is not None:
+            raise self._file_lock_error(0, self._lock_path, file_error) from file_error
 
     @contextmanager
     def _owner_guard(self) -> Generator[None]:
@@ -174,10 +273,24 @@ class NavigationWriter:
         finally:
             self._owner_lock.release()
 
-    def _timeout(self, job_id: int, elapsed_s: float) -> ConflictError:
-        """超时诊断记录这一刻观察到的内存持有者和实际单调等待时长。"""
+    def _timeout(
+        self, job_id: int, elapsed_s: float, *, cross_process: bool = False
+    ) -> ConflictError:
+        """超时诊断记录这一刻观察到的内存持有者或跨进程持锁状态及实际单调等待时长。"""
         with self._owner_guard():
             holder = None if self._owner is None else self._owner[1]
+        if cross_process and holder is None:
+            holder_obj = "其他进程"
+            holder_desc = "其他进程"
+        else:
+            holder_obj = "无人持有" if holder is None else str(holder)
+            holder_desc = "无人持有" if holder is None else f"#{holder}"
+        objects: list[DiagnosticObject] = [
+            DiagnosticObject(key="job_id", value=str(job_id)),
+            DiagnosticObject(key="holder_job_id", value=holder_obj),
+        ]
+        if cross_process and self._lock_path is not None:
+            objects.append(DiagnosticObject(key="lock_file", value=str(self._lock_path)))
         return ConflictError(
             (
                 Diagnostic(
@@ -185,17 +298,34 @@ class NavigationWriter:
                     category=DiagnosticCategory.CONFLICT,
                     stage="等待导航层写锁",
                     source="平台",
-                    objects=(
-                        DiagnosticObject(key="job_id", value=str(job_id)),
-                        DiagnosticObject(
-                            key="holder_job_id", value="无人持有" if holder is None else str(holder)
-                        ),
-                    ),
+                    objects=tuple(objects),
                     rule="导航层写锁等待不得超过上限",
-                    actual=f"已等待{elapsed_s:.6f}秒；当前持有者：{'无人持有' if holder is None else '#' + str(holder)}",
+                    actual=f"已等待{elapsed_s:.6f}秒；当前持有者：{holder_desc}",
                     expected=f"在{policy.NAVIGATION_LOCK_TIMEOUT_S:g}秒内获得写锁",
                     consequence="本作业未调用核对或写入函数",
                     next_step="检查持锁作业进度，必要时取消或处理后重新提交",
+                ),
+            )
+        )
+
+    def _file_lock_error(self, job_id: int, lock_path: Path, error: OSError) -> ExternalError:
+        """包装跨进程导航锁文件的系统 I/O 失败。"""
+        objects: list[DiagnosticObject] = [DiagnosticObject(key="lock_file", value=str(lock_path))]
+        if job_id > 0:
+            objects.insert(0, DiagnosticObject(key="job_id", value=str(job_id)))
+        return ExternalError(
+            (
+                Diagnostic(
+                    level=DiagnosticLevel.ERROR,
+                    category=DiagnosticCategory.EXTERNAL,
+                    stage="等待导航层写锁",
+                    source="平台",
+                    objects=tuple(objects),
+                    rule="跨进程导航层写锁文件必须可访问",
+                    actual=f"导航写锁文件操作失败：{type(error).__name__}（{error.errno}）",
+                    expected="可正常创建、加锁和释放跨进程锁文件",
+                    consequence="本次未能安全获取或释放跨进程导航锁",
+                    next_step="检查 /run/user 或系统临时目录权限与磁盘空间后重试",
                 ),
             )
         )

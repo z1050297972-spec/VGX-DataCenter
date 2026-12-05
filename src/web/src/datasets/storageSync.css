@@ -1,0 +1,185 @@
+/* 存储根一键扫描与批量动态同步审阅抽屉样式（Platform v2 F1，ADR 0010）：
+ * 仅引用 shell.css 的 --rdp-* 变量；所有网格容器使用 minmax(0, 1fr) 约束，确保宽表在各自容器内横向滚动。 */
+
+.storage-sync-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  min-width: 0;
+}
+
+.storage-sync-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-subtle);
+  min-width: 0;
+}
+
+.storage-sync-root-select {
+  min-width: 240px;
+  flex: 1 1 320px;
+  max-width: 100%;
+}
+
+.storage-sync-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rdp-space-2);
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+}
+
+.storage-sync-summary-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.storage-sync-summary-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rdp-space-2);
+  align-items: center;
+}
+
+.storage-sync-metric-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rdp-space-1);
+  padding: var(--rdp-space-1) var(--rdp-space-2);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-subtle);
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-sync-metric-warn {
+  border-color: var(--rdp-warning-border);
+  background: var(--rdp-warning-bg);
+}
+
+.storage-sync-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.storage-sync-origin-select {
+  min-width: 140px;
+}
+
+.storage-sync-name-input {
+  min-width: 160px;
+  max-width: 240px;
+}
+
+.storage-sync-group-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.storage-sync-panel-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-2);
+  width: 100%;
+  min-width: 0;
+}
+
+.storage-sync-path {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-caption);
+  overflow-wrap: anywhere;
+}
+
+.storage-sync-cell-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-1);
+  min-width: 0;
+}
+
+.storage-sync-meta-text {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-label);
+  color: var(--rdp-muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.storage-sync-arrow-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--rdp-space-1);
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-caption);
+  overflow-wrap: anywhere;
+}
+
+.storage-sync-sublist {
+  margin: 0;
+  padding-left: var(--rdp-space-4);
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+  overflow-wrap: anywhere;
+}
+
+.storage-sync-ignore-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border-strong);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.storage-sync-ignore-input {
+  min-width: 220px;
+  flex: 1 1 280px;
+}
+
+.storage-sync-footer {
+  position: sticky;
+  bottom: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3) 0 var(--rdp-space-1);
+  border-top: var(--rdp-line) solid var(--rdp-border);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.storage-sync-footer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-3);
+}

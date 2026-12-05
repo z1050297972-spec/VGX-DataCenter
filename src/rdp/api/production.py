@@ -18,8 +18,10 @@ from rdp.api import create_app
 from rdp.api.datasets import configure_datasets
 from rdp.api.jobs import configure_jobs
 from rdp.api.lichtblick import configure_lichtblick
+from rdp.api.models import configure_models
 from rdp.api.robot_profiles import configure_robot_profiles
 from rdp.api.storage import configure_storage
+from rdp.api.storage_sync import configure_storage_sync
 from rdp.api.tools import configure_tools
 from rdp.infra.config import StorageConfig, WebConfig
 from rdp.infra.diagnostics import ExternalError, InputError, render_diagnostic
@@ -156,7 +158,21 @@ def start_web(runtime: WebRuntime, *, runner: UvicornRunner) -> int:
             platform_version=runtime.version,
         )
         configure_jobs(app, runtime.paths, runtime.registry, scheduling=runtime.scheduling)
-        configure_storage(app, inspector=runtime.inspector)
+        configure_models(
+            app,
+            engine=runtime.engine,
+            job_service=app.state.job_service,
+            paths=runtime.paths,
+        )
+        configure_storage(
+            app,
+            inspector=runtime.inspector,
+            engine=runtime.engine,
+            nav_root=runtime.nav_root,
+            job_service=app.state.job_service,
+            monitoring_request_path=runtime.paths.monitoring_resource_request,
+        )
+        configure_storage_sync(app, nav_root=runtime.nav_root)
         configure_robot_profiles(app)
         configure_lichtblick(app, state_dir=runtime.paths.root)
         if runtime.nav_root is not None:

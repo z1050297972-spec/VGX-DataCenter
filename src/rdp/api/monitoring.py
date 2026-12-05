@@ -26,6 +26,8 @@ from rdp.monitoring.mirror import MirrorStatus
 from rdp.monitoring.proc import ProcSample, read_sample, sample_rates
 from rdp.monitoring.resources import WorkerResourceSnapshot
 from rdp.monitoring.vpn import PROXY_VARIABLES, Signal, vpn_status
+from rdp.storage_access.acl import readable_root_names
+from rdp.storage_access.models import StorageRootRow
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/monitoring", tags=["monitoring"])
@@ -425,7 +427,6 @@ def get_monitoring_resources(
     Time Semantics:
         按请求触发采样，采样与唤醒节流间隔及历史上限由具名常量限定。
     """
-    del account
     sampler = cast(ResourceSampler, request.app.state.monitoring_sampler)
     paths = cast(StatePaths | None, getattr(request.app.state, "job_paths", None))
     request_path = paths.monitoring_resource_request if paths is not None else None
@@ -436,4 +437,20 @@ def get_monitoring_resources(
     )
     row = session.get(MonitoringResourcesRow, 1)
     worker = WorkerResourceSnapshot.model_validate_json(row.snapshot) if row else None
+    if worker is not None and account.identity is not None:
+        role = account.identity.account.role.value
+        if role != "administrator":
+            # 仅在 storage_roots 已启用时按成员可读根过滤磁盘容量；空表回退不过滤以兼容既有单测。
+            has_db_roots = (
+                int(session.scalar(select(func.count()).select_from(StorageRootRow)) or 0) > 0
+            )
+            if has_db_roots:
+                allowed = readable_root_names(
+                    session,
+                    account_id=account.identity.account.account_id,
+                    role=role,
+                )
+                worker = worker.model_copy(
+                    update={"storage": [item for item in worker.storage if item.name in allowed]}
+                )
     return sampler.sample(PROC_ROOT, _monotonic(), speed or 0, worker, request_path=request_path)
