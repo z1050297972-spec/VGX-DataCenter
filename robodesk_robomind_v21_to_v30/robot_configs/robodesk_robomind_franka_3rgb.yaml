@@ -1,0 +1,46 @@
+# LingBot-VLA 2.0 robot_config for MeituanRobotics/RoboDesk robomind-v1.2 / franka_3rgb
+# (97 tasks, 18,088 episodes, 2,719,520 frames, 30 Hz, single-arm Franka Panda)
+#
+# Verified layout of synthesized v3.0 `joint_gripper` (8D):
+#   [0:7)  Franka 7-DoF arm joints (rad)
+#   [7:8)  continuous gripper position
+# Verified: action.joint_position is true commanded target (eq(t)==0);
+#           cartesian_position had action==state (100%), so joint-space control is used.
+# Cameras: `camera_top` first, `camera_left` / `camera_right` mapped to wrist slots.
+
+states:
+  - observation.state.arm.position:
+      origin_keys:
+        - observation.state.joint_gripper:
+            start: 0
+            end: 7
+  - observation.state.effector.position:
+      origin_keys:
+        - observation.state.joint_gripper:
+            start: 7
+            end: 8
+
+actions:
+  - action.arm.position:
+      origin_keys:
+        - action.joint_gripper:
+            start: 0
+            end: 7
+      subtract_state: true
+      relative_type: linear
+  - action.effector.position:
+      origin_keys:
+        - action.joint_gripper:
+            start: 7
+            end: 8
+      subtract_state: false
+
+images:
+  - observation.images.camera_top:
+      origin_keys: observation.images.camera_top
+  - observation.images.camera_wrist_left:
+      origin_keys: observation.images.camera_left
+  - observation.images.camera_wrist_right:
+      origin_keys: observation.images.camera_right
+
+norm_stats: assets/norm_stats/robodesk_robomind_franka_3rgb.json

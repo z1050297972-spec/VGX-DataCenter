@@ -1,0 +1,50 @@
+# Dataset: egosuite_30hz (EgoSuite-LightWheel 3-camera human egocentric demonstrations, 30 Hz)
+# Cameras (3 views, exact 1/4 downscale):
+#   camera_top          <- observation.images.head_left    (480x364)
+#   camera_wrist_left   <- observation.images.left_wrist   (480x384)
+#   camera_wrist_right  <- observation.images.right_wrist  (480x384)
+#
+# State layout in parquet `observation.state` (21D float32, world frame, canonical xyzw qw >= 0):
+#   [0:3)   head_left camera position xyz
+#   [3:7)   head_left camera rotation quaternion xyzw (T_{W <- C})
+#   [7:10)  left wrist position xyz
+#   [10:14) left wrist rotation quaternion xyzw
+#   [14:17) right wrist position xyz
+#   [17:21) right wrist rotation quaternion xyzw
+#
+# LingBot-VLA 2.0 Eq. 1 Camera-Frame Transform:
+#   With `camera_frame_transform: true` and `convert_from_state: true`, FeatureTransform
+#   uses anchor frame-0 camera pose T_{W <- C_0} = observation.state[0, 0:7] to transform
+#   left & right wrist poses across all chunk frames tau in [0..chunk_size] into C_0:
+#     p^{C_0}_tau = R_{C_0}^T (p^W_tau - t_{C_0})
+#     q^{C_0}_tau = canonicalize(q_{C_0}^{-1} * q^W_tau)
+#   emitting observation.state.end.position (14D at tau=0) and action.end.position
+#   (chunk_size x 14D at tau=1..chunk_size) prior to Normalizer.normalize().
+
+states:
+  - observation.state.end.position:
+      origin_keys:
+        - observation.state:       # left wrist [7:14) + right wrist [14:21) world poses
+            start: 7
+            end: 21
+      camera_frame_transform: true
+      camera_pose_key:
+        observation.state:         # head_left camera world pose [0:7)
+          start: 0
+          end: 7
+
+actions:
+  - action.end.position:
+      convert_from_state: true
+      camera_frame_transform: true
+      subtract_state: false
+
+images:
+  - observation.images.camera_top:
+      origin_keys: observation.images.head_left
+  - observation.images.camera_wrist_left:
+      origin_keys: observation.images.left_wrist
+  - observation.images.camera_wrist_right:
+      origin_keys: observation.images.right_wrist
+
+norm_stats: /mnt/pretrain_datasets/norm_stats/egosuite_human_30hz.json

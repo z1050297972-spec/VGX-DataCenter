@@ -1,0 +1,86 @@
+schema_version = 1
+id = "robodesk_robomind_v21_to_v30"
+name = "RoboDesk RoboMIND v1.2 → v3.0 转换与清洗"
+version = "0.2.0"
+description = "将美团 RoboDesk RoboMIND v1.2 (v2.1) 转为 LingBot-VLA 2.0 兼容 LeRobot v3.0（NVENC 去 B 帧、joint_gripper 合成、原位修复指令列）"
+tool_dir = "."
+executable = "bin/robodesk_robomind_v21_to_v30"
+requires_gpu = true
+allow_network = false
+timeout_s = 172800
+formats = ["lerobot"]
+robot_models = ["Agilex 3RGB", "Franka FR3 Dual", "Franka 3RGB", "Franka 1RGB"]
+output_format = "lerobot"
+output_version = "3.0"
+default_ingest_mode = "new_dataset"
+
+[[modes]]
+id = "convert"
+label = "单任务转换 v2.1 → v3.0（convert）"
+description = "使用 GPU NVENC 去 B 帧并合成 joint_gripper 兼容向量，输出标准 LingBot LeRobot v3.0"
+requires_gpu = true
+default_ingest_mode = "new_dataset"
+
+[modes.run]
+args = ["convert", "{input_path}", "{output_dir}", "--work-dir", "{scratch_dir}"]
+
+[[modes]]
+id = "fix_tasks"
+label = "批量原位修复 task_index 与冗余文本列（fix-tasks）"
+description = "以 global_instruction 重建真实 task_index 并剥离 4 个冗余字符串列，原子替换不改视频"
+requires_gpu = false
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["fix-tasks", "--root", "{input_path}"]
+
+[[params]]
+key = "video_mode"
+label = "视频编码模式"
+kind = "select"
+default = "h264-nvenc"
+options = ["h264-nvenc", "libx264", "hevc-nvenc", "copy"]
+flag = "--video-mode"
+required = true
+modes = ["convert"]
+
+[[params]]
+key = "cq"
+label = "编码质量 (CQ/CRF)"
+kind = "int"
+default = 28
+flag = "--cq"
+modes = ["convert"]
+
+[[params]]
+key = "gop"
+label = "关键帧间隔 (GOP)"
+kind = "int"
+default = 4
+flag = "--gop"
+modes = ["convert"]
+
+[[params]]
+key = "workers"
+label = "并发 worker 数"
+kind = "int"
+default = 3
+flag = "--workers"
+modes = ["convert", "fix_tasks"]
+
+[[params]]
+key = "verify_lerobot06"
+label = "附加 LeRobot 0.6.2 校验"
+kind = "bool"
+default = true
+flag = "--verify-lerobot06"
+modes = ["convert"]
+
+[[params]]
+key = "no_string_features"
+label = "转换阶段即省略 4 个冗余字符串列"
+kind = "bool"
+default = false
+flag = "--no-string-features"
+group = "高级"
+modes = ["convert"]

@@ -1,0 +1,37 @@
+# Dataset: RoboMIND v1.2 — franka_1rgb (2 tasks, 5,333 ep, 932,448 frames, 30 Hz, h264 bf=0)
+# Robot: Franka Panda single-arm, single RGB view (8D observation.state.joint_gripper / action.joint_gripper):
+#   [0:7] arm_joint_1..7 (rad)
+#   [7:8] gripper
+
+states:
+  - observation.state.arm.position:
+      origin_keys:
+        - observation.state.joint_gripper:
+            start: 0
+            end: 7
+  - observation.state.effector.position:
+      origin_keys:
+        - observation.state.joint_gripper:
+            start: 7
+            end: 8
+
+actions:
+  - action.arm.position:
+      origin_keys:
+        - action.joint_gripper:
+            start: 0
+            end: 7
+      subtract_state: true
+      relative_type: linear
+  - action.effector.position:
+      origin_keys:
+        - action.joint_gripper:
+            start: 7
+            end: 8
+      subtract_state: false
+
+images:
+  - observation.images.camera_top:
+      origin_keys: observation.images.camera_top
+
+norm_stats: /mnt/pretrain_datasets/norm_stats/robomind_franka_1rgb.json

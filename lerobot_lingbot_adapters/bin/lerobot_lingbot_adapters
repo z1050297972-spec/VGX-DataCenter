@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PYTHONDONTWRITEBYTECODE=1
+export MALLOC_ARENA_MAX=2
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PYTHON_BIN="${LINGBOT_ADAPTER_PYTHON:-/home/shawn/miniconda3/envs/lingbotvla/bin/python}"
+
+unset PYTHONPATH
+case "${1:-}" in
+  habit)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/adapt_habit_v20_to_v30_inplace.py" "$@"
+    ;;
+  molmoact2)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/adapt_molmoact2_inplace.py" "$@"
+    ;;
+  rw-rl)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/adapt_rw_rl_inplace.py" "$@"
+    ;;
+  fix-scalar)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/fix_lerobot_scalar_shape1_inplace.py" "$@"
+    ;;
+  -h|--help|"")
+    cat <<'EOF'
+Usage: lerobot_lingbot_adapters <habit|molmoact2|rw-rl|fix-scalar> [args...]
+
+Subcommands:
+  habit       In-place streaming LeRobot v2.0 -> v3.0 converter for configinc/HABIT (CPU libx264)
+  molmoact2   Zero-video-copy in-place adapter for allenai/MolmoAct2-BimanualYAM-Dataset
+  rw-rl       In-place metadata fixer & validator for MINT-SJTU/RW-RL-Dataset
+  fix-scalar  In-place flatten shape:[1] list columns to scalar float32/int64 for lerobot==0.4.2
+EOF
+    exit 0
+    ;;
+  *)
+    echo "Unknown subcommand: $1 (expected: habit, molmoact2, rw-rl, fix-scalar)" >&2
+    exit 2
+    ;;
+esac

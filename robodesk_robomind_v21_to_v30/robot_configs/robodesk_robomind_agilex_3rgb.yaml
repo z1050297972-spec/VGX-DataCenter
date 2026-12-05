@@ -1,0 +1,45 @@
+# LingBot-VLA 2.0 robot_config for MeituanRobotics/RoboDesk robomind-v1.2 / agilex_3rgb
+# (53 tasks, 8,542 episodes, 4,769,313 frames, 30 Hz, dual-arm AgileX Piper)
+#
+# Verified layout of synthesized v3.0 `joint_gripper` (14D, LEFT-first, RIGHT-second):
+#   [0:12)  left arm 6 joints + right arm 6 joints (rad)
+#   [12:14) left gripper + right gripper ([0, 1])
+# Verified: action.joint_position is true commanded target (eq(t)==0, best_lag=1).
+# Cameras: head camera (`camera_front`) mapped first to `camera_top`.
+
+states:
+  - observation.state.arm.position:
+      origin_keys:
+        - observation.state.joint_gripper:
+            start: 0
+            end: 12
+  - observation.state.effector.position:
+      origin_keys:
+        - observation.state.joint_gripper:
+            start: 12
+            end: 14
+
+actions:
+  - action.arm.position:
+      origin_keys:
+        - action.joint_gripper:
+            start: 0
+            end: 12
+      subtract_state: true
+      relative_type: linear
+  - action.effector.position:
+      origin_keys:
+        - action.joint_gripper:
+            start: 12
+            end: 14
+      subtract_state: false
+
+images:
+  - observation.images.camera_top:
+      origin_keys: observation.images.camera_front
+  - observation.images.camera_wrist_left:
+      origin_keys: observation.images.camera_left_wrist
+  - observation.images.camera_wrist_right:
+      origin_keys: observation.images.camera_right_wrist
+
+norm_stats: assets/norm_stats/robodesk_robomind_agilex_3rgb.json

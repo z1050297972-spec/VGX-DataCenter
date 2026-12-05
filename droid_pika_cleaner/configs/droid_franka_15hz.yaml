@@ -1,0 +1,44 @@
+# Dataset: droid_100_clean (46 ep with non-empty English tasks, 15,898 frames, 15 Hz; filtered from droid_100)
+# Robot: Single-arm Franka Panda (7D: xyz[0:3] + rpy[3:6] + gripper[6])
+# Note: action[0:6] is Cartesian velocity/delta command in [-1, 1]; action[6] is gripper command in [0, 1].
+#       Therefore subtract_state MUST be false.
+# Cameras: exterior_image_1_left -> camera_top, wrist_image_left -> camera_wrist_left,
+#          exterior_image_2_left -> camera_wrist_right.
+
+states:
+  - observation.state.end.position:
+      origin_keys:
+        - observation.state:       # xyz + rpy [0:6)
+            start: 0
+            end: 6
+
+  - observation.state.effector.position:
+      origin_keys:
+        - observation.state:       # gripper position [6:7)
+            start: 6
+            end: 7
+
+actions:
+  - action.end.position:
+      origin_keys:
+        - action:                  # Cartesian command [0:6)
+            start: 0
+            end: 6
+      subtract_state: false
+
+  - action.effector.position:
+      origin_keys:
+        - action:                  # gripper command [6:7)
+            start: 6
+            end: 7
+      subtract_state: false
+
+images:
+  - observation.images.camera_top:
+      origin_keys: observation.images.exterior_image_1_left
+  - observation.images.camera_wrist_left:
+      origin_keys: observation.images.wrist_image_left
+  - observation.images.camera_wrist_right:
+      origin_keys: observation.images.exterior_image_2_left
+
+norm_stats: /mnt/pretrain_datasets/norm_stats/droid_franka_15hz.json

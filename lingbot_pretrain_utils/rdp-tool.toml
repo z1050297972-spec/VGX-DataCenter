@@ -1,0 +1,112 @@
+schema_version = 1
+id = "lingbot_pretrain_utils"
+name = "LingBot-VLA 2.0 训练管线 L4 验收、归一化与迁移工具箱"
+version = "0.1.0"
+description = "补足平台内置 L1-L3 静态准入：在隔离 lingbotvla 环境中执行 L4 真训练管线运行时验收（VLADataset/torchcodec/FeatureTransform）、高速 norm_stats 与集群迁移"
+tool_dir = "."
+executable = "bin/lingbot_pretrain_utils"
+requires_gpu = false
+allow_network = false
+timeout_s = 86400
+formats = ["lerobot"]
+robot_models = ["LingBot-VLA 2.0"]
+output_format = "lerobot"
+output_version = "3.0"
+default_ingest_mode = "none"
+
+[[modes]]
+id = "smoke_test"
+label = "全仓端到端冒烟验证（smoke-test）"
+description = "检查 pretrain_datasets 下全部 manifest、真实 norm_stats 与 VLADataset/FeatureTransform 全链路，不写磁盘"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["smoke-test", "--pretrain-root", "{input_path}"]
+
+[[modes]]
+id = "verify_group"
+label = "单本体组全量验收（verify-group）"
+description = "对指定 robot_name 的每个子集验证首/中/尾帧、future image、FeatureTransform 与 unapply"
+default_ingest_mode = "none"
+
+[modes.run]
+args = [
+  "verify-group",
+  "--pretrain-root", "{input_path}",
+  "--robot-name", "{param.robot_name}",
+  "--manifest", "{param.manifest}",
+]
+
+[[modes]]
+id = "norm_stats"
+label = "高速向量化归一化统计（norm-stats）"
+description = "通过 PyArrow 分片流式读取实算 LingBot-VLA 2.0 精确 norm_stats JSON（与官方脚本数值一致）"
+default_ingest_mode = "none"
+
+[modes.run]
+args = [
+  "norm-stats",
+  "--robot-name", "{param.robot_name}",
+  "--manifest", "{param.manifest}",
+  "--robot-config-root", "{input_path}/robot_configs",
+  "--norm-path", "{input_path}/norm_stats/{param.robot_name}.json",
+]
+
+[[modes]]
+id = "rewrite_root"
+label = "集群迁移绝对路径重写（rewrite-root）"
+description = "将 pretrain_datasets 下 robot_configs/manifests/train_configs 的绝对路径前缀改写为新根路径"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["rewrite-root", "--base-dir", "{input_path}", "{param.new_root}"]
+
+[[params]]
+key = "require_real_json"
+label = "严格要求真实 norm_stats（禁止回退 dummy）"
+kind = "bool"
+default = true
+flag = "--require-real-json"
+modes = ["smoke_test"]
+
+[[params]]
+key = "robot_name"
+label = "目标 robot_config 名称"
+kind = "string"
+required = true
+modes = ["verify_group", "norm_stats"]
+help = "如 hiw500_unitree_g1、aloha_25hz、molmoact2_yam_30hz"
+
+[[params]]
+key = "manifest"
+label = "数据清单 .txt 路径"
+kind = "string"
+required = true
+modes = ["verify_group", "norm_stats"]
+help = "如 /mnt/pretrain_datasets/manifests/pretrain_all.txt"
+
+[[params]]
+key = "ratio"
+label = "帧抽样比例 (0~1]"
+kind = "float"
+default = 0.2
+flag = "--ratio"
+modes = ["norm_stats"]
+help = "1.0 为 100% 全帧实算；超大规模数据集可用 0.1-0.2"
+
+[[params]]
+key = "io_workers"
+label = "Parquet 并发读线程数"
+kind = "int"
+default = 4
+flag = "--io-workers"
+group = "高级"
+modes = ["norm_stats"]
+
+[[params]]
+key = "new_root"
+label = "目标集群绝对根路径"
+kind = "string"
+required = true
+modes = ["rewrite_root"]
+help = "如 /public_hw/share/cit_gcwang/yundie_datasets"

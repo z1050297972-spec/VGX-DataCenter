@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PYTHONDONTWRITEBYTECODE=1
+export MALLOC_ARENA_MAX=2
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PYTHON_BIN="${HIW500_PYTHON:-/home/shawn/miniconda3/envs/lingbotvla/bin/python}"
+
+unset PYTHONPATH
+exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/process_hiw500_inplace.py" "$@"

@@ -1,0 +1,124 @@
+schema_version = 1
+id = "egosuite_to_lingbot"
+name = "EgoSuite 3 视角重打包与相机系归一化"
+version = "0.2.0"
+description = "将光轮 EgoSuite-LightWheel 单集 LeRobot v3.0 按帧率分桶重打包为 3 视角 480p 合并分片（NVDEC+CPU 混合解码 + 本地 faststart），并支持 Eq. 1 相机系 norm_stats 实算"
+tool_dir = "."
+executable = "bin/egosuite_to_lingbot"
+requires_gpu = true
+allow_network = false
+timeout_s = 604800
+formats = ["lerobot"]
+robot_models = ["EgoProStandard", "EgoSuite Human"]
+output_format = "lerobot"
+output_version = "3.0"
+default_ingest_mode = "new_dataset"
+
+[[modes]]
+id = "repack"
+label = "3 视角合并分片重打包（repack）"
+description = "提取 head_left/left_wrist/right_wrist 1/4 分辨率零 B 帧 H.264、21D 规范四元数状态与纯英文逐帧指令，支持断点续跑"
+requires_gpu = true
+default_ingest_mode = "new_dataset"
+
+[modes.run]
+args = [
+  "repack",
+  "--src-root", "{input_path}",
+  "--out-root", "{output_dir}",
+  "--work-dir", "{scratch_dir}",
+]
+
+[[modes]]
+id = "norm_stats"
+label = "Eq. 1 相机系流式归一化统计（norm-stats）"
+description = "对重打包后的单个 EgoSuite 数据集计算相机坐标系锚定相对位姿 norm_stats JSON，不占 GPU"
+requires_gpu = false
+default_ingest_mode = "none"
+
+[modes.run]
+args = [
+  "norm-stats",
+  "--dataset-path", "{input_path}",
+  "--robot-config", "{tool_dir}/configs/egosuite_human_30hz.yaml",
+  "--norm-path", "{output_dir}/egosuite_norm_stats.json",
+]
+
+[[params]]
+key = "buckets"
+label = "目标帧率分桶"
+kind = "string"
+default = "30hz,25hz,36hz"
+flag = "--buckets"
+modes = ["repack"]
+help = "逗号分隔，支持 30hz,25hz,36hz"
+
+[[params]]
+key = "gpus"
+label = "GPU 编号列表"
+kind = "string"
+default = "0"
+flag = "--gpus"
+modes = ["repack"]
+help = "8601 单卡作业填 0；独立 CLI 双卡可填 0,1"
+
+[[params]]
+key = "workers"
+label = "NVDEC+NVENC 并发数"
+kind = "int"
+default = 2
+flag = "--workers"
+modes = ["repack"]
+help = "单卡建议 2，双卡建议 4"
+
+[[params]]
+key = "cpu_workers"
+label = "附加 CPU 软解 + NVENC 并发数"
+kind = "int"
+default = 2
+flag = "--cpu-workers"
+modes = ["repack"]
+help = "利用空闲 CPU 核心突破单卡 NVDEC 瓶颈；双卡 32 线程主机推荐 4"
+
+[[params]]
+key = "cpu_threads"
+label = "每路 CPU 软解线程数"
+kind = "int"
+default = 4
+flag = "--cpu-threads"
+group = "高级"
+modes = ["repack"]
+
+[[params]]
+key = "episodes_per_shard"
+label = "每个分片包含集数"
+kind = "int"
+default = 50
+flag = "--episodes-per-shard"
+group = "高级"
+modes = ["repack"]
+
+[[params]]
+key = "scan_src"
+label = "忽略 journal 直接扫描源目录"
+kind = "bool"
+default = false
+flag = "--scan-src"
+group = "高级"
+modes = ["repack"]
+
+[[params]]
+key = "limit_episodes"
+label = "试跑集数上限（可选）"
+kind = "int"
+flag = "--limit-episodes"
+group = "高级"
+modes = ["repack"]
+
+[[params]]
+key = "ratio"
+label = "统计抽样比例 (0~1]"
+kind = "float"
+default = 0.2
+flag = "--ratio"
+modes = ["norm_stats"]

@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PYTHONDONTWRITEBYTECODE=1
+export MALLOC_ARENA_MAX=2
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PYTHON_BIN="${EGOSUITE_PYTHON:-/home/shawn/miniconda3/envs/lingbotvla/bin/python}"
+
+unset PYTHONPATH
+case "${1:-}" in
+  repack)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/repack_egosuite_lingbot.py" "$@"
+    ;;
+  norm-stats)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/compute_ego_norm_stats.py" "$@"
+    ;;
+  -h|--help|"")
+    cat <<'EOF'
+Usage: egosuite_to_lingbot <repack|norm-stats> [args...]
+
+Subcommands:
+  repack      Repack per-episode EgoSuite-LightWheel LeRobot v3.0 into 3-cam 480p merged shards
+  norm-stats  Compute Eq. 1 camera-frame streaming norm_stats JSON for EgoSuite datasets
+EOF
+    exit 0
+    ;;
+  *)
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/repack_egosuite_lingbot.py" "$@"
+    ;;
+esac

@@ -1,0 +1,76 @@
+schema_version = 1
+id = "lerobot_lingbot_adapters"
+name = "开源 LeRobot 数据集原位清洗适配器（InternW0）"
+version = "0.1.0"
+description = "面向 HABIT (v2.0→v3.0)、MolmoAct2-BimanualYAM、MINT-SJTU RW-RL 及通用 shape:[1] 标量列的零冗余原位清洗适配工具集"
+tool_dir = "."
+executable = "bin/lerobot_lingbot_adapters"
+requires_gpu = false
+allow_network = false
+timeout_s = 172800
+formats = ["lerobot"]
+robot_models = ["Franka FR3 Dual", "Bimanual YAM", "R1 Lite", "Bi-SO101"]
+output_format = "lerobot"
+output_version = "3.0"
+default_ingest_mode = "none"
+
+[[modes]]
+id = "habit"
+label = "HABIT v2.0 → v3.0 原位流式转换（habit）"
+description = "纯 CPU libx264 零 B 帧转换 HABIT 预过滤数据集，逐分片清理旧文件控制额外占用 < 2 GiB"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["habit", "{input_path}", "--work-tmp", "{scratch_dir}"]
+
+[[modes]]
+id = "molmoact2"
+label = "MolmoAct2-YAM 零视频拷贝原位适配（molmoact2）"
+description = "融合 tasks_annotated.parquet 精细语言指令、连续重排 Parquet 索引并精确重建元信息与统计"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["molmoact2", "{input_path}"]
+
+[[modes]]
+id = "rw_rl"
+label = "RW-RL 元数据原位修复与验收（rw-rl）"
+description = "修复 tasks.parquet 索引 Bug、移除未下载的第 4 相机元数据并执行全量 Parquet + torchcodec 校验"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["rw-rl", "{input_path}"]
+
+[[modes]]
+id = "fix_scalar"
+label = "通用 shape:[1] 列表列原位拍平（fix-scalar）"
+description = "修复 lerobot==0.4.2 中 shape:[1] 列表列加载报 TypeError 问题，零视频改动"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["fix-scalar", "{input_path}"]
+
+[[params]]
+key = "manifest"
+label = "HABIT 预过滤清单 JSON 路径（可选）"
+kind = "string"
+flag = "--manifest"
+modes = ["habit"]
+help = "留空默认读取 /mnt/nas_platform/internw0_delta_datasets/.download_control/expected_files.json"
+
+[[params]]
+key = "workers"
+label = "并发工作线程/进程数"
+kind = "int"
+default = 8
+flag = "--workers"
+modes = ["habit", "fix_scalar"]
+
+[[params]]
+key = "ffmpeg_threads"
+label = "每路 FFmpeg CPU 线程数"
+kind = "int"
+default = 2
+flag = "--ffmpeg-threads"
+group = "高级"
+modes = ["habit"]

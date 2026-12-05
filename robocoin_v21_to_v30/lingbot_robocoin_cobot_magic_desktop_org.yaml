@@ -1,0 +1,56 @@
+# Dataset: RoboCOIN/Cobot_Magic_desktop_organization (1,288 ep, 2,064,431 frames, 30 Hz)
+# Robot: AgileX Cobot Decoupled Magic (26D raw state/action: dual 6-DoF arms + grippers + Euler EEF)
+#
+# Verified 26D observation.state layout (LEFT-first, RIGHT-second):
+#   [0:6)   left_arm_joint_1..6_rad (rad)
+#   [6:7)   left_gripper_open ([-0.025, 0.69])
+#   [7:13)  left_eef_pos_x/y/z_m + left_eef_rot_euler_x/y/z_rad (not mapped; joint-space control)
+#   [13:19) right_arm_joint_1..6_rad (rad)
+#   [19:20) right_gripper_open ([-0.013, 0.68])
+#   [20:26) right_eef_pos_x/y/z_m + right_eef_rot_euler_x/y/z_rad (not mapped)
+#
+# Key adaptations:
+#   1. Raw parquet has action[t] == observation.state[t] identically across all episodes;
+#      `convert_from_state: true` shifts state[t+1..t+50] as the 50-step action chunk.
+#   2. `arm.position` (12D) uses `subtract_state: true` + `relative_type: linear`
+#      (avoids lingbot-vla-v2 utils.py:232 default 'quaternion_local' assertion).
+#   3. `effector.position` (2D) uses `subtract_state: false` with independent norm_stats.
+
+states:
+  - observation.state.arm.position:
+      origin_keys:
+        - observation.state:       # left arm joints [0:6) (6-DoF)
+            start: 0
+            end: 6
+        - observation.state:       # right arm joints [13:19) (6-DoF)
+            start: 13
+            end: 19
+
+  - observation.state.effector.position:
+      origin_keys:
+        - observation.state:       # left gripper [6:7)
+            start: 6
+            end: 7
+        - observation.state:       # right gripper [19:20)
+            start: 19
+            end: 20
+
+actions:
+  - action.arm.position:
+      convert_from_state: true
+      subtract_state: true
+      relative_type: linear
+
+  - action.effector.position:
+      convert_from_state: true
+      subtract_state: false
+
+images:
+  - observation.images.camera_top:
+      origin_keys: observation.images.cam_high_rgb
+  - observation.images.camera_wrist_left:
+      origin_keys: observation.images.cam_left_wrist_rgb
+  - observation.images.camera_wrist_right:
+      origin_keys: observation.images.cam_right_wrist_rgb
+
+norm_stats: assets/norm_stats/robocoin_cobot_magic_desktop_org.json

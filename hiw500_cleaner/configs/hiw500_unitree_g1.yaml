@@ -1,0 +1,73 @@
+# Dataset: HIW-500-LeRobot (23,743 ep, 40,839,947 frames, 30 Hz)
+# Robot: Unitree G1 humanoid (WBC 23D action + 23D WBC state + 29D full-body joint state)
+# Layout of observation.state.wbc & action (23D):
+#   [0:3)   pivot_vx, pivot_vy, pivot_vyaw                      -> action.base.position (3D)
+#   [3:7)   pivot_roll, pivot_pitch, pivot_yaw, pivot_height    -> action.waist.position (4D)
+#   [7:19)  left_ee(xyz,rpy) + right_ee(xyz,rpy)                -> end.position (12D, Euler; subtract_state=false)
+#   [19:23) left_trigger, left_squeeze, right_trigger, right_squeeze -> action.hand.position (4D)
+# Anti-leakage design (verified on raw parquet):
+#   In observation.state.wbc, base[0:3], waist[3:7], and hand[19:23] are identical to action[t]
+#   (diff_mean == 0.0000), i.e., current teleop commands rather than sensor feedback.
+#   Therefore `states:` uses ONLY true sensor feedback:
+#     - observation.state[15:29) -> observation.state.arm.position (14D true dual-arm joints)
+#     - observation.state[12:15) -> observation.state.waist.position (3D true waist joints)
+#     - observation.state.wbc[7:19) -> observation.state.end.position (12D true FK EE pose)
+#   `state.base` and `state.hand` are intentionally omitted (independently masked by LingBot-VLA 2.0).
+
+states:
+  - observation.state.arm.position:
+      origin_keys:
+        - observation.state:       # left arm [15:22) + right arm [22:29) = 14D
+            start: 15
+            end: 29
+
+  - observation.state.end.position:
+      origin_keys:
+        - observation.state.wbc:   # left/right true FK EE xyz+rpy (12D)
+            start: 7
+            end: 19
+
+  - observation.state.waist.position:
+      origin_keys:
+        - observation.state:       # kWaistYaw, kWaistRoll, kWaistPitch (3D true waist joints)
+            start: 12
+            end: 15
+
+actions:
+  - action.end.position:
+      origin_keys:
+        - action:                  # left/right EE xyz+rpy (12D, Euler)
+            start: 7
+            end: 19
+      subtract_state: false
+
+  - action.waist.position:
+      origin_keys:
+        - action:                  # pivot roll, pitch, yaw, height (4D)
+            start: 3
+            end: 7
+      subtract_state: false
+
+  - action.base.position:
+      origin_keys:
+        - action:                  # pivot vx, vy, vyaw velocity command (3D)
+            start: 0
+            end: 3
+      subtract_state: false
+
+  - action.hand.position:
+      origin_keys:
+        - action:                  # left/right trigger & squeeze (4D)
+            start: 19
+            end: 23
+      subtract_state: false
+
+images:
+  - observation.images.camera_top:
+      origin_keys: observation.images.head
+  - observation.images.camera_wrist_left:
+      origin_keys: observation.images.left_wrist
+  - observation.images.camera_wrist_right:
+      origin_keys: observation.images.right_wrist
+
+norm_stats: /mnt/pretrain_datasets/norm_stats/hiw500_unitree_g1.json

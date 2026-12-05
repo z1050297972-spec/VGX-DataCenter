@@ -1,0 +1,57 @@
+# Dataset: RoboCOIN/RMC-AIDA-L_desktop_organization (1,660 ep, 2,647,489 frames, 30 Hz)
+# Robot: RealMan RMC-AIDA-L (28D raw state/action: dual 7-DoF arms + grippers + Euler EEF)
+#
+# Verified 28D observation.state layout (RAW order is RIGHT-first, LEFT-second!):
+#   [0:7)   right_arm_joint_1..7_rad (rad)
+#   [7:8)   right_gripper_open (raw encoder [-2, 849])
+#   [8:14)  right_eef_pos_x/y/z_m + right_eef_rot_euler_x/y/z_rad (not mapped; joint-space control)
+#   [14:21) left_arm_joint_1..7_rad (rad)
+#   [21:22) left_gripper_open (raw encoder [-2, 877])
+#   [22:28) left_eef_pos_x/y/z_m + left_eef_rot_euler_x/y/z_rad (not mapped)
+#
+# Key adaptations:
+#   1. Reordered to canonical LEFT-first, RIGHT-second (matching high_quality_folding_openarms.yaml).
+#   2. Raw parquet has action[t] == observation.state[t] identically across all episodes;
+#      `convert_from_state: true` shifts state[t+1..t+50] as the 50-step action chunk.
+#   3. `arm.position` (14D) uses `subtract_state: true` + `relative_type: linear`
+#      (avoids lingbot-vla-v2 utils.py:232 default 'quaternion_local' assertion).
+#   4. `effector.position` (2D) uses `subtract_state: false` with independent norm_stats.
+
+states:
+  - observation.state.arm.position:
+      origin_keys:
+        - observation.state:       # left arm joints [14:21) (7-DoF)
+            start: 14
+            end: 21
+        - observation.state:       # right arm joints [0:7) (7-DoF)
+            start: 0
+            end: 7
+
+  - observation.state.effector.position:
+      origin_keys:
+        - observation.state:       # left gripper [21:22)
+            start: 21
+            end: 22
+        - observation.state:       # right gripper [7:8)
+            start: 7
+            end: 8
+
+actions:
+  - action.arm.position:
+      convert_from_state: true
+      subtract_state: true
+      relative_type: linear
+
+  - action.effector.position:
+      convert_from_state: true
+      subtract_state: false
+
+images:
+  - observation.images.camera_top:
+      origin_keys: observation.images.cam_high_rgb
+  - observation.images.camera_wrist_left:
+      origin_keys: observation.images.cam_left_wrist_rgb
+  - observation.images.camera_wrist_right:
+      origin_keys: observation.images.cam_right_wrist_rgb
+
+norm_stats: assets/norm_stats/robocoin_rmc_aida_l_desktop_org.json

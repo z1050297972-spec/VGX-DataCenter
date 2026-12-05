@@ -1,0 +1,55 @@
+# Dataset: MINT-SJTU/RW-RL-Dataset — BI-SO101 hotel PnP 2 tasks (1,738 ep, 6.81M frames, 30 Hz, H.264)
+# Robot: Bimanual SO-101 follower (12D LEFT-first in degrees):
+#   [0:5]  left_arm (5-DoF), [5:6] left_gripper
+#   [6:11] right_arm (5-DoF), [11:12] right_gripper
+
+states:
+  - observation.state.arm.position:
+      origin_keys:
+        - observation.state:
+            start: 0
+            end: 5
+        - observation.state:
+            start: 6
+            end: 11
+
+  - observation.state.effector.position:
+      origin_keys:
+        - observation.state:
+            start: 5
+            end: 6
+        - observation.state:
+            start: 11
+            end: 12
+
+actions:
+  - action.arm.position:
+      origin_keys:
+        - action:
+            start: 0
+            end: 5
+        - action:
+            start: 6
+            end: 11
+      subtract_state: true
+      relative_type: linear
+
+  - action.effector.position:
+      origin_keys:
+        - action:
+            start: 5
+            end: 6
+        - action:
+            start: 11
+            end: 12
+      subtract_state: false
+
+images:
+  - observation.images.camera_top:
+      origin_keys: observation.images.right_front
+  - observation.images.camera_wrist_left:
+      origin_keys: observation.images.left_wrist
+  - observation.images.camera_wrist_right:
+      origin_keys: observation.images.right_wrist
+
+norm_stats: /mnt/pretrain_datasets/norm_stats/rw_rl_biso101_30hz.json

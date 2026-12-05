@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PYTHONDONTWRITEBYTECODE=1
+export MALLOC_ARENA_MAX=2
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PYTHON_BIN="${ROBOCOIN_PYTHON:-/home/shawn/miniconda3/envs/lerobot/bin/python}"
+
+unset PYTHONPATH
+if [[ "${1:-}" == "fix-subtasks" ]]; then
+  shift
+  exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/fix_robocoin_subtasks.py" "$@"
+fi
+exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/convert_robocoin_v21_to_v30.py" "$@"

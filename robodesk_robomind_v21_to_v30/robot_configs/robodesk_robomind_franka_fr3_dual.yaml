@@ -1,0 +1,43 @@
+# Dataset: RoboMIND v1.2 — franka_fr3_dual (6 tasks, 1,774 ep, 375,725 frames, 30 Hz, h264 bf=0)
+# Robot: Dual Franka FR3 (16D observation.state.joint_gripper / action.joint_gripper, LEFT-first verified):
+#   [0:7]   left_arm_joint_1..7 (rad)
+#   [7:14]  right_arm_joint_1..7 (rad)
+#   [14:16] left_gripper, right_gripper
+# Note: camera_front -> camera_top (full workspace + both arms; raw camera_top crops half the table).
+
+states:
+  - observation.state.arm.position:
+      origin_keys:
+        - observation.state.joint_gripper:
+            start: 0
+            end: 14
+  - observation.state.effector.position:
+      origin_keys:
+        - observation.state.joint_gripper:
+            start: 14
+            end: 16
+
+actions:
+  - action.arm.position:
+      origin_keys:
+        - action.joint_gripper:
+            start: 0
+            end: 14
+      subtract_state: true
+      relative_type: linear
+  - action.effector.position:
+      origin_keys:
+        - action.joint_gripper:
+            start: 14
+            end: 16
+      subtract_state: false
+
+images:
+  - observation.images.camera_top:
+      origin_keys: observation.images.camera_front
+  - observation.images.camera_wrist_left:
+      origin_keys: observation.images.camera_left
+  - observation.images.camera_wrist_right:
+      origin_keys: observation.images.camera_right
+
+norm_stats: /mnt/pretrain_datasets/norm_stats/robomind_franka_fr3_dual.json

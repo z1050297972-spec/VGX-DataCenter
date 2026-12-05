@@ -1,0 +1,124 @@
+schema_version = 1
+id = "robocoin_v21_to_v30"
+name = "RoboCOIN v2.1 → v3.0 转换与子任务清洗"
+version = "0.2.0"
+description = "将 RoboCOIN（Cobot_Magic / RMC-AIDA-L / Galbot G1 等）v2.1 转为 LingBot-VLA 2.0 兼容 LeRobot v3.0，并支持细粒度子任务原位升级"
+tool_dir = "."
+executable = "bin/robocoin_v21_to_v30"
+requires_gpu = false
+allow_network = false
+timeout_s = 172800
+formats = ["lerobot"]
+robot_models = ["Cobot Magic", "RMC-AIDA-L", "Galbot G1"]
+output_format = "lerobot"
+output_version = "3.0"
+default_ingest_mode = "new_dataset"
+
+[[modes]]
+id = "convert"
+label = "转换 v2.1 → v3.0（convert）"
+description = "将 RoboCOIN v2.1 数据集无损/重编转换为标准 LeRobot v3.0 并执行双环境校验"
+default_ingest_mode = "new_dataset"
+
+[modes.preflight]
+args = ["inspect", "{input_path}"]
+timeout_s = 1800
+
+[modes.run]
+args = ["convert", "{input_path}", "{output_dir}", "--work-dir", "{scratch_dir}"]
+
+[[modes]]
+id = "inspect"
+label = "只读巡检源数据（inspect）"
+description = "只读检查 RoboCOIN v2.1 的任务列表、视频编码、B 帧与 Parquet 列一致性，不写磁盘"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["inspect", "{input_path}"]
+
+[[modes]]
+id = "verify"
+label = "双环境验收 v3.0（verify）"
+description = "在 lerobot 0.6.2 与 lingbot-vla-v2 环境下验证已转换的 v3.0 数据集，不写磁盘"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["verify", "{input_path}"]
+
+[[modes]]
+id = "fix_subtasks"
+label = "原位升级细粒度子任务（fix-subtasks）"
+description = "按 annotations/subtask_annotations.jsonl 原位重写 v3.0 的 task_index 与元信息，不改视频与状态"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["fix-subtasks", "{input_path}"]
+
+[[params]]
+key = "video_mode"
+label = "视频处理模式"
+kind = "select"
+default = "copy"
+options = ["copy", "h264-nvenc", "hevc-nvenc", "libx264"]
+flag = "--video-mode"
+required = true
+modes = ["convert"]
+help = "无 B 帧 AV1 源数据优先选 copy 无损流复制；含 B 帧时选 h264-nvenc"
+
+[[params]]
+key = "workers"
+label = "并发视频分片数"
+kind = "int"
+default = 2
+flag = "--workers"
+modes = ["convert"]
+help = "NFS 环境建议 2-4"
+
+[[params]]
+key = "override_task"
+label = "统一英文任务描述覆盖（可选）"
+kind = "string"
+flag = "--override-task"
+modes = ["convert"]
+help = "填写后将覆盖 meta/tasks.jsonl 为单条标准英文任务描述（如 Galbot 任务）"
+
+[[params]]
+key = "repo_id"
+label = "目标 repo_id（可选）"
+kind = "string"
+flag = "--repo-id"
+modes = ["convert", "verify"]
+
+[[params]]
+key = "robot_config"
+label = "LingBot robot_config 路径（可选）"
+kind = "string"
+flag = "--robot-config"
+modes = ["convert", "verify"]
+help = "传入 YAML 路径后将在发布前执行完整 FeatureTransform 55D 槽位验收"
+
+[[params]]
+key = "max_episodes"
+label = "试跑最大集数（可选）"
+kind = "int"
+flag = "--max-episodes"
+group = "高级"
+modes = ["convert"]
+
+[[params]]
+key = "cq"
+label = "重编码质量 (CQ/CRF)"
+kind = "int"
+default = 24
+flag = "--cq"
+group = "高级"
+modes = ["convert"]
+
+[[params]]
+key = "video_size_multiplier"
+label = "分片体积估算倍率（可选）"
+kind = "float"
+flag = "--video-size-multiplier"
+group = "高级"
+modes = ["convert"]
+help = "控制每片目标视频体积时的预估倍率"

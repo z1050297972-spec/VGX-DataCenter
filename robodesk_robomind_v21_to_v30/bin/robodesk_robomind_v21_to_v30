@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PYTHONDONTWRITEBYTECODE=1
+export MALLOC_ARENA_MAX=2
+export OMP_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PYTHON_BIN="${ROBOMIND_PYTHON:-/home/shawn/miniconda3/envs/lingbotvla/bin/python}"
+
+unset PYTHONPATH
+case "${1:-}" in
+  convert)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/convert_robomind_v21_to_v30.py" "$@"
+    ;;
+  batch)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/batch_convert_robomind.py" "$@"
+    ;;
+  fix-tasks)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/fix_robomind_tasks_and_cols.py" "$@"
+    ;;
+  -h|--help|"")
+    cat <<'EOF'
+Usage: robodesk_robomind_v21_to_v30 <convert|batch|fix-tasks> [args...]
+
+Subcommands:
+  convert    Convert one RoboMIND v1.2 (LeRobot v2.1) task to LingBot v3.0
+  batch      Batch-convert multiple RoboMIND v1.2 tasks from a manifest
+  fix-tasks  In-place fix task_index from global_instruction and strip redundant string columns
+EOF
+    exit 0
+    ;;
+  *)
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/convert_robomind_v21_to_v30.py" "$@"
+    ;;
+esac

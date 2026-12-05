@@ -1,0 +1,193 @@
+diff --git a/lingbotvla/data/vla_data/ee_pose_transform.py b/lingbotvla/data/vla_data/ee_pose_transform.py
+index 9e8bcd3..1788c3b 100644
+--- a/lingbotvla/data/vla_data/ee_pose_transform.py
++++ b/lingbotvla/data/vla_data/ee_pose_transform.py
+@@ -6,6 +6,8 @@ __all__ = [
+     '_is_quaternion_relative_type',
+     'relative_pose_quaternion',
+     'absolute_pose_quaternion',
++    'world_to_camera_pose_quaternion',
++    'camera_to_world_pose_quaternion',
+ ]
+ 
+ def quat_normalize(q: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
+@@ -163,3 +165,61 @@ def matrix_to_quat(R: Tensor) -> Tensor:
+     q[..., 3] = torch.where(cond4, (m10 - m01) / s4, q[..., 3])
+ 
+     return quat_normalize(q)
++
++
++def world_to_camera_pose_quaternion(
++    poses: torch.Tensor,
++    camera_pose: torch.Tensor,
++    pose_dim: int = 7,
++) -> torch.Tensor:
++    """Transform world-frame xyz+quat(xyzw) pose(s) into anchor camera frame C_0 (Eq. 1).
++
++    poses: (..., N*pose_dim) world-frame end-effector poses [xyz(3), xyzw(4)] * N.
++    camera_pose: (..., pose_dim) anchor camera world pose T_{W <- C_0} = [t_C0(3), q_C0_xyzw(4)].
++    Returns: (..., N*pose_dim) camera-frame poses with canonicalized unit quaternions (qw >= 0).
++    """
++    total_dim = poses.shape[-1]
++    assert total_dim % pose_dim == 0, f"poses last dim {total_dim} not divisible by {pose_dim}"
++    if not isinstance(camera_pose, torch.Tensor):
++        camera_pose = torch.as_tensor(camera_pose, dtype=poses.dtype, device=poses.device)
++    else:
++        camera_pose = camera_pose.to(dtype=poses.dtype, device=poses.device)
++    assert camera_pose.shape[-1] == pose_dim, f"camera_pose last dim must be {pose_dim}, got {camera_pose.shape[-1]}"
++    c_xyz = camera_pose[..., :3]
++    c_q = quat_normalize(camera_pose[..., 3:pose_dim])
++    c_q_inv = quat_inverse(c_q)
++    parts = []
++    for i in range(total_dim // pose_dim):
++        s = i * pose_dim
++        p_xyz = poses[..., s:s+3]
++        p_q = quat_normalize(poses[..., s+3:s+pose_dim])
++        rel_xyz = quat_rotate(c_q_inv, p_xyz - c_xyz)
++        rel_q = quat_canonicalize(quat_normalize(quat_multiply(c_q_inv, p_q)))
++        parts.append(torch.cat([rel_xyz, rel_q], dim=-1))
++    return torch.cat(parts, dim=-1)
++
++
++def camera_to_world_pose_quaternion(
++    poses_cam: torch.Tensor,
++    camera_pose: torch.Tensor,
++    pose_dim: int = 7,
++) -> torch.Tensor:
++    """Inverse of world_to_camera_pose_quaternion: map anchor camera-frame poses back to world frame."""
++    total_dim = poses_cam.shape[-1]
++    assert total_dim % pose_dim == 0, f"poses_cam last dim {total_dim} not divisible by {pose_dim}"
++    if not isinstance(camera_pose, torch.Tensor):
++        camera_pose = torch.as_tensor(camera_pose, dtype=poses_cam.dtype, device=poses_cam.device)
++    else:
++        camera_pose = camera_pose.to(dtype=poses_cam.dtype, device=poses_cam.device)
++    assert camera_pose.shape[-1] == pose_dim, f"camera_pose last dim must be {pose_dim}, got {camera_pose.shape[-1]}"
++    c_xyz = camera_pose[..., :3]
++    c_q = quat_normalize(camera_pose[..., 3:pose_dim])
++    parts = []
++    for i in range(total_dim // pose_dim):
++        s = i * pose_dim
++        r_xyz = poses_cam[..., s:s+3]
++        r_q = quat_normalize(poses_cam[..., s+3:s+pose_dim])
++        abs_xyz = c_xyz + quat_rotate(c_q, r_xyz)
++        abs_q = quat_canonicalize(quat_normalize(quat_multiply(c_q, r_q)))
++        parts.append(torch.cat([abs_xyz, abs_q], dim=-1))
++    return torch.cat(parts, dim=-1)
+diff --git a/lingbotvla/data/vla_data/utils.py b/lingbotvla/data/vla_data/utils.py
+index 1daf261..da25b3e 100644
+--- a/lingbotvla/data/vla_data/utils.py
++++ b/lingbotvla/data/vla_data/utils.py
+@@ -206,6 +206,18 @@ class FeatureTransform:
+         action_subtract_state = {}
+         action_relative_type = {}
+         actions_convert_from_state = set()
++        camera_frame_features = {}
++
++        def _parse_camera_pose_key(cam_pose_cfg):
++            if isinstance(cam_pose_cfg, str):
++                return (cam_pose_cfg, None, None)
++            if isinstance(cam_pose_cfg, dict) and len(cam_pose_cfg) == 1:
++                cam_col, cam_rng = next(iter(cam_pose_cfg.items()))
++                if isinstance(cam_rng, dict) and 'start' in cam_rng and 'end' in cam_rng:
++                    return (cam_col, cam_rng['start'], cam_rng['end'])
++                return (cam_col, None, None)
++            raise ValueError(f"Unsupported camera_pose_key format: {cam_pose_cfg}")
++
+         for feature_category, features_convert_info in robot_config.items():
+             assert isinstance(features_convert_info, list)
+ 
+@@ -220,6 +232,15 @@ class FeatureTransform:
+                     target_feature = next(iter(feature_convert_info.keys()))
+                     target_features[feature_category].append(target_feature)
+ 
++                    if feature_category == 'states':
++                        if_cam_frame = feature_convert_info[target_feature].pop('camera_frame_transform', False)
++                        cam_pose_cfg = feature_convert_info[target_feature].pop('camera_pose_key', None)
++                        if if_cam_frame:
++                            assert cam_pose_cfg is not None, f"{target_feature} with camera_frame_transform requires camera_pose_key"
++                            cam_spec = _parse_camera_pose_key(cam_pose_cfg)
++                            camera_frame_features[target_feature] = cam_spec
++                            org_features['states'].add(cam_spec[0])
++
+                     if feature_category == 'actions':
+                         assert isinstance(feature_convert_info, dict)
+                         assert 'subtract_state' in feature_convert_info[target_feature]
+@@ -232,6 +253,20 @@ class FeatureTransform:
+                         if if_convert_from_state:
+                             actions_convert_from_state.add(target_feature)
+ 
++                        if_cam_frame = feature_convert_info[target_feature].pop('camera_frame_transform', False)
++                        cam_pose_cfg = feature_convert_info[target_feature].pop('camera_pose_key', None)
++                        if if_cam_frame:
++                            assert if_convert_from_state, f"{target_feature} with camera_frame_transform requires convert_from_state=true"
++                            state_key = target_feature.replace('action.', 'observation.state.')
++                            if cam_pose_cfg is not None:
++                                cam_spec = _parse_camera_pose_key(cam_pose_cfg)
++                                camera_frame_features[state_key] = cam_spec
++                                org_features['states'].add(cam_spec[0])
++                            else:
++                                assert state_key in camera_frame_features, (
++                                    f"{target_feature} with camera_frame_transform requires camera_pose_key on {state_key} or {target_feature}"
++                                )
++
+                         if 'origin_keys' not in feature_convert_info[target_feature] and not if_convert_from_state:
+                             self.feature_to_keep.add(feature_convert_info)
+ 
+@@ -286,6 +321,7 @@ class FeatureTransform:
+ 
+         self.action_subtract_state = action_subtract_state
+         self.action_relative_type = action_relative_type
++        self.camera_frame_features = camera_frame_features
+         for feature_category, feature in org_features.items():
+             if feature_category == 'actions':
+                 if len(feature) == 0 and len(self.actions_convert_from_state)>0:
+@@ -327,7 +363,21 @@ class FeatureTransform:
+         for feature in self.feature_to_keep:
+             if feature in item:
+                 out_item[feature] = item[feature]
+-        
++
++        if len(self.camera_frame_features) > 0:
++            for state_feature, (cam_col, cam_start, cam_end) in self.camera_frame_features.items():
++                if state_feature in out_item and cam_col in item:
++                    cam_data = item[cam_col]
++                    if cam_start is not None:
++                        cam_data = cam_data[..., cam_start:cam_end]
++                    cam_pose_0 = cam_data[0] if cam_data.ndim >= 2 else cam_data
++                    out_item[state_feature] = world_to_camera_pose_quaternion(
++                        out_item[state_feature],
++                        cam_pose_0,
++                    )
++                    if not w_action and out_item[state_feature].ndim == 2:
++                        out_item[state_feature] = out_item[state_feature][0]
++
+         if len(self.actions_convert_from_state)>0 and w_action:
+             for action_feature in self.actions:
+                 state_feature = self.actions_convert_from_state[action_feature]
+@@ -487,7 +537,9 @@ class FeatureTransform:
+                 batch_dict['future_pil_images'] = future_pil_images
+         return batch_dict
+ 
+-    def unapply(self, item):
++    def unapply(self, item, camera_pose=None):
++        if camera_pose is None and isinstance(item, dict) and 'camera_pose' in item:
++            camera_pose = item['camera_pose']
+         if not self.return_item_befor_padding:
+             item = self.reverse_pad_and_concat(item)
+ 
+@@ -508,6 +560,15 @@ class FeatureTransform:
+                 else:
+                     item[action_feature] += item[state_feature]
+ 
++        if camera_pose is not None and len(self.camera_frame_features) > 0:
++            cam_pose_0 = camera_pose[0] if getattr(camera_pose, 'ndim', 1) >= 2 else camera_pose
++            for state_feature in self.camera_frame_features:
++                if state_feature in item:
++                    item[state_feature] = camera_to_world_pose_quaternion(item[state_feature], cam_pose_0)
++                action_feature = state_feature.replace('observation.state.', 'action.')
++                if action_feature in item:
++                    item[action_feature] = camera_to_world_pose_quaternion(item[action_feature], cam_pose_0)
++
+         item = self.reverse_features(item)
+         return item
+ 

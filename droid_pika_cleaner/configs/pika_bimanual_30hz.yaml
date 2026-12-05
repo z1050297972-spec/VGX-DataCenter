@@ -1,0 +1,45 @@
+# Dataset: pika_grab_tube_v30 -> pika_grab_tube_v30_lingbot (20 ep, 12,025 frames, 30 Hz)
+# Robot: Dual-hand Pika (16D LEFT-first: [L_xyz(3), L_qxyzw(4), L_grip(1), R_xyz(3), R_qxyzw(4), R_grip(1)])
+# Caveat 1: Raw parquet has action[t] == observation.state[t] (same_step).
+#           `convert_from_state: true` automatically shifts state[1:chunk_size+1] as action targets.
+# Caveat 2: Depth TIFF columns dropped; column-major 6D rotations converted to canonical unit quaternions (xyzw, w>=0).
+# Cameras: pikaDepthCamera_l (RGB) -> camera_top, pikaFisheyeCamera_l -> camera_wrist_left,
+#          pikaFisheyeCamera_r -> camera_wrist_right.
+
+states:
+  - observation.state.end.position:
+      origin_keys:
+        - observation.state:       # L_xyz + L_qxyzw [0:7)
+            start: 0
+            end: 7
+        - observation.state:       # R_xyz + R_qxyzw [8:15)
+            start: 8
+            end: 15
+
+  - observation.state.effector.position:
+      origin_keys:
+        - observation.state:       # L_grip [7:8)
+            start: 7
+            end: 8
+        - observation.state:       # R_grip [15:16)
+            start: 15
+            end: 16
+
+actions:
+  - action.end.position:
+      convert_from_state: true
+      subtract_state: false
+
+  - action.effector.position:
+      convert_from_state: true
+      subtract_state: false
+
+images:
+  - observation.images.camera_top:
+      origin_keys: observation.images.pikaDepthCamera_l
+  - observation.images.camera_wrist_left:
+      origin_keys: observation.images.pikaFisheyeCamera_l
+  - observation.images.camera_wrist_right:
+      origin_keys: observation.images.pikaFisheyeCamera_r
+
+norm_stats: /mnt/pretrain_datasets/norm_stats/pika_bimanual_30hz.json
