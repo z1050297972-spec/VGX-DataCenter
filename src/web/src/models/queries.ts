@@ -31,6 +31,7 @@ import {
   reactivateModelArchitecture,
   retireModelArchitecture,
   saveDatasetArchReview,
+  saveModelPassedManifest,
   scanModelArchitectureWeights,
   setModelWeightStatus,
   submitDatasetArchChecks,
@@ -54,7 +55,9 @@ import {
   type ModelWeightQuery,
   type PassedManifestExport,
   type RunArchChecksInput,
+  type SaveManifestInput,
   type SaveManualReviewInput,
+  type SavedManifestResult,
   type ScanModelWeightsInput,
   type SetWeightStatusInput,
   type UpdateArchitectureInput,
@@ -481,6 +484,25 @@ export function useExportModelPassedManifest(): UseMutationResult<
         client,
         archId,
         payload: query,
+        signal: new AbortController().signal,
+      }),
+    retry: false,
+  });
+}
+
+/** 将 ACL 过滤通过子集清单原子保存至服务器受控目录，返回可直接送往 L4 工具的绝对路径。 */
+export function useSaveModelPassedManifest(): UseMutationResult<
+  SavedManifestResult,
+  Error,
+  { readonly archId: number; readonly payload: SaveManifestInput }
+> {
+  const client = useAccountClient();
+  return useMutation({
+    mutationFn: ({ archId, payload }) =>
+      saveModelPassedManifest({
+        client,
+        archId,
+        payload,
         signal: new AbortController().signal,
       }),
     retry: false,

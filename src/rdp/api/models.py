@@ -6,6 +6,13 @@
 - 成员端点全部执行 F3 存储根与数据集 ACL 严格过滤/拦截。
 """
 
+import json
+import os
+import secrets
+import stat
+import tempfile
+from datetime import UTC
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Query, Request
@@ -28,6 +35,8 @@ from rdp.api.model_schemas import (
     ModelArchitecturesResponse,
     ModelTemplatesResponse,
     RunArchChecksRequest,
+    SavedManifestResponse,
+    SaveManifestRequest,
     SaveManualReviewRequest,
     ScanModelWeightsRequest,
     SetWeightStatusRequest,
@@ -116,6 +125,9 @@ router = APIRouter(prefix="/api/models", tags=["models"])
 AuthenticatedContext = Annotated[AccountRequestContext, Depends(get_authenticated_context)]
 AdminContext = Annotated[AccountRequestContext, Depends(get_admin_context)]
 _WEIGHT_USAGES = frozenset({StorageUsageKind.MODEL_WEIGHTS.value, StorageUsageKind.MIXED.value})
+# 受控状态目录中保存通过子集清单的子目录名与历史文件保留上限，防止状态盘无限增长（规范 2.7）。
+_MODEL_MANIFESTS_DIRNAME = "model-manifests"
+_MAX_SAVED_MANIFEST_FILES = 50
 
 
 def configure_models(
@@ -124,6 +136,7 @@ def configure_models(
     engine: Engine | None = None,
     job_service: JobService | None = None,
     paths: StatePaths | None = None,
+    state_dir: Path | None = None,
 ) -> None:
     """显式装配模型管理路由可选覆盖依赖；默认直接复用应用已配置的数据库与作业服务。"""
     if app.middleware_stack is not None:
@@ -134,6 +147,8 @@ def configure_models(
         app.state.models_job_service = job_service
     if paths is not None:
         app.state.models_paths = paths
+    if state_dir is not None:
+        app.state.models_state_dir = state_dir
 
 
 @router.get(
@@ -533,14 +548,18 @@ def get_model_passed_manifest(
     arch_id: int,
     request: Request,
     context: AuthenticatedContext,
-    only_ready_decision: Annotated[bool, Query()] = False,
+    only_ready: Annotated[bool, Query()] = False,
     include_warn: Annotated[bool, Query()] = True,
+    exclude_stale: Annotated[bool, Query()] = False,
+    only_ready_decision: Annotated[bool, Query()] = False,
     only_fresh: Annotated[bool, Query()] = False,
 ) -> PassedManifestExport:
     """导出经 ACL 严格过滤与跨根子集裁剪后的通过子集清单 JSON。"""
     _validate_positive_id(arch_id, "arch_id")
     engine = _require_engine(request)
     scope = _actor_scope(context)
+    effective_only_ready = only_ready or only_ready_decision
+    effective_exclude_stale = exclude_stale or only_fresh
     with session_scope(engine, read_only=True) as session:
         return export_passed_manifest(
             session,
@@ -548,11 +567,50 @@ def get_model_passed_manifest(
             scope=scope,
             now=context.now,
             options=ManifestExportOptions(
-                only_ready_decision=only_ready_decision,
+                only_ready=effective_only_ready,
                 include_warn=include_warn,
-                only_fresh=only_fresh,
+                exclude_stale=effective_exclude_stale,
             ),
         )
+
+
+@router.post(
+    "/architectures/{arch_id}/manifest/save",
+    response_model=SavedManifestResponse,
+    operation_id="save_model_passed_manifest",
+)
+def post_save_model_passed_manifest(
+    arch_id: int,
+    request: Request,
+    context: AuthenticatedContext,
+    body: Annotated[SaveManifestRequest | None, Body()] = None,
+) -> SavedManifestResponse:
+    """将与 GET 完全同口径 ACL 过滤后的通过子集清单原子保存到受控状态目录，供训练/工具直接读取。"""
+    _validate_positive_id(arch_id, "arch_id")
+    payload = body or SaveManifestRequest()
+    engine = _require_engine(request)
+    state_dir = _require_state_dir(request)
+    scope = _actor_scope(context)
+    with session_scope(engine, read_only=True) as session:
+        manifest = export_passed_manifest(
+            session,
+            arch_id,
+            scope=scope,
+            now=context.now,
+            options=ManifestExportOptions(
+                only_ready=payload.only_ready,
+                include_warn=payload.include_warn,
+                exclude_stale=payload.exclude_stale,
+            ),
+        )
+    file_path, filename, size_bytes = _write_saved_manifest(state_dir, manifest)
+    return SavedManifestResponse(
+        file_path=str(file_path),
+        filename=filename,
+        size_bytes=size_bytes,
+        exported_at=manifest.exported_at,
+        manifest=manifest,
+    )
 
 
 @router.get(
@@ -918,6 +976,118 @@ def _optional_paths(request: Request) -> StatePaths | None:
     if not isinstance(paths, StatePaths):
         raise DefectError()
     return paths
+
+
+def _require_state_dir(request: Request) -> Path:
+    """提取模型清单保存使用的受控状态根目录；未装配时返回结构化 502。"""
+    explicit = getattr(request.app.state, "models_state_dir", None)
+    if explicit is not None:
+        if not isinstance(explicit, Path):
+            raise DefectError()
+        return explicit
+    for attr in ("models_paths", "paths", "job_paths"):
+        candidate = getattr(request.app.state, attr, None)
+        if candidate is not None:
+            if not isinstance(candidate, StatePaths):
+                raise DefectError()
+            return candidate.root
+    raise _service_unavailable("状态目录尚未装配，无法保存模型通过子集清单文件")
+
+
+def _write_saved_manifest(state_dir: Path, manifest: PassedManifestExport) -> tuple[Path, str, int]:
+    """将通过子集清单原子写入 <state_dir>/model-manifests/ 并按修改时间清理超出上限的历史文件。"""
+    manifests_dir = state_dir / _MODEL_MANIFESTS_DIRNAME
+    if manifests_dir.is_symlink():
+        raise _manifest_save_error(
+            actual=f"受控清单目录 {manifests_dir} 为软链接，拒绝写入",
+            expected="位于平台状态目录下的普通目录",
+        )
+    timestamp = manifest.exported_at.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    filename = f"{manifest.arch_slug}-{timestamp}-{secrets.token_hex(4)}.json"
+    target = manifests_dir / filename
+    payload_bytes = (
+        json.dumps(manifest.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n"
+    ).encode("utf-8")
+    temporary: Path | None = None
+    try:
+        manifests_dir.mkdir(parents=True, exist_ok=True)
+        # 先写入同目录临时文件并 fsync，再原子替换，确保调用方绝不读到半截 JSON（规范 2.6）。
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=manifests_dir,
+            prefix=".manifest-",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(payload_bytes)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(target)
+    except OSError as error:
+        raise _manifest_save_error(
+            actual=f"写入清单文件失败：{error}",
+            expected="受控状态目录可写且磁盘空间充足",
+        ) from error
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    _prune_saved_manifests(manifests_dir, keep_path=target)
+    return target, filename, len(payload_bytes)
+
+
+def _prune_saved_manifests(manifests_dir: Path, *, keep_path: Path) -> None:
+    """当历史清单文件超过保留上限时，按修改时间从旧到新清理多余文件，始终保留刚写入文件。"""
+    candidates: list[tuple[int, str, Path]] = []
+    try:
+        entries = list(manifests_dir.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if entry.name.startswith(".") or not entry.name.endswith(".json") or entry.is_symlink():
+            continue
+        try:
+            stat_info = entry.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(stat_info.st_mode):
+            continue
+        candidates.append((stat_info.st_mtime_ns, entry.name, entry))
+    excess = len(candidates) - _MAX_SAVED_MANIFEST_FILES
+    if excess <= 0:
+        return
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    removed = 0
+    for _, _, path in candidates:
+        if path == keep_path:
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            continue
+        removed += 1
+        if removed >= excess:
+            break
+
+
+def _manifest_save_error(*, actual: str, expected: str) -> ExternalError:
+    """构造受控清单落盘失败的 502 结构化诊断。"""
+    return ExternalError(
+        (
+            Diagnostic(
+                level=DiagnosticLevel.ERROR,
+                category=DiagnosticCategory.EXTERNAL,
+                stage="保存通过子集清单",
+                source="平台",
+                objects=(),
+                rule="models.manifest.save",
+                actual=actual,
+                expected=expected,
+                consequence="本次清单未写入受控状态目录，既有历史文件保持不变",
+                next_step="检查平台状态目录权限与磁盘空间后重试",
+            ),
+        )
+    )
 
 
 def _service_unavailable(actual: str) -> ExternalError:

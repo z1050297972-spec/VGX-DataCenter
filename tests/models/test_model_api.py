@@ -862,3 +862,187 @@ def test_model_api_admission_matrix_review_manifest_acl_and_dataset_summary(tmp_
             c["arch_id"] == arch_pub_id and c["pipeline_decision"] == "ready"
             for c in summary_body["checks"]
         )
+
+
+def test_model_api_manifest_enhanced_fields_save_acl_and_prune(tmp_path: Path) -> None:
+    """契约：GET /manifest 支持新旧筛选参数与增强字段，POST /manifest/save 原子落盘、严格遵守 ACL 并保留最新 50 份。"""
+    with _model_api_env(tmp_path) as env:
+        add_actor(env.case, name="alice")
+        assert env.case.login().status_code == 200
+
+        pub_dir = _write_lerobot_subset(env.data_pub / "libero_v3" / "libero_10")
+        sec_dir = _write_lerobot_subset(env.data_sec / "ds_sec")
+        mixed_pub_dir = _write_lerobot_subset(env.data_pub / "mixed_pub")
+        mixed_sec_dir = _write_lerobot_subset(env.data_sec / "mixed_sec")
+
+        _seed_dataset(env, "ds_pub", sources=[("data_pub", pub_dir)])
+        _seed_dataset(env, "ds_sec", sources=[("data_sec", sec_dir)])
+        _seed_dataset(
+            env,
+            "ds_mixed",
+            sources=[("data_pub", mixed_pub_dir), ("data_sec", mixed_sec_dir)],
+        )
+
+        arch_id = env.case.client.post(
+            "/api/models/architectures",
+            json={
+                "slug": "lingbot_export",
+                "name": "LingBot Export",
+                "storage_root_name": "weights_pub",
+                "base_rel_dir": "lingbot_export",
+                "template_id": "lingbot_vla_v2",
+            },
+        ).json()["arch_id"]
+
+        check_job = env.case.client.post(
+            f"/api/models/architectures/{arch_id}/checks",
+            json={"dataset_ids": ["ds_pub", "ds_sec", "ds_mixed"], "deep": False},
+        )
+        assert check_job.status_code == 202
+        assert env.run_job(check_job.json()["job_id"]) == JobOutcome.SUCCEEDED
+
+        review_resp = env.case.client.put(
+            f"/api/models/architectures/{arch_id}/checks/ds_pub/review",
+            json={"pipeline_decision": "ready", "decision_note": "可入训"},
+        )
+        assert review_resp.status_code == 200
+
+        # 1. GET /manifest 增强字段与新旧筛选参数兼容。
+        full_resp = env.case.client.get(f"/api/models/architectures/{arch_id}/manifest")
+        assert full_resp.status_code == 200
+        full_body = full_resp.json()
+        assert full_body["schema_version"] == "1.0"
+        assert full_body["export_filters"] == {
+            "include_warn": True,
+            "only_ready": False,
+            "exclude_stale": False,
+        }
+        full_by_id = {d["dataset_id"]: d for d in full_body["datasets"]}
+        assert full_by_id["ds_pub"]["robot_model"] == "r1lite"
+        pub_sub = full_by_id["ds_pub"]["passed_subsets"][0]
+        assert pub_sub["state_dim"] == 4
+        assert pub_sub["action_dim"] == 4
+        assert pub_sub["subset_rel_path"] == "libero_v3/libero_10"
+
+        ready_new = env.case.client.get(
+            f"/api/models/architectures/{arch_id}/manifest",
+            params={"only_ready": "true", "exclude_stale": "true"},
+        )
+        assert ready_new.status_code == 200
+        assert [d["dataset_id"] for d in ready_new.json()["datasets"]] == ["ds_pub"]
+        assert ready_new.json()["export_filters"] == {
+            "include_warn": True,
+            "only_ready": True,
+            "exclude_stale": True,
+        }
+        ready_legacy = env.case.client.get(
+            f"/api/models/architectures/{arch_id}/manifest",
+            params={"only_ready_decision": "true", "only_fresh": "true"},
+        )
+        assert ready_legacy.status_code == 200
+        assert ready_legacy.json()["datasets"] == ready_new.json()["datasets"]
+        assert ready_legacy.json()["export_filters"] == ready_new.json()["export_filters"]
+
+        # 2. 管理员调用 POST /manifest/save：原子落盘并返回可直读文件路径。
+        saved_admin = env.case.client.post(
+            f"/api/models/architectures/{arch_id}/manifest/save",
+            json={"include_warn": True, "only_ready": True, "exclude_stale": True},
+        )
+        assert saved_admin.status_code == 200, saved_admin.text
+        admin_body = saved_admin.json()
+        admin_file = Path(admin_body["file_path"])
+        assert admin_file.parent == env.paths.root / "model-manifests"
+        assert admin_file.name == admin_body["filename"]
+        assert admin_file.name.startswith("lingbot_export-") and admin_file.name.endswith(".json")
+        assert admin_file.is_file()
+        assert admin_file.stat().st_size == admin_body["size_bytes"]
+        assert json.loads(admin_file.read_text(encoding="utf-8")) == admin_body["manifest"]
+
+        # 3. 成员调用 POST /manifest/save：严格遵守 ACL 隔离，落盘 JSON 不含涉密根或 ds_sec。
+        assert env.case.login("alice", _MEMBER_SECRET).status_code == 200
+        saved_member = env.case.client.post(
+            f"/api/models/architectures/{arch_id}/manifest/save",
+            json={"include_warn": True, "only_ready": False, "exclude_stale": False},
+        )
+        assert saved_member.status_code == 200, saved_member.text
+        member_file = Path(saved_member.json()["file_path"])
+        member_text = member_file.read_text(encoding="utf-8")
+        assert str(env.data_sec) not in member_text
+        assert "ds_sec" not in member_text
+        member_json = json.loads(member_text)
+        assert {d["dataset_id"] for d in member_json["datasets"]} == {"ds_pub", "ds_mixed"}
+        assert [
+            s["storage_root_name"]
+            for d in member_json["datasets"]
+            if d["dataset_id"] == "ds_mixed"
+            for s in d["passed_subsets"]
+        ] == ["data_pub"]
+
+        # 4. 历史导出文件超过 50 个时按修改时间自动清理最旧文件，始终保留最新文件。
+        manifests_dir = env.paths.root / "model-manifests"
+        oldest = manifests_dir / "legacy-20250101T000000Z-00000000.json"
+        for idx in range(52):
+            old_file = manifests_dir / f"legacy-20250101T000000Z-{idx:08x}.json"
+            old_file.write_text("{}", encoding="utf-8")
+            ts = 1_700_000_000 + idx
+            os.utime(old_file, (ts, ts))
+        pruned_resp = env.case.client.post(
+            f"/api/models/architectures/{arch_id}/manifest/save", json={}
+        )
+        assert pruned_resp.status_code == 200
+        assert Path(pruned_resp.json()["file_path"]).is_file()
+        assert not oldest.exists()
+        assert len(list(manifests_dir.glob("*.json"))) == 50
+
+
+def test_save_manifest_state_dir_fallback_and_unconfigured_error(tmp_path: Path) -> None:
+    """契约：未传 state_dir 时回退取 app.state.paths.root；两者均缺失时返回结构化 502 且不影响其他接口。"""
+    state_dir = tmp_path / "fallback_state"
+    nav_root = tmp_path / "nav"
+    nav_root.mkdir(parents=True, exist_ok=True)
+    with api_case(state_dir) as base:
+        paths = state_paths(PlatformConfig(state_dir=state_dir, nav_root=nav_root), ())
+        initialize_state(paths)
+
+        # 1. 未装配 state_dir / paths 时 POST /manifest/save 报结构化 502，其他接口仍正常。
+        app_no_state = create_app(None, database=base.engine, clock=base.clock)
+        app_no_state.state.account_service = base.service
+        configure_models(app_no_state, engine=base.engine)
+        with TestClient(
+            app_no_state, raise_server_exceptions=False, headers={"Origin": "http://testserver"}
+        ) as client_no_state:
+            case_no_state = replace(base, app=app_no_state, client=cast(Client, client_no_state))
+            assert case_no_state.login().status_code == 200
+            arch_resp = case_no_state.client.post(
+                "/api/models/architectures",
+                json={
+                    "slug": "no_state_arch",
+                    "name": "No State Arch",
+                    "inherit_default_storage": False,
+                },
+            )
+            assert arch_resp.status_code == 201
+            arch_id = int(arch_resp.json()["arch_id"])
+            save_err = case_no_state.client.post(
+                f"/api/models/architectures/{arch_id}/manifest/save", json={}
+            )
+            assert save_err.status_code == 502
+            assert save_err.json()["diagnostics"][0]["rule"] == "models.configuration"
+
+        # 2. 未显式传 state_dir 但设置 app.state.paths 时，回退写入 app.state.paths.root/model-manifests/。
+        app_paths_only = create_app(None, database=base.engine, clock=base.clock)
+        app_paths_only.state.account_service = base.service
+        app_paths_only.state.paths = paths
+        configure_models(app_paths_only, engine=base.engine)
+        with TestClient(
+            app_paths_only, raise_server_exceptions=False, headers={"Origin": "http://testserver"}
+        ) as client_paths:
+            case_paths = replace(base, app=app_paths_only, client=cast(Client, client_paths))
+            assert case_paths.login().status_code == 200
+            save_ok = case_paths.client.post(
+                f"/api/models/architectures/{arch_id}/manifest/save", json={}
+            )
+            assert save_ok.status_code == 200, save_ok.text
+            saved_file = Path(str(save_ok.json()["file_path"]))
+            assert saved_file.parent == paths.root / "model-manifests"
+            assert saved_file.is_file()

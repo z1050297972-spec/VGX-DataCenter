@@ -8,6 +8,7 @@ import type { FetchImplementation } from "../api/client";
 import type { Job } from "../api/jobs";
 import { createAppRouter } from "../router";
 import { onlineWorker } from "../jobs/testSupport";
+import { validateToolsSearch } from "./ToolsPage";
 
 const SAMPLE_TOOL = {
   tool_id: "mcap2lerobot",
@@ -517,4 +518,359 @@ it("验证契约：无本地输入的联网工具（如 rdp-dl）隐藏源数据
     target_dir: "开源下载",
     params: { repo: "lerobot/svla_so101_pickplace" },
   });
+});
+
+it("验证契约：从 /models 跳转 /tools 预填 lerobot_lingbot_adapters、fix_scalar 模式与子集路径", async () => {
+  const ADAPTER_TOOL = {
+    ...SAMPLE_TOOL,
+    tool_id: "lerobot_lingbot_adapters",
+    name: "LeRobot / LingBot 适配器",
+    executable_path: "/mnt/datasets/工具/lerobot_lingbot_adapters/run.sh",
+    requires_gpu: false,
+    requires_input: true,
+    default_target_dir: "适配修复",
+    default_ingest_mode: "new_dataset" as const,
+    run_args: ["rw_rl", "--input", "{input_path}", "--output", "{output_dir}"],
+    modes: [
+      {
+        id: "rw_rl",
+        label: "重写 v3 tasks 索引 (rw_rl)",
+        description: "重建 v3.0 meta/tasks.parquet 字符串索引",
+        requires_gpu: false,
+        requires_input: true,
+        default_target_dir: "适配修复",
+        timeout_s: 3600,
+        output_format: "lerobot",
+        output_version: "3.0",
+        default_ingest_mode: "new_dataset" as const,
+        has_preflight: false,
+        uses_output_dir: true,
+        run_args: ["rw_rl", "--input", "{input_path}", "--output", "{output_dir}"],
+        preflight_args: null,
+        preflight_append_flags: false,
+      },
+      {
+        id: "fix_scalar",
+        label: "修复标量列 list 封装 (fix_scalar)",
+        description: "把 shape:[1] 标量列还原为非 list 列",
+        requires_gpu: false,
+        requires_input: true,
+        default_target_dir: "标量修复",
+        timeout_s: 3600,
+        output_format: "lerobot",
+        output_version: "2.1",
+        default_ingest_mode: "none" as const,
+        has_preflight: false,
+        uses_output_dir: true,
+        run_args: ["fix_scalar", "--input", "{input_path}", "--output", "{output_dir}"],
+        preflight_args: null,
+        preflight_append_flags: false,
+      },
+    ],
+    params: [],
+  };
+  let submittedBody: Record<string, unknown> | null = null;
+  const fetchImpl: FetchImplementation = async (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api/tools") {
+      return Response.json({
+        tools_dir: "/mnt/datasets/工具",
+        items: [SAMPLE_TOOL, ADAPTER_TOOL],
+      });
+    }
+    if (pathname === "/api/tools/lerobot_lingbot_adapters/run" && request.method === "POST") {
+      submittedBody = (await request.json()) as Record<string, unknown>;
+      return Response.json(TOOL_JOB, { status: 201 });
+    }
+    if (Object.hasOwn(STATIC_JSON_RESPONSES, pathname)) {
+      return Response.json(STATIC_JSON_RESPONSES[pathname]);
+    }
+    return Response.json({ detail: "Not Found" }, { status: 404 });
+  };
+  const brokenPath = "/mnt/dataset1/lerobot/libero_10_broken";
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({
+      initialEntries: [
+        `/tools?toolId=lerobot_lingbot_adapters&mode=fix_scalar&inputPath=${encodeURIComponent(brokenPath)}`,
+      ],
+    }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  // 自动选中目标工具与 fix_scalar 模式，并切换到路径输入模式回填子集绝对路径。
+  expect(
+    await screen.findByText("LeRobot / LingBot 适配器（lerobot_lingbot_adapters）"),
+  ).toBeTruthy();
+  const pathInput = await screen.findByLabelText<HTMLInputElement>("源数据路径");
+  expect(pathInput.value).toBe(brokenPath);
+  const previewBox = await screen.findByLabelText("命令行预览");
+  await waitFor(() => {
+    expect(previewBox.textContent).toContain(`fix_scalar --input ${brokenPath}`);
+    expect(previewBox.textContent).toContain("nas_platform/暂存/工具/");
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "运行工具" }));
+  await waitFor(() => {
+    expect(submittedBody).not.toBeNull();
+  });
+  expect(submittedBody).toMatchObject({
+    mode: "fix_scalar",
+    dataset_id: null,
+    input_path: brokenPath,
+    ingest_mode: "none",
+    auto_ingest: false,
+    output_root: "nas_platform",
+    target_dir: "标量修复",
+  });
+});
+
+it("验证契约：从 /models 跳转 /tools 预填 lingbot_pretrain_utils 全部清单参数且仅注入声明键", async () => {
+  expect(
+    validateToolsSearch({
+      passOnly: "1",
+      onlyReady: "true",
+      excludeStale: "0",
+      manifest: "  /tmp/m.json ",
+    }),
+  ).toMatchObject({
+    passOnly: true,
+    onlyReady: true,
+    excludeStale: false,
+    manifest: "/tmp/m.json",
+  });
+
+  const PRETRAIN_UTILS_TOOL = {
+    ...SAMPLE_TOOL,
+    tool_id: "lingbot_pretrain_utils",
+    name: "LingBot 预训练工具集",
+    executable_path: "/mnt/datasets/工具/lingbot_pretrain_utils/run.sh",
+    requires_gpu: false,
+    requires_input: false,
+    default_target_dir: "预训练清单",
+    default_ingest_mode: "none" as const,
+    uses_output_dir: false,
+    run_args: ["verify_group", "--manifest", "{param.manifest}"],
+    modes: [
+      {
+        id: "export_txt",
+        label: "导出 .txt 清单",
+        description: "导出纯文本路径列表",
+        requires_gpu: false,
+        requires_input: false,
+        default_target_dir: "预训练清单",
+        timeout_s: 3600,
+        output_format: "txt",
+        output_version: null,
+        default_ingest_mode: "none" as const,
+        has_preflight: false,
+        uses_output_dir: false,
+        run_args: ["export_txt", "--manifest", "{param.manifest}"],
+        preflight_args: null,
+        preflight_append_flags: false,
+      },
+      {
+        id: "verify_group",
+        label: "L4 管线验收",
+        description: "按清单批量核验训练管线可读性",
+        requires_gpu: false,
+        requires_input: false,
+        default_target_dir: "预训练清单",
+        timeout_s: 3600,
+        output_format: "report",
+        output_version: null,
+        default_ingest_mode: "none" as const,
+        has_preflight: false,
+        uses_output_dir: false,
+        run_args: ["verify_group", "--manifest", "{param.manifest}"],
+        preflight_args: null,
+        preflight_append_flags: false,
+      },
+    ],
+    params: [
+      {
+        key: "manifest",
+        label: "清单文件路径",
+        kind: "string" as const,
+        default: null,
+        options: [],
+        flag: null,
+        false_flag: null,
+        group: null,
+        modes: ["verify_group", "export_txt"],
+        required: true,
+        help: null,
+      },
+      {
+        key: "robot_name",
+        label: "机器人型号",
+        kind: "string" as const,
+        default: null,
+        options: [],
+        flag: "--robot-name",
+        false_flag: null,
+        group: null,
+        modes: ["verify_group"],
+        required: false,
+        help: null,
+      },
+      {
+        key: "pass_only",
+        label: "仅严格通过",
+        kind: "bool" as const,
+        default: false,
+        options: [],
+        flag: "--pass-only",
+        false_flag: null,
+        group: "筛选条件",
+        modes: ["verify_group", "export_txt"],
+        required: false,
+        help: null,
+      },
+      {
+        key: "only_ready",
+        label: "仅已审核可进管线",
+        kind: "bool" as const,
+        default: false,
+        options: [],
+        flag: "--only-ready",
+        false_flag: null,
+        group: "筛选条件",
+        modes: ["verify_group", "export_txt"],
+        required: false,
+        help: null,
+      },
+      {
+        key: "exclude_stale",
+        label: "排除过期数据/规则",
+        kind: "bool" as const,
+        default: false,
+        options: [],
+        flag: "--exclude-stale",
+        false_flag: null,
+        group: "筛选条件",
+        modes: ["verify_group", "export_txt"],
+        required: false,
+        help: null,
+      },
+    ],
+  };
+
+  let submittedBody: Record<string, unknown> | null = null;
+  const fetchImpl: FetchImplementation = async (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api/tools") {
+      return Response.json({
+        tools_dir: "/mnt/datasets/工具",
+        items: [SAMPLE_TOOL, PRETRAIN_UTILS_TOOL],
+      });
+    }
+    if (pathname === "/api/tools/lingbot_pretrain_utils/run" && request.method === "POST") {
+      submittedBody = (await request.json()) as Record<string, unknown>;
+      return Response.json(TOOL_JOB, { status: 201 });
+    }
+    if (Object.hasOwn(STATIC_JSON_RESPONSES, pathname)) {
+      return Response.json(STATIC_JSON_RESPONSES[pathname]);
+    }
+    return Response.json({ detail: "Not Found" }, { status: 404 });
+  };
+
+  const manifestPath = "/var/lib/rdp/state/manifests/lingbot_vla_v2-v2-manifest.json";
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({
+      initialEntries: [
+        `/tools?toolId=lingbot_pretrain_utils&mode=verify_group&manifest=${encodeURIComponent(manifestPath)}&robotName=franka&passOnly=true&onlyReady=true&excludeStale=true`,
+      ],
+    }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByText("LingBot 预训练工具集（lingbot_pretrain_utils）")).toBeTruthy();
+  const manifestInput = await screen.findByLabelText<HTMLInputElement>("清单文件路径");
+  expect(manifestInput.value).toBe(manifestPath);
+  const robotNameInput = screen.getByLabelText<HTMLInputElement>("机器人型号");
+  expect(robotNameInput.value).toBe("franka");
+  expect(
+    (await screen.findByRole("switch", { name: "仅严格通过" })).getAttribute("aria-checked"),
+  ).toBe("true");
+  expect(
+    screen.getByRole("switch", { name: "仅已审核可进管线" }).getAttribute("aria-checked"),
+  ).toBe("true");
+  expect(
+    screen.getByRole("switch", { name: "排除过期数据/规则" }).getAttribute("aria-checked"),
+  ).toBe("true");
+
+  const previewBox = await screen.findByLabelText("命令行预览");
+  await waitFor(() => {
+    expect(previewBox.textContent).toContain(`verify_group --manifest ${manifestPath}`);
+    expect(previewBox.textContent).toContain("--robot-name franka");
+    expect(previewBox.textContent).toContain("--pass-only");
+    expect(previewBox.textContent).toContain("--only-ready");
+    expect(previewBox.textContent).toContain("--exclude-stale");
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "运行工具" }));
+  await waitFor(() => {
+    expect(submittedBody).not.toBeNull();
+  });
+  expect(submittedBody).toMatchObject({
+    mode: "verify_group",
+    dataset_id: null,
+    input_path: null,
+    params: {
+      manifest: manifestPath,
+      robot_name: "franka",
+      pass_only: true,
+      only_ready: true,
+      exclude_stale: true,
+    },
+  });
+});
+
+it("验证契约：URL 预填参数不会污染未声明对应 param 键的其他工具", async () => {
+  let submittedBody: Record<string, unknown> | null = null;
+  const fetchImpl = createMockFetch((body) => {
+    submittedBody = body;
+  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({
+      initialEntries: [
+        "/tools?toolId=mcap2lerobot&datasetId=dataset-1&manifest=/tmp/unused.json&passOnly=true&onlyReady=true&excludeStale=true",
+      ],
+    }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  const previewBox = await screen.findByLabelText("命令行预览");
+  await waitFor(() => {
+    expect(previewBox.textContent).toContain("nas_platform/暂存/工具/");
+  });
+  fireEvent.click(screen.getByRole("button", { name: "运行工具" }));
+  await waitFor(() => {
+    expect(submittedBody).not.toBeNull();
+  });
+  const submittedParams = (submittedBody as unknown as { params: Record<string, unknown> }).params;
+  expect(submittedParams).toEqual({ format: "v3.0", skip_depth: true });
 });

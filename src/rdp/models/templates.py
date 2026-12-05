@@ -64,7 +64,7 @@ _GENERIC_LEROBOT_CHECKLIST: tuple[ManualChecklistItemDef, ...] = (
 
 
 def lingbot_vla_v2_spec() -> CheckSpec:
-    """构造 LingBot-VLA v2 完整准入规范（支持 LeRobot 2.1/3.0、零 B 帧、3+ 相机与 5 项 L3 清单）。"""
+    """构造 LingBot-VLA v2 完整准入规范（支持 LeRobot 2.1/3.0、零 B 帧、标量解包、v3 字符串索引、3+ 相机与 5 项 L3 清单）。"""
     return CheckSpec(
         lerobot_profile="lerobot_0_4",
         allowed_versions=("2.1", "3.0"),
@@ -73,6 +73,8 @@ def lingbot_vla_v2_spec() -> CheckSpec:
         max_fps_warn=60.0,
         max_state_dim_warn=32,
         require_zero_b_frames=True,
+        require_scalar_columns_unwrapped=True,
+        require_v3_tasks_string_index=True,
         sample_episodes=3,
         min_episode_frames_warn=50,
         min_cameras_warn=3,

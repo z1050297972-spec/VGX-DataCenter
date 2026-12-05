@@ -36,6 +36,8 @@ export function createBlankCheckSpec(): CheckSpec {
     max_fps_warn: null,
     max_state_dim_warn: null,
     require_zero_b_frames: false,
+    require_scalar_columns_unwrapped: false,
+    require_v3_tasks_string_index: false,
     sample_episodes: 3,
     min_episode_frames_warn: 1,
     min_cameras_warn: 0,
@@ -161,6 +163,42 @@ export function CheckSpecEditor({
             <span>要求视频零 B 帧</span>
           </Space>
         </Space>
+        {/* 纯 pyarrow 静态结构硬门槛：前置拦截训练读取阶段 TypeError 或任务文本错位。 */}
+        <div className="models-form-grid">
+          <div className="models-field">
+            <Space size="small">
+              <Switch
+                aria-label="校验标量列未包裹为 list"
+                checked={value.require_scalar_columns_unwrapped}
+                disabled={disabled}
+                onChange={(checked) => {
+                  patch({ require_scalar_columns_unwrapped: checked });
+                }}
+              />
+              <span>校验标量列未包裹为 list</span>
+            </Space>
+            <div className="models-sub-caption">
+              拦截 shape:[1] 标量列在 Parquet 中存为 list/fixed_size_list，防止 lerobot==0.4.2 报
+              TypeError
+            </div>
+          </div>
+          <div className="models-field">
+            <Space size="small">
+              <Switch
+                aria-label="校验 v3.0 tasks.parquet 字符串索引"
+                checked={value.require_v3_tasks_string_index}
+                disabled={disabled}
+                onChange={(checked) => {
+                  patch({ require_v3_tasks_string_index: checked });
+                }}
+              />
+              <span>校验 v3.0 tasks.parquet 字符串索引</span>
+            </Space>
+            <div className="models-sub-caption">
+              拦截 v3.0 meta/tasks.parquet 缺少字符串索引，防止 LingBot 读出整数而非任务指令
+            </div>
+          </div>
+        </div>
         <div className="models-form-grid-three">
           <div className="models-field">
             <label htmlFor="spec-min-fps" className="models-field-label">

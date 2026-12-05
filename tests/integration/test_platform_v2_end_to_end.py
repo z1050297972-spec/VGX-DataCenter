@@ -311,9 +311,10 @@ def _build_lerobot_v3_subset(
     (target_dir / "meta/stats.json").write_text(
         json.dumps({"action": {"mean": [0.0, 0.0, 0.0, 0.0]}}), encoding="utf-8"
     )
+    # 符合 LeRobot v3.0 规范：任务文本放在字符串索引列 __index_level_0__，满足 LingBot-VLA v2 准入检查。
     _write_parquet(
         target_dir / "meta/tasks.parquet",
-        {"task": [task_text], "task_index": [0]},
+        {"__index_level_0__": [task_text], "task_index": [0]},
     )
     _write_parquet(
         target_dir / "meta/episodes/chunk-000/file-000.parquet",

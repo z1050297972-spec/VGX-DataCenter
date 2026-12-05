@@ -40,6 +40,12 @@ _P50_SAMPLE_CAP = 2048
 # 扫描残留文件与目录探测的条目硬上限，防止海量小文件目录拖垮扫描。
 _MAX_SCAN_ENTRIES = 50_000
 _MAX_SCAN_DEPTH = 6
+# L1 标量列列表类型违规样例上限，避免深度模式跨数千分片漂移时报告 JSON 失控膨胀（规范 2.7）。
+_MAX_SCALAR_VIOLATION_SAMPLES = 50
+# 标量列检查严格排除连续向量特征与多媒体/语言列：
+# 1-DOF 机械臂/夹爪的 observation.state / action 合法声明 shape=[1] 并存为 fixed_size_list<float>[1]，绝不误杀。
+_SCALAR_CHECK_EXCLUDED_COLUMNS = frozenset({"observation.state", "action"})
+_SCALAR_CHECK_EXCLUDED_DTYPES = frozenset({"image", "video", "language"})
 # L3 代表性任务指令最多保留条数。
 _MAX_SAMPLE_TASKS = 10
 # L2 浮点同帧相等判定容差，覆盖 float32/float64 往返舍入且避免慢速关节误报。
@@ -109,6 +115,8 @@ class SubsetInspectSpec(BaseModel):
     max_fps_warn: float | None = Field(default=60.0, gt=0)
     max_state_dim_warn: int | None = Field(default=32, ge=1)
     require_zero_b_frames: bool = True
+    require_scalar_columns_unwrapped: bool = False
+    require_v3_tasks_string_index: bool = False
     sample_episodes: int = Field(default=3, ge=1)
     min_episode_frames_warn: int = Field(default=50, ge=1)
     min_cameras_warn: int = Field(default=3, ge=0)
@@ -256,6 +264,17 @@ class _DimAccumulator:
         )
 
 
+@dataclass(frozen=True)
+class _V3TasksIndexInfo:
+    """meta/tasks.parquet 的纯 pyarrow 索引布局诊断（零 pandas 依赖）。"""
+
+    is_string_index: bool
+    has_pandas_metadata: bool
+    index_columns: list[JsonValue]
+    column_names: list[str]
+    detail_reason: str
+
+
 @dataclass
 class _DataScanStats:
     """流式扫描 parquet 期间累计的 L1/L2/L3 观测指标。"""
@@ -272,6 +291,9 @@ class _DataScanStats:
     same_dim_counts: list[int] = field(default_factory=list)
     state_dims: list[_DimAccumulator] = field(default_factory=list)
     action_dims: list[_DimAccumulator] = field(default_factory=list)
+    scalar_files_checked: int = 0
+    scalar_list_violations: list[tuple[Path, str, str]] = field(default_factory=list)
+    scalar_list_violation_total: int = 0
     read_error: str | None = None
 
 
@@ -727,12 +749,166 @@ def _load_episodes_metadata(
     return episodes, None
 
 
+def _is_arrow_string_type(pa: Any, arrow_type: Any) -> bool:
+    """判断 Arrow 类型是否为字符串类型（兼容 string / large_string / string_view）。"""
+    is_view = getattr(pa.types, "is_string_view", None)
+    return bool(
+        pa.types.is_string(arrow_type)
+        or pa.types.is_large_string(arrow_type)
+        or (callable(is_view) and is_view(arrow_type))
+    )
+
+
+def _extract_scalar_feature_columns(features: dict[str, object]) -> tuple[str, ...]:
+    """从已解析的 meta/info.json features 中筛选 shape=[1] 的标量列名。
+
+    严格排除多媒体/语言列及连续向量特征 observation.state / action，避免 1-DOF 机械臂或夹爪被误杀。
+    """
+    columns: list[str] = []
+    for col_name, raw_meta in features.items():
+        if col_name in _SCALAR_CHECK_EXCLUDED_COLUMNS or not isinstance(raw_meta, dict):
+            continue
+        meta = cast(dict[str, object], raw_meta)
+        raw_dtype = meta.get("dtype")
+        dtype_str = raw_dtype.strip().lower() if isinstance(raw_dtype, str) else ""
+        if dtype_str in _SCALAR_CHECK_EXCLUDED_DTYPES:
+            continue
+        raw_shape = meta.get("shape")
+        if isinstance(raw_shape, tuple):
+            shape_input: object = list(cast(tuple[object, ...], raw_shape))
+        else:
+            shape_input = raw_shape
+        shape = _parse_int_tuple(shape_input)
+        if shape == (1,):
+            columns.append(col_name)
+    return tuple(columns)
+
+
+def _extract_pandas_column_types(pandas_meta: dict[str, object]) -> dict[str, str]:
+    """从 b'pandas' 元数据的 columns 列表提取 field_name/name -> pandas_type 映射。"""
+    col_pandas_types: dict[str, str] = {}
+    raw_cols = pandas_meta.get("columns")
+    if not isinstance(raw_cols, list):
+        return col_pandas_types
+    for col_entry in cast(list[object], raw_cols):
+        if not isinstance(col_entry, dict):
+            continue
+        entry = cast(dict[str, object], col_entry)
+        ptype = entry.get("pandas_type")
+        if not isinstance(ptype, str):
+            continue
+        for key_name in ("field_name", "name"):
+            col_key = entry.get(key_name)
+            if isinstance(col_key, str) and col_key:
+                col_pandas_types[col_key] = ptype
+    return col_pandas_types
+
+
+def _extract_pandas_index_column_name(idx_spec: object) -> str | None:
+    """提取 pandas index_columns 中的非 RangeIndex 列名；RangeIndex 返回 None。"""
+    if isinstance(idx_spec, dict):
+        spec_dict = cast(dict[str, object], idx_spec)
+        # pandas 默认 RangeIndex（kind == "range"）不包含任务文本索引。
+        if spec_dict.get("kind") == "range":
+            return None
+        candidate = spec_dict.get("field_name") or spec_dict.get("name")
+        return candidate if isinstance(candidate, str) and candidate else None
+    if isinstance(idx_spec, str) and idx_spec:
+        return idx_spec
+    return None
+
+
+def _inspect_v3_tasks_parquet_index(schema: Any) -> _V3TasksIndexInfo:
+    """仅靠 pyarrow schema 与 b'pandas' JSON 元数据判定 v3.x tasks.parquet 是否具备字符串索引。"""
+    pa = import_module("pyarrow")
+    column_names = [str(name) for name in schema.names]
+    raw_metadata = cast(dict[bytes, bytes] | None, schema.metadata)
+    raw_pandas: bytes | None = raw_metadata.get(b"pandas") if raw_metadata is not None else None
+
+    if raw_pandas is not None:
+        try:
+            decoded: object = json.loads(raw_pandas.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return _V3TasksIndexInfo(
+                is_string_index=False,
+                has_pandas_metadata=True,
+                index_columns=[],
+                column_names=column_names,
+                detail_reason="meta/tasks.parquet 的 b'pandas' 元数据不是合法 UTF-8 JSON",
+            )
+        if not isinstance(decoded, dict):
+            return _V3TasksIndexInfo(
+                is_string_index=False,
+                has_pandas_metadata=True,
+                index_columns=[],
+                column_names=column_names,
+                detail_reason="meta/tasks.parquet 的 b'pandas' 元数据顶层不是 JSON 对象",
+            )
+        pandas_meta = cast(dict[str, object], decoded)
+        raw_idx_cols = pandas_meta.get("index_columns")
+        index_columns: list[JsonValue] = (
+            list(cast(list[JsonValue], raw_idx_cols)) if isinstance(raw_idx_cols, list) else []
+        )
+        col_pandas_types = _extract_pandas_column_types(pandas_meta)
+        string_index_cols: list[str] = []
+        for idx_spec in index_columns:
+            candidate = _extract_pandas_index_column_name(idx_spec)
+            if candidate is None or candidate not in column_names:
+                continue
+            arrow_is_str = _is_arrow_string_type(pa, schema.field(candidate).type)
+            pandas_is_str = col_pandas_types.get(candidate) in {"unicode", "string", "bytes"}
+            if arrow_is_str or pandas_is_str:
+                string_index_cols.append(candidate)
+
+        if string_index_cols:
+            return _V3TasksIndexInfo(
+                is_string_index=True,
+                has_pandas_metadata=True,
+                index_columns=index_columns,
+                column_names=column_names,
+                detail_reason=f"meta/tasks.parquet 已包含字符串索引列：{', '.join(string_index_cols)}",
+            )
+        return _V3TasksIndexInfo(
+            is_string_index=False,
+            has_pandas_metadata=True,
+            index_columns=index_columns,
+            column_names=column_names,
+            detail_reason=(
+                f"meta/tasks.parquet 索引为 {index_columns}，缺少字符串任务索引列"
+                f"（现有列：{', '.join(column_names)}）"
+            ),
+        )
+
+    # 无 b"pandas" 元数据时，按 PyArrow 默认 pandas 索引列名回退校验 __index_level_0__。
+    if "__index_level_0__" in column_names and _is_arrow_string_type(
+        pa, schema.field("__index_level_0__").type
+    ):
+        return _V3TasksIndexInfo(
+            is_string_index=True,
+            has_pandas_metadata=False,
+            index_columns=["__index_level_0__"],
+            column_names=column_names,
+            detail_reason="meta/tasks.parquet 包含字符串类型 __index_level_0__ 索引列（无 pandas 元数据）",
+        )
+    return _V3TasksIndexInfo(
+        is_string_index=False,
+        has_pandas_metadata=False,
+        index_columns=[],
+        column_names=column_names,
+        detail_reason=(
+            "meta/tasks.parquet 缺少 pandas 字符串索引元数据且不含字符串类型 __index_level_0__ 列"
+            f"（现有列：{', '.join(column_names)}）"
+        ),
+    )
+
+
 def _load_tasks_metadata(
     directory: Path, normalized_version: str | None, max_meta_bytes: int
-) -> tuple[dict[int, str], list[str], str | None]:
-    """按版本加载任务列表；返回 (task_index->task, 空文本警告列表, 读取错误)。"""
+) -> tuple[dict[int, str], list[str], str | None, _V3TasksIndexInfo | None]:
+    """按版本加载任务列表；返回 (task_index->task, 空文本警告列表, 读取错误, v3 索引信息)。"""
     tasks: dict[int, str] = {}
     empty_keys: list[str] = []
+    v3_index_info: _V3TasksIndexInfo | None = None
     try:
         if normalized_version is not None and normalized_version.startswith("3."):
             tasks_path = _safe_subpath(directory, "meta/tasks.parquet")
@@ -740,6 +916,8 @@ def _load_tasks_metadata(
             with open_file(tasks_path) as stream:
                 pf = parquet.ParquetFile(stream)
                 schema = pf.schema_arrow
+                # 复用内存中的 Parquet schema 与元数据做 v3 索引核验，零额外 NFS I/O。
+                v3_index_info = _inspect_v3_tasks_parquet_index(schema)
                 names = list(schema.names)
                 task_col: str | None = None
                 if "task" in names:
@@ -749,13 +927,11 @@ def _load_tasks_metadata(
                 else:
                     pa = import_module("pyarrow")
                     for field_item in schema:
-                        if pa.types.is_string(field_item.type) or pa.types.is_large_string(
-                            field_item.type
-                        ):
+                        if _is_arrow_string_type(pa, field_item.type):
                             task_col = str(field_item.name)
                             break
                 if task_col is None:
-                    return {}, [], "meta/tasks.parquet 缺少任务文本列"
+                    return {}, [], "meta/tasks.parquet 缺少任务文本列", v3_index_info
                 has_idx = "task_index" in names
                 ordinal = 0
                 for batch in pf.iter_batches(batch_size=_PARQUET_BATCH_ROWS):
@@ -774,13 +950,13 @@ def _load_tasks_metadata(
                 ordinal = 0
                 while raw_line := stream.readline(max_meta_bytes + 1):
                     if len(raw_line) > max_meta_bytes:
-                        return {}, [], f"meta/tasks.jsonl 单行超过 {max_meta_bytes} 字节"
+                        return {}, [], f"meta/tasks.jsonl 单行超过 {max_meta_bytes} 字节", None
                     stripped = raw_line.strip()
                     if not stripped:
                         continue
                     record = json.loads(stripped)
                     if not isinstance(record, dict):
-                        return {}, [], "meta/tasks.jsonl 存在非对象行"
+                        return {}, [], "meta/tasks.jsonl 存在非对象行", None
                     rec = cast(dict[str, Any], record)
                     idx = int(rec.get("task_index", ordinal))
                     raw_text = rec.get("task")
@@ -790,8 +966,8 @@ def _load_tasks_metadata(
                     tasks[idx] = text
                     ordinal += 1
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
-        return {}, [], f"读取任务元数据失败：{error}"
-    return tasks, empty_keys, None
+        return {}, [], f"读取任务元数据失败：{error}", v3_index_info
+    return tasks, empty_keys, None, v3_index_info
 
 
 def _select_episode_indices(
@@ -934,6 +1110,43 @@ def _consume_vector(
     return floats if all_finite else None
 
 
+def _collect_scalar_list_violations(
+    schema: Any,
+    path: Path,
+    scalar_columns: Sequence[str],
+    stats: _DataScanStats,
+) -> None:
+    """在已打开的 Parquet schema 上零 I/O 检测被列表包裹的 shape=[1] 标量列。"""
+    if not scalar_columns:
+        return
+    pa = import_module("pyarrow")
+    available = set(schema.names)
+    for col_name in scalar_columns:
+        if col_name not in available:
+            continue
+        arrow_type = schema.field(col_name).type
+        if (
+            pa.types.is_list(arrow_type)
+            or pa.types.is_large_list(arrow_type)
+            or pa.types.is_fixed_size_list(arrow_type)
+        ):
+            stats.scalar_list_violation_total += 1
+            if len(stats.scalar_list_violations) < _MAX_SCALAR_VIOLATION_SAMPLES:
+                stats.scalar_list_violations.append((path, col_name, str(arrow_type)))
+
+
+def _unwrap_scalar_int(raw: object) -> int:
+    """将普通整型或单元素列表包装的索引列解析为 int，避免标量列被 list 包裹时提前触发读取崩溃。"""
+    if isinstance(raw, list):
+        items = cast(list[object], raw)
+        if len(items) == 1 and type(items[0]) is int:
+            return items[0]
+        raise TypeError("列表索引列长度不是 1 或元素非整数")
+    if type(raw) is bool:
+        raise TypeError("索引列不得为布尔值")
+    return int(cast(Any, raw))
+
+
 def _scan_parquet_content(
     target_files: Sequence[Path],
     *,
@@ -943,8 +1156,9 @@ def _scan_parquet_content(
     action_dim: int,
     valid_task_indices: set[int],
     outlier_limit: float,
+    scalar_columns: Sequence[str] = (),
 ) -> _DataScanStats:
-    """单趟流式读取目标 parquet 文件，一次产出 L1 数值/任务校验与 L2/L3 统计指标。"""
+    """单趟流式读取目标 parquet 文件，一次产出 L1 数值/任务/标量类型校验与 L2/L3 统计指标。"""
     parquet = import_module("pyarrow.parquet")
     stats = _DataScanStats(
         state_dims=[_DimAccumulator() for _ in range(state_dim)],
@@ -955,6 +1169,10 @@ def _scan_parquet_content(
         try:
             with open_file(path) as stream:
                 pf = parquet.ParquetFile(stream)
+                # 快速模式仅检查首个打开的 data parquet；深度模式覆盖全部打开分片以捕获 schema 漂移。
+                if deep or stats.scalar_files_checked == 0:
+                    _collect_scalar_list_violations(pf.schema_arrow, path, scalar_columns, stats)
+                    stats.scalar_files_checked += 1
                 available = set(pf.schema_arrow.names)
                 required = ["observation.state", "action"]
                 missing_cols = [col for col in required if col not in available]
@@ -971,14 +1189,14 @@ def _scan_parquet_content(
                     stats.observed_task_index_column = True
                 for batch in pf.iter_batches(batch_size=_PARQUET_BATCH_ROWS, columns=cols):
                     for row in batch.to_pylist():
-                        ep_idx = int(row["episode_index"]) if has_ep else 0
+                        ep_idx = _unwrap_scalar_int(row["episode_index"]) if has_ep else 0
                         if not deep and has_ep and ep_idx not in selected_episodes:
                             continue
                         stats.sampled_frames += 1
                         if has_task:
                             raw_tidx = row.get("task_index")
                             try:
-                                tidx = int(raw_tidx)
+                                tidx = _unwrap_scalar_int(raw_tidx)
                                 if tidx not in valid_task_indices:
                                     stats.invalid_task_indices.add(tidx)
                             except (TypeError, ValueError):
@@ -2068,6 +2286,158 @@ def _build_counts_l1_check(
     )
 
 
+def _relative_posix_label(directory: Path, path: Path) -> str:
+    """将子集内文件路径格式化为相对 POSIX 路径，绝不泄露宿主机绝对前缀。"""
+    try:
+        return path.relative_to(directory).as_posix()
+    except ValueError:
+        return path.name
+
+
+def _build_scalar_list_l1_check(
+    directory: Path,
+    spec: SubsetInspectSpec,
+    scalar_columns: Sequence[str],
+    data_stats: _DataScanStats | None,
+) -> InspectCheckItem:
+    """构建 L1 标量列非列表类型检查项（复用 _scan_parquet_content 已打开的 Arrow schema）。"""
+    title = "标量列非列表类型规范"
+    if not spec.require_scalar_columns_unwrapped:
+        return InspectCheckItem(
+            layer="L1",
+            code="l1_scalar_column_list_type",
+            status="skipped",
+            title=title,
+            detail="未启用标量列非列表类型检查（require_scalar_columns_unwrapped=False）",
+        )
+    if data_stats is None or data_stats.scalar_files_checked == 0:
+        return InspectCheckItem(
+            layer="L1",
+            code="l1_scalar_column_list_type",
+            status="skipped",
+            title=title,
+            detail="缺少已打开的 data parquet 分片，跳过标量列 Arrow 类型检查",
+        )
+    if data_stats.scalar_list_violations:
+        violations_payload: list[JsonValue] = [
+            {
+                "file": _relative_posix_label(directory, file_path),
+                "column": col_name,
+                "arrow_type": arrow_type,
+            }
+            for file_path, col_name, arrow_type in data_stats.scalar_list_violations
+        ]
+        first_path, first_col, first_type = data_stats.scalar_list_violations[0]
+        first_rel = _relative_posix_label(directory, first_path)
+        return InspectCheckItem(
+            layer="L1",
+            code="l1_scalar_column_list_type",
+            status="fail",
+            title=title,
+            detail=(
+                f"发现 {data_stats.scalar_list_violation_total} 处 shape=[1] 标量列以 Arrow 列表类型存储"
+                f"（首个：{first_col}={first_type} @ {first_rel}）；"
+                "请运行工具 lerobot_lingbot_adapters fix-scalar 解包修复"
+            ),
+            evidence={
+                "violations": violations_payload,
+                "violation_count": data_stats.scalar_list_violation_total,
+                "checked_files": data_stats.scalar_files_checked,
+                "recommended_tool_id": "lerobot_lingbot_adapters",
+                "recommended_mode": "fix_scalar",
+            },
+        )
+    return InspectCheckItem(
+        layer="L1",
+        code="l1_scalar_column_list_type",
+        status="pass",
+        title=title,
+        detail=(
+            f"已校验 {data_stats.scalar_files_checked} 个数据分片，{len(scalar_columns)} 个 "
+            "shape=[1] 标量列均未以列表类型存储"
+            if scalar_columns
+            else f"已校验 {data_stats.scalar_files_checked} 个数据分片，无待检 shape=[1] 标量列"
+        ),
+        evidence={
+            "checked_files": data_stats.scalar_files_checked,
+            "checked_columns": cast(JsonValue, list(scalar_columns)),
+        },
+    )
+
+
+def _build_v3_tasks_index_l1_check(
+    shallow: LeRobotShallowInfo,
+    spec: SubsetInspectSpec,
+    v3_index_info: _V3TasksIndexInfo | None,
+    tasks_err: str | None,
+) -> InspectCheckItem:
+    """构建 L1 v3.x meta/tasks.parquet 字符串索引规范检查项。"""
+    title = "v3.x tasks.parquet 字符串索引规范"
+    if not spec.require_v3_tasks_string_index:
+        return InspectCheckItem(
+            layer="L1",
+            code="l1_v3_tasks_parquet_index",
+            status="skipped",
+            title=title,
+            detail="未启用 v3.x tasks.parquet 字符串索引检查（require_v3_tasks_string_index=False）",
+        )
+    if shallow.normalized_version is None or not shallow.normalized_version.startswith("3."):
+        return InspectCheckItem(
+            layer="L1",
+            code="l1_v3_tasks_parquet_index",
+            status="skipped",
+            title=title,
+            detail=f"当前版本为 {shallow.codebase_version or '未知'}（非 v3.x），不适用 tasks.parquet 索引检查",
+        )
+    if v3_index_info is None:
+        return InspectCheckItem(
+            layer="L1",
+            code="l1_v3_tasks_parquet_index",
+            status="fail",
+            title=title,
+            detail=(
+                f"未能读取 meta/tasks.parquet schema（{tasks_err or '未知错误'}）；"
+                "请检查文件或运行工具 lerobot_lingbot_adapters rw-rl 修复"
+            ),
+            evidence={
+                "index_columns": [],
+                "column_names": [],
+                "has_pandas_metadata": False,
+                "recommended_tool_id": "lerobot_lingbot_adapters",
+                "recommended_mode": "rw_rl",
+            },
+        )
+    if v3_index_info.is_string_index:
+        return InspectCheckItem(
+            layer="L1",
+            code="l1_v3_tasks_parquet_index",
+            status="pass",
+            title=title,
+            detail=v3_index_info.detail_reason,
+            evidence={
+                "index_columns": v3_index_info.index_columns,
+                "column_names": cast(JsonValue, v3_index_info.column_names),
+                "has_pandas_metadata": v3_index_info.has_pandas_metadata,
+            },
+        )
+    return InspectCheckItem(
+        layer="L1",
+        code="l1_v3_tasks_parquet_index",
+        status="fail",
+        title=title,
+        detail=(
+            f"{v3_index_info.detail_reason}；请运行工具 lerobot_lingbot_adapters rw-rl 重写规范字符串索引"
+        ),
+        evidence={
+            "index_columns": v3_index_info.index_columns,
+            "column_names": cast(JsonValue, v3_index_info.column_names),
+            "has_pandas_metadata": v3_index_info.has_pandas_metadata,
+            "recommended_tool_id": "lerobot_lingbot_adapters",
+            "recommended_mode": "rw_rl",
+        },
+    )
+
+
 def _select_target_data_files(
     directory: Path,
     payload: dict[str, object],
@@ -2132,10 +2502,24 @@ def inspect_lerobot_subset(
                 ),
                 InspectCheckItem(
                     layer="L1",
+                    code="l1_v3_tasks_parquet_index",
+                    status="skipped",
+                    title="v3.x tasks.parquet 字符串索引规范",
+                    detail="核心元数据不完整或不可读，跳过 tasks.parquet 索引核对",
+                ),
+                InspectCheckItem(
+                    layer="L1",
                     code="numeric_finite",
                     status="skipped",
                     title="状态与动作数值有限性（无 NaN/Inf）",
                     detail="核心元数据不完整或不可读，跳过数值检查",
+                ),
+                InspectCheckItem(
+                    layer="L1",
+                    code="l1_scalar_column_list_type",
+                    status="skipped",
+                    title="标量列非列表类型规范",
+                    detail="核心元数据不完整或不可读，跳过标量列类型检查",
                 ),
                 InspectCheckItem(
                     layer="L1",
@@ -2175,12 +2559,13 @@ def inspect_lerobot_subset(
     all_data_files, data_perm = _find_files_by_suffix(data_dir, ".parquet")
     l1_checks.append(_build_counts_l1_check(shallow, episodes, ep_err, all_data_files, data_perm))
 
-    tasks_map, empty_task_keys, tasks_err = _load_tasks_metadata(
+    tasks_map, empty_task_keys, tasks_err, v3_tasks_index = _load_tasks_metadata(
         directory, shallow.normalized_version, spec.max_meta_bytes
     )
     sample_tasks = tuple(
         text for _, text in sorted(tasks_map.items(), key=lambda pair: pair[0]) if text
     )[:_MAX_SAMPLE_TASKS]
+    scalar_feature_cols = _extract_scalar_feature_columns(features)
 
     ep_indices = [
         int(ep["episode_index"])
@@ -2217,6 +2602,7 @@ def inspect_lerobot_subset(
             action_dim=shallow.action_shape[0],
             valid_task_indices=set(tasks_map),
             outlier_limit=spec.outlier_abs_warn,
+            scalar_columns=scalar_feature_cols,
         )
 
     # L1：tasks 非空与 task_index 有效
@@ -2266,6 +2652,9 @@ def inspect_lerobot_subset(
                 detail=f"共 {len(tasks_map)} 条有效任务指令，抽检 task_index 全部有效",
             )
         )
+
+    # L1：v3.x tasks.parquet 字符串索引规范
+    l1_checks.append(_build_v3_tasks_index_l1_check(shallow, spec, v3_tasks_index, tasks_err))
 
     # L1：数值有限性（无 NaN/Inf 且维度匹配）
     if data_stats is None:
@@ -2323,6 +2712,9 @@ def inspect_lerobot_subset(
                 evidence={"sampled_frames": data_stats.sampled_frames},
             )
         )
+
+    # L1：标量列非列表类型规范
+    l1_checks.append(_build_scalar_list_l1_check(directory, spec, scalar_feature_cols, data_stats))
 
     # L1：视频探测 + L3 视频详情
     video_check, video_evidence = _probe_videos(

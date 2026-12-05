@@ -111,6 +111,8 @@ def to_subset_inspect_spec(spec: CheckSpec) -> SubsetInspectSpec:
         max_fps_warn=spec.max_fps_warn,
         max_state_dim_warn=spec.max_state_dim_warn,
         require_zero_b_frames=spec.require_zero_b_frames,
+        require_scalar_columns_unwrapped=spec.require_scalar_columns_unwrapped,
+        require_v3_tasks_string_index=spec.require_v3_tasks_string_index,
         sample_episodes=spec.sample_episodes,
         min_episode_frames_warn=spec.min_episode_frames_warn,
         min_cameras_warn=spec.min_cameras_warn,

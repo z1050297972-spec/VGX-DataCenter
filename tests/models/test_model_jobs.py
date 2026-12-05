@@ -48,6 +48,7 @@ from rdp.jobs.model_registry import (
     ModelRegistryDependencies,
     read_weights_scan_snapshot,
 )
+from rdp.jobs.model_registry.arch_check import to_subset_inspect_spec
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.progress import ExecutionMonitor, ExecutionSignals
 from rdp.jobs.records import NewJob, StateChange, claim_job, insert_job, transition_job
@@ -1123,5 +1124,95 @@ def test_worker_acl_recheck_and_root_usage_blocking(tmp_path: Path) -> None:
                     session, rec.job_id, StateChange(JobState.QUEUED, JobState.CANCELLED, T1)
                 )
             assert active_jobs_using_root(session, "weights_root") == ()
+    finally:
+        engine.dispose()
+
+
+def test_arch_check_forwards_new_l1_switches_for_lingbot_vla_v2(tmp_path: Path) -> None:
+    """契约：to_subset_inspect_spec 透传双 L1 开关；lingbot_vla_v2 作业拦截未索引 v3 tasks.parquet，合规子集放行。"""
+    spec = CheckSpec(require_scalar_columns_unwrapped=True, require_v3_tasks_string_index=True)
+    inspect_spec = to_subset_inspect_spec(spec)
+    assert inspect_spec.require_scalar_columns_unwrapped is True
+    assert inspect_spec.require_v3_tasks_string_index is True
+
+    online: set[str] = {"weights_root", "ds_root_1", "ds_root_2"}
+    engine, paths, clock, model_deps, root_dirs = _setup_worker_env(tmp_path, online_roots=online)
+    try:
+        ds1 = root_dirs["ds_root_1"]
+        # v3.0 非规范 tasks.parquet（仅普通 task 列）-> lingbot_vla_v2 模板必须判 fail。
+        bad_v3 = _build_lerobot_v3(ds1 / "v3_bad_tasks")
+        # v3.0 规范字符串索引 __index_level_0__ -> lingbot_vla_v2 模板必须判 pass。
+        good_v3 = _build_lerobot_v3(ds1 / "v3_good_tasks")
+        _write_parquet(
+            good_v3 / "meta/tasks.parquet",
+            {"__index_level_0__": ["fold cloth"], "task_index": [0]},
+        )
+
+        _insert_indexed_ds(
+            engine,
+            dataset_id="id-v3-bad",
+            name="v3_bad",
+            data_signature="sig-bad",
+            sources=(("sb", "ds_root_1", bad_v3),),
+        )
+        _insert_indexed_ds(
+            engine,
+            dataset_id="id-v3-good",
+            name="v3_good",
+            data_signature="sig-good",
+            sources=(("sg", "ds_root_1", good_v3),),
+        )
+
+        admin_ctx = WriteContext(actor=ADMIN, audit=AUDIT, now=T1, role="administrator")
+        with session_scope(engine) as session:
+            arch = create_architecture(
+                session,
+                CreateArchitectureInput(
+                    slug="lingbot_l1_job",
+                    name="LingBot L1 Check",
+                    template_id="lingbot_vla_v2",
+                    inherit_default_storage=False,
+                ),
+                ctx=admin_ctx,
+            )
+
+        _, outcome = _run_model_job(
+            engine,
+            paths,
+            clock,
+            model_deps,
+            type_name=DATASET_ARCH_CHECK_TYPE,
+            parameters={
+                "arch_id": arch.arch_id,
+                "dataset_ids": ["id-v3-bad", "id-v3-good"],
+                "deep": False,
+            },
+        )
+        assert outcome in {JobOutcome.SUCCEEDED, JobOutcome.SUCCEEDED_WITH_WARNINGS}
+
+        with session_scope(engine, read_only=True) as session:
+            bad_row = session.scalar(
+                select(DatasetArchitectureCheckRow).where(
+                    DatasetArchitectureCheckRow.dataset_id == "id-v3-bad",
+                    DatasetArchitectureCheckRow.arch_id == arch.arch_id,
+                )
+            )
+            good_row = session.scalar(
+                select(DatasetArchitectureCheckRow).where(
+                    DatasetArchitectureCheckRow.dataset_id == "id-v3-good",
+                    DatasetArchitectureCheckRow.arch_id == arch.arch_id,
+                )
+            )
+            assert bad_row is not None and bad_row.auto_report_json is not None
+            assert bad_row.auto_verdict == "fail"
+            bad_subsets = cast(list[dict[str, Any]], bad_row.auto_report_json["subsets"])
+            bad_l1 = {
+                str(item["code"]): item
+                for item in cast(list[dict[str, Any]], bad_subsets[0]["l1_checks"])
+            }
+            assert bad_l1["l1_v3_tasks_parquet_index"]["status"] == "fail"
+            assert bad_l1["l1_scalar_column_list_type"]["status"] == "pass"
+
+            assert good_row is not None and good_row.auto_verdict == "pass"
     finally:
         engine.dispose()

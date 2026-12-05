@@ -2674,6 +2674,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/models/architectures/{arch_id}/manifest/save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Save Model Passed Manifest
+         * @description 将与 GET 完全同口径 ACL 过滤后的通过子集清单原子保存到受控状态目录，供训练/工具直接读取。
+         */
+        post: operations["save_model_passed_manifest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/models/architectures/{arch_id}/reactivate": {
         parameters: {
             query?: never;
@@ -4971,6 +4991,16 @@ export interface components {
              */
             range_jump_ratio_warn: number;
             /**
+             * Require Scalar Columns Unwrapped
+             * @default false
+             */
+            require_scalar_columns_unwrapped: boolean;
+            /**
+             * Require V3 Tasks String Index
+             * @default false
+             */
+            require_v3_tasks_string_index: boolean;
+            /**
              * Require Zero B Frames
              * @default true
              */
@@ -7064,6 +7094,27 @@ export interface components {
          */
         LoginResult: "success" | "wrong_password" | "disabled" | "waiting" | "account_missing" | "failure";
         /**
+         * ManifestExportFilters
+         * @description 通过子集清单导出时实际生效的筛选条件回显。
+         */
+        ManifestExportFilters: {
+            /**
+             * Exclude Stale
+             * @default false
+             */
+            exclude_stale: boolean;
+            /**
+             * Include Warn
+             * @default true
+             */
+            include_warn: boolean;
+            /**
+             * Only Ready
+             * @default false
+             */
+            only_ready: boolean;
+        };
+        /**
          * ManualChecklistAnswer
          * @description 人工核验某条 L3 清单的复核结论与备注。
          */
@@ -7772,6 +7823,8 @@ export interface components {
              * @enum {string}
              */
             pipeline_decision: "pending_review" | "ready" | "needs_adaptation" | "rejected";
+            /** Robot Model */
+            robot_model?: string | null;
         };
         /**
          * PassedManifestExport
@@ -7788,11 +7841,17 @@ export interface components {
             dataset_count: number;
             /** Datasets */
             datasets: components["schemas"]["PassedDatasetManifestEntry"][];
+            export_filters?: components["schemas"]["ManifestExportFilters"];
             /**
              * Exported At
              * Format: date-time
              */
             exported_at: string;
+            /**
+             * Schema Version
+             * @default 1.0
+             */
+            schema_version: string;
             /** Spec Version */
             spec_version: number;
             /** Subset Count */
@@ -7803,6 +7862,8 @@ export interface components {
          * @description 清单导出中的单个通过子集条目（已按 ACL 裁剪）。
          */
         PassedSubsetManifestEntry: {
+            /** Action Dim */
+            action_dim?: number | null;
             /**
              * Camera Keys
              * @default []
@@ -7816,10 +7877,14 @@ export interface components {
             normalized_version?: string | null;
             /** Robot Type */
             robot_type?: string | null;
+            /** State Dim */
+            state_dim?: number | null;
             /** Storage Root Name */
             storage_root_name?: string | null;
             /** Subset Path */
             subset_path: string;
+            /** Subset Rel Path */
+            subset_rel_path?: string | null;
             /** Total Episodes */
             total_episodes?: number | null;
             /** Total Frames */
@@ -8591,6 +8656,27 @@ export interface components {
             deep: boolean;
         };
         /**
+         * SaveManifestRequest
+         * @description 将当前筛选条件下的通过子集清单原子保存到受控状态目录的请求体。
+         */
+        SaveManifestRequest: {
+            /**
+             * Exclude Stale
+             * @default false
+             */
+            exclude_stale: boolean;
+            /**
+             * Include Warn
+             * @default true
+             */
+            include_warn: boolean;
+            /**
+             * Only Ready
+             * @default false
+             */
+            only_ready: boolean;
+        };
+        /**
          * SaveManualReviewRequest
          * @description 保存数据集在指定模型架构下的人工复核清单与放行结论请求体。
          */
@@ -8604,6 +8690,24 @@ export interface components {
              * @enum {string}
              */
             pipeline_decision: "pending_review" | "ready" | "needs_adaptation" | "rejected";
+        };
+        /**
+         * SavedManifestResponse
+         * @description 服务端受控落盘后的通过子集清单文件定位信息与完整清单内容。
+         */
+        SavedManifestResponse: {
+            /**
+             * Exported At
+             * Format: date-time
+             */
+            exported_at: string;
+            /** File Path */
+            file_path: string;
+            /** Filename */
+            filename: string;
+            manifest: components["schemas"]["PassedManifestExport"];
+            /** Size Bytes */
+            size_bytes: number;
         };
         /**
          * ScanDiagnosticItem
@@ -18434,8 +18538,10 @@ export interface operations {
     export_model_passed_manifest: {
         parameters: {
             query?: {
-                only_ready_decision?: boolean;
+                only_ready?: boolean;
                 include_warn?: boolean;
+                exclude_stale?: boolean;
+                only_ready_decision?: boolean;
                 only_fresh?: boolean;
             };
             header?: never;
@@ -18453,6 +18559,122 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PassedManifestExport"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    save_model_passed_manifest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                arch_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SaveManifestRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedManifestResponse"];
                 };
             };
             /** @description Bad Request */

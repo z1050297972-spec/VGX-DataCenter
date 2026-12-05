@@ -10,6 +10,8 @@ import type {
   ModelTemplate,
   ModelWeight,
   PassedManifestExport,
+  SaveManifestInput,
+  SavedManifestResult,
   WeightsScanSnapshot,
 } from "../api/models";
 import type { StorageRoot } from "../api/storage";
@@ -33,6 +35,8 @@ export const lingbotCheckSpec: CheckSpec = {
   max_fps_warn: 60,
   max_state_dim_warn: 32,
   require_zero_b_frames: true,
+  require_scalar_columns_unwrapped: true,
+  require_v3_tasks_string_index: true,
   sample_episodes: 3,
   min_episode_frames_warn: 50,
   min_cameras_warn: 3,
@@ -453,11 +457,17 @@ export const sampleScanSnapshot: WeightsScanSnapshot = {
 };
 
 export const sampleManifest: PassedManifestExport = {
+  schema_version: "1.0",
   arch_id: 1,
   arch_slug: "lingbot_vla_v2",
   arch_name: "LingBot-VLA v2",
   spec_version: 2,
   exported_at: "2026-12-05T10:15:00Z",
+  export_filters: {
+    include_warn: true,
+    only_ready: false,
+    exclude_stale: false,
+  },
   dataset_count: 1,
   subset_count: 1,
   datasets: [
@@ -697,6 +707,29 @@ function handleArchSubroute(
     });
   }
   if (suffix === "/manifest") return Response.json(sampleManifest);
+  if (suffix === "/manifest/save" && ctx.method === "POST") {
+    const body = (ctx.body ?? {}) as Partial<SaveManifestInput>;
+    const filters = {
+      include_warn: body.include_warn ?? true,
+      only_ready: body.only_ready ?? false,
+      exclude_stale: body.exclude_stale ?? false,
+    };
+    const saved: SavedManifestResult = {
+      file_path: `/var/lib/rdp/state/manifests/${arch.slug}-v${String(arch.spec_version)}-manifest.json`,
+      filename: `${arch.slug}-v${String(arch.spec_version)}-manifest.json`,
+      size_bytes: 1024,
+      exported_at: sampleManifest.exported_at,
+      manifest: {
+        ...sampleManifest,
+        arch_id: archId,
+        arch_slug: arch.slug,
+        arch_name: arch.name,
+        spec_version: arch.spec_version,
+        export_filters: filters,
+      },
+    };
+    return Response.json(saved);
+  }
   if (suffix === "/admission-matrix") return handleMatrixRoute(ctx, archId, arch);
   if (suffix.startsWith("/checks/")) return handleCheckDetailRoute(ctx, suffix);
   return null;

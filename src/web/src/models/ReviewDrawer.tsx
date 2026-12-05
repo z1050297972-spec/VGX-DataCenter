@@ -35,6 +35,7 @@ import { formatDateTime } from "../time";
 import {
   parseAutoReport,
   parseManualChecklist,
+  resolveCheckRepairTarget,
   type ParsedCheckItem,
   type ParsedDimRange,
   type ParsedEvidence,
@@ -251,6 +252,7 @@ function ReviewDrawerContent({
             <SubsetDiagnosticsPanel
               subsets={report?.subsets ?? []}
               reportError={report?.error ?? null}
+              onClose={onClose}
             />
           </Card>
         </div>
@@ -500,9 +502,11 @@ function ManualChecklistCard({
 function SubsetDiagnosticsPanel({
   subsets,
   reportError,
+  onClose,
 }: {
   readonly subsets: readonly ParsedSubsetReport[];
   readonly reportError: string | null;
+  readonly onClose: () => void;
 }): ReactElement {
   if (reportError) {
     return <Alert type="error" showIcon title="自动检测异常" description={reportError} />;
@@ -521,7 +525,7 @@ function SubsetDiagnosticsPanel({
         </Space>
       </Flex>
     ),
-    children: <SubsetDetailBody subset={subset} />,
+    children: <SubsetDetailBody subset={subset} onClose={onClose} />,
   }));
   return <Collapse defaultActiveKey={["0"]} items={items} />;
 }
@@ -538,7 +542,13 @@ function SubsetVerdictBadge({
   return <Tag color="error">异常</Tag>;
 }
 
-function SubsetDetailBody({ subset }: { readonly subset: ParsedSubsetReport }): ReactElement {
+function SubsetDetailBody({
+  subset,
+  onClose,
+}: {
+  readonly subset: ParsedSubsetReport;
+  readonly onClose: () => void;
+}): ReactElement {
   return (
     <div className="models-stack">
       {subset.verdict === "skipped_offline" && (
@@ -569,57 +579,78 @@ function SubsetDetailBody({ subset }: { readonly subset: ParsedSubsetReport }): 
           )}
         </Space>
       )}
-      <CheckListBlock title="L1 硬门槛明细" items={subset.l1Checks} />
-      <CheckListBlock title="L2 软探测明细" items={subset.l2Checks} />
+      <CheckListBlock
+        title="L1 硬门槛明细"
+        items={subset.l1Checks}
+        subsetPath={subset.subsetPath}
+        onClose={onClose}
+      />
+      <CheckListBlock
+        title="L2 软探测明细"
+        items={subset.l2Checks}
+        subsetPath={subset.subsetPath}
+        onClose={onClose}
+      />
     </div>
   );
+}
+
+function CheckItemStatusTag({
+  status,
+}: {
+  readonly status: ParsedCheckItem["status"];
+}): ReactElement {
+  if (status === "pass") return <Tag color="success">通过</Tag>;
+  if (status === "warn") return <Tag color="warning">告警</Tag>;
+  if (status === "fail") return <Tag color="error">不通过</Tag>;
+  return <Tag color="default">跳过</Tag>;
+}
+
+function checkRowClassName(status: ParsedCheckItem["status"]): string {
+  if (status === "pass") return "models-check-row models-check-pass";
+  if (status === "warn") return "models-check-row models-check-warn";
+  if (status === "fail") return "models-check-row models-check-fail";
+  return "models-check-row";
 }
 
 function CheckListBlock({
   title,
   items,
+  subsetPath,
+  onClose,
 }: {
   readonly title: string;
   readonly items: readonly ParsedCheckItem[];
+  readonly subsetPath: string;
+  readonly onClose: () => void;
 }): ReactElement {
   if (items.length === 0) return <></>;
   return (
     <div className="models-stack">
       <Typography.Text strong>{title}</Typography.Text>
       {items.map((item, idx) => {
-        const cls =
-          item.status === "pass"
-            ? "models-check-row models-check-pass"
-            : item.status === "warn"
-              ? "models-check-row models-check-warn"
-              : item.status === "fail"
-                ? "models-check-row models-check-fail"
-                : "models-check-row";
+        const repairTarget = resolveCheckRepairTarget(item);
         return (
-          <div key={`${item.code}-${String(idx)}`} className={cls}>
+          <div key={`${item.code}-${String(idx)}`} className={checkRowClassName(item.status)}>
             <Flex justify="space-between" align="center" gap="small" wrap>
               <Typography.Text strong>{item.title}</Typography.Text>
-              <Space size="small">
+              <Space size="small" wrap>
                 {item.code && <span className="models-mono">{item.code}</span>}
-                <Tag
-                  color={
-                    item.status === "pass"
-                      ? "success"
-                      : item.status === "warn"
-                        ? "warning"
-                        : item.status === "fail"
-                          ? "error"
-                          : "default"
-                  }
-                >
-                  {item.status === "pass"
-                    ? "通过"
-                    : item.status === "warn"
-                      ? "告警"
-                      : item.status === "fail"
-                        ? "不通过"
-                        : "跳过"}
-                </Tag>
+                <CheckItemStatusTag status={item.status} />
+                {/* L1 失败项命中已知修复映射时直跳 /tools，自动带入修复工具、模式与当前子集路径。 */}
+                {repairTarget && (
+                  <Link
+                    to="/tools"
+                    search={{
+                      toolId: repairTarget.toolId,
+                      mode: repairTarget.mode,
+                      inputPath: subsetPath || undefined,
+                    }}
+                    onClick={onClose}
+                  >
+                    {`前往工具库修复（${repairTarget.mode}）`}
+                  </Link>
+                )}
               </Space>
             </Flex>
             {item.detail && <div className="models-sub-caption">{item.detail}</div>}

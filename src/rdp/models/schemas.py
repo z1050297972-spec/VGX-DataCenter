@@ -78,6 +78,8 @@ class CheckSpec(BaseModel):
     max_fps_warn: float | None = Field(default=60.0, gt=0)
     max_state_dim_warn: int | None = Field(default=32, ge=1)
     require_zero_b_frames: bool = True
+    require_scalar_columns_unwrapped: bool = False
+    require_v3_tasks_string_index: bool = False
     sample_episodes: int = Field(default=3, ge=1, le=500)
     min_episode_frames_warn: int = Field(default=50, ge=1)
     min_cameras_warn: int = Field(default=3, ge=0)
@@ -312,12 +314,23 @@ class AdmissionMatrixResult(BaseModel):
     items: tuple[AdmissionMatrixItem, ...]
 
 
+class ManifestExportFilters(BaseModel):
+    """通过子集清单导出时实际生效的筛选条件回显。"""
+
+    model_config = _VIEW_MODEL
+
+    include_warn: bool = True
+    only_ready: bool = False
+    exclude_stale: bool = False
+
+
 class PassedSubsetManifestEntry(BaseModel):
     """清单导出中的单个通过子集条目（已按 ACL 裁剪）。"""
 
     model_config = _VIEW_MODEL
 
     subset_path: str
+    subset_rel_path: str | None = None
     storage_root_name: str | None = None
     verdict: Literal["pass", "warn"]
     codebase_version: str | None = None
@@ -326,6 +339,8 @@ class PassedSubsetManifestEntry(BaseModel):
     fps: float | None = None
     total_episodes: int | None = None
     total_frames: int | None = None
+    state_dim: int | None = None
+    action_dim: int | None = None
     camera_keys: tuple[str, ...] = ()
 
 
@@ -336,6 +351,7 @@ class PassedDatasetManifestEntry(BaseModel):
 
     dataset_id: str
     dataset_name: str | None
+    robot_model: str | None = None
     data_signature: str | None
     freshness: FreshnessStatus
     auto_verdict: AutoVerdict
@@ -348,6 +364,8 @@ class PassedManifestExport(BaseModel):
 
     model_config = _VIEW_MODEL
 
+    schema_version: str = "1.0"
+    export_filters: ManifestExportFilters = Field(default_factory=ManifestExportFilters)
     arch_id: int
     arch_slug: str
     arch_name: str

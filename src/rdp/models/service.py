@@ -7,6 +7,7 @@
 - 数据集与权重可见性全面接入 rdp.storage_access.acl，实现成员彻底隔离与跨根子集裁剪脱敏。
 """
 
+import math
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
@@ -49,6 +50,7 @@ from rdp.models.schemas import (
     DatasetArchCheckView,
     DatasetModelSummary,
     FreshnessStatus,
+    ManifestExportFilters,
     ManualChecklistAnswer,
     ModelArchitectureView,
     ModelSettingsView,
@@ -204,11 +206,26 @@ class ManualReviewInput:
 
 @dataclass(frozen=True)
 class ManifestExportOptions:
-    """通过子集清单导出筛选选项。"""
+    """通过子集清单导出筛选选项。
+
+    only_ready 与 exclude_stale 为新版规范字段；only_ready_decision 与 only_fresh 保留作兼容别名。
+    """
 
     only_ready_decision: bool = False
     include_warn: bool = True
     only_fresh: bool = False
+    only_ready: bool = False
+    exclude_stale: bool = False
+
+    @property
+    def effective_only_ready(self) -> bool:
+        """是否仅导出人工已放行（pipeline_decision='ready'）的数据集。"""
+        return self.only_ready or self.only_ready_decision
+
+    @property
+    def effective_exclude_stale(self) -> bool:
+        """是否排除签名或规则版本陈旧的数据集（仅保留 freshness='fresh'）。"""
+        return self.exclude_stale or self.only_fresh
 
 
 @dataclass(frozen=True)
@@ -1380,6 +1397,8 @@ def export_passed_manifest(
     """导出经 ACL 严格过滤与跨根子集裁剪后的通过子集清单 JSON。"""
     utc_now = _utc_moment(now)
     opts = options or ManifestExportOptions()
+    effective_only_ready = opts.effective_only_ready
+    effective_exclude_stale = opts.effective_exclude_stale
     arch = _require_arch_row(session, arch_id, stage="导出通过子集清单")
     enforced = is_acl_enforced_for_member(session, account_id=scope.account_id, role=scope.role)
     readable_roots = (
@@ -1387,6 +1406,7 @@ def export_passed_manifest(
         if enforced
         else None
     )
+    roots_by_name = _storage_roots_map(session)
 
     datasets = _load_indexed_datasets(session)
     ds_by_id = {item.dataset_id: item for item in datasets}
@@ -1416,7 +1436,7 @@ def export_passed_manifest(
             continue
         if not access_map[check.dataset_id].visible:
             continue
-        if opts.only_ready_decision and check.pipeline_decision != "ready":
+        if effective_only_ready and check.pipeline_decision != "ready":
             continue
         freshness = compute_freshness(
             dataset_exists=True,
@@ -1424,7 +1444,7 @@ def export_passed_manifest(
             current_spec_version=arch.spec_version,
             check=check,
         )
-        if opts.only_fresh and freshness != "fresh":
+        if effective_exclude_stale and freshness != "fresh":
             continue
         subsets = _extract_allowed_passed_subsets(
             session,
@@ -1433,6 +1453,7 @@ def export_passed_manifest(
             readable_roots=readable_roots,
             include_warn=opts.include_warn,
             scope=scope,
+            roots_by_name=roots_by_name,
         )
         if not subsets:
             continue
@@ -1441,6 +1462,7 @@ def export_passed_manifest(
             PassedDatasetManifestEntry(
                 dataset_id=ds_meta.dataset_id,
                 dataset_name=ds_meta.name,
+                robot_model=ds_meta.robot_model,
                 data_signature=ds_meta.data_signature,
                 freshness=freshness,
                 auto_verdict=cast(AutoVerdict, check.auto_verdict),
@@ -1450,6 +1472,12 @@ def export_passed_manifest(
         )
 
     return PassedManifestExport(
+        schema_version="1.0",
+        export_filters=ManifestExportFilters(
+            include_warn=opts.include_warn,
+            only_ready=effective_only_ready,
+            exclude_stale=effective_exclude_stale,
+        ),
         arch_id=arch.arch_id,
         arch_slug=arch.slug,
         arch_name=arch.name,
@@ -1469,6 +1497,7 @@ def _extract_allowed_passed_subsets(
     readable_roots: frozenset[str] | None,
     include_warn: bool,
     scope: ActorScope,
+    roots_by_name: Mapping[str, StorageRootRow],
 ) -> tuple[PassedSubsetManifestEntry, ...]:
     """从 auto_report_json 中提取通过子集并按成员可读存储根彻底裁剪禁访根侧子集。"""
     if not isinstance(report, dict):
@@ -1508,6 +1537,7 @@ def _extract_allowed_passed_subsets(
         entries.append(
             PassedSubsetManifestEntry(
                 subset_path=subset_path,
+                subset_rel_path=_compute_subset_rel_path(subset_path, root_name, roots_by_name),
                 storage_root_name=root_name,
                 verdict=subset_verdict,
                 codebase_version=_opt_str(shallow.get("codebase_version")),
@@ -1516,10 +1546,48 @@ def _extract_allowed_passed_subsets(
                 fps=_opt_float(shallow.get("fps")),
                 total_episodes=_opt_int(shallow.get("total_episodes")),
                 total_frames=_opt_int(shallow.get("total_frames")),
+                state_dim=_derive_vector_dim(shallow.get("state_shape")),
+                action_dim=_derive_vector_dim(shallow.get("action_shape")),
                 camera_keys=cam_keys,
             )
         )
     return tuple(entries)
+
+
+def _derive_vector_dim(raw_shape: object) -> int | None:
+    """从 shallow.state_shape / action_shape 推导特征维数（一维取首元，多维取各维乘积）。"""
+    if not isinstance(raw_shape, (list, tuple)):
+        return None
+    dims: list[int] = []
+    for item in cast(Sequence[object], raw_shape):
+        if type(item) is not int or item <= 0:
+            return None
+        dims.append(item)
+    if not dims:
+        return None
+    return dims[0] if len(dims) == 1 else math.prod(dims)
+
+
+def _compute_subset_rel_path(
+    subset_path: str,
+    root_name: str | None,
+    roots_by_name: Mapping[str, StorageRootRow],
+) -> str | None:
+    """纯词法计算子集相对归属存储根的 POSIX 路径（绝不访问文件系统，无法匹配返回 None）。"""
+    if root_name is None:
+        return None
+    root_row = roots_by_name.get(root_name)
+    if root_row is None:
+        return None
+    sub_posix = PurePosixPath(subset_path)
+    root_posix = PurePosixPath(root_row.path)
+    if not sub_posix.is_absolute() or not root_posix.is_absolute():
+        return None
+    try:
+        rel = sub_posix.relative_to(root_posix)
+    except ValueError:
+        return None
+    return rel.as_posix() if rel.parts else None
 
 
 def _extract_camera_keys(raw_cameras: object) -> tuple[str, ...]:

@@ -56,12 +56,16 @@ export type RunArchChecksInput = components["schemas"]["RunArchChecksRequest"];
 export type DatasetArchCheck = components["schemas"]["DatasetArchCheckView"];
 /** 保存人工审核请求体。 */
 export type SaveManualReviewInput = components["schemas"]["SaveManualReviewRequest"];
-/** 导出通过子集清单查询参数。 */
+/** 导出通过子集清单查询参数（支持 include_warn、only_ready、exclude_stale）。 */
 export type ExportManifestQuery = NonNullable<
   operations["export_model_passed_manifest"]["parameters"]["query"]
 >;
 /** ACL 过滤后的通过子集清单 JSON。 */
 export type PassedManifestExport = components["schemas"]["PassedManifestExport"];
+/** 将通过子集清单原子保存到服务端受控目录的请求体。 */
+export type SaveManifestInput = components["schemas"]["SaveManifestRequest"];
+/** 服务端保存通过子集清单后的路径与清单内容响应。 */
+export type SavedManifestResult = components["schemas"]["SavedManifestResponse"];
 /** 数据集详情页跨架构准入与关联权重摘要。 */
 export type DatasetModelSummary = components["schemas"]["DatasetModelSummary"];
 
@@ -358,8 +362,21 @@ export function exportModelPassedManifest(
     input.client.GET("/api/models/architectures/{arch_id}/manifest", {
       params: {
         path: { arch_id: input.archId },
-        query: input.payload,
+        query: cleanExportManifestQuery(input.payload),
       },
+      signal,
+    }),
+  );
+}
+
+/** 将当前筛选条件下的通过子集清单原子保存到服务端受控目录，供 L4 工具与训练脚本直接消费。 */
+export function saveModelPassedManifest(
+  input: ArchCall<SaveManifestInput>,
+): Promise<SavedManifestResult> {
+  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/models/architectures/{arch_id}/manifest/save", {
+      params: { path: { arch_id: input.archId } },
+      body: input.payload,
       signal,
     }),
   );
@@ -445,6 +462,19 @@ export function getLatestModelWeightsScan(input: ArchCall): Promise<LatestWeight
       signal,
     }),
   );
+}
+
+// 仅传递显式指定的清单过滤布尔参数，避免把 undefined 序列化到查询串中。
+function cleanExportManifestQuery(query: ExportManifestQuery): ExportManifestQuery {
+  const result: ExportManifestQuery = {};
+  if (typeof query.include_warn === "boolean") result.include_warn = query.include_warn;
+  if (typeof query.only_ready === "boolean") result.only_ready = query.only_ready;
+  if (typeof query.exclude_stale === "boolean") result.exclude_stale = query.exclude_stale;
+  if (typeof query.only_ready_decision === "boolean") {
+    result.only_ready_decision = query.only_ready_decision;
+  }
+  if (typeof query.only_fresh === "boolean") result.only_fresh = query.only_fresh;
+  return result;
 }
 
 // 过滤空字符串与空筛选字段，避免把空白查询参数传给后端校验。

@@ -4,12 +4,19 @@ import type { ManualCheckStatus, ManualChecklistAnswer } from "../api/models";
 
 export type CheckItemStatus = "pass" | "warn" | "fail" | "skipped";
 
+export interface CheckRepairTarget {
+  readonly toolId: string;
+  readonly mode: string;
+}
+
 export interface ParsedCheckItem {
   readonly layer: "L1" | "L2";
   readonly code: string;
   readonly status: CheckItemStatus;
   readonly title: string;
   readonly detail: string;
+  /** 单条检查项附带的诊断证据（含可选的 recommended_tool_id / recommended_mode 快捷修复建议）。 */
+  readonly evidence: Readonly<Record<string, unknown>> | null;
 }
 
 export interface ParsedDimRange {
@@ -119,6 +126,28 @@ function parseCheckStatus(raw: unknown): CheckItemStatus {
   return "skipped";
 }
 
+// L1 失败项与 /tools 修复模式的内置兜底映射，兼容旧报告或未显式下发 evidence 推荐目标的场景。
+const BUILTIN_CHECK_REPAIR_TARGETS: Readonly<Record<string, CheckRepairTarget>> = {
+  l1_scalar_column_list_type: { toolId: "lerobot_lingbot_adapters", mode: "fix_scalar" },
+  l1_v3_tasks_parquet_index: { toolId: "lerobot_lingbot_adapters", mode: "rw_rl" },
+};
+
+/**
+ * 解析单条 L1/L2 检查项对应的 /tools 快捷修复目标。
+ * 仅对 status === "fail" 的失败项生效，优先采信 evidence.recommended_tool_id / recommended_mode。
+ */
+export function resolveCheckRepairTarget(item: ParsedCheckItem): CheckRepairTarget | null {
+  if (item.status !== "fail") return null;
+  if (item.evidence) {
+    const toolId = asString(item.evidence.recommended_tool_id)?.trim();
+    const mode = asString(item.evidence.recommended_mode)?.trim();
+    if (toolId && mode) {
+      return { toolId, mode };
+    }
+  }
+  return BUILTIN_CHECK_REPAIR_TARGETS[item.code] ?? null;
+}
+
 function parseCheckItem(raw: unknown, fallbackLayer: "L1" | "L2"): ParsedCheckItem | null {
   const rec = asRecord(raw);
   if (!rec) return null;
@@ -131,6 +160,7 @@ function parseCheckItem(raw: unknown, fallbackLayer: "L1" | "L2"): ParsedCheckIt
     status: parseCheckStatus(rec.status),
     title,
     detail: asString(rec.detail) ?? "",
+    evidence: asRecord(rec.evidence),
   };
 }
 

@@ -28,9 +28,11 @@ from rdp.jobs.datasets.models import DatasetRow, DatasetScanRow, EntryRow, Sourc
 from rdp.models import (
     ActorScope,
     AdmissionMatrixFilter,
+    CheckSpec,
     CreateArchitectureInput,
     CreateWeightInput,
     DatasetArchitectureCheckRow,
+    ManifestExportOptions,
     ManualChecklistAnswer,
     ManualReviewInput,
     ModelConflictError,
@@ -321,6 +323,8 @@ def _seed_dataset(
 def test_branch_neutral_imports_and_lean_weight_columns() -> None:
     """契约：rdp.models 与 rdp.jobs.model_registry 零违禁导入；ModelWeightRow 严禁 weight_format/source_note。"""
     forbidden_prefixes = (
+        "pandas",
+        "torch",
         "rdp.jobs.conversion",
         "pillow",
         "PIL",
@@ -368,8 +372,20 @@ def test_templates_include_lingbot_vla_v2_and_lerobot_profiles() -> None:
     assert lingbot.check_spec.allowed_versions == ("2.1", "3.0")
     assert lingbot.check_spec.forbid_path_whitespace is True
     assert lingbot.check_spec.require_zero_b_frames is True
+    assert lingbot.check_spec.require_scalar_columns_unwrapped is True
+    assert lingbot.check_spec.require_v3_tasks_string_index is True
     assert lingbot.check_spec.min_cameras_warn == 3
     assert len(lingbot.check_spec.manual_checklist) == 5
+
+    # 其他通用模板默认关闭这两项可选 L1 开关，且老版 check_spec_json 缺省字段自动向后兼容为 False。
+    for other_id in ("lerobot_0_3", "lerobot_0_4", "lerobot_0_5", "lerobot_0_6_plus", "blank"):
+        tpl = get_template(other_id)
+        assert tpl is not None
+        assert tpl.check_spec.require_scalar_columns_unwrapped is False
+        assert tpl.check_spec.require_v3_tasks_string_index is False
+    legacy_spec = CheckSpec.model_validate({})
+    assert legacy_spec.require_scalar_columns_unwrapped is False
+    assert legacy_spec.require_v3_tasks_string_index is False
 
 
 def test_settings_architecture_crud_spec_version_and_overlap(tmp_path: Path) -> None:
@@ -725,16 +741,26 @@ def test_freshness_rebuild_index_persistence_and_cross_root_manifest_cropping(
                         "version": 1,
                         "subsets": [
                             {
-                                "subset_path": "/srv/fake_storage/ds_a/sub_pub",
+                                "subset_path": "/srv/fake_storage/ds_a/libero_v3/sub_pub",
                                 "storage_root_name": "disk_ds_a",
                                 "verdict": "pass",
-                                "shallow": {"codebase_version": "v2.1", "fps": 30.0},
+                                "shallow": {
+                                    "codebase_version": "v2.1",
+                                    "fps": 30.0,
+                                    "state_shape": [14],
+                                    "action_shape": [7],
+                                },
                             },
                             {
                                 "subset_path": "/srv/fake_storage/ds_secret/sub_sec",
                                 "storage_root_name": "disk_ds_secret",
                                 "verdict": "pass",
-                                "shallow": {"codebase_version": "v2.1", "fps": 30.0},
+                                "shallow": {
+                                    "codebase_version": "v2.1",
+                                    "fps": 30.0,
+                                    "state_shape": [2, 4],
+                                    "action_shape": [8],
+                                },
                             },
                         ],
                     },
@@ -780,17 +806,31 @@ def test_freshness_rebuild_index_persistence_and_cross_root_manifest_cropping(
             assert "/srv/fake_storage/ds_secret" not in str(member_detail.auto_report)
 
             member_manifest = export_passed_manifest(
-                session, arch.arch_id, scope=member_scope, now=T2
+                session,
+                arch.arch_id,
+                scope=member_scope,
+                now=T2,
+                options=ManifestExportOptions(only_ready=True, exclude_stale=True),
             )
+            assert member_manifest.schema_version == "1.0"
+            assert member_manifest.export_filters.only_ready is True
+            assert member_manifest.export_filters.exclude_stale is True
+            assert member_manifest.export_filters.include_warn is True
             assert member_manifest.dataset_count == 1
             assert member_manifest.subset_count == 1
-            assert member_manifest.datasets[0].passed_subsets[0].subset_path == (
-                "/srv/fake_storage/ds_a/sub_pub"
-            )
+            assert member_manifest.datasets[0].robot_model == "r1lite"
+            pub_sub = member_manifest.datasets[0].passed_subsets[0]
+            assert pub_sub.subset_path == "/srv/fake_storage/ds_a/libero_v3/sub_pub"
+            assert pub_sub.subset_rel_path == "libero_v3/sub_pub"
+            assert pub_sub.state_dim == 14
+            assert pub_sub.action_dim == 7
+
             admin_manifest = export_passed_manifest(
                 session, arch.arch_id, scope=admin_scope, now=T2
             )
             assert admin_manifest.subset_count == 2
+            assert admin_manifest.datasets[0].passed_subsets[1].state_dim == 8
+            assert admin_manifest.datasets[0].passed_subsets[1].subset_rel_path == "sub_sec"
 
             # 3. data_signature 变动 -> stale_data；再升 spec_version -> stale_both。
             ds_row = session.get(DatasetRow, "ds-cross")

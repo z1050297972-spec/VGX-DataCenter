@@ -38,28 +38,65 @@ import { buildCommandPreview } from "./commandPreview";
 
 const toolsRoute = getRouteApi("/tools");
 
-/** /tools 页面允许的 URL 搜索参数，用于从数据集详情页预选数据集或工具。 */
+/** /tools 页面允许的 URL 搜索参数，支持从数据集详情页与模型准入页预选工具、模式与表单参数。 */
 export interface ToolsSearch {
   /** 预选的输入数据集永久编号。 */
   datasetId?: string;
   /** 预选的工具标识。 */
   toolId?: string;
+  /** 预选的工具运行模式标识。 */
+  mode?: string;
+  /** 预选的输入存储根绝对路径（当目标模式需要输入时自动切至路径模式）。 */
+  inputPath?: string;
+  /** 预填的通过子集清单绝对路径（映射到参数 manifest）。 */
+  manifest?: string;
+  /** 预填的机器人型号名（映射到参数 robot_name）。 */
+  robotName?: string;
+  /** 预填的仅严格通过开关（映射到参数 pass_only）。 */
+  passOnly?: boolean;
+  /** 预填的仅已审核可进管线开关（映射到参数 only_ready）。 */
+  onlyReady?: boolean;
+  /** 预填的排除过期数据/规则开关（映射到参数 exclude_stale）。 */
+  excludeStale?: boolean;
+}
+
+function parseOptionalString(raw: unknown): string | undefined {
+  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+}
+
+// URL query 经 TanStack Router 解析后可能为 boolean、数字 1/0 或字符串 "true"/"1"/"false"/"0"，统一归一化。
+function parseOptionalBoolean(raw: unknown): boolean | undefined {
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw === "number") {
+    if (raw === 1) return true;
+    if (raw === 0) return false;
+    return undefined;
+  }
+  if (typeof raw === "string") {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === "true" || normalized === "1") return true;
+    if (normalized === "false" || normalized === "0") return false;
+  }
+  return undefined;
 }
 
 /**
  * 校验 /tools 路由的 URL 搜索参数。
  * @param raw - 路由解析得到的原始查询对象。
- * @returns 安全的 ToolsSearch 对象，忽略非字符串项。
- * @throws 无。
- * @sideEffects 无。
- * @timeSemantics 同步纯函数。
+ * @returns 安全的 ToolsSearch 对象，忽略非法或空值项。
  */
 export function validateToolsSearch(raw: Record<string, unknown>): ToolsSearch {
-  const datasetId =
-    typeof raw.datasetId === "string" && raw.datasetId.trim() ? raw.datasetId.trim() : undefined;
-  const toolId =
-    typeof raw.toolId === "string" && raw.toolId.trim() ? raw.toolId.trim() : undefined;
-  return { datasetId, toolId };
+  return {
+    datasetId: parseOptionalString(raw.datasetId),
+    toolId: parseOptionalString(raw.toolId),
+    mode: parseOptionalString(raw.mode),
+    inputPath: parseOptionalString(raw.inputPath),
+    manifest: parseOptionalString(raw.manifest),
+    robotName: parseOptionalString(raw.robotName),
+    passOnly: parseOptionalBoolean(raw.passOnly),
+    onlyReady: parseOptionalBoolean(raw.onlyReady),
+    excludeStale: parseOptionalBoolean(raw.excludeStale),
+  };
 }
 
 /**
@@ -72,7 +109,13 @@ export function validateToolsSearch(raw: Record<string, unknown>): ToolsSearch {
 export function ToolsPage(): ReactElement {
   const search = toolsRoute.useSearch();
   const client = useAccountClient();
-  const [selectedId, setSelectedId] = useState<string | undefined>(search.toolId);
+  // URL 的 toolId 变化时优先切到新路由指定工具；同一路由参数下保留用户在左侧列表手动点选的工具。
+  const [selection, setSelection] = useState<{
+    readonly searchToolId: string | undefined;
+    readonly pickedToolId: string | undefined;
+  }>({ searchToolId: search.toolId, pickedToolId: search.toolId });
+  const selectedId =
+    selection.searchToolId === search.toolId ? selection.pickedToolId : search.toolId;
   const toolsQuery = useQuery({
     queryKey: ["tools", "list"],
     queryFn: ({ signal }) => listTools({ client, payload: undefined, signal }),
@@ -82,6 +125,9 @@ export function ToolsPage(): ReactElement {
   });
   const items = toolsQuery.data?.items ?? [];
   const activeTool = pickActiveTool(items, selectedId);
+  // 仅当未限定 toolId 或当前激活工具与 URL toolId 一致时应用预填，防止串污染手动切换后的其他工具。
+  const effectiveSearch: ToolsSearch =
+    !search.toolId || activeTool?.tool_id === search.toolId ? search : {};
   return (
     <section className="tools-page">
       <header className="tools-header">
@@ -112,8 +158,10 @@ export function ToolsPage(): ReactElement {
         hasError={toolsQuery.isError}
         items={items}
         activeTool={activeTool}
-        initialDatasetId={search.datasetId}
-        onSelect={setSelectedId}
+        prefill={effectiveSearch}
+        onSelect={(id) => {
+          setSelection({ searchToolId: search.toolId, pickedToolId: id });
+        }}
       />
     </section>
   );
@@ -127,12 +175,27 @@ function pickActiveTool(items: ToolSummary[], selectedId?: string): ToolSummary 
   );
 }
 
+function buildLaunchCardKey(toolId: string, search: ToolsSearch): string {
+  // 将所有影响初始表单值的路由预填字段编码为组件 key，确保参数变化时 AntD Form 彻底重置。
+  return JSON.stringify([
+    toolId,
+    search.datasetId ?? "",
+    search.mode ?? "",
+    search.inputPath ?? "",
+    search.manifest ?? "",
+    search.robotName ?? "",
+    search.passOnly ?? "",
+    search.onlyReady ?? "",
+    search.excludeStale ?? "",
+  ]);
+}
+
 function ToolsContent(props: {
   pending: boolean;
   hasError: boolean;
   items: ToolSummary[];
   activeTool: ToolSummary | undefined;
-  initialDatasetId?: string;
+  prefill: ToolsSearch;
   onSelect: (id: string) => void;
 }): ReactElement {
   if (!props.pending && props.items.length === 0 && !props.hasError) {
@@ -158,9 +221,9 @@ function ToolsContent(props: {
       </div>
       {props.activeTool && (
         <ToolLaunchCard
-          key={`${props.activeTool.tool_id}:${props.initialDatasetId ?? ""}`}
+          key={buildLaunchCardKey(props.activeTool.tool_id, props.prefill)}
           tool={props.activeTool}
-          initialDatasetId={props.initialDatasetId}
+          prefill={props.prefill}
         />
       )}
     </div>
@@ -256,8 +319,15 @@ function fromModeSummary(tool: ToolSummary, mode: ToolMode): EffectiveModeView {
   };
 }
 
-function ToolLaunchCard(props: { tool: ToolSummary; initialDatasetId?: string }): ReactElement {
-  const { tool, initialDatasetId } = props;
+function resolveInitialModeId(tool: ToolSummary, requestedMode?: string): string | undefined {
+  if (requestedMode && tool.modes.some((item) => item.id === requestedMode)) {
+    return requestedMode;
+  }
+  return tool.modes[0]?.id;
+}
+
+function ToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch }): ReactElement {
+  const { tool, prefill } = props;
   if (tool.status !== "ready") {
     return (
       <Card title={`${tool.name}（${tool.tool_id}）`}>
@@ -269,19 +339,23 @@ function ToolLaunchCard(props: { tool: ToolSummary; initialDatasetId?: string })
       </Card>
     );
   }
-  return <ReadyToolLaunchCard tool={tool} initialDatasetId={initialDatasetId} />;
+  return <ReadyToolLaunchCard tool={tool} prefill={prefill} />;
 }
 
-function ReadyToolLaunchCard(props: {
-  tool: ToolSummary;
-  initialDatasetId?: string;
-}): ReactElement {
-  const { tool, initialDatasetId } = props;
+function ReadyToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch }): ReactElement {
+  const { tool, prefill } = props;
   const client = useAccountClient();
   const navigate = useNavigate();
   const [form] = Form.useForm<LaunchFormValues>();
-  const [inputMode, setInputMode] = useState<"dataset" | "path">("dataset");
-  const [activeModeId, setActiveModeId] = useState<string | undefined>(tool.modes[0]?.id);
+  const initialModeId = resolveInitialModeId(tool, prefill.mode);
+  const initialMode = resolveActiveMode(tool, initialModeId);
+  // 当目标模式需要本地输入且路由传入了子集绝对路径时，直接切到路径输入模式并回填 input_path。
+  const initialInputMode: "dataset" | "path" =
+    initialMode.requiresInput && Boolean(prefill.inputPath) ? "path" : "dataset";
+  const initialParams = buildInitialParamValues(tool.params, prefill);
+  const prefilledParamKeys = collectPrefilledParamKeys(tool.params, prefill);
+  const [inputMode, setInputMode] = useState<"dataset" | "path">(initialInputMode);
+  const [activeModeId, setActiveModeId] = useState<string | undefined>(initialModeId);
   const activeMode = resolveActiveMode(tool, activeModeId);
   const activeParams = filterModeParams(tool.params, activeMode.modeId);
   const roots = useStorageRoots();
@@ -321,7 +395,14 @@ function ReadyToolLaunchCard(props: {
   });
   const datasetOptions = buildDatasetOptions(datasets.data?.items ?? []);
   const currentIngestMode = watchedValues?.ingest_mode ?? activeMode.defaultIngestMode;
-  const commandPreview = buildLivePreview(tool, activeMode, activeParams, watchedValues);
+  const effectivePreviewValues: Partial<LaunchFormValues> = watchedValues ?? {
+    inputMode: initialInputMode,
+    dataset_id: initialInputMode === "dataset" ? prefill.datasetId : undefined,
+    input_path: initialInputMode === "path" ? prefill.inputPath : undefined,
+    output_root: defaultWritableRoot,
+    params: initialParams,
+  };
+  const commandPreview = buildLivePreview(tool, activeMode, activeParams, effectivePreviewValues);
   return (
     <Card title={`${tool.name}（${tool.tool_id}）`}>
       <Form<LaunchFormValues>
@@ -329,12 +410,13 @@ function ReadyToolLaunchCard(props: {
         layout="vertical"
         initialValues={{
           mode: activeMode.modeId ?? undefined,
-          inputMode: "dataset",
-          dataset_id: initialDatasetId,
+          inputMode: initialInputMode,
+          dataset_id: initialInputMode === "dataset" ? prefill.datasetId : undefined,
+          input_path: initialInputMode === "path" ? prefill.inputPath : undefined,
           output_root: defaultWritableRoot,
           target_dir: activeMode.defaultTargetDir,
           ingest_mode: activeMode.defaultIngestMode,
-          params: defaultParamValues(tool.params),
+          params: initialParams,
         }}
         onFinish={(values) => {
           runMutation.mutate(values);
@@ -359,7 +441,7 @@ function ReadyToolLaunchCard(props: {
             datasetOptions={datasetOptions}
           />
         )}
-        <ToolParamFields params={activeParams} />
+        <ToolParamFields params={activeParams} prefilledKeys={prefilledParamKeys} />
         <ToolOutputFields
           usesOutputDir={activeMode.usesOutputDir}
           ingestMode={currentIngestMode}
@@ -536,9 +618,16 @@ function ToolModeSelector(props: {
   );
 }
 
-function ToolParamFields(props: { params: readonly ToolParam[] }): ReactElement {
+function ToolParamFields(props: {
+  params: readonly ToolParam[];
+  prefilledKeys: ReadonlySet<string>;
+}): ReactElement {
   const basic = props.params.filter((item) => !item.group);
   const groups = groupAdvancedParams(props.params);
+  // 若有 URL 预填参数落在折叠分组内，默认展开对应分组方便操作者核对预填值。
+  const expandedGroups = groups
+    .filter(([, groupParams]) => groupParams.some((item) => props.prefilledKeys.has(item.key)))
+    .map(([groupName]) => groupName);
   return (
     <>
       {basic.map((param) => (
@@ -547,6 +636,7 @@ function ToolParamFields(props: { params: readonly ToolParam[] }): ReactElement 
       {groups.length > 0 && (
         <Collapse
           className="tools-param-groups"
+          defaultActiveKey={expandedGroups.length > 0 ? expandedGroups : undefined}
           items={groups.map(([groupName, groupParams]) => ({
             key: groupName,
             label: `${groupName}（${String(groupParams.length)} 项参数，展开可编辑）`,
@@ -751,6 +841,55 @@ function renderParamControl(param: ToolParam): ReactElement {
   }
   if (param.kind === "text") return <Input.TextArea rows={3} />;
   return <Input placeholder={param.flag ? `对应选项 ${param.flag}` : undefined} />;
+}
+
+function extractUrlParamPrefills(
+  params: readonly ToolParam[],
+  prefill: ToolsSearch,
+): Map<string, string | boolean> {
+  // 仅对工具清单中显式声明的参数键生效，且区分布尔与字符串类型，不向无关字段注入数据。
+  const paramByKey = new Map(params.map((item) => [item.key, item]));
+  const overrides = new Map<string, string | boolean>();
+  const stringBindings: readonly (readonly [string, string | undefined])[] = [
+    ["manifest", prefill.manifest],
+    ["robot_name", prefill.robotName],
+  ];
+  for (const [key, val] of stringBindings) {
+    const spec = paramByKey.get(key);
+    if (spec && val !== undefined && spec.kind !== "bool") {
+      overrides.set(key, val);
+    }
+  }
+  const boolBindings: readonly (readonly [string, boolean | undefined])[] = [
+    ["pass_only", prefill.passOnly],
+    ["only_ready", prefill.onlyReady],
+    ["exclude_stale", prefill.excludeStale],
+  ];
+  for (const [key, val] of boolBindings) {
+    const spec = paramByKey.get(key);
+    if (spec && val !== undefined && spec.kind === "bool") {
+      overrides.set(key, val);
+    }
+  }
+  return overrides;
+}
+
+function buildInitialParamValues(
+  params: readonly ToolParam[],
+  prefill: ToolsSearch,
+): Record<string, string | number | boolean | undefined> {
+  const values = defaultParamValues(params);
+  for (const [key, val] of extractUrlParamPrefills(params, prefill)) {
+    values[key] = val;
+  }
+  return values;
+}
+
+function collectPrefilledParamKeys(
+  params: readonly ToolParam[],
+  prefill: ToolsSearch,
+): ReadonlySet<string> {
+  return new Set(extractUrlParamPrefills(params, prefill).keys());
 }
 
 function defaultParamValues(

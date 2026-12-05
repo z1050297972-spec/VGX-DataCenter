@@ -329,7 +329,7 @@ def _build_v30_dataset(root: Path, *, pandas_index_tasks: bool = False) -> Path:
 
 
 def test_module_has_no_forbidden_imports() -> None:
-    """契约：_lerobot_inspect.py 严禁导入 rdp.jobs.conversion、pillow/PIL、mcap，保证跨分支零冲突。"""
+    """契约：_lerobot_inspect.py 严禁导入 pandas/torch/lerobot/conversion/pillow/mcap，保证跨分支零冲突。"""
     source = (REPO_ROOT / "src/rdp/jobs/_lerobot_inspect.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
     imported: set[str] = set()
@@ -338,7 +338,16 @@ def test_module_has_no_forbidden_imports() -> None:
             imported.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module)
-    for forbidden in ("rdp.jobs.conversion", "PIL", "pillow", "mcap"):
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "import_module"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            imported.add(node.args[0].value)
+    for forbidden in ("pandas", "torch", "lerobot", "rdp.jobs.conversion", "PIL", "pillow", "mcap"):
         assert not any(mod == forbidden or mod.startswith(f"{forbidden}.") for mod in imported), (
             f"禁止导入 {forbidden}，实际导入：{sorted(imported)}"
         )
@@ -545,3 +554,279 @@ def test_l2_soft_probes_detect_copy_range_jump_dead_outlier_and_topology(tmp_pat
     assert l2["high_state_dim"].status == "warn"
     assert l2["incomplete_artifacts"].status == "warn"
     assert l2["stats_validity"].status == "warn"
+
+
+def _write_typed_parquet(
+    path: Path,
+    arrays: dict[str, Any],
+    *,
+    metadata: dict[bytes, bytes] | None = None,
+) -> None:
+    """按显式 Arrow 类型与可选 schema metadata 写入测试 parquet 文件（零 pandas 依赖）。"""
+    pa = import_module("pyarrow")
+    pq = import_module("pyarrow.parquet")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    table = pa.table(arrays)
+    if metadata is not None:
+        table = table.replace_schema_metadata(metadata)
+    pq.write_table(table, path)
+
+
+@pytest.mark.parametrize("wrap_kind", ["list", "fixed_size_list"])
+def test_l1_scalar_column_list_type_gate_and_toggle(tmp_path: Path, wrap_kind: str) -> None:
+    """契约：shape=[1] 标量列存为 list/fixed_size_list 时开关开启报 L1 fail 且附修复建议，关闭则 skipped。"""
+    pa = import_module("pyarrow")
+    ds = _build_v21_dataset(
+        tmp_path / f"scalar_{wrap_kind}",
+        _V21Options(
+            num_episodes=2,
+            frames_per_ep=60,
+            extra_features={
+                "timestamp": {"dtype": "float32", "shape": [1], "names": None},
+                "frame_index": {"dtype": "int64", "shape": [1], "names": None},
+                "episode_index": {"dtype": "int64", "shape": [1], "names": None},
+                "task_index": {"dtype": "int64", "shape": [1], "names": None},
+            },
+        ),
+    )
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0)
+
+    ts_type = pa.list_(pa.float32()) if wrap_kind == "list" else pa.list_(pa.float32(), 1)
+    for ep in range(2):
+        states = [[math.sin((ep * 60 + f) * 0.15) + 0.1 * d for d in range(4)] for f in range(60)]
+        actions = [
+            [math.sin((ep * 60 + f) * 0.15) + 0.35 + 0.1 * d for d in range(4)] for f in range(60)
+        ]
+        _write_typed_parquet(
+            ds / f"data/chunk-000/episode_{ep:06d}.parquet",
+            {
+                "timestamp": pa.array([[float(f) / 30.0] for f in range(60)], type=ts_type),
+                "frame_index": pa.array(list(range(60)), type=pa.int64()),
+                "episode_index": pa.array([ep] * 60, type=pa.int64()),
+                "task_index": pa.array([ep % 2] * 60, type=pa.int64()),
+                "observation.state": states,
+                "action": actions,
+            },
+        )
+
+    strict_res = inspect_lerobot_subset(
+        ds, SubsetInspectSpec(require_scalar_columns_unwrapped=True), ffprobe_bin=ffprobe
+    )
+    strict_l1 = {c.code: c for c in strict_res.l1_checks}
+    assert strict_res.verdict == "fail"
+    scalar_item = strict_l1["l1_scalar_column_list_type"]
+    assert scalar_item.status == "fail"
+    assert "lerobot_lingbot_adapters fix-scalar" in scalar_item.detail
+    assert scalar_item.evidence["recommended_tool_id"] == "lerobot_lingbot_adapters"
+    assert scalar_item.evidence["recommended_mode"] == "fix_scalar"
+    violations = scalar_item.evidence["violations"]
+    assert isinstance(violations, list) and len(violations) == 1
+    first_v = violations[0]
+    assert isinstance(first_v, dict)
+    assert first_v["column"] == "timestamp"
+    assert first_v["file"] == "data/chunk-000/episode_000000.parquet"
+
+    off_res = inspect_lerobot_subset(
+        ds, SubsetInspectSpec(require_scalar_columns_unwrapped=False), ffprobe_bin=ffprobe
+    )
+    off_l1 = {c.code: c for c in off_res.l1_checks}
+    assert off_l1["l1_scalar_column_list_type"].status == "skipped"
+    assert off_res.verdict == "pass"
+
+
+def test_l1_scalar_check_allows_1dof_state_action_and_detects_deep_drift(tmp_path: Path) -> None:
+    """契约：1-DOF observation.state/action 的 fixed_size_list<float>[1] 与 language 列绝不误杀；深度模式可捕获后片漂移。"""
+    pa = import_module("pyarrow")
+    ds = _build_v21_dataset(
+        tmp_path / "one_dof_and_drift",
+        _V21Options(
+            num_episodes=2,
+            frames_per_ep=60,
+            state_dim=1,
+            action_dim=1,
+            extra_features={
+                "timestamp": {"dtype": "float32", "shape": [1], "names": None},
+                "observation.language": {"dtype": "language", "shape": [1], "names": None},
+            },
+        ),
+    )
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0)
+
+    vec1_type = pa.list_(pa.float32(), 1)
+    # 1. 两个分片的 observation.state / action 均为 fixed_size_list<float>[1]，timestamp 为纯标量 float32 -> 必须 pass。
+    for ep in range(2):
+        s_vals = [[math.sin((ep * 60 + f) * 0.15)] for f in range(60)]
+        a_vals = [[math.sin((ep * 60 + f) * 0.15) + 0.4] for f in range(60)]
+        _write_typed_parquet(
+            ds / f"data/chunk-000/episode_{ep:06d}.parquet",
+            {
+                "timestamp": pa.array([float(f) / 30.0 for f in range(60)], type=pa.float32()),
+                "episode_index": pa.array([ep] * 60, type=pa.int64()),
+                "task_index": pa.array([ep % 2] * 60, type=pa.int64()),
+                "observation.state": pa.array(s_vals, type=vec1_type),
+                "action": pa.array(a_vals, type=vec1_type),
+                "observation.language": pa.array([["pick"]] * 60, type=pa.list_(pa.string())),
+            },
+        )
+
+    spec = SubsetInspectSpec(require_scalar_columns_unwrapped=True)
+    clean_res = inspect_lerobot_subset(ds, spec, deep=False, ffprobe_bin=ffprobe)
+    clean_l1 = {c.code: c for c in clean_res.l1_checks}
+    assert clean_l1["l1_scalar_column_list_type"].status == "pass"
+    assert clean_res.l1_fail_count == 0
+
+    # 2. 仅让第 2 个分片（episode_000001）发生标量列列表化漂移：快速模式查首片 pass，深度模式抓出漂移 fail。
+    s1 = [[math.sin((60 + f) * 0.15)] for f in range(60)]
+    a1 = [[math.sin((60 + f) * 0.15) + 0.4] for f in range(60)]
+    _write_typed_parquet(
+        ds / "data/chunk-000/episode_000001.parquet",
+        {
+            "timestamp": pa.array([[float(f) / 30.0] for f in range(60)], type=vec1_type),
+            "episode_index": pa.array([1] * 60, type=pa.int64()),
+            "task_index": pa.array([1] * 60, type=pa.int64()),
+            "observation.state": pa.array(s1, type=vec1_type),
+            "action": pa.array(a1, type=vec1_type),
+            "observation.language": pa.array([["pick"]] * 60, type=pa.list_(pa.string())),
+        },
+    )
+    fast_res = inspect_lerobot_subset(ds, spec, deep=False, ffprobe_bin=ffprobe)
+    assert {c.code: c for c in fast_res.l1_checks}["l1_scalar_column_list_type"].status == "pass"
+
+    deep_res = inspect_lerobot_subset(ds, spec, deep=True, ffprobe_bin=ffprobe)
+    deep_scalar = {c.code: c for c in deep_res.l1_checks}["l1_scalar_column_list_type"]
+    assert deep_scalar.status == "fail"
+    deep_violations = deep_scalar.evidence["violations"]
+    assert isinstance(deep_violations, list) and len(deep_violations) == 1
+    assert isinstance(deep_violations[0], dict)
+    assert deep_violations[0]["file"] == "data/chunk-000/episode_000001.parquet"
+
+
+def test_l1_v3_tasks_parquet_index_cases_and_v21_skip(tmp_path: Path) -> None:
+    """契约：v3.0 tasks.parquet 严格区分 RangeIndex/普通列(fail)与字符串索引(pass)，无 metadata 按 __index_level_0__ 回退，v2.1 skipped。"""
+    pa = import_module("pyarrow")
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0)
+    strict_spec = SubsetInspectSpec(require_v3_tasks_string_index=True)
+
+    # 1. RangeIndex + 普通 task 列 -> fail，提示 lerobot_lingbot_adapters rw-rl。
+    ds_range = _build_v30_dataset(tmp_path / "v3_range_index")
+    range_meta = {
+        "index_columns": [{"kind": "range", "name": None, "start": 0, "stop": 2, "step": 1}],
+        "columns": [
+            {
+                "name": "task",
+                "field_name": "task",
+                "pandas_type": "unicode",
+                "numpy_type": "object",
+            },
+            {
+                "name": "task_index",
+                "field_name": "task_index",
+                "pandas_type": "int64",
+                "numpy_type": "int64",
+            },
+        ],
+    }
+    _write_typed_parquet(
+        ds_range / "meta/tasks.parquet",
+        {
+            "task": pa.array(["fold towel", "pour tea"], type=pa.string()),
+            "task_index": pa.array([0, 1], type=pa.int64()),
+        },
+        metadata={b"pandas": json.dumps(range_meta).encode("utf-8")},
+    )
+    res_range = inspect_lerobot_subset(ds_range, strict_spec, ffprobe_bin=ffprobe)
+    item_range = {c.code: c for c in res_range.l1_checks}["l1_v3_tasks_parquet_index"]
+    assert res_range.verdict == "fail"
+    assert item_range.status == "fail"
+    assert "lerobot_lingbot_adapters rw-rl" in item_range.detail
+    assert item_range.evidence["has_pandas_metadata"] is True
+    assert item_range.evidence["recommended_tool_id"] == "lerobot_lingbot_adapters"
+    assert item_range.evidence["recommended_mode"] == "rw_rl"
+
+    # 开关关闭时跳过，不误判 fail。
+    res_off = inspect_lerobot_subset(
+        ds_range, SubsetInspectSpec(require_v3_tasks_string_index=False), ffprobe_bin=ffprobe
+    )
+    assert {c.code: c for c in res_off.l1_checks}["l1_v3_tasks_parquet_index"].status == "skipped"
+    assert res_off.verdict == "pass"
+
+    # 2. pandas 未命名字符串索引（__index_level_0__）-> pass。
+    ds_unnamed = _build_v30_dataset(tmp_path / "v3_unnamed_str_index")
+    unnamed_meta = {
+        "index_columns": ["__index_level_0__"],
+        "columns": [
+            {
+                "name": "task_index",
+                "field_name": "task_index",
+                "pandas_type": "int64",
+                "numpy_type": "int64",
+            },
+            {
+                "name": None,
+                "field_name": "__index_level_0__",
+                "pandas_type": "unicode",
+                "numpy_type": "object",
+            },
+        ],
+    }
+    _write_typed_parquet(
+        ds_unnamed / "meta/tasks.parquet",
+        {
+            "task_index": pa.array([0, 1], type=pa.int64()),
+            "__index_level_0__": pa.array(["fold towel", "pour tea"], type=pa.string()),
+        },
+        metadata={b"pandas": json.dumps(unnamed_meta).encode("utf-8")},
+    )
+    res_unnamed = inspect_lerobot_subset(ds_unnamed, strict_spec, ffprobe_bin=ffprobe)
+    assert {c.code: c for c in res_unnamed.l1_checks}["l1_v3_tasks_parquet_index"].status == "pass"
+    assert res_unnamed.verdict == "pass"
+
+    # 3. pandas 具名字符串索引（例如 index name='task'）-> pass。
+    ds_named = _build_v30_dataset(tmp_path / "v3_named_str_index")
+    named_meta = {
+        "index_columns": ["task"],
+        "columns": [
+            {
+                "name": "task_index",
+                "field_name": "task_index",
+                "pandas_type": "int64",
+                "numpy_type": "int64",
+            },
+            {
+                "name": "task",
+                "field_name": "task",
+                "pandas_type": "unicode",
+                "numpy_type": "object",
+            },
+        ],
+    }
+    _write_typed_parquet(
+        ds_named / "meta/tasks.parquet",
+        {
+            "task_index": pa.array([0, 1], type=pa.int64()),
+            "task": pa.array(["fold towel", "pour tea"], type=pa.string()),
+        },
+        metadata={b"pandas": json.dumps(named_meta).encode("utf-8")},
+    )
+    res_named = inspect_lerobot_subset(ds_named, strict_spec, ffprobe_bin=ffprobe)
+    assert {c.code: c for c in res_named.l1_checks}["l1_v3_tasks_parquet_index"].status == "pass"
+    assert res_named.verdict == "pass"
+
+    # 4. 无 pandas metadata：有字符串 __index_level_0__ -> pass；仅普通 task 列 -> fail。
+    ds_no_meta_ok = _build_v30_dataset(tmp_path / "v3_no_meta_ok", pandas_index_tasks=True)
+    res_no_meta_ok = inspect_lerobot_subset(ds_no_meta_ok, strict_spec, ffprobe_bin=ffprobe)
+    item_no_meta_ok = {c.code: c for c in res_no_meta_ok.l1_checks}["l1_v3_tasks_parquet_index"]
+    assert item_no_meta_ok.status == "pass"
+    assert item_no_meta_ok.evidence["has_pandas_metadata"] is False
+
+    ds_no_meta_bad = _build_v30_dataset(tmp_path / "v3_no_meta_bad", pandas_index_tasks=False)
+    res_no_meta_bad = inspect_lerobot_subset(ds_no_meta_bad, strict_spec, ffprobe_bin=ffprobe)
+    item_no_meta_bad = {c.code: c for c in res_no_meta_bad.l1_checks}["l1_v3_tasks_parquet_index"]
+    assert item_no_meta_bad.status == "fail"
+    assert item_no_meta_bad.evidence["has_pandas_metadata"] is False
+
+    # 5. v2.1 使用 tasks.jsonl -> 不适用，稳定返回 skipped。
+    ds_v21 = _build_v21_dataset(tmp_path / "v21_tasks_skip")
+    res_v21 = inspect_lerobot_subset(ds_v21, strict_spec, ffprobe_bin=ffprobe)
+    assert {c.code: c for c in res_v21.l1_checks}["l1_v3_tasks_parquet_index"].status == "skipped"
+    assert res_v21.verdict == "pass"

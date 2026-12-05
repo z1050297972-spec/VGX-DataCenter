@@ -4,7 +4,7 @@
 统一启用 frozen + extra=forbid，请求模型启用 hide_input_in_errors=True。
 """
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from rdp.api.job_schemas import JobResponse
 from rdp.jobs.model_registry.weights_scan import WeightsScanSnapshot
@@ -14,6 +14,7 @@ from rdp.models.schemas import (
     ManualChecklistAnswer,
     ModelArchitectureView,
     ModelTemplate,
+    PassedManifestExport,
     PipelineDecision,
     WeightKind,
     WeightStatus,
@@ -147,3 +148,25 @@ class LatestWeightsScanResponse(BaseModel):
     arch_id: int
     job: JobResponse | None = None
     snapshot: WeightsScanSnapshot | None = None
+
+
+class SaveManifestRequest(BaseModel):
+    """将当前筛选条件下的通过子集清单原子保存到受控状态目录的请求体。"""
+
+    model_config = _REQUEST_CONFIG
+
+    include_warn: bool = True
+    only_ready: bool = False
+    exclude_stale: bool = False
+
+
+class SavedManifestResponse(BaseModel):
+    """服务端受控落盘后的通过子集清单文件定位信息与完整清单内容。"""
+
+    model_config = _RESPONSE_CONFIG
+
+    file_path: str
+    filename: str
+    size_bytes: int = Field(ge=0)
+    exported_at: AwareDatetime
+    manifest: PassedManifestExport

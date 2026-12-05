@@ -2,7 +2,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { mountPage } from "../scheduling/pageTestSupport";
-import { createModelsFetch, memberAccount, type RecordedCall } from "./testSupport";
+import {
+  createModelsFetch,
+  memberAccount,
+  sampleCheckDetail,
+  type RecordedCall,
+} from "./testSupport";
 
 function firstElement<T extends HTMLElement>(elements: T[]): T {
   const first = elements[0];
@@ -63,10 +68,28 @@ describe("模型与权重页面（/models）", () => {
       fireEvent.click(firstElement(screen.getAllByRole("button", { name: "补建目录" })));
       expect(await screen.findByText(/物理目录补建作业（#501）/)).toBeTruthy();
 
-      // 管理员新建架构：验证模板带入、增删 L3 人工清单项并提交 POST。
+      // 管理员新建架构：验证模板带入、两项纯 pyarrow L1 开关展示与切换、增删 L3 人工清单项并提交 POST。
       fireEvent.click(screen.getByRole("button", { name: "新建架构" }));
       const modal = await screen.findByRole("dialog", { name: "新建模型架构" });
       expect(within(modal).getByDisplayValue("lingbot_vla_v2")).toBeTruthy();
+      expect(
+        within(modal).getByText(/拦截 shape:\[1\] 标量列在 Parquet 中存为 list\/fixed_size_list/),
+      ).toBeTruthy();
+      expect(
+        within(modal).getByText(/拦截 v3\.0 meta\/tasks\.parquet 缺少字符串索引/),
+      ).toBeTruthy();
+      const scalarSwitch = within(modal).getByRole("switch", {
+        name: "校验标量列未包裹为 list",
+      });
+      const tasksSwitch = within(modal).getByRole("switch", {
+        name: "校验 v3.0 tasks.parquet 字符串索引",
+      });
+      expect(scalarSwitch.getAttribute("aria-checked")).toBe("true");
+      expect(tasksSwitch.getAttribute("aria-checked")).toBe("true");
+      // 关闭第一项开关以验证提交载荷准确透传两个新布尔字段。
+      fireEvent.click(scalarSwitch);
+      expect(scalarSwitch.getAttribute("aria-checked")).toBe("false");
+
       fireEvent.click(within(modal).getByRole("button", { name: "新增清单项" }));
       expect(within(modal).getByDisplayValue("custom_check_3")).toBeTruthy();
       fireEvent.change(within(modal).getByLabelText("稳定标识 slug"), {
@@ -77,9 +100,16 @@ describe("模型与权重页面（/models）", () => {
       });
       fireEvent.click(within(modal).getByRole("button", { name: "创建架构" }));
       expect(await screen.findByText(/已创建模型架构「Custom VLA v3」/)).toBeTruthy();
-      expect(
-        calls.some((c) => c.method === "POST" && c.pathname === "/api/models/architectures"),
-      ).toBe(true);
+      const createCall = calls.find(
+        (c) => c.method === "POST" && c.pathname === "/api/models/architectures",
+      );
+      expect(createCall?.body).toMatchObject({
+        slug: "custom_vla_v3",
+        check_spec: {
+          require_scalar_columns_unwrapped: false,
+          require_v3_tasks_string_index: true,
+        },
+      });
 
       // 管理员编辑架构：明确提示不移动物理目录、修改规则递增 spec_version，且 slug 禁用。
       fireEvent.click(firstElement(screen.getAllByRole("button", { name: "编辑" })));
@@ -154,17 +184,64 @@ describe("模型与权重页面（/models）", () => {
         expect(staleCall?.body).toEqual({ dataset_ids: ["dataset-20"], deep: false });
       });
 
-      // 导出通过子集清单并校验 ACL 权限过滤提示。
+      // 导出通过子集清单并校验 3 项筛选条件透传与 ACL 权限过滤提示。
       const anchorClickSpy = vi
         .spyOn(HTMLAnchorElement.prototype, "click")
         .mockImplementation(() => undefined);
-      fireEvent.click(screen.getByRole("button", { name: "导出通过子集清单" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "仅已审核「可进管线」" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "排除已过期数据/规则" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "仅严格通过（不含告警）" }));
+      fireEvent.click(screen.getByRole("button", { name: "下载 JSON 清单" }));
       expect(
         await screen.findByText(/已按当前账号存储根权限过滤并附带 data_signature/),
       ).toBeTruthy();
+      const manifestGetCall = calls.find(
+        (c) => c.method === "GET" && c.pathname === "/api/models/architectures/1/manifest",
+      );
+      expect(manifestGetCall?.search).toContain("include_warn=false");
+      expect(manifestGetCall?.search).toContain("only_ready=true");
+      expect(manifestGetCall?.search).toContain("exclude_stale=true");
       expect(createUrlSpy).toHaveBeenCalledTimes(1);
       expect(anchorClickSpy).toHaveBeenCalledTimes(1);
       anchorClickSpy.mockRestore();
+
+      // 保存至服务器并验证绝对路径展示、复制按钮及 3 个 lingbot_pretrain_utils 快捷直达链接。
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "保存至服务器 / 送往 L4 工具" }));
+      const expectedSavedPath = "/var/lib/rdp/state/manifests/lingbot_vla_v2-v2-manifest.json";
+      expect(await screen.findByText(expectedSavedPath)).toBeTruthy();
+      const manifestSaveCall = calls.find(
+        (c) => c.method === "POST" && c.pathname === "/api/models/architectures/1/manifest/save",
+      );
+      expect(manifestSaveCall?.body).toEqual({
+        include_warn: false,
+        only_ready: true,
+        exclude_stale: true,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "复制路径" }));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(expectedSavedPath);
+      });
+      const expectedModes = [
+        ["verify_group", "前往 L4 管线验收（verify_group）"],
+        ["norm_stats", "前往计算归一化统计（norm_stats）"],
+        ["export_txt", "前往导出 .txt 清单（export_txt）"],
+      ] as const;
+      for (const [mode, label] of expectedModes) {
+        const href = screen.getByRole("link", { name: label }).getAttribute("href") ?? "";
+        const parsed = new URL(href, "http://localhost");
+        expect(parsed.pathname).toBe("/tools");
+        expect(parsed.searchParams.get("toolId")).toBe("lingbot_pretrain_utils");
+        expect(parsed.searchParams.get("mode")).toBe(mode);
+        expect(parsed.searchParams.get("manifest")).toBe(expectedSavedPath);
+        expect(parsed.searchParams.get("passOnly")).toBe("true");
+        expect(parsed.searchParams.get("onlyReady")).toBe("true");
+        expect(parsed.searchParams.get("excludeStale")).toBe("true");
+      }
 
       // 打开审核抽屉：验证左栏 L1/L2 与离线跳过，右栏 L3 证据、原文件直达链接与人工审核保存。
       fireEvent.click(firstElement(screen.getAllByRole("button", { name: "审核抽屉" })));
@@ -305,6 +382,94 @@ describe("模型与权重页面（/models）", () => {
 
       fireEvent.click(within(region).getByRole("button", { name: "审核抽屉" }));
       expect(await screen.findByText("LeRobot 版本允许")).toBeTruthy();
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：审核抽屉中 L1 标量 list 封装 / v3 tasks.parquet 索引失败项渲染带参直跳 /tools 的快捷修复链接，通过项不渲染。
+  it("审核抽屉 L1 失败项渲染带 toolId/mode/inputPath 的 /tools 快捷修复直达链接", async () => {
+    const brokenSubsetPath = "/mnt/dataset1/lerobot/libero_10_broken";
+    const failCheckDetail = {
+      ...sampleCheckDetail,
+      auto_verdict: "fail" as const,
+      subset_total: 1,
+      subset_passed: 0,
+      subset_failed: 1,
+      subset_skipped_offline: 0,
+      auto_report: {
+        version: 1,
+        deep: false,
+        spec_version: 2,
+        checked_at: "2026-12-05T09:00:00Z",
+        subsets: [
+          {
+            subset_path: brokenSubsetPath,
+            storage_root_name: "dataset1",
+            source_label: "broken",
+            status: "fail",
+            verdict: "fail",
+            offline_reason: null,
+            shallow: null,
+            l1_checks: [
+              {
+                layer: "L1",
+                code: "l1_scalar_column_list_type",
+                status: "fail",
+                title: "标量列未包裹为 list",
+                detail: "observation.timestamp 列类型为 fixed_size_list",
+                evidence: {
+                  recommended_tool_id: "lerobot_lingbot_adapters",
+                  recommended_mode: "fix_scalar",
+                },
+              },
+              {
+                layer: "L1",
+                code: "l1_v3_tasks_parquet_index",
+                status: "fail",
+                title: "v3.0 tasks.parquet 字符串索引",
+                detail: "meta/tasks.parquet 缺少字符串索引列",
+              },
+              {
+                layer: "L1",
+                code: "l1.version_allowed",
+                status: "pass",
+                title: "LeRobot 版本允许",
+                detail: "v3.0 符合允许列表",
+              },
+            ],
+            l2_checks: [],
+            evidence: null,
+            l1_fail_count: 2,
+            l2_warn_count: 0,
+          },
+        ],
+      },
+    };
+    const page = mountPage(
+      "/models?tab=admission",
+      createModelsFetch({ checkDetail: failCheckDetail }),
+    );
+    try {
+      expect(await screen.findByText("libero_10")).toBeTruthy();
+      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "审核抽屉" })));
+
+      const fixScalarLink = await screen.findByRole("link", {
+        name: "前往工具库修复（fix_scalar）",
+      });
+      const fixScalarUrl = new URL(fixScalarLink.getAttribute("href") ?? "", "http://localhost");
+      expect(fixScalarUrl.pathname).toBe("/tools");
+      expect(fixScalarUrl.searchParams.get("toolId")).toBe("lerobot_lingbot_adapters");
+      expect(fixScalarUrl.searchParams.get("mode")).toBe("fix_scalar");
+      expect(fixScalarUrl.searchParams.get("inputPath")).toBe(brokenSubsetPath);
+
+      const fixTasksLink = screen.getByRole("link", { name: "前往工具库修复（rw_rl）" });
+      const fixTasksUrl = new URL(fixTasksLink.getAttribute("href") ?? "", "http://localhost");
+      expect(fixTasksUrl.pathname).toBe("/tools");
+      expect(fixTasksUrl.searchParams.get("toolId")).toBe("lerobot_lingbot_adapters");
+      expect(fixTasksUrl.searchParams.get("mode")).toBe("rw_rl");
+      expect(fixTasksUrl.searchParams.get("inputPath")).toBe(brokenSubsetPath);
+      expect(screen.getAllByRole("link", { name: /前往工具库修复/ })).toHaveLength(2);
     } finally {
       page.close();
     }

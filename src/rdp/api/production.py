@@ -163,6 +163,7 @@ def start_web(runtime: WebRuntime, *, runner: UvicornRunner) -> int:
             engine=runtime.engine,
             job_service=app.state.job_service,
             paths=runtime.paths,
+            state_dir=runtime.paths.root,
         )
         configure_storage(
             app,

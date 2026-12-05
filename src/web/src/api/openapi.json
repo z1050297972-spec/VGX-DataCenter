@@ -1336,6 +1336,16 @@
             "title": "Range Jump Ratio Warn",
             "type": "number"
           },
+          "require_scalar_columns_unwrapped": {
+            "default": false,
+            "title": "Require Scalar Columns Unwrapped",
+            "type": "boolean"
+          },
+          "require_v3_tasks_string_index": {
+            "default": false,
+            "title": "Require V3 Tasks String Index",
+            "type": "boolean"
+          },
           "require_zero_b_frames": {
             "default": true,
             "title": "Require Zero B Frames",
@@ -6331,6 +6341,29 @@
         "title": "LoginResult",
         "type": "string"
       },
+      "ManifestExportFilters": {
+        "additionalProperties": false,
+        "description": "通过子集清单导出时实际生效的筛选条件回显。",
+        "properties": {
+          "exclude_stale": {
+            "default": false,
+            "title": "Exclude Stale",
+            "type": "boolean"
+          },
+          "include_warn": {
+            "default": true,
+            "title": "Include Warn",
+            "type": "boolean"
+          },
+          "only_ready": {
+            "default": false,
+            "title": "Only Ready",
+            "type": "boolean"
+          }
+        },
+        "title": "ManifestExportFilters",
+        "type": "object"
+      },
       "ManualChecklistAnswer": {
         "additionalProperties": false,
         "description": "人工核验某条 L3 清单的复核结论与备注。",
@@ -7964,6 +7997,17 @@
             ],
             "title": "Pipeline Decision",
             "type": "string"
+          },
+          "robot_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Robot Model"
           }
         },
         "required": [
@@ -8005,9 +8049,17 @@
             "title": "Datasets",
             "type": "array"
           },
+          "export_filters": {
+            "$ref": "#/components/schemas/ManifestExportFilters"
+          },
           "exported_at": {
             "format": "date-time",
             "title": "Exported At",
+            "type": "string"
+          },
+          "schema_version": {
+            "default": "1.0",
+            "title": "Schema Version",
             "type": "string"
           },
           "spec_version": {
@@ -8036,6 +8088,17 @@
         "additionalProperties": false,
         "description": "清单导出中的单个通过子集条目（已按 ACL 裁剪）。",
         "properties": {
+          "action_dim": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Dim"
+          },
           "camera_keys": {
             "default": [],
             "items": {
@@ -8088,6 +8151,17 @@
             ],
             "title": "Robot Type"
           },
+          "state_dim": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State Dim"
+          },
           "storage_root_name": {
             "anyOf": [
               {
@@ -8102,6 +8176,17 @@
           "subset_path": {
             "title": "Subset Path",
             "type": "string"
+          },
+          "subset_rel_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subset Rel Path"
           },
           "total_episodes": {
             "anyOf": [
@@ -9828,6 +9913,29 @@
         "title": "RunArchChecksRequest",
         "type": "object"
       },
+      "SaveManifestRequest": {
+        "additionalProperties": false,
+        "description": "将当前筛选条件下的通过子集清单原子保存到受控状态目录的请求体。",
+        "properties": {
+          "exclude_stale": {
+            "default": false,
+            "title": "Exclude Stale",
+            "type": "boolean"
+          },
+          "include_warn": {
+            "default": true,
+            "title": "Include Warn",
+            "type": "boolean"
+          },
+          "only_ready": {
+            "default": false,
+            "title": "Only Ready",
+            "type": "boolean"
+          }
+        },
+        "title": "SaveManifestRequest",
+        "type": "object"
+      },
       "SaveManualReviewRequest": {
         "additionalProperties": false,
         "description": "保存数据集在指定模型架构下的人工复核清单与放行结论请求体。",
@@ -9873,6 +9981,42 @@
           "pipeline_decision"
         ],
         "title": "SaveManualReviewRequest",
+        "type": "object"
+      },
+      "SavedManifestResponse": {
+        "additionalProperties": false,
+        "description": "服务端受控落盘后的通过子集清单文件定位信息与完整清单内容。",
+        "properties": {
+          "exported_at": {
+            "format": "date-time",
+            "title": "Exported At",
+            "type": "string"
+          },
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/PassedManifestExport"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "file_path",
+          "filename",
+          "size_bytes",
+          "exported_at",
+          "manifest"
+        ],
+        "title": "SavedManifestResponse",
         "type": "object"
       },
       "ScanDiagnosticItem": {
@@ -24591,11 +24735,11 @@
           },
           {
             "in": "query",
-            "name": "only_ready_decision",
+            "name": "only_ready",
             "required": false,
             "schema": {
               "default": false,
-              "title": "Only Ready Decision",
+              "title": "Only Ready",
               "type": "boolean"
             }
           },
@@ -24606,6 +24750,26 @@
             "schema": {
               "default": true,
               "title": "Include Warn",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "exclude_stale",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Exclude Stale",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "only_ready_decision",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Only Ready Decision",
               "type": "boolean"
             }
           },
@@ -24738,6 +24902,161 @@
           }
         ],
         "summary": "Get Model Passed Manifest",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/models/architectures/{arch_id}/manifest/save": {
+      "post": {
+        "description": "将与 GET 完全同口径 ACL 过滤后的通过子集清单原子保存到受控状态目录，供训练/工具直接读取。",
+        "operationId": "save_model_passed_manifest",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "arch_id",
+            "required": true,
+            "schema": {
+              "title": "Arch Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SaveManifestRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedManifestResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Post Save Model Passed Manifest",
         "tags": [
           "models"
         ]

@@ -1,6 +1,7 @@
-// Tab 2 · 数据准入矩阵：架构筛选、批量/过期重检、ACL 过滤清单导出与审核抽屉。
+// Tab 2 · 数据准入矩阵：架构筛选、批量/过期重检、ACL 过滤清单导出/落盘送往 L4 工具与审核抽屉。
 import { useCallback, useState, type Key, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import {
   Alert,
   Button,
@@ -26,6 +27,7 @@ import {
   type ModelArchitecture,
   type PassedManifestExport,
   type PipelineDecision,
+  type SavedManifestResult,
 } from "../api/models";
 import { toFailureView } from "../api/problems";
 import { DiagnosticCard } from "../DiagnosticCard";
@@ -33,10 +35,17 @@ import {
   useExportModelPassedManifest,
   useModelAdmissionMatrix,
   useModelArchitectures,
+  useSaveModelPassedManifest,
   useSubmitDatasetArchChecks,
   useTrackedModelJob,
 } from "./queries";
-import { AutoVerdictTag, FreshnessTag, PipelineDecisionTag, isStaleFreshness } from "./badges";
+import {
+  AutoVerdictTag,
+  FreshnessTag,
+  PipelineDecisionTag,
+  copyTextToClipboard,
+  isStaleFreshness,
+} from "./badges";
 import { ReviewDrawer } from "./ReviewDrawer";
 
 const VERDICT_OPTIONS = (Object.keys(AUTO_VERDICT_LABELS) as AutoVerdict[]).map((value) => ({
@@ -50,6 +59,20 @@ const DECISION_OPTIONS = (Object.keys(PIPELINE_DECISION_LABELS) as PipelineDecis
     label: PIPELINE_DECISION_LABELS[value],
   }),
 );
+
+// 保存至服务器后一键送往 L4 工具（lingbot_pretrain_utils）的 3 个下游模式快捷入口。
+const L4_MANIFEST_TOOL_LINKS = [
+  { mode: "verify_group", label: "前往 L4 管线验收（verify_group）" },
+  { mode: "norm_stats", label: "前往计算归一化统计（norm_stats）" },
+  { mode: "export_txt", label: "前往导出 .txt 清单（export_txt）" },
+] as const;
+
+interface SavedManifestView {
+  readonly result: SavedManifestResult;
+  readonly passOnly: boolean;
+  readonly onlyReady: boolean;
+  readonly excludeStale: boolean;
+}
 
 function downloadManifestJson(manifest: PassedManifestExport): void {
   const safeTimestamp = manifest.exported_at.replace(/[:.]/gu, "-");
@@ -225,7 +248,10 @@ export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement
 
   const [selectedRowKeys, setSelectedRowKeys] = useState<Key[]>([]);
   const [manifestOnlyReady, setManifestOnlyReady] = useState(false);
-  const [manifestOnlyFresh, setManifestOnlyFresh] = useState(false);
+  const [manifestExcludeStale, setManifestExcludeStale] = useState(false);
+  const [manifestPassOnly, setManifestPassOnly] = useState(false);
+  const [savedManifest, setSavedManifest] = useState<SavedManifestView | null>(null);
+  const [copiedManifestPath, setCopiedManifestPath] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
   const [reviewDatasetId, setReviewDatasetId] = useState<string | null>(null);
@@ -254,6 +280,7 @@ export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement
 
   const submitChecks = useSubmitDatasetArchChecks();
   const exportManifest = useExportModelPassedManifest();
+  const saveManifest = useSaveModelPassedManifest();
 
   const items = matrixQuery.data?.items ?? [];
   const staleDatasetIds = collectStaleDatasetIds(items);
@@ -283,9 +310,9 @@ export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement
       {
         archId: effectiveArchId,
         query: {
-          only_ready_decision: manifestOnlyReady,
-          include_warn: true,
-          only_fresh: manifestOnlyFresh,
+          include_warn: !manifestPassOnly,
+          only_ready: manifestOnlyReady,
+          exclude_stale: manifestExcludeStale,
         },
       },
       {
@@ -297,6 +324,46 @@ export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement
     );
   }
 
+  function handleSaveManifest(): void {
+    if (effectiveArchId === null) return;
+    setNotice(null);
+    setCopiedManifestPath(false);
+    // 记录发起保存时刻的筛选快照，确保即便后续改动复选框，已落盘清单卡片上的 L4 跳转参数仍与文件一致。
+    const passOnlySnapshot = manifestPassOnly;
+    const onlyReadySnapshot = manifestOnlyReady;
+    const excludeStaleSnapshot = manifestExcludeStale;
+    saveManifest.mutate(
+      {
+        archId: effectiveArchId,
+        payload: {
+          include_warn: !passOnlySnapshot,
+          only_ready: onlyReadySnapshot,
+          exclude_stale: excludeStaleSnapshot,
+        },
+      },
+      {
+        onSuccess: (saved) => {
+          const applied = saved.manifest.export_filters;
+          setSavedManifest({
+            result: saved,
+            passOnly: applied ? !applied.include_warn : passOnlySnapshot,
+            onlyReady: applied ? applied.only_ready : onlyReadySnapshot,
+            excludeStale: applied ? applied.exclude_stale : excludeStaleSnapshot,
+          });
+          setNotice(
+            `已保存通过子集清单至服务器（${String(saved.manifest.dataset_count)} 个数据集 / ${String(saved.manifest.subset_count)} 个子集），可直接复制路径或一键送往 L4 工具。`,
+          );
+        },
+      },
+    );
+  }
+
+  function handleCopySavedPath(filePath: string): void {
+    void copyTextToClipboard(filePath).then((ok) => {
+      if (ok) setCopiedManifestPath(true);
+    });
+  }
+
   const columns = buildMatrixColumns({
     busy: submitChecks.isPending,
     onReview: setReviewDatasetId,
@@ -306,7 +373,11 @@ export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement
   });
 
   const activeError =
-    archQuery.error ?? matrixQuery.error ?? submitChecks.error ?? exportManifest.error;
+    archQuery.error ??
+    matrixQuery.error ??
+    submitChecks.error ??
+    exportManifest.error ??
+    saveManifest.error;
   const isEmptyArchs = architectures.length === 0 && !archQuery.isPending;
 
   return (
@@ -332,6 +403,8 @@ export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement
             onArchChange={(next) => {
               setChosenArchId(next);
               setSelectedRowKeys([]);
+              setSavedManifest(null);
+              setCopiedManifestPath(false);
             }}
             onVerdictChange={setAutoVerdict}
             onDecisionChange={setPipelineDecision}
@@ -345,9 +418,13 @@ export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement
             staleCount={staleDatasetIds.length}
             submitting={submitChecks.isPending}
             exporting={exportManifest.isPending}
+            savingManifest={saveManifest.isPending}
             hasArch={effectiveArchId !== null}
             manifestOnlyReady={manifestOnlyReady}
-            manifestOnlyFresh={manifestOnlyFresh}
+            manifestExcludeStale={manifestExcludeStale}
+            manifestPassOnly={manifestPassOnly}
+            savedManifest={savedManifest}
+            copiedManifestPath={copiedManifestPath}
             onQuickBatch={() => {
               triggerChecks(selectedDatasetIds, false, "批量快速抽样检查");
             }}
@@ -358,8 +435,11 @@ export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement
               triggerChecks(staleDatasetIds, false, "一键重检过期数据集");
             }}
             onManifestOnlyReadyChange={setManifestOnlyReady}
-            onManifestOnlyFreshChange={setManifestOnlyFresh}
+            onManifestExcludeStaleChange={setManifestExcludeStale}
+            onManifestPassOnlyChange={setManifestPassOnly}
             onExportManifest={handleExportManifest}
+            onSaveManifest={handleSaveManifest}
+            onCopySavedPath={handleCopySavedPath}
           />
 
           <Card>
@@ -542,29 +622,43 @@ function AdmissionBatchCard({
   staleCount,
   submitting,
   exporting,
+  savingManifest,
   hasArch,
   manifestOnlyReady,
-  manifestOnlyFresh,
+  manifestExcludeStale,
+  manifestPassOnly,
+  savedManifest,
+  copiedManifestPath,
   onQuickBatch,
   onDeepBatch,
   onRecheckStale,
   onManifestOnlyReadyChange,
-  onManifestOnlyFreshChange,
+  onManifestExcludeStaleChange,
+  onManifestPassOnlyChange,
   onExportManifest,
+  onSaveManifest,
+  onCopySavedPath,
 }: {
   readonly selectedCount: number;
   readonly staleCount: number;
   readonly submitting: boolean;
   readonly exporting: boolean;
+  readonly savingManifest: boolean;
   readonly hasArch: boolean;
   readonly manifestOnlyReady: boolean;
-  readonly manifestOnlyFresh: boolean;
+  readonly manifestExcludeStale: boolean;
+  readonly manifestPassOnly: boolean;
+  readonly savedManifest: SavedManifestView | null;
+  readonly copiedManifestPath: boolean;
   readonly onQuickBatch: () => void;
   readonly onDeepBatch: () => void;
   readonly onRecheckStale: () => void;
   readonly onManifestOnlyReadyChange: (val: boolean) => void;
-  readonly onManifestOnlyFreshChange: (val: boolean) => void;
+  readonly onManifestExcludeStaleChange: (val: boolean) => void;
+  readonly onManifestPassOnlyChange: (val: boolean) => void;
   readonly onExportManifest: () => void;
+  readonly onSaveManifest: () => void;
+  readonly onCopySavedPath: (filePath: string) => void;
 }): ReactElement {
   return (
     <Card
@@ -572,48 +666,126 @@ function AdmissionBatchCard({
       title="批量检查与清单导出"
       extra={<Tag color="blue">清单已按当前账号存储根权限自动过滤</Tag>}
     >
-      <Flex justify="space-between" align="center" gap="middle" wrap>
-        <Space wrap size="small">
-          <Button
-            type="primary"
-            disabled={selectedCount === 0 || submitting}
-            loading={submitting}
-            onClick={onQuickBatch}
-          >
-            快速抽样检查（默认）
-            {selectedCount > 0 ? ` (${String(selectedCount)})` : ""}
-          </Button>
-          <Button disabled={selectedCount === 0 || submitting} onClick={onDeepBatch}>
-            深度全检
-          </Button>
-          <Button disabled={staleCount === 0 || submitting} onClick={onRecheckStale}>
-            一键重检过期数据集
-            {staleCount > 0 ? ` (${String(staleCount)})` : ""}
-          </Button>
-        </Space>
+      <div className="models-stack">
+        <Flex justify="space-between" align="center" gap="middle" wrap>
+          <Space wrap size="small">
+            <Button
+              type="primary"
+              disabled={selectedCount === 0 || submitting}
+              loading={submitting}
+              onClick={onQuickBatch}
+            >
+              快速抽样检查（默认）
+              {selectedCount > 0 ? ` (${String(selectedCount)})` : ""}
+            </Button>
+            <Button disabled={selectedCount === 0 || submitting} onClick={onDeepBatch}>
+              深度全检
+            </Button>
+            <Button disabled={staleCount === 0 || submitting} onClick={onRecheckStale}>
+              一键重检过期数据集
+              {staleCount > 0 ? ` (${String(staleCount)})` : ""}
+            </Button>
+          </Space>
 
-        <Space wrap size="small">
-          <Checkbox
-            checked={manifestOnlyReady}
-            onChange={(event) => {
-              onManifestOnlyReadyChange(event.target.checked);
-            }}
-          >
-            仅人工放行
-          </Checkbox>
-          <Checkbox
-            checked={manifestOnlyFresh}
-            onChange={(event) => {
-              onManifestOnlyFreshChange(event.target.checked);
-            }}
-          >
-            仅最新核验
-          </Checkbox>
-          <Button loading={exporting} disabled={!hasArch} onClick={onExportManifest}>
-            导出通过子集清单
-          </Button>
-        </Space>
-      </Flex>
+          <Space wrap size="small">
+            <Checkbox
+              checked={manifestOnlyReady}
+              onChange={(event) => {
+                onManifestOnlyReadyChange(event.target.checked);
+              }}
+            >
+              仅已审核「可进管线」
+            </Checkbox>
+            <Checkbox
+              checked={manifestExcludeStale}
+              onChange={(event) => {
+                onManifestExcludeStaleChange(event.target.checked);
+              }}
+            >
+              排除已过期数据/规则
+            </Checkbox>
+            <Checkbox
+              checked={manifestPassOnly}
+              onChange={(event) => {
+                onManifestPassOnlyChange(event.target.checked);
+              }}
+            >
+              仅严格通过（不含告警）
+            </Checkbox>
+            <Button loading={exporting} disabled={!hasArch} onClick={onExportManifest}>
+              下载 JSON 清单
+            </Button>
+            <Button
+              type="primary"
+              ghost
+              loading={savingManifest}
+              disabled={!hasArch}
+              onClick={onSaveManifest}
+            >
+              保存至服务器 / 送往 L4 工具
+            </Button>
+          </Space>
+        </Flex>
+
+        {savedManifest && (
+          <SavedManifestCallout
+            saved={savedManifest}
+            copiedPath={copiedManifestPath}
+            onCopy={onCopySavedPath}
+          />
+        )}
+      </div>
     </Card>
+  );
+}
+
+function SavedManifestCallout({
+  saved,
+  copiedPath,
+  onCopy,
+}: {
+  readonly saved: SavedManifestView;
+  readonly copiedPath: boolean;
+  readonly onCopy: (filePath: string) => void;
+}): ReactElement {
+  const { result, passOnly, onlyReady, excludeStale } = saved;
+  return (
+    <div className="models-path-callout">
+      <Flex justify="space-between" align="center" gap="small" wrap>
+        <Typography.Text strong>
+          已保存通过子集清单至服务器（{String(result.manifest.dataset_count)} 个数据集 /{" "}
+          {String(result.manifest.subset_count)} 个子集）
+        </Typography.Text>
+        <Button
+          size="small"
+          type="primary"
+          onClick={() => {
+            onCopy(result.file_path);
+          }}
+        >
+          {copiedPath ? "已复制路径" : "复制路径"}
+        </Button>
+      </Flex>
+      <pre className="models-path-code">{result.file_path}</pre>
+      <Space wrap size="middle">
+        <Typography.Text type="secondary">一键送往 L4 工具：</Typography.Text>
+        {L4_MANIFEST_TOOL_LINKS.map((entry) => (
+          <Link
+            key={entry.mode}
+            to="/tools"
+            search={{
+              toolId: "lingbot_pretrain_utils",
+              mode: entry.mode,
+              manifest: result.file_path,
+              passOnly,
+              onlyReady,
+              excludeStale,
+            }}
+          >
+            {entry.label}
+          </Link>
+        ))}
+      </Space>
+    </div>
   );
 }
