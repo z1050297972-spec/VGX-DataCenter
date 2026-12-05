@@ -1,6 +1,6 @@
 schema_version = 1
 id = "robodesk_robomind_v21_to_v30"
-name = "RoboDesk RoboMIND v1.2 → v3.0 转换与清洗"
+name = "[格式转换] RoboMIND v1.2 → v3.0 与指令清洗"
 version = "0.2.0"
 description = "将美团 RoboDesk RoboMIND v1.2 (v2.1) 转为 LingBot-VLA 2.0 兼容 LeRobot v3.0（NVENC 去 B 帧、joint_gripper 合成、原位修复指令列）"
 tool_dir = "."

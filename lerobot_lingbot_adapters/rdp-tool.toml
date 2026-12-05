@@ -1,6 +1,6 @@
 schema_version = 1
 id = "lerobot_lingbot_adapters"
-name = "开源 LeRobot 数据集原位清洗适配器（InternW0）"
+name = "[原位清洗] 开源 LeRobot 适配器（含通用标量拍平）"
 version = "0.1.0"
 description = "面向 HABIT (v2.0→v3.0)、MolmoAct2-BimanualYAM、MINT-SJTU RW-RL 及通用 shape:[1] 标量列的零冗余原位清洗适配工具集"
 tool_dir = "."

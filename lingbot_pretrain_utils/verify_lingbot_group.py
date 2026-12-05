@@ -108,7 +108,14 @@ def _warm_dataset(ds_path: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--robot-name", required=True)
-    parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument(
+        "--manifest",
+        required=True,
+        type=Path,
+        help="LingBot .txt manifest OR RDP 8601 /models PassedManifestExport .json",
+    )
+    parser.add_argument("--dataset-id", action="append", default=[], help="Optional dataset_id filter for RDP JSON")
+    parser.add_argument("--pass-only", action="store_true", help="For RDP JSON, keep only verdict='pass' subsets")
     parser.add_argument("--repo-root", default="/home/shawn/桌面/lingbot-vla-v2")
     parser.add_argument("--pretrain-root", default="/mnt/pretrain_datasets")
     args = parser.parse_args()
@@ -137,15 +144,15 @@ def main() -> None:
         for stat_k, arr in v.items():
             assert np.isfinite(np.asarray(arr, dtype=float)).all(), f"Non-finite in {norm_p}:{k}.{stat_k}"
 
-    ds_paths = []
-    for ln in args.manifest.read_text(encoding="utf-8").splitlines():
-        ln = ln.strip()
-        if not ln:
-            continue
-        rname, p = ln.split(" ", 1)
-        if rname == args.robot_name:
-            assert " " not in p and p.startswith("/"), f"Bad dataset path: {p!r}"
-            ds_paths.append(p)
+    from rdp_manifest import load_dataset_paths
+
+    ds_ids = {x.strip() for x in args.dataset_id if x.strip()} or None
+    ds_paths = load_dataset_paths(
+        args.manifest,
+        robot_name=args.robot_name,
+        dataset_ids=ds_ids,
+        include_warn=not args.pass_only,
+    )
     assert ds_paths, f"No datasets for {args.robot_name} in {args.manifest}"
 
     with _nfs_readonly_open_retry():

@@ -1,6 +1,6 @@
 schema_version = 1
 id = "wanda_v21_to_v30"
-name = "Wanda v2.1 → v3.0 转换与去 B 帧工具"
+name = "[格式转换] Wanda v2.1 → v3.0 去 B 帧转换"
 version = "0.1.0"
 description = "将 LeCAR-Lab/Wanda（agibot_g1）v2.1 转为 LingBot-VLA 2.0 兼容 LeRobot v3.0（双卡 NVENC 去 B 帧 + 6 项元数据修复 + 双环境验收）"
 tool_dir = "."
@@ -30,8 +30,8 @@ args = ["convert", "{input_path}", "{output_dir}", "--work-dir", "{scratch_dir}"
 
 [[modes]]
 id = "inspect"
-label = "只读巡检源目录（inspect）"
-description = "检查 Wanda v2.1 元数据、episode 编号与视频编码信息，不占 GPU 且不写磁盘"
+label = "单数据集转换前只读巡检（inspect）"
+description = "转换前检查单个 Wanda v2.1 目录元数据与编码（跨数据集普筛请统一使用 /models 准入检测）"
 requires_gpu = false
 default_ingest_mode = "none"
 

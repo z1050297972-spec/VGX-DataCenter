@@ -1,8 +1,8 @@
 schema_version = 1
 id = "lingbot_pretrain_utils"
-name = "LingBot-VLA 2.0 训练管线 L4 验收、归一化与迁移工具箱"
-version = "0.1.0"
-description = "补足平台内置 L1-L3 静态准入：在隔离 lingbotvla 环境中执行 L4 真训练管线运行时验收（VLADataset/torchcodec/FeatureTransform）、高速 norm_stats 与集群迁移"
+name = "[L4管线] LingBot-VLA 2.0 验收、归一化与迁移"
+version = "0.2.0"
+description = "紧接 8601 /models L1-L3 静态准入：直读其导出的 PassedManifestExport JSON 或 .txt 清单，在隔离 lingbotvla 环境中执行 L4 真训练管线验收、高速 norm_stats 与集群迁移"
 tool_dir = "."
 executable = "bin/lingbot_pretrain_utils"
 requires_gpu = false
@@ -15,18 +15,9 @@ output_version = "3.0"
 default_ingest_mode = "none"
 
 [[modes]]
-id = "smoke_test"
-label = "全仓端到端冒烟验证（smoke-test）"
-description = "检查 pretrain_datasets 下全部 manifest、真实 norm_stats 与 VLADataset/FeatureTransform 全链路，不写磁盘"
-default_ingest_mode = "none"
-
-[modes.run]
-args = ["smoke-test", "--pretrain-root", "{input_path}"]
-
-[[modes]]
 id = "verify_group"
-label = "单本体组全量验收（verify-group）"
-description = "对指定 robot_name 的每个子集验证首/中/尾帧、future image、FeatureTransform 与 unapply"
+label = "单本体组 L4 训练管线验收（verify-group）"
+description = "支持直读 8601 /models 导出 JSON 或 .txt 清单，验证 VLADataset、torchcodec 未来帧、FeatureTransform 与 unapply"
 default_ingest_mode = "none"
 
 [modes.run]
@@ -40,7 +31,7 @@ args = [
 [[modes]]
 id = "norm_stats"
 label = "高速向量化归一化统计（norm-stats）"
-description = "通过 PyArrow 分片流式读取实算 LingBot-VLA 2.0 精确 norm_stats JSON（与官方脚本数值一致）"
+description = "支持直读 8601 /models 导出 JSON 或 .txt 清单，通过 PyArrow 流式实算 LingBot-VLA 2.0 精确 norm_stats JSON"
 default_ingest_mode = "none"
 
 [modes.run]
@@ -53,6 +44,29 @@ args = [
 ]
 
 [[modes]]
+id = "export_txt"
+label = "转换 8601 准入清单 JSON → LingBot .txt（export-txt）"
+description = "将 8601 /models 导出的 PassedManifestExport JSON 转为标准 '<robot_name> <path>' 训练清单文件"
+default_ingest_mode = "none"
+
+[modes.run]
+args = [
+  "export-txt",
+  "--input", "{param.manifest}",
+  "--robot-name", "{param.robot_name}",
+  "--output", "{output_dir}/{param.robot_name}.txt",
+]
+
+[[modes]]
+id = "smoke_test"
+label = "全仓 L4 端到端冒烟验证（smoke-test）"
+description = "检查 pretrain_datasets 下全部 manifest、真实 norm_stats 与 VLADataset/FeatureTransform 全链路，不写磁盘"
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["smoke-test", "--pretrain-root", "{input_path}"]
+
+[[modes]]
 id = "rewrite_root"
 label = "集群迁移绝对路径重写（rewrite-root）"
 description = "将 pretrain_datasets 下 robot_configs/manifests/train_configs 的绝对路径前缀改写为新根路径"
@@ -62,28 +76,28 @@ default_ingest_mode = "none"
 args = ["rewrite-root", "--base-dir", "{input_path}", "{param.new_root}"]
 
 [[params]]
-key = "require_real_json"
-label = "严格要求真实 norm_stats（禁止回退 dummy）"
-kind = "bool"
-default = true
-flag = "--require-real-json"
-modes = ["smoke_test"]
-
-[[params]]
 key = "robot_name"
 label = "目标 robot_config 名称"
 kind = "string"
 required = true
-modes = ["verify_group", "norm_stats"]
+modes = ["verify_group", "norm_stats", "export_txt"]
 help = "如 hiw500_unitree_g1、aloha_25hz、molmoact2_yam_30hz"
 
 [[params]]
 key = "manifest"
-label = "数据清单 .txt 路径"
+label = "清单路径（支持 8601 导出 JSON 或 .txt）"
 kind = "string"
 required = true
-modes = ["verify_group", "norm_stats"]
-help = "如 /mnt/pretrain_datasets/manifests/pretrain_all.txt"
+modes = ["verify_group", "norm_stats", "export_txt"]
+help = "可填 8601 /models 导出的 PassedManifestExport .json，或传统 pretrain_all.txt"
+
+[[params]]
+key = "pass_only"
+label = "仅保留 JSON 中 verdict=pass 子集（排除 warn）"
+kind = "bool"
+default = false
+flag = "--pass-only"
+modes = ["verify_group", "norm_stats", "export_txt"]
 
 [[params]]
 key = "ratio"
@@ -102,6 +116,14 @@ default = 4
 flag = "--io-workers"
 group = "高级"
 modes = ["norm_stats"]
+
+[[params]]
+key = "require_real_json"
+label = "严格要求真实 norm_stats（禁止回退 dummy）"
+kind = "bool"
+default = true
+flag = "--require-real-json"
+modes = ["smoke_test"]
 
 [[params]]
 key = "new_root"

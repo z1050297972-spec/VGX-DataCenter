@@ -1,6 +1,6 @@
 schema_version = 1
 id = "robocoin_v21_to_v30"
-name = "RoboCOIN v2.1 → v3.0 转换与子任务清洗"
+name = "[格式转换] RoboCOIN v2.1 → v3.0 与子任务升级"
 version = "0.2.0"
 description = "将 RoboCOIN（Cobot_Magic / RMC-AIDA-L / Galbot G1 等）v2.1 转为 LingBot-VLA 2.0 兼容 LeRobot v3.0，并支持细粒度子任务原位升级"
 tool_dir = "."
@@ -29,8 +29,8 @@ args = ["convert", "{input_path}", "{output_dir}", "--work-dir", "{scratch_dir}"
 
 [[modes]]
 id = "inspect"
-label = "只读巡检源数据（inspect）"
-description = "只读检查 RoboCOIN v2.1 的任务列表、视频编码、B 帧与 Parquet 列一致性，不写磁盘"
+label = "单数据集转换前只读巡检（inspect）"
+description = "转换前检查单个 RoboCOIN v2.1 目录任务列表与编码（跨数据集普筛请统一使用 /models 准入检测）"
 default_ingest_mode = "none"
 
 [modes.run]

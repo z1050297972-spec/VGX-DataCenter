@@ -193,7 +193,13 @@ def main() -> None:
     parser.add_argument("--repo-root", default="/home/shawn/桌面/lingbot-vla-v2")
     parser.add_argument("--robot-name", required=True)
     base_default = Path(__file__).resolve().parent.parent
-    parser.add_argument("--manifest", default=None, help="Defaults to manifests/pretrain_all.txt (filtered by --robot-name)")
+    parser.add_argument(
+        "--manifest",
+        default=None,
+        help="LingBot .txt manifest OR RDP 8601 /models PassedManifestExport .json (default: manifests/pretrain_all.txt)",
+    )
+    parser.add_argument("--dataset-id", action="append", default=[], help="Optional dataset_id filter for RDP JSON")
+    parser.add_argument("--pass-only", action="store_true", help="For RDP JSON, keep only verdict='pass' subsets")
     parser.add_argument("--robot-config-root", default=str(base_default / "robot_configs"))
     parser.add_argument("--norm-path", default=None, help="Defaults to norm_stats/<robot_name>.json")
     parser.add_argument("--chunk-size", type=int, default=50)
@@ -212,14 +218,18 @@ def main() -> None:
     ryaml = Path(args.robot_config_root) / f"{args.robot_name}.yaml"
     states_spec, actions_spec, needed_cols = parse_robot_config(ryaml)
 
-    ds_paths = []
-    for ln in Path(args.manifest).read_text(encoding="utf-8").splitlines():
-        ln = ln.strip()
-        if not ln:
-            continue
-        rname, p = ln.split(" ", 1)
-        if rname == args.robot_name:
-            ds_paths.append(Path(p))
+    from rdp_manifest import load_dataset_paths
+
+    ds_ids = {x.strip() for x in args.dataset_id if x.strip()} or None
+    ds_paths = [
+        Path(p)
+        for p in load_dataset_paths(
+            Path(args.manifest),
+            robot_name=args.robot_name,
+            dataset_ids=ds_ids,
+            include_warn=not args.pass_only,
+        )
+    ]
     assert ds_paths, f"No entries for {args.robot_name} in {args.manifest}"
 
     state_keys = [k for k, _ in states_spec]

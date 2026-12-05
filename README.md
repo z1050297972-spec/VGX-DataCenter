@@ -13,19 +13,26 @@
 | `egopro2lerobot/` | 光轮 EgoSuite（EgoProStandard / EgoProDemo）MCAP 单遍无损转单集官方 LeRobot v3.0 | `egopro2lerobot/bin/egopro2lerobot`（详见 `egopro2lerobot/README.md`） |
 | `_manifests/` | RDP 8601 动态发现用的 4 份外置声明式清单（`*.toml`） | `agibot2026.toml`、`agibot2lerobot.toml`、`egopro2lerobot.toml`、`mcap2lerobot.toml` |
 
-### 二、数据集清洗、重打包与 LingBot-VLA 2.0 适配工具（内置 `<工具名>/rdp-tool.toml`）
+### 二、通用格式转换、重打包、原位清洗与 L4 管线工具（内置 `<工具名>/rdp-tool.toml`，接入 8601 `/tools`）
 
 | 目录 | 用途 | 启动器 / 说明 |
 | --- | --- | --- |
-| `wanda_v21_to_v30/` | LeCAR-Lab/Wanda v2.1 → LingBot LeRobot v3.0（双卡 NVENC 去 B 帧、6 项元数据修复、事务 `--in-place`） | `wanda_v21_to_v30/bin/wanda_v21_to_v30` |
-| `robocoin_v21_to_v30/` | RoboCOIN（Cobot_Magic / RMC-AIDA-L / Galbot G1）v2.1 → v3.0（无损 AV1 / NVENC + NFSv3 容错 + `fix-subtasks` 细粒度子任务原位升级） | `robocoin_v21_to_v30/bin/robocoin_v21_to_v30` |
-| `robodesk_robomind_v21_to_v30/` | 美团 RoboDesk RoboMIND v1.2 (v2.1) → LingBot v3.0（去 B 帧 + `joint_gripper` 合成 + `fix-tasks` 原位指令列清洗） | `robodesk_robomind_v21_to_v30/bin/robodesk_robomind_v21_to_v30` |
+| `wanda_v21_to_v30/` | `[格式转换]` LeCAR-Lab/Wanda v2.1 → LingBot LeRobot v3.0（双卡 NVENC 去 B 帧、6 项元数据修复、事务 `--in-place`） | `wanda_v21_to_v30/bin/wanda_v21_to_v30` |
+| `robocoin_v21_to_v30/` | `[格式转换]` RoboCOIN（Cobot_Magic / RMC-AIDA-L / Galbot G1）v2.1 → v3.0（无损 AV1 / NVENC + NFSv3 容错 + `fix-subtasks` 细粒度子任务原位升级） | `robocoin_v21_to_v30/bin/robocoin_v21_to_v30` |
+| `robodesk_robomind_v21_to_v30/` | `[格式转换]` 美团 RoboDesk RoboMIND v1.2 (v2.1) → LingBot v3.0（去 B 帧 + `joint_gripper` 合成 + `fix-tasks` 原位指令列清洗） | `robodesk_robomind_v21_to_v30/bin/robodesk_robomind_v21_to_v30` |
+| `egosuite_to_lingbot/` | `[重打包]` EgoSuite-LightWheel 单集 v3.0 → 3 视角 480p 合并分片（NVDEC+CPU 混合解码 + 本地 NVMe `faststart` + Eq. 1 相机系补丁与 `norm-stats`） | `egosuite_to_lingbot/bin/egosuite_to_lingbot` |
+| `lerobot_lingbot_adapters/` | `[原位清洗]` 开源多本体零冗余原位清洗：`habit`（v2.0→v3.0 纯 CPU）、`molmoact2`（零视频拷贝重排）、`rw-rl`（元数据修复）、`fix-scalar`（通用 `shape:[1]` 列表拍平） | `lerobot_lingbot_adapters/bin/lerobot_lingbot_adapters` |
+| `lingbot_pretrain_utils/` | `[L4管线]` 紧接 8601 `/models` L1–L3 静态准入：支持直读其导出的 `PassedManifestExport` JSON 或 `.txt`，执行 L4 真训练管线验收（`verify-group`/`smoke-test`）、高速 `norm-stats`、`export-txt`、`rewrite-root` 与双路 `upload` | `lingbot_pretrain_utils/bin/lingbot_pretrain_utils` |
+
+### 三、特定数据集专项清洗工具（纯 CLI 归档，不挂 `rdp-tool.toml`）
+
+以下 3 个工具针对特定已完成清洗的单体数据集设计，完整保留源码、启动器、配置与文档，但不暴露到 8601 `/tools` 页面以保持工具栏清爽（仍可直接 CLI 调用）：
+
+| 目录 | 用途 | 启动器 / 说明 |
+| --- | --- | --- |
 | `hiw500_cleaner/` | BitRobot `HIW-500-LeRobot` (Unitree G1) 原位子任务重构（234 类细粒度标签）与 1280×480 双目左目裁切重编 | `hiw500_cleaner/bin/hiw500_cleaner` |
-| `egosuite_to_lingbot/` | EgoSuite-LightWheel 单集 v3.0 → 3 视角 480p 合并分片（NVDEC+CPU 混合解码 + 本地 NVMe `faststart` + Eq. 1 相机系补丁与 `norm-stats`） | `egosuite_to_lingbot/bin/egosuite_to_lingbot` |
 | `aloha_50hz_to_25hz/` | ALOHA 8 子集 50Hz → 25Hz 精确偶数帧降采样、零 B 帧重编、视频边界错位修复与内嵌 PNG 转 MP4 | `aloha_50hz_to_25hz/bin/aloha_50hz_to_25hz` |
 | `droid_pika_cleaner/` | DROID 100 空指令过滤 + AV1→H.264 零 B 帧裁剪重编；Pika 剔除 16-bit TIFF 深度列 + 6D→16D 规范四元数转换 | `droid_pika_cleaner/bin/droid_pika_cleaner` |
-| `lerobot_lingbot_adapters/` | 开源多本体零冗余原位清洗：`habit`（v2.0→v3.0 纯 CPU）、`molmoact2`（零视频拷贝重排）、`rw-rl`（元数据修复）、`fix-scalar`（通用 `shape:[1]` 列表拍平） | `lerobot_lingbot_adapters/bin/lerobot_lingbot_adapters` |
-| `lingbot_pretrain_utils/` | LingBot-VLA 2.0 **L4 运行时管线工具箱**（补足平台内置 L1–L3 静态准入）：高速 `norm-stats`、`verify-group`、`smoke-test`、`rewrite-root` 与双路 `upload` | `lingbot_pretrain_utils/bin/lingbot_pretrain_utils` |
 
 ### 未放入本分支的其他工具
 - **`mcap2lerobot`**（R1 Lite ROS 2 MCAP → LeRobot Rust CLI）：已有独立上游仓库 [`ShawnRZ/mcap2lerobot`](https://github.com/ShawnRZ/mcap2lerobot.git)，本分支仅在 `_manifests/mcap2lerobot.toml` 保留接入清单。
@@ -36,8 +43,8 @@
 
 1. **目录与运行环境隔离**：平台代码部署在 `~/.local/opt/rdp-8601`，工具本体独立部署在导航层非数据集目录 `<nav_root>/工具/<工具名>/`。平台绝不 `import` 工具源码或 `torch`/`lerobot` 等重型 ML 依赖；各工具通过各自 `bin/<工具名>` 启动器显式调用指定解释器或 `.venv`（支持环境变量覆盖）。
 2. **纯 CLI 子进程 + 声明式清单契约（ADR 0012 / ADR 0013）**：
-   - `rdp-tools-optimization`（8601）每次打开/刷新 `/tools` 页面动态扫描 `<nav_root>/工具/<工具名>/rdp-tool.toml` 与 `<nav_root>/工具/_manifests/*.toml`，自动渲染多模式与分组参数表单、以参数数组启动受控子进程并流式展示 stdout/stderr。新增或更新工具无需改平台代码或重启服务。
-   - 平台内置的「模型架构准入检测（`dataset_arch_check`）」负责无 ML 依赖的 **L1–L3 静态格式与统计普筛**；`lingbot_pretrain_utils` 负责隔离 `lingbotvla` 环境内的 **L4 真训练管线运行时验收（`VLADataset` + `torchcodec` + `FeatureTransform`）与 `norm_stats` 实算**，两者互补、可直接分层复用。
+   - `rdp-tools-optimization`（8601）每次打开/刷新 `/tools` 页面动态扫描 `<nav_root>/工具/<工具名>/rdp-tool.toml` 与 `<nav_root>/工具/_manifests/*.toml`（共 10 个高频通用工具，带 `[分类]` 前缀），自动渲染多模式与分组参数表单、以参数数组启动受控子进程并流式展示 stdout/stderr。新增或更新工具无需改平台代码或重启服务。
+   - **L1–L3 → L4 分层闭环**：平台内置的 `/models` 准入检测（`dataset_arch_check`）负责无 ML 依赖的 **L1–L3 静态普筛与 ACL 门控**，并导出「通过子集清单 JSON（`PassedManifestExport`）」；`lingbot_pretrain_utils` 直接读取该 JSON（或 `.txt`），在隔离 `lingbotvla` 环境内完成 **L4 真训练管线验收（`VLADataset` + `torchcodec 0.6.0` + `FeatureTransform`）与高速 `norm_stats`**，也可通过 `export-txt` 转换为下游 `.txt` 列表，消除跨阶段手工拼接。
 3. **数据写入边界**：新产出类工具写向暂存/指定输出目录，退出码 0 后由平台 `worker` 负责同盘 O(1) 改名入库与血缘记录；原位清洗/校验类工具默认声明 `default_ingest_mode = "none"`，均采用原子临时文件 + `fsync` + `os.replace` 保障断电安全。
 
 ## 单独拉取与部署说明

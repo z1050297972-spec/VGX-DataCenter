@@ -1,6 +1,6 @@
 schema_version = 1
 id = "egosuite_to_lingbot"
-name = "EgoSuite 3 视角重打包与相机系归一化"
+name = "[重打包] EgoSuite 3 视角合并分片与相机系归一化"
 version = "0.2.0"
 description = "将光轮 EgoSuite-LightWheel 单集 LeRobot v3.0 按帧率分桶重打包为 3 视角 480p 合并分片（NVDEC+CPU 混合解码 + 本地 faststart），并支持 Eq. 1 相机系 norm_stats 实算"
 tool_dir = "."

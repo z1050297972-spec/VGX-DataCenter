@@ -32,21 +32,26 @@ case "${1:-}" in
     shift
     exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/upload_to_cluster.py" "$@"
     ;;
+  export-txt)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/rdp_manifest.py" "$@"
+    ;;
   -h|--help|"")
     cat <<'EOF'
-Usage: lingbot_pretrain_utils <norm-stats|verify-group|smoke-test|rewrite-root|upload> [args...]
+Usage: lingbot_pretrain_utils <norm-stats|verify-group|smoke-test|rewrite-root|export-txt|upload> [args...]
 
 Subcommands:
-  norm-stats    Vectorized PyArrow RunningStats norm_stats calculator (100-500x faster)
-  verify-group  Strict end-to-end LingBot-VLA 2.0 verifier for one robot_config group
+  norm-stats    Vectorized PyArrow RunningStats norm_stats calculator (supports .txt & RDP 8601 .json)
+  verify-group  Strict L4 LingBot-VLA 2.0 verifier for one robot_config group (supports .txt & RDP 8601 .json)
   smoke-test    End-to-end smoke test across all ready robot_configs in pretrain_datasets
   rewrite-root  Rewrite absolute root prefixes in robot_configs/manifests/train_configs
+  export-txt    Convert RDP 8601 /models PassedManifestExport JSON to LingBot .txt manifest
   upload        Parallel resumable SSH/rsync cluster uploader (--part local|nas|all)
 EOF
     exit 0
     ;;
   *)
-    echo "Unknown subcommand: $1 (expected: norm-stats, verify-group, smoke-test, rewrite-root, upload)" >&2
+    echo "Unknown subcommand: $1 (expected: norm-stats, verify-group, smoke-test, rewrite-root, export-txt, upload)" >&2
     exit 2
     ;;
 esac
