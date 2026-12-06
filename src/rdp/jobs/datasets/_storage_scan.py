@@ -1,28 +1,40 @@
 """第二段存储读取（领域层，M1-02、ADR0006），只读数据，不持导航锁。
 
-标准库提供路径、JSON和有限数校验；超时线程与挂载身份复用M0检查器。
-每根结果在线程私有列表中形成，成功返回后才发布，迟到线程不能修改扫描结果。
+标准库提供路径、JSON、有限数校验与有界并发；挂载身份核验复用 M0 检查器。
+单根全量扫描按“单次 I/O 操作停滞不超过 access_timeout_s”约束（与 _size_access 一致），
+避免健康 NFS 根因多子集总耗时超过 10s 被误判离线；每根结果在私有槽形成，超时立即放弃并不泄露半在线结果。
 """
 
 import json
+import logging
 import math
 import os
-from collections.abc import Callable, Iterator
+import time
+from collections.abc import Callable, Iterator, Sequence
+from contextvars import copy_context
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock, Thread
 from typing import cast
 
 from rdp.infra.config import StorageRootConfig
 from rdp.infra.diagnostics import (
     DIAGNOSTIC_SAMPLE_LIMIT,
+    DefectError,
     Diagnostic,
     DiagnosticCategory,
     DiagnosticLevel,
     DiagnosticObject,
+    ExternalError,
 )
-from rdp.infra.storage import OFFLINE_REASON_LABELS, StorageAccessChecker, StorageRootStatus
+from rdp.infra.storage import (
+    OFFLINE_REASON_LABELS,
+    STORAGE_CHECKPOINT_INTERVAL_S,
+    OfflineReason,
+    StorageAccessChecker,
+    StorageRootStatus,
+)
 from rdp.infra.timeutil import ensure_utc
 from rdp.jobs.datasets._issues import difference
 from rdp.jobs.datasets._readonly import open_file, scan_directory
@@ -56,6 +68,135 @@ from rdp.jobs.datasets.types import (
 MAX_META_BYTES = 1024 * 1024
 # 索引fps_rounded使用SQLite有符号64位整数，浮点转换后也须满足此上限。
 MAX_INDEX_FPS_ROUNDED = 2**63 - 1
+# 同根下唯一路径只读并发上限：平滑 NFS 网络 RTT 放大效应，同时控制对 NAS 并发压力与异常时的内核阻塞线程数。
+STORAGE_SCAN_IO_WORKERS = 6
+
+logger = logging.getLogger(__name__)
+_MetaTriple = tuple[str | None, float | None, str | None]
+
+
+class _StallMonitor:
+    """追踪单根扫描各工作槽当前 I/O 操作起始时刻，按单次操作边界检测停滞超时。"""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._active_ops: dict[int, float] = {}
+
+    def begin(self, slot: int) -> None:
+        """标记指定工作槽进入新一轮有界 I/O 操作。"""
+        with self._lock:
+            self._active_ops[slot] = time.monotonic()
+
+    def end(self, slot: int) -> None:
+        """标记指定工作槽退出活跃 I/O 状态。"""
+        with self._lock:
+            self._active_ops.pop(slot, None)
+
+    def is_stalled(self, now: float, timeout_s: float) -> bool:
+        """任意活跃工作槽单次操作持续时长达到 timeout_s 即判定访问停滞。"""
+        with self._lock:
+            return any(now - started >= timeout_s for started in self._active_ops.values())
+
+
+def _root_access_error(name: str, error: OSError) -> ExternalError:
+    """将根内非缺失类 OSError 包装为与 M0 检查器同口径的 ExternalError。"""
+    actual = f"{type(error).__name__} errno={error.errno}"
+    return ExternalError(
+        (
+            Diagnostic(
+                level=DiagnosticLevel.ERROR,
+                category=DiagnosticCategory.EXTERNAL,
+                stage="存储检查",
+                source="平台",
+                objects=(DiagnosticObject(key="storage_root", value=name),),
+                rule="storage.access",
+                actual=actual,
+                expected="挂载身份可核对且存储可访问",
+                consequence="检查失败，阻止本次存储访问",
+                next_step="核对挂载配置与读取权限，恢复后重新检查",
+            ),
+        )
+    )
+
+
+def _run_parallel_items[TItem, TResult](
+    items: Sequence[TItem],
+    worker_fn: Callable[[TItem], TResult],
+    *,
+    active: Callable[[], bool],
+    monitor: _StallMonitor,
+    root_name: str,
+    max_workers: int,
+) -> list[TResult] | None:
+    """对去重后的多项只读检查做有界并发，每槽独立回报操作起始时刻；被放弃时返回 None。
+
+    为什么自建极简守护线程而非 ThreadPoolExecutor：
+    1. 线程名需统一以 storage- 开头以便超时回退和契约测试可追踪收口；
+    2. 超时放弃后无需等待卡在内核 NFS I/O 中的单条线程即可立即返回离线结果。
+    """
+    if not items:
+        return []
+    worker_count = min(max_workers, len(items))
+    if worker_count <= 1:
+        single_results: list[TResult] = []
+        for item in items:
+            if not active():
+                return None
+            monitor.begin(0)
+            single_results.append(worker_fn(item))
+        return single_results
+
+    results: list[TResult | None] = [None] * len(items)
+    cursor_lock = Lock()
+    next_index = 0
+    remaining = worker_count
+    done_event = Event()
+    failed = Event()
+    errors: list[Exception] = []
+
+    def run_worker(slot: int) -> None:
+        nonlocal next_index, remaining
+        try:
+            while active() and not failed.is_set():
+                with cursor_lock:
+                    if next_index >= len(items):
+                        break
+                    idx = next_index
+                    next_index += 1
+                monitor.begin(slot)
+                results[idx] = worker_fn(items[idx])
+        except Exception as error:
+            with cursor_lock:
+                errors.append(error)
+            failed.set()
+        finally:
+            monitor.end(slot)
+            with cursor_lock:
+                remaining -= 1
+                if remaining == 0:
+                    done_event.set()
+
+    # 交出协调槽 0 前先为全部工作槽预置起始时刻，确保并发期间无监控真空期且不误判槽 0 停滞。
+    monitor.end(0)
+    for idx in range(worker_count):
+        slot = idx + 1
+        monitor.begin(slot)
+        Thread(
+            target=copy_context().run,
+            args=(run_worker, slot),
+            daemon=True,
+            name=f"storage-{root_name}-io-{slot}",
+        ).start()
+
+    while not done_event.wait(STORAGE_CHECKPOINT_INTERVAL_S):
+        if not active():
+            return None
+    monitor.begin(0)
+    if not active():
+        return None
+    if errors:
+        raise errors[0]
+    return [cast(TResult, item) for item in results]
 
 
 def scan(
@@ -235,21 +376,78 @@ def _sources(
     checker: StorageAccessChecker,
     name: str,
     active: Callable[[], bool],
-) -> list[SourceCheck]:
-    """只处理本根的数据块；元信息不可读不影响数据路径本身的可用性。"""
+    monitor: _StallMonitor,
+    paths: dict[str, PathObservation],
+) -> tuple[list[SourceCheck], bool]:
+    """只处理本根的数据块，按 direct_path 去重并复用到 paths；返回结果与是否已完成热身探活。
+
+    为什么先单条探活首个需要读取 meta/info.json 的路径再并发：
+    NFS 挂载在服务端故障时可能根目录 stat 仍命中内核属性缓存，直到首次 open/read 才阻塞；
+    先单条验证真实文件读取畅通，可保证异常时最多只有 1 条内核调用进入阻塞，不放大 D 态线程数。
+    """
+    unique_needs_meta: dict[str, bool] = {}
+    for entry in entries:
+        for source in entry.sources:
+            path = Path(source.direct_path)
+            if not path.is_relative_to(root):
+                continue
+            unique_needs_meta[source.direct_path] = (
+                unique_needs_meta.get(source.direct_path, False) or source.format == "lerobot"
+            )
+    if not unique_needs_meta:
+        return [], False
+
+    items = list(unique_needs_meta.items())
+    # 优先挑选首个 lerobot 路径做单条文件读取热身；无 lerobot 时取首项做路径热身。
+    probe_idx = next((idx for idx, (_, needs_meta) in enumerate(items) if needs_meta), 0)
+    probe_item = items[probe_idx]
+    rest_items = [item for idx, item in enumerate(items) if idx != probe_idx]
+
+    def probe_one(item: tuple[str, bool]) -> tuple[str, PathObservation, _MetaTriple]:
+        direct_path, needs_meta = item
+        observed = inspect_path(Path(direct_path), root)
+        exists = observed.exists is True
+        meta = _meta(observed.resolved, root) if exists and needs_meta else (None, None, None)
+        return direct_path, observed, meta
+
+    if not active():
+        return [], False
+    monitor.begin(0)
+    first_result = probe_one(probe_item)
+    if not active():
+        return [], True
+
+    probed_by_path: dict[str, tuple[PathObservation, _MetaTriple]] = {
+        first_result[0]: (first_result[1], first_result[2])
+    }
+    paths[first_result[0]] = first_result[1]
+
+    if rest_items:
+        batch = _run_parallel_items(
+            rest_items,
+            probe_one,
+            active=active,
+            monitor=monitor,
+            root_name=name,
+            max_workers=STORAGE_SCAN_IO_WORKERS,
+        )
+        if batch is None:
+            return [], True
+        for direct_path, observed, meta in batch:
+            probed_by_path[direct_path] = (observed, meta)
+            paths[direct_path] = observed
+
     result: list[SourceCheck] = []
     for entry in entries:
         for ordinal, source in enumerate(entry.sources):
             if not active():
-                return result
-            path = Path(source.direct_path)
-            if not path.is_relative_to(root):
+                return result, True
+            cached = probed_by_path.get(source.direct_path)
+            if cached is None:
                 continue
-            observed = inspect_path(path, root)
+            observed, cached_meta = cached
             exists = observed.exists is True
-            meta = (
-                _meta(path, root) if exists and source.format == "lerobot" else (None, None, None)
-            )
+            meta = cached_meta if exists and source.format == "lerobot" else (None, None, None)
             now = ensure_utc(checker.mounts.clock())
             result.append(
                 SourceCheck(
@@ -266,7 +464,7 @@ def _sources(
                     now if exists and source.format == "lerobot" else None,
                 )
             )
-    return result
+    return result, True
 
 
 def _meta(path: Path, root: Path) -> tuple[str | None, float | None, str | None]:
@@ -398,6 +596,98 @@ def _links(
     return tuple(links), tuple(groups)
 
 
+def _inspect_requested_paths(
+    config: StorageRootConfig,
+    navigation: NavigationScan,
+    nav_root: Path | None,
+    paths: dict[str, PathObservation],
+    *,
+    warmed_up: bool,
+    active: Callable[[], bool],
+    monitor: _StallMonitor,
+    pulse: Callable[[], None],
+) -> bool:
+    """补检尚未命中的根内引用路径与导航层链接目标；被放弃返回 False。"""
+    pending_root_paths: list[str] = []
+    pending_nav_paths: list[str] = []
+    seen_pending: set[str] = set()
+    for value in _requested_paths(navigation):
+        if value in paths or value in seen_pending:
+            continue
+        seen_pending.add(value)
+        target = Path(value)
+        if target.is_relative_to(config.path):
+            pending_root_paths.append(value)
+        elif nav_root is not None and target.is_relative_to(nav_root):
+            pending_nav_paths.append(value)
+
+    if pending_root_paths:
+        rest_root_paths = pending_root_paths
+        if not warmed_up and len(pending_root_paths) > 1:
+            pulse()
+            first_path = pending_root_paths[0]
+            paths[first_path] = inspect_path(Path(first_path), config.path)
+            rest_root_paths = pending_root_paths[1:]
+        if not active():
+            return False
+        inspected = _run_parallel_items(
+            rest_root_paths,
+            lambda value: (value, inspect_path(Path(value), config.path)),
+            active=active,
+            monitor=monitor,
+            root_name=config.name,
+            max_workers=STORAGE_SCAN_IO_WORKERS,
+        )
+        if inspected is None:
+            return False
+        for value, observed in inspected:
+            paths[value] = observed
+
+    if nav_root is not None:
+        for value in pending_nav_paths:
+            if not active():
+                return False
+            pulse()
+            paths[value] = inspect_path(Path(value), nav_root)
+    return active()
+
+
+def _execute_root_scan(
+    config: StorageRootConfig,
+    navigation: NavigationScan,
+    checker: StorageAccessChecker,
+    *,
+    active: Callable[[], bool],
+    monitor: _StallMonitor,
+    pulse: Callable[[], None],
+) -> tuple[list[SourceCheck], dict[str, PathObservation], list[tuple[str, FindingGroup]]] | None:
+    """在单根独立扫描线程内依次执行源块去重扫描、路径补检与目录内容核对。"""
+    entries = tuple(entry for item in navigation.datasets for entry in item.entries)
+    nav_root = Path(navigation.datasets[0].fingerprint.nav_root) if navigation.datasets else None
+    pulse()
+    paths: dict[str, PathObservation] = {}
+    captured, warmed_up = _sources(
+        entries, config.path, checker, config.name, active, monitor, paths
+    )
+    if not active():
+        return None
+    if not _inspect_requested_paths(
+        config,
+        navigation,
+        nav_root,
+        paths,
+        warmed_up=warmed_up,
+        active=active,
+        monitor=monitor,
+        pulse=pulse,
+    ):
+        return None
+    content = _root_content(entries, paths, active, pulse)
+    if not active():
+        return None
+    return captured, paths, content
+
+
 def _root_read(
     config: StorageRootConfig,
     navigation: NavigationScan,
@@ -406,39 +696,86 @@ def _root_read(
 ) -> tuple[
     StorageRootStatus, list[SourceCheck], dict[str, PathObservation], list[tuple[str, FindingGroup]]
 ]:
-    """每次调用持有自己的结果槽，超时的旧线程不能写入后一个根的结果。"""
-    entries = tuple(entry for item in navigation.datasets for entry in item.entries)
-    nav_root = Path(navigation.datasets[0].fingerprint.nav_root) if navigation.datasets else None
+    """先用 M0 核验挂载与根可达性，再在按单次 I/O 停滞计时的独立线程内完成整根去重扫描。"""
+    base_status = checker.check(config.name, checkpoint=checkpoint)
+    if not base_status.online:
+        return base_status, [], {}, []
+
+    completed = Event()
     abandoned = Event()
+    monitor = _StallMonitor()
+    outcome: list[
+        tuple[list[SourceCheck], dict[str, PathObservation], list[tuple[str, FindingGroup]]]
+        | Exception
+    ] = []
 
     def active() -> bool:
         return not abandoned.is_set()
 
-    captured: list[SourceCheck] = []
-    paths: dict[str, PathObservation] = {}
-    content: list[tuple[str, FindingGroup]] = []
+    def pulse() -> None:
+        monitor.begin(0)
 
-    def access(root: Path) -> None:
-        checker.access(root)
-        captured.extend(_sources(entries, config.path, checker, config.name, active))
-        for value in _requested_paths(navigation):
-            if not active():
-                return
-            if value in paths:
-                continue
-            target = Path(value)
-            if target.is_relative_to(root):
-                paths[value] = inspect_path(target, root)
-            elif nav_root is not None and target.is_relative_to(nav_root):
-                paths[value] = inspect_path(target, nav_root)
-        content.extend(_root_content(entries, paths, active))
+    def run() -> None:
+        try:
+            scanned = _execute_root_scan(
+                config, navigation, checker, active=active, monitor=monitor, pulse=pulse
+            )
+            if scanned is not None:
+                outcome.append(scanned)
+        except (ExternalError, DefectError) as error:
+            outcome.append(error)
+        except OSError as error:
+            outcome.append(_root_access_error(config.name, error))
+        except Exception as error:
+            outcome.append(DefectError() if not isinstance(error, DefectError) else error)
+        finally:
+            monitor.end(0)
+            completed.set()
 
+    monitor.begin(0)
+    Thread(
+        target=copy_context().run,
+        args=(run,),
+        daemon=True,
+        name=f"storage-{config.name}",
+    ).start()
+    timeout_s = checker.options.access_timeout_s
     try:
-        status = replace(checker, access=access).check(config.name, checkpoint=checkpoint)
+        while not completed.wait(STORAGE_CHECKPOINT_INTERVAL_S):
+            checkpoint()
+            if monitor.is_stalled(time.monotonic(), timeout_s):
+                abandoned.set()
+                logger.warning(
+                    "存储访问超时，按离线处理 storage_root=%s timeout_s=%s",
+                    config.name,
+                    timeout_s,
+                )
+                return (
+                    StorageRootStatus(
+                        config.name,
+                        config.path,
+                        config.writable,
+                        False,
+                        OfflineReason.TIMEOUT,
+                        ensure_utc(checker.mounts.clock()),
+                    ),
+                    [],
+                    {},
+                    [],
+                )
+        checkpoint()
     finally:
-        # 不能终止内核中已开始的读取；它返回后禁止继续下一条请求。
+        # 无论完成、超时还是取消都关闭后续读取；已进入内核的迟到调用返回后直接丢弃。
         abandoned.set()
-    return (status, captured, paths, content) if status.online else (status, [], {}, [])
+
+    if not outcome:
+        raise DefectError()
+    result = outcome[0]
+    if isinstance(result, Exception):
+        raise result
+    captured, paths, content = result
+    final_status = replace(base_status, checked_at=ensure_utc(checker.mounts.clock()))
+    return final_status, captured, paths, content
 
 
 def _offline(root: StorageRootStatus) -> Finding:
@@ -506,6 +843,7 @@ def _root_content(
     entries: tuple[EntrySnapshot, ...],
     paths: dict[str, PathObservation],
     active: Callable[[], bool],
+    pulse: Callable[[], None],
 ) -> list[tuple[str, FindingGroup]]:
     """只扫规范入口的子目录链接根，格式视图有意筛选的子集不报遗漏。"""
     result: list[tuple[str, FindingGroup]] = []
@@ -517,6 +855,8 @@ def _root_content(
         )
         covered = tuple(Path(link.source_path) for link in entry.links) + excluded
         for value in entry.dataset_roots:
+            if not active():
+                return result
             observed = paths.get(value)
             root = Path(value)
             if (
@@ -532,19 +872,25 @@ def _root_content(
             )
             result.extend(
                 (owner, group)
-                for group in aggregate_findings(_unlinked(entry, root, covered, active))
+                for group in aggregate_findings(_unlinked(entry, root, covered, active, pulse))
             )
     return result
 
 
 def _unlinked(
-    entry: EntrySnapshot, root: Path, covered: tuple[Path, ...], active: Callable[[], bool]
+    entry: EntrySnapshot,
+    root: Path,
+    covered: tuple[Path, ...],
+    active: Callable[[], bool],
+    pulse: Callable[[], None],
 ):
     """只枚举一层并流式聚合，不递归数百万个文件。"""
+    pulse()
     with scan_directory(root) as stream:
         for child in stream:
             if not active():
                 return
+            pulse()
             path = root / child.name
             if not any(path.is_relative_to(link) or link.is_relative_to(path) for link in covered):
                 yield difference(
@@ -719,6 +1065,8 @@ def _follow_sources(
         for dataset in navigation.datasets
         for entry in dataset.entries
     }
+    # 同轮跨根补读按 (root.name, resolved) 去重，避免多视图共享同一跨根软链重复读取 meta/info.json。
+    redirect_meta_cache: dict[tuple[str, Path], _MetaTriple] = {}
     result: list[SourceCheck] = []
     for source in sources:
         record = entries[source.entry_path].sources[source.ordinal]
@@ -749,11 +1097,15 @@ def _follow_sources(
                 )
             )
         elif observed and observed.exists is True and source.status is SourceStatus.UNREGISTERED:
-            status, meta = (
-                read_meta(root, observed.resolved)
-                if record.format == "lerobot"
-                else (root, (None, None, None))
-            )
+            cache_key = (root.name, observed.resolved)
+            if record.format != "lerobot":
+                status, meta = root, (None, None, None)
+            elif cache_key in redirect_meta_cache:
+                status, meta = root, redirect_meta_cache[cache_key]
+            else:
+                status, meta = read_meta(root, observed.resolved)
+                if status.online:
+                    redirect_meta_cache[cache_key] = meta
             roots[roots.index(root)] = status
             result.append(
                 SourceCheck(

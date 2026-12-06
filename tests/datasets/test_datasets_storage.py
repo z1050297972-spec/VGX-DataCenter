@@ -784,3 +784,162 @@ def test_meta_is_indexed(tmp_path: Path, fake_nav: FakeNavigation) -> None:
                 "v3.0",
                 20,
             )
+
+
+def test_duplicate_source_paths_read_meta_once(
+    tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """去重契约：按任务与按格式共享同一 direct_path 时，单轮扫描只打开一次 meta/info.json。"""
+    target_meta = fake_nav.storage_roots[0].path / "libero_v3/libero_10/meta/info.json"
+    original = os.open
+    open_count = 0
+
+    def counting_open(value: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal open_count
+        path = Path(value) if isinstance(value, (str, Path)) else Path("/not-a-path")
+        if path == target_meta:
+            open_count += 1
+        return cast(Any, original(value, *args, **kwargs))
+
+    monkeypatch.setattr(os, "open", counting_open)
+    with dataset_case(tmp_path / "state", fake_nav) as case:
+        enable_storage(case)
+        result = scan(case)
+        libero_sources = [item for item in result.sources if item.entry_path.endswith("/libero_10")]
+        assert len(libero_sources) == 2
+        assert all(
+            item.status is SourceStatus.AVAILABLE
+            and (item.robot_type, item.fps, item.codebase_version) == ("franka", 20, "v3.0")
+            for item in libero_sources
+        )
+        assert open_count == 1
+
+
+def test_multi_source_progress_exceeding_total_timeout_stays_online(
+    tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """停滞超时契约：整根扫描总耗时超过 access_timeout_s，但单次操作均未停滞时，仍判定在线。"""
+    import time
+
+    from rdp.infra.config import StorageConfig
+    from rdp.jobs.datasets import _storage_scan
+
+    root = fake_nav.storage_roots[0].path
+    extra_sources: list[dict[str, Any]] = []
+    for idx in range(8):
+        sub = root / "libero_v3" / f"slow_subset_{idx}"
+        (sub / "meta").mkdir(parents=True)
+        (sub / "meta/info.json").write_text(f'{{"robot_type":"franka","fps":{20 + idx}}}')
+        extra_sources.append(
+            {
+                "source_id": f"slow-{idx}",
+                "original_path": str(sub),
+                "direct_path": str(sub),
+                "format": "lerobot",
+                "version": "3.0",
+                "validation_status": "verified",
+            }
+        )
+    edit_json(
+        fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+        lambda data: data["sources"].extend(extra_sources),
+    )
+
+    monkeypatch.setattr(_storage_scan, "STORAGE_SCAN_IO_WORKERS", 2)
+    original = os.open
+
+    def slow_open(value: Any, *args: Any, **kwargs: Any) -> Any:
+        path = Path(value) if isinstance(value, (str, Path)) else Path("/not-a-path")
+        if path.name == "info.json" and path.is_relative_to(root):
+            time.sleep(0.08)
+        return cast(Any, original(value, *args, **kwargs))
+
+    monkeypatch.setattr(os, "open", slow_open)
+    with dataset_case(tmp_path / "state", fake_nav) as case:
+        enable_storage(case)
+        checker = case.scanning.storage
+        assert checker is not None
+        case.scanning = replace(
+            case.scanning,
+            storage=replace(checker, options=StorageConfig(access_timeout_s=0.3)),
+        )
+        started = time.monotonic()
+        result = scan(case)
+        elapsed = time.monotonic() - started
+        assert elapsed >= 0.3
+        assert result.roots[0].online and result.roots[0].reason is None
+        task_sources = [item for item in result.sources if item.entry_path == "按任务/libero_10"]
+        assert len(task_sources) == 9
+        assert all(
+            item.status is SourceStatus.AVAILABLE and item.fps is not None for item in task_sources
+        )
+
+
+def test_mid_batch_single_op_stall_marks_root_timeout_and_discards_partial(
+    tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """并发停滞契约：首条热身通过后的并发批次中若某条操作停滞，仍按超时判离线并丢弃全部半在线结果。"""
+    from rdp.infra.config import StorageConfig
+
+    root = fake_nav.storage_roots[0].path
+    extra_sources: list[dict[str, Any]] = []
+    for idx in range(4):
+        sub = root / "libero_v3" / f"batch_subset_{idx}"
+        (sub / "meta").mkdir(parents=True)
+        (sub / "meta/info.json").write_text('{"robot_type":"franka","fps":30}')
+        extra_sources.append(
+            {
+                "source_id": f"batch-{idx}",
+                "original_path": str(sub),
+                "direct_path": str(sub),
+                "format": "lerobot",
+                "version": "3.0",
+                "validation_status": "verified",
+            }
+        )
+    edit_json(
+        fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+        lambda data: data["sources"].extend(extra_sources),
+    )
+
+    stall_target = root / "libero_v3/batch_subset_2/meta/info.json"
+    release, entered = Event(), Event()
+    original = os.open
+
+    def stall_mid_batch(value: Any, *args: Any, **kwargs: Any) -> Any:
+        path = Path(value) if isinstance(value, (str, Path)) else Path("/not-a-path")
+        if path == stall_target:
+            entered.set()
+            assert release.wait(5)
+        return cast(Any, original(value, *args, **kwargs))
+
+    monkeypatch.setattr(os, "open", stall_mid_batch)
+    with dataset_case(tmp_path / "state", fake_nav) as case:
+        enable_storage(case)
+        checker = case.scanning.storage
+        assert checker is not None
+        case.scanning = replace(
+            case.scanning,
+            storage=replace(checker, options=StorageConfig(access_timeout_s=0.25)),
+        )
+        try:
+            result = scan(case)
+            assert entered.is_set()
+            assert not result.roots[0].online
+            assert result.roots[0].reason is not None and result.roots[0].reason.value == "timeout"
+            assert all(
+                item.status is SourceStatus.OFFLINE
+                for item in result.sources
+                if item.storage_root_name == "dataset1"
+            )
+            assert all(
+                item.status.value == "offline"
+                for item in result.links
+                if item.storage_root_name == "dataset1"
+            )
+        finally:
+            release.set()
+            for thread in threads():
+                if thread.name.startswith("storage-"):
+                    thread.join(5)
+                    assert not thread.is_alive()
