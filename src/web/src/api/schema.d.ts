@@ -6273,6 +6273,8 @@ export interface components {
             dataset_id: string;
             /** Dataset Name */
             dataset_name: string;
+            /** Dead Subtask Source Ids */
+            dead_subtask_source_ids?: string[] | null;
             /**
              * Default Selected
              * @default true
@@ -6296,6 +6298,16 @@ export interface components {
              * @default []
              */
             missing_links: string[];
+            /** Missing Sources */
+            missing_sources?: string[] | null;
+            /** Repointed Prefixes */
+            repointed_prefixes?: {
+                [key: string]: string;
+            } | null;
+            /** Source Version Updates */
+            source_version_updates?: {
+                [key: string]: string;
+            } | null;
             /** Storage Root Name */
             storage_root_name: string;
             /**

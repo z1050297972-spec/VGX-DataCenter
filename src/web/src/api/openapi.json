@@ -4403,6 +4403,20 @@
             "title": "Dataset Name",
             "type": "string"
           },
+          "dead_subtask_source_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dead Subtask Source Ids"
+          },
           "default_selected": {
             "default": true,
             "title": "Default Selected",
@@ -4447,6 +4461,48 @@
             },
             "title": "Missing Links",
             "type": "array"
+          },
+          "missing_sources": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing Sources"
+          },
+          "repointed_prefixes": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repointed Prefixes"
+          },
+          "source_version_updates": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Version Updates"
           },
           "storage_root_name": {
             "maxLength": 64,

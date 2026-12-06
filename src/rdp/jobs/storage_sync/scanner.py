@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from threading import Event, Lock, Thread
-from typing import Literal
+from typing import Literal, cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -41,7 +41,7 @@ from rdp.jobs._lerobot_inspect import LeRobotShallowInfo, inspect_lerobot_shallo
 from rdp.jobs.datasets.models import SourceRow
 from rdp.jobs.datasets.reading import discover_entries, read_entry
 from rdp.jobs.datasets.rescan import RescanDependencies
-from rdp.jobs.datasets.types import EntrySnapshot, View
+from rdp.jobs.datasets.types import EntrySnapshot, JsonObject, JsonValue, View
 from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.policy import REMOVED_DIRNAME
 from rdp.jobs.storage_sync.models import (
@@ -174,6 +174,10 @@ class _ExistingUpdateAccumulator:
     added_subsets: list[ContainerSplitOption] = field(default_factory=list)
     missing_links: list[str] = field(default_factory=list)
     surviving_links: list[str] = field(default_factory=list)
+    missing_sources: list[str] = field(default_factory=list)
+    dead_subtask_source_ids: list[str] = field(default_factory=list)
+    source_version_updates: dict[str, str] = field(default_factory=dict)
+    repointed_prefixes: dict[str, str] = field(default_factory=dict)
     meta_changes: list[str] = field(default_factory=list)
     detected_format: DetectedFormatInfo | None = None
 
@@ -1046,7 +1050,7 @@ def _inspect_single_existing_dataset(
             acc.surviving_links.append(target)
         acc.surviving_links.extend(unverified_targets)
 
-    # 对存活的在线链接检测容器内新增子集与 LeRobot 元信息变更。
+    # 对存活的在线链接检测容器内新增子集。
     if present_targets:
         _check_existing_subsets_and_meta(
             dataset,
@@ -1057,6 +1061,16 @@ def _inspect_single_existing_dataset(
             retry_delays=retry_delays,
             checkpoint=checkpoint,
         )
+
+    # 统一核对在线扫描根上的细粒度数据块存活、精确路径版本变更、残留失效子任务引用及未传播的改名前缀。
+    _check_existing_sources_meta(
+        dataset,
+        online_root_names=set(online_roots),
+        missing_link_targets={normalize_storage_path(t) for t, _ in missing_targets},
+        db_ctx=db_ctx,
+        updates_by_id=updates_by_id,
+        checkpoint=checkpoint,
+    )
 
 
 def _check_existing_subsets_and_meta(
@@ -1116,74 +1130,306 @@ def _check_existing_subsets_and_meta(
                 for leaf in new_subs:
                     acc.added_subsets.append(_leaf_to_split_option(leaf))
 
-    _check_existing_sources_meta(
+
+def _collect_pending_online_sources(
+    dataset: _ExistingDataset,
+    *,
+    online_root_names: set[str],
+    missing_link_targets: set[str],
+    migrated_prefixes: tuple[str, ...],
+    db_ctx: _DbScanContext,
+) -> list[tuple[str, str | None, str | None, DynamicStorageRoot]]:
+    """收集位于在线扫描根且未被缺失链接或待执行迁移覆盖的去重数据块列表。"""
+    pending: list[tuple[str, str | None, str | None, DynamicStorageRoot]] = []
+    seen_direct: set[str] = set()
+    for source in dataset.canonical.sources:
+        norm_direct = normalize_storage_path(source.direct_path)
+        if not norm_direct or norm_direct in seen_direct:
+            continue
+        if any(_is_path_under(norm_direct, m) for m in missing_link_targets):
+            continue
+        if any(_is_path_under(norm_direct, mp) for mp in migrated_prefixes):
+            continue
+        matched_root = db_ctx.all_roots.match_path(norm_direct)
+        if matched_root is None or matched_root.name not in online_root_names:
+            continue
+        seen_direct.add(norm_direct)
+        pending.append((norm_direct, source.format, source.version, matched_root))
+    return pending
+
+
+def _probe_single_existing_source(
+    item: tuple[str, str | None, str | None, DynamicStorageRoot],
+) -> tuple[str, str | None, DynamicStorageRoot, LeRobotShallowInfo | None, bool]:
+    """探测单条既有数据块在盘状态与 LeRobot 元信息；返回末尾布尔值表示确认缺失。"""
+    norm_direct, fmt, recorded_ver, matched_root = item
+    src_path = Path(norm_direct)
+    exists, perm_err = _path_exists_readonly(src_path)
+    if perm_err is not None:
+        return norm_direct, recorded_ver, matched_root, None, False
+    if not exists:
+        return norm_direct, recorded_ver, matched_root, None, True
+    if src_path.is_symlink() or not src_path.is_dir():
+        return norm_direct, recorded_ver, matched_root, None, False
+    if fmt != "lerobot" and not (src_path / "meta" / "info.json").is_file():
+        return norm_direct, recorded_ver, matched_root, None, False
+    shallow = inspect_lerobot_shallow(src_path)
+    if shallow.permission_error is not None or not shallow.is_complete:
+        return norm_direct, recorded_ver, matched_root, None, False
+    return norm_direct, recorded_ver, matched_root, shallow, False
+
+
+def _check_existing_sources_meta(
+    dataset: _ExistingDataset,
+    *,
+    online_root_names: set[str],
+    missing_link_targets: set[str],
+    db_ctx: _DbScanContext,
+    updates_by_id: dict[str, _ExistingUpdateAccumulator],
+    checkpoint: Callable[[], None],
+) -> None:
+    """并发核对既有数据集在线 sources[] 的缺失/版本变更，并检测残留失效子任务与未传播的改名引用。"""
+    if not online_root_names:
+        return
+    migrated_prefixes = tuple(
+        normalize_storage_path(mig.old_path)
+        for mig in db_ctx.pending_migrations
+        if mig.storage_root_name in online_root_names
+    )
+    pending_sources = _collect_pending_online_sources(
         dataset,
-        present_root_names={r.name for _, r in present_targets},
+        online_root_names=online_root_names,
+        missing_link_targets=missing_link_targets,
+        migrated_prefixes=migrated_prefixes,
+        db_ctx=db_ctx,
+    )
+    missing_direct_set: set[str] = set()
+    if pending_sources:
+        probed = _parallel_map(
+            _probe_single_existing_source,
+            pending_sources,
+            max_workers=_SCAN_IO_WORKERS,
+            checkpoint=checkpoint,
+        )
+        for norm_direct, recorded_ver, matched_root, shallow, is_missing in probed:
+            if is_missing:
+                missing_direct_set.add(norm_direct)
+                acc = _get_update_acc(updates_by_id, dataset, matched_root.name)
+                acc.add_kind("partial_missing")
+                acc.missing_sources.append(norm_direct)
+                continue
+            if shallow is None:
+                continue
+            changes = _compare_source_meta(
+                dataset.canonical_entry_path,
+                norm_direct,
+                recorded_ver,
+                shallow,
+                db_ctx.indexed_source_meta,
+            )
+            if changes:
+                acc = _get_update_acc(updates_by_id, dataset, matched_root.name)
+                acc.add_kind("meta_changed")
+                acc.meta_changes.extend(changes)
+                if (
+                    shallow.normalized_version is not None
+                    and recorded_ver is not None
+                    and recorded_ver.lstrip("vV") != shallow.normalized_version
+                ):
+                    acc.source_version_updates[norm_direct] = shallow.normalized_version
+                if acc.detected_format is None:
+                    acc.detected_format = _lerobot_format_info(shallow)
+
+    _check_existing_subtask_and_repoint_hygiene(
+        dataset,
+        online_root_names=online_root_names,
+        missing_link_targets=missing_link_targets,
+        missing_direct_set=missing_direct_set,
+        migrated_prefixes=migrated_prefixes,
         db_ctx=db_ctx,
         updates_by_id=updates_by_id,
         checkpoint=checkpoint,
     )
 
 
-def _check_existing_sources_meta(
+def _check_existing_subtask_and_repoint_hygiene(
     dataset: _ExistingDataset,
     *,
-    present_root_names: set[str],
+    online_root_names: set[str],
+    missing_link_targets: set[str],
+    missing_direct_set: set[str],
+    migrated_prefixes: tuple[str, ...],
     db_ctx: _DbScanContext,
     updates_by_id: dict[str, _ExistingUpdateAccumulator],
     checkpoint: Callable[[], None],
 ) -> None:
-    """并发去重比对既有数据集 sources[] 的 LeRobot 元信息是否相对索引基线发生变化。"""
-    pending_sources: list[tuple[str, str | None, str | None, DynamicStorageRoot]] = []
-    seen_direct: set[str] = set()
-    for source in dataset.canonical.sources:
-        norm_direct = normalize_storage_path(source.direct_path)
-        if not norm_direct or norm_direct in seen_direct:
-            continue
-        matched_root = db_ctx.all_roots.match_path(norm_direct)
-        if matched_root is None or matched_root.name not in present_root_names:
-            continue
-        seen_direct.add(norm_direct)
-        pending_sources.append((norm_direct, source.format, source.version, matched_root))
-    if not pending_sources:
-        return
+    """检测子任务中指向在线根已删目录的孤立 source_id，以及改名后未同步到信息/子任务正文的旧路径。"""
+    docs = {doc.name: doc.payload for doc in dataset.canonical.documents if doc.payload is not None}
+    surviving_ids = {
+        src.source_id
+        for src in dataset.canonical.sources
+        if normalize_storage_path(src.direct_path) not in missing_direct_set
+        and not any(
+            _is_path_under(normalize_storage_path(src.direct_path), m) for m in missing_link_targets
+        )
+    }
+    exists_cache: dict[str, tuple[bool, str | None]] = {}
 
-    def _probe_existing_source(
-        item: tuple[str, str | None, str | None, DynamicStorageRoot],
-    ) -> tuple[str, str | None, DynamicStorageRoot, LeRobotShallowInfo | None]:
-        norm_direct, fmt, recorded_ver, matched_root = item
-        src_path = Path(norm_direct)
-        if src_path.is_symlink() or not src_path.exists() or not src_path.is_dir():
-            return norm_direct, recorded_ver, matched_root, None
-        if fmt != "lerobot" and not (src_path / "meta" / "info.json").is_file():
-            return norm_direct, recorded_ver, matched_root, None
-        shallow = inspect_lerobot_shallow(src_path)
-        if shallow.permission_error is not None or not shallow.is_complete:
-            return norm_direct, recorded_ver, matched_root, None
-        return norm_direct, recorded_ver, matched_root, shallow
+    def _cached_exists(norm_path: str) -> tuple[bool, str | None]:
+        cached = exists_cache.get(norm_path)
+        if cached is None:
+            cached = _path_exists_readonly(Path(norm_path))
+            exists_cache[norm_path] = cached
+        return cached
 
-    probed = _parallel_map(
-        _probe_existing_source,
-        pending_sources,
-        max_workers=_SCAN_IO_WORKERS,
+    _scan_orphan_subtask_refs(
+        dataset,
+        subtasks_doc=docs.get("子任务.json"),
+        surviving_ids=surviving_ids,
+        online_root_names=online_root_names,
+        migrated_prefixes=migrated_prefixes,
+        db_ctx=db_ctx,
+        cached_exists=_cached_exists,
+        updates_by_id=updates_by_id,
         checkpoint=checkpoint,
     )
-    for norm_direct, recorded_ver, matched_root, shallow in probed:
-        if shallow is None:
+    _scan_unpropagated_repoints(
+        dataset,
+        manifest_doc=docs.get("原始路径.json"),
+        info_doc=docs.get("数据集信息.json"),
+        subtasks_doc=docs.get("子任务.json"),
+        online_root_names=online_root_names,
+        db_ctx=db_ctx,
+        cached_exists=_cached_exists,
+        updates_by_id=updates_by_id,
+    )
+
+
+def _scan_orphan_subtask_refs(  # noqa: PLR0913 - 内部辅助显式传递只读缓存与取消回调，避免闭包隐式状态
+    dataset: _ExistingDataset,
+    *,
+    subtasks_doc: JsonObject | None,
+    surviving_ids: set[str],
+    online_root_names: set[str],
+    migrated_prefixes: tuple[str, ...],
+    db_ctx: _DbScanContext,
+    cached_exists: Callable[[str], tuple[bool, str | None]],
+    updates_by_id: dict[str, _ExistingUpdateAccumulator],
+    checkpoint: Callable[[], None],
+) -> None:
+    """扫描子任务引用中不在存活清单且磁盘目录确认已删的孤立 source_id。"""
+    if subtasks_doc is None:
+        return
+    raw_tasks = subtasks_doc.get("tasks")
+    if not isinstance(raw_tasks, list):
+        return
+    for idx, task in enumerate(raw_tasks):
+        if idx % _SCANDIR_CHECKPOINT_STEP == 0:
+            checkpoint()
+        if not isinstance(task, dict):
             continue
-        changes = _compare_source_meta(
-            dataset.canonical_entry_path,
-            norm_direct,
-            recorded_ver,
-            shallow,
-            db_ctx.indexed_source_meta,
-        )
-        if changes:
-            acc = _get_update_acc(updates_by_id, dataset, matched_root.name)
+        typed_task = cast(JsonObject, task)
+        raw_refs = typed_task.get("sources")
+        if not isinstance(raw_refs, list):
+            continue
+        for ref in raw_refs:
+            if not isinstance(ref, dict):
+                continue
+            typed_ref = cast(JsonObject, ref)
+            src_id = typed_ref.get("source_id")
+            ref_root = typed_ref.get("root")
+            if (
+                not isinstance(src_id, str)
+                or src_id in surviving_ids
+                or not isinstance(ref_root, str)
+            ):
+                continue
+            norm_root = normalize_storage_path(ref_root)
+            if not norm_root or any(_is_path_under(norm_root, mp) for mp in migrated_prefixes):
+                continue
+            matched_root = db_ctx.all_roots.match_path(norm_root)
+            if matched_root is None or matched_root.name not in online_root_names:
+                continue
+            exists, perm_err = cached_exists(norm_root)
+            if not exists and perm_err is None:
+                acc = _get_update_acc(updates_by_id, dataset, matched_root.name)
+                acc.add_kind("partial_missing")
+                acc.dead_subtask_source_ids.append(src_id)
+
+
+def _scan_unpropagated_repoints(
+    dataset: _ExistingDataset,
+    *,
+    manifest_doc: JsonObject | None,
+    info_doc: JsonObject | None,
+    subtasks_doc: JsonObject | None,
+    online_root_names: set[str],
+    db_ctx: _DbScanContext,
+    cached_exists: Callable[[str], tuple[bool, str | None]],
+    updates_by_id: dict[str, _ExistingUpdateAccumulator],
+) -> None:
+    """检测已改名/改指向但数据集信息或子任务仍残留旧 original_path 的前缀对。"""
+    if manifest_doc is None:
+        return
+    raw_sources = manifest_doc.get("sources")
+    if not isinstance(raw_sources, list):
+        return
+    seen_pairs: set[tuple[str, str]] = set()
+    for raw_src in raw_sources:
+        if not isinstance(raw_src, dict):
+            continue
+        typed_src = cast(JsonObject, raw_src)
+        orig = typed_src.get("original_path")
+        direct = typed_src.get("direct_path")
+        if not isinstance(orig, str) or not isinstance(direct, str):
+            continue
+        norm_orig = normalize_storage_path(orig)
+        norm_direct = normalize_storage_path(direct)
+        if not norm_orig or not norm_direct or norm_orig == norm_direct:
+            continue
+        if (norm_orig, norm_direct) in seen_pairs:
+            continue
+        seen_pairs.add((norm_orig, norm_direct))
+        orig_root = db_ctx.all_roots.match_path(norm_orig)
+        direct_root = db_ctx.all_roots.match_path(norm_direct)
+        if (
+            orig_root is None
+            or direct_root is None
+            or orig_root.name not in online_root_names
+            or direct_root.name not in online_root_names
+        ):
+            continue
+        orig_exists, orig_perm = cached_exists(norm_orig)
+        direct_exists, _ = cached_exists(norm_direct)
+        if orig_exists or orig_perm is not None or not direct_exists:
+            continue
+        if _json_contains_prefix(info_doc, norm_orig) or _json_contains_prefix(
+            subtasks_doc, norm_orig
+        ):
+            acc = _get_update_acc(updates_by_id, dataset, direct_root.name)
             acc.add_kind("meta_changed")
-            acc.meta_changes.extend(changes)
-            if acc.detected_format is None:
-                acc.detected_format = _lerobot_format_info(shallow)
+            acc.repointed_prefixes[norm_orig] = norm_direct
+            acc.meta_changes.append(
+                f"补齐改名引用：{PurePosixPath(norm_orig).name} -> {PurePosixPath(norm_direct).name}"
+            )
+
+
+def _json_contains_prefix(value: JsonValue, prefix: str) -> bool:
+    """递归检查 JSON 结构（跳过 original_path）是否仍含指向旧目录前缀的字符串。"""
+    if isinstance(value, dict):
+        return any(
+            _json_contains_prefix(v, prefix) for k, v in value.items() if k != "original_path"
+        )
+    if isinstance(value, list):
+        return any(_json_contains_prefix(item, prefix) for item in value)
+    if isinstance(value, str):
+        idx = value.find(prefix)
+        while idx >= 0:
+            end = idx + len(prefix)
+            if end == len(value) or value[end] in "/ \t\r\n`\"')]>，。；：）」":
+                return True
+            idx = value.find(prefix, idx + 1)
+    return False
 
 
 def _compare_source_meta(
@@ -2818,12 +3064,18 @@ def _finalize_existing_updates(
         }
         missing = tuple(dict.fromkeys(acc.missing_links))
         surviving = tuple(dict.fromkeys(acc.surviving_links))
+        missing_srcs = tuple(dict.fromkeys(acc.missing_sources))
+        dead_subtask_ids = tuple(dict.fromkeys(acc.dead_subtask_source_ids))
         meta = tuple(dict.fromkeys(acc.meta_changes))
         parts: list[str] = []
         if dedup_subs:
             parts.append(f"新增 {len(dedup_subs)} 个子集")
         if missing:
             parts.append(f"部分链接丢失（{len(missing)} 条缺失 / {len(surviving)} 条存活）")
+        if missing_srcs:
+            parts.append(f"剔除 {len(missing_srcs)} 条已删除数据块")
+        if dead_subtask_ids:
+            parts.append(f"清理 {len(dead_subtask_ids)} 个失效子任务引用")
         if meta:
             parts.append("元信息变化：" + "；".join(meta[:3]))
         result.append(
@@ -2837,6 +3089,10 @@ def _finalize_existing_updates(
                 added_subsets=tuple(sorted(dedup_subs.values(), key=lambda item: item.rel_path)),
                 missing_links=missing,
                 surviving_links=surviving,
+                missing_sources=missing_srcs or None,
+                dead_subtask_source_ids=dead_subtask_ids or None,
+                source_version_updates=dict(acc.source_version_updates) or None,
+                repointed_prefixes=dict(acc.repointed_prefixes) or None,
                 meta_changes=meta,
                 detected_format=acc.detected_format,
                 default_selected=True,

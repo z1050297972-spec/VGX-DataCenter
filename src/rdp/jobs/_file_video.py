@@ -268,6 +268,7 @@ class VideoStream:
         self._release_lock = Lock()
         self._released = False
         self._closed = False
+        self._close_done = Event()
         self._timed_out = False
         self._emitted_bytes = False
         self._eof = False
@@ -416,12 +417,15 @@ class VideoStream:
             self._release_once()
 
     def close(self) -> None:
-        """幂等杀进程组、回收管道读线程并归还转码槽；内核 D 状态阻塞时移交守护线程延迟归还。"""
+        """幂等杀进程组、回收管道读线程并归还转码槽；并发调用等待首个回收动作落定后再返回。"""
+        attempt: _ProcessAttempt | None = None
         with self._guard:
-            if self._closed:
-                return
-            self._closed = True
-            attempt = self._attempt
+            if not self._closed:
+                self._closed = True
+                attempt = self._attempt
+        if attempt is None:
+            self._close_done.wait(timeout=_REAP_TIMEOUT_S + 0.5)
+            return
         self._timer.cancel()
         self._discard_fallback()
         reaped = False
@@ -436,6 +440,7 @@ class VideoStream:
         finally:
             if reaped:
                 self._release_once()
+            self._close_done.set()
 
 
 def probe(descriptor: int, timeout_s: float) -> VideoInfo:

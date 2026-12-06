@@ -172,6 +172,10 @@ class ExistingUpdateCandidate(_SyncModel):
     added_subsets: tuple[ContainerSplitOption, ...] = ()
     missing_links: tuple[str, ...] = ()
     surviving_links: tuple[str, ...] = ()
+    missing_sources: tuple[str, ...] | None = None
+    dead_subtask_source_ids: tuple[str, ...] | None = None
+    source_version_updates: dict[str, str] | None = None
+    repointed_prefixes: dict[str, str] | None = None
     meta_changes: tuple[str, ...] = ()
     detected_format: DetectedFormatInfo | None = None
     default_selected: bool = True

@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -53,7 +54,8 @@ from rdp.jobs.navwrite.pipeline import NavWriteDependencies, run_write_plan
 from rdp.jobs.navwrite.policy import DATASET_ID_PREFIX, DATASET_NUMBER_MIN_DIGITS, REMOVED_DIRNAME
 from rdp.jobs.navwrite.preview_state import capture_preview_state
 from rdp.jobs.navwrite.provenance import dump_provenance, new_provenance
-from rdp.jobs.navwrite.replica import generate_format_entry
+from rdp.jobs.navwrite.replica import filter_subtasks, generate_format_entry
+from rdp.jobs.navwrite.repoint import Replacements
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.records import find_job
 from rdp.jobs.storage_sync.models import (
@@ -79,6 +81,17 @@ from rdp.storage_access.exclusion import mark_path_migration_applied
 _RULE = "STORAGE_SYNC_APPLY"
 # 与 dataset_entries 表 CHECK 约束对齐：仅这三种已登记格式允许在 按格式/ 下建立衍生入口。
 _SUPPORTED_FORMAT_VIEW_KEYS: frozenset[str] = frozenset({"lerobot", "mcap", "archives"})
+
+
+@dataclass(frozen=True)
+class _ReplicaCommitOptions:
+    """规范副本与按格式副本联动提交参数包，收敛软链增量与伴随文档重写结果。"""
+
+    removed_link_names: set[str] | None = None
+    added_links: list[tuple[str, str]] | None = None
+    repointed_links: dict[str, str] | None = None
+    prefix_migration: tuple[str, str] | None = None
+    companion_docs: tuple[bytes | None, bytes | None] = (None, None)
 
 
 @dataclass
@@ -653,45 +666,60 @@ class _BatchPlanBuilder:
         sources = cast(list[JsonObject], manifest["sources"])
         roots = cast(list[str], manifest["dataset_roots"])
         observed_map = dict(canonical.observed_links)
+        initial_source_ids = {
+            str(src.get("source_id")) for src in sources if isinstance(src.get("source_id"), str)
+        }
 
         removed_link_names: set[str] = set()
         added_links: list[tuple[str, str]] = []
+        removed_path_prefixes: set[str] = set()
 
-        # 1. 移除确认丢失的部分链接及对应失效数据块。
-        if "partial_missing" in candidate.update_kinds and candidate.missing_links:
-            missing_set = {normalize_storage_path(p) for p in candidate.missing_links}
-            kept_links: list[JsonObject] = []
-            for item in links:
-                target = normalize_storage_path(str(item.get("source_path", "")))
-                name = str(item.get("name", ""))
-                if target in missing_set:
-                    removed_link_names.add(name)
-                    if name in observed_map:
-                        self.remove_symlink(
-                            str(canonical.location.path / name),
-                            observed_map[name],
-                        )
-                else:
-                    kept_links.append(item)
-            links[:] = kept_links
-            surviving_targets = [str(item["source_path"]) for item in links]
-            sources[:] = [
-                src
-                for src in sources
-                if not any(
-                    _is_under(normalize_storage_path(str(src.get("direct_path", ""))), m)
-                    for m in missing_set
-                )
-                or any(
-                    _is_under(normalize_storage_path(str(src.get("direct_path", ""))), s)
-                    for s in surviving_targets
-                )
-            ]
-            roots[:] = [
-                r
-                for r in roots
-                if not any(_is_under(normalize_storage_path(r), m) for m in missing_set)
-            ]
+        # 1. 移除确认丢失的部分链接、单独已删除数据块及对应失效子任务引用。
+        if "partial_missing" in candidate.update_kinds:
+            if candidate.missing_links:
+                missing_set = {normalize_storage_path(p) for p in candidate.missing_links}
+                removed_path_prefixes.update(missing_set)
+                kept_links: list[JsonObject] = []
+                for item in links:
+                    target = normalize_storage_path(str(item.get("source_path", "")))
+                    name = str(item.get("name", ""))
+                    if target in missing_set:
+                        removed_link_names.add(name)
+                        if name in observed_map:
+                            self.remove_symlink(
+                                str(canonical.location.path / name),
+                                observed_map[name],
+                            )
+                    else:
+                        kept_links.append(item)
+                links[:] = kept_links
+                surviving_targets = [str(item["source_path"]) for item in links]
+                sources[:] = [
+                    src
+                    for src in sources
+                    if not any(
+                        _is_under(normalize_storage_path(str(src.get("direct_path", ""))), m)
+                        for m in missing_set
+                    )
+                    or any(
+                        _is_under(normalize_storage_path(str(src.get("direct_path", ""))), s)
+                        for s in surviving_targets
+                    )
+                ]
+                roots[:] = [
+                    r
+                    for r in roots
+                    if not any(_is_under(normalize_storage_path(r), m) for m in missing_set)
+                ]
+            if candidate.missing_sources:
+                missing_src_set = {normalize_storage_path(p) for p in candidate.missing_sources}
+                removed_path_prefixes.update(missing_src_set)
+                sources[:] = [
+                    src
+                    for src in sources
+                    if normalize_storage_path(str(src.get("direct_path", "")))
+                    not in missing_src_set
+                ]
 
         # 2. 追加新发现的同构子集（仅当未被现有链接覆盖时新建软链接，避免重复覆盖）。
         if "new_subsets" in candidate.update_kinds and candidate.added_subsets:
@@ -737,16 +765,34 @@ class _BatchPlanBuilder:
                     roots.append(sub.abs_path)
 
         # 3. 刷新观测到的格式/版本客观事实（保留 source_id 与 original_path，绝不跨格式误改其他数据块）。
-        if "meta_changed" in candidate.update_kinds and candidate.detected_format is not None:
+        if "meta_changed" in candidate.update_kinds and (
+            candidate.detected_format is not None or candidate.source_version_updates
+        ):
             _refresh_meta_changed_sources(sources, candidate)
+
+        surviving_source_ids = {
+            str(src.get("source_id")) for src in sources if isinstance(src.get("source_id"), str)
+        }
+        drop_subtask_ids = (initial_source_ids - surviving_source_ids) | set(
+            candidate.dead_subtask_source_ids or ()
+        )
+        companion_docs = _sync_canonical_companion_docs(
+            canonical,
+            drop_subtask_ids=frozenset(drop_subtask_ids),
+            removed_path_prefixes=frozenset(removed_path_prefixes),
+            prefix_replacements=tuple((candidate.repointed_prefixes or {}).items()),
+        )
 
         self._commit_canonical_manifest_and_replicas(
             canonical,
             raw_canonical,
             manifest,
             format_pairs,
-            removed_link_names=removed_link_names,
-            added_links=added_links,
+            _ReplicaCommitOptions(
+                removed_link_names=removed_link_names,
+                added_links=added_links,
+                companion_docs=companion_docs,
+            ),
         )
 
     def apply_rename(self, candidate: RenameCandidate, selection: ApplyItemSelection) -> None:
@@ -818,8 +864,12 @@ class _BatchPlanBuilder:
                 }
             )
 
+        initial_source_ids = {
+            str(src.get("source_id")) for src in sources if isinstance(src.get("source_id"), str)
+        }
+        rebuilt_sources = _rebuild_renamed_sources(sources, old_set, candidate)
         manifest["links"] = cast(JsonValue, kept_links)
-        manifest["sources"] = cast(JsonValue, _rebuild_renamed_sources(sources, old_set, candidate))
+        manifest["sources"] = cast(JsonValue, rebuilt_sources)
         new_roots = [
             r
             for r in roots
@@ -829,14 +879,30 @@ class _BatchPlanBuilder:
             new_roots.append(candidate.new_abs_path)
         manifest["dataset_roots"] = cast(JsonValue, new_roots)
 
+        surviving_source_ids = {
+            str(src.get("source_id"))
+            for src in rebuilt_sources
+            if isinstance(src.get("source_id"), str)
+        }
+        rename_pairs = tuple((old_p, candidate.new_abs_path) for old_p in sorted(old_set))
+        companion_docs = _sync_canonical_companion_docs(
+            canonical,
+            drop_subtask_ids=frozenset(initial_source_ids - surviving_source_ids),
+            removed_path_prefixes=frozenset(),
+            prefix_replacements=rename_pairs,
+        )
+
         # 同步改写按格式入口对应软链接，并从更新后的规范副本重生成三份 JSON。
         self._commit_canonical_manifest_and_replicas(
             canonical,
             raw_canonical,
             manifest,
             format_pairs,
-            removed_link_names=removed_extra_names,
-            repointed_links={repointed_name: candidate.new_abs_path},
+            _ReplicaCommitOptions(
+                removed_link_names=removed_extra_names,
+                repointed_links={repointed_name: candidate.new_abs_path},
+                companion_docs=companion_docs,
+            ),
         )
 
     def apply_path_migration(
@@ -879,12 +945,22 @@ class _BatchPlanBuilder:
             [_replace_prefix(r, old_prefix, new_prefix) or r for r in roots],
         )
 
+        companion_docs = _sync_canonical_companion_docs(
+            canonical,
+            drop_subtask_ids=frozenset(),
+            removed_path_prefixes=frozenset(),
+            prefix_replacements=((old_prefix, new_prefix),),
+        )
+
         self._commit_canonical_manifest_and_replicas(
             canonical,
             raw_canonical,
             manifest,
             format_pairs,
-            prefix_migration=(old_prefix, new_prefix),
+            _ReplicaCommitOptions(
+                prefix_migration=(old_prefix, new_prefix),
+                companion_docs=companion_docs,
+            ),
         )
 
     def emit_split_rename_creation(
@@ -958,13 +1034,10 @@ class _BatchPlanBuilder:
         raw_canonical: dict[str, bytes],
         manifest: JsonObject,
         format_pairs: tuple[tuple[EntrySnapshot, dict[str, bytes]], ...],
-        *,
-        removed_link_names: set[str] | None = None,
-        added_links: list[tuple[str, str]] | None = None,
-        repointed_links: dict[str, str] | None = None,
-        prefix_migration: tuple[str, str] | None = None,
+        options: _ReplicaCommitOptions | None = None,
     ) -> None:
-        """写回规范副本原始路径.json，并从最新规范副本重生成全部按格式副本（保留实时人工信息）。"""
+        """写回规范副本原始路径.json（及联动更新的信息/子任务），并从最新规范副本重生成全部按格式副本。"""
+        opts = options if options is not None else _ReplicaCommitOptions()
         manifest_bytes = dump_navigation_json(
             regenerate_derived_fields(manifest, canonical.location)
         )
@@ -973,15 +1046,35 @@ class _BatchPlanBuilder:
             raw_canonical.get(REQUIRED_DOCUMENTS[0]),
             manifest_bytes,
         )
-        # 锁内原样复用最新 数据集信息.json 与 子任务.json 字节，绝不覆盖人工标注或大小统计。
-        live_info_bytes = raw_canonical[REQUIRED_DOCUMENTS[1]]
-        live_subtasks_bytes = raw_canonical[REQUIRED_DOCUMENTS[2]]
+        updated_info_bytes, updated_subtasks_bytes = opts.companion_docs
+        live_info_bytes = (
+            updated_info_bytes
+            if updated_info_bytes is not None
+            else raw_canonical[REQUIRED_DOCUMENTS[1]]
+        )
+        live_subtasks_bytes = (
+            updated_subtasks_bytes
+            if updated_subtasks_bytes is not None
+            else raw_canonical[REQUIRED_DOCUMENTS[2]]
+        )
+        if live_info_bytes != raw_canonical.get(REQUIRED_DOCUMENTS[1]):
+            self.write_file(
+                str(canonical.location.path / REQUIRED_DOCUMENTS[1]),
+                raw_canonical.get(REQUIRED_DOCUMENTS[1]),
+                live_info_bytes,
+            )
+        if live_subtasks_bytes != raw_canonical.get(REQUIRED_DOCUMENTS[2]):
+            self.write_file(
+                str(canonical.location.path / REQUIRED_DOCUMENTS[2]),
+                raw_canonical.get(REQUIRED_DOCUMENTS[2]),
+                live_subtasks_bytes,
+            )
         next_obs = _mutate_observed_links(
             canonical.observed_links,
-            removed_link_names=removed_link_names,
-            added_links=added_links,
-            repointed_links=repointed_links,
-            prefix_migration=prefix_migration,
+            removed_link_names=opts.removed_link_names,
+            added_links=opts.added_links,
+            repointed_links=opts.repointed_links,
+            prefix_migration=opts.prefix_migration,
         )
         updated_canonical = replace(
             create_plan.with_documents(
@@ -989,7 +1082,12 @@ class _BatchPlanBuilder:
             ),
             observed_links=next_obs,
         )
-        next_raw_canonical = {**raw_canonical, REQUIRED_DOCUMENTS[0]: manifest_bytes}
+        next_raw_canonical = {
+            **raw_canonical,
+            REQUIRED_DOCUMENTS[0]: manifest_bytes,
+            REQUIRED_DOCUMENTS[1]: live_info_bytes,
+            REQUIRED_DOCUMENTS[2]: live_subtasks_bytes,
+        }
 
         next_format_pairs: list[tuple[EntrySnapshot, dict[str, bytes]]] = []
         for fmt_snap, fmt_raw in format_pairs:
@@ -997,17 +1095,17 @@ class _BatchPlanBuilder:
             self._apply_format_replica_link_updates(
                 fmt_snap,
                 fmt_manifest,
-                removed_link_names=removed_link_names,
-                added_links=added_links,
-                repointed_links=repointed_links,
-                prefix_migration=prefix_migration,
+                removed_link_names=opts.removed_link_names,
+                added_links=opts.added_links,
+                repointed_links=opts.repointed_links,
+                prefix_migration=opts.prefix_migration,
             )
             fmt_next_obs = _mutate_observed_links(
                 fmt_snap.observed_links,
-                removed_link_names=removed_link_names,
-                added_links=added_links,
-                repointed_links=repointed_links,
-                prefix_migration=prefix_migration,
+                removed_link_names=opts.removed_link_names,
+                added_links=opts.added_links,
+                repointed_links=opts.repointed_links,
+                prefix_migration=opts.prefix_migration,
             )
             updated_fmt = replace(
                 create_plan.with_documents(
@@ -1363,10 +1461,91 @@ def _execute_ordered_selections(
         builder.apply_new_dataset(new_cand, selection)
 
 
+def _sync_canonical_companion_docs(
+    canonical: EntrySnapshot,
+    *,
+    drop_subtask_ids: frozenset[str],
+    removed_path_prefixes: frozenset[str],
+    prefix_replacements: Sequence[tuple[str, str]],
+) -> tuple[bytes | None, bytes | None]:
+    """在不触碰无关人工文字的前提下，同步剔除已删数据块的子任务引用并替换已改名/迁移的路径前缀。"""
+    if not drop_subtask_ids and not removed_path_prefixes and not prefix_replacements:
+        return None, None
+
+    updated_info: bytes | None = None
+    if prefix_replacements:
+        orig_info = create_plan.payload(canonical, 1)
+        next_info: JsonValue = orig_info
+        for old_p, new_p in prefix_replacements:
+            next_info = Replacements(old_p, new_p, _noop).transform(
+                next_info, REQUIRED_DOCUMENTS[1], record=False
+            )
+        if next_info != orig_info:
+            updated_info = dump_navigation_json(cast(JsonObject, next_info))
+
+    orig_subtasks = create_plan.payload(canonical, 2)
+    next_subtasks = orig_subtasks
+    subtasks_changed = False
+
+    if drop_subtask_ids and isinstance(next_subtasks.get("tasks"), list):
+        referenced_ids: set[str] = set()
+        for task in cast(list[JsonObject], next_subtasks["tasks"]):
+            if isinstance(task.get("sources"), list):
+                for ref in cast(list[JsonObject], task["sources"]):
+                    sid = ref.get("source_id")
+                    if isinstance(sid, str):
+                        referenced_ids.add(sid)
+        allowed_ids = frozenset(referenced_ids - drop_subtask_ids)
+        filtered, omitted, _dropped = filter_subtasks(next_subtasks, allowed_ids)
+        if omitted > 0:
+            next_subtasks = filtered
+            subtasks_changed = True
+
+    if removed_path_prefixes and isinstance(next_subtasks.get("shared_source_roots"), list):
+        shared_roots = cast(list[JsonValue], next_subtasks["shared_source_roots"])
+        kept_shared = [
+            item
+            for item in shared_roots
+            if not (
+                isinstance(item, str)
+                and any(_is_under(normalize_storage_path(item), m) for m in removed_path_prefixes)
+            )
+        ]
+        if len(kept_shared) != len(shared_roots):
+            next_subtasks = cast(JsonObject, {**next_subtasks, "shared_source_roots": kept_shared})
+            subtasks_changed = True
+
+    if prefix_replacements:
+        transformed: JsonValue = next_subtasks
+        for old_p, new_p in prefix_replacements:
+            transformed = Replacements(old_p, new_p, _noop).transform(
+                transformed, REQUIRED_DOCUMENTS[2], record=False
+            )
+        if transformed != next_subtasks:
+            next_subtasks = cast(JsonObject, transformed)
+            subtasks_changed = True
+
+    updated_subtasks: bytes | None = None
+    if subtasks_changed:
+        updated_subtasks = dump_navigation_json(
+            regenerate_derived_fields(next_subtasks, canonical.location)
+        )
+    return updated_info, updated_subtasks
+
+
 def _refresh_meta_changed_sources(
     sources: list[JsonObject], candidate: ExistingUpdateCandidate
 ) -> None:
-    """仅刷新同格式（及匹配变更路径基名）的数据块版本，严禁把 mcap/archives/hdf5 误改为 lerobot。"""
+    """优先按精确 direct_path 更新版本，严禁因同名子目录或跨格式误覆盖其他数据块。"""
+    if candidate.source_version_updates:
+        for src in sources:
+            norm_direct = normalize_storage_path(str(src.get("direct_path", "")))
+            exact_ver = candidate.source_version_updates.get(norm_direct)
+            if exact_ver is not None:
+                if src.get("format") is None:
+                    src["format"] = "lerobot"
+                src["version"] = exact_ver
+        return
     detected = candidate.detected_format
     if detected is None:
         return
