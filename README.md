@@ -13,7 +13,7 @@
 
 Python + React，原生运行于 Linux；Python 包、运维命令和服务名沿用 `rdp`。
 
-[首次阅读](Read_First_What%27re_Files_Meaning%3F.md) · [系统截图](#系统截图与终端示例) · [安装](#环境安装) · [功能与路线](#功能介绍) · [运行与升级](#代码运行方式) · [使用示例](#使用示例) · [使用手册](docs/manual/使用手册.md)
+[首次阅读](Read_First_What%27re_Files_Meaning%3F.md) · [架构与数据流](docs/manual/架构与数据流手册.md) · [API 参考](docs/manual/API参考手册.md) · [系统截图](#系统截图与终端示例) · [安装](#环境安装) · [功能与路线](#功能介绍) · [运行与升级](#代码运行方式) · [使用示例](#使用示例) · [使用手册](docs/manual/使用手册.md)
 
 > 点击下方带箭头的标题展开或收起；长篇说明默认折叠，不删减操作步骤与已知限制。
 
@@ -577,7 +577,8 @@ Lichtblick 仍使用官方 1.30.0 原始包，安装器校验包结构后自动�
 | Platform v2 架构决策 | [ADR 0014：动态存储根与隔离](docs/adr/0014-动态存储根与用户级彻底隔离.md) · [ADR 0015：一键扫描动态同步](docs/adr/0015-存储根一键扫描与批量动态同步.md) · [ADR 0016：模型架构准入与权重库](docs/adr/0016-多版本模型架构准入检测与权重仓库.md) |
 | 调研材料及其参考来源 | [调研目录](docs/research/) |
 | 术语解释 | [术语表](GLOSSARY.md) |
-| 接口文档 | [OpenAPI 导出](src/web/src/api/openapi.json)（随代码自动生成，不手写） |
+| 系统架构与数据流图谱 | [架构与数据流手册](docs/manual/架构与数据流手册.md)（1 张全景 + 7 张功能模块三合一矢量图及载荷明细） |
+| 接口文档 | [API 参考手册](docs/manual/API参考手册.md)（中文可读索引，140 OpenAPI + `/lichtblick`） · [OpenAPI 导出](src/web/src/api/openapi.json)（随代码自动生成，唯一机器契约） |
 | 全部文档分类 | [文档地图](docs/README.md) |
 
 </details>

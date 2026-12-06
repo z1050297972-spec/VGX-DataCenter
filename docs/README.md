@@ -13,8 +13,8 @@
 | 调研 | `docs/research/<主题>.md` | `/research` | research 决策票完成时 | 长期参考；每条结论附出处 |
 | 构建计划 | `.scratch/m<N>-<名>/`（`spec.md` + `issues/NN-*.md` 实现工单） | `/to-spec`、`/to-tickets` | 每个里程碑开始时 | 里程碑完成后关闭 |
 | 函数级文档 | 代码里的 docstring（不另写 md） | 实现阶段 | 写函数契约骨架时 | 和代码同步修改 |
-| API 文档 | FastAPI 根据代码自动生成的 OpenAPI（不手写） | 实现阶段 | 随代码 | 和代码同步 |
-| 手册 | `docs/manual/<名>.md`：导航层手册、使用手册、运维手册 | Claude | 导航层手册随数据集相关的决策票更新；使用手册和运维手册在每个里程碑验收时补写 | 长期有效，随功能更新 |
+| API 文档 | 机器契约由 FastAPI 自动导出至 `src/web/src/api/openapi.json`；可读索引见 [API 参考手册](manual/API参考手册.md) | 实现阶段 | 随代码 | 和代码同步 |
+| 手册 | `docs/manual/<名>.md`：导航层手册、使用手册、运维手册、[API 参考手册](manual/API参考手册.md)、[架构与数据流手册](manual/架构与数据流手册.md)（含 `images/architecture/` 三合一矢量图） | Claude | 随里程碑与接口/架构演进更新 | 长期有效，随功能更新 |
 | 规范 | `docs/standards/`、`AGENTS.md`、自动检查 | 负责人、`/retro` | 每次复盘后 | 持续演进 |
 | 协作配置 | `docs/agents/` | `/setup-matt-pocock-skills`、Claude | 一次性写好，按需更新 | 持续演进 |
 | 派工与评审记录 | 对应工单文件末尾的 `## Comments` | Claude | 每次派工或评审后 | 跟随工单 |

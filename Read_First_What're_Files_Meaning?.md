@@ -17,6 +17,8 @@
 | 某个阶段具体完成了哪些任务？ | 对应阶段的 `issues/`，看工单的 `Status:`、范围和 `Comments` |
 | 页面怎么用，怎样安装、升级和排查问题？ | [使用手册](docs/manual/使用手册.md)、[运维手册](docs/manual/运维手册.md) |
 | 导航层的目录、软链接和 JSON 是什么含义？ | [导航层手册](docs/manual/导航层手册.md) |
+| 平台整体架构、7 大模块划分与全链路数据流是什么？ | [架构与数据流手册](docs/manual/架构与数据流手册.md)（含全景与各模块三合一矢量图及传输载荷说明） |
+| 后端 HTTP API 的请求方式、权限、参数与错误格式？ | [API 参考手册](docs/manual/API参考手册.md)（基于 [openapi.json](src/web/src/api/openapi.json) 自动核对） |
 | 某个术语是什么意思？ | [术语表](GLOSSARY.md) |
 
 ## 当前阶段
@@ -50,7 +52,7 @@ robot-data-platform/
 │   ├── adr/                    重要架构决定及理由（0001–0016）
 │   ├── tools/examples/         极简纯 CLI 工具参考清单（agibot2026 / agibot2lerobot / egopro2lerobot / mcap2lerobot / rdp-dl）
 │   ├── research/               技术调研结果和依据
-│   ├── manual/                 使用、运维、导航层手册及最新界面截图（images/）
+│   ├── manual/                 使用、运维、导航层、API 参考、架构与数据流手册及界面截图/三合一矢量图（images/）
 │   ├── standards/              代码和工程规范
 │   │   └── engineering-control/  制定规范时使用的参考材料
 │   └── agents/                 派工、评审、工单和协作流程
