@@ -1780,7 +1780,7 @@ export interface paths {
          *         DefectError: 服务未正确装配，500。
          *
          *     Side Effects:
-         *         只读文件，每块逐段安全打开并核对同一文件身份，不写存储。
+         *         只读文件，独立 8 线程流式池按块读取并在结束时关闭描述符及释放并发槽，不写存储。
          *
          *     Time Semantics:
          *         预检和每个1MiB块各受M0预算控制；首块失败仍返回502五段诊断。
@@ -8368,18 +8368,6 @@ export interface components {
             old_prefix: string;
         };
         /**
-         * RescanParameters
-         * @description 扫描范围参数，不能指定导航路径、存储根或提交人。
-         *
-         *     Attributes:
-         *         model_config: 不可变，拒绝多余字段，不回显不可信输入。
-         *         dataset_id: None为全量；否则非空、无路径分隔符的永久编号；上限256码点。
-         */
-        RescanParameters: {
-            /** Dataset Id */
-            dataset_id?: string | null;
-        };
-        /**
          * ResetPasswordRequest
          * @description 管理员重置密码请求，不接受解除强制改密标记。
          *
@@ -8930,6 +8918,16 @@ export interface components {
             status: "active" | "archived" | "retired";
         };
         ShortName: string;
+        /**
+         * SizingParameters
+         * @description 统计大小范围参数，支持全量、单数据集 dataset_id 或批量 dataset_ids（二者互斥）。
+         */
+        SizingParameters: {
+            /** Dataset Id */
+            dataset_id?: string | null;
+            /** Dataset Ids */
+            dataset_ids?: string[] | null;
+        };
         /**
          * SourceAddition
          * @description 规范副本 sources[] 新增的数据块；已有 source_id 永不重算。
@@ -15035,7 +15033,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["RescanParameters"];
+                "application/json": components["schemas"]["SizingParameters"];
             };
         };
         responses: {

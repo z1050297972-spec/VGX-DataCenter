@@ -5,6 +5,7 @@
 """
 
 import json
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -70,10 +71,12 @@ def build_creation(
     name = parameters.dataset_name or ""
     location = EntryLocation(PurePosixPath("按任务", name), View.TASK, None, None, name)
     nav = dependencies.rescan.nav_root
-    if (nav / location.path).exists() or (nav / location.path).is_symlink():
+    if os.path.lexists(nav / location.path):
         raise nav_input_error("DOWNLOAD_INGEST", "按任务下数据集名称已被占用")
     state = capture_preview_state(nav, (), str(location.path), checkpoint=checkpoint)
-    canonical = plans.new_snapshot(location, allocate_dataset_id(nav), parameters.information)
+    canonical = plans.new_snapshot(
+        location, allocate_dataset_id(nav, checkpoint=checkpoint), parameters.information
+    )
     selected = plans.format_locations(name, parameters.format_entries or ())
     fields = observation.fields
     information = plans.payload(canonical, 1)

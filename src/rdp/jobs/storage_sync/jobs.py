@@ -13,6 +13,7 @@ from rdp.accounts.types import Role
 from rdp.infra.diagnostics import DefectError
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
+from rdp.jobs.policy import JOB_TEXT_MAX_CHARS
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.storage_sync.apply import execute_storage_sync_apply
 from rdp.jobs.storage_sync.models import (
@@ -88,16 +89,19 @@ def _execute_scan(dependencies: NavWriteDependencies | None, context: ExecutionC
         stage_index: int, done: int, total: int, unit: str, stage_name: str
     ) -> None:
         nonlocal max_total_items
+        safe_total = max(1, done, total)
         # progress._validate_advance 要求跨阶段 total_items 单调不减。
-        max_total_items = max(max_total_items, total)
+        max_total_items = max(max_total_items, safe_total)
+        clamped_name = (stage_name.strip() or "扫描中")[:JOB_TEXT_MAX_CHARS]
+        clamped_unit = (unit.strip() or "项")[:JOB_TEXT_MAX_CHARS]
         context.reporter.report(
             JobProgress(
                 stage_index=stage_index,
                 stage_count=3,
-                stage_name=stage_name,
+                stage_name=clamped_name,
                 done=done,
-                total=max(1, total),
-                unit=unit,
+                total=safe_total,
+                unit=clamped_unit,
                 total_items=max_total_items,
                 failed_items=0,
                 warning_count=0,
@@ -133,7 +137,7 @@ def _execute_scan(dependencies: NavWriteDependencies | None, context: ExecutionC
                 f"扫描完成：{summary.new_dataset_count} 新增、"
                 f"{summary.rename_count} 改名、{summary.existing_update_count} 更新、"
                 f"{summary.path_migration_count} 迁移、{summary.suspected_removal_count} 疑似移除"
-            ),
+            )[:JOB_TEXT_MAX_CHARS],
             done=1,
             total=1,
             unit="阶段",

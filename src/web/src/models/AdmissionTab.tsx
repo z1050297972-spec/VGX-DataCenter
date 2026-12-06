@@ -1,5 +1,5 @@
 // Tab 2 · 数据准入矩阵：架构筛选、批量/过期重检、ACL 过滤清单导出/落盘送往 L4 工具与审核抽屉。
-import { useCallback, useState, type Key, type ReactElement } from "react";
+import { useState, type Key, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
@@ -30,14 +30,15 @@ import {
   type SavedManifestResult,
 } from "../api/models";
 import { toFailureView } from "../api/problems";
-import { DiagnosticCard } from "../DiagnosticCard";
+import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
+import { InlineJobProgressBanner } from "../jobs/InlineJobProgressBanner";
 import {
   useExportModelPassedManifest,
   useModelAdmissionMatrix,
   useModelArchitectures,
+  useModelJobFeedback,
   useSaveModelPassedManifest,
   useSubmitDatasetArchChecks,
-  useTrackedModelJob,
 } from "./queries";
 import {
   AutoVerdictTag,
@@ -226,17 +227,50 @@ function formatManifestExportNotice(manifest: PassedManifestExport): string {
   return `已导出通过子集清单（${String(manifest.dataset_count)} 个数据集 / ${String(manifest.subset_count)} 个通过子集，已按当前账号存储根权限过滤并附带 data_signature 与导出时间戳）。`;
 }
 
+function useSyncedChosenArch(
+  initialArchId: number | undefined,
+): [number | null, (next: number | null) => void] {
+  const [syncedPropArchId, setSyncedPropArchId] = useState<number | undefined>(initialArchId);
+  const [chosenArchId, setChosenArchId] = useState<number | null>(initialArchId ?? null);
+  if (syncedPropArchId !== initialArchId) {
+    setSyncedPropArchId(initialArchId);
+    setChosenArchId(initialArchId ?? null);
+  }
+  return [chosenArchId, setChosenArchId];
+}
+
+function AdmissionJobFeedback({
+  feedback,
+}: {
+  readonly feedback: ReturnType<typeof useModelJobFeedback>;
+}): ReactElement | null {
+  if (!feedback.bannerJob) return null;
+  return (
+    <>
+      <InlineJobProgressBanner
+        job={feedback.bannerJob}
+        labelPrefix="准入检测"
+        onClose={feedback.failedSettledJob ? feedback.clearJobFeedback : undefined}
+      />
+      {feedback.failedSettledJob && feedback.failedSettledJob.diagnostics.length > 0 && (
+        <JobDiagnosticCard job={feedback.failedSettledJob} />
+      )}
+    </>
+  );
+}
+
 export interface AdmissionTabProps {
   readonly initialArchId?: number;
+  readonly onArchIdChange?: (archId: number | undefined) => void;
 }
 
 /** Tab 2：模型架构数据准入矩阵与审核工作台。 */
-export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement {
+export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProps): ReactElement {
   const queryClient = useQueryClient();
   const archQuery = useModelArchitectures(true);
   const architectures = archQuery.data?.items ?? [];
 
-  const [chosenArchId, setChosenArchId] = useState<number | null>(initialArchId ?? null);
+  const [chosenArchId, setChosenArchId] = useSyncedChosenArch(initialArchId);
   const activeArch = resolveEffectiveArch(architectures, chosenArchId);
   const effectiveArchId = activeArch?.arch_id ?? null;
 
@@ -253,17 +287,16 @@ export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement
   const [savedManifest, setSavedManifest] = useState<SavedManifestView | null>(null);
   const [copiedManifestPath, setCopiedManifestPath] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
   const [reviewDatasetId, setReviewDatasetId] = useState<string | null>(null);
 
-  const handleCheckSettled = useCallback(() => {
-    setTrackedJobId(null);
-    setNotice("准入检测作业已完成，已刷新矩阵结果。");
+  const jobFeedback = useModelJobFeedback((_settled, succeeded) => {
     void queryClient.invalidateQueries({ queryKey: ["models"] });
-  }, [queryClient]);
-
-  const trackedJob = useTrackedModelJob(trackedJobId, handleCheckSettled);
-  const isJobRunning = Boolean(trackedJobId) && !trackedJob.data?.summary;
+    if (succeeded) {
+      setNotice("准入检测作业已完成，已刷新矩阵结果。");
+    } else {
+      setNotice(null);
+    }
+  });
 
   const matrixQuery = useModelAdmissionMatrix(
     effectiveArchId,
@@ -275,7 +308,7 @@ export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement
       includeRemoved,
     }),
     effectiveArchId !== null,
-    isJobRunning,
+    jobFeedback.isJobActive,
   );
 
   const submitChecks = useSubmitDatasetArchChecks();
@@ -293,7 +326,7 @@ export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement
       { archId: effectiveArchId, payload: { dataset_ids: [...datasetIds], deep } },
       {
         onSuccess: (job) => {
-          setTrackedJobId(job.job_id);
+          jobFeedback.trackSubmittedJob(job);
           setSelectedRowKeys([]);
           setNotice(
             `已提交「${label}」作业（#${job.job_id}，共 ${String(datasetIds.length)} 个数据集），结果将自动刷新。`,
@@ -384,6 +417,7 @@ export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement
     <div className="models-tab-body">
       {activeError && <DiagnosticCard failure={toFailureView(activeError)} />}
       {notice && <Alert type="success" showIcon title={notice} />}
+      <AdmissionJobFeedback feedback={jobFeedback} />
 
       {isEmptyArchs ? (
         <Card>
@@ -402,6 +436,7 @@ export function AdmissionTab({ initialArchId }: AdmissionTabProps): ReactElement
             matrix={matrixQuery.data}
             onArchChange={(next) => {
               setChosenArchId(next);
+              onArchIdChange?.(next);
               setSelectedRowKeys([]);
               setSavedManifest(null);
               setCopiedManifestPath(false);
@@ -521,6 +556,7 @@ function AdmissionFiltersCard({
               id="matrix-arch-select"
               aria-label="目标模型架构"
               className="models-select-wide"
+              virtual={false}
               value={effectiveArchId ?? undefined}
               options={architectures.map((arch) => ({
                 value: arch.arch_id,

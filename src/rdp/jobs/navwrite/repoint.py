@@ -5,14 +5,18 @@
 """
 
 import re
+import time
 from collections import Counter
 from collections.abc import Callable
+from contextvars import copy_context
 from dataclasses import replace
 from pathlib import Path
+from threading import Event, Thread
 from typing import cast
 
 from rdp.infra.config import StorageRootConfig
-from rdp.infra.diagnostics import DefectError, InputError
+from rdp.infra.diagnostics import DefectError, ExternalError, InputError
+from rdp.infra.storage import STORAGE_CHECKPOINT_INTERVAL_S, OfflineReason
 from rdp.jobs.datasets._storage_paths import inspect_path, locate_path
 from rdp.jobs.datasets.catalog import REQUIRED_DOCUMENTS
 from rdp.jobs.datasets.reading import discover_entries
@@ -395,38 +399,94 @@ def _observe_target_root(
     candidates: list[tuple[str, Path]],
     checkpoint: Callable[[], None],
 ) -> dict[str, bool]:
-    """回调闭包属于本次根检查，超时后的迟到线程不会写入下一轮的结果槽。"""
+    """先校验挂载身份，再按单次候选脉冲停滞计时逐条检查路径并触发检查点，消除多路径累积 10s 误超时。"""
     if deps.storage is None:
         raise DefectError()
     checkpoint()
-    observed: dict[str, bool] = {}
-    problems: list[InputError] = []
-
-    def access(_path: Path) -> None:
-        # checker 将回调异常视为适配器缺陷；业务拒绝通过结果槽返回调用线程。
-        for text, path in candidates:
-            item = inspect_path(path, root.path)
-            if item.exists is None or not item.resolved.is_relative_to(root.path):
-                problems.append(
-                    nav_input_error(
-                        _TARGET_RULE, "realpath 越过登记根边界", objects=(("path", text),)
-                    )
-                )
-                return
-            observed[text] = item.exists
-
-    active_checker = replace(
+    base_checker = replace(
         deps.storage,
         mounts=replace(deps.storage.mounts, roots=active_roots),
-        access=access,
     )
-    status = active_checker.check(root.name, checkpoint=checkpoint)
+    status = base_checker.check(root.name, checkpoint=checkpoint)
     if not status.online:
         raise nav_external_error(
             _TARGET_RULE,
             f"存储根离线或检查失败：{status.reason}",
             objects=(("storage_root", root.name),),
         )
-    if problems:
-        raise problems[0]
-    return observed
+    if not candidates:
+        return {}
+
+    completed = Event()
+    abandoned = Event()
+    step_event = Event()
+    last_pulse = time.monotonic()
+    outcome: list[dict[str, bool] | Exception] = []
+
+    def worker() -> None:
+        nonlocal last_pulse
+        local_observed: dict[str, bool] = {}
+        try:
+            for text, path in candidates:
+                if abandoned.is_set():
+                    return
+                last_pulse = time.monotonic()
+                item = inspect_path(path, root.path)
+                if item.exists is None or not item.resolved.is_relative_to(root.path):
+                    outcome.append(
+                        nav_input_error(
+                            _TARGET_RULE, "realpath 越过登记根边界", objects=(("path", text),)
+                        )
+                    )
+                    return
+                local_observed[text] = item.exists
+                step_event.set()
+            if not abandoned.is_set():
+                outcome.append(local_observed)
+        except (InputError, ExternalError, DefectError) as error:
+            outcome.append(error)
+        except OSError as error:
+            ext_err = nav_external_error(
+                _TARGET_RULE,
+                f"存储根离线或检查失败：{type(error).__name__}",
+                objects=(("storage_root", root.name),),
+            )
+            ext_err.__cause__ = error
+            outcome.append(ext_err)
+        except Exception as error:
+            outcome.append(error)
+        finally:
+            completed.set()
+            step_event.set()
+
+    timeout_s = base_checker.options.access_timeout_s
+    Thread(
+        target=copy_context().run,
+        args=(worker,),
+        daemon=True,
+        name=f"repoint-{root.name}",
+    ).start()
+    try:
+        while not completed.is_set():
+            step_event.wait(min(STORAGE_CHECKPOINT_INTERVAL_S, timeout_s))
+            step_event.clear()
+            checkpoint()
+            if completed.is_set():
+                break
+            if time.monotonic() - last_pulse >= timeout_s:
+                abandoned.set()
+                raise nav_external_error(
+                    _TARGET_RULE,
+                    f"存储根离线或检查失败：{OfflineReason.TIMEOUT}",
+                    objects=(("storage_root", root.name),),
+                )
+        checkpoint()
+    finally:
+        abandoned.set()
+
+    if not outcome:
+        raise DefectError()
+    first = outcome[0]
+    if isinstance(first, Exception):
+        raise first
+    return first

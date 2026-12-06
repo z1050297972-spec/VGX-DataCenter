@@ -330,3 +330,62 @@ it("点击保存并立即生效提交 auto_apply: true，写入完成后刷新�
     page.close();
   }
 });
+
+// 验证契约：手动预览后点击「确认写入」，作业卡片展示排队等待原因与 done/total，写作业成功完成时自动关闭弹窗。
+it("手动确认改指向在卡片展示等待原因与总数进度，后台写作业完成后自动关闭弹窗", async () => {
+  const { writeJob } = await import("./repointTestSupport");
+  const requests: Request[] = [];
+  let writeFinished = false;
+  const queuedWithProgress = {
+    ...writeJob,
+    job_id: "402",
+    state: "queued" as const,
+    wait_reason: "navigation_lock" as const,
+    summary: null,
+    progress: {
+      stage_index: 1,
+      stage_count: 1,
+      stage_name: "写入导航层",
+      done: 1,
+      total: 2,
+      unit: "步",
+      total_items: 1,
+      failed_items: 0,
+      warning_count: 0,
+    },
+  };
+  const page = mountPage(
+    '/datasets?selected="按任务/libero_10"',
+    repointFetch(requests, (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/jobs/402") {
+        return Response.json(writeFinished ? { ...writeJob, job_id: "402" } : queuedWithProgress);
+      }
+      return undefined;
+    }),
+  );
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "改指向" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "新前缀" }), {
+      target: { value: newPrefix },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "预览改指向" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "确认导航写入" }));
+    expect(dialog.className).not.toContain("ant-zoom-leave");
+
+    const card = await screen.findByRole("region", { name: "修改指向 #402" });
+    expect(await within(card).findByText("排队中 · 等待导航层写锁")).toBeTruthy();
+    expect(within(card).getByText("写入导航层：1/2 步")).toBeTruthy();
+
+    writeFinished = true;
+    await waitFor(
+      () => {
+        expect(dialog.className).toContain("ant-zoom-leave");
+      },
+      { timeout: 4500 },
+    );
+  } finally {
+    page.close();
+  }
+});

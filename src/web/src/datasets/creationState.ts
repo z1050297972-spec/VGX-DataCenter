@@ -286,35 +286,64 @@ function usePreviewQueries(
   return { options, job, result, successful };
 }
 
+/** 后继 nav_write_apply 查找的短暂重试间隔、次数与游标翻页上限，覆盖 >50 排队作业或瞬时派发延迟。 */
+const FOLLOWUP_LOOKUP_INTERVAL_MS = 800;
+const FOLLOWUP_LOOKUP_MAX_POLLS = 3;
+const FOLLOWUP_LOOKUP_MAX_PAGES = 3;
+
+async function lookupNavWriteFollowup(
+  client: ReturnType<typeof useAccountClient>,
+  previewJobId: string | undefined,
+  signal: AbortSignal,
+): Promise<Job | null> {
+  if (!previewJobId) return null;
+  let cursor: string | undefined = undefined;
+  for (let pageIdx = 0; pageIdx < FOLLOWUP_LOOKUP_MAX_PAGES; pageIdx += 1) {
+    const page = await listJobs({
+      client,
+      payload: { type_name: "nav_write_apply", limit: 50, ...(cursor ? { cursor } : {}) },
+      signal,
+    });
+    const found = page.items.find(
+      (item) =>
+        item.type_name === "nav_write_apply" &&
+        String(item.parameters.preview_job_id) === previewJobId,
+    );
+    if (found) return found;
+    if (!page.next_cursor) break;
+    cursor = page.next_cursor;
+  }
+  return null;
+}
+
 function useAutoWriteFollowup(
   client: ReturnType<typeof useAccountClient>,
   accountId: string | undefined,
   activeId: string | undefined,
   enabled: boolean,
 ) {
+  const attemptsByPreviewRef = useRef<Map<string, number>>(new Map());
   const lookup = useQuery({
     queryKey: ["creation", accountId, "followup", activeId],
     queryFn: async ({ signal }) => {
-      const page = await listJobs({
-        client,
-        payload: { type_name: "nav_write_apply", limit: 50 },
-        signal,
-      });
-      return (
-        page.items.find(
-          (item) =>
-            item.type_name === "nav_write_apply" &&
-            String(item.parameters.preview_job_id) === activeId,
-        ) ?? null
-      );
+      const attempt = (attemptsByPreviewRef.current.get(activeId ?? "") ?? 0) + 1;
+      if (activeId) attemptsByPreviewRef.current.set(activeId, attempt);
+      const found = await lookupNavWriteFollowup(client, activeId, signal);
+      return { job: found, exhausted: found !== null || attempt >= FOLLOWUP_LOOKUP_MAX_POLLS };
     },
     enabled,
     retry: false,
     staleTime: JOB_STALE_TIME_MS,
     gcTime: JOB_GC_TIME_MS,
+    refetchInterval: (query) =>
+      query.state.error || query.state.data?.job || query.state.data?.exhausted
+        ? false
+        : FOLLOWUP_LOOKUP_INTERVAL_MS,
     refetchOnWindowFocus: false,
   });
-  const followupId = lookup.data?.job_id;
+  const followupJob = lookup.data?.job ?? null;
+  const followupId = followupJob?.job_id;
+  const lookupRetrying = lookup.isSuccess && !lookup.data.exhausted;
   const detail = useQuery({
     queryKey: ["creation", accountId, "followup-job", followupId],
     queryFn: ({ signal }) =>
@@ -328,8 +357,9 @@ function useAutoWriteFollowup(
     refetchOnWindowFocus: false,
   });
   return {
-    autoWriteJob: detail.data ?? lookup.data ?? undefined,
-    autoWriteLoading: enabled && (lookup.isPending || (Boolean(followupId) && detail.isPending)),
+    autoWriteJob: detail.data ?? followupJob ?? undefined,
+    autoWriteLoading:
+      enabled && (lookup.isPending || lookupRetrying || (Boolean(followupId) && detail.isPending)),
     autoWriteError: detail.error ?? lookup.error,
   };
 }

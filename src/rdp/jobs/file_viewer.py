@@ -10,17 +10,17 @@ import os
 import stat
 import time
 from collections.abc import Callable
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from threading import BoundedSemaphore, Lock
+from threading import BoundedSemaphore, Event, Lock, Thread
 from typing import TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Engine
 
-from rdp.infra.config import StorageConfig
+from rdp.infra.config import StorageConfig, StorageRootConfig
 from rdp.infra.db.connection import session_scope
 from rdp.infra.db.validation import invalid_field
 from rdp.infra.diagnostics import (
@@ -32,7 +32,13 @@ from rdp.infra.diagnostics import (
     ExternalError,
     InputError,
 )
-from rdp.infra.storage import MountInspector, StorageAccessChecker
+from rdp.infra.storage import (
+    STORAGE_CHECKPOINT_INTERVAL_S,
+    MountInspector,
+    OfflineReason,
+    StorageAccessChecker,
+    read_storage_root,
+)
 from rdp.jobs import _audit, _file_parquet, _file_video
 from rdp.jobs.dataset_browser.errors import DatasetNotFoundError, DatasetQueryError
 from rdp.jobs.datasets import _io, _json
@@ -52,10 +58,44 @@ from rdp.storage_access.provider import StorageRootProvider
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
-# 放宽并发槽上限至 32，且在 finally 中始终归还，避免偶发超时占满槽位逼迫重启 Web。
+# 放宽并发槽上限至 32，且在内核 I/O 结束后归还，避免偶发超时永久占满槽位逼迫重启 Web。
 FILE_PAGE_LIMIT = 500
 _ACCESS_SLOTS = BoundedSemaphore(32)
-_ACCESS_DEADLINE: ContextVar[float | None] = ContextVar("file_viewer_deadline", default=None)
+_LIST_STAT_WORKERS = 6
+_LIST_CHECKPOINT_STRIDE = 32
+
+
+class _AccessBudget:
+    """按有界进展脉冲刷新的单次操作停滞预算，避免健康 NFS 大目录/Parquet 在 10s 累计大限被误判离线。"""
+
+    def __init__(self, timeout_s: float) -> None:
+        now = time.monotonic()
+        self.timeout_s = timeout_s
+        # 硬上限兜底异常无限循环，同时给健康 NFS 多子步留足推进窗口。
+        self.hard_deadline = now + max(90.0, timeout_s * 8.0)
+        self._lock = Lock()
+        self._last_pulse = now
+        self.abandoned = Event()
+
+    def deadline(self) -> float:
+        """返回当前生效截止时刻：min(最近脉冲 + 单次超时, 硬上限)。"""
+        with self._lock:
+            return min(self._last_pulse + self.timeout_s, self.hard_deadline)
+
+    def pulse(self) -> None:
+        """校验是否已达停滞上限或已被调用线程放弃，未超时则刷新最近进展时刻。"""
+        now = time.monotonic()
+        with self._lock:
+            expired = self.abandoned.is_set() or now >= min(
+                self._last_pulse + self.timeout_s, self.hard_deadline
+            )
+            if not expired and now > self._last_pulse:
+                self._last_pulse = now
+        if expired:
+            raise TimeoutError("原文件只读访问超时")
+
+
+_ACCESS_BUDGET: ContextVar[_AccessBudget | None] = ContextVar("file_viewer_budget", default=None)
 
 
 # 每个流式块1MiB，避免视频按Range上界一次分配；文本上限复用M1-01的32MiB。
@@ -146,8 +186,8 @@ def _external(message: str) -> ExternalError:
     return ExternalError((_problem(message, DiagnosticCategory.EXTERNAL),))
 
 
-class _AccessSlot:
-    """只读操作的并发许可；正常结束或已知失败恰好归还一次，超时内核读取保留许可。"""
+class AccessSlot:
+    """只读操作的并发许可；正常结束或已知失败恰好归还一次，超时内核读取待内核返回后归还。"""
 
     def __init__(self) -> None:
         """非阻塞取得一个只读访问槽，保留幂等归还状态。"""
@@ -157,11 +197,14 @@ class _AccessSlot:
             raise _external("存储访问槽已满，请恢复存储后重试；挂载检查超时占槽时需重启Web")
 
     def release(self) -> None:
-        """允许M0错误边界和回调清理共用此入口，避免重复归还许可。"""
+        """允许M0错误边界、流式响应收尾和回调清理共用此入口，避免重复归还许可。"""
         with self._guard:
             if not self._released:
                 self._released = True
                 _ACCESS_SLOTS.release()
+
+
+_AccessSlot = AccessSlot
 
 
 def _validate(query: FileQuery) -> None:
@@ -178,10 +221,10 @@ def _validate(query: FileQuery) -> None:
 
 
 def _checkpoint() -> None:
-    """在独立访问线程内检查共同截止，迟到I/O返回后不再开始下一次读取。"""
-    deadline = _ACCESS_DEADLINE.get()
-    if deadline is not None and time.monotonic() >= deadline:
-        raise TimeoutError("原文件只读访问超时")
+    """在独立访问线程及并发 stat 子线程内检查停滞截止并刷新进展脉冲。"""
+    budget = _ACCESS_BUDGET.get()
+    if budget is not None:
+        budget.pulse()
 
 
 def _target(
@@ -255,43 +298,105 @@ def _safe_open(path: Path, root: Path, relative: str) -> int:
             os.close(descriptor)
 
 
+def stat_dir_entry(entry: os.DirEntry[str], dir_fd: int) -> FileItem:
+    """读取单个目录项的不跟随软链属性并构造 FileItem。"""
+    info = entry.stat(follow_symlinks=False)
+    kind = "directory" if stat.S_ISDIR(info.st_mode) else "file"
+    symlink_target: str | None = None
+    if stat.S_ISLNK(info.st_mode):
+        kind = "symlink"
+        try:
+            symlink_target = os.readlink(entry.name, dir_fd=dir_fd)
+        except OSError:
+            symlink_target = None
+    elif not stat.S_ISDIR(info.st_mode) and not stat.S_ISREG(info.st_mode):
+        kind = "special"
+    return FileItem(
+        name=entry.name,
+        kind=kind,
+        size_bytes=info.st_size,
+        modified_at=datetime.fromtimestamp(info.st_mtime, UTC),
+        symlink_target=symlink_target,
+    )
+
+
+def _stat_entries_parallel(page_entries: list[os.DirEntry[str]], dir_fd: int) -> list[FileItem]:
+    """用有界 6 线程并发获取当页 DirEntry 属性，平滑 NFS 逐项 RTT 并严格保持枚举顺序。"""
+    total = len(page_entries)
+    results: list[FileItem | None] = [None] * total
+    cursor_lock = Lock()
+    next_index = 0
+    worker_count = min(_LIST_STAT_WORKERS, total)
+    remaining = worker_count
+    done_event = Event()
+    failed = Event()
+    errors: list[BaseException] = []
+
+    def run_worker() -> None:
+        nonlocal next_index, remaining
+        try:
+            while not failed.is_set():
+                with cursor_lock:
+                    if next_index >= total:
+                        break
+                    idx = next_index
+                    next_index += 1
+                _checkpoint()
+                results[idx] = stat_dir_entry(page_entries[idx], dir_fd)
+        except BaseException as error:
+            with cursor_lock:
+                errors.append(error)
+            failed.set()
+        finally:
+            with cursor_lock:
+                remaining -= 1
+                if remaining == 0:
+                    done_event.set()
+
+    for slot in range(worker_count):
+        Thread(
+            target=copy_context().run,
+            args=(run_worker,),
+            daemon=True,
+            name=f"file-viewer-stat-{slot}",
+        ).start()
+    done_event.wait()
+    if errors:
+        raise errors[0]
+    return [cast(FileItem, item) for item in results]
+
+
 def _list(path: Path, root: Path, query: FileQuery) -> FilePage:
-    """按文件系统枚举顺序取一页，不排序或缓存百万目录项；软链接只读自身元数据。"""
+    """按文件系统枚举顺序仅切片目标分页并在页项较多时有界并发 stat；软链接只读自身元数据。"""
     descriptor = _safe_open(path, root, query.path)
-    items: list[FileItem] = []
     try:
         if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
             raise _reject("所选路径不是目录")
+        page_entries: list[os.DirEntry[str]] = []
+        has_more = False
+        end = query.offset + query.limit
         with os.scandir(descriptor) as entries:
             for index, entry in enumerate(entries):
-                _checkpoint()
+                if index % _LIST_CHECKPOINT_STRIDE == 0:
+                    _checkpoint()
                 if index < query.offset:
                     continue
-                if len(items) == query.limit:
-                    return FilePage(
-                        items=tuple(items), offset=query.offset, limit=query.limit, has_more=True
-                    )
-                info = entry.stat(follow_symlinks=False)
-                kind = "directory" if stat.S_ISDIR(info.st_mode) else "file"
-                symlink_target: str | None = None
-                if stat.S_ISLNK(info.st_mode):
-                    kind = "symlink"
-                    try:
-                        symlink_target = os.readlink(entry.name, dir_fd=descriptor)
-                    except OSError:
-                        symlink_target = None
-                elif not stat.S_ISDIR(info.st_mode) and not stat.S_ISREG(info.st_mode):
-                    kind = "special"
-                items.append(
-                    FileItem(
-                        name=entry.name,
-                        kind=kind,
-                        size_bytes=info.st_size,
-                        modified_at=datetime.fromtimestamp(info.st_mtime, UTC),
-                        symlink_target=symlink_target,
-                    )
-                )
-        return FilePage(items=tuple(items), offset=query.offset, limit=query.limit, has_more=False)
+                if index >= end:
+                    has_more = True
+                    break
+                page_entries.append(entry)
+            _checkpoint()
+            items: list[FileItem]
+            if len(page_entries) > 8:
+                items = _stat_entries_parallel(page_entries, descriptor)
+            else:
+                items = []
+                for entry in page_entries:
+                    _checkpoint()
+                    items.append(stat_dir_entry(entry, descriptor))
+        return FilePage(
+            items=tuple(items), offset=query.offset, limit=query.limit, has_more=has_more
+        )
     finally:
         os.close(descriptor)
 
@@ -427,8 +532,8 @@ class FileViewerService:
 
     def open_file(
         self, request: JobRequest, dataset_id: str, query: FileQuery
-    ) -> tuple[FileInfo, int]:
-        """单次鉴权并打开只读文件描述符，供整次 HTTP 流式响应复用，不再每 1 MiB 重开重查。
+    ) -> tuple[FileInfo, int, AccessSlot]:
+        """单次鉴权并打开只读文件描述符，连同已占用的 AccessSlot 移交 HTTP 流式响应托管。
 
         Args:
             request: 已认证账号请求。
@@ -436,7 +541,7 @@ class FileViewerService:
             query: 登记链接名与相对文件路径。
 
         Returns:
-            (FileInfo, 只读文件描述符)；调用方负责在响应结束后关闭描述符。
+            (FileInfo, 只读文件描述符, AccessSlot)；调用方负责在响应结束或中断时关闭描述符并释放槽位。
 
         Raises:
             DatasetQueryError: 路径非法或非普通文件。
@@ -444,21 +549,40 @@ class FileViewerService:
             ExternalError: 存储离线或打开失败。
 
         Side Effects:
-            打开一个只读文件描述符，不写存储。
+            打开一个只读文件描述符并保留一个并发槽，不写存储。
 
         Time Semantics:
-            仅在请求开始时核对一次身份与挂载。
+            仅在请求开始时核对一次身份与挂载；迟到打开由互斥标记即时回收。
         """
+        guard = Lock()
+        abandoned = False
+        opened: list[int] = []
 
         def _open(path: Path, root: Path) -> tuple[FileInfo, int]:
             descriptor = _safe_open(path, root, query.path)
             try:
-                return _metadata(descriptor, query.path), descriptor
+                info = _metadata(descriptor, query.path)
+                _checkpoint()
+                with guard:
+                    if abandoned:
+                        raise TimeoutError("存储访问已超时，丢弃迟到的原文件描述符")
+                    opened.append(descriptor)
+                    return info, descriptor
             except BaseException:
                 os.close(descriptor)
                 raise
 
-        return self._access(request, dataset_id, query, _open)
+        slot = AccessSlot()
+        try:
+            info, descriptor = self._access(request, dataset_id, query, _open, retained_slot=slot)
+        except BaseException:
+            with guard:
+                abandoned = True
+                while opened:
+                    os.close(opened.pop())
+            slot.release()
+            raise
+        return info, descriptor, slot
 
     def parquet_page(
         self, request: JobRequest, dataset_id: str, query: FileQuery
@@ -599,15 +723,10 @@ class FileViewerService:
         finally:
             os.close(descriptor)
 
-    def _access(
-        self,
-        request: JobRequest,
-        dataset_id: str,
-        query: FileQuery,
-        action: Callable[[Path, Path], _T],
-    ) -> _T:
-        """用M0总预算执行一次操作，业务异常在调用线程抛出，不冒充适配器缺陷。"""
-        started = time.monotonic()
+    def _resolve_access_root(
+        self, request: JobRequest, dataset_id: str, query: FileQuery
+    ) -> tuple[Path, StorageRootConfig, MountInspector]:
+        """校验查询参数、链接目标与成员存储根 ACL，返回已定位目标路径、根配置及当前挂载检查器。"""
         _validate(query)
         target = _target(self.engine, self.nav_root, request, dataset_id, query.link_name)
         # 动态读取当前数据库存储根配置以实现免重启热生效，表空时回退启动快照。
@@ -635,46 +754,114 @@ class FileViewerService:
                     )
         if root is None or target.is_relative_to(self.nav_root):
             raise _reject("目标必须在登记存储根内且不在导航层内")
-        active_mounts = replace(self.mounts, roots=dynamic_roots)
-        slot = _AccessSlot()
-        results: list[_T | InputError | ExternalError] = []
-        deadline = time.monotonic() + self.options.access_timeout_s
+        return target, root, replace(self.mounts, roots=dynamic_roots)
 
-        def observe(_root: Path) -> None:
-            token = _ACCESS_DEADLINE.set(deadline)
-            try:
-                results.append(action(target, root.path))
-            except (InputError, ExternalError) as error:
-                results.append(error)
-            finally:
-                _ACCESS_DEADLINE.reset(token)
-                slot.release()
-
+    def _access(
+        self,
+        request: JobRequest,
+        dataset_id: str,
+        query: FileQuery,
+        action: Callable[[Path, Path], _T],
+        *,
+        retained_slot: AccessSlot | None = None,
+    ) -> _T:
+        """按进展脉冲停滞预算执行只读存储操作，消除健康 NFS 大请求在累计 10s 处的误报超时。"""
+        started = time.monotonic()
+        target, root, active_mounts = self._resolve_access_root(request, dataset_id, query)
+        slot = retained_slot if retained_slot is not None else AccessSlot()
+        keep_slot = retained_slot is not None
+        thread_started = False
         try:
-            status = StorageAccessChecker(active_mounts, self.options, observe).check(
-                root.name, checkpoint=_checkpoint
+            status = StorageAccessChecker(active_mounts, self.options, read_storage_root).check(
+                root.name, checkpoint=lambda: None
             )
-        finally:
-            slot.release()
-        if not status.online:
-            raise _external(f"存储根离线：{status.reason}")
-        if not results:
-            raise DefectError()
-        result = results[0]
-        if isinstance(result, (InputError, ExternalError)):
-            error = _identified_failure(result, dataset_id, query)
-            raise error from result
-        logger.debug(
-            "原文件只读访问完成",
-            extra={
-                "fields": {
-                    "dataset_id": dataset_id,
-                    "storage_root": root.name,
-                    "elapsed_s": max(0.0, time.monotonic() - started),
-                }
-            },
-        )
-        return result
+            if not status.online:
+                raise _external(f"存储根离线：{status.reason}")
+
+            budget = _AccessBudget(self.options.access_timeout_s)
+            completed = Event()
+            outcome_lock = Lock()
+            slot_handed_off = keep_slot
+            results: list[_T] = []
+            failures: list[Exception] = []
+            timed_out = False
+
+            def run() -> None:
+                nonlocal timed_out
+                token = _ACCESS_BUDGET.set(budget)
+                try:
+                    results.append(action(target, root.path))
+                except TimeoutError:
+                    timed_out = True
+                except Exception as error:
+                    failures.append(error)
+                finally:
+                    _ACCESS_BUDGET.reset(token)
+                    completed.set()
+                    with outcome_lock:
+                        should_release = not slot_handed_off
+                    if should_release:
+                        slot.release()
+
+            Thread(target=run, daemon=True, name=f"storage-{root.name}").start()
+            thread_started = True
+            _wait_for_access_completion(completed, budget, root.name, self.options.access_timeout_s)
+            if timed_out or budget.abandoned.is_set():
+                with outcome_lock:
+                    slot_handed_off = False
+                raise _external(f"存储根离线：{OfflineReason.TIMEOUT}")
+            if failures:
+                with outcome_lock:
+                    slot_handed_off = False
+                _raise_access_failure(failures[0], dataset_id, query)
+            if not results:
+                raise DefectError()
+            logger.debug(
+                "原文件只读访问完成",
+                extra={
+                    "fields": {
+                        "dataset_id": dataset_id,
+                        "storage_root": root.name,
+                        "elapsed_s": max(0.0, time.monotonic() - started),
+                    }
+                },
+            )
+            return results[0]
+        except BaseException:
+            if not thread_started and not keep_slot:
+                slot.release()
+            raise
+
+
+def _wait_for_access_completion(
+    completed: Event, budget: _AccessBudget, root_name: str, timeout_s: float
+) -> None:
+    """轮询等待只读线程完成；若进展脉冲超时则标记放弃并由调用方以离线超时终止。"""
+    while True:
+        remaining = budget.deadline() - time.monotonic()
+        if remaining <= 0:
+            budget.abandoned.set()
+            logger.warning(
+                "存储访问停滞超时，按离线处理 storage_root=%s timeout_s=%s",
+                root_name,
+                timeout_s,
+            )
+            return
+        if completed.wait(min(remaining, STORAGE_CHECKPOINT_INTERVAL_S)):
+            return
+
+
+def _raise_access_failure(failure: Exception, dataset_id: str, query: FileQuery) -> None:
+    """统一将访问线程内捕获的异常翻译为带数据集身份的五段诊断或程序缺陷。"""
+    if isinstance(failure, (InputError, ExternalError)):
+        identified = _identified_failure(failure, dataset_id, query)
+        raise identified from failure
+    if isinstance(failure, OSError):
+        ext = _external(f"存储访问I/O失败：{type(failure).__name__} errno={failure.errno}")
+        raise _identified_failure(ext, dataset_id, query) from failure
+    if isinstance(failure, DefectError):
+        raise failure
+    raise DefectError() from failure
 
 
 def _metadata(descriptor: int, name: str) -> FileInfo:
@@ -738,12 +925,12 @@ def _video_probe(path: Path, root: Path, location: FileQuery) -> _file_video.Vid
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise _reject("视频输入必须是普通文件")
-        deadline = _ACCESS_DEADLINE.get()
-        remaining_s = (
-            min(_file_video.TOOL_TIMEOUT_S, deadline - time.monotonic())
-            if deadline is not None
-            else _file_video.TOOL_TIMEOUT_S
-        )
+        budget = _ACCESS_BUDGET.get()
+        if budget is not None:
+            budget.pulse()
+            remaining_s = min(_file_video.TOOL_TIMEOUT_S, budget.deadline() - time.monotonic())
+        else:
+            remaining_s = _file_video.TOOL_TIMEOUT_S
         return _file_video.probe(descriptor, max(0.001, remaining_s))
     finally:
         os.close(descriptor)

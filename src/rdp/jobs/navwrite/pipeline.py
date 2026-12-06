@@ -267,22 +267,29 @@ def reindex_after_write(
 
 
 def submit_sizing_jobs(
-    service: JobService, dataset_ids: tuple[str, ...], *, now: datetime
+    service: JobService,
+    dataset_ids: tuple[str, ...],
+    *,
+    now: datetime,
+    checkpoint: Callable[[], None] | None = None,
 ) -> tuple[int, ...]:
-    """为受影响的数据集各提交一次统计大小作业（M1-02 的 dataset_sizing）。
+    """为受影响的数据集提交统计大小作业；超过 3 个数据集时自动合并为批量统计以消除 N*2 作业风暴。
 
     Args:
         service: 作业服务，已登记 dataset_sizing。
-        dataset_ids: 受影响的永久编号；统计大小作业的参数一次只接受一个编号，所以每个编号一个作业。
+        dataset_ids: 受影响的永久编号；<=3 个时逐个提交以保持细粒度可见性，>3 个时按 500 上限分批合并提交。
         now: 注入的 aware 时刻，UTC。
+        checkpoint: 可选取消与停止检查点，每次提交前触发以避免批量提交阻塞取消。
 
     Returns:
-        新作业编号，按输入顺序。
+        新作业编号，按提交顺序。
 
     Raises:
         InputError: 参数模型拒绝编号。
         ConflictError: 事务入场后约束冲突；短锁忙时不吞掉，由调用方记警告。
         ExternalError: 数据库 I/O 失败。
+        JobCancelledError: 检查点检出人为取消。
+        WorkerStoppingError: 检查点检出 worker 停止。
 
     Side Effects:
         调用 JobService.submit_system 插入作业行和提交操作日志，不等待作业完成，不访问存储根。
@@ -290,10 +297,24 @@ def submit_sizing_jobs(
     Time Semantics:
         写入和重建索引之后调用；统计本身在后台作业里完成，本调用只提交。
     """
-    return tuple(
-        service.submit_system(SIZING_TYPE, {"dataset_id": dataset_id}, now=now).job_id
-        for dataset_id in dataset_ids
-    )
+    if len(dataset_ids) > _BATCH_REINDEX_FULL_THRESHOLD:
+        batch_jobs: list[int] = []
+        for start in range(0, len(dataset_ids), 500):
+            if checkpoint is not None:
+                checkpoint()
+            chunk = list(dataset_ids[start : start + 500])
+            batch_jobs.append(
+                service.submit_system(SIZING_TYPE, {"dataset_ids": chunk}, now=now).job_id
+            )
+        return tuple(batch_jobs)
+    submitted: list[int] = []
+    for dataset_id in dataset_ids:
+        if checkpoint is not None:
+            checkpoint()
+        submitted.append(
+            service.submit_system(SIZING_TYPE, {"dataset_id": dataset_id}, now=now).job_id
+        )
+    return tuple(submitted)
 
 
 def run_write_plan(
@@ -393,7 +414,10 @@ def run_write_plan(
                     progress,
                     "提交统计大小",
                     lambda: submit_sizing_jobs(
-                        dependencies.service, remaining, now=context.clock.now()
+                        dependencies.service,
+                        remaining,
+                        now=context.clock.now(),
+                        checkpoint=context.reporter.check_cancelled,
                     ),
                     (),
                 )
@@ -527,15 +551,28 @@ class _InFlight:
 
 
 class _Progress:
-    """阶段进度与累计警告；提交之后的失败只计警告。"""
+    """阶段进度与累计警告；维护单调不减的 _max_total_items 以满足 _validate_advance 契约。"""
 
     def __init__(self, context: ExecutionContext) -> None:
-        """绑定上下文。"""
+        """绑定上下文并继承已有进度快照中的累计条目与警告基线。"""
         self.context = context
-        self.warnings = 0
+        prev = context.reporter.snapshot().progress
+        self.warnings = prev.warning_count if prev is not None else 0
+        self._failed_items = prev.failed_items if prev is not None else 0
+        self._max_total_items = prev.total_items if prev is not None else 0
+
+    def _sync_from_reporter(self) -> None:
+        """同步子阶段（如索引重扫）直接写入同一 reporter 的最新累计计数，避免阶段切换倒退报错。"""
+        prev = self.context.reporter.snapshot().progress
+        if prev is not None:
+            self._max_total_items = max(self._max_total_items, prev.total_items)
+            self.warnings = max(self.warnings, prev.warning_count)
+            self._failed_items = max(self._failed_items, prev.failed_items)
 
     def stage(self, index: int) -> None:
-        """进入第 index 个阶段（1 起），上报一次进度。"""
+        """进入第 index 个阶段（1 起），单调更新累计条目数并上报一次进度。"""
+        self._sync_from_reporter()
+        self._max_total_items = max(self._max_total_items, index - 1)
         self.context.reporter.report(
             JobProgress(
                 stage_index=index,
@@ -545,13 +582,15 @@ class _Progress:
                 total=1,
                 unit="阶段",
                 warning_count=self.warnings,
-                failed_items=0,
-                total_items=index - 1,
+                failed_items=self._failed_items,
+                total_items=self._max_total_items,
             )
         )
 
     def finish(self, skipped: tuple[str, ...] = ()) -> None:
         """全部阶段完成：把累计警告数连同最后一阶段的完成上报一次。"""
+        self._sync_from_reporter()
+        self._max_total_items = max(self._max_total_items, len(STAGES))
         self.context.reporter.report(
             JobProgress(
                 stage_index=len(STAGES),
@@ -563,8 +602,8 @@ class _Progress:
                 total=1,
                 unit="阶段",
                 warning_count=self.warnings,
-                failed_items=0,
-                total_items=len(STAGES),
+                failed_items=self._failed_items,
+                total_items=self._max_total_items,
             )
         )
 
@@ -685,35 +724,41 @@ def _audit_failure(
 
 def _new_dataset_paths_by_id(
     plan: NavWritePlan,
-) -> tuple[dict[str, tuple[str, ...]], tuple[str, ...]]:
-    """把 new_dataset / new_datasets 目的路径尽量关联到对应 dataset_id，避免误算到已移除数据集。"""
+    *,
+    existing_ids: set[str | None] | None = None,
+) -> tuple[dict[str, tuple[tuple[int, str], ...]], tuple[str, ...]]:
+    """把新建数据集步骤关联到 (创建步序号, 入口路径)，兼容复用已腾空路径的新建项，避免误算到已移除数据集。"""
     candidates: list[str] = []
     if plan.state.new_dataset is not None:
         candidates.append(plan.state.new_dataset.destination_path)
     for item in plan.state.new_datasets:
         if item.destination_path not in candidates:
             candidates.append(item.destination_path)
-    if not candidates:
-        return {}, ()
-    mapped: dict[str, list[str]] = {}
+    known_existing: set[str | None] = set() if existing_ids is None else existing_ids
+    mapped: dict[str, list[tuple[int, str]]] = {}
     bound_paths: set[str] = set()
-    for step in plan.steps:
+    for step_idx, step in enumerate(plan.steps):
         if not isinstance(step, WriteFileStep):
             continue
         step_path = Path(step.path)
         if step_path.name not in ("数据集信息.json", "原始路径.json"):
             continue
         parent = str(step_path.parent)
-        if parent not in candidates or parent in bound_paths:
-            continue
         try:
             payload = cast(object, json.loads(step.after_content))
         except json.JSONDecodeError:
             continue
         if isinstance(payload, dict):
             raw_id = cast(dict[str, object], payload).get("dataset_id")
-            if isinstance(raw_id, str) and raw_id:
-                mapped.setdefault(raw_id, []).append(parent)
+            if (
+                isinstance(raw_id, str)
+                and raw_id
+                and (parent in candidates or raw_id not in known_existing)
+                and all(
+                    existing_parent != parent for _idx, existing_parent in mapped.get(raw_id, ())
+                )
+            ):
+                mapped.setdefault(raw_id, []).append((step_idx, parent))
                 bound_paths.add(parent)
     unmapped = tuple(path for path in candidates if path not in bound_paths)
     return {key: tuple(paths) for key, paths in mapped.items()}, unmapped
@@ -731,26 +776,31 @@ def _sizing_scope(
     removed: list[str] = []
     target_ids = plan.dataset_ids if dataset_ids is None else dataset_ids
     existing_ids = {dataset.dataset_id for dataset in plan.state.datasets}
-    mapped_new, unmapped_new = _new_dataset_paths_by_id(plan)
+    mapped_new, unmapped_new = _new_dataset_paths_by_id(plan, existing_ids=existing_ids)
     for identifier in target_ids:
-        known = tuple(
-            entry.path
+        known_with_step: list[tuple[int, str]] = [
+            (-1, entry.path)
             for dataset in plan.state.datasets
             if dataset.dataset_id == identifier
             for entry in dataset.entries
-        )
+        ]
         if identifier not in existing_ids:
-            known = (*known, *mapped_new.get(identifier, ()), *unmapped_new)
-        # 已确认计划提供范围；改名或移除时跟随计划内的目录移动，不再扫描所有数据集 JSON。
-        for step in plan.steps:
+            known_with_step.extend(mapped_new.get(identifier, ()))
+            known_with_step.extend((-1, path) for path in unmapped_new)
+        # 已确认计划提供范围；仅应用发生在入口建立之后的目录移动，防止前置移除误改同名重建的新数据集路径。
+        for step_idx, step in enumerate(plan.steps):
             if isinstance(step, MovePathStep):
                 source = Path(step.path)
-                known = tuple(
-                    str(Path(step.to_path) / Path(path).relative_to(source))
-                    if Path(path).is_relative_to(source)
-                    else path
-                    for path in known
-                )
+                known_with_step = [
+                    (
+                        born_idx,
+                        str(Path(step.to_path) / Path(path).relative_to(source))
+                        if step_idx > born_idx and Path(path).is_relative_to(source)
+                        else path,
+                    )
+                    for born_idx, path in known_with_step
+                ]
+        known = tuple(path for _born_idx, path in known_with_step)
         exists = False
         for path in known:
             context.reporter.check_cancelled()

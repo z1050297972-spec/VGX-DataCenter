@@ -14,6 +14,7 @@ import {
   type StorageRootMutationResult,
 } from "../api/storage";
 import { useCurrentAccount } from "../accounts/runtime";
+import { useJob } from "../jobs/queries";
 import { useDismissStoragePathMigration, useStorageRoots } from "./queries";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
@@ -175,6 +176,12 @@ function buildAdminColumns(handlers: {
   ];
 }
 
+/** 仅在存在后台 dataset_rescan 作业号时挂载轮询，终态通过 useDatasetWriteRefresh 自动失效 ["datasets"]。 */
+function StorageRescanTracker({ jobId }: { readonly jobId: string }): null {
+  useJob(jobId);
+  return null;
+}
+
 function StorageActionNotice({
   notice,
   onClose,
@@ -194,14 +201,17 @@ function StorageActionNotice({
         hasDescription ? (
           <Flex vertical gap={4}>
             {notice.rescanJobId && (
-              <Space wrap size="small">
-                <Typography.Text>
-                  已自动触发重扫作业 #{notice.rescanJobId}（仅核对现有导航层入口）：
-                </Typography.Text>
-                <Link to="/jobs/$jobId" params={{ jobId: notice.rescanJobId }}>
-                  查看重扫作业
-                </Link>
-              </Space>
+              <>
+                <StorageRescanTracker key={notice.rescanJobId} jobId={notice.rescanJobId} />
+                <Space wrap size="small">
+                  <Typography.Text>
+                    已自动触发重扫作业 #{notice.rescanJobId}（仅核对现有导航层入口）：
+                  </Typography.Text>
+                  <Link to="/jobs/$jobId" params={{ jobId: notice.rescanJobId }}>
+                    查看重扫作业
+                  </Link>
+                </Space>
+              </>
             )}
             {hasGuide && (
               <Space wrap size="small">

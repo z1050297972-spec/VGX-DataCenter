@@ -1,13 +1,16 @@
 // M1-09 确认流程：展示非阻塞并发排队提示并按用户审阅的预览编号提交，由 worker 串行写锁复核 L12。
-import type { ReactElement } from "react";
+import { useEffect, useRef, type ReactElement } from "react";
 import { Link } from "@tanstack/react-router";
 import { Alert, Button, Flex } from "antd";
 import { useAccountClient } from "../accounts/runtime";
 import type { NavigationPreview } from "../api/dataOrigin";
 import { confirmNavigationWrite } from "../api/navigationWrites";
 import { toFailureView } from "../api/problems";
+import { isJobSucceeded } from "../jobs/InlineJobProgressBanner";
+import { isJobTerminal } from "../jobs/progress";
+import { useJob } from "../jobs/queries";
 import { useJobAction } from "../jobs/_actions";
-import { DiagnosticCard } from "../DiagnosticCard";
+import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 
 /** 确认控件的可信预览与外层在途门禁。 */
 interface ConfirmationProps {
@@ -15,10 +18,38 @@ interface ConfirmationProps {
   preview: NavigationPreview;
   /** 外层预览刷新或表单在途时为 true。 */
   blocked?: boolean;
+  /** 人工确认提交的后台写入作业成功完成后的单次回调（如自动关闭弹窗）。 */
+  onCompleted?: () => void;
+}
+
+function ConfirmedWriteCompletion({
+  jobId,
+  onCompleted,
+}: {
+  readonly jobId: string;
+  readonly onCompleted?: () => void;
+}): ReactElement {
+  const jobQuery = useJob(jobId);
+  const job = jobQuery.data;
+  const succeeded = Boolean(job && isJobSucceeded(job));
+  const notifiedRef = useRef(false);
+
+  useEffect(() => {
+    if (!succeeded || notifiedRef.current) return;
+    notifiedRef.current = true;
+    onCompleted?.();
+  }, [succeeded, onCompleted]);
+
+  return (
+    <>
+      {jobQuery.error && <DiagnosticCard failure={toFailureView(jobQuery.error)} />}
+      {job && isJobTerminal(job) && !succeeded && <JobDiagnosticCard job={job} />}
+    </>
+  );
 }
 
 /**
- * 明确确认改指向预览并提交后台写入作业；网络波动报错后允许直接重试。
+ * 明确确认改指向预览并提交后台写入作业；网络波动报错后允许直接重试，写入终态成功后触发完成回调。
  */
 export function NavigationConfirmation(props: ConfirmationProps): ReactElement {
   const client = useAccountClient();
@@ -35,10 +66,18 @@ export function NavigationConfirmation(props: ConfirmationProps): ReactElement {
       }),
     { cardTitle: "修改指向" },
   );
+  const confirmedJobId = action.data?.job_id;
   const disabled = Boolean(props.blocked) || action.isPending || action.isSuccess;
   return (
     <Flex vertical gap="small" className="navigation-write">
       {action.error && <DiagnosticCard failure={toFailureView(action.error)} />}
+      {confirmedJobId && (
+        <ConfirmedWriteCompletion
+          key={confirmedJobId}
+          jobId={confirmedJobId}
+          onCompleted={props.onCompleted}
+        />
+      )}
       {queuedJobs.length > 0 && (
         <Alert
           type="warning"

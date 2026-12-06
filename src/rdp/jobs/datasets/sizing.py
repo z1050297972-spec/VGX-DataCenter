@@ -5,8 +5,12 @@
 """
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from rdp.accounts.types import Role
 from rdp.infra.db.connection import session_scope
@@ -29,19 +33,48 @@ from rdp.jobs.datasets._sizing_index import (
 )
 from rdp.jobs.datasets._storage_paths import locate_path
 from rdp.jobs.datasets.catalog import SIZING_NAME, SIZING_TYPE
-from rdp.jobs.datasets.rescan import RescanDependencies, RescanParameters
+from rdp.jobs.datasets.rescan import RescanDependencies
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite.models import NavWritePlan
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.navwrite.size_sync import plan_size_update, submit_size_sync
+from rdp.jobs.policy import JOB_TEXT_MAX_CHARS
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.schedules import local_timezone
 from rdp.jobs.types import JobProgress, RecoveryMode
 
 logger = logging.getLogger(__name__)
 
-# 两类作业具有相同范围契约，复用已批准校验，不复制编号规则。
-SizingParameters = RescanParameters
+_DatasetIdItem = Annotated[
+    str,
+    Field(strict=True, min_length=1, max_length=256, pattern=r"^[^/\\\s\x00]+$"),
+]
+
+
+class SizingParameters(BaseModel):
+    """统计大小范围参数，支持全量、单数据集 dataset_id 或批量 dataset_ids（二者互斥）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    dataset_id: _DatasetIdItem | None = None
+    dataset_ids: tuple[_DatasetIdItem, ...] | None = Field(
+        default=None, min_length=1, max_length=500
+    )
+
+    @model_validator(mode="after")
+    def _validate_scope(self) -> Self:
+        """拒绝同时指定 dataset_id 与 dataset_ids，并对批量编号去重保序。"""
+        if self.dataset_id is not None and self.dataset_ids is not None:
+            raise ValueError("dataset_id 与 dataset_ids 不能同时指定")
+        if self.dataset_ids is not None:
+            object.__setattr__(self, "dataset_ids", tuple(dict.fromkeys(self.dataset_ids)))
+        return self
+
+    @model_serializer
+    def _serialize(self) -> dict[str, object]:
+        """未指定批量编号时仅序列化 dataset_id，保持历史单数据集/全量作业记录格式兼容。"""
+        if self.dataset_ids is not None:
+            return {"dataset_id": None, "dataset_ids": list(self.dataset_ids)}
+        return {"dataset_id": self.dataset_id}
 
 
 def build_sizing_definition(
@@ -91,26 +124,102 @@ class _SizingExecutor:
     def execute(self, context: ExecutionContext) -> None:
         """读取索引范围、遍历链接目标并原子发布每个数据集的完整统计。"""
         deps = self.dependencies
-        if (
-            deps is None
-            or deps.storage is None
-            or not isinstance(context.parameters, SizingParameters)
-        ):
+        params = context.parameters
+        if deps is None or deps.storage is None or not isinstance(params, SizingParameters):
             raise DefectError()
         with session_scope(deps.engine, read_only=True) as session:
-            datasets = _sizing_index.snapshot(session, context.parameters.dataset_id, deps.nav_root)
-        if context.parameters.dataset_id is not None and not datasets:
-            raise input_error(context.parameters.dataset_id, "数据集尚未建立索引，请先重新扫描")
+            datasets = _sizing_index.snapshot(
+                session,
+                params.dataset_id,
+                deps.nav_root,
+                dataset_ids=params.dataset_ids,
+            )
+        if params.dataset_id is not None and not datasets:
+            raise input_error(params.dataset_id, "数据集尚未建立索引，请先重新扫描")
+        if params.dataset_ids is not None and not datasets:
+            raise input_error(params.dataset_ids[0], "数据集尚未建立索引，请先重新扫描")
+
         plans: list[NavWritePlan] = []
         index_generations: dict[str, int] = {}
         warnings = total_bytes = published = 0
+        if params.dataset_ids is not None:
+            found_ids = {item.dataset_id for item in datasets}
+            for req_id in params.dataset_ids:
+                if req_id not in found_ids:
+                    warnings += 1
+                    context.reporter.diagnostic(_skip(req_id, "数据集尚未建立索引"))
+
+        total_target = max(1, len(datasets))
+        context.reporter.report(
+            JobProgress(
+                stage_index=1,
+                stage_count=1,
+                stage_name=f"准备统计大小（共 {len(datasets)} 个数据集）"[:JOB_TEXT_MAX_CHARS],
+                done=0,
+                total=total_target,
+                unit="数据集",
+                total_items=0,
+                failed_items=0,
+                warning_count=warnings,
+            )
+        )
+        if not datasets:
+            context.reporter.report(
+                JobProgress(
+                    stage_index=1,
+                    stage_count=1,
+                    stage_name=f"统计大小：0字节，0数据集，{warnings}跳过",
+                    done=0,
+                    total=0,
+                    unit="数据集",
+                    total_items=0,
+                    failed_items=0,
+                    warning_count=warnings,
+                )
+            )
+            return
+
         cache: dict[tuple[Path, tuple[SizeSource, ...]], SizeValue] = {}
         checked_roots: dict[str, StorageRootStatus] = {}
         for done, dataset in enumerate(datasets, start=1):
             context.reporter.check_cancelled()
             started_s = context.clock.monotonic()
+            done_before = done - 1
+            warnings_before = warnings
+
+            def _report_live(
+                files: int,
+                scanned_bytes: int,
+                *,
+                _ds_id: str = dataset.dataset_id,
+                _done_before: int = done_before,
+                _warnings_before: int = warnings_before,
+            ) -> None:
+                context.reporter.report(
+                    JobProgress(
+                        stage_index=1,
+                        stage_count=1,
+                        stage_name=(f"正在统计 {_ds_id}：已扫 {files} 文件 / {scanned_bytes} 字节")[
+                            :JOB_TEXT_MAX_CHARS
+                        ],
+                        done=_done_before,
+                        total=total_target,
+                        unit="数据集",
+                        total_items=_done_before,
+                        failed_items=0,
+                        warning_count=_warnings_before,
+                    )
+                )
+
             try:
-                values = _collect(dataset, deps, context, cache, checked_roots)
+                values = _collect(
+                    dataset,
+                    deps,
+                    context,
+                    cache,
+                    checked_roots,
+                    on_live_progress=_report_live,
+                )
                 counted = sum(
                     values[(entry.path, link.ordinal)].size_bytes
                     for entry in dataset.entries
@@ -179,6 +288,8 @@ def _collect(
     context: ExecutionContext,
     cache: dict[tuple[Path, tuple[SizeSource, ...]], SizeValue],
     checked_roots: dict[str, StorageRootStatus] | None = None,
+    *,
+    on_live_progress: Callable[[int, int], None] | None = None,
 ) -> dict[tuple[str, int], SizeValue]:
     """每个链接先核对挂载；离线或缺失使整个数据集保留旧统计，避免部分和冒充总和。"""
     if deps.storage is None:
@@ -206,7 +317,12 @@ def _collect(
             value = cache.get(cache_key)
             if value is None:
                 value = _size_access.measure(
-                    target, deps.storage, context, link.sources, root_checked=True
+                    target,
+                    deps.storage,
+                    context,
+                    link.sources,
+                    root_checked=True,
+                    on_progress=on_live_progress,
                 )
                 if value is None:
                     raise TimeoutError(f"存储访问停滞：{target}")

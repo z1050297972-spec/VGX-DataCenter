@@ -408,3 +408,79 @@ it("编辑态展示吸底操作栏且支持按 Escape 取消编辑", async () =>
     page.close();
   }
 });
+
+// 契约：点击「保存并立即生效」后，在 auto_apply 后继写入完成前锁定输入框、按钮与 Escape，且不渲染重复静态提示。
+it("自动生效写入在途期间锁定输入与取消按钮且无重复静态提示，写入完成后退出编辑", async () => {
+  const { completedJob, job } = await import("../jobs/testSupport");
+  const requests: Request[] = [];
+  let writeFinished = false;
+  const page = mountPage(
+    originUrl,
+    originFetch(requests, {
+      "/api/datasets/detail": () =>
+        Response.json({
+          ...detail,
+          canonical_information: {
+            ...detail.information,
+            content: JSON.stringify({ title: "原来的标题", fields: [] }),
+          },
+        }),
+      "/api/datasets/dataset-14/editable-fields": () => Response.json(information),
+      "/api/navigation/fields/preview": () =>
+        Response.json({ ...previewJob, job_id: "301", type_name: "nav_fields_preview" }),
+      "/api/jobs/301": () =>
+        Response.json({ ...completedJob, job_id: "301", type_name: "nav_fields_preview" }),
+      "/api/jobs": () =>
+        Response.json({
+          items: [
+            {
+              ...job,
+              job_id: "409",
+              type_name: "nav_write_apply",
+              state: "queued",
+              wait_reason: "navigation_lock",
+              parameters: { preview_job_id: "301" },
+            },
+          ],
+          next_cursor: null,
+        }),
+      "/api/jobs/409": () =>
+        Response.json(
+          writeFinished
+            ? { ...completedJob, job_id: "409", type_name: "nav_write_apply" }
+            : {
+                ...job,
+                job_id: "409",
+                type_name: "nav_write_apply",
+                state: "queued",
+                wait_reason: "navigation_lock",
+              },
+        ),
+    }),
+  );
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const titleInput = await screen.findByRole<HTMLInputElement>("textbox", { name: "标题" });
+    fireEvent.change(titleInput, { target: { value: "锁定期间标题" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存并立即生效" }));
+
+    expect(await screen.findByText(/已提交修改，作业 #409 排队中（等待导航层写锁）/)).toBeTruthy();
+    expect(screen.queryByText("已提交修改，预览通过后将自动写入生效")).toBeNull();
+    expect(titleInput.disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "取消" }).disabled).toBe(true);
+
+    // 在途期间按 Escape 不得退出编辑态
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByRole("textbox", { name: "标题" })).toBeTruthy();
+
+    writeFinished = true;
+    await waitFor(
+      () => {
+        expect(screen.queryByRole("textbox", { name: "标题" })).toBeNull();
+      },
+      { timeout: 4500 },
+    );
+  } finally {
+    page.close();
+  }
+});

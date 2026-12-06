@@ -70,12 +70,14 @@ MAX_META_BYTES = 1024 * 1024
 MAX_INDEX_FPS_ROUNDED = 2**63 - 1
 # 同根下唯一路径只读并发上限：平滑 NFS 网络 RTT 放大效应，同时控制对 NAS 并发压力与异常时的内核阻塞线程数。
 STORAGE_SCAN_IO_WORKERS = 6
+# unlinked_findings 单目录枚举脉冲步长，避免每项都加互斥锁更新停滞计时。
+_UNLINKED_PULSE_STRIDE = 256
 
 logger = logging.getLogger(__name__)
 _MetaTriple = tuple[str | None, float | None, str | None]
 
 
-class _StallMonitor:
+class StallMonitor:
     """追踪单根扫描各工作槽当前 I/O 操作起始时刻，按单次操作边界检测停滞超时。"""
 
     def __init__(self) -> None:
@@ -96,6 +98,9 @@ class _StallMonitor:
         """任意活跃工作槽单次操作持续时长达到 timeout_s 即判定访问停滞。"""
         with self._lock:
             return any(now - started >= timeout_s for started in self._active_ops.values())
+
+
+_StallMonitor = StallMonitor
 
 
 def _root_access_error(name: str, error: OSError) -> ExternalError:
@@ -200,7 +205,11 @@ def _run_parallel_items[TItem, TResult](
 
 
 def scan(
-    navigation: NavigationScan, checker: StorageAccessChecker, checkpoint: Callable[[], None]
+    navigation: NavigationScan,
+    checker: StorageAccessChecker,
+    checkpoint: Callable[[], None],
+    *,
+    on_root_progress: Callable[[int, int, str], None] | None = None,
 ) -> StorageScan:
     """逐根在M0总预算内读取，只有完成的根才接收数据块观察。"""
     sources: list[SourceCheck] = []
@@ -208,7 +217,8 @@ def scan(
     existence: dict[str, PathObservation] = {}
     root_findings: dict[str, list[tuple[str, FindingGroup]]] = {}
     entries = tuple(entry for item in navigation.datasets for entry in item.entries)
-    for root in navigation.registered_roots:
+    total_roots = len(navigation.registered_roots)
+    for root_idx, root in enumerate(navigation.registered_roots, start=1):
         status, captured, paths, content = _root_read(
             root,
             navigation,
@@ -237,6 +247,8 @@ def scan(
                 for ordinal, source in enumerate(entry.sources)
                 if Path(source.direct_path).is_relative_to(root.path)
             )
+        if on_root_progress is not None:
+            on_root_progress(root_idx, total_roots, root.name)
     _follow_paths(existence, roots, checker, checkpoint)
     sources.extend(
         SourceCheck(
@@ -872,34 +884,42 @@ def _root_content(
             )
             result.extend(
                 (owner, group)
-                for group in aggregate_findings(_unlinked(entry, root, covered, active, pulse))
+                for group in aggregate_findings(
+                    unlinked_findings(entry, root, covered, active, pulse)
+                )
             )
     return result
 
 
-def _unlinked(
+def unlinked_findings(
     entry: EntrySnapshot,
     root: Path,
     covered: tuple[Path, ...],
     active: Callable[[], bool],
     pulse: Callable[[], None],
-):
-    """只枚举一层并流式聚合，不递归数百万个文件。"""
+) -> Iterator[Finding]:
+    """只枚举一层并用预计算的精确/祖先集合 O(1) 判定覆盖关系，每 256 项刷新一次停滞脉冲。"""
     pulse()
+    exact_covered = frozenset(covered)
+    if root in exact_covered or any(parent in exact_covered for parent in root.parents):
+        return
+    ancestors_of_covered = frozenset(parent for link in covered for parent in link.parents)
     with scan_directory(root) as stream:
-        for child in stream:
+        for idx, child in enumerate(stream, start=1):
             if not active():
                 return
-            pulse()
+            if idx % _UNLINKED_PULSE_STRIDE == 0:
+                pulse()
             path = root / child.name
-            if not any(path.is_relative_to(link) or link.is_relative_to(path) for link in covered):
-                yield difference(
-                    entry,
-                    "ROOT_CONTENT_UNLINKED",
-                    ("dataset_roots", str(path), "内容被链接或登记为排除"),
-                    group=PanelGroup.DISK,
-                    notice=True,
-                )
+            if path in exact_covered or path in ancestors_of_covered:
+                continue
+            yield difference(
+                entry,
+                "ROOT_CONTENT_UNLINKED",
+                ("dataset_roots", str(path), "内容被链接或登记为排除"),
+                group=PanelGroup.DISK,
+                notice=True,
+            )
 
 
 def _fps(value: object) -> float | None:

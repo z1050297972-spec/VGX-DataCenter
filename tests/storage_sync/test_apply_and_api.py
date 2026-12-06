@@ -338,9 +338,17 @@ def test_end_to_end_new_datasets_defaults_batch_override_and_split_vs_merged(
             assert len(db_datasets) == 6
             assert all(row.data_signature for row in db_datasets)
             sizing_jobs = list(
-                session.scalars(select(JobRow).where(JobRow.type_name == "dataset_sizing"))
+                session.scalars(
+                    select(JobRow)
+                    .where(JobRow.type_name == "dataset_sizing")
+                    .order_by(JobRow.job_id)
+                )
             )
-            assert len(sizing_jobs) == 6
+            # 第一批 1 个数据集提交 1 条单集统计，第二批 5 个数据集（>3）自动合并为 1 条批量统计（共覆盖全部 6 个数据集）。
+            assert len(sizing_jobs) == 2
+            assert sizing_jobs[0].parameters.get("dataset_id") is not None
+            batch_ids = sizing_jobs[1].parameters.get("dataset_ids")
+            assert isinstance(batch_ids, list) and len(cast(list[object], batch_ids)) == 5
             audit_rows = list(
                 session.scalars(
                     select(OperationLogRow).where(

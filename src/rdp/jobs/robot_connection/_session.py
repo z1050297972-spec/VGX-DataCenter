@@ -27,6 +27,7 @@ from rdp.infra.diagnostics import (
 from rdp.infra.ids import MAX_SQLITE_INTEGER
 from rdp.infra.state import StatePaths
 from rdp.jobs.execution import ExecutionContext
+from rdp.jobs.policy import JOB_TEXT_MAX_CHARS
 from rdp.jobs.robot_connection._keys import ensure_key
 from rdp.jobs.robot_connection._process import run
 from rdp.jobs.robot_connection._readiness import check
@@ -90,7 +91,7 @@ def _diagnostic(
     )
 
 
-def _progress(
+def report_layer_progress(
     context: ExecutionContext,
     layers: tuple[str, str, str],
     done: int,
@@ -99,11 +100,12 @@ def _progress(
 ) -> None:
     """三层状态保留在现有进度摘要，失败不伪装部分成功；跳过不计为已检查。"""
     network, login, readiness = layers
+    stage_name = f"网络：{network}；登录：{login}；就绪：{readiness}"[:JOB_TEXT_MAX_CHARS]
     context.reporter.report(
         JobProgress(
             stage_index=1,
             stage_count=1,
-            stage_name=f"网络：{network}；登录：{login}；就绪：{readiness}",
+            stage_name=stage_name,
             done=done,
             total=3,
             unit="层",
@@ -160,7 +162,7 @@ def connect(
                 ),
             )
         ) from error
-    _progress(context, ("检查中", "未执行", "未执行"), 0, 0)
+    report_layer_progress(context, ("检查中", "未执行", "未执行"), 0, 0)
     argv = (
         sys.executable,
         "-m",
@@ -174,7 +176,7 @@ def connect(
         if result.returncode != 0:
             raise OSError("DNS 解析或 TCP 连接失败")
     except (OSError, subprocess.SubprocessError) as error:
-        _progress(context, ("失败", "未执行", "未执行"), 1, 1)
+        report_layer_progress(context, ("失败", "未执行", "未执行"), 1, 1)
         raise ExternalError(
             (
                 _diagnostic(
@@ -186,15 +188,15 @@ def connect(
             )
         ) from error
 
-    _progress(context, ("通过", "检查中", "未执行"), 1, 0)
+    report_layer_progress(context, ("通过", "检查中", "未执行"), 1, 0)
     _login(context, dependencies, robot_id, (address, port, user), private)
     profile = find_profile_by_model(dependencies.profiles, model)
     ssh_argv = _ssh_argv(dependencies, (address, port, user), private)
-    warnings = _readiness(context, profile, robot_id, ssh_argv) if readiness else 0
+    warnings = run_readiness_layer(context, profile, robot_id, ssh_argv) if readiness else 0
     return profile, address, ssh_argv, warnings
 
 
-def _readiness(
+def run_readiness_layer(
     context: ExecutionContext,
     profile: RobotProfile | None,
     robot_id: int,
@@ -209,20 +211,20 @@ def _readiness(
                 stage="第 3 层 就绪",
                 source="平台",
                 objects=(DiagnosticObject(key="robot_id", value=str(robot_id)),),
-                rule="robot_readiness.profile_missing",
+                rule="robotrun_readiness_layer.profile_missing",
                 actual="该型号没有 RobotProfile，未检查就绪条件",
                 expected="机器人登记的型号有对应的 RobotProfile",
                 consequence="跳过就绪检查；网络和登录通过不代表软件栈就绪",
                 next_step="为该型号补充 RobotProfile 后重新检查连接",
             )
         )
-        _progress(context, ("通过", "通过", "跳过"), 2, 0, warnings=1)
+        report_layer_progress(context, ("通过", "通过", "跳过"), 2, 0, warnings=1)
         return 1
-    _progress(context, ("通过", "通过", "检查中"), 2, 0)
+    report_layer_progress(context, ("通过", "通过", "检查中"), 2, 0)
     try:
         diagnostics = check(context, profile, robot_id, ssh_argv)
     except ExternalError:
-        _progress(context, ("通过", "通过", "失败"), 3, 1)
+        report_layer_progress(context, ("通过", "通过", "失败"), 3, 1)
         raise
     warnings = tuple(item for item in diagnostics if item.level is DiagnosticLevel.WARNING)
     errors = tuple(item for item in diagnostics if item.level is DiagnosticLevel.ERROR)
@@ -233,8 +235,10 @@ def _readiness(
         readiness = "失败"
     notes = [item.reason for item in profile.ros.readiness if item.check == "run_on_robot"]
     if notes:
-        readiness += "（说明：" + "；".join(notes) + "）"
-    _progress(context, ("通过", "通过", readiness), 3, int(bool(errors)), warnings=len(warnings))
+        readiness = (readiness + "（说明：" + "；".join(notes) + "）")[:JOB_TEXT_MAX_CHARS]
+    report_layer_progress(
+        context, ("通过", "通过", readiness), 3, int(bool(errors)), warnings=len(warnings)
+    )
     if errors:
         # 交给执行器标记中止，不能把前两层通过计成“部分成功”。
         raise ExternalError(errors)
@@ -254,7 +258,7 @@ def _login(
     try:
         result = run(argv, LOGIN_TIMEOUT_S, context, stdin=b"true\n")
     except (OSError, subprocess.SubprocessError) as error:
-        _progress(context, ("通过", "失败", "未执行"), 2, 1)
+        report_layer_progress(context, ("通过", "失败", "未执行"), 2, 1)
         raise ExternalError(
             (
                 _diagnostic(
@@ -267,7 +271,7 @@ def _login(
         ) from error
     context.reporter.tool_exit(result.returncode)
     if result.returncode != 0:
-        _progress(context, ("通过", "失败", "未执行"), 2, 1)
+        report_layer_progress(context, ("通过", "失败", "未执行"), 2, 1)
         # OpenSSH 没有结构化错误码；固定 C locale 后只识别稳定提示，不回显原始输出。
         # 将来若系统 SSH 提供结构化诊断，可删除这段文本分类。
         if b"REMOTE HOST IDENTIFICATION HAS CHANGED" in result.stderr:

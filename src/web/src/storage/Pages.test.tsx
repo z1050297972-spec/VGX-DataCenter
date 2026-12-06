@@ -17,6 +17,7 @@ import type {
 import type { FetchImplementation } from "../api/client";
 import { storageRoots } from "./testSupport";
 import { ACCOUNT_QUERY_KEY } from "../accounts/runtime";
+import { completedJob, job as runningJobSample } from "../jobs/testSupport";
 
 function transport(
   snapshot: () => StorageRoots = () => storageRoots,
@@ -1049,6 +1050,159 @@ describe("存储根页面", () => {
 
       expect(await screen.findByText(/已解绑存储根 temp_disk/)).toBeTruthy();
       expect(postDeleteImpact404Count).toBe(0);
+    } finally {
+      page.close();
+    }
+  });
+
+  it("存储根变更联动失效跨模块缓存、轮询后台重扫作业自动刷新 datasets，且探针挂载下拉受控与成员覆盖支持翻页加载", async () => {
+    const base = storageRoots.items[0];
+    if (!base) throw new Error("测试样本缺失");
+    let rescanFinished = false;
+    const requestedAfterIds: string[] = [];
+    const hostMounts: HostMounts = {
+      items: [
+        {
+          mount_point: "/mnt/ext4_new",
+          mount_kind: "ext4",
+          filesystem: "ext4",
+          source: "/dev/nvme1n1",
+          uuid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          nfs_export: null,
+          read_only: false,
+          is_autofs_stacked: false,
+          registered_roots: [],
+        },
+      ],
+    };
+
+    const page = mountPage("/storage-roots", (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/auth/me") return Promise.resolve(Response.json(account));
+      if (url.pathname === "/api/storage-roots" && request.method === "GET") {
+        return Promise.resolve(Response.json(storageRoots));
+      }
+      if (url.pathname === "/api/storage-roots/host-mounts") {
+        return Promise.resolve(Response.json(hostMounts));
+      }
+      if (url.pathname === "/api/accounts") {
+        const afterId = url.searchParams.get("after_id") ?? "0";
+        requestedAfterIds.push(afterId);
+        if (afterId === "0") {
+          return Promise.resolve(
+            Response.json({
+              items: [
+                {
+                  account_id: "2",
+                  login_name: "zhangsan",
+                  display_name: "张三",
+                  role: "member",
+                  status: "active",
+                  must_change_password: false,
+                  created_at: "2026-12-01T00:00:00Z",
+                },
+              ],
+              next_after_id: "100",
+            }),
+          );
+        }
+        return Promise.resolve(
+          Response.json({
+            items: [
+              {
+                account_id: "101",
+                login_name: "wangwu",
+                display_name: "王五",
+                role: "member",
+                status: "active",
+                must_change_password: false,
+                created_at: "2026-12-01T00:00:00Z",
+              },
+            ],
+            next_after_id: null,
+          }),
+        );
+      }
+      if (url.pathname === "/api/storage-roots" && request.method === "POST") {
+        return Promise.resolve(
+          Response.json(
+            {
+              root: { ...base, name: "ext4_new", path: "/mnt/ext4_new", writable: true },
+              rescan_job_id: "888",
+              downgraded_member_count: 0,
+              pending_migration: null,
+            },
+            { status: 201 },
+          ),
+        );
+      }
+      if (url.pathname === "/api/jobs/888") {
+        return Promise.resolve(
+          Response.json(
+            rescanFinished
+              ? { ...completedJob, job_id: "888", type_name: "dataset_rescan" }
+              : {
+                  ...runningJobSample,
+                  job_id: "888",
+                  type_name: "dataset_rescan",
+                  state: "running",
+                },
+          ),
+        );
+      }
+      return Promise.resolve(Response.json({ status: "ok" }));
+    });
+
+    const invalidateSpy = vi.spyOn(page.cache, "invalidateQueries");
+    try {
+      await screen.findByRole("heading", { name: "存储根" });
+
+      // 1) 验证独立探针面板的宿主机挂载盘下拉受 pathValue 控制：手改路径后下拉不再滞留旧挂载点标签。
+      const mountSelect = screen.getByRole("combobox", { name: "从宿主机已挂载盘选择" });
+      fireEvent.mouseDown(mountSelect);
+      fireEvent.click(await screen.findByRole("option", { name: /\/mnt\/ext4_new/ }));
+      expect(screen.getByLabelText<HTMLInputElement>("待检测挂载路径").value).toBe("/mnt/ext4_new");
+      fireEvent.change(screen.getByLabelText("待检测挂载路径"), {
+        target: { value: "/mnt/custom_unlisted" },
+      });
+      expect(
+        document.querySelector(".storage-mount-select .ant-select-content-value")?.textContent ??
+          "",
+      ).not.toContain("/mnt/ext4_new");
+
+      // 2) 新建存储根弹窗内展开「成员初始权限覆盖」，验证 next_after_id 非空时展示「加载更多成员」并追加第 2 页成员。
+      fireEvent.click(screen.getByRole("button", { name: "添加存储根" }));
+      const modal = await screen.findByRole("dialog");
+      fireEvent.click(within(modal).getByText(/成员初始权限覆盖/));
+      expect(await within(modal).findByText("张三")).toBeTruthy();
+      const loadMoreBtn = await within(modal).findByRole("button", { name: "加载更多成员" });
+      fireEvent.click(loadMoreBtn);
+      expect(await within(modal).findByText("王五")).toBeTruthy();
+      expect(requestedAfterIds).toEqual(["0", "100"]);
+
+      // 3) 提交新增存储根：立即失效 ["datasets"]、["models"]、["jobs", "list"]，并在后台重扫作业完成时再次自动失效 ["datasets"]。
+      fireEvent.change(within(modal).getByLabelText("存储根名称"), {
+        target: { value: "ext4_new" },
+      });
+      fireEvent.change(within(modal).getByLabelText("存储根路径"), {
+        target: { value: "/mnt/ext4_new" },
+      });
+      fireEvent.change(within(modal).getByLabelText("磁盘 UUID"), {
+        target: { value: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" },
+      });
+      fireEvent.click(within(modal).getByRole("button", { name: "确认添加存储根" }));
+      expect(await screen.findByText(/已自动触发重扫作业 #888/)).toBeTruthy();
+
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["datasets"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["models"] });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["jobs", "list"] });
+
+      invalidateSpy.mockClear();
+      rescanFinished = true;
+      await page.cache.invalidateQueries({ queryKey: ["jobs", "detail", "888"] });
+      await waitFor(() => {
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["datasets"] });
+      });
     } finally {
       page.close();
     }

@@ -1,6 +1,6 @@
 // 添加与编辑存储根弹窗（管理员专属）：内嵌 5 项探针、编辑前实时影响评估与高危输入根名二次确认。
 import { useState, type ReactElement } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import {
   Alert,
   Button,
@@ -199,16 +199,21 @@ function InitialMemberOverrides({
 }): ReactElement {
   const client = useAccountClient();
   const [expanded, setExpanded] = useState(false);
-  const accountsQuery = useQuery({
+  const accountsQuery = useInfiniteQuery({
     queryKey: ["accounts", "storage-root-create-members"],
     enabled: expanded,
-    queryFn: ({ signal }) => listAccounts({ client, signal, payload: undefined, afterId: "0" }),
+    initialPageParam: "0",
+    queryFn: ({ pageParam, signal }) =>
+      listAccounts({ client, signal, payload: undefined, afterId: pageParam }),
+    getNextPageParam: (lastPage) => lastPage.next_after_id ?? undefined,
     staleTime: 0,
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
   });
-  const members = (accountsQuery.data?.items ?? []).filter((item) => item.role === "member");
+  const members = (accountsQuery.data?.pages.flatMap((page) => page.items) ?? []).filter(
+    (item) => item.role === "member",
+  );
   return (
     <Collapse
       onChange={(keys) => {
@@ -223,10 +228,15 @@ function InitialMemberOverrides({
               {accountsQuery.error && (
                 <DiagnosticCard failure={toFailureView(accountsQuery.error)} />
               )}
-              {accountsQuery.isFetching && <Typography.Text>正在加载成员列表…</Typography.Text>}
-              {!accountsQuery.isFetching && members.length === 0 && !accountsQuery.error && (
-                <Typography.Text type="secondary">当前暂无普通成员账号。</Typography.Text>
+              {accountsQuery.isFetching && !accountsQuery.isFetchingNextPage && (
+                <Typography.Text>正在加载成员列表…</Typography.Text>
               )}
+              {!accountsQuery.isFetching &&
+                members.length === 0 &&
+                !accountsQuery.error &&
+                !accountsQuery.hasNextPage && (
+                  <Typography.Text type="secondary">当前暂无普通成员账号。</Typography.Text>
+                )}
               {members.map((member) => {
                 const rawPerm = overrides[member.account_id] ?? defaultPermission;
                 const currentPerm: StoragePermission =
@@ -256,6 +266,19 @@ function InitialMemberOverrides({
                   </Flex>
                 );
               })}
+              {accountsQuery.hasNextPage && (
+                <Flex justify="center">
+                  <Button
+                    size="small"
+                    loading={accountsQuery.isFetchingNextPage}
+                    onClick={() => {
+                      void accountsQuery.fetchNextPage();
+                    }}
+                  >
+                    加载更多成员
+                  </Button>
+                </Flex>
+              )}
             </div>
           ),
         },

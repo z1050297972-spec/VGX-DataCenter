@@ -327,14 +327,17 @@ export function StorageProbePanel(props: StorageProbePanelProps): ReactElement {
           <Select
             aria-label="从宿主机已挂载盘选择"
             className="storage-mount-select"
+            virtual={false}
             placeholder="从宿主机已挂载盘选择（ext4 / NFS）"
             allowClear
+            value={mountItems.some((m) => m.mount_point === pathValue) ? pathValue : undefined}
             loading={hostMounts.isFetching}
             onOpenChange={(open) => {
               if (open) setMountsRequested(true);
             }}
             onChange={(value: string | undefined) => {
               if (value) handleSelectHostMount(value);
+              else updatePath("");
             }}
             options={mountItems.map((mount) => ({
               value: mount.mount_point,

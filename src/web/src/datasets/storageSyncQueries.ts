@@ -22,6 +22,8 @@ import {
   type StorageSyncScanResult,
 } from "../api/storageSync";
 import { isJobTerminal } from "../jobs/progress";
+import { isSyncApplyOutcomeApplied, recordAppliedScanJobId } from "./storageSyncState";
+import { invalidateDatasetWriteCaches } from "./useDatasetWriteRefresh";
 
 /** 判断管理员身份，普通成员绝不发起管理员同步端点请求。 */
 function useCanAccessStorageSync(): { readonly allowed: boolean; readonly accountId?: string } {
@@ -108,16 +110,25 @@ export function useStorageSyncApplyJob(jobId: string | null, enabled = true): Us
     refetchOnReconnect: false,
   });
 
-  // 同一终态作业仅触发一次全量缓存失效，覆盖数据集列表、树、筛选项、详情、一致性面板与路径迁移状态。
+  // 同一终态作业仅触发一次全量缓存失效，覆盖数据集列表、树、筛选项、详情、模型、创建、导航与路径迁移状态。
   const refreshedJobId = useRef<string | null>(null);
   useEffect(() => {
     const job = query.data;
     if (!job || !isJobTerminal(job) || refreshedJobId.current === job.job_id) return;
     refreshedJobId.current = job.job_id;
-    void queryClient.invalidateQueries({ queryKey: ["datasets"] });
-    void queryClient.invalidateQueries({ queryKey: ["storage-roots"] });
-    void queryClient.invalidateQueries({ queryKey: ["jobs", "list"] });
-  }, [query.data, queryClient]);
+    const applied = isSyncApplyOutcomeApplied(job);
+    if (applied) {
+      const rawScanId = job.parameters.scan_job_id;
+      if (
+        (typeof rawScanId === "number" && Number.isFinite(rawScanId)) ||
+        (typeof rawScanId === "string" && rawScanId.trim().length > 0)
+      ) {
+        recordAppliedScanJobId(String(rawScanId));
+      }
+      void queryClient.invalidateQueries({ queryKey: ["storage-sync"] });
+    }
+    invalidateDatasetWriteCaches(queryClient, { client, followSizing: applied });
+  }, [query.data, queryClient, client]);
 
   return query;
 }
@@ -152,8 +163,16 @@ export function useApplyStorageSync(): UseMutationResult<Job, Error, StorageSync
   return useMutation({
     mutationFn: (payload) =>
       applyStorageSync({ client, payload, signal: new AbortController().signal }),
-    onSuccess: () => {
+    onSuccess: (job, payload) => {
       void queryClient.invalidateQueries({ queryKey: ["jobs", "list"] });
+      if (isJobTerminal(job)) {
+        const applied = isSyncApplyOutcomeApplied(job);
+        if (applied) {
+          recordAppliedScanJobId(payload.scan_job_id);
+          void queryClient.invalidateQueries({ queryKey: ["storage-sync"] });
+        }
+        invalidateDatasetWriteCaches(queryClient, { client, followSizing: applied });
+      }
     },
     retry: false,
   });

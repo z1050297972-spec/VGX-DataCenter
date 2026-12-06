@@ -9,6 +9,8 @@
 - 幂等 Upsert dataset_architecture_checks，完整保留既有人工复核清单与放行结论。
 """
 
+import stat
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -35,15 +37,22 @@ from rdp.jobs.model_registry.dependencies import (
     ModelRegistryDependencies,
     job_input_error,
 )
+from rdp.jobs.policy import JOB_TEXT_MAX_CHARS
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import ExecutionMode, JobProgress, RecoveryMode
 from rdp.models.models import DatasetArchitectureCheckRow, ModelArchitectureRow
 from rdp.models.schemas import AutoVerdict, CheckSpec
 from rdp.storage_access.reserved import HIDDEN_OR_TRASH_PREFIXES
 
-# 在多子集容器目录下递归探测 meta/info.json 的最大子层深度，避免穿透巨型非 LeRobot 目录树。
+# 在多子集容器目录下广度优先探测 meta/info.json 的最大子层深度与目录条目预算，避免穿透巨型非 LeRobot 目录树。
 _MAX_SUBSET_DISCOVER_DEPTH = 2
-_MAX_SUBSET_DISCOVER_ENTRIES = 500
+_MAX_ENTRIES_PER_DIR = 48
+_MAX_ENTRIES_PER_DIR_DEEP = 2_048
+_MAX_SUBSET_DISCOVER_ENTRIES = 160
+_MAX_SUBSET_DISCOVER_ENTRIES_DEEP = 5_000
+_HOMOGENEOUS_SUBSET_THRESHOLD = 32
+_HOMOGENEOUS_SUBSET_SAMPLE_COUNT = 12
+_MAX_RAW_DIR_NAMES_SCAN = 5_000
 
 
 class DatasetArchCheckParameters(BaseModel):
@@ -85,6 +94,16 @@ class _CandidatePath:
     path: Path
     storage_root_name: str | None
     source_label: str
+
+
+@dataclass(frozen=True)
+class SubsetDiscovery:
+    """多子集容器目录的有界广度优先发现结果与抽样/截断元数据。"""
+
+    subsets: tuple[Path, ...]
+    discovered_total: int
+    sampled_subsets: bool = False
+    discovery_capped: bool = False
 
 
 @dataclass(frozen=True)
@@ -172,13 +191,74 @@ class DatasetArchCheckExecutor:
         failed_datasets = 0
         warning_datasets = 0
 
+        context.reporter.report(
+            JobProgress(
+                stage_index=1,
+                stage_count=1,
+                stage_name=f"准备准入检测（共 {total_ds} 个数据集）"[:JOB_TEXT_MAX_CHARS],
+                done=0,
+                total=total_ds,
+                unit="数据集",
+                total_items=0,
+                failed_items=0,
+                warning_count=0,
+            )
+        )
+
         for idx, dataset_id in enumerate(params.dataset_ids, start=1):
             context.reporter.check_cancelled()
             checked_at = ensure_utc(context.clock.now())
+            prior_warnings = warning_datasets + failed_datasets
+
+            def _report_sub_progress(
+                sub_idx: int,
+                sub_total: int,
+                *,
+                _idx: int = idx,
+                _dataset_id: str = dataset_id,
+                _prior_warnings: int = prior_warnings,
+            ) -> None:
+                if total_ds == 1:
+                    stage_text = (f"准入检测：{_dataset_id}（已检 {sub_idx}/{sub_total} 子集）")[
+                        :JOB_TEXT_MAX_CHARS
+                    ]
+                    context.reporter.report(
+                        JobProgress(
+                            stage_index=1,
+                            stage_count=1,
+                            stage_name=stage_text,
+                            done=0,
+                            total=1,
+                            unit="数据集",
+                            total_items=0,
+                            failed_items=0,
+                            warning_count=_prior_warnings,
+                        )
+                    )
+                else:
+                    stage_text = (
+                        f"准入检测：{_idx}/{total_ds} 数据集 · {_dataset_id}"
+                        f"（已检 {sub_idx}/{sub_total} 子集）"
+                    )[:JOB_TEXT_MAX_CHARS]
+                    context.reporter.report(
+                        JobProgress(
+                            stage_index=1,
+                            stage_count=1,
+                            stage_name=stage_text,
+                            done=_idx - 1,
+                            total=total_ds,
+                            unit="数据集",
+                            total_items=_idx - 1,
+                            failed_items=0,
+                            warning_count=_prior_warnings,
+                        )
+                    )
+
             outcome = _check_single_dataset(
                 run_ctx=run_ctx,
                 dataset_id=dataset_id,
                 checked_at=checked_at,
+                on_subset_progress=_report_sub_progress,
             )
             outcomes.append(outcome)
             if outcome.auto_verdict in {"fail", "error"}:
@@ -189,7 +269,7 @@ class DatasetArchCheckExecutor:
                 JobProgress(
                     stage_index=1,
                     stage_count=1,
-                    stage_name=f"准入检测：{idx}/{total_ds} 数据集",
+                    stage_name=f"准入检测：{idx}/{total_ds} 数据集"[:JOB_TEXT_MAX_CHARS],
                     done=idx,
                     total=total_ds,
                     unit="数据集",
@@ -273,6 +353,7 @@ def _check_single_dataset(
     run_ctx: _CheckRunContext,
     dataset_id: str,
     checked_at: datetime,
+    on_subset_progress: Callable[[int, int], None] | None = None,
 ) -> _DatasetCheckOutcome:
     """对单个数据集收集全部数据块/链接目录并逐子集调用只读 LeRobot 检测内核。"""
     deps = run_ctx.deps
@@ -308,6 +389,9 @@ def _check_single_dataset(
 
     subset_reports: list[dict[str, object]] = []
     seen_subset_paths: set[Path] = set()
+    sampled_subsets_any = False
+    discovered_total_sum = 0
+    discovery_capped_any = False
 
     for cand in candidates:
         checkpoint()
@@ -342,8 +426,14 @@ def _check_single_dataset(
                 )
                 continue
 
-        discovered = _discover_lerobot_subsets(cand.path, checkpoint=checkpoint)
-        for subset_dir in discovered:
+        discovery = discover_lerobot_subsets(cand.path, deep=deep, checkpoint=checkpoint)
+        discovered = discovery.subsets
+        discovered_total_sum += discovery.discovered_total
+        if discovery.sampled_subsets:
+            sampled_subsets_any = True
+        if discovery.discovery_capped:
+            discovery_capped_any = True
+        for sub_idx, subset_dir in enumerate(discovered, start=1):
             if subset_dir in seen_subset_paths:
                 continue
             seen_subset_paths.add(subset_dir)
@@ -355,6 +445,7 @@ def _check_single_dataset(
                     inspect_spec,
                     deep=deep,
                     ffprobe_bin=deps.ffprobe_bin,
+                    checkpoint=checkpoint,
                 )
                 subset_reports.append(
                     {
@@ -390,6 +481,8 @@ def _check_single_dataset(
                         "l2_warn_count": 0,
                     }
                 )
+            if on_subset_progress is not None:
+                on_subset_progress(sub_idx, len(discovered))
 
     subset_passed = sum(1 for item in subset_reports if item["verdict"] == "pass")
     subset_warned = sum(1 for item in subset_reports if item["verdict"] == "warn")
@@ -415,6 +508,12 @@ def _check_single_dataset(
         "checked_at": checked_at.isoformat(),
         "subsets": subset_reports,
     }
+    if sampled_subsets_any:
+        report_payload["sampled_subsets"] = True
+        report_payload["discovered_total"] = discovered_total_sum
+    if discovery_capped_any and deep:
+        report_payload["discovery_capped"] = True
+        report_payload["warning"] = "深度模式下多子集目录发现触及条目上限，深层目录已截断"
     return _DatasetCheckOutcome(
         dataset_id=dataset_id,
         current_data_signature=current_sig,
@@ -522,58 +621,129 @@ def _collect_dataset_candidates(
     return tuple(candidates)
 
 
-def _discover_lerobot_subsets(
-    candidate: Path,
+def _scan_bounded_child_dirs(
+    current: Path,
     *,
+    per_dir_limit: int,
+    remaining_total: int,
     checkpoint: Callable[[], None],
-) -> tuple[Path, ...]:
-    """判断目录自身是否为 LeRobot 子集，或从多子集容器内有界发现含 meta/info.json 的子集目录。"""
-    if candidate.is_symlink() or not candidate.is_dir():
-        return (candidate,)
-    if _is_lerobot_dir(candidate):
-        return (candidate,)
+) -> tuple[list[Path], int, bool]:
+    """先经 READDIR 零 stat 收集非隐藏名称并均匀抽选至有界预算，再核验真实子目录，消除万级目录逐项 GETATTR。"""
+    budget = min(per_dir_limit, remaining_total)
+    if budget <= 0:
+        return [], 0, True
+    raw_names: list[str] = []
+    capped = False
+    try:
+        with scan_directory(current) as entries:
+            for idx, entry in enumerate(entries, start=1):
+                if idx % 64 == 0:
+                    checkpoint()
+                if idx > _MAX_RAW_DIR_NAMES_SCAN:
+                    capped = True
+                    break
+                if not entry.name.startswith(HIDDEN_OR_TRASH_PREFIXES):
+                    raw_names.append(entry.name)
+    except OSError:
+        return [], 0, False
 
-    found: list[Path] = []
-    visited = 0
-    stack: list[tuple[Path, int]] = [(candidate, 0)]
-    while stack:
-        current, depth = stack.pop()
-        if depth >= _MAX_SUBSET_DISCOVER_DEPTH:
-            continue
+    raw_names.sort()
+    if len(raw_names) > budget:
+        capped = True
+        step = (len(raw_names) - 1) / max(1, budget - 1)
+        picked_indices = sorted({round(i * step) for i in range(budget)})
+        candidate_names = [raw_names[i] for i in picked_indices]
+    else:
+        candidate_names = raw_names
+
+    child_dirs: list[Path] = []
+    for idx, name in enumerate(candidate_names, start=1):
+        if idx % 16 == 0:
+            checkpoint()
+        child = current / name
         try:
-            with scan_directory(current) as entries:
-                sorted_entries = sorted(entries, key=lambda item: item.name)
-                for entry in sorted_entries:
-                    visited += 1
-                    if visited > _MAX_SUBSET_DISCOVER_ENTRIES:
-                        break
-                    if visited % 64 == 0:
-                        checkpoint()
-                    if entry.name.startswith(HIDDEN_OR_TRASH_PREFIXES) or entry.is_symlink():
-                        continue
-                    try:
-                        if not entry.is_dir(follow_symlinks=False):
-                            continue
-                    except OSError:
-                        continue
-                    child = current / entry.name
-                    if _is_lerobot_dir(child):
-                        found.append(child)
-                    elif depth + 1 < _MAX_SUBSET_DISCOVER_DEPTH:
-                        stack.append((child, depth + 1))
+            st = child.lstat()
         except OSError:
             continue
-    if found:
-        found.sort()
-        return tuple(found)
-    return (candidate,)
+        if stat.S_ISDIR(st.st_mode):
+            child_dirs.append(child)
+    return child_dirs, len(candidate_names), capped
+
+
+def discover_lerobot_subsets(
+    candidate: Path,
+    *,
+    deep: bool = False,
+    checkpoint: Callable[[], None],
+) -> SubsetDiscovery:
+    """广度优先有界发现容器内的 LeRobot 子集目录，快速模式确认同构超阈值后立即均匀抽样返回。"""
+    if candidate.is_symlink() or not candidate.is_dir() or _is_lerobot_dir(candidate):
+        return SubsetDiscovery((candidate,), discovered_total=1)
+
+    per_dir_limit = _MAX_ENTRIES_PER_DIR_DEEP if deep else _MAX_ENTRIES_PER_DIR
+    total_limit = _MAX_SUBSET_DISCOVER_ENTRIES_DEEP if deep else _MAX_SUBSET_DISCOVER_ENTRIES
+    early_stop_found = _HOMOGENEOUS_SUBSET_THRESHOLD + 4
+    found: list[Path] = []
+    visited = 0
+    capped = False
+    queue: deque[tuple[Path, int]] = deque([(candidate, 0)])
+    while queue:
+        current, depth = queue.popleft()
+        if depth >= _MAX_SUBSET_DISCOVER_DEPTH:
+            continue
+        child_dirs, dir_visited, dir_capped = _scan_bounded_child_dirs(
+            current,
+            per_dir_limit=per_dir_limit,
+            remaining_total=max(0, total_limit - visited),
+            checkpoint=checkpoint,
+        )
+        visited += dir_visited
+        capped = capped or dir_capped
+        for idx, child in enumerate(child_dirs, start=1):
+            if idx % 16 == 0:
+                checkpoint()
+            if _is_lerobot_dir(child):
+                found.append(child)
+                if not deep and len(found) >= early_stop_found:
+                    break
+            elif depth + 1 < _MAX_SUBSET_DISCOVER_DEPTH:
+                queue.append((child, depth + 1))
+        if (not deep and len(found) >= early_stop_found) or visited >= total_limit:
+            capped = capped or visited >= total_limit
+            break
+
+    if not found:
+        return SubsetDiscovery((candidate,), discovered_total=1, discovery_capped=capped and deep)
+
+    found.sort()
+    discovered_total = len(found)
+    if not deep and discovered_total > _HOMOGENEOUS_SUBSET_THRESHOLD:
+        sampled = tuple(
+            found[round(i * (discovered_total - 1) / (_HOMOGENEOUS_SUBSET_SAMPLE_COUNT - 1))]
+            for i in range(_HOMOGENEOUS_SUBSET_SAMPLE_COUNT)
+        )
+        return SubsetDiscovery(
+            subsets=sampled,
+            discovered_total=discovered_total,
+            sampled_subsets=True,
+            discovery_capped=False,
+        )
+    return SubsetDiscovery(
+        subsets=tuple(found),
+        discovered_total=discovered_total,
+        sampled_subsets=False,
+        discovery_capped=capped and deep,
+    )
 
 
 def _is_lerobot_dir(directory: Path) -> bool:
-    """只读判断目录是否包含非软链的 meta/info.json 标志文件。"""
+    """只读判断目录是否包含非软链的 meta/info.json 标志文件（缺失时仅 1 次 lstat）。"""
     meta = directory / "meta"
-    info = meta / "info.json"
-    return not meta.is_symlink() and not info.is_symlink() and info.is_file()
+    try:
+        st = (meta / "info.json").lstat()
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and not meta.is_symlink()
 
 
 def _sorted_root_configs(roots: tuple[StorageRootConfig, ...]) -> tuple[StorageRootConfig, ...]:

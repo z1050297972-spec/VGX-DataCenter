@@ -88,7 +88,7 @@ _DUMMY_DIGEST_1 = "digest-placeholder-1"
 _DUMMY_DIGEST_2 = "digest-placeholder-2"
 
 
-class _FakeClock(JobClock):
+class FakeClock(JobClock):
     """确定性测试时钟。"""
 
     def __init__(self, start: datetime) -> None:
@@ -291,7 +291,7 @@ def _setup_worker_env(
     *,
     online_roots: set[str] | None = None,
     transferring_grace_s: float = 60.0,
-) -> tuple[Engine, StatePaths, _FakeClock, ModelRegistryDependencies, dict[str, Path]]:
+) -> tuple[Engine, StatePaths, FakeClock, ModelRegistryDependencies, dict[str, Path]]:
     """构造含动态存储根、受控挂载检查器与模型依赖的隔离 Worker 环境。"""
     weights_dir = tmp_path / "storage" / "weights_root"
     ds1_dir = tmp_path / "storage" / "ds_root_1"
@@ -384,7 +384,7 @@ def _setup_worker_env(
             ]
         )
 
-    clock = _FakeClock(T1)
+    clock = FakeClock(T1)
     uuid_map = {
         UUID_W: DeviceNumber(8, 1),
         UUID_D1: DeviceNumber(8, 2),
@@ -429,7 +429,7 @@ def _setup_worker_env(
 def _run_model_job(
     engine: Engine,
     paths: StatePaths,
-    clock: _FakeClock,
+    clock: FakeClock,
     model_deps: ModelRegistryDependencies,
     *,
     type_name: str,
@@ -464,6 +464,12 @@ def _run_model_job(
     )
     assert result is not None and result.summary is not None
     return job_id, result.summary.outcome
+
+
+build_lerobot_v2 = _build_lerobot_v2
+make_fake_ffprobe = _make_fake_ffprobe
+setup_worker_env = _setup_worker_env
+run_model_job = _run_model_job
 
 
 def test_ensure_dir_success_symlink_reject_and_offline(tmp_path: Path) -> None:
@@ -816,6 +822,9 @@ def _insert_indexed_ds(
                     meta_checked_at=T1,
                 )
             )
+
+
+insert_indexed_ds = _insert_indexed_ds
 
 
 def test_dataset_arch_check_multiversion_partial_pass_offline_and_preserves_review(

@@ -874,3 +874,102 @@ it("验证契约：URL 预填参数不会污染未声明对应 param 键的其�
   const submittedParams = (submittedBody as unknown as { params: Record<string, unknown> }).params;
   expect(submittedParams).toEqual({ format: "v3.0", skip_depth: true });
 });
+
+it("验证契约：/tools 支持远端关键词搜索与超百位初始 datasetId 回填、只读预检前校验必填项，且清理暂存需二次确认", async () => {
+  let preflightCalls = 0;
+  let cleanupCalls = 0;
+  const datasetQueries: string[] = [];
+  const fetchImpl: FetchImplementation = (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/datasets") {
+      const q = url.searchParams.get("q") ?? "";
+      datasetQueries.push(q);
+      if (q === "dataset-150") {
+        return Promise.resolve(
+          Response.json({
+            items: [{ dataset_id: "dataset-150", name: "agibot_150", entries: [] }],
+            total: 1,
+            indexed_at: null,
+          }),
+        );
+      }
+      if (q === "kitchen_205") {
+        return Promise.resolve(
+          Response.json({
+            items: [{ dataset_id: "dataset-205", name: "kitchen_205", entries: [] }],
+            total: 1,
+            indexed_at: null,
+          }),
+        );
+      }
+      return Promise.resolve(Response.json(STATIC_JSON_RESPONSES["/api/datasets"]));
+    }
+    if (url.pathname === "/api/tools/mcap2lerobot/preflight" && request.method === "POST") {
+      preflightCalls += 1;
+      return Promise.resolve(Response.json(TOOL_JOB, { status: 201 }));
+    }
+    if (url.pathname === "/api/tools/runs/88/cleanup" && request.method === "POST") {
+      cleanupCalls += 1;
+      return Promise.resolve(Response.json({ ...TOOL_JOB, job_id: "89" }, { status: 201 }));
+    }
+    if (url.pathname === "/api/jobs/89") {
+      return Promise.resolve(Response.json({ ...TOOL_JOB, job_id: "89" }));
+    }
+    if (url.pathname === "/api/jobs/89/log-chunk") {
+      return Promise.resolve(Response.json(STATIC_JSON_RESPONSES["/api/jobs/88/log-chunk"]));
+    }
+    if (url.pathname === "/api/tools/runs/89") {
+      return Promise.resolve(Response.json({ job_id: "89", state: null }));
+    }
+    if (Object.hasOwn(STATIC_JSON_RESPONSES, url.pathname)) {
+      return Promise.resolve(Response.json(STATIC_JSON_RESPONSES[url.pathname]));
+    }
+    return Promise.resolve(Response.json({ detail: "Not Found" }, { status: 404 }));
+  };
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/tools"] }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  // 未选数据集时点击「运行只读预检」须触发前端必填校验并阻断请求。
+  fireEvent.click(await screen.findByRole("button", { name: "运行只读预检" }));
+  expect(await screen.findByText("请选择源数据集")).toBeTruthy();
+  expect(preflightCalls).toBe(0);
+
+  // 导航到初始 ?datasetId=dataset-150（不在首屏 50 条内），自动按 q=dataset-150 补齐可读标签。
+  await router.navigate({ to: "/tools", search: { datasetId: "dataset-150" } });
+  expect(await screen.findByText("agibot_150（dataset-150）")).toBeTruthy();
+
+  // 输入数据集名称远端搜索第 100 条之后的 kitchen_205 并选中后发起预检。
+  const select = screen.getByRole("combobox", { name: "源数据集" });
+  fireEvent.mouseDown(select);
+  fireEvent.change(select, { target: { value: "kitchen_205" } });
+  fireEvent.click(await screen.findByRole("option", { name: "kitchen_205（dataset-205）" }));
+  expect(datasetQueries).toContain("kitchen_205");
+
+  fireEvent.click(screen.getByRole("button", { name: "运行只读预检" }));
+  await waitFor(() => {
+    expect(preflightCalls).toBe(1);
+  });
+
+  // 跳转到作业详情页后点击「清理暂存」须先弹 Popconfirm，确认后才真正请求后端。
+  const cleanupBtn = await screen.findByRole("button", { name: "清理暂存" });
+  fireEvent.click(cleanupBtn);
+  expect(
+    await screen.findByText("确认清理该次运行的暂存目录？清理后未入库产物将被删除。"),
+  ).toBeTruthy();
+  expect(cleanupCalls).toBe(0);
+  fireEvent.click(screen.getByRole("button", { name: /确\s*认\s*清\s*理/ }));
+  await waitFor(() => {
+    expect(cleanupCalls).toBe(1);
+  });
+});

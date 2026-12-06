@@ -70,10 +70,11 @@ def test_noatime_eperm_falls_back(
     )
 
 
-def test_eacces_evicts_parent_cache_before_readdir(
+def test_eacces_retries_without_parent_readdir_and_estale_evicts_bounded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """绿联 NAS NFSv3 冷 LOOKUP 遇 EACCES 时，先 POSIX_FADV_DONTNEED 驱逐父目录页缓存再 scandir+lstat 刷新属性并重试。"""
+    """验证契约：首次 EACCES 与首次 ESTALE 均仅执行单次有界父目录页缓存驱逐与有界 scandir（不逐项枚举兄弟 stat）。"""
+    from rdp.infra import fs_readonly
     from rdp.jobs.datasets import _readonly
 
     target = tmp_path / "sample.bin"
@@ -82,12 +83,13 @@ def test_eacces_evicts_parent_cache_before_readdir(
     real_open = os.open
     real_fadvise = os.posix_fadvise
     real_scandir = os.scandir
-    fail_once = {"done": False}
+    state = {"mode": "eacces", "failed": False}
 
     def fake_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
-        if Path(path) == target and not fail_once["done"]:
-            fail_once["done"] = True
-            raise PermissionError(errno.EACCES, "simulated nfsv3 cold lookup 0000")
+        if isinstance(path, (str, Path)) and Path(path) == target and not state["failed"]:
+            state["failed"] = True
+            err_code = errno.EACCES if state["mode"] == "eacces" else errno.ESTALE
+            raise OSError(err_code, "simulated transient nfs error")
         return real_open(path, flags, *args, **kwargs)
 
     def fake_fadvise(fd: int, offset: int, length: int, advice: int) -> None:
@@ -95,28 +97,24 @@ def test_eacces_evicts_parent_cache_before_readdir(
             events.append("fadvise")
         real_fadvise(fd, offset, length, advice)
 
-    class Entry:
-        """跟踪每项属性刷新，保证遍历不会退化成普通 READDIR。"""
-
-        def __init__(self, entry: os.DirEntry[str]) -> None:
-            self.entry = entry
-
-        def stat(self, *, follow_symlinks: bool) -> os.stat_result:
-            events.append("lstat")
-            assert follow_symlinks is False
-            return self.entry.stat(follow_symlinks=follow_symlinks)
-
     @contextmanager
-    def fake_scandir(path: Any) -> Generator[Iterator[Entry]]:
-        assert path == tmp_path
+    def fake_scandir(path: Any) -> Generator[Iterator[os.DirEntry[str]]]:
         events.append("scandir")
         with real_scandir(path) as entries:
-            yield (Entry(entry) for entry in entries)
+            yield iter(entries)
 
     monkeypatch.setattr(os, "open", fake_open)
     monkeypatch.setattr(os, "posix_fadvise", fake_fadvise)
     monkeypatch.setattr(os, "scandir", fake_scandir)
-    monkeypatch.setattr(_readonly, "_RETRY_DELAYS", (0.0,))
+    monkeypatch.setattr(fs_readonly, "_RETRY_DELAYS", (0.0,))
+
     with _readonly.open_file(target) as stream:
         assert stream.read() == b"ok"
-    assert events == ["fadvise", "scandir", "lstat"]
+    assert events == ["fadvise", "scandir"]
+    events.clear()
+
+    state["mode"] = "estale"
+    state["failed"] = False
+    with _readonly.open_file(target) as stream:
+        assert stream.read() == b"ok"
+    assert events == ["fadvise", "scandir"]

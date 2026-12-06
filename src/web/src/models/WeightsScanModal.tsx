@@ -1,14 +1,26 @@
 // 权重一级目录扫描与未登记候选入账弹窗（严格落实 transferring 防呆提示与一键预填登记）。
 import { useState, type ReactElement } from "react";
-import { Alert, Button, Empty, Flex, Modal, Select, Space, Spin, Tag, Typography } from "antd";
+import {
+  Alert,
+  Button,
+  Empty,
+  Flex,
+  Modal,
+  Pagination,
+  Select,
+  Space,
+  Tag,
+  Typography,
+} from "antd";
 import type { Job } from "../api/jobs";
 import type { ModelArchitecture, WeightsScanCandidate, WeightsScanSnapshot } from "../api/models";
 import { toFailureView } from "../api/problems";
-import { DiagnosticCard } from "../DiagnosticCard";
+import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { formatBytes } from "../datasets/formatBytes";
+import { InlineJobProgressBanner, isJobSucceeded } from "../jobs/InlineJobProgressBanner";
 import { formatDateTime } from "../time";
 import { isJobTerminal, jobStatusLabel } from "../jobs/progress";
-import { useLatestWeightsScan, useScanModelWeights } from "./queries";
+import { useLatestWeightsScan, useScanModelWeights, useTrackedModelJob } from "./queries";
 import { WeightDiskStatusTag } from "./badges";
 import type { WeightCreatePrefill } from "./WeightFormModal";
 
@@ -49,6 +61,50 @@ function pickScannableArchId(
   );
 }
 
+const CANDIDATE_PAGE_SIZE = 50;
+
+function useLiveScanJob(
+  open: boolean,
+  rawLatestJob: Job | null,
+  onSettled: () => void,
+): Job | null {
+  const initialStatus = resolveScanJobStatus(rawLatestJob);
+  const trackedQuery = useTrackedModelJob(
+    open && initialStatus.jobRunning && rawLatestJob ? rawLatestJob.job_id : null,
+    onSettled,
+  );
+  return (initialStatus.jobRunning ? trackedQuery.data : undefined) ?? rawLatestJob;
+}
+
+function ScanJobStatusSection({
+  latestJob,
+  jobRunning,
+  jobLabel,
+}: {
+  readonly latestJob: Job | null;
+  readonly jobRunning: boolean;
+  readonly jobLabel: string | null;
+}): ReactElement | null {
+  if (!latestJob) return null;
+  const showJobBanner = jobRunning || !isJobSucceeded(latestJob);
+  if (!showJobBanner) {
+    return (
+      <Flex align="center" gap="small" wrap>
+        <Typography.Text type="secondary">最近扫描作业 #{latestJob.job_id}：</Typography.Text>
+        <Tag color="success">{jobLabel}</Tag>
+      </Flex>
+    );
+  }
+  return (
+    <>
+      <InlineJobProgressBanner job={latestJob} labelPrefix="权重目录扫描" />
+      {!jobRunning && !isJobSucceeded(latestJob) && latestJob.diagnostics.length > 0 && (
+        <JobDiagnosticCard job={latestJob} />
+      )}
+    </>
+  );
+}
+
 /** 发起架构权重一级目录扫描，自动轮询结果快照，并对干净候选提供一键预填登记。 */
 export function WeightsScanModal({
   open,
@@ -66,7 +122,9 @@ export function WeightsScanModal({
   const latestQuery = useLatestWeightsScan(effectiveArchId, open);
   const scanMutation = useScanModelWeights();
 
-  const latestJob = latestQuery.data?.job ?? null;
+  const latestJob = useLiveScanJob(open, latestQuery.data?.job ?? null, () => {
+    void latestQuery.refetch();
+  });
   const snapshot = latestQuery.data?.snapshot ?? null;
   const { jobRunning, jobLabel } = resolveScanJobStatus(latestJob);
   const activeError = scanMutation.error ?? latestQuery.error;
@@ -111,16 +169,11 @@ export function WeightsScanModal({
           }}
         />
 
-        {latestJob && (
-          <Flex align="center" gap="small" wrap>
-            <Typography.Text type="secondary">最近扫描作业 #{latestJob.job_id}：</Typography.Text>
-            <Tag color={jobRunning ? "processing" : "default"}>{jobLabel}</Tag>
-            {jobRunning && <Spin size="small" />}
-          </Flex>
-        )}
+        <ScanJobStatusSection latestJob={latestJob} jobRunning={jobRunning} jobLabel={jobLabel} />
 
         {snapshot ? (
           <ScanSnapshotSection
+            key={`${String(snapshot.arch_id)}-${String(snapshot.job_id)}`}
             snapshot={snapshot}
             onRegister={(prefill) => {
               onClose();
@@ -128,9 +181,8 @@ export function WeightsScanModal({
             }}
           />
         ) : (
-          !latestQuery.isPending && (
-            <Empty description="该架构尚未执行过权重扫描，请点击“发起一级目录扫描”。" />
-          )
+          !latestQuery.isPending &&
+          !latestJob && <Empty description="该架构尚未执行过权重扫描，请点击“发起一级目录扫描”。" />
         )}
       </div>
     </Modal>
@@ -197,6 +249,16 @@ function ScanSnapshotSection({
   readonly snapshot: WeightsScanSnapshot;
   readonly onRegister: (prefill: WeightCreatePrefill) => void;
 }): ReactElement {
+  const [page, setPage] = useState(1);
+  const candidates = snapshot.unregistered_candidates;
+  const totalPages = Math.max(1, Math.ceil(candidates.length / CANDIDATE_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * CANDIDATE_PAGE_SIZE;
+  const visibleCandidates =
+    candidates.length > CANDIDATE_PAGE_SIZE
+      ? candidates.slice(startIdx, startIdx + CANDIDATE_PAGE_SIZE)
+      : candidates;
+
   return (
     <div className="models-stack">
       <div className="models-section-box">
@@ -227,15 +289,13 @@ function ScanSnapshotSection({
         />
       )}
 
-      <Typography.Text strong>
-        未登记一级目录候选（{String(snapshot.unregistered_candidates.length)} 项）
-      </Typography.Text>
+      <Typography.Text strong>未登记一级目录候选（{String(candidates.length)} 项）</Typography.Text>
 
-      {snapshot.unregistered_candidates.length === 0 ? (
+      {candidates.length === 0 ? (
         <Empty description="当前未发现新的未登记一级权重目录。" />
       ) : (
         <div className="models-stack">
-          {snapshot.unregistered_candidates.map((candidate) => (
+          {visibleCandidates.map((candidate) => (
             <ScanCandidateRow
               key={candidate.storage_rel_path}
               archId={snapshot.arch_id}
@@ -243,6 +303,21 @@ function ScanSnapshotSection({
               onRegister={onRegister}
             />
           ))}
+          {candidates.length > CANDIDATE_PAGE_SIZE && (
+            <Flex justify="end">
+              <Pagination
+                size="small"
+                current={safePage}
+                defaultPageSize={CANDIDATE_PAGE_SIZE}
+                pageSize={CANDIDATE_PAGE_SIZE}
+                total={candidates.length}
+                showSizeChanger={false}
+                onChange={(nextPage) => {
+                  setPage(nextPage);
+                }}
+              />
+            </Flex>
+          )}
         </div>
       )}
     </div>

@@ -17,7 +17,7 @@ import shutil
 import statistics
 import subprocess
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path, PurePosixPath
@@ -40,6 +40,13 @@ _P50_SAMPLE_CAP = 2048
 # 扫描残留文件与目录探测的条目硬上限，防止海量小文件目录拖垮扫描。
 _MAX_SCAN_ENTRIES = 50_000
 _MAX_SCAN_DEPTH = 6
+# 每 16 项触发检查点，保证慢速 NFS 单目录缺少 READDIRPLUS 时脉冲间隔严格低于 JOB_CHECKPOINT_MAX_S(1s)。
+_CHECKPOINT_STRIDE = 16
+# 快速模式残留扫描单目录条目上限，防止相机 PNG 目录消耗数万次 NFS 调用。
+_MAX_INCOMPLETE_PER_DIR_FAST = 256
+# 快速模式超过 64 个 data parquet 分片时，均匀抽检 32 个分片 footer 并核对元数据一致性。
+_FAST_PARQUET_SAMPLE_THRESHOLD = 64
+_FAST_PARQUET_SAMPLE_COUNT = 32
 # L1 标量列列表类型违规样例上限，避免深度模式跨数千分片漂移时报告 JSON 失控膨胀（规范 2.7）。
 _MAX_SCALAR_VIOLATION_SAMPLES = 50
 # 标量列检查严格排除连续向量特征与多媒体/语言列：
@@ -476,8 +483,9 @@ def _find_files_by_suffix(
     max_depth: int = _MAX_SCAN_DEPTH,
     max_entries: int = _MAX_SCAN_ENTRIES,
     stop_after: int | None = None,
+    checkpoint: Callable[[], None] = lambda: None,
 ) -> tuple[list[Path], str | None]:
-    """使用只读 scandir 有界遍历目录查找指定后缀的普通文件，不跟随软链接。"""
+    """使用只读 scandir 有界流式遍历目录查找指定后缀的普通文件，不跟随软链接。"""
     found: list[Path] = []
     visited = 0
     perm_error: str | None = None
@@ -485,12 +493,15 @@ def _find_files_by_suffix(
     lower_suffix = suffix.lower()
     while stack:
         current, depth = stack.pop()
+        subdirs: list[Path] = []
         try:
             with scan_directory(current) as entries:
-                sorted_entries = sorted(entries, key=lambda item: item.name)
-                for entry in sorted_entries:
+                for entry in entries:
                     visited += 1
+                    if visited % _CHECKPOINT_STRIDE == 0:
+                        checkpoint()
                     if visited > max_entries:
+                        found.sort()
                         return found, perm_error
                     if entry.is_symlink():
                         continue
@@ -498,12 +509,13 @@ def _find_files_by_suffix(
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             if depth < max_depth:
-                                stack.append((child, depth + 1))
+                                subdirs.append(child)
                         elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(
                             lower_suffix
                         ):
                             found.append(child)
                             if stop_after is not None and len(found) >= stop_after:
+                                found.sort()
                                 return found, perm_error
                     except PermissionError as error:
                         perm_error = perm_error or f"遍历 {child} 权限不足：{error}"
@@ -515,6 +527,8 @@ def _find_files_by_suffix(
             continue
         except OSError:
             continue
+        for sub in sorted(subdirs, key=lambda item: item.name, reverse=True):
+            stack.append((sub, depth + 1))
     found.sort()
     return found, perm_error
 
@@ -548,6 +562,8 @@ def _check_shallow_completeness(
     directory: Path,
     normalized_version: str | None,
     has_video_feature: bool,
+    *,
+    checkpoint: Callable[[], None] = lambda: None,
 ) -> tuple[tuple[str, ...], str | None]:
     """按 LeRobot 版本检查核心文件与目录完整性，捕获权限异常而非崩溃。"""
     missing: list[str] = []
@@ -555,6 +571,7 @@ def _check_shallow_completeness(
 
     def _check_file(relative: str) -> None:
         nonlocal perm_error
+        checkpoint()
         try:
             target = _safe_subpath(directory, relative)
             if not target.is_file():
@@ -567,12 +584,15 @@ def _check_shallow_completeness(
 
     def _check_dir_with_parquet(relative: str) -> None:
         nonlocal perm_error
+        checkpoint()
         try:
             target = _safe_subpath(directory, relative)
             if not target.is_dir():
                 missing.append(f"{relative}/")
                 return
-            files, dir_perm = _find_files_by_suffix(target, ".parquet", stop_after=1)
+            files, dir_perm = _find_files_by_suffix(
+                target, ".parquet", stop_after=1, checkpoint=checkpoint
+            )
             if dir_perm is not None:
                 perm_error = perm_error or dir_perm
             if not files:
@@ -611,9 +631,13 @@ def _check_shallow_completeness(
 
 
 def _inspect_shallow_with_payload(
-    directory: Path, *, max_meta_bytes: int
+    directory: Path,
+    *,
+    max_meta_bytes: int,
+    checkpoint: Callable[[], None] = lambda: None,
 ) -> tuple[LeRobotShallowInfo, dict[str, object] | None]:
     """内部共用：返回浅层结构化结果以及已解析的 info.json 字典。"""
+    checkpoint()
     whitespace = _has_whitespace(directory)
     payload, perm_error, parse_error, info_missing = _load_info_payload(directory, max_meta_bytes)
     if payload is None:
@@ -665,7 +689,7 @@ def _inspect_shallow_with_payload(
     has_video_feature = any(cam.dtype == "video" for cam in cameras)
 
     missing, comp_perm = _check_shallow_completeness(
-        directory, normalized_version, has_video_feature
+        directory, normalized_version, has_video_feature, checkpoint=checkpoint
     )
     merged_perm = perm_error or comp_perm
     is_complete = not missing and merged_perm is None and parse_error is None
@@ -708,33 +732,48 @@ def inspect_lerobot_shallow(
     return info
 
 
-def _iter_parquet_rows(path: Path, columns: list[str] | None = None) -> Iterator[dict[str, Any]]:
+def _iter_parquet_rows(
+    path: Path,
+    columns: list[str] | None = None,
+    *,
+    checkpoint: Callable[[], None] = lambda: None,
+) -> Iterator[dict[str, Any]]:
     """使用 pyarrow 分批流式读取 parquet 行，底层走只读 NFS 容错打开。"""
     parquet = import_module("pyarrow.parquet")
+    checkpoint()
     with open_file(path) as stream:
         pf = parquet.ParquetFile(stream)
         for batch in pf.iter_batches(batch_size=_PARQUET_BATCH_ROWS, columns=columns):
+            checkpoint()
             yield from batch.to_pylist()
 
 
 def _load_episodes_metadata(
-    directory: Path, normalized_version: str | None, max_meta_bytes: int
+    directory: Path,
+    normalized_version: str | None,
+    max_meta_bytes: int,
+    *,
+    checkpoint: Callable[[], None] = lambda: None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """按版本流式读取全部 episode 元数据记录；异常转成可读错误信息。"""
     episodes: list[dict[str, Any]] = []
     try:
         if normalized_version is not None and normalized_version.startswith("3."):
             ep_dir = _safe_subpath(directory, "meta/episodes")
-            files, perm_err = _find_files_by_suffix(ep_dir, ".parquet")
+            files, perm_err = _find_files_by_suffix(ep_dir, ".parquet", checkpoint=checkpoint)
             if perm_err is not None:
                 return [], perm_err
             for path in files:
-                for row in _iter_parquet_rows(path):
+                for row in _iter_parquet_rows(path, checkpoint=checkpoint):
                     episodes.append(row)
         else:
             ep_file = _safe_subpath(directory, "meta/episodes.jsonl")
+            line_idx = 0
             with open_file(ep_file) as stream:
                 while raw_line := stream.readline(max_meta_bytes + 1):
+                    line_idx += 1
+                    if line_idx % _CHECKPOINT_STRIDE == 0:
+                        checkpoint()
                     if len(raw_line) > max_meta_bytes:
                         return [], f"meta/episodes.jsonl 单行超过 {max_meta_bytes} 字节"
                     stripped = raw_line.strip()
@@ -903,12 +942,17 @@ def _inspect_v3_tasks_parquet_index(schema: Any) -> _V3TasksIndexInfo:
 
 
 def _load_tasks_metadata(
-    directory: Path, normalized_version: str | None, max_meta_bytes: int
+    directory: Path,
+    normalized_version: str | None,
+    max_meta_bytes: int,
+    *,
+    checkpoint: Callable[[], None] = lambda: None,
 ) -> tuple[dict[int, str], list[str], str | None, _V3TasksIndexInfo | None]:
     """按版本加载任务列表；返回 (task_index->task, 空文本警告列表, 读取错误, v3 索引信息)。"""
     tasks: dict[int, str] = {}
     empty_keys: list[str] = []
     v3_index_info: _V3TasksIndexInfo | None = None
+    checkpoint()
     try:
         if normalized_version is not None and normalized_version.startswith("3."):
             tasks_path = _safe_subpath(directory, "meta/tasks.parquet")
@@ -935,6 +979,7 @@ def _load_tasks_metadata(
                 has_idx = "task_index" in names
                 ordinal = 0
                 for batch in pf.iter_batches(batch_size=_PARQUET_BATCH_ROWS):
+                    checkpoint()
                     for row in batch.to_pylist():
                         raw_text = row.get(task_col)
                         raw_idx = row.get("task_index", ordinal) if has_idx else ordinal
@@ -948,7 +993,11 @@ def _load_tasks_metadata(
             tasks_path = _safe_subpath(directory, "meta/tasks.jsonl")
             with open_file(tasks_path) as stream:
                 ordinal = 0
+                line_idx = 0
                 while raw_line := stream.readline(max_meta_bytes + 1):
+                    line_idx += 1
+                    if line_idx % _CHECKPOINT_STRIDE == 0:
+                        checkpoint()
                     if len(raw_line) > max_meta_bytes:
                         return {}, [], f"meta/tasks.jsonl 单行超过 {max_meta_bytes} 字节", None
                     stripped = raw_line.strip()
@@ -1051,11 +1100,16 @@ def _resolve_episode_video_path(
         return None
 
 
-def _count_parquet_rows(data_files: Sequence[Path]) -> tuple[int, str | None]:
+def _count_parquet_rows(
+    data_files: Sequence[Path],
+    *,
+    checkpoint: Callable[[], None] = lambda: None,
+) -> tuple[int, str | None]:
     """只读 data parquet footer 统计总行数，避免全量加载数据页。"""
     parquet = import_module("pyarrow.parquet")
     total_rows = 0
     for path in data_files:
+        checkpoint()
         try:
             with open_file(path) as stream:
                 total_rows += int(parquet.ParquetFile(stream).metadata.num_rows)
@@ -1152,13 +1206,14 @@ def _scan_parquet_content(
     *,
     selected_episodes: set[int],
     deep: bool,
-    state_dim: int,
-    action_dim: int,
+    dims: tuple[int, int],
     valid_task_indices: set[int],
     outlier_limit: float,
     scalar_columns: Sequence[str] = (),
+    checkpoint: Callable[[], None] = lambda: None,
 ) -> _DataScanStats:
     """单趟流式读取目标 parquet 文件，一次产出 L1 数值/任务/标量类型校验与 L2/L3 统计指标。"""
+    state_dim, action_dim = dims
     parquet = import_module("pyarrow.parquet")
     stats = _DataScanStats(
         state_dims=[_DimAccumulator() for _ in range(state_dim)],
@@ -1166,6 +1221,7 @@ def _scan_parquet_content(
         same_dim_counts=[0] * state_dim if state_dim == action_dim else [],
     )
     for path in target_files:
+        checkpoint()
         try:
             with open_file(path) as stream:
                 pf = parquet.ParquetFile(stream)
@@ -1188,6 +1244,7 @@ def _scan_parquet_content(
                     cols.append("task_index")
                     stats.observed_task_index_column = True
                 for batch in pf.iter_batches(batch_size=_PARQUET_BATCH_ROWS, columns=cols):
+                    checkpoint()
                     for row in batch.to_pylist():
                         ep_idx = _unwrap_scalar_int(row["episode_index"]) if has_ep else 0
                         if not deep and has_ep and ep_idx not in selected_episodes:
@@ -1241,7 +1298,13 @@ def _scan_parquet_content(
     return stats
 
 
-def _run_ffprobe_json(path: Path, *, ffprobe_bin: str, timeout_s: float) -> dict[str, Any]:
+def _run_ffprobe_json(
+    path: Path,
+    *,
+    ffprobe_bin: str,
+    timeout_s: float,
+    checkpoint: Callable[[], None] = lambda: None,
+) -> dict[str, Any]:
     """执行只读 ffprobe 获取视频流元信息，遇 NFSv3 冷 LOOKUP 刷新父目录并有限重试。"""
     executable = (
         ffprobe_bin
@@ -1261,6 +1324,7 @@ def _run_ffprobe_json(path: Path, *, ffprobe_bin: str, timeout_s: float) -> dict
         str(path),
     )
     for attempt in range(len(_FFPROBE_NFS_RETRY_DELAYS) + 1):
+        checkpoint()
         try:
             completed = subprocess.run(  # noqa: S603  # 理由：固定 ffprobe 只读探测参数列表，禁用 shell。
                 command,
@@ -1290,6 +1354,7 @@ def _run_ffprobe_json(path: Path, *, ffprobe_bin: str, timeout_s: float) -> dict
                 errno.ESTALE,
             ):
                 raise ValueError(f"无法执行 ffprobe（{executable}）：{error}") from error
+        checkpoint()
         refresh_directory_cache(path.parent)
         time.sleep(_FFPROBE_NFS_RETRY_DELAYS[attempt])
     raise AssertionError("unreachable")  # pragma: no cover
@@ -1304,6 +1369,7 @@ def _probe_single_camera(
     *,
     spec: SubsetInspectSpec,
     ffprobe_bin: str,
+    checkpoint: Callable[[], None] = lambda: None,
 ) -> tuple[VideoKeyEvidence, list[str]]:
     """探测单个视频相机键对应的抽样/全量视频文件，返回 L3 详情与错误列表。"""
     unique_paths: list[Path] = []
@@ -1325,12 +1391,16 @@ def _probe_single_camera(
     probed_count = 0
 
     for video_path in unique_paths:
+        checkpoint()
         if not video_path.is_file():
             key_errors.append(f"缺少视频文件：{video_path.name}")
             continue
         try:
             probe = _run_ffprobe_json(
-                video_path, ffprobe_bin=ffprobe_bin, timeout_s=spec.ffprobe_timeout_s
+                video_path,
+                ffprobe_bin=ffprobe_bin,
+                timeout_s=spec.ffprobe_timeout_s,
+                checkpoint=checkpoint,
             )
         except (ValueError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
             key_errors.append(f"{video_path.name} 探测失败：{error}")
@@ -1396,6 +1466,7 @@ def _probe_videos(
     *,
     spec: SubsetInspectSpec,
     ffprobe_bin: str,
+    checkpoint: Callable[[], None] = lambda: None,
 ) -> tuple[InspectCheckItem, tuple[VideoKeyEvidence, ...]]:
     """按抽样或全量 episode 探测全部视频特征键的可解性、分辨率与零 B 帧要求。"""
     video_cameras = [cam for cam in shallow.cameras if cam.dtype == "video"]
@@ -1442,6 +1513,7 @@ def _probe_videos(
             selected_eps,
             spec=spec,
             ffprobe_bin=ffprobe_bin,
+            checkpoint=checkpoint,
         )
         total_probed += cam_evidence.probed_files
         if key_errors:
@@ -1573,8 +1645,13 @@ def _check_stats_validity(directory: Path, max_meta_bytes: int) -> InspectCheckI
     )
 
 
-def _check_incomplete_artifacts(directory: Path) -> InspectCheckItem:
-    """L2：扫描 .aria2 与 .incomplete 残留文件。"""
+def _check_incomplete_artifacts(
+    directory: Path,
+    *,
+    deep: bool = True,
+    checkpoint: Callable[[], None] = lambda: None,
+) -> InspectCheckItem:
+    """L2：扫描 .aria2 与 .incomplete 残留文件；快速模式按单目录有界抽检以避开万帧图像目录。"""
     residuals: list[str] = []
     visited = 0
     stack: list[tuple[Path, int]] = [(directory, 0)]
@@ -1582,9 +1659,15 @@ def _check_incomplete_artifacts(directory: Path) -> InspectCheckItem:
         current, depth = stack.pop()
         try:
             with scan_directory(current) as entries:
+                dir_visited = 0
                 for entry in entries:
                     visited += 1
+                    dir_visited += 1
+                    if visited % _CHECKPOINT_STRIDE == 0:
+                        checkpoint()
                     if visited > _MAX_SCAN_ENTRIES:
+                        break
+                    if not deep and dir_visited > _MAX_INCOMPLETE_PER_DIR_FAST:
                         break
                     if entry.is_symlink():
                         continue
@@ -2200,14 +2283,142 @@ def _build_static_l1_checks(
     return checks
 
 
+def _sample_parquet_counts_check(
+    shallow: LeRobotShallowInfo,
+    episodes: Sequence[dict[str, Any]],
+    ep_frames: int,
+    data_files: Sequence[Path],
+    *,
+    directory: Path | None,
+    payload: dict[str, object] | None,
+    checkpoint: Callable[[], None],
+) -> InspectCheckItem:
+    """快速模式下超过 64 个 parquet 分片时，核对 info/episodes 一致性并均匀抽检 32 个分片 footer。"""
+    ep_count = len(episodes)
+    if (
+        shallow.total_episodes is None
+        or shallow.total_frames is None
+        or ep_count != shallow.total_episodes
+        or ep_frames != shallow.total_frames
+    ):
+        return InspectCheckItem(
+            layer="L1",
+            code="counts_consistency",
+            status="fail",
+            title="元数据与数据行数一致性",
+            detail=(
+                f"计数不一致：episodes={ep_count}/{shallow.total_episodes}，"
+                f"episode长度和={ep_frames}，info声明帧数={shallow.total_frames}"
+            ),
+            evidence={
+                "actual_episodes": ep_count,
+                "declared_episodes": shallow.total_episodes,
+                "episode_frames_sum": ep_frames,
+                "declared_frames": shallow.total_frames,
+            },
+        )
+
+    expected_by_file: dict[Path, int] = {}
+    if directory is not None and payload is not None:
+        resolvable = True
+        for ep in episodes:
+            resolved = _resolve_episode_data_path(
+                directory, payload, shallow.normalized_version, ep
+            )
+            if resolved is None:
+                resolvable = False
+                break
+            expected_by_file[resolved] = expected_by_file.get(resolved, 0) + int(ep["length"])
+        if resolvable and len(expected_by_file) != len(data_files):
+            return InspectCheckItem(
+                layer="L1",
+                code="counts_consistency",
+                status="fail",
+                title="元数据与数据行数一致性",
+                detail=(
+                    f"数据分片数不匹配：episode元数据引用 {len(expected_by_file)} 个 parquet，"
+                    f"磁盘实有 {len(data_files)} 个"
+                ),
+                evidence={
+                    "expected_parquet_files": len(expected_by_file),
+                    "actual_parquet_files": len(data_files),
+                },
+            )
+        if not resolvable:
+            expected_by_file.clear()
+
+    total_files = len(data_files)
+    sample_files: list[Path] = []
+    seen_sample: set[Path] = set()
+    for i in range(_FAST_PARQUET_SAMPLE_COUNT):
+        picked = data_files[round(i * (total_files - 1) / (_FAST_PARQUET_SAMPLE_COUNT - 1))]
+        if picked not in seen_sample:
+            seen_sample.add(picked)
+            sample_files.append(picked)
+
+    parquet = import_module("pyarrow.parquet")
+    sampled_rows = 0
+    for sample_path in sample_files:
+        checkpoint()
+        try:
+            with open_file(sample_path) as stream:
+                actual_rows = int(parquet.ParquetFile(stream).metadata.num_rows)
+        except Exception as error:
+            return InspectCheckItem(
+                layer="L1",
+                code="counts_consistency",
+                status="fail",
+                title="元数据与数据行数一致性",
+                detail=f"读取 {sample_path.name} parquet footer 失败：{error}",
+            )
+        expected_rows = expected_by_file.get(sample_path)
+        if expected_rows is not None and actual_rows != expected_rows:
+            return InspectCheckItem(
+                layer="L1",
+                code="counts_consistency",
+                status="fail",
+                title="元数据与数据行数一致性",
+                detail=(
+                    f"抽样分片 {sample_path.name} 行数不一致：实测 {actual_rows}，"
+                    f"episode元数据期望 {expected_rows}"
+                ),
+                evidence={
+                    "file": sample_path.name,
+                    "actual_rows": actual_rows,
+                    "expected_rows": expected_rows,
+                },
+            )
+        sampled_rows += actual_rows
+
+    return InspectCheckItem(
+        layer="L1",
+        code="counts_consistency",
+        status="pass",
+        title="元数据与数据行数一致性",
+        detail=(
+            f"共 {ep_count} 集、{ep_frames} 帧，info/episodes 一致且均匀抽检 "
+            f"{len(sample_files)}/{total_files} 个 parquet 分片（共 {sampled_rows} 帧）校验通过"
+        ),
+        evidence={
+            "sampled_parquet_files": len(sample_files),
+            "total_parquet_files": total_files,
+            "sampled_parquet_rows": sampled_rows,
+        },
+    )
+
+
 def _build_counts_l1_check(
     shallow: LeRobotShallowInfo,
     episodes: Sequence[dict[str, Any]],
     episodes_error: str | None,
     data_files: Sequence[Path],
     data_perm: str | None,
+    *,
+    fast_sample_ctx: tuple[Path, dict[str, object]] | None = None,
+    deep: bool = True,
+    checkpoint: Callable[[], None] = lambda: None,
 ) -> InspectCheckItem:
-    """L1：校验 episode 数量、帧数和与 data parquet 总行数一致。"""
+    """L1：校验 episode 数量、帧数和与 data parquet 总行数一致（快速模式大分片集抽检）。"""
     if episodes_error is not None:
         return InspectCheckItem(
             layer="L1",
@@ -2243,7 +2454,18 @@ def _build_counts_l1_check(
             title="元数据与数据行数一致性",
             detail=f"episode 元数据缺少合法 length 字段：{error}",
         )
-    parquet_rows, footer_error = _count_parquet_rows(data_files)
+    if not deep and len(data_files) > _FAST_PARQUET_SAMPLE_THRESHOLD:
+        directory, payload = fast_sample_ctx if fast_sample_ctx is not None else (None, None)
+        return _sample_parquet_counts_check(
+            shallow,
+            episodes,
+            ep_frames,
+            data_files,
+            directory=directory,
+            payload=payload,
+            checkpoint=checkpoint,
+        )
+    parquet_rows, footer_error = _count_parquet_rows(data_files, checkpoint=checkpoint)
     if footer_error is not None:
         return InspectCheckItem(
             layer="L1",
@@ -2469,16 +2691,21 @@ def inspect_lerobot_subset(
     *,
     deep: bool = False,
     ffprobe_bin: str = "ffprobe",
+    checkpoint: Callable[[], None] = lambda: None,
 ) -> SubsetInspectResult:
     """对单个 LeRobot 数据集子集执行三层只读准入检测（L1 硬门槛 / L2 软探测 / L3 证据包）。
 
-    快速模式（deep=False）默认抽样首/中/末 sample_episodes 个 episode 进行数值与视频检查；
-    深度模式（deep=True）全量扫描所有 episode。全程只读且不跟随软链接。
+    快速模式（deep=False）默认抽样首/中/末 sample_episodes 个 episode 进行数值与视频检查，
+    并对大分片集（>64 个 parquet）均匀抽检 32 个分片 footer；深度模式（deep=True）全量扫描。
+    全程只读且不跟随软链接。
     """
-    shallow, payload = _inspect_shallow_with_payload(directory, max_meta_bytes=spec.max_meta_bytes)
+    checkpoint()
+    shallow, payload = _inspect_shallow_with_payload(
+        directory, max_meta_bytes=spec.max_meta_bytes, checkpoint=checkpoint
+    )
     l1_checks = _build_static_l1_checks(shallow, spec)
     l2_checks: list[InspectCheckItem] = [
-        _check_incomplete_artifacts(directory),
+        _check_incomplete_artifacts(directory, deep=deep, checkpoint=checkpoint),
         _check_stats_validity(directory, spec.max_meta_bytes),
     ]
 
@@ -2553,14 +2780,25 @@ def inspect_lerobot_subset(
     )
 
     episodes, ep_err = _load_episodes_metadata(
-        directory, shallow.normalized_version, spec.max_meta_bytes
+        directory, shallow.normalized_version, spec.max_meta_bytes, checkpoint=checkpoint
     )
     data_dir = _safe_subpath(directory, "data")
-    all_data_files, data_perm = _find_files_by_suffix(data_dir, ".parquet")
-    l1_checks.append(_build_counts_l1_check(shallow, episodes, ep_err, all_data_files, data_perm))
+    all_data_files, data_perm = _find_files_by_suffix(data_dir, ".parquet", checkpoint=checkpoint)
+    l1_checks.append(
+        _build_counts_l1_check(
+            shallow,
+            episodes,
+            ep_err,
+            all_data_files,
+            data_perm,
+            fast_sample_ctx=(directory, payload),
+            deep=deep,
+            checkpoint=checkpoint,
+        )
+    )
 
     tasks_map, empty_task_keys, tasks_err, v3_tasks_index = _load_tasks_metadata(
-        directory, shallow.normalized_version, spec.max_meta_bytes
+        directory, shallow.normalized_version, spec.max_meta_bytes, checkpoint=checkpoint
     )
     sample_tasks = tuple(
         text for _, text in sorted(tasks_map.items(), key=lambda pair: pair[0]) if text
@@ -2598,11 +2836,11 @@ def inspect_lerobot_subset(
             target_files,
             selected_episodes=selected_set,
             deep=deep,
-            state_dim=shallow.state_shape[0],
-            action_dim=shallow.action_shape[0],
+            dims=(shallow.state_shape[0], shallow.action_shape[0]),
             valid_task_indices=set(tasks_map),
             outlier_limit=spec.outlier_abs_warn,
             scalar_columns=scalar_feature_cols,
+            checkpoint=checkpoint,
         )
 
     # L1：tasks 非空与 task_index 有效
@@ -2725,6 +2963,7 @@ def inspect_lerobot_subset(
         selected_set,
         spec=spec,
         ffprobe_bin=ffprobe_bin,
+        checkpoint=checkpoint,
     )
     l1_checks.append(video_check)
 

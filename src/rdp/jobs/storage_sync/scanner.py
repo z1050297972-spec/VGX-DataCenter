@@ -12,24 +12,29 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import logging
 import os
 import posixpath
 import re
 import stat
+import time
 from collections import deque
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from threading import Event, Lock, Thread
 from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from rdp.infra.config import DEFAULT_STORAGE_ACCESS_TIMEOUT_S
 from rdp.infra.diagnostics import ExternalError
 from rdp.infra.fs_readonly import scan_directory
-from rdp.infra.storage import StorageAccessChecker, StorageRootStatus
+from rdp.infra.storage import STORAGE_CHECKPOINT_INTERVAL_S, StorageAccessChecker, StorageRootStatus
 from rdp.infra.timeutil import ensure_utc
 from rdp.jobs._download_receipt import read_download_receipt
 from rdp.jobs._lerobot_inspect import LeRobotShallowInfo, inspect_lerobot_shallow
@@ -69,6 +74,7 @@ from rdp.storage_access.reserved import (
     is_reserved_top_dir,
 )
 
+logger = logging.getLogger(__name__)
 _RULE = "STORAGE_SYNC_SCAN"
 # 扫描遍历有界预算，防止海量深层子目录耗尽时间或内存。
 _MAX_DISCOVERY_DEPTH = 6
@@ -82,6 +88,11 @@ _LARGE_CONTAINER_SAMPLE_COUNT = 6
 # 同层子目录与既有源元信息只读检查并发上限：平滑 NFS 网络 RTT，同时控制对 NAS 并发压力。
 _SCAN_IO_WORKERS = 6
 _MAX_CONTAINER_SUBSET_DEPTH = 3
+# 大目录 scandir 遍历每 16 项触发一次检查点与进展脉冲：Linux NFS 关闭 READDIRPLUS 时 d_type=DT_UNKNOWN 会触发逐项 GETATTR，
+# 16 项脉冲间隔始终 < 1s（JOB_CHECKPOINT_MAX_S），绝不误触发 10s 单步停滞超时。
+_SCANDIR_CHECKPOINT_STEP = 16
+# Linux/POSIX 单层目录名最大 255 UTF-8 字节，消歧后缀拼接前必须按字节预算截断以杜绝 ENAMETOOLONG。
+_MAX_FILENAME_BYTES = 255
 # 同根改名/替换匹配的综合相似度门槛（0.0-1.0）。
 _RENAME_MIN_SCORE = 0.45
 # 第一层补充系统与平台保留顶层目录名（叠加 storage_access.reserved 常量）。
@@ -192,6 +203,139 @@ class _SampledBranch:
 ScanProgressCallback = Callable[[int, int, int, str, str], None]
 
 
+class _RootScanAbandonedError(Exception):
+    """单根扫描因停滞超时或调用方取消被主动放弃的控制标记。"""
+
+
+def _parallel_map[TItem, TResult](
+    fn: Callable[[TItem], TResult],
+    items: Sequence[TItem],
+    *,
+    max_workers: int = _SCAN_IO_WORKERS,
+    checkpoint: Callable[[], None],
+) -> list[TResult]:
+    """有界并发映射并以 50ms 粒度轮询检查点；异常或取消时立即取消排队任务且不等待卡死线程。"""
+    if not items:
+        return []
+    checkpoint()
+    if len(items) == 1 or max_workers <= 1:
+        results: list[TResult] = []
+        for item in items:
+            checkpoint()
+            results.append(fn(item))
+        return results
+
+    pool = ThreadPoolExecutor(
+        max_workers=min(max_workers, len(items)),
+        thread_name_prefix="storage-sync-io",
+    )
+    completed_cleanly = False
+    try:
+        futures = [pool.submit(fn, item) for item in items]
+        pending = set(futures)
+        while pending:
+            done, pending = wait(pending, timeout=STORAGE_CHECKPOINT_INTERVAL_S)
+            for fut in done:
+                exc = fut.exception()
+                if exc is not None:
+                    raise exc
+            checkpoint()
+        ordered = [fut.result() for fut in futures]
+        completed_cleanly = True
+        return ordered
+    finally:
+        if completed_cleanly:
+            pool.shutdown(wait=True)
+        else:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _run_root_with_stall_monitor[TResult](
+    root_name: str,
+    *,
+    timeout_s: float,
+    checkpoint: Callable[[], None],
+    on_progress: ScanProgressCallback | None,
+    action: Callable[[Callable[[], None], ScanProgressCallback | None], TResult],
+) -> TResult | None:
+    """在守护线程中执行单根 I/O 阶段并按单次进展脉冲监控停滞超时，避免半途卡死的 NFS 永久挂死作业。"""
+    completed = Event()
+    abandoned = Event()
+    progress_lock = Lock()
+    progress_queue: deque[tuple[int, int, int, str, str]] = deque()
+    last_pulse = time.monotonic()
+    outcome: list[TResult | Exception] = []
+
+    def pulse_checkpoint() -> None:
+        nonlocal last_pulse
+        if abandoned.is_set():
+            raise _RootScanAbandonedError
+        last_pulse = time.monotonic()
+
+    def buffered_progress(
+        stage_index: int, done: int, total: int, unit: str, stage_name: str
+    ) -> None:
+        nonlocal last_pulse
+        if abandoned.is_set():
+            raise _RootScanAbandonedError
+        last_pulse = time.monotonic()
+        if on_progress is not None:
+            with progress_lock:
+                progress_queue.append((stage_index, done, total, unit, stage_name))
+
+    def drain_progress() -> None:
+        if on_progress is None:
+            return
+        while True:
+            with progress_lock:
+                if not progress_queue:
+                    return
+                item = progress_queue.popleft()
+            on_progress(*item)
+
+    def worker() -> None:
+        try:
+            res = action(pulse_checkpoint, buffered_progress if on_progress is not None else None)
+            if not abandoned.is_set():
+                outcome.append(res)
+        except _RootScanAbandonedError:
+            return
+        except Exception as error:
+            outcome.append(error)
+        finally:
+            completed.set()
+
+    Thread(
+        target=copy_context().run,
+        args=(worker,),
+        daemon=True,
+        name=f"storage-sync-{root_name}",
+    ).start()
+    try:
+        while not completed.wait(STORAGE_CHECKPOINT_INTERVAL_S):
+            drain_progress()
+            checkpoint()
+            if time.monotonic() - last_pulse >= timeout_s:
+                abandoned.set()
+                logger.warning(
+                    "存储根扫描停滞超时，降级按离线跳过 storage_root=%s timeout_s=%s",
+                    root_name,
+                    timeout_s,
+                )
+                return None
+        checkpoint()
+    finally:
+        abandoned.set()
+
+    if not outcome:
+        return None
+    first = outcome[0]
+    if isinstance(first, Exception):
+        raise first
+    drain_progress()
+    return first
+
+
 def scan_storage_roots(
     dependencies: RescanDependencies,
     params: StorageSyncScanParams,
@@ -240,7 +384,7 @@ def scan_storage_roots(
     effective_covered = _merge_covered(base_covered, migrated_covered_pairs)
 
     # 第二步：检查既有数据集在在线根上的存活、缺失、容器新增子集与元信息变化。
-    inspection = _ExistingInspectionState(diagnostics=diagnostics)
+    inspection = _ExistingInspectionState(diagnostics=diagnostics, on_progress=on_progress)
     _inspect_existing_datasets(
         existing_datasets,
         db_ctx=db_ctx,
@@ -254,19 +398,24 @@ def scan_storage_roots(
     disappeared_by_root = inspection.disappeared_by_root
     multi_root_removals = inspection.multi_root_removals
 
-    # 第三步：先枚举全部在线根的顶层目录总数，再逐根按顶层隔离扫描并实时回报进度，绝不跨根归并。
+    # 第三步：先枚举全部在线根的顶层目录总数，再逐根按顶层隔离扫描（带单次 I/O 停滞保护），绝不跨根归并。
+    access_timeout_s = (
+        dependencies.storage.options.access_timeout_s
+        if dependencies.storage is not None
+        else DEFAULT_STORAGE_ACCESS_TIMEOUT_S
+    )
     existing_names = {ds.dataset_name for ds in existing_datasets}
-    top_dirs_by_root: dict[str, list[str]] = {}
-    for root in online_roots.values():
-        checkpoint()
-        listed = _list_child_dirs(
-            root.path,
-            root=root,
-            rel_path="",
-            diagnostics=diagnostics,
-            retry_delays=retry_delays,
-        )
-        top_dirs_by_root[root.name] = listed if listed is not None else []
+    stage2_env = _Stage2RootScanEnv(
+        scanned_roots=scanned_roots,
+        online_roots=online_roots,
+        offline_root_names=offline_root_names,
+        path_migrations=path_migrations,
+        inspection=inspection,
+        retry_delays=retry_delays,
+        timeout_s=access_timeout_s,
+        checkpoint=checkpoint,
+    )
+    top_dirs_by_root = _list_online_root_top_dirs(stage2_env)
     total_top_dirs = sum(len(names) for names in top_dirs_by_root.values())
     done_top_dirs = 0
     if on_progress is not None:
@@ -279,30 +428,29 @@ def scan_storage_roots(
         )
 
     raw_new_by_root: dict[str, list[NewDatasetCandidate]] = {}
-    for root in online_roots.values():
+    for root in tuple(online_roots.values()):
         checkpoint()
-        top_names = top_dirs_by_root[root.name]
-        root_ctx = _RootDiscoveryCtx(
-            root=root,
-            covered=effective_covered,
-            weight_exclusions=db_ctx.weight_exclusions.get(root.name, frozenset()),
-            admin_ignores=db_ctx.admin_ignores.get(root.name, frozenset()),
-            diagnostics=diagnostics,
-            retry_delays=retry_delays,
-            checkpoint=checkpoint,
-        )
-        leaves, folded_candidates, done_top_dirs = _discover_uncovered_leaves(
-            root_ctx,
+        top_names = top_dirs_by_root.get(root.name, [])
+        scanned_one = _scan_single_root(
+            root,
+            stage2_env,
             top_names=top_names,
-            progress_done=done_top_dirs,
-            progress_total=max(1, total_top_dirs),
+            covered=effective_covered,
+            db_ctx=db_ctx,
+            existing_datasets=existing_datasets,
+            progress_range=(done_top_dirs, max(1, total_top_dirs)),
             on_progress=on_progress,
         )
-        remaining = _attribute_sibling_subsets(
-            root, leaves, existing_datasets, updates_by_id=updates_by_id
-        )
-        grouped = _group_root_candidates(root, remaining, covered=effective_covered)
-        grouped.extend(folded_candidates)
+        done_top_dirs += len(top_names)
+        if scanned_one is None:
+            _degrade_stalled_root(root, stage2_env)
+            continue
+        grouped, local_diags, attributed = scanned_one
+        diagnostics.extend(local_diags)
+        for ds, split_opt in attributed:
+            acc = _get_update_acc(updates_by_id, ds, root.name)
+            acc.add_kind("new_subsets")
+            acc.added_subsets.append(split_opt)
         raw_new_by_root[root.name] = grouped
 
     # 第四步：同存储根内将确认消失的数据集与未覆盖新候选做改名/替换匹配。
@@ -769,6 +917,7 @@ class _ExistingInspectionState:
     """既有数据集巡检期间的可变累积容器，避免向巡检函数传递过多散落输出参数。"""
 
     diagnostics: list[ScanDiagnosticItem]
+    on_progress: ScanProgressCallback | None = None
     updates_by_id: dict[str, _ExistingUpdateAccumulator] = field(default_factory=dict)
     disappeared_by_root: dict[str, list[_ExistingDataset]] = field(default_factory=dict)
     multi_root_removals: list[SuspectedRemovalCandidate] = field(default_factory=list)
@@ -784,84 +933,112 @@ def _inspect_existing_datasets(
     retry_delays: tuple[float, ...] | None,
     checkpoint: Callable[[], None],
 ) -> None:
-    """核对既有数据集的存活、部分缺失、容器新增子集与元信息变化；离线根绝不产生移除项。"""
+    """核对既有数据集的存活、部分缺失、容器新增子集与元信息变化，并按数据集逐条上报阶段 1 进度。"""
+    total = max(1, len(datasets))
+    if state.on_progress is not None:
+        state.on_progress(1, 0, total, "数据集", f"核对既有导航层数据集（0/{len(datasets)}）")
+    for idx, dataset in enumerate(datasets, start=1):
+        checkpoint()
+        _inspect_single_existing_dataset(
+            dataset,
+            db_ctx=db_ctx,
+            online_roots=online_roots,
+            migrated_links=migrated_links,
+            state=state,
+            retry_delays=retry_delays,
+            checkpoint=checkpoint,
+        )
+        if state.on_progress is not None:
+            state.on_progress(
+                1,
+                idx,
+                total,
+                "数据集",
+                f"核对既有导航层数据集（{idx}/{len(datasets)}）：{dataset.dataset_name}",
+            )
+
+
+def _inspect_single_existing_dataset(
+    dataset: _ExistingDataset,
+    *,
+    db_ctx: _DbScanContext,
+    online_roots: dict[str, DynamicStorageRoot],
+    migrated_links: set[tuple[str, str]],
+    state: _ExistingInspectionState,
+    retry_delays: tuple[float, ...] | None,
+    checkpoint: Callable[[], None],
+) -> None:
+    """核对单个既有数据集在在线根上的存活、缺失、容器新增子集与元信息变化；离线根绝不产生移除项。"""
+    if not dataset.link_targets:
+        return
     updates_by_id = state.updates_by_id
     disappeared_by_root = state.disappeared_by_root
     multi_root_removals = state.multi_root_removals
     diagnostics = state.diagnostics
-    for dataset in datasets:
-        checkpoint()
-        if not dataset.link_targets:
-            continue
-        present_targets: list[tuple[str, DynamicStorageRoot]] = []
-        missing_targets: list[tuple[str, DynamicStorageRoot]] = []
-        unverified_targets: list[str] = []
-        migrated_count = 0
+    present_targets: list[tuple[str, DynamicStorageRoot]] = []
+    missing_targets: list[tuple[str, DynamicStorageRoot]] = []
+    unverified_targets: list[str] = []
+    migrated_count = 0
 
-        for target in dataset.link_targets:
-            if (dataset.dataset_id, target) in migrated_links:
-                migrated_count += 1
-                continue
-            matched_root = db_ctx.all_roots.match_path(target)
-            if matched_root is None or matched_root.name not in online_roots:
-                unverified_targets.append(target)
-                continue
-            exists, perm_err = _path_exists_readonly(Path(target))
-            if perm_err is not None:
-                # 遇到 EACCES 记权限诊断并视为存活，严禁把无权限目录误判为磁盘删除。
-                present_targets.append((target, matched_root))
-                diagnostics.append(
-                    ScanDiagnosticItem(
-                        category="permission_denied",
-                        storage_root_name=matched_root.name,
-                        rel_path=_relative_posix(matched_root.path, Path(target)),
-                        abs_path=target,
-                        layer="format_inspect",
-                        reason=f"访问既有数据集路径权限不足：{perm_err}",
-                        detail=perm_err,
-                    )
+    for target in dataset.link_targets:
+        if (dataset.dataset_id, target) in migrated_links:
+            migrated_count += 1
+            continue
+        matched_root = db_ctx.all_roots.match_path(target)
+        if matched_root is None or matched_root.name not in online_roots:
+            unverified_targets.append(target)
+            continue
+        exists, perm_err = _path_exists_readonly(Path(target))
+        if perm_err is not None:
+            # 遇到 EACCES 记权限诊断并视为存活，严禁把无权限目录误判为磁盘删除。
+            present_targets.append((target, matched_root))
+            diagnostics.append(
+                ScanDiagnosticItem(
+                    category="permission_denied",
+                    storage_root_name=matched_root.name,
+                    rel_path=_relative_posix(matched_root.path, Path(target)),
+                    abs_path=target,
+                    layer="format_inspect",
+                    reason=f"访问既有数据集路径权限不足：{perm_err}",
+                    detail=perm_err,
                 )
-            elif exists:
-                present_targets.append((target, matched_root))
-            else:
-                missing_targets.append((target, matched_root))
-
-        # 全部链接均位于在线扫描根且确认不存在：进入同根改名匹配或疑似整库移除。
-        if (
-            missing_targets
-            and not present_targets
-            and not unverified_targets
-            and not migrated_count
-        ):
-            distinct_roots = sorted({root.name for _, root in missing_targets})
-            if len(distinct_roots) == 1:
-                disappeared_by_root.setdefault(distinct_roots[0], []).append(dataset)
-            else:
-                multi_root_removals.append(_build_removal_candidate(dataset, distinct_roots))
-            continue
-
-        # 部分链接丢失但仍有存活/离线/迁移链接：计入既有数据集增量更新。
-        if missing_targets:
-            root_name = missing_targets[0][1].name
-            acc = _get_update_acc(updates_by_id, dataset, root_name)
-            acc.add_kind("partial_missing")
-            for target, _ in missing_targets:
-                acc.missing_links.append(target)
-            for target, _ in present_targets:
-                acc.surviving_links.append(target)
-            acc.surviving_links.extend(unverified_targets)
-
-        # 对存活的在线链接检测容器内新增子集与 LeRobot 元信息变更。
-        if present_targets:
-            _check_existing_subsets_and_meta(
-                dataset,
-                present_targets,
-                db_ctx=db_ctx,
-                updates_by_id=updates_by_id,
-                diagnostics=diagnostics,
-                retry_delays=retry_delays,
-                checkpoint=checkpoint,
             )
+        elif exists:
+            present_targets.append((target, matched_root))
+        else:
+            missing_targets.append((target, matched_root))
+
+    # 全部链接均位于在线扫描根且确认不存在：进入同根改名匹配或疑似整库移除。
+    if missing_targets and not present_targets and not unverified_targets and not migrated_count:
+        distinct_roots = sorted({root.name for _, root in missing_targets})
+        if len(distinct_roots) == 1:
+            disappeared_by_root.setdefault(distinct_roots[0], []).append(dataset)
+        else:
+            multi_root_removals.append(_build_removal_candidate(dataset, distinct_roots))
+        return
+
+    # 部分链接丢失但仍有存活/离线/迁移链接：计入既有数据集增量更新。
+    if missing_targets:
+        root_name = missing_targets[0][1].name
+        acc = _get_update_acc(updates_by_id, dataset, root_name)
+        acc.add_kind("partial_missing")
+        for target, _ in missing_targets:
+            acc.missing_links.append(target)
+        for target, _ in present_targets:
+            acc.surviving_links.append(target)
+        acc.surviving_links.extend(unverified_targets)
+
+    # 对存活的在线链接检测容器内新增子集与 LeRobot 元信息变更。
+    if present_targets:
+        _check_existing_subsets_and_meta(
+            dataset,
+            present_targets,
+            db_ctx=db_ctx,
+            updates_by_id=updates_by_id,
+            diagnostics=diagnostics,
+            retry_delays=retry_delays,
+            checkpoint=checkpoint,
+        )
 
 
 def _check_existing_subsets_and_meta(
@@ -880,8 +1057,11 @@ def _check_existing_subsets_and_meta(
     )
     for target, root in present_targets:
         checkpoint()
+        # 已被既有 sources[] 整目录覆盖的叶集或折叠大容器无需在后续扫描中再次枚举内部子目录。
+        if covered_sources.is_covered(target):
+            continue
         target_path = Path(target)
-        if not target_path.is_dir() or target_path.is_symlink():
+        if target_path.is_symlink() or not target_path.exists() or not target_path.is_dir():
             continue
         direct_kind, _direct_fmt, direct_child_dirs = _classify_directory(
             target_path,
@@ -889,6 +1069,7 @@ def _check_existing_subsets_and_meta(
             diagnostics=diagnostics,
             retry_delays=retry_delays,
             emit_diagnostics=False,
+            checkpoint=checkpoint,
         )
         if direct_kind == "container_candidate":
             container_ctx = _RootDiscoveryCtx(
@@ -954,7 +1135,7 @@ def _check_existing_sources_meta(
     ) -> tuple[str, str | None, DynamicStorageRoot, LeRobotShallowInfo | None]:
         norm_direct, fmt, recorded_ver, matched_root = item
         src_path = Path(norm_direct)
-        if not src_path.is_dir() or src_path.is_symlink():
+        if src_path.is_symlink() or not src_path.exists() or not src_path.is_dir():
             return norm_direct, recorded_ver, matched_root, None
         if fmt != "lerobot" and not (src_path / "meta" / "info.json").is_file():
             return norm_direct, recorded_ver, matched_root, None
@@ -963,16 +1144,12 @@ def _check_existing_sources_meta(
             return norm_direct, recorded_ver, matched_root, None
         return norm_direct, recorded_ver, matched_root, shallow
 
-    probed: list[tuple[str, str | None, DynamicStorageRoot, LeRobotShallowInfo | None]]
-    if len(pending_sources) == 1:
-        checkpoint()
-        probed = [_probe_existing_source(pending_sources[0])]
-    else:
-        probed = []
-        with ThreadPoolExecutor(max_workers=min(_SCAN_IO_WORKERS, len(pending_sources))) as pool:
-            for res in pool.map(_probe_existing_source, pending_sources):
-                checkpoint()
-                probed.append(res)
+    probed = _parallel_map(
+        _probe_existing_source,
+        pending_sources,
+        max_workers=_SCAN_IO_WORKERS,
+        checkpoint=checkpoint,
+    )
     for norm_direct, recorded_ver, matched_root, shallow in probed:
         if shallow is None:
             continue
@@ -1022,6 +1199,159 @@ def _compare_source_meta(
         if old_fps is not None and shallow.fps is not None and abs(old_fps - shallow.fps) > 1e-6:
             diffs.append(f"{label} FPS 变更：{old_fps:g} -> {shallow.fps:g}")
     return diffs
+
+
+@dataclass(frozen=True)
+class _Stage2RootScanEnv:
+    """阶段 2 逐根扫描的共享可变状态与超时上下文，控制辅助函数参数数量。"""
+
+    scanned_roots: list[ScannedRootSummary]
+    online_roots: dict[str, DynamicStorageRoot]
+    offline_root_names: list[str]
+    path_migrations: list[PathMigrationCandidate]
+    inspection: _ExistingInspectionState
+    retry_delays: tuple[float, ...] | None
+    timeout_s: float
+    checkpoint: Callable[[], None]
+
+
+def _list_online_root_top_dirs(env: _Stage2RootScanEnv) -> dict[str, list[str]]:
+    """逐个在线根枚举顶层目录名（带单次 I/O 停滞保护），若枚举即停滞则提前降级为离线根。"""
+    top_dirs_by_root: dict[str, list[str]] = {}
+    for root in tuple(env.online_roots.values()):
+        env.checkpoint()
+        local_diags: list[ScanDiagnosticItem] = []
+
+        def _enum_top(
+            pulse_cp: Callable[[], None],
+            _prog: ScanProgressCallback | None,
+            target_root: DynamicStorageRoot = root,
+            diags_buf: list[ScanDiagnosticItem] = local_diags,
+        ) -> tuple[list[str] | None]:
+            return (
+                _list_child_dirs(
+                    target_root.path,
+                    root=target_root,
+                    rel_path="",
+                    diagnostics=diags_buf,
+                    retry_delays=env.retry_delays,
+                    checkpoint=pulse_cp,
+                ),
+            )
+
+        monitored = _run_root_with_stall_monitor(
+            root.name,
+            timeout_s=env.timeout_s,
+            checkpoint=env.checkpoint,
+            on_progress=None,
+            action=_enum_top,
+        )
+        if monitored is None:
+            _degrade_stalled_root(root, env)
+            continue
+        env.inspection.diagnostics.extend(local_diags)
+        listed = monitored[0]
+        top_dirs_by_root[root.name] = listed if listed is not None else []
+    return top_dirs_by_root
+
+
+def _scan_single_root(
+    root: DynamicStorageRoot,
+    env: _Stage2RootScanEnv,
+    *,
+    top_names: Sequence[str],
+    covered: CoveredPathIndex,
+    db_ctx: _DbScanContext,
+    existing_datasets: Sequence[_ExistingDataset],
+    progress_range: tuple[int, int],
+    on_progress: ScanProgressCallback | None,
+) -> (
+    tuple[
+        list[NewDatasetCandidate],
+        list[ScanDiagnosticItem],
+        list[tuple[_ExistingDataset, ContainerSplitOption]],
+    ]
+    | None
+):
+    """在带进展脉冲监控的独立线程内完成单个在线存储根的未覆盖目录发现与候选归并；停滞超时返回 None。"""
+    progress_done, progress_total = progress_range
+
+    def _execute(
+        pulse_cp: Callable[[], None],
+        root_on_progress: ScanProgressCallback | None,
+    ) -> tuple[
+        list[NewDatasetCandidate],
+        list[ScanDiagnosticItem],
+        list[tuple[_ExistingDataset, ContainerSplitOption]],
+    ]:
+        local_diags: list[ScanDiagnosticItem] = []
+        root_ctx = _RootDiscoveryCtx(
+            root=root,
+            covered=covered,
+            weight_exclusions=db_ctx.weight_exclusions.get(root.name, frozenset()),
+            admin_ignores=db_ctx.admin_ignores.get(root.name, frozenset()),
+            diagnostics=local_diags,
+            retry_delays=env.retry_delays,
+            checkpoint=pulse_cp,
+        )
+        leaves, folded_candidates, _next_done = _discover_uncovered_leaves(
+            root_ctx,
+            top_names=top_names,
+            progress_done=progress_done,
+            progress_total=progress_total,
+            on_progress=root_on_progress,
+        )
+        remaining, attributed = _collect_sibling_subsets(root, leaves, existing_datasets)
+        grouped = _group_root_candidates(root, remaining, covered=covered, checkpoint=pulse_cp)
+        grouped.extend(folded_candidates)
+        return grouped, local_diags, attributed
+
+    return _run_root_with_stall_monitor(
+        root.name,
+        timeout_s=env.timeout_s,
+        checkpoint=env.checkpoint,
+        on_progress=on_progress,
+        action=_execute,
+    )
+
+
+def _degrade_stalled_root(root: DynamicStorageRoot, env: _Stage2RootScanEnv) -> None:
+    """将中途停滞超时的存储根降级为离线状态，并清除与该根关联的待移除/部分缺失判断以严守离线保护契约。"""
+    env.online_roots.pop(root.name, None)
+    if root.name not in env.offline_root_names:
+        env.offline_root_names.append(root.name)
+    for idx, summary in enumerate(env.scanned_roots):
+        if summary.name == root.name:
+            env.scanned_roots[idx] = ScannedRootSummary(
+                name=root.name,
+                path=str(root.path),
+                usage_kind=root.usage_kind.value,
+                online=False,
+                offline_reason="timeout",
+            )
+            break
+    env.inspection.disappeared_by_root.pop(root.name, None)
+    env.inspection.multi_root_removals[:] = [
+        item
+        for item in env.inspection.multi_root_removals
+        if root.name not in item.storage_root_names
+    ]
+    for ds_id in tuple(env.inspection.updates_by_id):
+        if env.inspection.updates_by_id[ds_id].storage_root_name == root.name:
+            env.inspection.updates_by_id.pop(ds_id, None)
+    env.path_migrations[:] = [
+        item for item in env.path_migrations if item.storage_root_name != root.name
+    ]
+    env.inspection.diagnostics.append(
+        ScanDiagnosticItem(
+            category="offline_root",
+            storage_root_name=root.name,
+            abs_path=str(root.path),
+            layer="storage_probe",
+            reason="存储根扫描途中访问超时（timeout），已跳过扫描且不产生移除建议",
+            detail="timeout",
+        )
+    )
 
 
 def _discover_uncovered_leaves(
@@ -1094,6 +1424,7 @@ def _scan_top_level_dir(
             diagnostics=ctx.diagnostics,
             retry_delays=ctx.retry_delays,
             emit_diagnostics=True,
+            checkpoint=ctx.checkpoint,
         )
         if kind == "leaf" and fmt is not None:
             return (
@@ -1147,6 +1478,7 @@ def _scan_top_level_dir(
             rel_path=top_name,
             diagnostics=ctx.diagnostics,
             retry_delays=ctx.retry_delays,
+            checkpoint=ctx.checkpoint,
         )
         if listed is None:
             return [], [], 1
@@ -1283,6 +1615,7 @@ def _traverse_top_subtree(
                     rel_path=cur_rel,
                     diagnostics=local_diags,
                     retry_delays=ctx.retry_delays,
+                    checkpoint=ctx.checkpoint,
                 )
                 return (
                     cur_path,
@@ -1301,14 +1634,13 @@ def _traverse_top_subtree(
                 diagnostics=local_diags,
                 retry_delays=ctx.retry_delays,
                 emit_diagnostics=True,
+                checkpoint=ctx.checkpoint,
             )
             return cur_path, cur_rel, cur_depth, cur_abs, False, kind, fmt, children, local_diags
 
-        if len(batch) == 1:
-            batch_results = [_inspect_one(batch[0])]
-        else:
-            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
-                batch_results = list(pool.map(_inspect_one, batch))
+        batch_results = _parallel_map(
+            _inspect_one, batch, max_workers=len(batch), checkpoint=ctx.checkpoint
+        )
 
         for (
             cur_path,
@@ -1372,11 +1704,16 @@ def _sample_large_branch(
     child_dirs: Sequence[str],
 ) -> _SampledBranch | None:
     """对子目录数量超过阈值的大容器均匀抽样至多 6 路，快速识别是否同构多级数据集。"""
-    sample_names = _pick_sample_names(child_dirs, _LARGE_CONTAINER_SAMPLE_COUNT)
+    sample_names = _pick_sample_names(child_dirs, _LARGE_CONTAINER_SAMPLE_COUNT * 2)
     base_depth = len(PurePosixPath(branch_rel).parts)
 
     def _probe_branch(child_name: str) -> DetectedFormatInfo | None:
         cur_path = branch_path / child_name
+        try:
+            if cur_path.is_symlink() or not cur_path.is_dir():
+                return None
+        except OSError:
+            return None
         cur_rel = f"{branch_rel}/{child_name}"
         cur_depth = base_depth + 1
         local_diags: list[ScanDiagnosticItem] = []
@@ -1398,6 +1735,7 @@ def _sample_large_branch(
                 diagnostics=local_diags,
                 retry_delays=ctx.retry_delays,
                 emit_diagnostics=False,
+                checkpoint=ctx.checkpoint,
             )
             if kind == "leaf" and fmt is not None:
                 return fmt
@@ -1408,15 +1746,21 @@ def _sample_large_branch(
             cur_depth += 1
         return None
 
-    ctx.checkpoint()
-    if len(sample_names) == 1:
-        formats = [_probe_branch(sample_names[0])]
-    else:
-        with ThreadPoolExecutor(max_workers=min(_SCAN_IO_WORKERS, len(sample_names))) as pool:
-            formats = list(pool.map(_probe_branch, sample_names))
-    ctx.checkpoint()
-
+    formats = _parallel_map(
+        _probe_branch,
+        sample_names[:_LARGE_CONTAINER_SAMPLE_COUNT],
+        max_workers=min(_SCAN_IO_WORKERS, _LARGE_CONTAINER_SAMPLE_COUNT),
+        checkpoint=ctx.checkpoint,
+    )
     valid = [fmt for fmt in formats if fmt is not None]
+    if not valid and len(sample_names) > _LARGE_CONTAINER_SAMPLE_COUNT:
+        extra = _parallel_map(
+            _probe_branch,
+            sample_names[_LARGE_CONTAINER_SAMPLE_COUNT:],
+            max_workers=min(_SCAN_IO_WORKERS, len(sample_names) - _LARGE_CONTAINER_SAMPLE_COUNT),
+            checkpoint=ctx.checkpoint,
+        )
+        valid = [fmt for fmt in extra if fmt is not None]
     if not valid:
         return None
     if len({fmt.format_kind for fmt in valid}) != 1:
@@ -1538,26 +1882,28 @@ def _scan_container_children(
             ],
             DetectedFormatInfo | None,
             tuple[str, ...],
+            list[ScanDiagnosticItem],
         ]:
             cur_path, cur_depth = item
             cur_rel = _relative_posix(root.path, cur_path) or cur_path.name
             cur_abs = normalize_storage_path(cur_path)
+            local_diags: list[ScanDiagnosticItem] = []
             kind, fmt, sub_children = _classify_directory(
                 cur_path,
                 root=root,
-                diagnostics=ctx.diagnostics,
+                diagnostics=local_diags,
                 retry_delays=ctx.retry_delays,
                 emit_diagnostics=False,
+                checkpoint=ctx.checkpoint,
             )
-            return cur_path, cur_depth, cur_rel, cur_abs, kind, fmt, sub_children
+            return cur_path, cur_depth, cur_rel, cur_abs, kind, fmt, sub_children, local_diags
 
-        if len(batch) == 1:
-            results = [_check_child(batch[0])]
-        else:
-            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
-                results = list(pool.map(_check_child, batch))
+        results = _parallel_map(
+            _check_child, batch, max_workers=len(batch), checkpoint=ctx.checkpoint
+        )
 
-        for cur_path, cur_depth, cur_rel, cur_abs, kind, fmt, sub_children in results:
+        for cur_path, cur_depth, cur_rel, cur_abs, kind, fmt, sub_children, local_diags in results:
+            ctx.diagnostics.extend(local_diags)
             if kind == "leaf" and fmt is not None:
                 found.append(
                     _DiscoveredLeaf(
@@ -1657,6 +2003,18 @@ def _check_path_exclusions(
     return False
 
 
+def _needs_explicit_kind_check(name: str) -> bool:
+    """判断目录项名称是否可能改变当前目录的叶级格式判定（超阈值大容器仅对这些名称做精确类型查询）。"""
+    if name in {"meta", "data"} or name in _AGIBOT_NATIVE_MARKERS:
+        return True
+    lower = name.lower()
+    if lower in {".zgroup", ".zarray", "zarr.json", "dataset_info.json", "features.json"}:
+        return True
+    if ".tfrecord" in lower:
+        return True
+    return lower.endswith((".mcap", ".hdf5", ".h5", *_ARCHIVE_SUFFIXES))
+
+
 def _read_dir_children_for_classify(
     directory: Path,
     *,
@@ -1666,18 +2024,23 @@ def _read_dir_children_for_classify(
     diagnostics: list[ScanDiagnosticItem],
     retry_delays: tuple[float, ...] | None,
     emit_diagnostics: bool,
+    checkpoint: Callable[[], None] | None = None,
 ) -> tuple[
     Literal["ok", "in_progress", "permission_denied", "os_error"],
     set[str],
     set[str],
 ]:
-    """枚举目录直接子项并识别在途标记或权限错误，降低目录分类函数圈复杂度。"""
+    """枚举直接子项并识别在途标记；已确认超阈值大容器后对普通条目直接复用名称，消除数万次 NFS GETATTR。"""
     child_dirs: set[str] = set()
     child_files: set[str] = set()
+    confirmed_dirs = 0
     try:
         with scan_directory(directory, retry_delays=retry_delays) as entries:
-            for entry in entries:
-                if _is_in_progress_name(entry.name):
+            for idx, entry in enumerate(entries, start=1):
+                if checkpoint is not None and idx % _SCANDIR_CHECKPOINT_STEP == 0:
+                    checkpoint()
+                entry_name = entry.name
+                if _is_in_progress_name(entry_name):
                     if emit_diagnostics:
                         diagnostics.append(
                             ScanDiagnosticItem(
@@ -1686,16 +2049,23 @@ def _read_dir_children_for_classify(
                                 rel_path=rel_path,
                                 abs_path=abs_str,
                                 layer="system_builtin",
-                                reason=f"目录内存在在途写入标记（{entry.name}），暂不入库",
-                                detail=entry.name,
+                                reason=f"目录内存在在途写入标记（{entry_name}），暂不入库",
+                                detail=entry_name,
                             )
                         )
                     return "in_progress", child_dirs, child_files
-                if entry.is_symlink():
+                if (
+                    confirmed_dirs > _LARGE_CONTAINER_BRANCH_THRESHOLD
+                    and not _needs_explicit_kind_check(entry_name)
+                ):
+                    if (
+                        not entry_name.startswith(HIDDEN_OR_TRASH_PREFIXES)
+                        and entry_name not in _ANY_DEPTH_RESERVED_DIRS
+                    ):
+                        child_dirs.add(entry_name)
                     continue
-                try:
-                    mode = entry.stat(follow_symlinks=False).st_mode
-                except PermissionError as error:
+                is_dir, is_file, perm_err = _classify_dir_entry_kind(entry)
+                if perm_err is not None:
                     if emit_diagnostics:
                         diagnostics.append(
                             ScanDiagnosticItem(
@@ -1704,17 +2074,16 @@ def _read_dir_children_for_classify(
                                 rel_path=rel_path,
                                 abs_path=abs_str,
                                 layer="format_inspect",
-                                reason=f"读取子项 {entry.name} 权限不足",
-                                detail=str(error),
+                                reason=f"读取子项 {entry_name} 权限不足",
+                                detail=perm_err,
                             )
                         )
                     return "permission_denied", child_dirs, child_files
-                except OSError:
-                    continue
-                if stat.S_ISDIR(mode):
-                    child_dirs.add(entry.name)
-                elif stat.S_ISREG(mode):
-                    child_files.add(entry.name)
+                if is_dir:
+                    child_dirs.add(entry_name)
+                    confirmed_dirs += 1
+                elif is_file:
+                    child_files.add(entry_name)
     except PermissionError as error:
         if emit_diagnostics:
             diagnostics.append(
@@ -1734,6 +2103,26 @@ def _read_dir_children_for_classify(
     return "ok", child_dirs, child_files
 
 
+def _classify_dir_entry_kind(entry: os.DirEntry[str]) -> tuple[bool, bool, str | None]:
+    """优先使用 scandir 缓存的 d_type 判定普通目录/文件（零 GETATTR RPC），仅在异常时回退 lstat。"""
+    try:
+        if entry.is_symlink():
+            return False, False, None
+        is_dir = entry.is_dir(follow_symlinks=False)
+        is_file = False if is_dir else entry.is_file(follow_symlinks=False)
+        return is_dir, is_file, None
+    except OSError:
+        try:
+            mode = entry.stat(follow_symlinks=False).st_mode
+        except PermissionError as error:
+            return False, False, str(error)
+        except OSError:
+            return False, False, None
+        if stat.S_ISLNK(mode):
+            return False, False, None
+        return stat.S_ISDIR(mode), stat.S_ISREG(mode), None
+
+
 def _classify_directory(
     directory: Path,
     *,
@@ -1741,12 +2130,15 @@ def _classify_directory(
     diagnostics: list[ScanDiagnosticItem],
     retry_delays: tuple[float, ...] | None,
     emit_diagnostics: bool,
+    checkpoint: Callable[[], None] | None = None,
 ) -> tuple[
     Literal["leaf", "container_candidate", "in_progress", "incomplete", "permission_denied"],
     DetectedFormatInfo | None,
     tuple[str, ...],
 ]:
     """只读判定单个目录类别并顺带返回已枚举的直接子目录名，避免下钻时二次 scandir。"""
+    if checkpoint is not None:
+        checkpoint()
     rel_path = _relative_posix(root.path, directory)
     abs_str = normalize_storage_path(directory)
     read_status, child_dirs, child_files = _read_dir_children_for_classify(
@@ -1757,6 +2149,7 @@ def _classify_directory(
         diagnostics=diagnostics,
         retry_delays=retry_delays,
         emit_diagnostics=emit_diagnostics,
+        checkpoint=checkpoint,
     )
     if read_status == "in_progress":
         return "in_progress", None, ()
@@ -1885,19 +2278,18 @@ def _list_child_dirs(
     diagnostics: list[ScanDiagnosticItem],
     retry_delays: tuple[float, ...] | None,
     emit_error: bool = True,
+    checkpoint: Callable[[], None] | None = None,
 ) -> list[str] | None:
-    """只读枚举当前目录下的直接子目录名（跳过软链接），遇 EACCES 记入诊断。"""
+    """只读枚举当前目录下的直接子目录名（跳过软链接，每 256 项触发检查点），遇 EACCES 记入诊断。"""
     names: list[str] = []
     try:
         with scan_directory(directory, retry_delays=retry_delays) as entries:
-            for entry in entries:
-                if entry.is_symlink():
-                    continue
-                try:
-                    if entry.is_dir(follow_symlinks=False):
-                        names.append(entry.name)
-                except OSError:
-                    continue
+            for idx, entry in enumerate(entries, start=1):
+                if checkpoint is not None and idx % _SCANDIR_CHECKPOINT_STEP == 0:
+                    checkpoint()
+                is_dir, _is_file, _perm_err = _classify_dir_entry_kind(entry)
+                if is_dir:
+                    names.append(entry.name)
     except PermissionError as error:
         if emit_error:
             diagnostics.append(
@@ -1918,14 +2310,12 @@ def _list_child_dirs(
     return names
 
 
-def _attribute_sibling_subsets(
+def _collect_sibling_subsets(
     root: DynamicStorageRoot,
     leaves: list[_DiscoveredLeaf],
     existing_datasets: Sequence[_ExistingDataset],
-    *,
-    updates_by_id: dict[str, _ExistingUpdateAccumulator],
-) -> list[_DiscoveredLeaf]:
-    """若既有数据集在同一父目录下已独占多条链接，则同父目录新增同构子集归入其增量更新。"""
+) -> tuple[list[_DiscoveredLeaf], list[tuple[_ExistingDataset, ContainerSplitOption]]]:
+    """识别与既有数据集共享独占父目录的新增同构子集，无副作用返回剩余叶集与归属列表。"""
     parent_owners: dict[str, set[str]] = {}
     owner_link_counts: dict[tuple[str, str], int] = {}
     dataset_by_id = {ds.dataset_id: ds for ds in existing_datasets}
@@ -1944,19 +2334,17 @@ def _attribute_sibling_subsets(
             )
 
     remaining: list[_DiscoveredLeaf] = []
+    attributed: list[tuple[_ExistingDataset, ContainerSplitOption]] = []
     for leaf in leaves:
         parent = posixpath.dirname(leaf.abs_path)
         owners = parent_owners.get(parent)
         if owners and len(owners) == 1:
             owner_id = next(iter(owners))
             if owner_link_counts.get((parent, owner_id), 0) >= 2:
-                ds = dataset_by_id[owner_id]
-                acc = _get_update_acc(updates_by_id, ds, root.name)
-                acc.add_kind("new_subsets")
-                acc.added_subsets.append(_leaf_to_split_option(leaf))
+                attributed.append((dataset_by_id[owner_id], _leaf_to_split_option(leaf)))
                 continue
         remaining.append(leaf)
-    return remaining
+    return remaining, attributed
 
 
 def _group_receipt_top_containers(
@@ -1995,6 +2383,7 @@ def _group_root_candidates(
     leaves: list[_DiscoveredLeaf],
     *,
     covered: CoveredPathIndex,
+    checkpoint: Callable[[], None] | None = None,
 ) -> list[NewDatasetCandidate]:
     """在单存储根内按“同构优先”归并容器候选，同时附带可拆分 sub_entries；严禁跨根。"""
     if not leaves:
@@ -2006,6 +2395,8 @@ def _group_root_candidates(
         by_parent.setdefault(key, []).append(leaf)
 
     consumed_paths: set[str] = set()
+    if checkpoint is not None:
+        checkpoint()
     candidates = _group_receipt_top_containers(
         root, leaves, covered=covered, consumed_paths=consumed_paths
     )
@@ -2027,56 +2418,78 @@ def _group_root_candidates(
             consumed_paths.add(item.abs_path)
 
     # 2. 对多层嵌套（如 top/sub/leaf）且顶层目录无已覆盖子路径的同构叶集合，归并到顶层容器。
-    unconsumed = [leaf for leaf in leaves if leaf.abs_path not in consumed_paths]
+    candidates.extend(
+        _group_nested_top_containers(root, leaves, covered=covered, consumed_paths=consumed_paths)
+    )
+
+    # 3. 其余未归并叶目录各自独立产出单个新数据集候选。
+    for leaf in sorted(leaves, key=lambda item: item.rel_path):
+        if leaf.abs_path in consumed_paths:
+            continue
+        if checkpoint is not None:
+            checkpoint()
+        candidates.append(_build_standalone_leaf_candidate(root, leaf))
+    return candidates
+
+
+def _group_nested_top_containers(
+    root: DynamicStorageRoot,
+    leaves: Sequence[_DiscoveredLeaf],
+    *,
+    covered: CoveredPathIndex,
+    consumed_paths: set[str],
+) -> list[NewDatasetCandidate]:
+    """对三层及以上嵌套且顶层目录无已覆盖子路径的同构叶集合，归并为顶层容器候选。"""
     by_top: dict[str, list[_DiscoveredLeaf]] = {}
-    for leaf in unconsumed:
+    for leaf in leaves:
+        if leaf.abs_path in consumed_paths:
+            continue
         parts = PurePosixPath(leaf.rel_path).parts
         if len(parts) >= 3:
             by_top.setdefault(parts[0], []).append(leaf)
+    grouped: list[NewDatasetCandidate] = []
     for top_rel, group in sorted(by_top.items()):
         if len(group) < 2:
             continue
         top_abs = normalize_storage_path(root.path / top_rel)
         if covered.has_covered_descendant(top_abs):
             continue
-        format_kinds = {item.detected_format.format_kind for item in group}
-        if len(format_kinds) != 1:
+        if len({item.detected_format.format_kind for item in group}) != 1:
             continue
         sorted_group = sorted(group, key=lambda item: item.rel_path)
-        candidates.append(_build_container_candidate(root, top_rel, top_abs, sorted_group))
+        grouped.append(_build_container_candidate(root, top_rel, top_abs, sorted_group))
         for item in sorted_group:
             consumed_paths.add(item.abs_path)
+    return grouped
 
-    # 3. 其余未归并叶目录各自独立产出单个新数据集候选。
-    for leaf in sorted(leaves, key=lambda item: item.rel_path):
-        if leaf.abs_path in consumed_paths:
-            continue
-        receipt = read_download_receipt(Path(leaf.abs_path))
-        origin = "开源下载" if receipt is not None else "未知"
-        reason = (
-            f"在存储根「{root.name}」发现开源下载数据集"
-            f"（{receipt.repo_id}@{receipt.commit[:8]}，{leaf.detected_format.format_kind}）"
-            if receipt is not None
-            else f"在存储根「{root.name}」发现新的 {leaf.detected_format.format_kind} 数据集"
-        )
-        candidates.append(
-            NewDatasetCandidate(
-                item_id=_make_id("new", f"{root.name}:{leaf.rel_path}"),
-                storage_root_name=root.name,
-                storage_root_path=normalize_storage_path(root.path),
-                rel_path=leaf.rel_path,
-                abs_path=leaf.abs_path,
-                suggested_name=leaf.dir_name,
-                default_data_origin=origin,
-                detected_format=leaf.detected_format,
-                is_container=False,
-                default_container_mode="merged",
-                sub_entries=(),
-                default_selected=True,
-                reason=reason,
-            )
-        )
-    return candidates
+
+def _build_standalone_leaf_candidate(
+    root: DynamicStorageRoot, leaf: _DiscoveredLeaf
+) -> NewDatasetCandidate:
+    """将单个未归并的叶级目录构造为独立的新数据集候选。"""
+    receipt = read_download_receipt(Path(leaf.abs_path))
+    origin = "开源下载" if receipt is not None else "未知"
+    reason = (
+        f"在存储根「{root.name}」发现开源下载数据集"
+        f"（{receipt.repo_id}@{receipt.commit[:8]}，{leaf.detected_format.format_kind}）"
+        if receipt is not None
+        else f"在存储根「{root.name}」发现新的 {leaf.detected_format.format_kind} 数据集"
+    )
+    return NewDatasetCandidate(
+        item_id=_make_id("new", f"{root.name}:{leaf.rel_path}"),
+        storage_root_name=root.name,
+        storage_root_path=normalize_storage_path(root.path),
+        rel_path=leaf.rel_path,
+        abs_path=leaf.abs_path,
+        suggested_name=leaf.dir_name,
+        default_data_origin=origin,
+        detected_format=leaf.detected_format,
+        is_container=False,
+        default_container_mode="merged",
+        sub_entries=(),
+        default_selected=True,
+        reason=reason,
+    )
 
 
 def _build_container_candidate(
@@ -2258,24 +2671,44 @@ def _name_tokens(value: str) -> set[str]:
     return {token for token in _TOKEN_SPLIT_RE.split(value.lower()) if token}
 
 
+def fit_dataset_name_utf8(base_name: str, suffix: str = "") -> str:
+    """按 Linux 255 UTF-8 字节上限截断数据集基础名称并安全拼接后缀，防止创建目录报 ENAMETOOLONG。"""
+    suffix_bytes = suffix.encode("utf-8")
+    budget = max(1, _MAX_FILENAME_BYTES - len(suffix_bytes))
+    encoded = base_name.encode("utf-8")
+    if len(encoded) > budget:
+        trimmed = encoded[:budget].decode("utf-8", errors="ignore").rstrip()
+    else:
+        trimmed = base_name
+    if not trimmed or trimmed in {".", ".."} or trimmed.startswith("."):
+        trimmed = "dataset"[:budget] or "d"
+    combined = f"{trimmed}{suffix}"
+    if len(combined.encode("utf-8")) > _MAX_FILENAME_BYTES:
+        return (
+            combined.encode("utf-8")[:_MAX_FILENAME_BYTES].decode("utf-8", errors="ignore") or "d"
+        )
+    return combined
+
+
 def _disambiguate_new_names(
     candidates: list[NewDatasetCandidate], existing_names: set[str]
 ) -> list[NewDatasetCandidate]:
-    """跨存储根同名或与既有数据集重名的新候选自动附带 __<root_name> 独立变体后缀。"""
+    """跨存储根同名或与既有数据集重名的新候选自动附带 __<root_name> 后缀，并遵守 255 UTF-8 字节上限。"""
     counts: dict[str, int] = {}
     for cand in candidates:
-        counts[cand.suggested_name] = counts.get(cand.suggested_name, 0) + 1
+        norm_base = fit_dataset_name_utf8(cand.suggested_name)
+        counts[norm_base] = counts.get(norm_base, 0) + 1
 
     used: set[str] = set(existing_names)
     result: list[NewDatasetCandidate] = []
     for cand in sorted(candidates, key=lambda item: (item.storage_root_name, item.rel_path)):
-        base = cand.suggested_name
+        base = fit_dataset_name_utf8(cand.suggested_name)
         chosen = base
         if counts[base] > 1 or chosen in used:
-            chosen = f"{base}__{cand.storage_root_name}"
+            chosen = fit_dataset_name_utf8(base, f"__{cand.storage_root_name}")
         seq = 2
         while chosen in used:
-            chosen = f"{base}__{cand.storage_root_name}_{seq}"
+            chosen = fit_dataset_name_utf8(base, f"__{cand.storage_root_name}_{seq}")
             seq += 1
         used.add(chosen)
         if chosen != cand.suggested_name:

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from rdp.infra.diagnostics import InputError
 from rdp.jobs.datasets import fingerprint as dataset_fingerprint
-from rdp.jobs.datasets.fingerprint import DatasetFingerprint
+from rdp.jobs.datasets.fingerprint import DatasetFingerprint, EntryFingerprint
 from rdp.jobs.navwrite.allocation import scan_max_dataset_number
 from rdp.jobs.navwrite.errors import nav_conflict_error, nav_input_error
 from rdp.jobs.navwrite.models import NewDatasetState, PreviewState
@@ -49,6 +49,8 @@ def capture_preview_state(
     new_destination: str | None,
     *,
     new_destinations: tuple[str, ...] = (),
+    observed_entries: dict[str, tuple[EntryFingerprint, frozenset[str], bool]] | None = None,
+    known_max_number: int | None = None,
     checkpoint: Callable[[], None],
 ) -> PreviewState:
     """记下受影响数据集的入口位置及新增数据集的分配状态。
@@ -58,6 +60,8 @@ def capture_preview_state(
         dataset_ids: 受影响的永久编号，不重复；新增数据集时为空元组。
         new_destination: 单个新增数据集预计的按任务入口（相对 nav_root）；其余操作为 None。
         new_destinations: 批量新增多个数据集预计的按任务入口元组，默认空元组。
+        observed_entries: 可选复用的导航入口观察字典，避免锁内重复全树扫描。
+        known_max_number: 可选复用的已扫描最大编号，避免锁内重复扫描编号。
         checkpoint: 必填的有界检查点，每个入口观察之间调用。
 
     Returns:
@@ -78,7 +82,11 @@ def capture_preview_state(
     """
     fingerprints: list[DatasetFingerprint] = []
     # 多输入血缘和批量编辑共用一次身份关联，避免每个编号重新读取全导航信息文件。
-    observed = dataset_fingerprint.collect(nav_root, checkpoint) if dataset_ids else {}
+    observed = (
+        observed_entries
+        if observed_entries is not None
+        else (dataset_fingerprint.collect(nav_root, checkpoint) if dataset_ids else {})
+    )
     for dataset_id in sorted(dataset_ids):
         fingerprint = dataset_fingerprint.select(nav_root, dataset_id, (), observed, checkpoint)
         if not fingerprint.entries or all(
@@ -93,7 +101,11 @@ def capture_preview_state(
     new_datasets: tuple[NewDatasetState, ...] = ()
     if new_destination is not None or new_destinations:
         # 批量新增共用一次最大编号扫描，保证同批计划的基线编号一致且不重复扫目录。
-        max_number = scan_max_dataset_number(nav_root)
+        max_number = (
+            known_max_number
+            if known_max_number is not None
+            else scan_max_dataset_number(nav_root, checkpoint=checkpoint)
+        )
         if new_destination is not None:
             new_dataset = NewDatasetState(
                 destination_path=new_destination,
@@ -251,7 +263,7 @@ def _diff_new_datasets(
             )
     distinct_max = tuple(dict.fromkeys(item.max_number for item in expected_items))
     try:
-        current = scan_max_dataset_number(nav_root)
+        current = scan_max_dataset_number(nav_root, checkpoint=checkpoint)
     except InputError:
         # 有入口读不出编号：现在无法确认最大编号，不能证明没变。
         for expected_max in distinct_max:

@@ -5,8 +5,10 @@
 """
 
 import hashlib
-import shutil
+import os
 import subprocess
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +43,8 @@ _HASH_CHUNK_BYTES = 65_536
 TOOL_STAGING_SUBDIR = ("暂存", "工具")
 # 作业详情页展示整包产物一级子目录概览的名称条数上限，防大目录膨胀元数据（规范 2.7）。
 MAX_PREVIEW_SUBDIRS = 50
+# 清理巨型暂存目录时每删除 32 个文件/目录触发一次取消检查点，保证慢速 NFS 下响应延迟 < 1s。
+_CLEANUP_CHECKPOINT_STRIDE = 32
 
 
 @dataclass(frozen=True)
@@ -232,8 +236,46 @@ def _summarize_subdirs(output_dir: Path) -> tuple[int, tuple[str, ...]]:
     return len(names), tuple(names[:MAX_PREVIEW_SUBDIRS])
 
 
-def cleanup_run_dirs(root: StorageRootConfig, paths: StatePaths, run_dir_id: str) -> None:
-    """仅删除受控范围内的暂存目录与本机临时目录，绝不碰正式数据。"""
+def _rmtree_with_checkpoint(target: Path, checkpoint: Callable[[], None]) -> None:
+    """不跟随软链接自底向上删除受控暂存目录树，按固定步长响应取消检查点。"""
+    checkpoint()
+    if not os.path.lexists(target):
+        return
+    if target.is_symlink() or target.is_file():
+        target.unlink(missing_ok=True)
+        return
+    ops = 0
+    for root_str, dirnames, filenames in os.walk(target, topdown=False, followlinks=False):
+        checkpoint()
+        current_dir = Path(root_str)
+        for name in filenames:
+            ops += 1
+            if ops % _CLEANUP_CHECKPOINT_STRIDE == 0:
+                checkpoint()
+            with suppress(FileNotFoundError):
+                (current_dir / name).unlink()
+        for name in dirnames:
+            ops += 1
+            if ops % _CLEANUP_CHECKPOINT_STRIDE == 0:
+                checkpoint()
+            sub = current_dir / name
+            with suppress(FileNotFoundError):
+                if sub.is_symlink():
+                    sub.unlink()
+                else:
+                    sub.rmdir()
+    with suppress(FileNotFoundError):
+        target.rmdir()
+
+
+def cleanup_run_dirs(
+    root: StorageRootConfig,
+    paths: StatePaths,
+    run_dir_id: str,
+    *,
+    checkpoint: Callable[[], None] = lambda: None,
+) -> None:
+    """仅删除受控范围内的暂存目录与本机临时目录，周期响应取消且绝不碰正式数据。"""
     staging_root = root.path.joinpath(*TOOL_STAGING_SUBDIR).resolve()
     staging_dir = (staging_root / run_dir_id).resolve()
     scratch_root = paths.tool_scratch.resolve()
@@ -243,10 +285,10 @@ def cleanup_run_dirs(root: StorageRootConfig, paths: StatePaths, run_dir_id: str
             "TOOL_CLEANUP_SCOPE", "清理路径越出受控暂存范围", "使用合法作业编号"
         )
     try:
-        if staging_dir.exists():
-            shutil.rmtree(staging_dir)
-        if scratch_dir.exists():
-            shutil.rmtree(scratch_dir)
+        if os.path.lexists(staging_dir):
+            _rmtree_with_checkpoint(staging_dir, checkpoint)
+        if os.path.lexists(scratch_dir):
+            _rmtree_with_checkpoint(scratch_dir, checkpoint)
     except OSError as error:
         raise _runner_external_error(
             "TOOL_CLEANUP_IO",
@@ -255,13 +297,19 @@ def cleanup_run_dirs(root: StorageRootConfig, paths: StatePaths, run_dir_id: str
         ) from error
 
 
-def remove_if_empty(root: StorageRootConfig, paths: StatePaths, run_dir_id: str) -> bool:
+def remove_if_empty(
+    root: StorageRootConfig,
+    paths: StatePaths,
+    run_dir_id: str,
+    *,
+    checkpoint: Callable[[], None] = lambda: None,
+) -> bool:
     """当暂存输出目录已无可见待入库产物时自动清理暂存与本机临时目录。"""
     staging_dir = root.path.joinpath(*TOOL_STAGING_SUBDIR, run_dir_id)
     output_dir = staging_dir / "out"
-    if output_dir.is_dir() and _has_visible_content(output_dir):
+    if not output_dir.is_symlink() and output_dir.is_dir() and _has_visible_content(output_dir):
         return False
-    cleanup_run_dirs(root, paths, run_dir_id)
+    cleanup_run_dirs(root, paths, run_dir_id, checkpoint=checkpoint)
     return True
 
 
@@ -467,8 +515,8 @@ def _verify_input_path_readable(
             checker=rescan.storage,
             checkpoint=cast(Callable[[], None], checkpoint),
         )
-    refresh_directory_cache(target.parent)
-    if not target.exists():
+    # 不在巨型父目录上无条件执行 scandir+lstat 刷新，避免数万同级数据集目录放大 NFS RPC。
+    if not os.path.lexists(target) and not target.exists():
         raise _runner_input_error(
             "TOOL_INPUT_MISSING",
             f"输入路径不存在：{target}",

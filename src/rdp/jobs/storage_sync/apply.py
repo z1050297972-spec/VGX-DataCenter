@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -70,7 +70,7 @@ from rdp.jobs.storage_sync.models import (
     StorageSyncPreviewReport,
     SuspectedRemovalCandidate,
 )
-from rdp.jobs.storage_sync.scanner import removed_target_dirname
+from rdp.jobs.storage_sync.scanner import fit_dataset_name_utf8, removed_target_dirname
 from rdp.jobs.storage_sync.store import read_scan_report
 from rdp.jobs.types import JobState
 from rdp.storage_access.covered import normalize_storage_path
@@ -243,9 +243,16 @@ def _empty_sync_preview(
     )
 
 
+type _CachedLiveDataset = tuple[
+    EntrySnapshot,
+    dict[str, bytes],
+    tuple[tuple[EntrySnapshot, dict[str, bytes]], ...],
+]
+
+
 @dataclass
 class _BatchPlanBuilder:
-    """持写锁期间仅面向已勾选数据集的导航层增量计划装配器（零存储根 I/O）。"""
+    """持写锁期间仅面向已勾选数据集的导航层增量计划装配器（零存储根 I/O，支持批内状态串联与步骤去重）。"""
 
     nav_root: Path
     params: StorageSyncApplyParams
@@ -254,12 +261,27 @@ class _BatchPlanBuilder:
     next_number: int
     steps: list[Step] = field(default_factory=list)
     created_dirs: set[str] = field(default_factory=set)
+    vacated_nav_paths: set[str] = field(default_factory=set)
+    initially_vacated_paths: set[str] = field(default_factory=set)
     affected_existing_ids: set[str] = field(default_factory=set)
     new_dataset_ids: list[str] = field(default_factory=list)
     removed_dataset_ids: set[str] = field(default_factory=set)
     new_destinations: list[str] = field(default_factory=list)
     planned_task_names: set[str] = field(default_factory=set)
     used_removed_paths: set[str] = field(default_factory=set)
+    live_datasets_cache: dict[str, _CachedLiveDataset] = field(default_factory=dict)
+    initial_disk_targets: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = field(
+        default_factory=dict
+    )
+    _write_step_origins: dict[str, tuple[int, bytes | None]] = field(default_factory=dict)
+    _symlink_step_origins: dict[str, tuple[int, str | None]] = field(default_factory=dict)
+    _dropped_step_indices: set[int] = field(default_factory=set)
+
+    def finalized_steps(self) -> tuple[Step, ...]:
+        """导出经批内串联与去重合并后的最终有效步骤序列。"""
+        return tuple(
+            step for idx, step in enumerate(self.steps) if idx not in self._dropped_step_indices
+        )
 
     def allocate_id(self) -> str:
         """在写锁内按单调递增序号分配新的永久 dataset_id。"""
@@ -267,11 +289,30 @@ class _BatchPlanBuilder:
         self.next_number += 1
         return dataset_id
 
+    def _is_vacated_and_unclaimed(self, rel_path: str) -> bool:
+        """判断路径是否已在同批前置移除步骤中腾空且尚未被新建步骤重新创建。"""
+        if rel_path in self.created_dirs:
+            return False
+        return any(_is_under(rel_path, vac) for vac in self.vacated_nav_paths)
+
+    def _nav_path_occupied(self, rel_path: str) -> bool:
+        """结合批内腾空与新建状态判断导航相对路径当前是否被占用。"""
+        if rel_path in self.created_dirs:
+            return True
+        if self._is_vacated_and_unclaimed(rel_path):
+            return False
+        return os.path.lexists(self.nav_root / rel_path)
+
     def ensure_dir(self, relative: PurePosixPath) -> None:
-        """按父到子计划缺失目录，批内去重避免重复 MakeDirStep。"""
+        """按父到子计划缺失目录（含已被前置移除腾空的同名路径），批内去重避免重复 MakeDirStep。"""
         for idx in range(1, len(relative.parts) + 1):
             sub = str(PurePosixPath(*relative.parts[:idx]))
             if sub in self.created_dirs:
+                continue
+            if self._is_vacated_and_unclaimed(sub):
+                self.steps.append(MakeDirStep(path=sub))
+                self.created_dirs.add(sub)
+                self.vacated_nav_paths.discard(sub)
                 continue
             target = self.nav_root / sub
             if os.path.lexists(target):
@@ -286,26 +327,96 @@ class _BatchPlanBuilder:
                 self.created_dirs.add(sub)
 
     def write_file(self, path: str, before: bytes | None, after: bytes) -> None:
-        """仅在文件内容确有变化（或新建）时追加 WriteFileStep。"""
-        if before is not None and before == after:
-            return
-        self.steps.append(
-            WriteFileStep(
-                path=path,
-                before=create_plan.image(before),
-                after=create_plan.image(after),
-                after_content=after.decode("utf-8"),
+        """追加或按路径合并 WriteFileStep，保留首次磁盘前像与最新后像，防止同批串联互相覆盖。"""
+        prev = self._write_step_origins.get(path)
+        if prev is None:
+            if before is not None and before == after:
+                return
+            idx = len(self.steps)
+            self.steps.append(
+                WriteFileStep(
+                    path=path,
+                    before=create_plan.image(before),
+                    after=create_plan.image(after),
+                    after_content=after.decode("utf-8"),
+                )
             )
+            self._write_step_origins[path] = (idx, before)
+            return
+        prev_idx, orig_before = prev
+        if orig_before is not None and orig_before == after:
+            self._dropped_step_indices.add(prev_idx)
+            del self._write_step_origins[path]
+            return
+        self._dropped_step_indices.discard(prev_idx)
+        self.steps[prev_idx] = WriteFileStep(
+            path=path,
+            before=create_plan.image(orig_before),
+            after=create_plan.image(after),
+            after_content=after.decode("utf-8"),
+        )
+
+    def set_symlink(self, path: str, before_target: str | None, after_target: str) -> None:
+        """追加或按路径合并软链接设置步骤，保留首次磁盘前像目标。"""
+        prev = self._symlink_step_origins.get(path)
+        if prev is None:
+            if before_target == after_target:
+                return
+            idx = len(self.steps)
+            self.steps.append(
+                SetLinkStep(path=path, before_target=before_target, after_target=after_target)
+            )
+            self._symlink_step_origins[path] = (idx, before_target)
+            return
+        prev_idx, orig_before = prev
+        if orig_before == after_target:
+            self._dropped_step_indices.add(prev_idx)
+            del self._symlink_step_origins[path]
+            return
+        self._dropped_step_indices.discard(prev_idx)
+        self.steps[prev_idx] = SetLinkStep(
+            path=path, before_target=orig_before, after_target=after_target
+        )
+
+    def remove_symlink(self, path: str, before_target: str | None) -> None:
+        """追加或合并软链接删除步骤，确保与同批前序改指向串联时仍记录真实磁盘前像。"""
+        prev = self._symlink_step_origins.get(path)
+        if prev is None:
+            idx = len(self.steps)
+            self.steps.append(
+                RemovePathStep(path=path, entry_kind="symlink", before_target=before_target)
+            )
+            self._symlink_step_origins[path] = (idx, before_target)
+            return
+        prev_idx, orig_before = prev
+        if orig_before is None:
+            self._dropped_step_indices.add(prev_idx)
+            del self._symlink_step_origins[path]
+            return
+        self._dropped_step_indices.discard(prev_idx)
+        self.steps[prev_idx] = RemovePathStep(
+            path=path, entry_kind="symlink", before_target=orig_before
         )
 
     def load_live_dataset(
         self, dataset_id: str, expected_link_targets: tuple[str, ...]
-    ) -> tuple[
-        EntrySnapshot,
-        dict[str, bytes],
-        tuple[tuple[EntrySnapshot, dict[str, bytes]], ...],
-    ]:
-        """在锁内读取指定数据集的最新规范入口及所有按格式入口，并核对客观链接结构未并发漂移。"""
+    ) -> _CachedLiveDataset:
+        """锁内首次从磁盘加载并核对客观链接未漂移，同批再次命中同一 dataset_id 时直接串联内存态。"""
+        expected_sorted = tuple(sorted(expected_link_targets))
+        cached = self.live_datasets_cache.get(dataset_id)
+        if cached is not None:
+            disk_manifest_targets, disk_observed_targets = self.initial_disk_targets[dataset_id]
+            if expected_sorted and (
+                disk_manifest_targets != expected_sorted or disk_observed_targets != expected_sorted
+            ):
+                raise nav_conflict_error(
+                    _RULE,
+                    f"数据集 {dataset_id} 的链接结构在扫描后已被其他操作修改，请重新扫描后再应用",
+                    expected="与扫描快照一致的链接目标",
+                    objects=(("dataset_id", dataset_id),),
+                )
+            return cached
+
         locations = self.entries_by_dataset_id.get(dataset_id, ())
         if not locations:
             raise nav_conflict_error(
@@ -355,7 +466,7 @@ class _BatchPlanBuilder:
                 )
             )
         )
-        expected_sorted = tuple(sorted(expected_link_targets))
+        self.initial_disk_targets[dataset_id] = (live_manifest_targets, live_observed_targets)
         if expected_sorted and (
             live_manifest_targets != expected_sorted or live_observed_targets != expected_sorted
         ):
@@ -366,7 +477,9 @@ class _BatchPlanBuilder:
                 objects=(("dataset_id", dataset_id),),
             )
         self.affected_existing_ids.add(dataset_id)
-        return canonical, raw_canonical, tuple(format_pairs)
+        loaded: _CachedLiveDataset = (canonical, raw_canonical, tuple(format_pairs))
+        self.live_datasets_cache[dataset_id] = loaded
+        return loaded
 
     def apply_new_dataset(
         self, candidate: NewDatasetCandidate, selection: ApplyItemSelection
@@ -392,7 +505,7 @@ class _BatchPlanBuilder:
                 )
             return
 
-        ds_name = selection.dataset_name or candidate.suggested_name
+        ds_name = fit_dataset_name_utf8(selection.dataset_name or candidate.suggested_name)
         sources = (
             tuple((sub.abs_path, sub.detected_format) for sub in candidate.sub_entries)
             if candidate.sub_entries
@@ -418,23 +531,25 @@ class _BatchPlanBuilder:
         selection: ApplyItemSelection,
     ) -> str:
         """生成单个新数据集的目录、软链、三份 JSON、来源.json 及兼容按格式副本。"""
+        ds_name = fit_dataset_name_utf8(ds_name)
         validate_entry_name(ds_name)
         dest_rel = f"按任务/{ds_name}"
-        if ds_name in self.planned_task_names or os.path.lexists(self.nav_root / dest_rel):
+        if ds_name in self.planned_task_names or self._nav_path_occupied(dest_rel):
             raise nav_conflict_error(
                 _RULE,
                 f"按任务下数据集名称已被占用：{ds_name}",
                 objects=(("dataset_name", ds_name), ("path", dest_rel)),
             )
         self.planned_task_names.add(ds_name)
-        self.new_destinations.append(dest_rel)
+        if dest_rel not in self.initially_vacated_paths:
+            self.new_destinations.append(dest_rel)
         dataset_id = self.allocate_id()
         self.new_dataset_ids.append(dataset_id)
 
         location = EntryLocation(PurePosixPath("按任务", ds_name), View.TASK, None, None, ds_name)
         self.ensure_dir(location.path)
 
-        link_name = selection.link_name or "原始数据"
+        link_name = fit_dataset_name_utf8(selection.link_name or "原始数据")
         validate_entry_name(link_name)
         link_rel = str(location.path / link_name)
         self.steps.append(SetLinkStep(path=link_rel, before_target=None, after_target=link_target))
@@ -474,7 +589,7 @@ class _BatchPlanBuilder:
 
         # 若识别到的格式已登记且满足 dataset_entries 表约束，则同步生成对应按格式入口。
         fmt_location = _derive_format_location(ds_name, detected_format)
-        if fmt_location is not None and not os.path.lexists(self.nav_root / str(fmt_location.path)):
+        if fmt_location is not None and not self._nav_path_occupied(str(fmt_location.path)):
             self._emit_new_format_replica(
                 updated_canonical, fmt_location, link_name=link_name, link_target=link_target
             )
@@ -552,12 +667,9 @@ class _BatchPlanBuilder:
                 if target in missing_set:
                     removed_link_names.add(name)
                     if name in observed_map:
-                        self.steps.append(
-                            RemovePathStep(
-                                path=str(canonical.location.path / name),
-                                entry_kind="symlink",
-                                before_target=observed_map[name],
-                            )
+                        self.remove_symlink(
+                            str(canonical.location.path / name),
+                            observed_map[name],
                         )
                 else:
                     kept_links.append(item)
@@ -595,9 +707,7 @@ class _BatchPlanBuilder:
                     link_name = _unique_link_name(sub.name, existing_link_names)
                     existing_link_names.add(link_name)
                     link_rel = str(canonical.location.path / link_name)
-                    self.steps.append(
-                        SetLinkStep(path=link_rel, before_target=None, after_target=sub.abs_path)
-                    )
+                    self.set_symlink(link_rel, None, sub.abs_path)
                     links.append(
                         {
                             "name": link_name,
@@ -626,15 +736,9 @@ class _BatchPlanBuilder:
                 if not any(_is_under(sub_norm, normalize_storage_path(r)) for r in roots):
                     roots.append(sub.abs_path)
 
-        # 3. 刷新观测到的格式/版本客观事实（保留 source_id 与 original_path）。
+        # 3. 刷新观测到的格式/版本客观事实（保留 source_id 与 original_path，绝不跨格式误改其他数据块）。
         if "meta_changed" in candidate.update_kinds and candidate.detected_format is not None:
-            new_ver = candidate.detected_format.normalized_version
-            new_fmt = candidate.detected_format.format_kind
-            for src in sources:
-                if src.get("format") == new_fmt or new_fmt == "lerobot":
-                    src["format"] = new_fmt
-                    if new_ver is not None:
-                        src["version"] = new_ver
+            _refresh_meta_changed_sources(sources, candidate)
 
         self._commit_canonical_manifest_and_replicas(
             canonical,
@@ -649,28 +753,11 @@ class _BatchPlanBuilder:
         """应用同根改名/替换：默认锁原编号原地更新客观链接，也支持拆成独立新建+安全移入已移除。"""
         mode = selection.rename_mode or candidate.default_rename_mode
         if mode == "split_new_and_remove":
-            self._emit_remove_dataset(
-                candidate.dataset_id, expected_link_targets=candidate.expected_link_targets
-            )
-            origin = (
-                selection.data_origin or self.params.batch_data_origin or DEFAULT_NEW_DATA_ORIGIN
-            )
-            ds_name = selection.dataset_name or self._unique_new_task_name(
-                candidate.new_dir_name, candidate.storage_root_name
-            )
-            sources = (
-                tuple((sub.abs_path, sub.detected_format) for sub in candidate.sub_entries)
-                if candidate.sub_entries
-                else ((candidate.new_abs_path, candidate.detected_format),)
-            )
-            self._emit_create_dataset(
-                ds_name=ds_name,
-                data_origin=origin,
-                link_target=candidate.new_abs_path,
-                sources=sources,
-                detected_format=candidate.detected_format,
-                selection=selection,
-            )
+            if candidate.dataset_id not in self.removed_dataset_ids:
+                self.emit_remove_dataset(
+                    candidate.dataset_id, expected_link_targets=candidate.expected_link_targets
+                )
+            self.emit_split_rename_creation(candidate, selection)
             return
 
         # 默认模式：锁定原 dataset_id 与规范导航目录，仅更新链接、sources 与 dataset_roots。
@@ -694,12 +781,10 @@ class _BatchPlanBuilder:
             if target in old_set:
                 if repointed_name is None:
                     repointed_name = name
-                    self.steps.append(
-                        SetLinkStep(
-                            path=str(canonical.location.path / name),
-                            before_target=observed_map.get(name),
-                            after_target=candidate.new_abs_path,
-                        )
+                    self.set_symlink(
+                        str(canonical.location.path / name),
+                        observed_map.get(name),
+                        candidate.new_abs_path,
                     )
                     kept_links.append(
                         {
@@ -711,12 +796,9 @@ class _BatchPlanBuilder:
                 else:
                     removed_extra_names.add(name)
                     if name in observed_map:
-                        self.steps.append(
-                            RemovePathStep(
-                                path=str(canonical.location.path / name),
-                                entry_kind="symlink",
-                                before_target=observed_map[name],
-                            )
+                        self.remove_symlink(
+                            str(canonical.location.path / name),
+                            observed_map[name],
                         )
             else:
                 kept_links.append(item)
@@ -726,13 +808,7 @@ class _BatchPlanBuilder:
                 "原始数据", {str(i.get("name", "")) for i in kept_links}
             )
             link_rel = str(canonical.location.path / repointed_name)
-            self.steps.append(
-                SetLinkStep(
-                    path=link_rel,
-                    before_target=observed_map.get(repointed_name),
-                    after_target=candidate.new_abs_path,
-                )
-            )
+            self.set_symlink(link_rel, observed_map.get(repointed_name), candidate.new_abs_path)
             kept_links.append(
                 {
                     "name": repointed_name,
@@ -783,12 +859,10 @@ class _BatchPlanBuilder:
                 continue
             replaced = _replace_prefix(observed_target, old_prefix, new_prefix)
             if replaced is not None and replaced != observed_target:
-                self.steps.append(
-                    SetLinkStep(
-                        path=str(canonical.location.path / name),
-                        before_target=observed_target,
-                        after_target=replaced,
-                    )
+                self.set_symlink(
+                    str(canonical.location.path / name),
+                    observed_target,
+                    replaced,
                 )
 
         for item in links:
@@ -813,39 +887,70 @@ class _BatchPlanBuilder:
             prefix_migration=(old_prefix, new_prefix),
         )
 
+    def emit_split_rename_creation(
+        self, candidate: RenameCandidate, selection: ApplyItemSelection
+    ) -> None:
+        """在旧目录已先行腾空后，执行同根改名拆分模式的新数据集创建半程。"""
+        origin = selection.data_origin or self.params.batch_data_origin or DEFAULT_NEW_DATA_ORIGIN
+        ds_name = selection.dataset_name or self._unique_new_task_name(
+            candidate.new_dir_name, candidate.storage_root_name
+        )
+        sources = (
+            tuple((sub.abs_path, sub.detected_format) for sub in candidate.sub_entries)
+            if candidate.sub_entries
+            else ((candidate.new_abs_path, candidate.detected_format),)
+        )
+        self._emit_create_dataset(
+            ds_name=ds_name,
+            data_origin=origin,
+            link_target=candidate.new_abs_path,
+            sources=sources,
+            detected_format=candidate.detected_format,
+            selection=selection,
+        )
+
     def apply_removal(
         self, candidate: SuspectedRemovalCandidate, _selection: ApplyItemSelection
     ) -> None:
         """将管理员显式勾选确认移除的数据集安全移入 已移除/<dataset_id>_<name>/，绝不删盘。"""
-        self._emit_remove_dataset(
+        if candidate.dataset_id in self.removed_dataset_ids:
+            return
+        self.emit_remove_dataset(
             candidate.dataset_id, expected_link_targets=candidate.expected_link_targets
         )
 
-    def _emit_remove_dataset(
+    def emit_remove_dataset(
         self, dataset_id: str, *, expected_link_targets: tuple[str, ...]
     ) -> None:
-        """使用 MovePathStep 整体挪动规范入口与全部按格式入口至 已移除/，确保编号永不复用。"""
+        """使用 MovePathStep 整体挪动规范入口与全部按格式入口至 已移除/，并登记已腾空导航路径。"""
         canonical, _raw, format_pairs = self.load_live_dataset(dataset_id, expected_link_targets)
         self.ensure_dir(PurePosixPath(REMOVED_DIRNAME))
         base_dirname = removed_target_dirname(dataset_id, canonical.location.dataset_name)
         target_canonical = self._unique_removed_path(f"{REMOVED_DIRNAME}/{base_dirname}")
+        canonical_rel = str(canonical.location.path)
         self.steps.append(
             MovePathStep(
-                path=str(canonical.location.path),
+                path=canonical_rel,
                 to_path=target_canonical,
                 entry_kind="directory",
             )
         )
+        self.vacated_nav_paths.add(canonical_rel)
+        self.initially_vacated_paths.add(canonical_rel)
         for idx, (fmt_snap, _fmt_raw) in enumerate(format_pairs, start=1):
             fmt_target = self._unique_removed_path(f"{target_canonical}__格式_{idx}")
+            fmt_rel = str(fmt_snap.location.path)
             self.steps.append(
                 MovePathStep(
-                    path=str(fmt_snap.location.path),
+                    path=fmt_rel,
                     to_path=fmt_target,
                     entry_kind="directory",
                 )
             )
+            self.vacated_nav_paths.add(fmt_rel)
+            self.initially_vacated_paths.add(fmt_rel)
         self.removed_dataset_ids.add(dataset_id)
+        self.live_datasets_cache.pop(dataset_id, None)
 
     def _commit_canonical_manifest_and_replicas(
         self,
@@ -871,10 +976,22 @@ class _BatchPlanBuilder:
         # 锁内原样复用最新 数据集信息.json 与 子任务.json 字节，绝不覆盖人工标注或大小统计。
         live_info_bytes = raw_canonical[REQUIRED_DOCUMENTS[1]]
         live_subtasks_bytes = raw_canonical[REQUIRED_DOCUMENTS[2]]
-        updated_canonical = create_plan.with_documents(
-            canonical, (manifest_bytes, live_info_bytes, live_subtasks_bytes)
+        next_obs = _mutate_observed_links(
+            canonical.observed_links,
+            removed_link_names=removed_link_names,
+            added_links=added_links,
+            repointed_links=repointed_links,
+            prefix_migration=prefix_migration,
         )
+        updated_canonical = replace(
+            create_plan.with_documents(
+                canonical, (manifest_bytes, live_info_bytes, live_subtasks_bytes)
+            ),
+            observed_links=next_obs,
+        )
+        next_raw_canonical = {**raw_canonical, REQUIRED_DOCUMENTS[0]: manifest_bytes}
 
+        next_format_pairs: list[tuple[EntrySnapshot, dict[str, bytes]]] = []
         for fmt_snap, fmt_raw in format_pairs:
             fmt_manifest = create_plan.payload(fmt_snap, 0)
             self._apply_format_replica_link_updates(
@@ -885,21 +1002,46 @@ class _BatchPlanBuilder:
                 repointed_links=repointed_links,
                 prefix_migration=prefix_migration,
             )
-            updated_fmt = create_plan.with_documents(
-                fmt_snap,
-                (
-                    dump_navigation_json(fmt_manifest),
-                    fmt_raw[REQUIRED_DOCUMENTS[1]],
-                    fmt_raw[REQUIRED_DOCUMENTS[2]],
+            fmt_next_obs = _mutate_observed_links(
+                fmt_snap.observed_links,
+                removed_link_names=removed_link_names,
+                added_links=added_links,
+                repointed_links=repointed_links,
+                prefix_migration=prefix_migration,
+            )
+            updated_fmt = replace(
+                create_plan.with_documents(
+                    fmt_snap,
+                    (
+                        dump_navigation_json(fmt_manifest),
+                        fmt_raw[REQUIRED_DOCUMENTS[1]],
+                        fmt_raw[REQUIRED_DOCUMENTS[2]],
+                    ),
                 ),
+                observed_links=fmt_next_obs,
             )
             generated = generate_format_entry(updated_canonical, updated_fmt)
+            next_fmt_raw = dict(fmt_raw)
+            generated_bytes_tuple = tuple(gen_file.content for gen_file in generated.files)
             for gen_file in generated.files:
                 self.write_file(
                     str(fmt_snap.location.path / gen_file.name),
                     fmt_raw.get(gen_file.name),
                     gen_file.content,
                 )
+                next_fmt_raw[gen_file.name] = gen_file.content
+            final_fmt_snap = replace(
+                create_plan.with_documents(updated_fmt, generated_bytes_tuple),
+                observed_links=fmt_next_obs,
+            )
+            next_format_pairs.append((final_fmt_snap, next_fmt_raw))
+
+        if canonical.dataset_id is not None:
+            self.live_datasets_cache[canonical.dataset_id] = (
+                updated_canonical,
+                next_raw_canonical,
+                tuple(next_format_pairs),
+            )
 
     def _apply_format_replica_link_updates(
         self,
@@ -937,12 +1079,10 @@ class _BatchPlanBuilder:
                 continue
             replaced = _replace_prefix(obs_target, old_prefix, new_prefix)
             if replaced is not None and replaced != obs_target:
-                self.steps.append(
-                    SetLinkStep(
-                        path=str(fmt_snap.location.path / name),
-                        before_target=obs_target,
-                        after_target=replaced,
-                    )
+                self.set_symlink(
+                    str(fmt_snap.location.path / name),
+                    obs_target,
+                    replaced,
                 )
         for item in fmt_links:
             replaced = _replace_prefix(str(item.get("source_path", "")), old_prefix, new_prefix)
@@ -962,12 +1102,9 @@ class _BatchPlanBuilder:
             name = str(item.get("name", ""))
             if name in removed_link_names:
                 if name in fmt_observed:
-                    self.steps.append(
-                        RemovePathStep(
-                            path=str(fmt_snap.location.path / name),
-                            entry_kind="symlink",
-                            before_target=fmt_observed[name],
-                        )
+                    self.remove_symlink(
+                        str(fmt_snap.location.path / name),
+                        fmt_observed[name],
                     )
             else:
                 kept_fmt_links.append(item)
@@ -987,12 +1124,10 @@ class _BatchPlanBuilder:
                 continue
             new_target = repointed_links[name]
             if name in fmt_observed:
-                self.steps.append(
-                    SetLinkStep(
-                        path=str(fmt_snap.location.path / name),
-                        before_target=fmt_observed[name],
-                        after_target=new_target,
-                    )
+                self.set_symlink(
+                    str(fmt_snap.location.path / name),
+                    fmt_observed[name],
+                    new_target,
                 )
             item["source_path"] = new_target
             item["source_type"] = "directory"
@@ -1009,7 +1144,7 @@ class _BatchPlanBuilder:
             if link_name in existing_fmt_names:
                 continue
             link_rel = str(fmt_snap.location.path / link_name)
-            self.steps.append(SetLinkStep(path=link_rel, before_target=None, after_target=target))
+            self.set_symlink(link_rel, None, target)
             fmt_links.append(
                 {
                     "name": link_name,
@@ -1020,7 +1155,7 @@ class _BatchPlanBuilder:
             )
 
     def _unique_new_task_name(self, base_name: str, root_name: str) -> str:
-        """为拆分产生的新数据集挑选不与磁盘及批内已有项冲突的安全目录名。"""
+        """为拆分产生的新数据集挑选不与未腾空磁盘及批内已有项冲突的安全目录名（255 UTF-8 字节内）。"""
         clean = base_name.replace("/", "_").replace("\\", "_").replace("\x00", "").strip()
         if (
             not clean
@@ -1028,16 +1163,17 @@ class _BatchPlanBuilder:
             or clean in (*REQUIRED_DOCUMENTS, PROVENANCE_DOCUMENT)
         ):
             clean = f"dataset_{root_name}"
+        clean = fit_dataset_name_utf8(clean)
+        if clean in (*REQUIRED_DOCUMENTS, PROVENANCE_DOCUMENT):
+            clean = fit_dataset_name_utf8(f"dataset_{root_name}")
         candidate = clean
-        if candidate in self.planned_task_names or os.path.lexists(
-            self.nav_root / "按任务" / candidate
-        ):
-            candidate = f"{clean}__{root_name}"
+        if candidate in self.planned_task_names or self._nav_path_occupied(f"按任务/{candidate}"):
+            candidate = fit_dataset_name_utf8(clean, f"__{root_name}")
         seq = 2
-        while candidate in self.planned_task_names or os.path.lexists(
-            self.nav_root / "按任务" / candidate
+        while candidate in self.planned_task_names or self._nav_path_occupied(
+            f"按任务/{candidate}"
         ):
-            candidate = f"{clean}__{root_name}_{seq}"
+            candidate = fit_dataset_name_utf8(clean, f"__{root_name}_{seq}")
             seq += 1
         return candidate
 
@@ -1059,15 +1195,21 @@ def _prepare_locked_preview(
     params: StorageSyncApplyParams,
     preview: NavPreview,
 ) -> NavPreview:
-    """在跨进程导航写锁内按最新磁盘态增量装配 NavWritePlan，仅触碰勾选目标数据集。"""
+    """在跨进程导航写锁内按最新磁盘态增量装配 NavWritePlan，复用单次发现与观察消除重复全树扫描。"""
     del report
     catalog = discover_entries(nav_root)
     all_locations = {str(loc.path): loc for loc in catalog.entries}
 
     needs_existing = any(item.kind != "new_dataset" for item in params.items)
+    observed: (
+        dict[str, tuple[dataset_fingerprint.EntryFingerprint, frozenset[str], bool]] | None
+    ) = None
     entries_by_id: dict[str, tuple[EntryLocation, ...]] = {}
     if needs_existing:
-        observed = dataset_fingerprint.collect(nav_root, _noop)
+        # 直接复用已枚举的 all_locations，避免 dataset_fingerprint.collect 二次 discover_entries。
+        observed = {
+            path: dataset_fingerprint.entry(nav_root, path, _noop) for path in all_locations
+        }
         grouped: dict[str, list[EntryLocation]] = {}
         for path, (_fp, ids, _ok) in observed.items():
             loc = all_locations.get(path)
@@ -1080,12 +1222,34 @@ def _prepare_locked_preview(
             for ds_id, locs in grouped.items()
         }
 
+    resolved_items: list[
+        tuple[
+            ApplyItemSelection,
+            NewDatasetCandidate
+            | RenameCandidate
+            | ExistingUpdateCandidate
+            | SuspectedRemovalCandidate
+            | PathMigrationCandidate,
+        ]
+    ] = []
+    for selection in params.items:
+        candidate = _lookup_candidate(index, selection)
+        if candidate is None:
+            raise nav_input_error(_RULE, f"勾选项不存在：{selection.item_id}")
+        resolved_items.append((selection, candidate))
+
     needs_new_id = any(
-        item.kind == "new_dataset"
-        or (item.kind == "rename_or_replacement" and item.rename_mode == "split_new_and_remove")
-        for item in params.items
+        isinstance(cand, NewDatasetCandidate)
+        or (
+            isinstance(cand, RenameCandidate)
+            and (sel.rename_mode or cand.default_rename_mode) == "split_new_and_remove"
+        )
+        for sel, cand in resolved_items
     )
-    next_num = scan_max_dataset_number(nav_root) + 1 if needs_new_id else 1
+    initial_max_number = (
+        scan_max_dataset_number(nav_root, checkpoint=_noop) if needs_new_id else None
+    )
+    next_num = initial_max_number + 1 if initial_max_number is not None else 1
 
     builder = _BatchPlanBuilder(
         nav_root=nav_root,
@@ -1095,26 +1259,15 @@ def _prepare_locked_preview(
         next_number=next_num,
     )
 
-    for selection in params.items:
-        candidate = _lookup_candidate(index, selection)
-        if candidate is None:
-            raise nav_input_error(_RULE, f"勾选项不存在：{selection.item_id}")
-        if isinstance(candidate, NewDatasetCandidate):
-            builder.apply_new_dataset(candidate, selection)
-        elif isinstance(candidate, ExistingUpdateCandidate):
-            builder.apply_existing_update(candidate, selection)
-        elif isinstance(candidate, RenameCandidate):
-            builder.apply_rename(candidate, selection)
-        elif isinstance(candidate, PathMigrationCandidate):
-            builder.apply_path_migration(candidate, selection)
-        else:
-            builder.apply_removal(candidate, selection)
+    _execute_ordered_selections(builder, resolved_items)
 
     state = capture_preview_state(
         nav_root,
         tuple(sorted(builder.affected_existing_ids)),
         None,
         new_destinations=tuple(builder.new_destinations),
+        observed_entries=observed if builder.affected_existing_ids else {},
+        known_max_number=initial_max_number,
         checkpoint=_noop,
     )
     all_ids = tuple(sorted(builder.affected_existing_ids | set(builder.new_dataset_ids)))
@@ -1124,10 +1277,11 @@ def _prepare_locked_preview(
             | set(builder.new_dataset_ids)
         )
     )
+    final_steps = builder.finalized_steps()
     plan = NavWritePlan(
         operation=NavOperation.SYNC_STORAGE_DATASETS,
         dataset_ids=all_ids,
-        steps=tuple(builder.steps),
+        steps=final_steps,
         state=state,
         sizing_dataset_ids=sizing_ids,
     )
@@ -1148,6 +1302,121 @@ def _prepare_locked_preview(
         notices=(),
     )
     return preview.model_copy(update={"plan": plan, "report": plan_report})
+
+
+def _execute_ordered_selections(
+    builder: _BatchPlanBuilder,
+    resolved_items: list[
+        tuple[
+            ApplyItemSelection,
+            NewDatasetCandidate
+            | RenameCandidate
+            | ExistingUpdateCandidate
+            | SuspectedRemovalCandidate
+            | PathMigrationCandidate,
+        ]
+    ],
+) -> None:
+    """按「先移除腾空 → 再原地迁移/改名/更新（跳过已移除编号）→ 最后新建」固定顺序执行批内装配。"""
+    # 1. 先执行 suspected_removal 与 split_new_and_remove 的移除半程，腾空占用的按任务/按格式路径。
+    split_creations: list[tuple[ApplyItemSelection, RenameCandidate]] = []
+    migrations: list[tuple[ApplyItemSelection, PathMigrationCandidate]] = []
+    inplace_renames: list[tuple[ApplyItemSelection, RenameCandidate]] = []
+    updates: list[tuple[ApplyItemSelection, ExistingUpdateCandidate]] = []
+    creations: list[tuple[ApplyItemSelection, NewDatasetCandidate]] = []
+
+    for selection, candidate in resolved_items:
+        if isinstance(candidate, SuspectedRemovalCandidate):
+            builder.apply_removal(candidate, selection)
+        elif isinstance(candidate, RenameCandidate):
+            mode = selection.rename_mode or candidate.default_rename_mode
+            if mode == "split_new_and_remove":
+                if candidate.dataset_id not in builder.removed_dataset_ids:
+                    builder.emit_remove_dataset(
+                        candidate.dataset_id, expected_link_targets=candidate.expected_link_targets
+                    )
+                split_creations.append((selection, candidate))
+            else:
+                inplace_renames.append((selection, candidate))
+        elif isinstance(candidate, PathMigrationCandidate):
+            migrations.append((selection, candidate))
+        elif isinstance(candidate, ExistingUpdateCandidate):
+            updates.append((selection, candidate))
+        else:
+            creations.append((selection, candidate))
+
+    # 2. 原地更新阶段：若同一 dataset_id 同时被勾选移除，移除优先并跳过冲突更新；其余多操作串联状态。
+    for selection, mig in migrations:
+        if mig.dataset_id not in builder.removed_dataset_ids:
+            builder.apply_path_migration(mig, selection)
+    for selection, ren in inplace_renames:
+        if ren.dataset_id not in builder.removed_dataset_ids:
+            builder.apply_rename(ren, selection)
+    for selection, upd in updates:
+        if upd.dataset_id not in builder.removed_dataset_ids:
+            builder.apply_existing_update(upd, selection)
+
+    # 3. 新建阶段（含拆分改名的新建半程与普通新数据集），可无冲突复用阶段 1 已腾空的导航路径。
+    for selection, ren in split_creations:
+        builder.emit_split_rename_creation(ren, selection)
+    for selection, new_cand in creations:
+        builder.apply_new_dataset(new_cand, selection)
+
+
+def _refresh_meta_changed_sources(
+    sources: list[JsonObject], candidate: ExistingUpdateCandidate
+) -> None:
+    """仅刷新同格式（及匹配变更路径基名）的数据块版本，严禁把 mcap/archives/hdf5 误改为 lerobot。"""
+    detected = candidate.detected_format
+    if detected is None:
+        return
+    new_fmt = detected.format_kind
+    new_ver = detected.normalized_version
+    same_fmt = [src for src in sources if src.get("format") == new_fmt]
+    if not same_fmt:
+        return
+    changed_labels = {msg.split(" ", 1)[0] for msg in candidate.meta_changes if " " in msg}
+    matched_by_label = [
+        src
+        for src in same_fmt
+        if PurePosixPath(normalize_storage_path(str(src.get("direct_path", "")))).name
+        in changed_labels
+    ]
+    targets = matched_by_label if matched_by_label else same_fmt
+    for src in targets:
+        src["format"] = new_fmt
+        if new_ver is not None:
+            src["version"] = new_ver
+
+
+def _mutate_observed_links(
+    observed_links: tuple[tuple[str, str | None], ...],
+    *,
+    removed_link_names: set[str] | None,
+    added_links: list[tuple[str, str]] | None,
+    repointed_links: dict[str, str] | None,
+    prefix_migration: tuple[str, str] | None,
+) -> tuple[tuple[str, str | None], ...]:
+    """同步推演批内操作后的软链目标字典，供同一 dataset_id 后续串联操作继续使用。"""
+    mapping = dict(observed_links)
+    if prefix_migration is not None:
+        old_prefix, new_prefix = prefix_migration
+        for name, obs_target in list(mapping.items()):
+            if obs_target is None:
+                continue
+            replaced = _replace_prefix(obs_target, old_prefix, new_prefix)
+            if replaced is not None:
+                mapping[name] = replaced
+    if removed_link_names:
+        for name in removed_link_names:
+            mapping.pop(name, None)
+    if repointed_links:
+        for name, target in repointed_links.items():
+            mapping[name] = target
+    if added_links:
+        for name, target in added_links:
+            mapping[name] = target
+    return tuple(sorted(mapping.items()))
 
 
 def _resolve_applied_migrations(
@@ -1354,14 +1623,17 @@ def _unique_source_id(path: str, used: set[str]) -> str:
 
 
 def _unique_link_name(preferred: str, used: set[str]) -> str:
-    """生成合法且不与现有链接及 4 份保留 JSON 同名的单层链接名。"""
+    """生成合法且不与现有链接及 4 份保留 JSON 同名的单层链接名（255 UTF-8 字节内）。"""
     clean = preferred.replace("/", "_").replace("\\", "_").replace("\x00", "").strip()
     if not clean or clean.startswith(".") or clean in (*REQUIRED_DOCUMENTS, PROVENANCE_DOCUMENT):
+        clean = "子集数据"
+    clean = fit_dataset_name_utf8(clean)
+    if clean in (*REQUIRED_DOCUMENTS, PROVENANCE_DOCUMENT):
         clean = "子集数据"
     candidate = clean
     seq = 2
     while candidate in used or candidate in (*REQUIRED_DOCUMENTS, PROVENANCE_DOCUMENT):
-        candidate = f"{clean}_{seq}"
+        candidate = fit_dataset_name_utf8(clean, f"_{seq}")
         seq += 1
     return candidate
 

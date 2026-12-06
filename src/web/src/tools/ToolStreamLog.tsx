@@ -11,17 +11,31 @@ import { isJobTerminal } from "../jobs/progress";
 /** 浏览器内存中最多保留的日志行数，防止长时间大输出拖垮页面内存。 */
 const MAX_STREAM_LINES = 2000;
 
+interface LogLineEntry {
+  readonly seq: number;
+  readonly text: string;
+}
+
 interface StreamState {
-  status: "loading" | "not_started" | "cleared" | "available";
-  lines: string[];
-  totalBytes: number;
-  trimmed: boolean;
-  error: unknown;
+  readonly status: "loading" | "not_started" | "cleared" | "available";
+  readonly lines: readonly LogLineEntry[];
+  readonly nextSeq: number;
+  readonly totalBytes: number;
+  readonly trimmed: boolean;
+  readonly error: unknown;
+}
+
+interface FrozenLogSnapshot {
+  readonly jobId: string;
+  readonly status: StreamState["status"];
+  readonly lines: readonly LogLineEntry[];
+  readonly lastSeq: number;
 }
 
 const INITIAL_STREAM: StreamState = {
   status: "loading",
   lines: [],
+  nextSeq: 1,
   totalBytes: 0,
   trimmed: false,
   error: undefined,
@@ -45,6 +59,7 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
   const client = useAccountClient();
   const [state, setState] = useState<StreamState>(INITIAL_STREAM);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [frozenSnapshot, setFrozenSnapshot] = useState<FrozenLogSnapshot | null>(null);
   const [copied, setCopied] = useState(false);
   const logRef = useRef<HTMLPreElement | null>(null);
   const offsetRef = useRef(0);
@@ -98,7 +113,30 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
     if (autoScroll && logRef.current) {
       logRef.current.scrollTop = logRef.current.scrollHeight;
     }
-  }, [state.lines.length, autoScroll]);
+  }, [state.nextSeq, autoScroll]);
+
+  const activeFreeze = !autoScroll && frozenSnapshot?.jobId === job.job_id ? frozenSnapshot : null;
+  const hasBufferedNewOutput = activeFreeze !== null && state.nextSeq - 1 > activeFreeze.lastSeq;
+  const visibleStatus: StreamState["status"] =
+    state.status === "cleared" ? "cleared" : (activeFreeze?.status ?? state.status);
+  const visibleLines: readonly LogLineEntry[] =
+    state.status === "cleared" ? [] : (activeFreeze?.lines ?? state.lines);
+
+  function handleToggleAutoScroll(checked: boolean): void {
+    if (checked) {
+      setFrozenSnapshot(null);
+      setAutoScroll(true);
+      return;
+    }
+    setFrozenSnapshot({
+      jobId: job.job_id,
+      status: state.status,
+      lines: state.lines,
+      lastSeq: state.nextSeq - 1,
+    });
+    setAutoScroll(false);
+  }
+
   return (
     <section className="tools-stream-panel" aria-label="工具流式输出">
       <Flex align="center" justify="space-between" wrap gap="small">
@@ -106,6 +144,7 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
           <Tag color={terminal ? "default" : "processing"}>
             {terminal ? "输出已结束" : "实时流式输出中"}
           </Tag>
+          {hasBufferedNewOutput && <Tag color="warning">已暂停滚底（有新输出）</Tag>}
           <Typography.Text type="secondary">
             共 {state.lines.length} 行（{state.totalBytes} bytes）
             {state.trimmed ? ` · 仅保留最近 ${String(MAX_STREAM_LINES)} 行` : ""}
@@ -114,13 +153,13 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
         <Flex align="center" gap="middle" wrap>
           <Flex align="center" gap="small">
             <Typography.Text>自动滚底</Typography.Text>
-            <Switch aria-label="自动滚底" checked={autoScroll} onChange={setAutoScroll} />
+            <Switch aria-label="自动滚底" checked={autoScroll} onChange={handleToggleAutoScroll} />
           </Flex>
           <Button
             size="small"
-            disabled={state.lines.length === 0}
+            disabled={visibleLines.length === 0}
             onClick={() => {
-              void copyText(state.lines.join("\n"), setCopied);
+              void copyText(visibleLines.map((item) => item.text).join("\n"), setCopied);
             }}
           >
             {copied ? "已复制" : "复制输出"}
@@ -128,25 +167,25 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
         </Flex>
       </Flex>
       {state.error !== undefined && <DiagnosticCard failure={toFailureView(state.error)} />}
-      <StreamBody state={state} logRef={logRef} />
+      <StreamBody status={visibleStatus} lines={visibleLines} logRef={logRef} />
     </section>
   );
 }
 
 function StreamBody(props: {
-  state: StreamState;
+  status: StreamState["status"];
+  lines: readonly LogLineEntry[];
   logRef: React.RefObject<HTMLPreElement | null>;
 }): ReactElement {
-  const { state, logRef } = props;
-  if (state.status === "loading") return <Typography.Text>正在连接工具输出…</Typography.Text>;
-  if (state.status === "not_started")
-    return <Typography.Text>作业排队中，尚未产生输出</Typography.Text>;
-  if (state.status === "cleared") return <Typography.Text>作业日志已清除</Typography.Text>;
+  const { status, lines, logRef } = props;
+  if (status === "loading") return <Typography.Text>正在连接工具输出…</Typography.Text>;
+  if (status === "not_started") return <Typography.Text>作业排队中，尚未产生输出</Typography.Text>;
+  if (status === "cleared") return <Typography.Text>作业日志已清除</Typography.Text>;
   return (
     <pre ref={logRef} role="log" aria-label="工具流式日志" className="tools-stream-log">
-      {state.lines.map((line, index) => (
-        <div key={index} className={isStderrLine(line) ? "tools-log-stderr" : undefined}>
-          {line}
+      {lines.map((line) => (
+        <div key={line.seq} className={isStderrLine(line.text) ? "tools-log-stderr" : undefined}>
+          {line.text}
         </div>
       ))}
     </pre>
@@ -162,12 +201,33 @@ function mergeChunk(
   },
 ): StreamState {
   if (chunk.status !== "available") {
-    return { status: chunk.status, lines: [], totalBytes: 0, trimmed: false, error: undefined };
+    return {
+      status: chunk.status,
+      lines: [],
+      nextSeq: 1,
+      totalBytes: 0,
+      trimmed: false,
+      error: undefined,
+    };
   }
-  const combined = chunk.lines.length > 0 ? [...prev.lines, ...chunk.lines] : prev.lines;
+  if (chunk.lines.length === 0) {
+    return { ...prev, status: "available", totalBytes: chunk.total_bytes, error: undefined };
+  }
+  const appended: LogLineEntry[] = chunk.lines.map((text, idx) => ({
+    seq: prev.nextSeq + idx,
+    text,
+  }));
+  const combined = [...prev.lines, ...appended];
   const trimmed = prev.trimmed || combined.length > MAX_STREAM_LINES;
   const lines = combined.length > MAX_STREAM_LINES ? combined.slice(-MAX_STREAM_LINES) : combined;
-  return { status: "available", lines, totalBytes: chunk.total_bytes, trimmed, error: undefined };
+  return {
+    status: "available",
+    lines,
+    nextSeq: prev.nextSeq + chunk.lines.length,
+    totalBytes: chunk.total_bytes,
+    trimmed,
+    error: undefined,
+  };
 }
 
 function isStderrLine(line: string): boolean {

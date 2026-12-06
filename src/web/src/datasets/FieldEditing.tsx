@@ -7,7 +7,7 @@ import { FieldReview } from "./FieldReview";
 import { useFieldEditing, type FieldEditingState } from "./fieldEditingState";
 import { useDatasetFilterOptions } from "./queries";
 import { useJob } from "../jobs/queries";
-import { AutoApplyStatus, useAutoApplyTracker } from "../navwrites/Preview";
+import { AutoApplyStatus } from "../navwrites/Preview";
 import { navigationJobSucceeded } from "./fieldEditingPolicy";
 import "./fieldEditing.css";
 
@@ -20,19 +20,13 @@ interface SessionProps {
  * 为整页提供数据集信息草稿，写入成功后结束会话。
  */
 export function InlineEditSession(props: SessionProps): ReactElement {
-  const state = useFieldEditing(props.datasetId);
+  const state = useFieldEditing(props.datasetId, props.onFinish);
   const confirmJobId = state.confirm.data?.job_id;
-  const autoPreviewId = !confirmJobId && state.autoApplied ? state.preview.data?.job_id : undefined;
-  const autoTracker = useAutoApplyTracker({
-    previewJobId: autoPreviewId,
-    cardTitle: "修改字段",
-    onSuccess: props.onFinish,
-  });
   return (
     <>
       {props.children(state)}
       {confirmJobId && <WriteCompletion jobId={confirmJobId} onFinish={props.onFinish} />}
-      {autoPreviewId && <AutoApplyStatus tracker={autoTracker} />}
+      {state.autoPreviewId && <AutoApplyStatus tracker={state.autoTracker} />}
     </>
   );
 }
@@ -75,7 +69,8 @@ export function InlineEditActions({
   const vocabulary = useDatasetFilterOptions();
   const count = Object.keys(state.changes).length;
   const disabled = !state.allowed || state.busy || state.stale || count === 0;
-  const cancelDisabled = state.preview.isPending || state.confirm.isPending;
+  const cancelDisabled =
+    state.preview.isPending || state.confirm.isPending || state.autoTracker.running;
   const errors = [
     state.information.error,
     state.preview.error,
@@ -83,10 +78,10 @@ export function InlineEditActions({
     state.block.error,
     vocabulary.error,
   ].filter(Boolean);
-  const hasFeedback =
-    !state.allowed || errors.length > 0 || state.stale || Boolean(state.preview.data);
-  const feedbackRef = useRef<HTMLDivElement | null>(null);
   const manualPreviewJobId = !state.autoApplied ? state.preview.data?.job_id : undefined;
+  const hasFeedback =
+    !state.allowed || errors.length > 0 || state.stale || Boolean(manualPreviewJobId);
+  const feedbackRef = useRef<HTMLDivElement | null>(null);
 
   // 点击“预览改动”生成差异卡片后自动滚动至反馈区，避免长详情页下用户误以为点击无响应。
   useEffect(() => {
@@ -161,10 +156,7 @@ export function InlineEditActions({
 }
 
 function EditPreviewSection({ state }: { state: FieldEditingState }): ReactElement | null {
-  if (!state.preview.data) return null;
-  if (state.autoApplied) {
-    return <Alert type="info" title="已提交修改，预览通过后将自动写入生效" />;
-  }
+  if (!state.preview.data || state.autoApplied) return null;
   const canConfirm =
     state.allowed && !state.confirm.isError && !state.confirm.isSuccess && !state.stale;
   return (

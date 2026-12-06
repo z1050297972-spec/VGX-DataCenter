@@ -8,7 +8,7 @@ import json
 import os
 from collections.abc import Callable, Iterable, Iterator
 from importlib import import_module
-from typing import BinaryIO, Protocol, cast
+from typing import Any, BinaryIO, Protocol, cast
 
 from pydantic import BaseModel
 
@@ -16,6 +16,8 @@ from pydantic import BaseModel
 PARQUET_MAX_BYTES = 2 * 1024**3
 PARQUET_PAGE_LIMIT = 200
 PARQUET_CELL_CHARS = 1024
+# 单行组内二进制图像载荷超过 8 MiB 时，预览列投影跳过其原始字节块，防止数百 MB RGB 帧拉爆 NFS 与内存。
+_HEAVY_BINARY_ROW_GROUP_BYTES = 8 * 1024 * 1024
 
 
 class ParquetColumn(BaseModel):
@@ -184,6 +186,123 @@ def read_page(
         )
 
 
+def _is_top_level_binary_type(pa: Any, arrow_type: Any) -> bool:
+    """判断 Arrow 列顶层是否为纯二进制类型（不含 UTF-8 字符串）。"""
+    is_view = getattr(pa.types, "is_binary_view", None)
+    return bool(
+        pa.types.is_binary(arrow_type)
+        or pa.types.is_large_binary(arrow_type)
+        or pa.types.is_fixed_size_binary(arrow_type)
+        or (callable(is_view) and is_view(arrow_type))
+    )
+
+
+def _contains_binary_type(pa: Any, arrow_type: Any) -> bool:
+    """递归判断顶层或 struct/list 嵌套字段内是否包含原始二进制列（如内嵌图像 struct<bytes: binary>）。"""
+    if _is_top_level_binary_type(pa, arrow_type):
+        return True
+    if pa.types.is_struct(arrow_type):
+        return any(
+            _contains_binary_type(pa, arrow_type[idx].type) for idx in range(arrow_type.num_fields)
+        )
+    if (
+        pa.types.is_list(arrow_type)
+        or pa.types.is_large_list(arrow_type)
+        or pa.types.is_fixed_size_list(arrow_type)
+    ):
+        return _contains_binary_type(pa, arrow_type.value_type)
+    return False
+
+
+def _detect_heavy_binary_columns(
+    row_group: Any,
+    binary_containing_cols: set[str],
+) -> dict[str, int]:
+    """从 Parquet 行组元数据识别总未压缩字节 >= 8 MiB 的重型二进制顶层列，估算每行平均字节数。"""
+    if not binary_containing_cols or not hasattr(row_group, "num_columns"):
+        return {}
+    col_totals: dict[str, int] = {}
+    num_cols = int(row_group.num_columns)
+    for col_idx in range(num_cols):
+        col_meta = row_group.column(col_idx)
+        path_in_schema = str(getattr(col_meta, "path_in_schema", ""))
+        top_name = path_in_schema.split(".", 1)[0]
+        if top_name not in binary_containing_cols:
+            continue
+        uncompressed = int(getattr(col_meta, "total_uncompressed_size", 0))
+        col_totals[top_name] = col_totals.get(top_name, 0) + max(0, uncompressed)
+    num_rows = max(1, int(row_group.num_rows))
+    return {
+        name: total // num_rows
+        for name, total in col_totals.items()
+        if total >= _HEAVY_BINARY_ROW_GROUP_BYTES
+    }
+
+
+def _format_batch_slice(
+    page: _Batch,
+    columns: list[ParquetColumn],
+    pure_binary_cols: set[str],
+    heavy_placeholders: dict[str, ParquetCell],
+    checkpoint: Callable[[], None],
+) -> list[list[ParquetCell]]:
+    """按列提取显示文本：重型二进制用行组元数据摘要，普通二进制直接读 Arrow 缓冲长度，避免整页复制字节。"""
+    row_count = page.num_rows
+    if row_count <= 0:
+        return []
+    col_cells: dict[str, list[ParquetCell]] = {}
+    has_arrow_column = hasattr(page, "column") and hasattr(page, "schema")
+    present_names: set[str] = (
+        set(cast(Any, page).schema.names) if has_arrow_column else {col.name for col in columns}
+    )
+
+    if has_arrow_column:
+        raw_batch = cast(Any, page)
+        for col in columns:
+            if col.name in heavy_placeholders or col.name not in present_names:
+                continue
+            arr = raw_batch.column(col.name)
+            if col.name in pure_binary_cols:
+                cells: list[ParquetCell] = []
+                for idx in range(row_count):
+                    scalar = arr[idx]
+                    if not scalar.is_valid:
+                        cells.append(_cell(None))
+                    else:
+                        buf = scalar.as_buffer()
+                        size = 0 if buf is None else int(buf.size)
+                        cells.append(ParquetCell(text=f"<binary: {size} bytes>"))
+                col_cells[col.name] = cells
+            else:
+                values = cast(list[object], arr.to_pylist())
+                cells = []
+                for idx, val in enumerate(values):
+                    if idx % 64 == 0:
+                        checkpoint()
+                    cells.append(_cell(val))
+                col_cells[col.name] = cells
+    else:
+        py_rows = page.to_pylist()
+        for col in columns:
+            if col.name in heavy_placeholders:
+                continue
+            col_cells[col.name] = [_cell(row.get(col.name)) for row in py_rows]
+
+    formatted: list[list[ParquetCell]] = []
+    for row_idx in range(row_count):
+        if row_idx % 64 == 0:
+            checkpoint()
+        formatted.append(
+            [
+                heavy_placeholders[col.name]
+                if col.name in heavy_placeholders
+                else col_cells[col.name][row_idx]
+                for col in columns
+            ]
+        )
+    return formatted
+
+
 def _rows(
     file: _ParquetFile,
     columns: list[ParquetColumn],
@@ -191,22 +310,65 @@ def _rows(
     limit: int,
     checkpoint: Callable[[], None],
 ) -> list[list[ParquetCell]]:
-    """跳过无交集行组；每批最多200行，不为翻页物化整个行组。"""
+    """跳过无交集行组并投影排除巨型内嵌图像二进制列；每批最多200行并持续刷新检查点。"""
+    pa = import_module("pyarrow")
+    pure_binary_cols: set[str] = set()
+    binary_containing_cols: set[str] = set()
+    for field in file.schema_arrow:
+        if _is_top_level_binary_type(pa, field.type):
+            pure_binary_cols.add(field.name)
+            binary_containing_cols.add(field.name)
+        elif _contains_binary_type(pa, field.type):
+            binary_containing_cols.add(field.name)
+
     rows: list[list[ParquetCell]] = []
     skipped = 0
     for index in range(file.metadata.num_row_groups):
         checkpoint()
-        count = file.metadata.row_group(index).num_rows
+        rg = file.metadata.row_group(index)
+        count = rg.num_rows
         if skipped + count <= offset:
             skipped += count
             continue
-        for batch in file.iter_batches(batch_size=PARQUET_PAGE_LIMIT, row_groups=[index]):
+        heavy_cols = _detect_heavy_binary_columns(rg, binary_containing_cols)
+        heavy_placeholders = {
+            name: ParquetCell(text=f"<binary: ~{avg_bytes} bytes>")
+            for name, avg_bytes in heavy_cols.items()
+        }
+        if heavy_cols and len(heavy_cols) == len(columns):
+            start = max(0, offset - skipped)
+            take = min(limit - len(rows), max(0, count - start))
+            for _ in range(take):
+                rows.append([heavy_placeholders[col.name] for col in columns])
+            skipped += count
+            if len(rows) == limit:
+                return rows
+            continue
+
+        batch_iter: Iterator[_Batch]
+        if heavy_cols:
+            light_columns = [col.name for col in columns if col.name not in heavy_cols]
+            try:
+                batch_iter = cast(Any, file).iter_batches(
+                    batch_size=PARQUET_PAGE_LIMIT,
+                    row_groups=[index],
+                    columns=light_columns,
+                )
+            except TypeError:
+                heavy_placeholders = {}
+                batch_iter = file.iter_batches(batch_size=PARQUET_PAGE_LIMIT, row_groups=[index])
+        else:
+            batch_iter = file.iter_batches(batch_size=PARQUET_PAGE_LIMIT, row_groups=[index])
+
+        for batch in batch_iter:
             checkpoint()
             start = max(0, offset - skipped)
             if start < batch.num_rows:
                 page = batch.slice(start, min(limit - len(rows), batch.num_rows - start))
                 rows.extend(
-                    [_cell(row[column.name]) for column in columns] for row in page.to_pylist()
+                    _format_batch_slice(
+                        page, columns, pure_binary_cols, heavy_placeholders, checkpoint
+                    )
                 )
             skipped += batch.num_rows
             if len(rows) == limit:

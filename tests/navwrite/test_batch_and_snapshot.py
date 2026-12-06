@@ -140,7 +140,7 @@ def test_sizing_scope_handles_mixed_removed_and_batch_new_datasets(
         submitted_sizing: list[tuple[str, ...]] = []
 
         def fake_submit_sizing(
-            _service: object, dataset_ids: tuple[str, ...], *, now: object
+            _service: object, dataset_ids: tuple[str, ...], *, now: object, **_kwargs: object
         ) -> tuple[int, ...]:
             submitted_sizing.append(dataset_ids)
             return tuple(range(900, 900 + len(dataset_ids)))

@@ -10,7 +10,7 @@ import fnmatch
 import hashlib
 import os
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
@@ -88,12 +88,18 @@ class RollbackOutcome:
     failed_steps: tuple[int, ...]
 
 
-def capture_before_images(nav_root: Path, plan: NavWritePlan) -> dict[int, bytes]:
+def capture_before_images(
+    nav_root: Path,
+    plan: NavWritePlan,
+    *,
+    step_disk_paths: Sequence[Path | None] | None = None,
+) -> dict[int, bytes]:
     """读出计划里每个"前像存在的 write_file 或 remove_path(file)"步骤现在的原字节，供落日志。
 
     Args:
         nav_root: 导航层根目录绝对路径。
         plan: 要执行的计划，且预览状态已在写锁下核对通过。
+        step_disk_paths: 可选按步骤结构推演出的当前磁盘路径（已腾空/新建父目录子项为 None）。
 
     Returns:
         步骤序号到原字节的映射；只含需要前像文件的步骤。
@@ -112,10 +118,17 @@ def capture_before_images(nav_root: Path, plan: NavWritePlan) -> dict[int, bytes
     for index, step in enumerate(plan.steps):
         match step:
             case WriteFileStep():
-                path = _locate(nav_root, step.path)
+                default_path = _locate(nav_root, step.path)
+                path = default_path if step_disk_paths is None else step_disk_paths[index]
                 if step.before.exists:
+                    if path is None:
+                        raise nav_conflict_error(
+                            _RULE,
+                            "前像文件现在读不了或不存在",
+                            objects=(("step_index", str(index)), ("path", step.path)),
+                        )
                     images[index] = _read_before(path, index, step.path)
-                elif path.exists() or path.is_symlink():
+                elif path is not None and os.path.lexists(path):
                     problem = nav_conflict_error(
                         _RULE,
                         "计划要新建的文件已经存在",
@@ -123,8 +136,15 @@ def capture_before_images(nav_root: Path, plan: NavWritePlan) -> dict[int, bytes
                     )
                     raise problem
             case RemovePathStep() if step.entry_kind == "file" and step.before_file is not None:
-                path = _locate(nav_root, step.path)
+                default_path = _locate(nav_root, step.path)
+                path = default_path if step_disk_paths is None else step_disk_paths[index]
                 if step.before_file.exists:
+                    if path is None:
+                        raise nav_conflict_error(
+                            _RULE,
+                            "前像文件现在读不了或不存在",
+                            objects=(("step_index", str(index)), ("path", step.path)),
+                        )
                     images[index] = _read_before(path, index, step.path)
             case _:
                 _locate(nav_root, step.path)
@@ -156,8 +176,8 @@ def capture_write_state(
         持锁调用一次，在写入日志之前完成；实际前像用于失败回滚和中断恢复。
     """
     # 创建和移动的空路径前像必须成立，否则回滚会把外部对象误认成本作业产物。
-    _check_structural_steps(nav_root, plan)
-    images = capture_before_images(nav_root, plan)
+    disk_paths = _check_structural_steps(nav_root, plan)
+    images = capture_before_images(nav_root, plan, step_disk_paths=disk_paths)
     steps: list[Step] = []
     for index, step in enumerate(plan.steps):
         if index in images:
@@ -172,7 +192,8 @@ def capture_write_state(
         if isinstance(step, SetLinkStep) or (
             isinstance(step, RemovePathStep) and step.entry_kind == "symlink"
         ):
-            target = _link_target(_locate(nav_root, step.path))
+            disk_path = disk_paths[index]
+            target = _link_target(disk_path) if disk_path is not None else None
             if isinstance(step, SetLinkStep) and step.before_target is None and target is not None:
                 problem = nav_conflict_error(
                     _RULE, "计划要新建的链接名称已经存在", objects=(("path", step.path),)
@@ -189,11 +210,13 @@ def capture_write_state(
     return plan.model_copy(update={"steps": tuple(steps)}), images
 
 
-def _check_structural_steps(nav_root: Path, plan: NavWritePlan) -> None:
-    """落日志前检查路径分配及目录前像，不读取内容；前序步骤可提供尚未落盘的结构。"""
+def _check_structural_steps(nav_root: Path, plan: NavWritePlan) -> tuple[Path | None, ...]:
+    """落日志前检查路径分配及目录前像，不读取内容；前序步骤可提供尚未落盘的结构并返回各步对应磁盘位置。"""
     structures: dict[str, tuple[str | None, Path | None]] = {}
+    disk_paths: list[Path | None] = []
     for step in plan.steps:
         current = _structure_at(nav_root, step.path, structures)
+        disk_paths.append(current[1])
         if isinstance(step, MakeDirStep):
             _require_kind(step.path, current[0], None)
             structures[step.path] = ("directory", None)
@@ -208,7 +231,8 @@ def _check_structural_steps(nav_root: Path, plan: NavWritePlan) -> None:
             structures[step.path] = (None, None)
         else:
             kind = "file" if isinstance(step, WriteFileStep) else "symlink"
-            structures[step.path] = (kind, None)
+            structures[step.path] = (kind, current[1])
+    return tuple(disk_paths)
 
 
 def _structure_at(
@@ -373,7 +397,7 @@ def observe_step(nav_root: Path, step: JournalStep) -> StepObservation:
         case "move_path":
             return _observe_move(path, _locate(nav_root, _required(step.to_path)))
         case "remove_path":
-            if not path.exists() and not path.is_symlink():
+            if not os.path.lexists(path):
                 return StepObservation(StepDisk.AFTER, "不存在")
             return _observe_removed(path, step)
 
@@ -524,13 +548,15 @@ def _temp_name(path: Path, job_id: int, index: int) -> Path:
 
 
 def _atomic_write(path: Path, content: bytes, job_id: int, index: int) -> None:
-    """同目录临时文件 → fsync → os.replace → fsync 目录；已有文件沿用其权限。"""
-    if path.is_symlink() or path.is_dir():
-        raise OSError(21, "目标不是普通文件")
+    """同目录临时文件 → fsync → os.replace → fsync 目录；只用 lstat 判断类型与权限，绝不跟随软链。"""
     try:
-        mode = stat.S_IMODE(path.stat().st_mode)
+        st = os.lstat(path)
     except FileNotFoundError:
         mode = _NEW_FILE_MODE
+    else:
+        if stat.S_ISLNK(st.st_mode) or stat.S_ISDIR(st.st_mode):
+            raise OSError(21, "目标不是普通文件")
+        mode = stat.S_IMODE(st.st_mode)
     temporary = _temp_name(path, job_id, index)
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
     try:
@@ -633,7 +659,7 @@ def _observe_removed(path: Path, step: JournalStep) -> StepObservation:
         text = "存在但不是软链接" if current == _NOT_A_LINK else f"指向 {current}"
         disk = StepDisk.BEFORE if current == step.before_target else StepDisk.NEITHER
         return StepObservation(disk, text)
-    if path.is_dir() and not path.is_symlink():
+    if not path.is_symlink() and path.is_dir():
         return StepObservation(StepDisk.BEFORE, "目录存在")
     return StepObservation(StepDisk.NEITHER, "存在但不是目录")
 
@@ -726,6 +752,8 @@ def _remove_temp_files(nav_root: Path, journal: Journal) -> None:
             if relative is not None:
                 directories.add(_locate(nav_root, relative).parent)
     for directory in sorted(directories):
+        if directory.is_symlink():
+            continue
         try:
             names = [entry.name for entry in directory.iterdir()]
         except FileNotFoundError:
@@ -758,7 +786,7 @@ def _apply_step(nav_root: Path, step: Step, job_id: int, index: int) -> None:
             _fsync_directory(path.parent)
         case MovePathStep():
             source, target = _locate(nav_root, step.path), _locate(nav_root, step.to_path)
-            if target.exists() or target.is_symlink():
+            if os.path.lexists(target):
                 raise FileExistsError(17, "目标已存在，不覆盖")
             source.rename(target)
             _fsync_directory(source.parent)
@@ -792,7 +820,7 @@ def _observe_link(path: Path, step: JournalStep) -> StepObservation:
 
 def _observe_dir(path: Path) -> StepObservation:
     """make_dir：不存在为前像，空目录为后像，非空或不是目录都不是。"""
-    if not path.exists() and not path.is_symlink():
+    if not os.path.lexists(path):
         return StepObservation(StepDisk.BEFORE, "不存在")
     if path.is_symlink() or not path.is_dir():
         return StepObservation(StepDisk.NEITHER, "存在但不是目录")
@@ -806,9 +834,9 @@ def _observe_dir(path: Path) -> StepObservation:
 
 
 def _observe_move(source: Path, target: Path) -> StepObservation:
-    """move_path：来源与目标各自是否存在。"""
-    source_exists = source.exists() or source.is_symlink()
-    target_exists = target.exists() or target.is_symlink()
+    """move_path：来源与目标各自是否存在（仅看本地目录项，不跟随软链）。"""
+    source_exists = os.path.lexists(source)
+    target_exists = os.path.lexists(target)
     text = f"来源{'在' if source_exists else '不在'}，目标{'在' if target_exists else '不在'}"
     if source_exists and not target_exists:
         return StepObservation(StepDisk.BEFORE, text)

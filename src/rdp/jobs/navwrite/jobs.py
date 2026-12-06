@@ -31,7 +31,7 @@ from rdp.jobs.navwrite.policy import NAV_APPLY_TYPE as NAV_APPLY_TYPE
 from rdp.jobs.navwrite.previews import preview_path, write_preview
 from rdp.jobs.records import find_job
 from rdp.jobs.registry import JobDefinition
-from rdp.jobs.types import ExecutionMode, RecoveryMode
+from rdp.jobs.types import ExecutionMode, JobProgress, RecoveryMode
 
 # 稳定的作业类型键，写进持久化的作业记录，不复用历史含义。
 NAV_APPLY_NAME = "写导航层"
@@ -97,6 +97,20 @@ def run_preview(
     """
     paths = dependencies.paths
     preview_path(paths, context.job_id).unlink(missing_ok=True)  # 重跑：先删上一次的结果
+    if context.reporter.snapshot().progress is None:
+        context.reporter.report(
+            JobProgress(
+                stage_index=1,
+                stage_count=1,
+                stage_name="生成预览",
+                done=0,
+                total=1,
+                unit="预览",
+                total_items=0,
+                failed_items=0,
+                warning_count=0,
+            )
+        )
     build = builder(context.reporter.check_cancelled)
     preview = NavPreview(
         preview_job_id=context.job_id,
@@ -107,6 +121,27 @@ def run_preview(
     )
     context.reporter.check_cancelled()  # 写文件之前最后一次响应取消；之后的写入是原子的
     write_preview(paths, preview)
+    current_progress = context.reporter.snapshot().progress
+    if current_progress is None or (
+        current_progress.stage_index == 1
+        and current_progress.stage_count == 1
+        and (current_progress.total is None or current_progress.done < current_progress.total)
+    ):
+        context.reporter.report(
+            JobProgress(
+                stage_index=1,
+                stage_count=1,
+                stage_name="生成预览",
+                done=1,
+                total=1,
+                unit="预览",
+                total_items=max(
+                    1, current_progress.total_items if current_progress is not None else 0
+                ),
+                failed_items=current_progress.failed_items if current_progress is not None else 0,
+                warning_count=current_progress.warning_count if current_progress is not None else 0,
+            )
+        )
     return preview
 
 

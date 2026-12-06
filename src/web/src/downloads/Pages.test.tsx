@@ -519,3 +519,107 @@ it("rdp-dl 清单处于 invalid 状态时精准展示校验错误提示而非误
   expect(await screen.findByText("rdp-dl 工具清单校验未通过")).toBeTruthy();
   expect(screen.getByText("TOML 第 12 行缺少闭合引号")).toBeTruthy();
 });
+
+it("验证契约：/downloads 预检前执行仓库格式校验、提交时联动失效缓存，且动态同步 URL repo/type 变更", async () => {
+  let preflightCount = 0;
+  const fetchImpl: FetchImplementation = (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api/auth/me") return Promise.resolve(Response.json(account));
+    if (pathname === "/api/worker/status") return Promise.resolve(Response.json(onlineWorker));
+    if (pathname === "/api/version") return Promise.resolve(Response.json({ version: "0.1.0" }));
+    if (pathname === "/api/navigation/recovery") {
+      return Promise.resolve(
+        Response.json({ blocked: false, job_id: null, failed_at: null, summary: null }),
+      );
+    }
+    if (pathname === "/api/downloads/token") {
+      return Promise.resolve(Response.json({ configured: false }));
+    }
+    if (pathname === "/api/tools") {
+      return Promise.resolve(
+        Response.json({ tools_dir: "/mnt/datasets/工具", items: [RDP_DL_TOOL] }),
+      );
+    }
+    if (pathname === "/api/storage-roots") {
+      return Promise.resolve(
+        Response.json({
+          items: [
+            {
+              name: "nas_mixed",
+              path: "/mnt/nas_mixed",
+              writable: true,
+              usage_kind: "mixed",
+              effective_permission: "read_write",
+              online: true,
+              reason: null,
+              checked_at: "2026-12-05T00:00:00Z",
+            },
+          ],
+        }),
+      );
+    }
+    if (pathname === "/api/tools/rdp-dl/preflight" && request.method === "POST") {
+      preflightCount += 1;
+      return Promise.resolve(Response.json(CREATED_TOOL_JOB, { status: 201 }));
+    }
+    if (pathname === "/api/jobs/901") return Promise.resolve(Response.json(CREATED_TOOL_JOB));
+    if (pathname.endsWith("/log-chunk")) {
+      return Promise.resolve(
+        Response.json({
+          chunk: {
+            status: "not_started",
+            offset: 0,
+            next_offset: 0,
+            total_bytes: 0,
+            lines: [],
+            has_more: false,
+          },
+        }),
+      );
+    }
+    if (pathname.startsWith("/api/tools/runs/")) {
+      return Promise.resolve(Response.json({ job_id: "901", state: null }));
+    }
+    return Promise.resolve(Response.json({}));
+  };
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/downloads"] }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  // 等待工具清单就绪后，未填写合法 org/repo 时点击「平台在线预检（inspect）」触发校验提示且不发请求。
+  expect(await screen.findByText(/平台与终端均就绪/)).toBeTruthy();
+  const preflightBtn = screen.getByRole("button", { name: "平台在线预检（inspect）" });
+  fireEvent.click(preflightBtn);
+  expect(await screen.findByText("请输入有效的仓库标识（如 org/repo）或完整链接")).toBeTruthy();
+  expect(preflightCount).toBe(0);
+
+  // 已挂载状态下通过路由参数切换到新模型仓库，自动同步表单状态与终端命令。
+  await router.navigate({
+    to: "/downloads",
+    search: { repo: "lingbot/vla_base_v2", type: "model" },
+  });
+  const cmdBox = await screen.findByLabelText("终端下载命令");
+  await waitFor(() => {
+    expect(cmdBox.textContent).toContain(
+      "rdp-dl download lingbot/vla_base_v2 --type model -o '/mnt/nas_mixed/模型权重/vla_base_v2'",
+    );
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "平台在线预检（inspect）" }));
+  await waitFor(() => {
+    expect(preflightCount).toBe(1);
+  });
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["jobs"] });
+  expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["scheduling"] });
+});

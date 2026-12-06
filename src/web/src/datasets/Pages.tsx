@@ -116,6 +116,7 @@ function BrowserContent(): ReactElement {
               if (layout.layout === "A") void query.list.refetch();
               void query.trees.refetch();
               void query.panel.refetch();
+              void query.filters.refetch();
             }}
           >
             刷新

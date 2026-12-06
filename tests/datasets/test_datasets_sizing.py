@@ -573,7 +573,7 @@ def test_sizing_source_scopes(tmp_path: Path, fake_nav: FakeNavigation, has_sour
         "raw/.cache/extra": 21,
         "README.md": 23,
         "pending.incomplete": 29,
-        "converted/.cache/download.aria2": 31,
+        "converted/download.aria2": 31,
     }
     for name, length in files.items():
         path = root / name

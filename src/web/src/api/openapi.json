@@ -9252,28 +9252,6 @@
         "title": "RepointParameters",
         "type": "object"
       },
-      "RescanParameters": {
-        "additionalProperties": false,
-        "description": "扫描范围参数，不能指定导航路径、存储根或提交人。\n\nAttributes:\n    model_config: 不可变，拒绝多余字段，不回显不可信输入。\n    dataset_id: None为全量；否则非空、无路径分隔符的永久编号；上限256码点。",
-        "properties": {
-          "dataset_id": {
-            "anyOf": [
-              {
-                "maxLength": 256,
-                "minLength": 1,
-                "pattern": "^[^/\\\\\\s\\x00]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Dataset Id"
-          }
-        },
-        "title": "RescanParameters",
-        "type": "object"
-      },
       "ResetPasswordRequest": {
         "additionalProperties": false,
         "description": "管理员重置密码请求，不接受解除强制改密标记。\n\nAttributes:\n    password: 新 SecretStr，10-128 个 Unicode 码点，不可空、无默认、无单位。",
@@ -10507,6 +10485,47 @@
         "maxLength": 32,
         "minLength": 1,
         "type": "string"
+      },
+      "SizingParameters": {
+        "additionalProperties": false,
+        "description": "统计大小范围参数，支持全量、单数据集 dataset_id 或批量 dataset_ids（二者互斥）。",
+        "properties": {
+          "dataset_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^/\\\\\\s\\x00]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Id"
+          },
+          "dataset_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "pattern": "^[^/\\\\\\s\\x00]+$",
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Ids"
+          }
+        },
+        "title": "SizingParameters",
+        "type": "object"
       },
       "SourceAddition": {
         "additionalProperties": false,
@@ -19799,7 +19818,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RescanParameters"
+                "$ref": "#/components/schemas/SizingParameters"
               }
             }
           },
@@ -20698,7 +20717,7 @@
     },
     "/api/datasets/{dataset_id}/file": {
       "get": {
-        "description": "返回登记链接目标内普通文件的原字节。\n\nArgs:\n    request: 当前请求，读取应用级查看器。\n    account: 任意已登录且完成改密的账号。\n    dataset_id: 永久编号。\n    query: 单分量链接名和目标内相对文件路径。\n\nReturns:\n    200原字节或206单段Range，提供Content-Length、Accept-Ranges和Content-Range；\n    不可满足或不支持的Range返回416及bytes */总长。禁止缓存和MIME嗅探。\n\nRaises:\n    DatasetQueryError: 越界、非文件或太大，422。\n    DatasetNotFoundError: 数据集没有规范入口，404。\n    ExternalError: 离线或超时，502；认证失败沿用全局边界。\n    DefectError: 服务未正确装配，500。\n\nSide Effects:\n    只读文件，每块逐段安全打开并核对同一文件身份，不写存储。\n\nTime Semantics:\n    预检和每个1MiB块各受M0预算控制；首块失败仍返回502五段诊断。\n    响应开始后存储失败只能中止流，不能更改已发送状态码；无重试。",
+        "description": "返回登记链接目标内普通文件的原字节。\n\nArgs:\n    request: 当前请求，读取应用级查看器。\n    account: 任意已登录且完成改密的账号。\n    dataset_id: 永久编号。\n    query: 单分量链接名和目标内相对文件路径。\n\nReturns:\n    200原字节或206单段Range，提供Content-Length、Accept-Ranges和Content-Range；\n    不可满足或不支持的Range返回416及bytes */总长。禁止缓存和MIME嗅探。\n\nRaises:\n    DatasetQueryError: 越界、非文件或太大，422。\n    DatasetNotFoundError: 数据集没有规范入口，404。\n    ExternalError: 离线或超时，502；认证失败沿用全局边界。\n    DefectError: 服务未正确装配，500。\n\nSide Effects:\n    只读文件，独立 8 线程流式池按块读取并在结束时关闭描述符及释放并发槽，不写存储。\n\nTime Semantics:\n    预检和每个1MiB块各受M0预算控制；首块失败仍返回502五段诊断。\n    响应开始后存储失败只能中止流，不能更改已发送状态码；无重试。",
         "operationId": "read_dataset_file",
         "parameters": [
           {

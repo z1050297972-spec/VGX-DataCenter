@@ -4,6 +4,7 @@
 目录内若存在规范回执，自动识别数据来源为 `开源下载` 并写入完整下载血缘与 14 项元信息。
 """
 
+import errno
 import json
 import re
 from collections.abc import Mapping
@@ -78,19 +79,32 @@ def read_download_receipt(directory: Path) -> DownloadReceipt | None:
         无。
 
     Side Effects:
-        刷新目录缓存并只读单个小 JSON 文件。
+        直接只读打开单个小 JSON 文件；不存在时立即返回 None（仅单次 LOOKUP，不枚举大目录），
+        仅遇陈旧句柄（ESTALE）时做一次有界目录缓存刷新后重试。
 
     Time Semantics:
-        同步本地/NFS 只读读取，无重试。
+        同步本地/NFS 只读读取。
     """
     receipt_path = directory / DOWNLOAD_RECEIPT_FILENAME
-    refresh_directory_cache(directory)
     try:
-        raw = receipt_path.read_bytes()
-        if len(raw) > MAX_RECEIPT_BYTES:
+        with receipt_path.open("rb") as stream:
+            raw = stream.read(MAX_RECEIPT_BYTES + 1)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno != errno.ESTALE:
             return None
+        refresh_directory_cache(directory)
+        try:
+            with receipt_path.open("rb") as stream:
+                raw = stream.read(MAX_RECEIPT_BYTES + 1)
+        except OSError:
+            return None
+    if len(raw) > MAX_RECEIPT_BYTES:
+        return None
+    try:
         loaded = cast(object, json.loads(raw))
-    except (OSError, ValueError):
+    except ValueError:
         return None
     if not isinstance(loaded, dict):
         return None

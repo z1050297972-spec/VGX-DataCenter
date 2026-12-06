@@ -69,7 +69,6 @@ from rdp.storage_access.acl import (
     DatasetAccessScope,
     denied_root_paths,
     is_acl_enforced_for_member,
-    is_path_readable,
     readable_root_names,
     redact_denied_json_value,
     require_dataset_visible,
@@ -1250,6 +1249,11 @@ def list_checks_for_dataset(
             )
         )
     }
+    acl_snapshot = (
+        _build_subset_acl_snapshot(session, scope=scope)
+        if access_scope is not None and access_scope.cropped
+        else None
+    )
     return tuple(
         _build_check_view(
             session,
@@ -1258,6 +1262,7 @@ def list_checks_for_dataset(
             check=checks_by_arch.get(arch.arch_id),
             access=access_scope,
             scope=scope,
+            acl_snapshot=acl_snapshot,
         )
         for arch in arches
     )
@@ -1411,6 +1416,16 @@ def export_passed_manifest(
         else None
     )
     roots_by_name = _storage_roots_map(session)
+    all_root_paths_sorted = _sorted_storage_root_paths(roots_by_name)
+    allowed_root_paths = (
+        frozenset(
+            path
+            for name, path in all_root_paths_sorted
+            if readable_roots is not None and name in readable_roots
+        )
+        if enforced
+        else frozenset[Path]()
+    )
 
     datasets = _load_indexed_datasets(session)
     ds_by_id = {item.dataset_id: item for item in datasets}
@@ -1451,12 +1466,12 @@ def export_passed_manifest(
         if effective_exclude_stale and freshness != "fresh":
             continue
         subsets = _extract_allowed_passed_subsets(
-            session,
             check.auto_report_json,
             enforced=enforced,
             readable_roots=readable_roots,
+            all_root_paths_sorted=all_root_paths_sorted,
+            allowed_root_paths=allowed_root_paths,
             include_warn=opts.include_warn,
-            scope=scope,
             roots_by_name=roots_by_name,
         )
         if not subsets:
@@ -1493,17 +1508,73 @@ def export_passed_manifest(
     )
 
 
+@dataclass(frozen=True)
+class _SubsetAclSnapshot:
+    """单次查询预计算的存储根词法边界快照，消除逐子集 N+1 SQL 查询。"""
+
+    readable_roots: frozenset[str]
+    denied_paths: tuple[Path, ...]
+    all_root_paths_sorted: tuple[tuple[str, Path], ...]
+    allowed_root_paths: frozenset[Path]
+
+
+def _sorted_storage_root_paths(
+    roots_by_name: Mapping[str, StorageRootRow],
+) -> tuple[tuple[str, Path], ...]:
+    """将已登记存储根按路径深度由深到浅排序，供最长前缀词法归属匹配。"""
+    return tuple(
+        sorted(
+            ((name, Path(row.path)) for name, row in roots_by_name.items()),
+            key=lambda item: len(item[1].parts),
+            reverse=True,
+        )
+    )
+
+
+def _is_subset_path_readable_in_memory(
+    raw_path: str,
+    *,
+    all_root_paths_sorted: tuple[tuple[str, Path], ...],
+    allowed_root_paths: frozenset[Path],
+) -> bool:
+    """在内存词法边界上判定子集路径是否落在当前账号可读的已登记存储根下（零 SQL 查询）。"""
+    if not all_root_paths_sorted:
+        return True
+    if not raw_path.startswith("/") or "\x00" in raw_path:
+        return False
+    target = Path(raw_path)
+    for _name, root_path in all_root_paths_sorted:
+        if target.is_relative_to(root_path):
+            return root_path in allowed_root_paths
+    return False
+
+
+def _build_subset_acl_snapshot(session: Session, *, scope: ActorScope) -> _SubsetAclSnapshot:
+    """在循环外一次性读取存储根与当前账号可读/禁访路径集合。"""
+    roots_by_name = _storage_roots_map(session)
+    readable = readable_root_names(session, account_id=scope.account_id, role=scope.role)
+    denied = denied_root_paths(session, account_id=scope.account_id, role=scope.role)
+    all_sorted = _sorted_storage_root_paths(roots_by_name)
+    allowed_paths = frozenset(path for name, path in all_sorted if name in readable)
+    return _SubsetAclSnapshot(
+        readable_roots=readable,
+        denied_paths=denied,
+        all_root_paths_sorted=all_sorted,
+        allowed_root_paths=allowed_paths,
+    )
+
+
 def _extract_allowed_passed_subsets(
-    session: Session,
     report: dict[str, object] | None,
     *,
     enforced: bool,
     readable_roots: frozenset[str] | None,
+    all_root_paths_sorted: tuple[tuple[str, Path], ...],
+    allowed_root_paths: frozenset[Path],
     include_warn: bool,
-    scope: ActorScope,
     roots_by_name: Mapping[str, StorageRootRow],
 ) -> tuple[PassedSubsetManifestEntry, ...]:
-    """从 auto_report_json 中提取通过子集并按成员可读存储根彻底裁剪禁访根侧子集。"""
+    """从 auto_report_json 中提取通过子集并在内存词法边界上彻底裁剪禁访根侧子集。"""
     if not isinstance(report, dict):
         return ()
     raw_subsets = report.get("subsets")
@@ -1530,8 +1601,10 @@ def _extract_allowed_passed_subsets(
                 and root_name not in readable_roots
             ):
                 continue
-            if not is_path_readable(
-                session, subset_path, account_id=scope.account_id, role=scope.role
+            if not _is_subset_path_readable_in_memory(
+                subset_path,
+                all_root_paths_sorted=all_root_paths_sorted,
+                allowed_root_paths=allowed_root_paths,
             ):
                 continue
         shallow_raw = item.get("shallow")
@@ -1615,6 +1688,7 @@ def _build_check_view(
     check: DatasetArchitectureCheckRow | None,
     access: DatasetAccessScope | None,
     scope: ActorScope | None,
+    acl_snapshot: _SubsetAclSnapshot | None = None,
 ) -> DatasetArchCheckView:
     """装配单数据集单架构核验视图，并在跨根裁剪场景下过滤与脱敏禁访根路径。"""
     freshness = compute_freshness(
@@ -1624,7 +1698,9 @@ def _build_check_view(
         check=check,
     )
     raw_report = None if check is None else check.auto_report_json
-    safe_report = _sanitize_auto_report(session, raw_report, access=access, scope=scope)
+    safe_report = _sanitize_auto_report(
+        session, raw_report, access=access, scope=scope, acl_snapshot=acl_snapshot
+    )
     raw_manual = None if check is None else check.manual_checklist_json
     safe_manual = cast(dict[str, JsonValue] | None, raw_manual)
     return DatasetArchCheckView(
@@ -1669,14 +1745,14 @@ def _sanitize_auto_report(
     *,
     access: DatasetAccessScope | None,
     scope: ActorScope | None,
+    acl_snapshot: _SubsetAclSnapshot | None = None,
 ) -> dict[str, JsonValue] | None:
-    """对跨根裁剪数据集的核验报告剔除禁访根子集，并对剩余文本中的禁访路径做脱敏。"""
+    """对跨根裁剪数据集的核验报告在内存中批量剔除禁访根子集，并对剩余文本中的禁访路径做脱敏。"""
     if report is None:
         return None
     if access is None or not access.cropped or scope is None:
         return cast(dict[str, JsonValue], report)
-    denied = denied_root_paths(session, account_id=scope.account_id, role=scope.role)
-    readable = readable_root_names(session, account_id=scope.account_id, role=scope.role)
+    snap = acl_snapshot or _build_subset_acl_snapshot(session, scope=scope)
     cloned: dict[str, object] = dict(report)
     raw_subsets = cloned.get("subsets")
     if isinstance(raw_subsets, list):
@@ -1687,15 +1763,17 @@ def _sanitize_auto_report(
             item = cast(dict[str, object], entry)
             root_name = item.get("storage_root_name")
             subset_path = item.get("subset_path") or item.get("directory")
-            if isinstance(root_name, str) and root_name and root_name not in readable:
+            if isinstance(root_name, str) and root_name and root_name not in snap.readable_roots:
                 continue
-            if isinstance(subset_path, str) and not is_path_readable(
-                session, subset_path, account_id=scope.account_id, role=scope.role
+            if isinstance(subset_path, str) and not _is_subset_path_readable_in_memory(
+                subset_path,
+                all_root_paths_sorted=snap.all_root_paths_sorted,
+                allowed_root_paths=snap.allowed_root_paths,
             ):
                 continue
             kept.append(item)
         cloned["subsets"] = kept
-    redacted = redact_denied_json_value(cloned, denied)
+    redacted = redact_denied_json_value(cloned, snap.denied_paths)
     return cast(dict[str, JsonValue], redacted)
 
 

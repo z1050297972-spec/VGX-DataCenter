@@ -21,6 +21,7 @@ from rdp.infra.diagnostics import (
     ExternalError,
 )
 from rdp.jobs.execution import ExecutionContext
+from rdp.jobs.policy import JOB_TEXT_MAX_CHARS
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.robot_connection import _preview_dataflow as dataflow
 from rdp.jobs.robot_connection import _preview_scripts as scripts
@@ -103,10 +104,10 @@ def _execute(
         raise
     _, _, ssh, _ = connected
     if action == "stop":
-        _progress(context, "网络：通过；登录：通过；停止：进行中", done=2, total=3)
+        report_preview_progress(context, "网络：通过；登录：通过；停止：进行中", done=2, total=3)
         result = _remote(context, ssh, scripts.stop(), STOP_TIMEOUT_S, "停止")
         state = "已停止" if result == "RDP_CONTROL stopped" else "本来就没在运行"
-        _progress(context, f"网络：通过；登录：通过；停止：{state}", done=3, total=3)
+        report_preview_progress(context, f"网络：通过；登录：通过；停止：{state}", done=3, total=3)
         return
     _start(context, dependencies, connected)
 
@@ -174,7 +175,7 @@ def _start(
         )
     has_wheel, has_site, has_package = (s == "1" for s in states[1:])
     prefix = "网络：通过；登录：通过；就绪：" + ("有警告" if warnings else "通过")
-    _progress(context, prefix + "；安装：进行中", done=3, total=6, warnings=warnings)
+    report_preview_progress(context, prefix + "；安装：进行中", done=3, total=6, warnings=warnings)
     wheel_data = None if has_wheel else wheel_bytes
     _remote(
         context,
@@ -186,7 +187,7 @@ def _start(
         "安装",
     )
     installed = "已是最新" if has_wheel and has_site and has_package else "已安装"
-    _progress(
+    report_preview_progress(
         context, prefix + f"；安装：{installed}；启动：进行中", done=4, total=6, warnings=warnings
     )
     result = _remote(
@@ -211,12 +212,16 @@ def _start(
     state = "已开启" if result == "RDP_CONTROL started" else "已在运行"
     host = f"[{address}]" if ":" in address else address
     prefix += f"；安装：{installed}；启动：{state}"
-    _progress(context, prefix + "；数据流：进行中", done=5, total=6, warnings=warnings)
+    report_preview_progress(
+        context, prefix + "；数据流：进行中", done=5, total=6, warnings=warnings
+    )
     # 必须在启动确认后检查；无数据只影响作业结果，不回滚已开启的服务。
     summary, diagnostics = dataflow.check(context, ssh, package_id, profile, config["routes"])
-    _finish_dataflow(
+    finish_dataflow(
         context,
-        prefix + f"；数据流：{summary}；ws://{host}:{PREVIEW_CHANNELS['port']}",
+        (prefix + f"；数据流：{summary}；ws://{host}:{PREVIEW_CHANNELS['port']}")[
+            :JOB_TEXT_MAX_CHARS
+        ],
         diagnostics,
         warnings,
     )
@@ -244,7 +249,7 @@ def _read_wheel(wheel: Path, robot_id: int) -> tuple[bytes, str]:
     return data, hashlib.sha256(data).hexdigest()
 
 
-def _finish_dataflow(
+def finish_dataflow(
     context: ExecutionContext, summary: str, diagnostics: tuple[Diagnostic, ...], warnings: int
 ) -> None:
     """先保存完整摘要和警告，再让执行器记录失败；不回收已启动的预览。"""
@@ -253,7 +258,7 @@ def _finish_dataflow(
         if diagnostic.level == DiagnosticLevel.WARNING:
             context.reporter.diagnostic(diagnostic)
             warnings += 1
-    _progress(context, summary, done=6, total=6, warnings=warnings)
+    report_preview_progress(context, summary, done=6, total=6, warnings=warnings)
     if errors:
         raise ExternalError(errors)
 
@@ -325,7 +330,7 @@ def _remote(
     raise ExternalError((_diagnostic(robot_id, stage, actual, next_step),))
 
 
-def _progress(
+def report_preview_progress(
     context: ExecutionContext, name: str, *, done: int, total: int, warnings: int = 0
 ) -> None:
     """延续连接层的累计计数；后续异常由执行器中止，不能伪装部分成功。"""
@@ -333,7 +338,7 @@ def _progress(
         JobProgress(
             stage_index=1,
             stage_count=1,
-            stage_name=name,
+            stage_name=name[:JOB_TEXT_MAX_CHARS],
             done=done,
             total=total,
             unit="项",

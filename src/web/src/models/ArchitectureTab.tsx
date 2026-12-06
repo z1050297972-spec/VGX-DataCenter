@@ -1,5 +1,5 @@
 // Tab 1 · 架构与规则：全局默认权重存储根配置、模型架构台账、补建目录与管理员 CRUD/停用恢复。
-import { useCallback, useState, type ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
@@ -21,17 +21,18 @@ import { useCurrentAccount } from "../accounts/runtime";
 import { LEROBOT_PROFILE_LABELS, type ModelArchitecture, type ModelSettings } from "../api/models";
 import { canWriteToStorageRoot, type StorageRoot } from "../api/storage";
 import { toFailureView } from "../api/problems";
-import { DiagnosticCard } from "../DiagnosticCard";
+import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { formatBytes } from "../datasets/formatBytes";
+import { InlineJobProgressBanner } from "../jobs/InlineJobProgressBanner";
 import { useStorageRoots } from "../storage/queries";
 import {
   useEnsureModelArchitectureDir,
   useModelArchitectures,
+  useModelJobFeedback,
   useModelSettings,
   useModelTemplates,
   useReactivateModelArchitecture,
   useRetireModelArchitecture,
-  useTrackedModelJob,
   useUpdateModelSettings,
 } from "./queries";
 import { ArchDirStatusTag, ArchStatusTag, isWritableWeightRoot } from "./badges";
@@ -183,53 +184,37 @@ function AdminWeightSettingsEditor({
   );
 }
 
-/** Tab 1：模型架构与准入规则管理页签。 */
-export function ArchitectureTab(): ReactElement {
-  const identity = useCurrentAccount();
-  const isAdmin = identity.data?.role === "administrator";
-  const queryClient = useQueryClient();
+function ArchitectureJobFeedback({
+  feedback,
+}: {
+  readonly feedback: ReturnType<typeof useModelJobFeedback>;
+}): ReactElement | null {
+  if (!feedback.bannerJob) return null;
+  return (
+    <>
+      <InlineJobProgressBanner
+        job={feedback.bannerJob}
+        labelPrefix="架构目录补建"
+        onClose={feedback.failedSettledJob ? feedback.clearJobFeedback : undefined}
+      />
+      {feedback.failedSettledJob && feedback.failedSettledJob.diagnostics.length > 0 && (
+        <JobDiagnosticCard job={feedback.failedSettledJob} />
+      )}
+    </>
+  );
+}
 
-  const [includeRetired, setIncludeRetired] = useState(false);
-  const [modalState, setModalState] = useState<FormModalState>(INITIAL_MODAL);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
-
-  const settingsQuery = useModelSettings();
-  const archQuery = useModelArchitectures(includeRetired);
-  const templatesQuery = useModelTemplates(isAdmin);
-  const rootsQuery = useStorageRoots();
-
-  const ensureDir = useEnsureModelArchitectureDir();
-  const retireMutation = useRetireModelArchitecture();
-  const reactivateMutation = useReactivateModelArchitecture();
-
-  const handleDirJobSettled = useCallback(() => {
-    setNotice("架构目录补建作业已结束，已刷新最新目录状态。");
-    void queryClient.invalidateQueries({ queryKey: ["models"] });
-  }, [queryClient]);
-
-  useTrackedModelJob(trackedJobId, handleDirJobSettled);
-
-  const storageRoots = rootsQuery.data?.items ?? [];
-  const rootByName = new Map(storageRoots.map((root) => [root.name, root]));
-
-  function canEnsureDir(arch: ModelArchitecture): boolean {
-    if (!arch.storage_root_name || !arch.base_rel_dir) return false;
-    if (isAdmin) return true;
-    const root = rootByName.get(arch.storage_root_name);
-    return root ? canWriteToStorageRoot(root) : false;
-  }
-
-  function openModal(mode: "create" | "edit", arch: ModelArchitecture | null): void {
-    setNotice(null);
-    setModalState((prev) => ({
-      open: true,
-      sessionId: prev.sessionId + 1,
-      mode,
-      arch,
-    }));
-  }
-
+function buildArchitectureColumns(params: {
+  readonly isAdmin: boolean;
+  readonly canEnsureDir: (arch: ModelArchitecture) => boolean;
+  readonly ensureDir: ReturnType<typeof useEnsureModelArchitectureDir>;
+  readonly retireMutation: ReturnType<typeof useRetireModelArchitecture>;
+  readonly reactivateMutation: ReturnType<typeof useReactivateModelArchitecture>;
+  readonly onEnsureDir: (arch: ModelArchitecture) => void;
+  readonly onEdit: (arch: ModelArchitecture) => void;
+  readonly onRetire: (arch: ModelArchitecture) => void;
+  readonly onReactivate: (arch: ModelArchitecture) => void;
+}): ColumnsType<ModelArchitecture> {
   const columns: ColumnsType<ModelArchitecture> = [
     {
       title: "架构名称与标识",
@@ -289,18 +274,12 @@ export function ArchitectureTab(): ReactElement {
       render: (_, arch) => (
         <Space size="small" wrap>
           <ArchDirStatusTag status={arch.dir_status} />
-          {canEnsureDir(arch) && (
+          {params.canEnsureDir(arch) && (
             <Button
               size="small"
-              loading={ensureDir.isPending && ensureDir.variables === arch.arch_id}
+              loading={params.ensureDir.isPending && params.ensureDir.variables === arch.arch_id}
               onClick={() => {
-                setNotice(null);
-                ensureDir.mutate(arch.arch_id, {
-                  onSuccess: (job) => {
-                    setTrackedJobId(job.job_id);
-                    setNotice(`已提交「${arch.name}」物理目录补建作业（#${job.job_id}）。`);
-                  },
-                });
+                params.onEnsureDir(arch);
               }}
             >
               补建目录
@@ -325,7 +304,7 @@ export function ArchitectureTab(): ReactElement {
     },
   ];
 
-  if (isAdmin) {
+  if (params.isAdmin) {
     columns.push({
       title: "操作",
       key: "actions",
@@ -335,7 +314,7 @@ export function ArchitectureTab(): ReactElement {
             aria-label="编辑"
             size="small"
             onClick={() => {
-              openModal("edit", arch);
+              params.onEdit(arch);
             }}
           >
             编辑
@@ -347,19 +326,17 @@ export function ArchitectureTab(): ReactElement {
               okText="确认停用"
               cancelText="取消"
               onConfirm={() => {
-                setNotice(null);
-                retireMutation.mutate(arch.arch_id, {
-                  onSuccess: () => {
-                    setNotice(`已停用架构「${arch.name}」（未删除任何磁盘文件）。`);
-                  },
-                });
+                params.onRetire(arch);
               }}
             >
               <Button
                 aria-label="停用"
                 size="small"
                 danger
-                loading={retireMutation.isPending && retireMutation.variables === arch.arch_id}
+                loading={
+                  params.retireMutation.isPending &&
+                  params.retireMutation.variables === arch.arch_id
+                }
               >
                 停用
               </Button>
@@ -369,15 +346,11 @@ export function ArchitectureTab(): ReactElement {
               aria-label="恢复"
               size="small"
               loading={
-                reactivateMutation.isPending && reactivateMutation.variables === arch.arch_id
+                params.reactivateMutation.isPending &&
+                params.reactivateMutation.variables === arch.arch_id
               }
               onClick={() => {
-                setNotice(null);
-                reactivateMutation.mutate(arch.arch_id, {
-                  onSuccess: () => {
-                    setNotice(`已恢复启用架构「${arch.name}」。`);
-                  },
-                });
+                params.onReactivate(arch);
               }}
             >
               恢复
@@ -387,6 +360,92 @@ export function ArchitectureTab(): ReactElement {
       ),
     });
   }
+  return columns;
+}
+
+/** Tab 1：模型架构与准入规则管理页签。 */
+export function ArchitectureTab(): ReactElement {
+  const identity = useCurrentAccount();
+  const isAdmin = identity.data?.role === "administrator";
+  const queryClient = useQueryClient();
+
+  const [includeRetired, setIncludeRetired] = useState(false);
+  const [modalState, setModalState] = useState<FormModalState>(INITIAL_MODAL);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const settingsQuery = useModelSettings();
+  const archQuery = useModelArchitectures(includeRetired);
+  const templatesQuery = useModelTemplates(isAdmin);
+  const rootsQuery = useStorageRoots();
+
+  const ensureDir = useEnsureModelArchitectureDir();
+  const retireMutation = useRetireModelArchitecture();
+  const reactivateMutation = useReactivateModelArchitecture();
+
+  const jobFeedback = useModelJobFeedback((_settled, succeeded) => {
+    void queryClient.invalidateQueries({ queryKey: ["models"] });
+    if (succeeded) {
+      setNotice("架构目录补建作业已完成，已刷新最新目录状态。");
+    } else {
+      setNotice(null);
+    }
+  });
+
+  const storageRoots = rootsQuery.data?.items ?? [];
+  const rootByName = new Map(storageRoots.map((root) => [root.name, root]));
+
+  function canEnsureDir(arch: ModelArchitecture): boolean {
+    if (!arch.storage_root_name || !arch.base_rel_dir) return false;
+    if (isAdmin) return true;
+    const root = rootByName.get(arch.storage_root_name);
+    return root ? canWriteToStorageRoot(root) : false;
+  }
+
+  function openModal(mode: "create" | "edit", arch: ModelArchitecture | null): void {
+    setNotice(null);
+    setModalState((prev) => ({
+      open: true,
+      sessionId: prev.sessionId + 1,
+      mode,
+      arch,
+    }));
+  }
+
+  const columns = buildArchitectureColumns({
+    isAdmin,
+    canEnsureDir,
+    ensureDir,
+    retireMutation,
+    reactivateMutation,
+    onEnsureDir: (arch) => {
+      setNotice(null);
+      ensureDir.mutate(arch.arch_id, {
+        onSuccess: (job) => {
+          jobFeedback.trackSubmittedJob(job);
+          setNotice(`已提交「${arch.name}」物理目录补建作业（#${job.job_id}）。`);
+        },
+      });
+    },
+    onEdit: (arch) => {
+      openModal("edit", arch);
+    },
+    onRetire: (arch) => {
+      setNotice(null);
+      retireMutation.mutate(arch.arch_id, {
+        onSuccess: () => {
+          setNotice(`已停用架构「${arch.name}」（未删除任何磁盘文件）。`);
+        },
+      });
+    },
+    onReactivate: (arch) => {
+      setNotice(null);
+      reactivateMutation.mutate(arch.arch_id, {
+        onSuccess: () => {
+          setNotice(`已恢复启用架构「${arch.name}」。`);
+        },
+      });
+    },
+  });
 
   const actionError = ensureDir.error ?? retireMutation.error ?? reactivateMutation.error;
 
@@ -400,6 +459,7 @@ export function ArchitectureTab(): ReactElement {
       />
 
       {notice && <Alert type="success" showIcon title={notice} />}
+      <ArchitectureJobFeedback feedback={jobFeedback} />
       {actionError && <DiagnosticCard failure={toFailureView(actionError)} />}
       {archQuery.error && <DiagnosticCard failure={toFailureView(archQuery.error)} />}
 

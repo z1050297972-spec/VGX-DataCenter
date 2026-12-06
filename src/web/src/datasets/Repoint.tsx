@@ -185,7 +185,10 @@ function useRepointPreview(
   return { submit, query, preview, matching };
 }
 
-function RepointResults(props: { flow: ReturnType<typeof useRepointPreview> }): ReactElement {
+function RepointResults(props: {
+  flow: ReturnType<typeof useRepointPreview>;
+  onClose: () => void;
+}): ReactElement {
   const { submit, query, preview, matching } = props.flow;
   return (
     <>
@@ -198,6 +201,7 @@ function RepointResults(props: { flow: ReturnType<typeof useRepointPreview> }): 
             key={preview.preview_job_id}
             preview={preview}
             blocked={submit.isPending}
+            onCompleted={props.onClose}
           />
         </>
       )}
@@ -285,7 +289,7 @@ function RepointForm({ detail, links, onClose }: FormProps): ReactElement {
           <AutoApplyStatus tracker={autoTracker} />
         </>
       ) : (
-        <RepointResults flow={flow} />
+        <RepointResults flow={flow} onClose={onClose} />
       )}
     </div>
   );

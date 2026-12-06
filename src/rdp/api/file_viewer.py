@@ -7,7 +7,9 @@
 import asyncio
 import os
 import re
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Lock
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
@@ -16,12 +18,21 @@ from fastapi.responses import Response, StreamingResponse
 from rdp.api._account_context import identity
 from rdp.api._asgi import ASGIMessage, Receive, Send
 from rdp.api.account_auth import AccountRequestContext, get_authenticated_context
-from rdp.infra.diagnostics import DefectError
+from rdp.infra.diagnostics import (
+    DefectError,
+    Diagnostic,
+    DiagnosticCategory,
+    DiagnosticLevel,
+    DiagnosticObject,
+    ExternalError,
+)
+from rdp.infra.storage import OfflineReason
 from rdp.jobs._file_parquet import ParquetPage
 from rdp.jobs._file_video import VideoInfo, VideoQuery, VideoStream
 from rdp.jobs.dataset_browser.schemas import DatasetId
 from rdp.jobs.file_viewer import (
     FILE_CHUNK_BYTES,
+    AccessSlot,
     FilePage,
     FileQuery,
     FileViewerService,
@@ -32,6 +43,11 @@ from rdp.jobs.service import JobRequest
 router = APIRouter(prefix="/api/datasets", tags=["files"])
 # 50ms轮询首块前的断开事件；不等待转码总时限才清理。
 _VIDEO_DISCONNECT_INTERVAL_S = 0.05
+# 独立有界流式 pread 线程池（8 线程），将慢速或挂死的 NFS <video> 读取与 Starlette 40 路 AnyIO 工作线程彻底隔离。
+_STREAM_PREAD_WORKERS = 8
+_STREAM_EXECUTOR = ThreadPoolExecutor(
+    max_workers=_STREAM_PREAD_WORKERS, thread_name_prefix="file-viewer-pread"
+)
 _Account = Annotated[AccountRequestContext, Depends(get_authenticated_context)]
 
 
@@ -94,7 +110,7 @@ def list_dataset_files(
         416: {"description": "范围不可满足；Content-Range为bytes */total"},
     },
 )
-def read_dataset_file(
+async def read_dataset_file(
     request: Request, account: _Account, dataset_id: DatasetId, query: Annotated[FileQuery, Query()]
 ) -> Response:
     """返回登记链接目标内普通文件的原字节。
@@ -116,7 +132,7 @@ def read_dataset_file(
         DefectError: 服务未正确装配，500。
 
     Side Effects:
-        只读文件，每块逐段安全打开并核对同一文件身份，不写存储。
+        只读文件，独立 8 线程流式池按块读取并在结束时关闭描述符及释放并发槽，不写存储。
 
     Time Semantics:
         预检和每个1MiB块各受M0预算控制；首块失败仍返回502五段诊断。
@@ -124,7 +140,8 @@ def read_dataset_file(
     """
     service = _service(request)
     actor = JobRequest(identity(account), account.now, account.audit)
-    info, descriptor = service.open_file(actor, dataset_id, query)
+    info, descriptor, slot = await asyncio.to_thread(service.open_file, actor, dataset_id, query)
+    handle = _StreamHandle(descriptor, slot)
     span = _range(request.headers.get("range"), info.size_bytes)
     headers = {
         "Cache-Control": "no-store",
@@ -133,7 +150,7 @@ def read_dataset_file(
         "Content-Security-Policy": "sandbox; default-src 'none'",
     }
     if span is None:
-        os.close(descriptor)
+        handle.close()
         return Response(
             status_code=416, headers=headers | {"Content-Range": f"bytes */{info.size_bytes}"}
         )
@@ -145,11 +162,34 @@ def read_dataset_file(
         headers["Content-Range"] = f"bytes {start}-{end}/{info.size_bytes}"
     if info.media_type == "application/octet-stream":
         headers["Content-Disposition"] = "attachment"
+    status_code = 206 if partial else 200
+    if length == 0:
+        handle.close()
+        return Response(b"", status_code=status_code, media_type=info.media_type, headers=headers)
+    timeout_s = float(service.options.access_timeout_s)
+    try:
+        first_chunk = await handle.pread_chunk(start, min(FILE_CHUNK_BYTES, length), timeout_s)
+    except TimeoutError as error:
+        handle.close()
+        raise _stream_storage_error(
+            dataset_id, query, f"存储根离线：{OfflineReason.TIMEOUT}"
+        ) from error
+    except OSError as error:
+        handle.close()
+        raise _stream_storage_error(
+            dataset_id, query, f"存储访问I/O失败：{type(error).__name__} errno={error.errno}"
+        ) from error
+    except BaseException:
+        handle.close()
+        raise
+    background = BackgroundTasks()
+    background.add_task(handle.close)
     return StreamingResponse(
-        _stream_fd(descriptor, start, end),
-        status_code=206 if partial else 200,
+        _stream_fd(handle, first_chunk, start + len(first_chunk), end, timeout_s),
+        status_code=status_code,
         media_type=info.media_type,
         headers=headers,
+        background=background,
     )
 
 
@@ -171,18 +211,106 @@ def _range(value: str | None, size: int) -> tuple[int, int] | None:
     return (start, end) if start <= end and start < size else None
 
 
-def _stream_fd(descriptor: int, start: int, end: int) -> Iterator[bytes]:
-    """复用单次打开的只读描述符按块流式输出，结束或中断时关闭描述符。"""
+class _StreamHandle:
+    """绑定只读文件描述符与 AccessSlot，确保内核 pread 未返回前不抢先关闭 fd，结束后恰好释放一次。"""
+
+    def __init__(self, descriptor: int, slot: AccessSlot) -> None:
+        self._descriptor = descriptor
+        self._slot = slot
+        self._lock = Lock()
+        self._closed = False
+        self._in_flight: Future[bytes] | None = None
+
+    def _finalize(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            fd = self._descriptor
+            self._descriptor = -1
+        try:
+            if fd >= 0:
+                os.close(fd)
+        finally:
+            self._slot.release()
+
+    def close(self) -> None:
+        """若无在途内核 pread 则立即关闭 fd 并释放槽位；若超时仍有在途 pread 则挂接完成回调安全回收。"""
+        with self._lock:
+            if self._closed:
+                return
+            in_flight = self._in_flight
+        if in_flight is not None and not in_flight.done():
+            if in_flight.cancel():
+                self._finalize()
+            else:
+                in_flight.add_done_callback(lambda _fut: self._finalize())
+            return
+        self._finalize()
+
+    async def pread_chunk(self, offset: int, count: int, timeout_s: float) -> bytes:
+        """在专用 8 线程池执行单次 os.pread，按 access_timeout_s 限时等待且不占用 AnyIO 工作线程。"""
+        with self._lock:
+            if self._closed:
+                return b""
+            fd = self._descriptor
+            raw_future = _STREAM_EXECUTOR.submit(lambda: os.pread(fd, count, offset))
+            self._in_flight = raw_future
+        wrapped = asyncio.wrap_future(raw_future)
+        try:
+            chunk = await asyncio.wait_for(asyncio.shield(wrapped), timeout=timeout_s)
+        except BaseException:
+            if not raw_future.cancel():
+                wrapped.add_done_callback(_consume_video_result)
+            raise
+        with self._lock:
+            if self._in_flight is raw_future:
+                self._in_flight = None
+        return chunk
+
+
+def _stream_storage_error(dataset_id: str, query: FileQuery, message: str) -> ExternalError:
+    """为首块流式读取超时或 I/O 失败构造带数据集与相对路径身份的 502 五段诊断。"""
+    return ExternalError(
+        (
+            Diagnostic(
+                level=DiagnosticLevel.ERROR,
+                category=DiagnosticCategory.EXTERNAL,
+                stage="原文件只读查看",
+                source="平台",
+                objects=(
+                    DiagnosticObject(key="dataset_id", value=dataset_id),
+                    DiagnosticObject(key="link_name", value=query.link_name),
+                    DiagnosticObject(key="relative_path", value=query.path or "/"),
+                ),
+                rule="FILE_VIEWER_STORAGE",
+                actual=message,
+                expected="已登记链接内的只读路径且存储根在线",
+                consequence="本次读取停止，不修改任何文件",
+                next_step="检查存储挂载和读取权限后重试",
+            ),
+        )
+    )
+
+
+async def _stream_fd(
+    handle: _StreamHandle, first_chunk: bytes, next_offset: int, end: int, timeout_s: float
+) -> AsyncIterator[bytes]:
+    """经专用有界线程池异步流式输出剩余字节，结束、超时或客户端断开时归还描述符与并发槽。"""
     try:
-        offset = start
+        if first_chunk:
+            yield first_chunk
+        offset = next_offset
         while offset <= end:
-            chunk = os.pread(descriptor, min(FILE_CHUNK_BYTES, end - offset + 1), offset)
+            chunk = await handle.pread_chunk(
+                offset, min(FILE_CHUNK_BYTES, end - offset + 1), timeout_s
+            )
             if not chunk:
                 break
             yield chunk
             offset += len(chunk)
     finally:
-        os.close(descriptor)
+        handle.close()
 
 
 @router.get(
@@ -375,7 +503,7 @@ class _VideoResponse(StreamingResponse):
             self._video_stream.close()
 
 
-def _consume_video_result[T](task: asyncio.Task[T]) -> None:
-    """断开后读取线程仍会短暂运行，取出迟到异常以免成为无人处理的Task失败。"""
+def _consume_video_result[T](task: asyncio.Future[T]) -> None:
+    """断开或超时后读取线程仍会短暂运行，取出迟到异常以免成为无人处理的Future失败。"""
     if not task.cancelled():
         _ = task.exception()

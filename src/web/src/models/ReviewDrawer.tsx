@@ -1,5 +1,6 @@
 // 数据集模型准入审核抽屉（左栏：逐子集 L1/L2 诊断与离线跳过提示；右栏：L3 证据卡片 + 人工清单 + 放行结论保存）。
 import { useState, type ReactElement } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   Alert,
@@ -11,6 +12,7 @@ import {
   Empty,
   Flex,
   Input,
+  Pagination,
   Select,
   Space,
   Spin,
@@ -19,6 +21,7 @@ import {
   Typography,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
+import type { Job } from "../api/jobs";
 import {
   MANUAL_CHECK_STATUS_LABELS,
   PIPELINE_DECISION_LABELS,
@@ -30,7 +33,8 @@ import {
   type PipelineDecision,
 } from "../api/models";
 import { toFailureView } from "../api/problems";
-import { DiagnosticCard } from "../DiagnosticCard";
+import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
+import { InlineJobProgressBanner } from "../jobs/InlineJobProgressBanner";
 import { formatDateTime } from "../time";
 import {
   parseAutoReport,
@@ -45,9 +49,9 @@ import {
 import {
   useDatasetArchCheck,
   useModelArchitecture,
+  useModelJobFeedback,
   useSaveDatasetArchReview,
   useSubmitDatasetArchChecks,
-  useTrackedModelJob,
 } from "./queries";
 import { AutoVerdictTag, FreshnessTag, PipelineDecisionTag } from "./badges";
 
@@ -79,6 +83,8 @@ export interface ReviewDrawerProps {
 }
 
 /** 准入审核抽屉，供「数据准入矩阵」与「数据集详情页」共同复用。 */
+const SUBSET_PAGE_SIZE = 50;
+
 export function ReviewDrawer({
   open,
   archId,
@@ -88,15 +94,19 @@ export function ReviewDrawer({
   onOpenFileViewer,
   onClose,
 }: ReviewDrawerProps): ReactElement {
+  const queryClient = useQueryClient();
   const checkQuery = useDatasetArchCheck(archId, datasetId, open);
   const archQuery = useModelArchitecture(archId, open && !checkSpec);
   const effectiveSpec = checkSpec ?? archQuery.data?.check_spec;
-  const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
   const [autoRefreshNotice, setAutoRefreshNotice] = useState<string | null>(null);
-  const trackedJob = useTrackedModelJob(trackedJobId, () => {
-    setTrackedJobId(null);
-    setAutoRefreshNotice("准入检测作业已完成，已自动刷新最新检测报告。");
+  const jobFeedback = useModelJobFeedback((_settled, succeeded) => {
+    void queryClient.invalidateQueries({ queryKey: ["models"] });
     void checkQuery.refetch();
+    if (succeeded) {
+      setAutoRefreshNotice("准入检测作业已完成，已自动刷新最新检测报告。");
+    } else {
+      setAutoRefreshNotice(null);
+    }
   });
 
   const title = checkQuery.data
@@ -110,7 +120,7 @@ export function ReviewDrawer({
       size={1120}
       destroyOnHidden
       onClose={() => {
-        setTrackedJobId(null);
+        jobFeedback.clearJobFeedback();
         setAutoRefreshNotice(null);
         onClose();
       }}
@@ -121,12 +131,15 @@ export function ReviewDrawer({
         </Flex>
       )}
       {checkQuery.error && <DiagnosticCard failure={toFailureView(checkQuery.error)} />}
-      {trackedJobId && (
-        <Alert
-          type="info"
-          showIcon
-          title={`准入检测作业运行中（#${trackedJobId}，状态：${trackedJob.data?.state ?? "排队中"}），完成后将自动刷新报告…`}
+      {jobFeedback.bannerJob && (
+        <InlineJobProgressBanner
+          job={jobFeedback.bannerJob}
+          labelPrefix="准入检测"
+          onClose={jobFeedback.failedSettledJob ? jobFeedback.clearJobFeedback : undefined}
         />
+      )}
+      {jobFeedback.failedSettledJob && jobFeedback.failedSettledJob.diagnostics.length > 0 && (
+        <JobDiagnosticCard job={jobFeedback.failedSettledJob} />
       )}
       {autoRefreshNotice && <Alert type="success" showIcon title={autoRefreshNotice} />}
       {checkQuery.data && (
@@ -140,9 +153,9 @@ export function ReviewDrawer({
             setAutoRefreshNotice(null);
             void checkQuery.refetch();
           }}
-          onJobSubmitted={(jobId) => {
+          onJobSubmitted={(job) => {
             setAutoRefreshNotice(null);
-            setTrackedJobId(jobId);
+            jobFeedback.trackSubmittedJob(job);
           }}
           onOpenFileViewer={onOpenFileViewer}
           onClose={onClose}
@@ -158,7 +171,7 @@ interface ReviewDrawerContentProps {
   readonly entryPath?: string;
   readonly refreshing: boolean;
   readonly onRefreshReport: () => void;
-  readonly onJobSubmitted: (jobId: string) => void;
+  readonly onJobSubmitted: (job: Job) => void;
   readonly onOpenFileViewer?: () => void;
   readonly onClose: () => void;
 }
@@ -274,10 +287,7 @@ function ReviewDrawerContent({
       },
       {
         onSuccess: (job) => {
-          onJobSubmitted(job.job_id);
-          setNotice(
-            `已提交${deep ? "深度全检" : "快速抽样检查"}作业（#${job.job_id}），正在自动等待并刷新最新结果…`,
-          );
+          onJobSubmitted(job);
         },
       },
     );
@@ -594,26 +604,56 @@ function SubsetDiagnosticsPanel({
   readonly reportError: string | null;
   readonly onClose: () => void;
 }): ReactElement {
+  const [page, setPage] = useState(1);
   if (reportError) {
     return <Alert type="error" showIcon title="自动检测异常" description={reportError} />;
   }
   if (subsets.length === 0) {
     return <Empty description="暂无子集自动检测结果，请先点击“快速抽样检查”或“深度全检”。" />;
   }
-  const items = subsets.map((subset, idx) => ({
-    key: String(idx),
-    label: (
-      <Flex justify="space-between" align="center" gap="small" wrap>
-        <span className="models-mono">{subset.subsetPath || `子集 ${String(idx + 1)}`}</span>
-        <Space size="small" wrap>
-          {subset.storageRootName && <Tag>{subset.storageRootName}</Tag>}
-          <SubsetVerdictBadge verdict={subset.verdict} />
-        </Space>
-      </Flex>
-    ),
-    children: <SubsetDetailBody subset={subset} onClose={onClose} />,
-  }));
-  return <Collapse defaultActiveKey={["0"]} items={items} />;
+  const totalPages = Math.max(1, Math.ceil(subsets.length / SUBSET_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * SUBSET_PAGE_SIZE;
+  const visibleSubsets =
+    subsets.length > SUBSET_PAGE_SIZE
+      ? subsets.slice(startIdx, startIdx + SUBSET_PAGE_SIZE)
+      : subsets;
+  const items = visibleSubsets.map((subset, offset) => {
+    const idx = startIdx + offset;
+    return {
+      key: String(idx),
+      label: (
+        <Flex justify="space-between" align="center" gap="small" wrap>
+          <span className="models-mono">{subset.subsetPath || `子集 ${String(idx + 1)}`}</span>
+          <Space size="small" wrap>
+            {subset.storageRootName && <Tag>{subset.storageRootName}</Tag>}
+            <SubsetVerdictBadge verdict={subset.verdict} />
+          </Space>
+        </Flex>
+      ),
+      children: <SubsetDetailBody subset={subset} onClose={onClose} />,
+    };
+  });
+  return (
+    <div className="models-stack">
+      <Collapse key={String(safePage)} defaultActiveKey={[String(startIdx)]} items={items} />
+      {subsets.length > SUBSET_PAGE_SIZE && (
+        <Flex justify="end">
+          <Pagination
+            size="small"
+            current={safePage}
+            defaultPageSize={SUBSET_PAGE_SIZE}
+            pageSize={SUBSET_PAGE_SIZE}
+            total={subsets.length}
+            showSizeChanger={false}
+            onChange={(nextPage) => {
+              setPage(nextPage);
+            }}
+          />
+        </Flex>
+      )}
+    </div>
+  );
 }
 
 function SubsetVerdictBadge({

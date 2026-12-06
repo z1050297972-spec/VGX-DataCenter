@@ -46,7 +46,12 @@ const JOB_SEARCH_DEBOUNCE_MS = 300;
 /** 日志容器滚动条距离底部不超过该像素阈值时视为贴底，新日志到达自动滚到底部。 */
 const LOG_STICK_BOTTOM_THRESHOLD_PX = 24;
 const COPY_FEEDBACK_DURATION_MS = 2000;
-const DATASET_APPLY_TYPES = new Set(["download_ingest_apply", "tool_ingest", "nav_write_apply"]);
+const DATASET_APPLY_TYPES = new Set([
+  "download_ingest_apply",
+  "tool_ingest",
+  "nav_write_apply",
+  "storage_sync_apply",
+]);
 const SYSTEM_SUBJOB_TYPES = new Set([
   "dataset_sizing",
   "nav_size_sync",
@@ -236,6 +241,7 @@ export function JobDetailPage(): ReactElement {
   if (query.isError) return <DiagnosticCard failure={toFailureView(query.error)} />;
   if (!query.data) return <Typography.Text>正在读取作业…</Typography.Text>;
   const job = query.data;
+  const parentRunJobId = extractParentRunJobId(job);
   // 存在错误或警告诊断时将诊断卡上移至概要正下方，避免排障时先滚过长日志才能看到根因。
   const hasDiagnostics = job.diagnostics.length > 0;
   return (
@@ -264,10 +270,19 @@ export function JobDetailPage(): ReactElement {
           </Row>
           <JobProgressView job={job} timing={timing} />
         </div>
-        {job.resubmitted_from && (
-          <Link to="/jobs/$jobId" params={{ jobId: job.resubmitted_from }}>
-            重新提交自 #{job.resubmitted_from}
-          </Link>
+        {(job.resubmitted_from || parentRunJobId) && (
+          <Space size="middle" wrap>
+            {job.resubmitted_from && (
+              <Link to="/jobs/$jobId" params={{ jobId: job.resubmitted_from }}>
+                重新提交自 #{job.resubmitted_from}
+              </Link>
+            )}
+            {parentRunJobId && (
+              <Link to="/jobs/$jobId" params={{ jobId: parentRunJobId }}>
+                父运行作业 #{parentRunJobId}
+              </Link>
+            )}
+          </Space>
         )}
         <JobActions key={job.job_id} job={job} />
       </Card>
@@ -676,15 +691,26 @@ function canJumpToDataset(job: Job): boolean {
   );
 }
 
+function extractParentRunJobId(job: Job): string | null {
+  if (job.type_name !== "tool_ingest" && job.type_name !== "tool_cleanup") return null;
+  const raw = job.parameters.run_job_id;
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1) return String(raw);
+  if (typeof raw === "string" && /^[1-9][0-9]*$/.test(raw.trim())) return raw.trim();
+  return null;
+}
+
 function extractDatasetQuery(job: Job): string | undefined {
   for (const key of ["dataset_name", "dataset_id", "entry_path"] as const) {
     const raw = job.parameters[key];
     if (typeof raw === "string" && raw.trim()) return raw.trim();
   }
-  const artifact = (job.summary?.artifacts ?? job.artifacts).find(
-    (item) => Boolean(item.trim()) && !item.startsWith("/"),
-  );
-  return artifact?.trim() || undefined;
+  const nonPathArtifacts = (job.summary?.artifacts ?? job.artifacts)
+    .map((item) => item.trim())
+    .filter((item) => Boolean(item) && !item.startsWith("/"));
+  if (job.type_name === "storage_sync_apply" && nonPathArtifacts.length !== 1) {
+    return undefined;
+  }
+  return nonPathArtifacts[0] || undefined;
 }
 
 function jobStatusTagColor(job: Job): "processing" | "success" | "warning" | "error" | "default" {
@@ -800,12 +826,27 @@ function summarizeJobTarget(job: Job): string {
   return "—";
 }
 
+function formatProgressUnitCount(done: number, total: number | null, unit: string): string {
+  if (unit === "字节") {
+    const doneBytes = formatBytes(done);
+    return total === null ? `已处理 ${doneBytes}` : `${doneBytes}/${formatBytes(total)}`;
+  }
+  const suffix = unit ? ` ${unit}` : "";
+  return total === null
+    ? `已处理 ${String(done)}${suffix}`
+    : `${String(done)}/${String(total)}${suffix}`;
+}
+
 function formatJobProgressSummary(job: Job): string {
   if (isJobTerminal(job) || !job.progress) return "—";
-  const { stage_name, done, total } = job.progress;
-  if (total === null) return stage_name || "—";
+  const { stage_name, done, total, unit } = job.progress;
+  const countText = formatProgressUnitCount(done, total, unit);
+  if (total === null) {
+    return stage_name ? `${stage_name} · ${countText}` : countText;
+  }
   const percent = total === 0 ? 0 : Math.round((100 * done) / total);
-  return stage_name ? `${stage_name} · ${String(percent)}%` : `${String(percent)}%`;
+  const summary = `${countText}（${String(percent)}%）`;
+  return stage_name ? `${stage_name} · ${summary}` : summary;
 }
 
 function formatElapsedDuration(seconds: number | null | undefined): string {

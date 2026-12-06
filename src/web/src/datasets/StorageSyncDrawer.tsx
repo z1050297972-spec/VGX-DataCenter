@@ -18,6 +18,7 @@ import {
   type SyncDataOrigin,
 } from "../api/storageSync";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
+import { InlineJobProgressBanner } from "../jobs/InlineJobProgressBanner";
 import { isJobTerminal, jobStatusLabel } from "../jobs/progress";
 import { useAddStorageScanIgnore, useStorageRoots } from "../storage/queries";
 import { formatDateTime } from "../time";
@@ -30,10 +31,16 @@ import {
   useUnignoreScanPath,
 } from "./storageSyncQueries";
 import {
+  applyIgnoreRuleToDraft,
   buildStorageSyncApplyPayload,
+  clearAppliedScanJobId,
   computeSelectionCounts,
+  computeStaleReportMinutes,
   createInitialSyncDraft,
   findSelectedNameError,
+  isSyncApplyOutcomeApplied,
+  readAppliedScanJobIds,
+  recordAppliedScanJobId,
   type SyncReviewDraft,
 } from "./storageSyncState";
 import {
@@ -47,6 +54,7 @@ import {
 } from "./_storageSyncPanels";
 
 const DATA_ORIGIN_OPTIONS = DATA_ORIGINS.map((origin) => ({ value: origin, label: origin }));
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
 
 /** 存储根一键扫描宽审阅抽屉属性。 */
 export interface StorageSyncDrawerProps {
@@ -184,7 +192,15 @@ function ScanControlToolbar(props: {
       </Flex>
       {props.scanJob && (
         <div className="storage-sync-status-row" role="status">
-          <Tag color={isJobTerminal(props.scanJob) ? "default" : "processing"}>
+          <Tag
+            color={
+              isJobTerminal(props.scanJob)
+                ? "default"
+                : props.scanJob.state === "queued"
+                  ? "gold"
+                  : "processing"
+            }
+          >
             {renderProgressSummary(props.scanJob)}
           </Tag>
           <Link to="/jobs/$jobId" params={{ jobId: props.scanJob.job_id }}>
@@ -194,6 +210,58 @@ function ScanControlToolbar(props: {
         </div>
       )}
     </section>
+  );
+}
+
+function renderTerminalScanMissingReportAlert(
+  scanJob: Job,
+  reportError: string | null | undefined,
+): ReactElement {
+  if (scanJob.state === "cancelled") {
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        title={`存储根扫描作业 #${scanJob.job_id} 已取消`}
+        description="本次扫描在完成前已取消，未生成同步预览报告；如需继续同步请点击上方「开始扫描存储根」。"
+      />
+    );
+  }
+  if (scanJob.state === "interrupted") {
+    return (
+      <Alert
+        type="error"
+        showIcon
+        title={`存储根扫描作业 #${scanJob.job_id} 已中断`}
+        description="扫描执行过程中断（如服务重启或后台进程退出），未生成预览报告；请重新发起扫描。"
+      />
+    );
+  }
+  if (scanJob.summary?.outcome === "failed") {
+    return (
+      <Alert
+        type="error"
+        showIcon
+        title={`存储根扫描作业 #${scanJob.job_id} 执行失败`}
+        description={
+          reportError != null && reportError.length > 0
+            ? reportError
+            : "扫描未能生成同步预览报告，请查看诊断或作业详情排障后重新扫描。"
+        }
+      />
+    );
+  }
+  return (
+    <Alert
+      type="warning"
+      showIcon
+      title="扫描预览报告暂不可用"
+      description={
+        reportError != null && reportError.length > 0
+          ? reportError
+          : `扫描作业 #${scanJob.job_id} 未产出可用预览报告，请点击上方「开始扫描存储根」重新生成。`
+      }
+    />
   );
 }
 
@@ -224,23 +292,14 @@ function ScanStatusAlerts(props: {
     );
   }
   if (!isJobTerminal(scanJob)) {
-    return (
-      <Alert
-        type="info"
-        showIcon
-        title={`存储根扫描作业 #${scanJob.job_id} 正在执行`}
-        description={renderProgressSummary(scanJob)}
-      />
-    );
+    return <InlineJobProgressBanner job={scanJob} labelPrefix="存储根扫描作业" />;
   }
   if (report) return null;
   return (
-    <>
-      {reportError != null && reportError.length > 0 && (
-        <Alert type="warning" showIcon title="扫描预览报告暂不可用" description={reportError} />
-      )}
+    <Flex vertical gap="small">
+      {renderTerminalScanMissingReportAlert(scanJob, reportError)}
       {scanJob.diagnostics.length > 0 && <JobDiagnosticCard job={scanJob} />}
-    </>
+    </Flex>
   );
 }
 
@@ -272,13 +331,55 @@ function collectManageableRoots(
   return Array.from(new Set(names));
 }
 
+function resolveCurrentSyncDraft(
+  report: StorageSyncPreviewReport | null,
+  reportKey: string | null,
+  draftState: { readonly key: string; readonly draft: SyncReviewDraft } | null,
+): SyncReviewDraft | null {
+  if (!report || !reportKey) return null;
+  return draftState?.key === reportKey ? draftState.draft : createInitialSyncDraft(report);
+}
+
+function checkIsReportApplied(
+  report: StorageSyncPreviewReport | null,
+  appliedScanIds: ReadonlySet<string>,
+  applyCompletedSuccessfully: boolean,
+  submittedApplyScanId: string | null,
+): boolean {
+  if (!report) return false;
+  const scanIdText = String(report.scan_job_id);
+  return (
+    appliedScanIds.has(scanIdText) ||
+    (applyCompletedSuccessfully && submittedApplyScanId === scanIdText)
+  );
+}
+
+function resolveScanResult(scanResult: ReturnType<typeof useLatestStorageSyncScan>["data"]): {
+  readonly report: StorageSyncPreviewReport | null;
+  readonly reportKey: string | null;
+} {
+  const report = scanResult?.report_available ? (scanResult.report ?? null) : null;
+  const reportKey = report ? `${String(report.scan_job_id)}:${report.created_at}` : null;
+  return { report, reportKey };
+}
+
 function StorageSyncDrawerContent(props: { readonly onClose: () => void }): ReactElement {
+  const [mountedAtMs] = useState(() => Date.now());
   const [selectedRootNames, setSelectedRootNames] = useState<string[]>([]);
   const [activeScanJobId, setActiveScanJobId] = useState<string | null>(null);
   const [submittedScanJob, setSubmittedScanJob] = useState<Job | null>(null);
   const [activeApplyJobId, setActiveApplyJobId] = useState<string | null>(null);
   const [submittedApplyJob, setSubmittedApplyJob] = useState<Job | null>(null);
+  const [submittedApplyScanId, setSubmittedApplyScanId] = useState<string | null>(null);
+  const [appliedScanIds, setAppliedScanIds] = useState<ReadonlySet<string>>(() =>
+    readAppliedScanJobIds(),
+  );
   const [manageIgnoresOpen, setManageIgnoresOpen] = useState(false);
+  const [draftState, setDraftState] = useState<{
+    readonly key: string;
+    readonly draft: SyncReviewDraft;
+  } | null>(null);
+  const [ruleAddedNotice, setRuleAddedNotice] = useState<string | null>(null);
 
   const rootsQuery = useStorageRoots(true);
   const latestQuery = useLatestStorageSyncScan(activeScanJobId === null);
@@ -288,24 +389,48 @@ function StorageSyncDrawerContent(props: { readonly onClose: () => void }): Reac
   const applyJobQuery = useStorageSyncApplyJob(activeApplyJobId, activeApplyJobId !== null);
 
   const scanQuery = activeScanJobId !== null ? activeScanQuery : latestQuery;
-  const scanResult = scanQuery.data;
-  const scanJob = scanResult?.job ?? submittedScanJob;
-  const report = scanResult?.report_available ? (scanResult.report ?? null) : null;
+  const scanJob = scanQuery.data?.job ?? submittedScanJob;
+  const { report, reportKey } = resolveScanResult(scanQuery.data);
   const isScanning = startScan.isPending || isJobActive(scanJob);
   const applyJob = applyJobQuery.data ?? submittedApplyJob;
   const isApplying = applySync.isPending || isJobActive(applyJob);
+
+  const currentDraft = resolveCurrentSyncDraft(report, reportKey, draftState);
+  const applyCompletedSuccessfully = isSyncApplyOutcomeApplied(applyJob);
+  const isReportApplied = checkIsReportApplied(
+    report,
+    appliedScanIds,
+    applyCompletedSuccessfully,
+    submittedApplyScanId,
+  );
+
+  useEffect(() => {
+    if (!applyCompletedSuccessfully || !submittedApplyScanId) return;
+    recordAppliedScanJobId(submittedApplyScanId);
+  }, [applyCompletedSuccessfully, submittedApplyScanId]);
 
   const rootItems = rootsQuery.data?.items ?? [];
   const rootOptions = buildRootOptions(rootItems);
   const manageableRoots = collectManageableRoots(rootItems, report);
 
+  function updateCurrentDraft(updater: (prev: SyncReviewDraft) => SyncReviewDraft): void {
+    if (!report || !reportKey) return;
+    setDraftState((prev) => {
+      const base = prev?.key === reportKey ? prev.draft : createInitialSyncDraft(report);
+      return { key: reportKey, draft: updater(base) };
+    });
+  }
+
   function handleStartScan(): void {
     applySync.reset();
     setActiveApplyJobId(null);
     setSubmittedApplyJob(null);
+    setSubmittedApplyScanId(null);
+    setRuleAddedNotice(null);
     const payload = selectedRootNames.length > 0 ? { root_names: selectedRootNames } : {};
     startScan.mutate(payload, {
       onSuccess: (job) => {
+        setAppliedScanIds(clearAppliedScanJobId(job.job_id));
         setSubmittedScanJob(job);
         setActiveScanJobId(job.job_id);
       },
@@ -313,12 +438,32 @@ function StorageSyncDrawerContent(props: { readonly onClose: () => void }): Reac
   }
 
   function handleSubmitApply(payload: StorageSyncApplyInput): void {
+    setSubmittedApplyScanId(payload.scan_job_id);
     applySync.mutate(payload, {
       onSuccess: (job) => {
         setSubmittedApplyJob(job);
         setActiveApplyJobId(job.job_id);
+        if (isSyncApplyOutcomeApplied(job)) {
+          setAppliedScanIds(recordAppliedScanJobId(payload.scan_job_id));
+        }
       },
     });
+  }
+
+  function handleRuleAdded(rootName: string, relPath: string): void {
+    if (!report) return;
+    const { matchedCount } = applyIgnoreRuleToDraft(
+      report,
+      currentDraft ?? createInitialSyncDraft(report),
+      rootName,
+      relPath,
+    );
+    updateCurrentDraft((prev) => applyIgnoreRuleToDraft(report, prev, rootName, relPath).nextDraft);
+    if (matchedCount > 0) {
+      setRuleAddedNotice(
+        `已新增忽略规则 ${rootName}/${relPath}，并自动取消勾选 ${String(matchedCount)} 条匹配的新增候选项。`,
+      );
+    }
   }
 
   return (
@@ -341,9 +486,23 @@ function StorageSyncDrawerContent(props: { readonly onClose: () => void }): Reac
       {manageIgnoresOpen && (
         <StorageSyncIgnoreManager
           rootNames={manageableRoots}
+          onRuleAdded={handleRuleAdded}
           onClose={() => {
             setManageIgnoresOpen(false);
           }}
+        />
+      )}
+
+      {ruleAddedNotice && (
+        <Alert
+          type="success"
+          showIcon
+          closable={{
+            onClose: () => {
+              setRuleAddedNotice(null);
+            },
+          }}
+          title={ruleAddedNotice}
         />
       )}
 
@@ -355,14 +514,18 @@ function StorageSyncDrawerContent(props: { readonly onClose: () => void }): Reac
         scanError={scanQuery.error}
         scanJob={scanJob}
         report={report}
-        reportError={scanResult?.report_error}
+        reportError={scanQuery.data?.report_error}
       />
 
-      {report && (
+      {report && reportKey && currentDraft && (
         <StorageSyncReviewEditor
-          key={`${String(report.scan_job_id)}:${report.created_at}`}
+          key={reportKey}
           scanJobId={scanJob?.job_id ?? String(report.scan_job_id)}
           report={report}
+          draft={currentDraft}
+          onUpdateDraft={updateCurrentDraft}
+          mountedAtMs={mountedAtMs}
+          isReportApplied={isReportApplied}
           isScanning={isScanning}
           isApplying={isApplying}
           applyJob={applyJob}
@@ -378,6 +541,10 @@ function StorageSyncDrawerContent(props: { readonly onClose: () => void }): Reac
 interface ReviewEditorProps {
   readonly scanJobId: string;
   readonly report: StorageSyncPreviewReport;
+  readonly draft: SyncReviewDraft;
+  readonly onUpdateDraft: (updater: (prev: SyncReviewDraft) => SyncReviewDraft) => void;
+  readonly mountedAtMs: number;
+  readonly isReportApplied: boolean;
   readonly isScanning: boolean;
   readonly isApplying: boolean;
   readonly applyJob: Job | null;
@@ -396,9 +563,45 @@ function defaultOpenPanelKeys(report: StorageSyncPreviewReport): string[] {
   return keys;
 }
 
+function SyncReportTopBanners(props: {
+  readonly report: StorageSyncPreviewReport;
+  readonly isReportApplied: boolean;
+  readonly staleMinutes: number | null;
+}): ReactElement {
+  const { report, isReportApplied, staleMinutes } = props;
+  return (
+    <>
+      {isReportApplied && (
+        <Alert
+          type="success"
+          showIcon
+          title={`本次扫描报告（#${String(report.scan_job_id)}）已应用同步；如需继续同步最新变更请重新扫描存储根。`}
+        />
+      )}
+      {staleMinutes !== null && !isReportApplied && (
+        <Alert
+          type="warning"
+          showIcon
+          title={`报告生成于 ${String(staleMinutes)} 分钟前，建议重新扫描核对最新目录状态`}
+        />
+      )}
+      {report.offline_roots.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          title={`存在 ${String(report.offline_roots.length)} 个离线存储根（${report.offline_roots.join("、")}），本次扫描已自动跳过`}
+          description="离线存储根下的既有数据集不会被判为缺失，绝不会产生误删或误移入「已移除」。待存储根恢复在线后重新扫描即可。"
+        />
+      )}
+    </>
+  );
+}
+
 function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
-  const { report } = props;
-  const [draft, setDraft] = useState<SyncReviewDraft>(() => createInitialSyncDraft(report));
+  const { report, onUpdateDraft } = props;
+  const effectiveDraft = props.isReportApplied
+    ? { ...props.draft, selectedIds: EMPTY_STRING_SET }
+    : props.draft;
   const [ignoringItemId, setIgnoringItemId] = useState<string | null>(null);
   const [unignoringKey, setUnignoringKey] = useState<string | null>(null);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
@@ -406,10 +609,11 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
   const addIgnore = useAddStorageScanIgnore();
   const unignorePath = useUnignoreScanPath();
 
-  const counts = computeSelectionCounts(report, draft);
-  const nameError = findSelectedNameError(report, draft);
-  const overrideCount = Object.keys(draft.itemOrigins).length;
-  const disabled = props.isScanning || props.isApplying;
+  const counts = computeSelectionCounts(report, effectiveDraft);
+  const nameError = findSelectedNameError(report, effectiveDraft);
+  const overrideCount = Object.keys(effectiveDraft.itemOrigins).length;
+  const staleMinutes = computeStaleReportMinutes(report.created_at, props.mountedAtMs);
+  const disabled = props.isScanning || props.isApplying || props.isReportApplied;
   const hasAnyActionable =
     counts.newDatasetsTotal +
       counts.renamesTotal +
@@ -419,7 +623,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
     0;
 
   function toggleItem(itemId: string, checked: boolean): void {
-    setDraft((prev) => {
+    onUpdateDraft((prev) => {
       const nextSelected = new Set(prev.selectedIds);
       if (checked) nextSelected.add(itemId);
       else nextSelected.delete(itemId);
@@ -428,7 +632,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
   }
 
   function toggleGroup(itemIds: readonly string[], checked: boolean): void {
-    setDraft((prev) => {
+    onUpdateDraft((prev) => {
       const nextSelected = new Set(prev.selectedIds);
       for (const id of itemIds) {
         if (checked && !prev.ignoredNewIds.has(id)) nextSelected.add(id);
@@ -445,13 +649,10 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
       { name: item.storage_root_name, payload: { rel_path: item.rel_path } },
       {
         onSuccess: () => {
-          setDraft((prev) => {
-            const nextSelected = new Set(prev.selectedIds);
-            nextSelected.delete(item.item_id);
-            const nextIgnored = new Set(prev.ignoredNewIds);
-            nextIgnored.add(item.item_id);
-            return { ...prev, selectedIds: nextSelected, ignoredNewIds: nextIgnored };
-          });
+          onUpdateDraft(
+            (prev) =>
+              applyIgnoreRuleToDraft(report, prev, item.storage_root_name, item.rel_path).nextDraft,
+          );
           setInlineNotice(
             `已将 ${item.storage_root_name}/${item.rel_path} 加入忽略路径并取消勾选。`,
           );
@@ -471,7 +672,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
       { storageRootName: item.storage_root_name, relPath: item.rel_path },
       {
         onSuccess: (result) => {
-          setDraft((prev) => {
+          onUpdateDraft((prev) => {
             const nextKeys = new Set(prev.unignoredDiagKeys);
             nextKeys.add(rowKey);
             return { ...prev, unignoredDiagKeys: nextKeys };
@@ -510,14 +711,11 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
 
   return (
     <>
-      {report.offline_roots.length > 0 && (
-        <Alert
-          type="warning"
-          showIcon
-          title={`存在 ${String(report.offline_roots.length)} 个离线存储根（${report.offline_roots.join("、")}），本次扫描已自动跳过`}
-          description="离线存储根下的既有数据集不会被判为缺失，绝不会产生误删或误移入「已移除」。待存储根恢复在线后重新扫描即可。"
-        />
-      )}
+      <SyncReportTopBanners
+        report={report}
+        isReportApplied={props.isReportApplied}
+        staleMinutes={staleMinutes}
+      />
 
       <section className="storage-sync-summary-bar" aria-label="影响摘要">
         <Flex justify="space-between" align="center" wrap gap="small">
@@ -568,11 +766,11 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
               virtual={false}
               aria-label="批量数据来源"
               className="storage-sync-origin-select"
-              value={draft.batchDataOrigin}
+              value={effectiveDraft.batchDataOrigin}
               disabled={disabled}
               options={DATA_ORIGIN_OPTIONS}
               onChange={(next) => {
-                setDraft((prev) => ({ ...prev, batchDataOrigin: next }));
+                onUpdateDraft((prev) => ({ ...prev, batchDataOrigin: next }));
               }}
             />
             <Typography.Text type="secondary">
@@ -584,7 +782,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
               size="small"
               disabled={disabled}
               onClick={() => {
-                setDraft((prev) => ({ ...prev, itemOrigins: {} }));
+                onUpdateDraft((prev) => ({ ...prev, itemOrigins: {} }));
               }}
             >
               清空 {overrideCount} 条单条覆盖
@@ -628,7 +826,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
                 </span>
                 {renderSelectAllButton(
                   report.new_datasets
-                    .filter((item) => !draft.ignoredNewIds.has(item.item_id))
+                    .filter((item) => !effectiveDraft.ignoredNewIds.has(item.item_id))
                     .map((item) => item.item_id),
                   counts.newDatasets,
                 )}
@@ -637,24 +835,24 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
             children: (
               <NewDatasetsPanel
                 items={report.new_datasets}
-                draft={draft}
+                draft={effectiveDraft}
                 disabled={disabled}
                 ignoringItemId={ignoringItemId}
                 onToggle={toggleItem}
                 onChangeName={(itemId, name) => {
-                  setDraft((prev) => ({
+                  onUpdateDraft((prev) => ({
                     ...prev,
                     itemNames: { ...prev.itemNames, [itemId]: name },
                   }));
                 }}
                 onChangeOrigin={(itemId, origin) => {
-                  setDraft((prev) => ({
+                  onUpdateDraft((prev) => ({
                     ...prev,
                     itemOrigins: { ...prev.itemOrigins, [itemId]: origin },
                   }));
                 }}
                 onChangeContainerMode={(itemId: string, mode: ContainerMode) => {
-                  setDraft((prev) => ({
+                  onUpdateDraft((prev) => ({
                     ...prev,
                     containerModes: { ...prev.containerModes, [itemId]: mode },
                   }));
@@ -679,11 +877,11 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
             children: (
               <RenamesPanel
                 items={report.renames_or_replacements}
-                draft={draft}
+                draft={effectiveDraft}
                 disabled={disabled}
                 onToggle={toggleItem}
                 onChangeMode={(itemId: string, mode: RenameMode) => {
-                  setDraft((prev) => ({
+                  onUpdateDraft((prev) => ({
                     ...prev,
                     renameModes: { ...prev.renameModes, [itemId]: mode },
                   }));
@@ -708,7 +906,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
             children: (
               <ExistingUpdatesPanel
                 items={report.existing_updates}
-                draft={draft}
+                draft={effectiveDraft}
                 disabled={disabled}
                 onToggle={toggleItem}
               />
@@ -730,7 +928,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
             children: (
               <PathMigrationsPanel
                 items={report.path_migrations}
-                draft={draft}
+                draft={effectiveDraft}
                 disabled={disabled}
                 onToggle={toggleItem}
               />
@@ -749,7 +947,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
             children: (
               <SuspectedRemovalsPanel
                 items={report.suspected_removals}
-                draft={draft}
+                draft={effectiveDraft}
                 disabled={disabled}
                 onToggle={toggleItem}
               />
@@ -765,7 +963,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
             children: (
               <DiagnosticsPanel
                 items={report.diagnostics}
-                unignoredKeys={draft.unignoredDiagKeys}
+                unignoredKeys={effectiveDraft.unignoredDiagKeys}
                 unignoringKey={unignoringKey}
                 disabled={disabled}
                 onUnignore={handleUnignoreDiagnostic}
@@ -789,10 +987,13 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
             <Button onClick={props.onClose}>关闭</Button>
             <Button
               type="primary"
+              aria-label="应用所选变更"
               loading={props.isApplying}
               disabled={disabled || counts.totalSelected === 0 || nameError !== null}
               onClick={() => {
-                props.onSubmitApply(buildStorageSyncApplyPayload(props.scanJobId, report, draft));
+                props.onSubmitApply(
+                  buildStorageSyncApplyPayload(props.scanJobId, report, effectiveDraft),
+                );
               }}
             >
               应用所选变更
@@ -806,27 +1007,15 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
 
 function ApplyJobBanner({ job }: { readonly job: Job }): ReactElement {
   const terminal = isJobTerminal(job);
+  if (!terminal) {
+    return <InlineJobProgressBanner job={job} labelPrefix="存储同步应用作业" />;
+  }
   const outcome = job.summary?.outcome;
   const link = (
     <Link to="/jobs/$jobId" params={{ jobId: job.job_id }}>
       查看应用作业 #{job.job_id}
     </Link>
   );
-  if (!terminal) {
-    return (
-      <Alert
-        type="info"
-        showIcon
-        title={`存储同步应用作业 #${job.job_id} 执行中`}
-        description={
-          <Space wrap size="small">
-            <span>{renderProgressSummary(job)}</span>
-            {link}
-          </Space>
-        }
-      />
-    );
-  }
   const alertType =
     outcome === "succeeded"
       ? "success"

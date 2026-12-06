@@ -1,5 +1,5 @@
 // 功能 1（存储根一键扫描与批量动态同步）前端页面契约测试：通过真实 Router、Query 与 HTTP 边界验证。
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { account } from "../accounts/testSupport";
 import type { Job } from "../api/jobs";
@@ -603,6 +603,10 @@ function createAdminSyncHarness(options?: {
 }
 
 describe("存储根一键扫描与批量动态同步前端（功能 1）", () => {
+  beforeEach(() => {
+    window.sessionStorage.clear();
+  });
+
   // 契约：权限隔离——普通成员在 /datasets 顶栏与一致性面板中均完全看不到同步入口，且不请求同步接口。
   it("普通成员在数据集浏览顶栏与一致性面板均隐藏「一键扫描存储根」入口", async () => {
     const requests: Request[] = [];
@@ -653,12 +657,13 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
       );
       expect(scanPost?.body).toEqual({ root_names: ["dataset1"] });
 
-      // 扫描进行中展示实时状态与作业详情链接
+      // 扫描进行中展示实时状态、内联进度横幅与取消按钮及作业详情链接
       const scanJobLink = await within(drawer).findByRole("link", {
         name: `查看扫描作业 #${SCAN_JOB_ID}`,
       });
       expect(scanJobLink.getAttribute("href")).toBe(`/jobs/${SCAN_JOB_ID}`);
-      expect(within(drawer).getByText(`存储根扫描作业 #${SCAN_JOB_ID} 正在执行`)).toBeTruthy();
+      expect(within(drawer).getByText(`存储根扫描作业 #${SCAN_JOB_ID}`)).toBeTruthy();
+      expect(within(drawer).getByRole("button", { name: "取消任务" })).toBeTruthy();
 
       // 等待自动轮询进入终态并渲染冻结报告
       expect(
@@ -880,12 +885,13 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
         ],
       });
 
-      // 提交后展示作业进度与 /jobs/$jobId 链接
+      // 提交后展示内联进度横幅、取消按钮与 /jobs/$jobId 链接
       const applyJobLink = await within(drawer).findByRole("link", {
-        name: `查看应用作业 #${APPLY_JOB_ID}`,
+        name: "查看作业详情",
       });
       expect(applyJobLink.getAttribute("href")).toBe(`/jobs/${APPLY_JOB_ID}`);
-      expect(within(drawer).getByText(`存储同步应用作业 #${APPLY_JOB_ID} 执行中`)).toBeTruthy();
+      expect(within(drawer).getByText(`存储同步应用作业 #${APPLY_JOB_ID}`)).toBeTruthy();
+      expect(within(drawer).getByRole("button", { name: "取消任务" })).toBeTruthy();
 
       // 等待应用作业终态并验证成功提示 + 4 类数据集缓存均自动刷新
       expect(
@@ -970,6 +976,230 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
               req.pathname.startsWith("/api/storage-roots/dataset1/scan-ignores/20"),
           ),
         ).toBe(true);
+      });
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：已应用报告记录于 sessionStorage，防重复提交并在重开抽屉后保留提示；>15 分钟旧报告展示警告；派生 dataset_sizing 完成后自动刷新大小。
+  it("已应用扫描报告禁止重复提交且跨重开持久化，旧报告展示过期提醒，派生统计完成后刷新大小", async () => {
+    const staleReport: StorageSyncPreviewReport = {
+      ...makeFullReport(),
+      created_at: new Date(Date.now() - 25 * 60 * 1000).toISOString(),
+    };
+    let sizingDone = false;
+    const baseHarness = createAdminSyncHarness({
+      initialLatest: {
+        job: COMPLETED_SCAN_JOB,
+        report: staleReport,
+        report_available: true,
+        report_error: null,
+      },
+    });
+    const page = mountPage("/datasets", async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/jobs" && url.searchParams.get("type_name") === "dataset_sizing") {
+        sizingDone = true;
+        return Response.json({
+          items: [{ ...completedJob, job_id: "8901", type_name: "dataset_sizing" }],
+          next_cursor: null,
+        });
+      }
+      return baseHarness.fetchImpl(request);
+    });
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "一键扫描存储根" }));
+      const drawer = await screen.findByRole("dialog", { name: "存储根一键扫描与动态同步" });
+      expect(
+        await within(drawer).findByText(/报告生成于 2\d 分钟前，建议重新扫描核对最新目录状态/),
+      ).toBeTruthy();
+
+      const datasetsCallsBefore = baseHarness.requests.filter(
+        (r) => r.pathname === "/api/datasets",
+      ).length;
+      fireEvent.click(within(drawer).getByRole("button", { name: "应用所选变更" }));
+
+      expect(
+        await within(drawer).findByText(
+          `本次扫描报告（#${SCAN_JOB_ID}）已应用同步；如需继续同步最新变更请重新扫描存储根。`,
+        ),
+      ).toBeTruthy();
+      expect(
+        within(drawer).getByRole<HTMLButtonElement>("button", { name: "应用所选变更" }).disabled,
+      ).toBe(true);
+      expect(
+        within(drawer).getByRole<HTMLInputElement>("checkbox", {
+          name: "选择新增 lerobot_pick_cup",
+        }).checked,
+      ).toBe(false);
+
+      // 关闭并重新打开抽屉后，sessionStorage 持久化仍阻止重复应用同一份报告
+      fireEvent.click(within(drawer).getByRole("button", { name: /关\s*闭/ }));
+      await waitFor(() => {
+        expect(screen.queryByRole("region", { name: "影响摘要" })).toBeNull();
+      });
+      fireEvent.click(screen.getByRole("button", { name: "一键扫描存储根" }));
+      expect(
+        await screen.findByText(
+          `本次扫描报告（#${SCAN_JOB_ID}）已应用同步；如需继续同步最新变更请重新扫描存储根。`,
+        ),
+      ).toBeTruthy();
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "应用所选变更" }).disabled).toBe(
+        true,
+      );
+
+      // 等待派生 dataset_sizing 延迟追踪触发二次刷新
+      await waitFor(
+        () => {
+          expect(sizingDone).toBe(true);
+          expect(
+            baseHarness.requests.filter((r) => r.pathname === "/api/datasets").length,
+          ).toBeGreaterThan(datasetsCallsBefore + 1);
+        },
+        { timeout: 4500 },
+      );
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：无报告且无诊断的取消/中断/失败终态扫描绝不渲染空白，必须给出明确提示。
+  it.each([
+    ["cancelled", `存储根扫描作业 #${SCAN_JOB_ID} 已取消`],
+    ["interrupted", `存储根扫描作业 #${SCAN_JOB_ID} 已中断`],
+    ["failed", `存储根扫描作业 #${SCAN_JOB_ID} 执行失败`],
+  ] as const)("扫描终态 %s 且无预览报告时渲染明确提示而非空白", async (kind, expectedTitle) => {
+    const baseSummary = COMPLETED_SCAN_JOB.summary;
+    if (!baseSummary) throw new Error("扫描样本缺摘要");
+    const terminalScan: Job =
+      kind === "cancelled"
+        ? {
+            ...COMPLETED_SCAN_JOB,
+            state: "cancelled",
+            summary: { ...baseSummary, state: "cancelled", outcome: null },
+            diagnostics: [],
+          }
+        : kind === "interrupted"
+          ? {
+              ...COMPLETED_SCAN_JOB,
+              state: "interrupted",
+              summary: { ...baseSummary, state: "interrupted", outcome: null },
+              diagnostics: [],
+            }
+          : {
+              ...COMPLETED_SCAN_JOB,
+              state: "completed",
+              summary: { ...baseSummary, outcome: "failed" },
+              diagnostics: [],
+            };
+    const harness = createAdminSyncHarness({
+      initialLatest: {
+        job: terminalScan,
+        report: null,
+        report_available: false,
+        report_error: null,
+      },
+    });
+    const view = mountPage("/datasets", harness.fetchImpl);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "一键扫描存储根" }));
+      const drawer = await screen.findByRole("dialog", { name: "存储根一键扫描与动态同步" });
+      expect(await within(drawer).findByText(expectedTitle)).toBeTruthy();
+    } finally {
+      view.close();
+    }
+  });
+
+  // 契约：排队中的扫描作业如实展示排队原因（绝不谎报正在执行），并支持抽屉内联点击「取消任务」。
+  it("扫描排队态明确区分等待原因且支持抽屉内联取消任务", async () => {
+    const queuedScan: Job = {
+      ...RUNNING_SCAN_JOB,
+      state: "queued",
+      wait_reason: "navigation_lock",
+      progress: null,
+    };
+    let cancelCalled = false;
+    const queuedHarness = createAdminSyncHarness({
+      initialLatest: {
+        job: queuedScan,
+        report: null,
+        report_available: false,
+        report_error: null,
+      },
+    });
+    const queuedPage = mountPage("/datasets", async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === `/api/jobs/${SCAN_JOB_ID}/cancel` && request.method === "POST") {
+        cancelCalled = true;
+        return Response.json({ ...queuedScan, state: "cancelling" });
+      }
+      return queuedHarness.fetchImpl(request);
+    });
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "一键扫描存储根" }));
+      const drawer = await screen.findByRole("dialog", { name: "存储根一键扫描与动态同步" });
+      expect(await within(drawer).findByText("等待导航层写锁")).toBeTruthy();
+      expect(within(drawer).queryByText(/正在执行/)).toBeNull();
+      fireEvent.click(within(drawer).getByRole("button", { name: "取消任务" }));
+      await waitFor(() => {
+        expect(cancelCalled).toBe(true);
+      });
+    } finally {
+      queuedPage.close();
+    }
+  });
+
+  // 契约：管理忽略路径新增规则后立即联动取消勾选当前报告中的匹配项，且超过 50 行的面板启用分页。
+  it("新增忽略规则实时联动取消勾选前缀匹配的新增候选项，超过 50 行自动启用表格分页", async () => {
+    const baseReport = makeFullReport();
+    const templateCandidate = baseReport.new_datasets[0];
+    if (!templateCandidate) throw new Error("报告样本缺候选");
+    const bulkNewDatasets = [
+      ...baseReport.new_datasets,
+      ...Array.from({ length: 55 }, (_, idx) => ({
+        ...templateCandidate,
+        item_id: `bulk-new-${String(idx)}`,
+        storage_root_name: "dataset1",
+        rel_path: idx < 2 ? `raw_batch/sub_${String(idx)}` : `extra_dir/ds_${String(idx)}`,
+        suggested_name: idx < 2 ? `raw_sub_${String(idx)}` : `extra_ds_${String(idx)}`,
+      })),
+    ];
+    const harness = createAdminSyncHarness({
+      initialLatest: {
+        job: COMPLETED_SCAN_JOB,
+        report: { ...baseReport, new_datasets: bulkNewDatasets },
+        report_available: true,
+        report_error: null,
+      },
+    });
+    const page = mountPage("/datasets", harness.fetchImpl);
+    try {
+      fireEvent.click(await screen.findByRole("button", { name: "一键扫描存储根" }));
+      const drawer = await screen.findByRole("dialog", { name: "存储根一键扫描与动态同步" });
+      expect(
+        await within(drawer).findByRole("checkbox", { name: "选择新增 raw_sub_0" }),
+      ).toHaveProperty("checked", true);
+      // 57 条数据按默认每页 50 条分页，第 2 页页码可见且第 55 条不在第 1 页渲染
+      expect(within(drawer).getByTitle("2")).toBeTruthy();
+      expect(within(drawer).queryByRole("checkbox", { name: "选择新增 extra_ds_54" })).toBeNull();
+
+      fireEvent.click(within(drawer).getByRole("button", { name: "管理忽略路径" }));
+      const ignorePanel = await within(drawer).findByRole("region", { name: "管理忽略路径" });
+      fireEvent.change(within(ignorePanel).getByRole("textbox", { name: "新增忽略相对路径" }), {
+        target: { value: "raw_batch" },
+      });
+      fireEvent.click(within(ignorePanel).getByRole("button", { name: "新增忽略" }));
+
+      await waitFor(() => {
+        expect(
+          within(drawer).getByRole<HTMLInputElement>("checkbox", { name: "选择新增 raw_sub_0" })
+            .checked,
+        ).toBe(false);
+        expect(
+          within(drawer).getByRole<HTMLInputElement>("checkbox", { name: "选择新增 raw_sub_1" })
+            .checked,
+        ).toBe(false);
       });
     } finally {
       page.close();

@@ -1,8 +1,11 @@
 """查询用索引快照与元信息投影；只读SQL，绝不打开索引内保存的路径。"""
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import cast
 
-from sqlalchemy import func, select, text
+from sqlalchemy import bindparam, func, select, text
 from sqlalchemy.orm import Session, defer
 
 from rdp.collection.index_models import DatasetCollectionRobotRow, DatasetCollectionRow
@@ -12,9 +15,12 @@ from rdp.jobs.datasets.catalog import MAX_ENTRY_MEMBERS, MAX_SCAN_ENTRIES
 from rdp.jobs.datasets.models import DatasetRow, DatasetScanRow, EntryRow, SourceRow
 from rdp.storage_access.acl import (
     is_acl_enforced_for_member,
-    is_entry_visible_for_member,
+    readable_root_names,
     resolve_dataset_access,
 )
+from rdp.storage_access.models import StorageRootRow
+
+_ENTRY_ACL_QUERY_CHUNK_SIZE = 500
 
 
 @dataclass(frozen=True)
@@ -160,6 +166,138 @@ def _load_collections(session: Session, dataset_id: str | None) -> dict[str, Col
     }
 
 
+def _match_root_name_for_path(
+    raw_path: object, root_paths: tuple[tuple[str, Path], ...]
+) -> str | None:
+    """按词法绝对路径前缀匹配已登记存储根名，不访问文件系统。"""
+    if not isinstance(raw_path, str) or not raw_path.startswith("/") or "\x00" in raw_path:
+        return None
+    target = Path(raw_path)
+    for name, root_path in root_paths:
+        if target.is_relative_to(root_path):
+            return name
+    return None
+
+
+def _record_entry_ref(
+    entry_path: str,
+    root_name: object,
+    candidates: tuple[object, ...],
+    *,
+    registered_names: frozenset[str],
+    root_paths: tuple[tuple[str, Path], ...],
+    involved_by_entry: dict[str, set[str]],
+    has_ref_entries: set[str],
+) -> None:
+    """将单条链接或数据块的登记根与路径前缀归并到入口的涉及存储根集合。"""
+    has_ref_entries.add(entry_path)
+    bucket = involved_by_entry.setdefault(entry_path, set())
+    if isinstance(root_name, str) and root_name in registered_names:
+        bucket.add(root_name)
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate.strip():
+            matched = _match_root_name_for_path(candidate, root_paths)
+            if matched is not None:
+                bucket.add(matched)
+
+
+def _batch_visible_cropped_entries(
+    session: Session,
+    entry_paths: tuple[str, ...],
+    *,
+    account_id: int,
+    role: str | None,
+) -> set[str]:
+    """一次批量加载裁剪数据集入口的链接、数据块与 dataset_roots，避免逐入口 N+1 查询。"""
+    if not entry_paths:
+        return set()
+    roots = tuple(session.scalars(select(StorageRootRow)))
+    if not roots:
+        return set(entry_paths)
+    readable = readable_root_names(session, account_id=account_id, role=role)
+    registered_names = frozenset(root.name for root in roots)
+    root_paths = tuple(
+        sorted(
+            ((root.name, Path(root.path)) for root in roots),
+            key=lambda item: len(item[1].parts),
+            reverse=True,
+        )
+    )
+    involved_by_entry: dict[str, set[str]] = {}
+    has_ref_entries: set[str] = set()
+
+    entries_stmt = text(
+        "SELECT path, dataset_roots FROM dataset_entries WHERE path IN :paths"
+    ).bindparams(bindparam("paths", expanding=True))
+    links_stmt = text(
+        "SELECT entry_path, storage_root_name, source_path, observed_target "
+        "FROM dataset_links WHERE entry_path IN :paths"
+    ).bindparams(bindparam("paths", expanding=True))
+    sources_stmt = text(
+        "SELECT entry_path, storage_root_name, direct_path "
+        "FROM dataset_sources WHERE entry_path IN :paths"
+    ).bindparams(bindparam("paths", expanding=True))
+
+    for offset in range(0, len(entry_paths), _ENTRY_ACL_QUERY_CHUNK_SIZE):
+        chunk = list(entry_paths[offset : offset + _ENTRY_ACL_QUERY_CHUNK_SIZE])
+        for entry_path, raw_roots in session.execute(entries_stmt, {"paths": chunk}).all():
+            if not isinstance(entry_path, str) or raw_roots is None:
+                continue
+            parsed: object = json.loads(raw_roots) if isinstance(raw_roots, str) else raw_roots
+            if isinstance(parsed, list):
+                _record_entry_ref(
+                    entry_path,
+                    None,
+                    tuple(
+                        item
+                        for item in cast(list[object], parsed)
+                        if isinstance(item, str) and item.strip()
+                    ),
+                    registered_names=registered_names,
+                    root_paths=root_paths,
+                    involved_by_entry=involved_by_entry,
+                    has_ref_entries=has_ref_entries,
+                )
+                if not any(
+                    isinstance(item, str) and item.strip() for item in cast(list[object], parsed)
+                ):
+                    has_ref_entries.discard(entry_path)
+
+        for entry_path, root_name, source_path, observed_target in session.execute(
+            links_stmt, {"paths": chunk}
+        ).all():
+            if isinstance(entry_path, str):
+                _record_entry_ref(
+                    entry_path,
+                    root_name,
+                    (source_path, observed_target),
+                    registered_names=registered_names,
+                    root_paths=root_paths,
+                    involved_by_entry=involved_by_entry,
+                    has_ref_entries=has_ref_entries,
+                )
+
+        for entry_path, root_name, direct_path in session.execute(
+            sources_stmt, {"paths": chunk}
+        ).all():
+            if isinstance(entry_path, str):
+                _record_entry_ref(
+                    entry_path,
+                    root_name,
+                    (direct_path,),
+                    registered_names=registered_names,
+                    root_paths=root_paths,
+                    involved_by_entry=involved_by_entry,
+                    has_ref_entries=has_ref_entries,
+                )
+
+    return {
+        path
+        for path in entry_paths
+        if path not in has_ref_entries or bool(involved_by_entry.get(path, set()) & readable)
+    }
+
+
 def filter_for_acl(
     session: Session,
     index: Index,
@@ -181,16 +319,25 @@ def filter_for_acl(
     scopes = resolve_dataset_access(session, candidate_ids, account_id=account_id, role=role)
     visible_ids = {ds_id for ds_id, scope in scopes.items() if scope.visible}
     cropped_ids = {ds_id for ds_id, scope in scopes.items() if scope.visible and scope.cropped}
+    cropped_entry_paths = tuple(
+        row.path
+        for row in index.entries
+        if row.dataset_id is not None and row.dataset_id in cropped_ids
+    )
+    visible_cropped_entries: set[str] = (
+        _batch_visible_cropped_entries(
+            session, cropped_entry_paths, account_id=account_id, role=role
+        )
+        if cropped_entry_paths
+        else set()
+    )
     datasets = tuple(row for row in index.datasets if row.dataset_id in visible_ids)
     entries = tuple(
         row
         for row in index.entries
         if row.dataset_id is not None
         and row.dataset_id in visible_ids
-        and (
-            row.dataset_id not in cropped_ids
-            or is_entry_visible_for_member(session, row.path, account_id=account_id, role=role)
-        )
+        and (row.dataset_id not in cropped_ids or row.path in visible_cropped_entries)
     )
     collections = {
         ds_id: value for ds_id, value in index.collections.items() if ds_id in visible_ids

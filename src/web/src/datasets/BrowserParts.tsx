@@ -1,5 +1,6 @@
 // 布局无关的树、列表和大小展示（M1-04、16）；树汇总值由服务端提供，不叠加跨视图副本。
-import { useState, type ReactElement } from "react";
+import { useMemo, useState, type ReactElement } from "react";
+import { useRouter } from "@tanstack/react-router";
 import { Button, Flex, Space, Table, Tree } from "antd";
 import type { TreeDataNode } from "antd";
 import type { components } from "../api/schema";
@@ -61,6 +62,10 @@ export function TreeNodeMeta(props: { node: TreeNode }): ReactElement {
   );
 }
 
+// 节点数超过阈值时启用有界虚拟滚动高度，兼顾 500+ 节点流畅渲染与 JSDOM 无高度容器中的常规树测试。
+const TREE_VIRTUAL_NODE_THRESHOLD = 80;
+const TREE_VIRTUAL_HEIGHT_PX = 560;
+
 interface TreeProps {
   /** 接口返回的全部树节点。 */ data: DatasetTrees;
   /** 当前显示的视图。 */ view: components["schemas"]["DatasetTreeNode"]["view"];
@@ -76,11 +81,20 @@ interface TreeProps {
  * @timeSemantics 展示索引快照，不实时统计数据盘。
  */
 export function DatasetTree(props: TreeProps): ReactElement {
-  const nodes = props.data.nodes.filter((node) => node.view === props.view);
-  function children(parent: string | null): TreeDataNode[] {
-    return nodes
-      .filter((node) => node.parent_path === parent)
-      .map((node) => ({
+  const { treeData, viewNodes } = useMemo(() => {
+    const filtered: TreeNode[] = [];
+    const byParent = new Map<string | null, TreeNode[]>();
+    for (const node of props.data.nodes) {
+      if (node.view !== props.view) continue;
+      filtered.push(node);
+      const siblings = byParent.get(node.parent_path);
+      if (siblings) siblings.push(node);
+      else byParent.set(node.parent_path, [node]);
+    }
+    function buildChildren(parent: string | null): TreeDataNode[] {
+      const level = byParent.get(parent);
+      if (!level) return [];
+      return level.map((node) => ({
         key: node.path,
         title: (
           <span className="dataset-tree-node">
@@ -90,24 +104,54 @@ export function DatasetTree(props: TreeProps): ReactElement {
             <TreeNodeMeta node={node} />
           </span>
         ),
-        children: children(node.path),
+        children: buildChildren(node.path),
       }));
-  }
+    }
+    return { treeData: buildChildren(null), viewNodes: filtered };
+  }, [props.data.nodes, props.view]);
+
+  const selectedKeys = useMemo(
+    () =>
+      props.selected
+        ? viewNodes
+            .filter((node) => node.path === props.selected || node.entry_path === props.selected)
+            .map((node) => node.path)
+        : [],
+    [viewNodes, props.selected],
+  );
+
   return (
     <Tree
       key={props.view}
       defaultExpandAll
       blockNode
-      treeData={children(null)}
-      selectedKeys={nodes
-        .filter((node) => node.path === props.selected || node.entry_path === props.selected)
-        .map((node) => node.path)}
+      height={viewNodes.length > TREE_VIRTUAL_NODE_THRESHOLD ? TREE_VIRTUAL_HEIGHT_PX : undefined}
+      treeData={treeData}
+      selectedKeys={selectedKeys}
       onSelect={(keys) => {
         const path = keys[0];
         if (typeof path === "string") props.onSelect(path);
       }}
     />
   );
+}
+
+function reconcilePageSelection(
+  prevSelected: ReadonlyMap<string, string>,
+  pageItems: DatasetList["items"],
+  nextPageKeys: readonly string[],
+): Map<string, string> {
+  const nextKeySet = new Set(nextPageKeys);
+  const nextMap = new Map(prevSelected);
+  for (const item of pageItems) {
+    if (!item.dataset_id || !item.canonical_entry_path) continue;
+    if (nextKeySet.has(item.dataset_id)) {
+      nextMap.set(item.dataset_id, item.name);
+    } else {
+      nextMap.delete(item.dataset_id);
+    }
+  }
+  return nextMap;
 }
 
 interface ListProps {
@@ -123,17 +167,47 @@ interface ListProps {
  * @sideEffects 点击通过回调改变路由，不自动预加载详情。
  * @timeSemantics 仅展示服务端索引快照。
  */
+interface BatchSelectionMemory {
+  readonly batchMode: boolean;
+  readonly selectedNamesById: ReadonlyMap<string, string>;
+}
+
+// 按路由实例保留批量模式与跨页已选映射，防止翻页期间 query.list.data 过渡重挂载冲掉前序页选择。
+const batchSelectionByRouter = new WeakMap<object, BatchSelectionMemory>();
+
 export function DatasetListTable(props: ListProps): ReactElement {
+  const router = useRouter();
   const vocabulary = useDatasetFilterOptions().data;
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchMode, setBatchModeState] = useState(
+    () => batchSelectionByRouter.get(router)?.batchMode ?? false,
+  );
+  // 维护跨分页 dataset_id -> display_name 映射，翻页不丢前序页已勾选的数据集。
+  const [selectedNamesById, setSelectedNamesByIdState] = useState<ReadonlyMap<string, string>>(
+    () => batchSelectionByRouter.get(router)?.selectedNamesById ?? new Map(),
+  );
   const [modalOpen, setModalOpen] = useState(false);
 
-  const selectedTargets = props.data.items
-    .filter((item): item is typeof item & { dataset_id: string } =>
-      Boolean(item.dataset_id && selectedIds.includes(item.dataset_id)),
-    )
-    .map((item) => ({ datasetId: item.dataset_id, name: item.name }));
+  function updateSelectionState(
+    nextBatchMode: boolean,
+    nextMap: ReadonlyMap<string, string>,
+  ): void {
+    setBatchModeState(nextBatchMode);
+    setSelectedNamesByIdState(nextMap);
+    if (!nextBatchMode && nextMap.size === 0) {
+      batchSelectionByRouter.delete(router);
+    } else {
+      batchSelectionByRouter.set(router, {
+        batchMode: nextBatchMode,
+        selectedNamesById: nextMap,
+      });
+    }
+  }
+
+  const selectedIds = useMemo(() => Array.from(selectedNamesById.keys()), [selectedNamesById]);
+  const selectedTargets = useMemo(
+    () => Array.from(selectedNamesById, ([datasetId, name]) => ({ datasetId, name })),
+    [selectedNamesById],
+  );
 
   return (
     <section aria-label="数据集列表">
@@ -154,10 +228,11 @@ export function DatasetListTable(props: ListProps): ReactElement {
           <Button
             size="small"
             onClick={() => {
-              setBatchMode((prev) => {
-                if (prev) setSelectedIds([]);
-                return !prev;
-              });
+              if (batchMode) {
+                updateSelectionState(false, new Map());
+              } else {
+                updateSelectionState(true, selectedNamesById);
+              }
             }}
           >
             {batchMode ? "退出批量标注" : "批量分类标注"}
@@ -172,9 +247,16 @@ export function DatasetListTable(props: ListProps): ReactElement {
         rowSelection={
           batchMode
             ? {
+                preserveSelectedRowKeys: true,
                 selectedRowKeys: selectedIds,
                 onChange: (keys) => {
-                  setSelectedIds(keys.map(String));
+                  const keyStrings = keys.map(String);
+                  const nextMap = reconcilePageSelection(
+                    selectedNamesById,
+                    props.data.items,
+                    keyStrings,
+                  );
+                  updateSelectionState(batchMode, nextMap);
                 },
                 getCheckboxProps: (record) => ({
                   disabled: !record.dataset_id || !record.canonical_entry_path,
@@ -261,7 +343,7 @@ export function DatasetListTable(props: ListProps): ReactElement {
           setModalOpen(false);
         }}
         onCompleted={() => {
-          setSelectedIds([]);
+          updateSelectionState(batchMode, new Map());
         }}
       />
     </section>

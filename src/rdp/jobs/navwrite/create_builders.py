@@ -246,7 +246,7 @@ def build_dataset_preview(
     state = capture_preview_state(
         dependencies.nav_root, (), str(location.path), checkpoint=checkpoint
     )
-    identifier = allocate_dataset_id(dependencies.nav_root)
+    identifier = allocate_dataset_id(dependencies.nav_root, checkpoint=checkpoint)
     canonical = plans.new_snapshot(location, identifier, parameters.information)
     information = plans.payload(canonical, 1)
     information["data_origin"] = parameters.data_origin

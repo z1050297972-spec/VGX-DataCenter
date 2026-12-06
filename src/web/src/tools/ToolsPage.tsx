@@ -1,6 +1,6 @@
 import "./tools.css";
 // 极简通用工具库页面（ADR 0013）：动态扫描清单、支持多模式与分组全量参数编辑、实时预览命令并直跳流式日志。
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import {
   Alert,
   Breadcrumb,
@@ -18,9 +18,9 @@ import {
   Tag,
   Typography,
 } from "antd";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
-import { useAccountClient } from "../accounts/runtime";
+import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { listDatasets } from "../api/datasets";
 import { toFailureView } from "../api/problems";
 import {
@@ -51,6 +51,8 @@ const toolsRoute = getRouteApi("/tools");
 export function ToolsPage(): ReactElement {
   const search = toolsRoute.useSearch();
   const client = useAccountClient();
+  const account = useCurrentAccount();
+  const accountId = account.data?.account_id;
   // URL 的 toolId 变化时优先切到新路由指定工具；同一路由参数下保留用户在左侧列表手动点选的工具。
   const [selection, setSelection] = useState<{
     readonly searchToolId: string | undefined;
@@ -59,7 +61,8 @@ export function ToolsPage(): ReactElement {
   const selectedId =
     selection.searchToolId === search.toolId ? selection.pickedToolId : search.toolId;
   const toolsQuery = useQuery({
-    queryKey: ["tools", "list"],
+    queryKey: ["tools", accountId, "list"],
+    enabled: !!account.data,
     queryFn: ({ signal }) => listTools({ client, payload: undefined, signal }),
     retry: false,
     staleTime: 0,
@@ -294,9 +297,205 @@ function ToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch }): Rea
   return <ReadyToolLaunchCard tool={tool} prefill={prefill} />;
 }
 
+const TOOL_DATASET_SEARCH_LIMIT = 50;
+const TOOL_DATASET_SEARCH_DEBOUNCE_MS = 200;
+
+function collectNewDatasetLabels(
+  items: readonly { dataset_id?: string | null; name: string }[],
+  knownLabels: Readonly<Record<string, string>>,
+): Record<string, string> | null {
+  const additions: Record<string, string> = {};
+  let hasNew = false;
+  for (const item of items) {
+    if (!item.dataset_id) continue;
+    const label = `${item.name}（${item.dataset_id}）`;
+    if (knownLabels[item.dataset_id] !== label) {
+      additions[item.dataset_id] = label;
+      hasNew = true;
+    }
+  }
+  return hasNew ? additions : null;
+}
+
+function mergeToolDatasetOptions(
+  remoteOptions: { value: string; label: string }[],
+  selectedDatasetId: string | undefined,
+  fallbackLabel: string | undefined,
+): { value: string; label: string }[] {
+  if (!selectedDatasetId || remoteOptions.some((opt) => opt.value === selectedDatasetId)) {
+    return remoteOptions;
+  }
+  return [
+    { value: selectedDatasetId, label: fallbackLabel ?? selectedDatasetId },
+    ...remoteOptions,
+  ];
+}
+
+function useResolvedMissingToolDataset(params: {
+  readonly accountId: string | undefined;
+  readonly hasAccount: boolean;
+  readonly selectedDatasetId: string | undefined;
+  readonly shouldResolve: boolean;
+}): { readonly label: string | undefined; readonly isFetching: boolean } {
+  const client = useAccountClient();
+  const query = useQuery({
+    queryKey: ["tools", params.accountId, "dataset-resolve", params.selectedDatasetId],
+    enabled: params.shouldResolve && params.hasAccount && Boolean(params.selectedDatasetId),
+    queryFn: async ({ signal }) => {
+      const targetId = params.selectedDatasetId ?? "";
+      const page = await listDatasets({
+        client,
+        payload: { q: targetId, limit: TOOL_DATASET_SEARCH_LIMIT, offset: 0 },
+        signal,
+      });
+      const matched = page.items.find((item) => item.dataset_id === targetId);
+      return matched?.dataset_id ? `${matched.name}（${matched.dataset_id}）` : targetId;
+    },
+    retry: false,
+    staleTime: 60_000,
+  });
+  return { label: query.data, isFetching: query.isFetching };
+}
+
+function useToolDatasetOptions(
+  selectedDatasetId: string | undefined,
+  enabled: boolean,
+): {
+  readonly options: { value: string; label: string }[];
+  readonly loading: boolean;
+  readonly onSearch: (raw: string) => void;
+  readonly recordSelection: (datasetId: string | undefined) => void;
+} {
+  const client = useAccountClient();
+  const account = useCurrentAccount();
+  const accountId = account.data?.account_id;
+  const [keyword, setKeyword] = useState("");
+  const [knownLabels, setKnownLabels] = useState<Record<string, string>>({});
+  const timerRef = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
+
+  const datasets = useQuery({
+    queryKey: ["tools", accountId, "dataset-options", keyword],
+    enabled: enabled && !!account.data,
+    queryFn: ({ signal }) =>
+      listDatasets({
+        client,
+        payload: { q: keyword || undefined, limit: TOOL_DATASET_SEARCH_LIMIT, offset: 0 },
+        signal,
+      }),
+    placeholderData: (previous) => previous,
+    retry: false,
+    staleTime: 0,
+  });
+
+  const currentItems = datasets.data?.items;
+  const [syncedItems, setSyncedItems] = useState<typeof currentItems>(undefined);
+  if (currentItems && currentItems !== syncedItems) {
+    setSyncedItems(currentItems);
+    const additions = collectNewDatasetLabels(currentItems, knownLabels);
+    if (additions) setKnownLabels((prev) => ({ ...prev, ...additions }));
+  }
+
+  const remoteOptions = buildDatasetOptions(currentItems ?? []);
+  const knownSelectedLabel = selectedDatasetId ? knownLabels[selectedDatasetId] : undefined;
+  const shouldResolve =
+    enabled &&
+    !datasets.isPending &&
+    !knownSelectedLabel &&
+    !remoteOptions.some((opt) => opt.value === selectedDatasetId);
+
+  const resolved = useResolvedMissingToolDataset({
+    accountId,
+    hasAccount: Boolean(account.data),
+    selectedDatasetId,
+    shouldResolve,
+  });
+
+  function onSearch(raw: string): void {
+    window.clearTimeout(timerRef.current);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setKeyword("");
+      return;
+    }
+    timerRef.current = window.setTimeout(() => {
+      setKeyword(trimmed);
+    }, TOOL_DATASET_SEARCH_DEBOUNCE_MS);
+  }
+
+  function recordSelection(datasetId: string | undefined): void {
+    const matched = remoteOptions.find((opt) => opt.value === datasetId);
+    if (datasetId && matched) {
+      setKnownLabels((prev) => ({ ...prev, [datasetId]: matched.label }));
+    }
+  }
+
+  return {
+    options: mergeToolDatasetOptions(
+      remoteOptions,
+      selectedDatasetId,
+      knownSelectedLabel ?? resolved.label,
+    ),
+    loading: datasets.isFetching || resolved.isFetching,
+    onSearch,
+    recordSelection,
+  };
+}
+
+function buildPreflightFieldNames(
+  activeMode: EffectiveModeView,
+  inputMode: "dataset" | "path",
+  activeParams: readonly ToolParam[],
+): (string | readonly [string, string])[] {
+  const fields: (string | readonly [string, string])[] = [];
+  if (activeMode.modeId !== null) fields.push("mode");
+  if (activeMode.requiresInput) {
+    fields.push(inputMode === "dataset" ? "dataset_id" : "input_path");
+  }
+  for (const param of activeParams) {
+    fields.push(["params", param.key] as const);
+  }
+  return fields;
+}
+
+function buildInitialLaunchValues(params: {
+  readonly activeMode: EffectiveModeView;
+  readonly initialInputMode: "dataset" | "path";
+  readonly prefill: ToolsSearch;
+  readonly defaultWritableRoot: string | undefined;
+  readonly initialParams: Record<string, string | number | boolean | undefined>;
+}): LaunchFormValues {
+  return {
+    mode: params.activeMode.modeId ?? undefined,
+    inputMode: params.initialInputMode,
+    dataset_id: params.initialInputMode === "dataset" ? params.prefill.datasetId : undefined,
+    input_path: params.initialInputMode === "path" ? params.prefill.inputPath : undefined,
+    output_root: params.defaultWritableRoot,
+    target_dir: params.activeMode.defaultTargetDir,
+    ingest_mode: params.activeMode.defaultIngestMode,
+    params: params.initialParams,
+  };
+}
+
+function isRdpDlModelDownload(
+  toolId: string,
+  watchedValues: Partial<LaunchFormValues> | undefined,
+  ingestMode: IngestMode,
+): boolean {
+  return (
+    toolId === "rdp-dl" && watchedValues?.params?.repo_type === "model" && ingestMode === "none"
+  );
+}
+
 function ReadyToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch }): ReactElement {
   const { tool, prefill } = props;
   const client = useAccountClient();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [form] = Form.useForm<LaunchFormValues>();
   const initialModeId = resolveInitialModeId(tool, prefill.mode);
@@ -311,23 +510,23 @@ function ReadyToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch })
   const activeMode = resolveActiveMode(tool, activeModeId);
   const activeParams = filterModeParams(tool.params, activeMode.modeId);
   const roots = useStorageRoots();
-  const datasets = useQuery({
-    queryKey: ["tools", "dataset-options"],
-    queryFn: ({ signal }) => listDatasets({ client, payload: { limit: 100, offset: 0 }, signal }),
-    retry: false,
-    staleTime: 0,
-  });
   const watchedValues = Form.useWatch([], form) as Partial<LaunchFormValues> | undefined;
+  const fallbackDatasetId = initialInputMode === "dataset" ? prefill.datasetId : undefined;
+  const datasetSelect = useToolDatasetOptions(
+    watchedValues?.dataset_id ?? fallbackDatasetId,
+    activeMode.requiresInput && inputMode === "dataset",
+  );
   const currentIngestMode = watchedValues?.ingest_mode ?? activeMode.defaultIngestMode;
-  const isModelDownload =
-    tool.tool_id === "rdp-dl" &&
-    watchedValues?.params?.repo_type === "model" &&
-    currentIngestMode === "none";
+  const isModelDownload = isRdpDlModelDownload(tool.tool_id, watchedValues, currentIngestMode);
   const writableRoots = (roots.data?.items ?? []).filter((item) =>
     matchesToolStorageUsage(item, isModelDownload),
   );
   const defaultWritableRoot = pickDefaultWritableRoot(writableRoots);
   useDefaultOutputRoot(form, defaultWritableRoot, writableRoots);
+  const invalidateJobQueues = (): void => {
+    void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+    void queryClient.invalidateQueries({ queryKey: ["scheduling"] });
+  };
   const runMutation = useMutation({
     mutationFn: (values: LaunchFormValues) =>
       submitToolRun({
@@ -337,6 +536,7 @@ function ReadyToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch })
         signal: new AbortController().signal,
       }),
     onSuccess: (job) => {
+      invalidateJobQueues();
       void navigate({ to: "/jobs/$jobId", params: { jobId: job.job_id } });
     },
   });
@@ -349,33 +549,37 @@ function ReadyToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch })
         signal: new AbortController().signal,
       }),
     onSuccess: (job) => {
+      invalidateJobQueues();
       void navigate({ to: "/jobs/$jobId", params: { jobId: job.job_id } });
     },
   });
-  const datasetOptions = buildDatasetOptions(datasets.data?.items ?? []);
-  const effectivePreviewValues: Partial<LaunchFormValues> = watchedValues ?? {
-    inputMode: initialInputMode,
-    dataset_id: initialInputMode === "dataset" ? prefill.datasetId : undefined,
-    input_path: initialInputMode === "path" ? prefill.inputPath : undefined,
-    output_root: defaultWritableRoot,
-    params: initialParams,
+  const initialFormValues = buildInitialLaunchValues({
+    activeMode,
+    initialInputMode,
+    prefill,
+    defaultWritableRoot,
+    initialParams,
+  });
+  const commandPreview = buildLivePreview(
+    tool,
+    activeMode,
+    activeParams,
+    watchedValues ?? initialFormValues,
+  );
+  const handlePreflight = async (): Promise<void> => {
+    try {
+      await form.validateFields(buildPreflightFieldNames(activeMode, inputMode, activeParams));
+      preflightMutation.mutate(form.getFieldsValue());
+    } catch {
+      // 表单必填项未通过校验时保留字段错误提示，不发起只读预检请求。
+    }
   };
-  const commandPreview = buildLivePreview(tool, activeMode, activeParams, effectivePreviewValues);
   return (
     <Card title={`${tool.name}（${tool.tool_id}）`}>
       <Form<LaunchFormValues>
         form={form}
         layout="vertical"
-        initialValues={{
-          mode: activeMode.modeId ?? undefined,
-          inputMode: initialInputMode,
-          dataset_id: initialInputMode === "dataset" ? prefill.datasetId : undefined,
-          input_path: initialInputMode === "path" ? prefill.inputPath : undefined,
-          output_root: defaultWritableRoot,
-          target_dir: activeMode.defaultTargetDir,
-          ingest_mode: activeMode.defaultIngestMode,
-          params: initialParams,
-        }}
+        initialValues={initialFormValues}
         onFinish={(values) => {
           runMutation.mutate(values);
         }}
@@ -395,8 +599,10 @@ function ReadyToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch })
           <ToolInputFields
             inputMode={inputMode}
             onInputModeChange={setInputMode}
-            datasetLoading={datasets.isPending}
-            datasetOptions={datasetOptions}
+            datasetLoading={datasetSelect.loading}
+            datasetOptions={datasetSelect.options}
+            onDatasetSearch={datasetSelect.onSearch}
+            onDatasetChange={datasetSelect.recordSelection}
           />
         )}
         <ToolParamFields params={activeParams} prefilledKeys={prefilledParamKeys} />
@@ -412,7 +618,7 @@ function ReadyToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch })
           runMutation={runMutation}
           preflightMutation={preflightMutation}
           onPreflight={() => {
-            preflightMutation.mutate(form.getFieldsValue());
+            void handlePreflight();
           }}
         />
       </Form>
@@ -659,6 +865,8 @@ function ToolInputFields(props: {
   onInputModeChange: (mode: "dataset" | "path") => void;
   datasetLoading: boolean;
   datasetOptions: { value: string; label: string }[];
+  onDatasetSearch: (raw: string) => void;
+  onDatasetChange: (datasetId: string | undefined) => void;
 }): ReactElement {
   return (
     <>
@@ -679,11 +887,20 @@ function ToolInputFields(props: {
           label="源数据集"
           rules={[{ required: true, message: "请选择源数据集" }]}
         >
-          <Select
-            showSearch
-            placeholder="搜索并选择数据集"
+          <Select<string>
+            virtual={false}
+            showSearch={{
+              filterOption: false,
+              optionFilterProp: "label",
+              onSearch: props.onDatasetSearch,
+            }}
+            placeholder="搜索数据集名称或 ID 并选择"
+            notFoundContent={props.datasetLoading ? "正在搜索数据集…" : "未找到匹配的数据集"}
             loading={props.datasetLoading}
             options={props.datasetOptions}
+            onChange={(value: string | undefined) => {
+              props.onDatasetChange(value);
+            }}
           />
         </Form.Item>
       ) : (
@@ -768,14 +985,24 @@ function ToolLaunchActions(props: {
   preflightMutation: { isPending: boolean; isError: boolean; error: unknown };
   onPreflight: () => void;
 }): ReactElement {
+  const submitting = props.runMutation.isPending || props.preflightMutation.isPending;
   return (
     <>
       <Flex gap="small" wrap>
-        <Button type="primary" htmlType="submit" loading={props.runMutation.isPending}>
+        <Button
+          type="primary"
+          htmlType="submit"
+          loading={props.runMutation.isPending}
+          disabled={submitting}
+        >
           运行工具
         </Button>
         {props.hasPreflight && (
-          <Button loading={props.preflightMutation.isPending} onClick={props.onPreflight}>
+          <Button
+            loading={props.preflightMutation.isPending}
+            disabled={submitting}
+            onClick={props.onPreflight}
+          >
             运行只读预检
           </Button>
         )}

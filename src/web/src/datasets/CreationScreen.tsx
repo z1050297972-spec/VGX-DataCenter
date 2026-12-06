@@ -15,6 +15,7 @@ import { CreationReview, CreationConflict } from "./CreationReview";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { useCreationFlow, type CreationSearch, type CreationFlow } from "./creationState";
 import { getRememberedDatasetSearch } from "./search";
+import { formatJobWaitReason, isJobSucceeded } from "../jobs/InlineJobProgressBanner";
 import { isJobTerminal, jobStatusLabel } from "../jobs/progress";
 import type {
   CreationPreview,
@@ -177,14 +178,20 @@ export function CreationScreen(props: CreationScreenProps): ReactElement {
   );
 }
 
+function formatPreviewStatusText(flow: CreationFlow): string {
+  if (flow.previewJob?.state === "queued") {
+    const waitReason = formatJobWaitReason(flow.previewJob);
+    return `预览作业 #${flow.previewJob.job_id} 排队中${waitReason ? `（${waitReason}）` : ""}…`;
+  }
+  return flow.autoApplied ? "正在校验并自动提交写入…" : "正在生成预览…";
+}
+
 function FlowFeedback({ flow, onEdit }: { flow: CreationFlow; onEdit: () => void }): ReactElement {
   return (
     <>
       <FlowFailure flow={flow} onEdit={onEdit} />
       <PreviewFailure job={flow.previewJob} />
-      {flow.stage === "previewing" && (
-        <p role="status">{flow.autoApplied ? "正在校验并自动提交写入…" : "正在生成预览…"}</p>
-      )}
+      {flow.stage === "previewing" && <p role="status">{formatPreviewStatusText(flow)}</p>}
     </>
   );
 }
@@ -332,10 +339,7 @@ function AutoApplyTerminal({
   onEdit: () => void;
   onOpenDataset: (entryPath?: string) => void;
 }): ReactElement {
-  const succeeded =
-    writeJob.state === "completed" &&
-    (writeJob.summary?.outcome === "succeeded" ||
-      writeJob.summary?.outcome === "succeeded_with_warnings");
+  const succeeded = isJobSucceeded(writeJob);
   if (!succeeded) {
     return (
       <section aria-label="自动写入状态">
@@ -381,6 +385,29 @@ function AutoApplyTerminal({
   );
 }
 
+function resolveAutoApplyPendingTexts(
+  actionName: string,
+  writeJob: Job | undefined,
+): { readonly cardTitle: string; readonly alertTitle: string } {
+  if (!writeJob) {
+    return {
+      cardTitle: `已提交自动${actionName}`,
+      alertTitle: "预览无冲突，正在查询自动写入作业…",
+    };
+  }
+  if (writeJob.state === "queued") {
+    const waitReason = formatJobWaitReason(writeJob);
+    return {
+      cardTitle: `自动${actionName}排队中`,
+      alertTitle: `预览无冲突，自动写入作业 #${writeJob.job_id} 排队中${waitReason ? `（${waitReason}）` : ""}`,
+    };
+  }
+  return {
+    cardTitle: `正在自动${actionName}`,
+    alertTitle: `预览无冲突，正在自动写入（作业 #${writeJob.job_id}：${jobStatusLabel(writeJob)}）`,
+  };
+}
+
 function AutoApplyPendingCard({
   flow,
   actionName,
@@ -402,18 +429,16 @@ function AutoApplyPendingCard({
   const detailLinkLabel = writeJob
     ? `查看写入作业 #${writeJob.job_id}`
     : `查看预览作业 #${detailJobId ?? ""}`;
+  const { cardTitle, alertTitle } = resolveAutoApplyPendingTexts(actionName, writeJob);
+  const canViewDataset = Boolean(writeJob && isJobSucceeded(writeJob));
   return (
-    <Card title={writeJob ? `正在自动${actionName}` : `已提交自动${actionName}`}>
+    <Card title={cardTitle}>
       <Flex vertical gap="small" role="region" aria-label="自动写入状态">
         {writeJob || flow.autoWriteLoading ? (
           <Alert
             type="info"
             showIcon
-            title={
-              writeJob
-                ? `预览无冲突，正在自动写入（作业 #${writeJob.job_id}：${jobStatusLabel(writeJob)}）`
-                : "预览无冲突，正在查询自动写入作业…"
-            }
+            title={alertTitle}
             description={label ? `目标数据集：${label}` : undefined}
           />
         ) : (
@@ -427,7 +452,9 @@ function AutoApplyPendingCard({
         {progress && (
           <>
             <Typography.Text type="secondary">
-              {progress.stage_name}：{progress.done} {progress.unit}
+              {progress.total !== null
+                ? `${progress.stage_name}：${String(progress.done)}/${String(progress.total)} ${progress.unit}`
+                : `${progress.stage_name}：${String(progress.done)} ${progress.unit}`}
             </Typography.Text>
             {progress.total !== null && (
               <Progress
@@ -442,8 +469,9 @@ function AutoApplyPendingCard({
         <Flex gap="small" align="center" wrap>
           <Button
             type="primary"
+            disabled={!canViewDataset}
             onClick={() => {
-              onOpenDataset(entryPath);
+              if (canViewDataset) onOpenDataset(entryPath);
             }}
           >
             查看数据集

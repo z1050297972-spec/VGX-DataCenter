@@ -517,3 +517,90 @@ args = ["dl", "{output_dir}"]
         assert harness.queued_jobs_of(TOOL_INGEST_TYPE) == []
     finally:
         harness.close()
+
+
+def test_ingest_lexists_blocks_broken_symlink_and_cleanup_pulses_checkpoint(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """验证契约：入库用 lexists 拦截悬空软链接冲突且不跟随软链；cleanup_run_dirs 按步长触发取消检查点。"""
+    from rdp.jobs.tool_runner._runtime import cleanup_run_dirs
+
+    script_body = """
+import sys
+from pathlib import Path
+out_dir = Path(sys.argv[1])
+out_dir.mkdir(parents=True, exist_ok=True)
+(out_dir / "result.bin").write_bytes(b"ok")
+"""
+    manifest = """
+schema_version = 1
+id = "sym_guard"
+name = "软链防呆工具"
+version = "0.1.0"
+executable = "run.py"
+requires_input = false
+output_format = "lerobot"
+
+[run]
+args = ["{output_dir}"]
+"""
+    _install_fake_tool(fake_nav.nav_root, "sym_guard", script_body, manifest)
+    harness = _RunnerHarness(tmp_path, fake_nav)
+    try:
+        run_rec = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "sym_guard",
+                "params": {},
+                "output_root": "platform_nas",
+                "target_dir": "safe_out",
+                "ingest_mode": "none",
+                "auto_ingest": False,
+            },
+        )
+        assert run_rec.summary is not None and run_rec.summary.outcome is JobOutcome.SUCCEEDED
+
+        # 在正式目标路径预置一条指向不存在目标的悬空软链接：exists() 为 False，lexists() 必须拦截报 conflict。
+        dangling_target = harness.writable_root / "safe_out" / "dangling_ds"
+        dangling_target.parent.mkdir(parents=True, exist_ok=True)
+        dangling_target.symlink_to(tmp_path / "never_exists")
+
+        conflict_rec = harness.run_job(
+            TOOL_INGEST_TYPE,
+            {
+                "run_job_id": run_rec.job_id,
+                "items": [{"relative_name": ".", "dataset_name": "dangling_ds"}],
+                "target_dir": "safe_out",
+            },
+        )
+        assert conflict_rec.summary is not None
+        assert conflict_rec.summary.outcome is JobOutcome.SUCCEEDED_WITH_WARNINGS
+        state_after = read_run_state(harness.paths, run_rec.job_id)
+        assert state_after is not None and state_after.items[0].status == "conflict"
+
+        # 在暂存目录创建 300 个小文件与一条外部软链，验证 cleanup_run_dirs 周期触发检查点且不删软链目标。
+        outside_keep = tmp_path / "outside_keep"
+        outside_keep.mkdir()
+        (outside_keep / "important.txt").write_text("keep", encoding="utf-8")
+
+        big_stage = Path(state_after.staging_dir) / "bulk"
+        big_stage.mkdir(parents=True, exist_ok=True)
+        for idx in range(300):
+            (big_stage / f"f_{idx:03d}.tmp").write_bytes(b"1")
+        (big_stage / "ext_link").symlink_to(outside_keep)
+
+        pulses = 0
+
+        def count_pulse() -> None:
+            nonlocal pulses
+            pulses += 1
+
+        writable_cfg = next(r for r in harness.rescan.roots if r.name == "platform_nas")
+        cleanup_run_dirs(
+            writable_cfg, harness.paths, state_after.run_dir_id, checkpoint=count_pulse
+        )
+        assert pulses >= 3
+        assert not Path(state_after.staging_dir).exists()
+        assert (outside_keep / "important.txt").read_text(encoding="utf-8") == "keep"
+    finally:
+        harness.close()

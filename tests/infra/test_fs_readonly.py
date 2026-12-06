@@ -40,10 +40,10 @@ def test_open_fd_falls_back_on_eperm_and_preserves_content(
     assert not bool(seen_flags[1] & os.O_NOATIME)
 
 
-def test_open_fd_refreshes_parent_cache_and_retries_on_cold_eacces(
+def test_open_fd_retries_eacces_without_dir_storm_and_refreshes_once_on_estale(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """契约：遇 NFSv3 冷 LOOKUP 的 EACCES 时驱逐父目录页缓存、scandir+lstat 并退避重试成功。"""
+    """契约：瞬时 EACCES 退避重试成功且不引发父目录全量刷新风暴；ESTALE 仅触发至多单次有界父目录刷新。"""
     sample = tmp_path / "meta" / "info.json"
     sample.parent.mkdir()
     sample.write_bytes(b"ok\n")
@@ -58,7 +58,7 @@ def test_open_fd_refreshes_parent_cache_and_retries_on_cold_eacces(
     real_open = os.open
     attempts = 0
 
-    def flaky_open(
+    def flaky_eacces_open(
         path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
         flags: int,
         mode: int = 0o777,
@@ -72,9 +72,29 @@ def test_open_fd_refreshes_parent_cache_and_retries_on_cold_eacces(
         return real_open(path, flags, mode, dir_fd=dir_fd)
 
     monkeypatch.setattr(fs_readonly, "refresh_directory_cache", spy_refresh)
-    monkeypatch.setattr(os, "open", flaky_open)
+    monkeypatch.setattr(os, "open", flaky_eacces_open)
     assert fs_readonly.read_bytes_limited(sample, max_bytes=64, retry_delays=(0.0, 0.0)) == b"ok\n"
-    assert refreshed_dirs == [sample.parent, sample.parent]
+    assert refreshed_dirs == [sample.parent]
+
+    refreshed_dirs.clear()
+    stale_attempts = 0
+
+    def flaky_estale_open(
+        path: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        nonlocal stale_attempts
+        if dir_fd is None and Path(os.fsdecode(path)) == sample and stale_attempts < 2:
+            stale_attempts += 1
+            raise OSError(errno.ESTALE, "simulated stale handle")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", flaky_estale_open)
+    assert fs_readonly.read_bytes_limited(sample, max_bytes=64, retry_delays=(0.0, 0.0)) == b"ok\n"
+    assert refreshed_dirs == [sample.parent]
 
 
 def test_open_fd_rejects_terminal_symlink(tmp_path: Path) -> None:

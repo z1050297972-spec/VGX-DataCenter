@@ -1140,7 +1140,7 @@ it("作业列表展示目标摘要、进度阶段、提交时间与耗时，入�
   try {
     expect(await screen.findByText("lerobot/pusht")).toBeTruthy();
     expect(screen.getByText("pusht_v3")).toBeTruthy();
-    expect(screen.getByText("处理 · 50%")).toBeTruthy();
+    expect(screen.getByText("处理 · 2/4 条（50%）")).toBeTruthy();
     expect(screen.getByText("耗时 4.0 秒")).toBeTruthy();
     expect(screen.getByRole("cell", { name: "成功" })).toBeTruthy();
   } finally {
@@ -1461,5 +1461,98 @@ it("工具运行作业详情保留 ToolRunPanel 与流式日志分支，有诊�
     ).toBe(true);
   } finally {
     view.close();
+  }
+});
+
+it("storage_sync_apply 详情展示前往数据集，tool_ingest 与 tool_cleanup 展示父运行链接，total 为空显示已处理量", async () => {
+  // 验证契约：无总数进度显示「已处理 done unit」；同步应用完成提供前往数据集入口；工具入库与清理提供 #run_job_id 跳转链接。
+  const unknownTotalRunning: Job = {
+    ...job,
+    job_id: "601",
+    type_name: "storage_sync_scan",
+    display_name: "扫描存储根同步",
+    progress: {
+      stage_index: 1,
+      stage_count: 1,
+      stage_name: "扫描目录",
+      done: 18,
+      total: null,
+      unit: "个目录",
+      total_items: 18,
+      failed_items: 0,
+      warning_count: 0,
+    },
+  };
+  const syncApplyDone: Job = {
+    ...completedJob,
+    job_id: "602",
+    type_name: "storage_sync_apply",
+    display_name: "应用存储根同步",
+    parameters: { scan_job_id: "601" },
+  };
+  const toolCleanupJob: Job = {
+    ...completedJob,
+    job_id: "603",
+    type_name: "tool_cleanup",
+    display_name: "清理工具暂存",
+    parameters: { run_job_id: 88 },
+  };
+  const toolIngestWithRunId: Job = {
+    ...completedJob,
+    job_id: "604",
+    type_name: "tool_ingest",
+    display_name: "工具产物入库",
+    parameters: { run_job_id: "88", dataset_name: "conv_out" },
+  };
+
+  const listView = mountPage("/jobs", (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/auth/me") return Promise.resolve(Response.json(account));
+    if (path === "/api/worker/status") return Promise.resolve(Response.json(onlineWorker));
+    if (path === "/api/worker/scheduling") {
+      return Promise.resolve(
+        Response.json({
+          types: [],
+          gpus: [],
+          navigation_job_id: null,
+          schedules: [],
+          checked_at: "2026-10-26T00:00:00Z",
+          worker_online: true,
+        }),
+      );
+    }
+    if (path === "/api/jobs") {
+      return Promise.resolve(Response.json({ items: [unknownTotalRunning], next_cursor: null }));
+    }
+    return Promise.resolve(Response.json({}));
+  });
+  try {
+    expect(await screen.findByText("扫描目录 · 已处理 18 个目录")).toBeTruthy();
+  } finally {
+    listView.close();
+  }
+
+  const syncView = mountPage(
+    "/jobs/602",
+    detailFetch(() => syncApplyDone),
+  );
+  try {
+    const jump = await screen.findByRole("link", { name: "前往数据集" });
+    expect(jump.getAttribute("href")).toBe("/datasets");
+  } finally {
+    syncView.close();
+  }
+
+  for (const childJob of [toolCleanupJob, toolIngestWithRunId]) {
+    const childView = mountPage(
+      `/jobs/${childJob.job_id}`,
+      detailFetch(() => childJob),
+    );
+    try {
+      const parentLink = await screen.findByRole("link", { name: "父运行作业 #88" });
+      expect(parentLink.getAttribute("href")).toBe("/jobs/88");
+    } finally {
+      childView.close();
+    }
   }
 });

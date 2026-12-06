@@ -647,11 +647,91 @@ describe("建链与新增数据集的契约行为", () => {
   it("成功后刷新 datasets/jobs 缓存，新数据集和链接可在两棵树及详情页查看", async () => {
     const page = mountPage("/jobs/102", scenario.creationFetch());
     page.cache.setQueryData(["datasets", "probe"], { value: 1 });
+    page.cache.setQueryData(["models", "probe"], { value: 1 });
+    page.cache.setQueryData(["creation", "probe"], { value: 1 });
+    page.cache.setQueryData(["navigation", "probe"], { value: 1 });
     try {
       expect(await screen.findByRole("heading", { name: "写导航层 #102" })).toBeTruthy();
       await waitFor(() => {
         expect(page.cache.getQueryState(["datasets", "probe"])?.isInvalidated).toBe(true);
+        expect(page.cache.getQueryState(["models", "probe"])?.isInvalidated).toBe(true);
+        expect(page.cache.getQueryState(["creation", "probe"])?.isInvalidated).toBe(true);
+        expect(page.cache.getQueryState(["navigation", "probe"])?.isInvalidated).toBe(true);
       });
+    } finally {
+      page.close();
+    }
+  });
+
+  // 验证契约：自动写入尚未成功时禁用「查看数据集」防 404，排队态显示等待原因，且后继查找支持短暂重试。
+  it("自动写入排队期间禁用查看数据集并展示等待原因，后继派发延迟时自动重试查找", async () => {
+    const { completedJob, job } = await import("../jobs/testSupport");
+    const requests: Request[] = [];
+    let lookupCalls = 0;
+    let writeDone = false;
+    const queuedWrite = {
+      ...job,
+      ...scenario.creationWrite,
+      job_id: "102",
+      state: "queued" as const,
+      wait_reason: "navigation_lock" as const,
+      progress: null,
+      summary: null,
+    };
+    const finishedWrite = {
+      ...completedJob,
+      ...scenario.creationWrite,
+      job_id: "102",
+      state: "completed" as const,
+      summary: completedJob.summary,
+    };
+    const page = mountPage(
+      "/datasets/new",
+      creationFetch(requests, {
+        "/api/jobs": () => {
+          lookupCalls += 1;
+          // 第 1 次查找模拟瞬时派发延迟返回空列表，第 2 次重试命中后继 nav_write_apply
+          return Response.json({
+            items: lookupCalls >= 2 ? [queuedWrite] : [],
+            next_cursor: null,
+          });
+        },
+        "/api/jobs/102": () => Response.json(writeDone ? finishedWrite : queuedWrite),
+      }),
+    );
+    try {
+      // 初始缺少必填项时提交按钮必须禁用
+      expect(
+        (await screen.findByRole<HTMLButtonElement>("button", { name: "创建数据集" })).disabled,
+      ).toBe(true);
+      fireEvent.change(screen.getByLabelText("数据集名"), { target: { value: "   " } });
+      await choose("数据来源", "开源下载");
+      fireEvent.change(screen.getByLabelText("链接名"), { target: { value: "首链接" } });
+      fireEvent.change(screen.getByLabelText("目标路径"), { target: { value: "/fake/disk/auto" } });
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "创建数据集" }).disabled).toBe(
+        true,
+      );
+
+      fireEvent.change(screen.getByLabelText("数据集名"), { target: { value: "防早跳数据集" } });
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "创建数据集" }).disabled).toBe(
+        false,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "创建数据集" }));
+
+      expect(await screen.findByText(/自动写入作业 #102 排队中（等待导航层写锁）/)).toBeTruthy();
+      expect(lookupCalls).toBeGreaterThanOrEqual(2);
+      const pendingViewBtn = screen.getByRole<HTMLButtonElement>("button", {
+        name: "查看数据集",
+      });
+      expect(pendingViewBtn.disabled).toBe(true);
+      fireEvent.click(pendingViewBtn);
+      expect(page.router.state.location.pathname).toBe("/datasets/new");
+
+      writeDone = true;
+      expect(await screen.findByText("数据集已创建", {}, { timeout: 4500 })).toBeTruthy();
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "查看数据集" }).disabled).toBe(
+        false,
+      );
     } finally {
       page.close();
     }

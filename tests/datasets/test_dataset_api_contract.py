@@ -1205,7 +1205,14 @@ def test_sizing_openapi_matches_production_parameters(
     exported = schema["components"]["schemas"][SizingParameters.__name__]
     expected = SizingParameters.model_json_schema()
     # FastAPI省略None默认值；比较输入约束和必填集合，默认行为另用真实HTTP请求验证。
-    assert set(exported["properties"]) == set(expected["properties"]) == {"dataset_id"}
+    assert (
+        set(exported["properties"])
+        == set(expected["properties"])
+        == {
+            "dataset_id",
+            "dataset_ids",
+        }
+    )
     assert (
         exported["properties"]["dataset_id"]["anyOf"]
         == expected["properties"]["dataset_id"]["anyOf"]

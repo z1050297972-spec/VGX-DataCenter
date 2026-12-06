@@ -8,6 +8,7 @@ import {
   Descriptions,
   Flex,
   Input,
+  Popconfirm,
   Space,
   Table,
   Tag,
@@ -15,7 +16,7 @@ import {
 } from "antd";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useAccountClient } from "../accounts/runtime";
+import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { JOB_POLL_INTERVAL_MS, type Job } from "../api/jobs";
 import { toFailureView } from "../api/problems";
 import {
@@ -46,13 +47,15 @@ interface ToolRunPanelProps {
 export function ToolRunPanel(props: ToolRunPanelProps): ReactElement {
   const { job } = props;
   const client = useAccountClient();
+  const account = useCurrentAccount();
+  const accountId = account.data?.account_id;
   const navigate = useNavigate();
   const cache = useQueryClient();
   const terminal = isJobTerminal(job);
   const [copied, setCopied] = useState(false);
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
   const detail = useQuery({
-    queryKey: ["tools", "run", job.job_id, terminal ? job.state : "active"],
+    queryKey: ["tools", accountId, "run", job.job_id, terminal ? job.state : "active"],
     queryFn: ({ signal }) => getToolRun({ client, jobId: job.job_id, payload: undefined, signal }),
     refetchInterval: terminal ? false : JOB_POLL_INTERVAL_MS,
     retry: false,
@@ -69,6 +72,7 @@ export function ToolRunPanel(props: ToolRunPanelProps): ReactElement {
       }),
     onSuccess: (created) => {
       void cache.invalidateQueries({ queryKey: ["jobs"] });
+      void cache.invalidateQueries({ queryKey: ["scheduling"] });
       void navigate({ to: "/jobs/$jobId", params: { jobId: created.job_id } });
     },
   });
@@ -82,6 +86,7 @@ export function ToolRunPanel(props: ToolRunPanelProps): ReactElement {
       }),
     onSuccess: (created) => {
       void cache.invalidateQueries({ queryKey: ["jobs"] });
+      void cache.invalidateQueries({ queryKey: ["scheduling"] });
       void navigate({ to: "/jobs/$jobId", params: { jobId: created.job_id } });
     },
   });
@@ -95,6 +100,7 @@ export function ToolRunPanel(props: ToolRunPanelProps): ReactElement {
       }),
     onSuccess: (created) => {
       void cache.invalidateQueries({ queryKey: ["jobs"] });
+      void cache.invalidateQueries({ queryKey: ["scheduling"] });
       void navigate({ to: "/jobs/$jobId", params: { jobId: created.job_id } });
     },
   });
@@ -215,6 +221,7 @@ function ToolRunActions(props: {
   };
   cleanup: { isPending: boolean; isError: boolean; error: unknown; mutate: () => void };
 }): ReactElement {
+  const anyBusy = props.resume.isPending || props.ingest.isPending || props.cleanup.isPending;
   return (
     <>
       {props.canOperate && (
@@ -222,6 +229,7 @@ function ToolRunActions(props: {
           <Button
             type="primary"
             loading={props.resume.isPending}
+            disabled={anyBusy}
             onClick={() => {
               props.resume.mutate();
             }}
@@ -231,6 +239,7 @@ function ToolRunActions(props: {
           {props.hasPending && (
             <Button
               loading={props.ingest.isPending}
+              disabled={anyBusy}
               onClick={() => {
                 props.ingest.mutate({ items: [], target_dir: null });
               }}
@@ -238,15 +247,18 @@ function ToolRunActions(props: {
               {props.isSinglePackage ? "整包登记为新数据集" : "入库全部未入库项"}
             </Button>
           )}
-          <Button
-            danger
-            loading={props.cleanup.isPending}
-            onClick={() => {
+          <Popconfirm
+            title="确认清理该次运行的暂存目录？清理后未入库产物将被删除。"
+            okText="确认清理"
+            cancelText="取消"
+            onConfirm={() => {
               props.cleanup.mutate();
             }}
           >
-            清理暂存
-          </Button>
+            <Button danger loading={props.cleanup.isPending} disabled={anyBusy}>
+              清理暂存
+            </Button>
+          </Popconfirm>
         </Flex>
       )}
       {props.resume.isError && <DiagnosticCard failure={toFailureView(props.resume.error)} />}

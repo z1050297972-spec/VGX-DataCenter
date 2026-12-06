@@ -13,6 +13,8 @@ import {
   type Job,
 } from "../api/jobs";
 import { getNavigationPreview, type NavigationPreview } from "../api/dataOrigin";
+import { invalidateDatasetWriteCaches } from "../datasets/useDatasetWriteRefresh";
+import { formatJobWaitReason } from "../jobs/InlineJobProgressBanner";
 import { isJobTerminal, jobStatusLabel } from "../jobs/progress";
 import { useShowJobCard } from "../jobs/cardContext";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
@@ -40,6 +42,36 @@ export interface AutoApplyTracker {
   writeJob: Job | undefined;
   /** 轮询或查找过程中的请求错误。 */
   error: unknown;
+}
+
+/** 后继 nav_write_apply 查找的短暂重试间隔、次数与游标翻页上限，覆盖 >50 排队作业或瞬时派发延迟。 */
+const FOLLOWUP_LOOKUP_INTERVAL_MS = 800;
+const FOLLOWUP_LOOKUP_MAX_POLLS = 3;
+const FOLLOWUP_LOOKUP_MAX_PAGES = 3;
+
+async function findNavWriteFollowupJob(
+  client: ReturnType<typeof useAccountClient>,
+  previewJobId: string | undefined,
+  signal: AbortSignal,
+): Promise<Job | null> {
+  if (!previewJobId) return null;
+  let cursor: string | undefined = undefined;
+  for (let pageIdx = 0; pageIdx < FOLLOWUP_LOOKUP_MAX_PAGES; pageIdx += 1) {
+    const page = await listJobs({
+      client,
+      payload: { type_name: "nav_write_apply", limit: 50, ...(cursor ? { cursor } : {}) },
+      signal,
+    });
+    const matched = page.items.find(
+      (item) =>
+        item.type_name === "nav_write_apply" &&
+        String(item.parameters.preview_job_id) === previewJobId,
+    );
+    if (matched) return matched;
+    if (!page.next_cursor) break;
+    cursor = page.next_cursor;
+  }
+  return null;
 }
 
 function jobSucceeded(job: Job | undefined): boolean {
@@ -74,26 +106,25 @@ export function useAutoApplyTracker(options: AutoApplyTrackerOptions): AutoApply
       query.state.data && isJobTerminal(query.state.data) ? false : JOB_POLL_INTERVAL_MS,
   });
   const previewSucceeded = jobSucceeded(previewJob.data);
+  const attemptsByPreviewRef = useRef<Map<string, number>>(new Map());
   const followupLookup = useQuery({
     ...queryBase,
     queryKey: ["navigation-auto-apply", account.data?.account_id, "followup", previewJobId],
     queryFn: async ({ signal }) => {
-      const page = await listJobs({
-        client,
-        payload: { type_name: "nav_write_apply", limit: 50 },
-        signal,
-      });
-      return (
-        page.items.find(
-          (item) =>
-            item.type_name === "nav_write_apply" &&
-            String(item.parameters.preview_job_id) === previewJobId,
-        ) ?? null
-      );
+      const attempt = (attemptsByPreviewRef.current.get(previewJobId ?? "") ?? 0) + 1;
+      if (previewJobId) attemptsByPreviewRef.current.set(previewJobId, attempt);
+      const matched = await findNavWriteFollowupJob(client, previewJobId, signal);
+      return { job: matched, exhausted: matched !== null || attempt >= FOLLOWUP_LOOKUP_MAX_POLLS };
     },
     enabled: Boolean(previewJobId) && previewSucceeded,
+    refetchInterval: (query) =>
+      query.state.error || query.state.data?.job || query.state.data?.exhausted
+        ? false
+        : FOLLOWUP_LOOKUP_INTERVAL_MS,
   });
-  const followupId = followupLookup.data?.job_id;
+  const followupJob = followupLookup.data?.job ?? null;
+  const followupId = followupJob?.job_id;
+  const lookupSettled = followupLookup.isSuccess && followupLookup.data.exhausted;
   // 复用全局 ["jobs", "detail", followupId] 查询键，消除与悬浮 JobCard 的并发双倍轮询。
   const writeDetail = useQuery({
     ...queryBase,
@@ -107,7 +138,6 @@ export function useAutoApplyTracker(options: AutoApplyTrackerOptions): AutoApply
   });
 
   const shownCardRef = useRef<string | undefined>(undefined);
-  const followupJob = followupLookup.data;
   useEffect(() => {
     if (!cardTitle || !followupJob || shownCardRef.current === followupJob.job_id) return;
     shownCardRef.current = followupJob.job_id;
@@ -117,8 +147,8 @@ export function useAutoApplyTracker(options: AutoApplyTrackerOptions): AutoApply
   const status = resolveAutoApplyStatus(
     previewJobId,
     previewJob.data,
-    followupLookup.isSuccess,
-    followupLookup.data,
+    lookupSettled,
+    followupJob,
     writeDetail.data,
     previewJob.error ?? followupLookup.error ?? writeDetail.error,
   );
@@ -126,15 +156,15 @@ export function useAutoApplyTracker(options: AutoApplyTrackerOptions): AutoApply
   useEffect(() => {
     if (!previewJobId || !status.done || completedRef.current === previewJobId) return;
     completedRef.current = previewJobId;
-    void cache.invalidateQueries({ queryKey: ["datasets"] });
+    invalidateDatasetWriteCaches(cache, { client, followSizing: status.succeeded });
     void cache.invalidateQueries({ queryKey: ["jobs"] });
     if (status.succeeded) onSuccess?.();
-  }, [previewJobId, status.done, status.succeeded, cache, onSuccess]);
+  }, [previewJobId, status.done, status.succeeded, cache, client, onSuccess]);
 
   return {
     running: status.running,
     previewJob: previewJob.data,
-    writeJob: writeDetail.data ?? followupLookup.data ?? undefined,
+    writeJob: writeDetail.data ?? followupJob ?? undefined,
     error: status.error,
   };
 }
@@ -168,7 +198,20 @@ function resolveAutoApplyStatus(
 export function AutoApplyStatus({ tracker }: { tracker: AutoApplyTracker }): ReactElement | null {
   if (tracker.error) return <DiagnosticCard failure={toFailureView(tracker.error)} />;
   if (tracker.running) {
+    if (!tracker.writeJob && tracker.previewJob && jobSucceeded(tracker.previewJob)) {
+      return <Alert type="info" showIcon title="已提交修改，正在查询自动写入作业…" />;
+    }
     const activeJob = tracker.writeJob ?? tracker.previewJob;
+    if (activeJob?.state === "queued") {
+      const waitReason = formatJobWaitReason(activeJob);
+      return (
+        <Alert
+          type="info"
+          showIcon
+          title={`已提交修改，作业 #${activeJob.job_id} 排队中${waitReason ? `（${waitReason}）` : ""}`}
+        />
+      );
+    }
     const suffix = activeJob ? `（${jobStatusLabel(activeJob)}）` : "";
     return <Alert type="info" showIcon title={`已提交修改，正在自动写入生效${suffix}`} />;
   }
@@ -242,9 +285,15 @@ export function useNavigationPreview(previewId: string | undefined) {
  * @timeSemantics 状态来自最近一次作业快照。
  */
 export function PreviewStatus(props: ReturnType<typeof useNavigationPreview>): ReactElement {
+  const waitReason = props.job.data?.state === "queued" ? formatJobWaitReason(props.job.data) : "";
   return (
     <>
-      {props.job.data && <p role="status">预览作业：{jobStatusLabel(props.job.data)}</p>}
+      {props.job.data && (
+        <p role="status">
+          预览作业：{jobStatusLabel(props.job.data)}
+          {waitReason ? `（${waitReason}）` : ""}
+        </p>
+      )}
       {props.job.data && <JobDiagnosticCard job={props.job.data} />}
       {props.job.error && <DiagnosticCard failure={toFailureView(props.job.error)} />}
       {props.report.error && <DiagnosticCard failure={toFailureView(props.report.error)} />}

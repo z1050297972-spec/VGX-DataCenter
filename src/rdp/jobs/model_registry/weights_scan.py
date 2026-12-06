@@ -11,10 +11,14 @@
 import os
 import stat
 import tempfile
+import time
 from collections.abc import Callable
+from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from queue import Empty, SimpleQueue
+from threading import Event, Thread
 from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -41,10 +45,15 @@ from rdp.infra.diagnostics import (
     DiagnosticLevel,
     DiagnosticObject,
 )
-from rdp.infra.fs_readonly import refresh_directory_cache, scan_directory
+from rdp.infra.fs_readonly import scan_directory
 from rdp.infra.state import StatePaths
-from rdp.infra.storage import OFFLINE_REASON_LABELS
+from rdp.infra.storage import (
+    OFFLINE_REASON_LABELS,
+    STORAGE_CHECKPOINT_INTERVAL_S,
+    OfflineReason,
+)
 from rdp.infra.timeutil import ensure_utc
+from rdp.jobs.datasets._storage_scan import StallMonitor
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.model_registry.dependencies import (
     MODEL_WEIGHTS_SCAN_NAME,
@@ -68,8 +77,10 @@ _SKIPPED_SYSTEM_DIRS = frozenset({"lost+found", "@eaDir", "__pycache__"})
 # 除平台共用进行中标记外，额外识别 rsync/通用临时文件后缀与目录名。
 _EXTRA_TEMP_NAMES = frozenset({".rsync-partial", ".rsync-tmp"})
 _EXTRA_TEMP_SUFFIXES = (".tmp", ".part", ".aria2", ".incomplete", ".partial")
-# 每遍历 256 个内部条目触发一次取消检查点，兼顾大权重目录响应速度与低开销。
-_CHECKPOINT_STRIDE = 256
+# 每遍历 16 个内部条目或目录触发一次取消/进展脉冲，确保 NFS 关闭 READDIRPLUS 逐项 stat 时脉冲间隔仍 < 1s。
+_CHECKPOINT_STRIDE = 16
+# 限制单个一级权重目录内部递归深度上限，防止异常深层目录树消耗无界描述符。
+MAX_DIRECTORY_DEPTH = 64
 
 
 class ScanModelWeightsParameters(BaseModel):
@@ -118,7 +129,7 @@ class WeightsScanSnapshot(BaseModel):
 
 
 @dataclass(frozen=True)
-class _DirObservation:
+class DirObservation:
     """单个一级子目录的只读统计与传输中探测结果。"""
 
     rel_name: str
@@ -169,9 +180,7 @@ class ScanModelWeightsExecutor:
                 context=context,
                 deps=deps,
                 params=params,
-                arch_slug=target.arch_slug,
-                root_name=target.root_name,
-                weights_rel=target.weights_rel,
+                target=target,
                 scanned_at=scanned_at,
                 reason_text=(
                     OFFLINE_REASON_LABELS[status.reason]
@@ -181,10 +190,27 @@ class ScanModelWeightsExecutor:
             )
             return
 
-        weights_dir = safe_resolve_subdir(
-            target.root_path, target.weights_rel, create_missing=False, stage="扫描模型权重"
+        timeout_s = float(deps.storage.options.access_timeout_s)
+        listing = _run_root_stage(
+            root_name=target.root_name,
+            timeout_s=timeout_s,
+            checkpoint=context.reporter.check_cancelled,
+            action=lambda pulse: _probe_and_list_weights_dir(
+                target.root_path, target.weights_rel, pulse=pulse
+            ),
         )
-        if not weights_dir.exists():
+        if listing is None:
+            self._handle_offline(
+                context=context,
+                deps=deps,
+                params=params,
+                target=target,
+                scanned_at=scanned_at,
+                reason_text=OFFLINE_REASON_LABELS[OfflineReason.TIMEOUT],
+            )
+            return
+        dir_exists, top_dirs, bare_file_count = listing
+        if not dir_exists:
             self._handle_missing_dir(
                 context=context,
                 deps=deps,
@@ -196,15 +222,40 @@ class ScanModelWeightsExecutor:
             )
             return
 
-        # 先刷新 NFSv3 目录页缓存，再严格只枚举第 1 层直接子目录（放法 1）。
-        refresh_directory_cache(weights_dir)
-        top_dirs, bare_file_count = _list_first_level_dirs(weights_dir)
-        observations = _scan_first_level_dirs(
+        context.reporter.report(
+            JobProgress(
+                stage_index=1,
+                stage_count=2,
+                stage_name=f"开始扫描一级权重目录（共 {len(top_dirs)} 个）",
+                done=0,
+                total=max(len(top_dirs), 1),
+                unit="目录",
+                total_items=0,
+                failed_items=0,
+                warning_count=0,
+            )
+        )
+        scanned = _scan_first_level_dirs(
             top_dirs=top_dirs,
             now_ts=scanned_at.timestamp(),
             grace_s=deps.transferring_grace_s,
             context=context,
+            root_name=target.root_name,
+            timeout_s=timeout_s,
         )
+        if scanned is None:
+            # 扫描中途 NFS 挂死超时：平滑降级为离线保留历史统计，不抛未捕获异常破坏已有大小。
+            self._handle_offline(
+                context=context,
+                deps=deps,
+                params=params,
+                target=target,
+                scanned_at=scanned_at,
+                reason_text=OFFLINE_REASON_LABELS[OfflineReason.TIMEOUT],
+                mid_scan_counts=(max(len(top_dirs), 1), len(top_dirs)),
+            )
+            return
+        observations = scanned
         snapshot = _build_scan_snapshot(
             deps=deps,
             job_id=context.job_id,
@@ -238,13 +289,15 @@ class ScanModelWeightsExecutor:
         context: ExecutionContext,
         deps: ModelRegistryDependencies,
         params: ScanModelWeightsParameters,
-        arch_slug: str,
-        root_name: str,
-        weights_rel: str,
+        target: _ScanTarget,
         scanned_at: datetime,
         reason_text: str,
+        mid_scan_counts: tuple[int, int] | None = None,
     ) -> None:
         """存储根离线时仅标记 offline 并保留既有大小与文件数，绝不误判为缺失。"""
+        arch_slug = target.arch_slug
+        root_name = target.root_name
+        weights_rel = target.weights_rel
         snapshot = WeightsScanSnapshot(
             job_id=context.job_id,
             arch_id=params.arch_id,
@@ -292,19 +345,35 @@ class ScanModelWeightsExecutor:
                 next_step="恢复挂载后重新触发权重扫描",
             )
         )
-        context.reporter.report(
-            JobProgress(
-                stage_index=1,
-                stage_count=1,
-                stage_name="存储根离线，已保留历史大小",
-                done=1,
-                total=1,
-                unit="存储根",
-                total_items=1,
-                failed_items=0,
-                warning_count=1,
+        if mid_scan_counts is not None:
+            prior_total_items, prior_warnings = mid_scan_counts
+            context.reporter.report(
+                JobProgress(
+                    stage_index=2,
+                    stage_count=2,
+                    stage_name="存储根离线，已保留历史大小",
+                    done=1,
+                    total=1,
+                    unit="存储根",
+                    total_items=max(1, prior_total_items),
+                    failed_items=0,
+                    warning_count=max(1, prior_warnings + 1),
+                )
             )
-        )
+        else:
+            context.reporter.report(
+                JobProgress(
+                    stage_index=1,
+                    stage_count=1,
+                    stage_name="存储根离线，已保留历史大小",
+                    done=1,
+                    total=1,
+                    unit="存储根",
+                    total_items=1,
+                    failed_items=0,
+                    warning_count=1,
+                )
+            )
 
     def _handle_missing_dir(
         self,
@@ -447,38 +516,147 @@ def _load_scan_target(
         )
 
 
+def _run_root_stage[TResult](
+    *,
+    root_name: str,
+    timeout_s: float,
+    checkpoint: Callable[[], None],
+    action: Callable[[Callable[[], None]], TResult],
+    on_poll: Callable[[], None] | None = None,
+) -> TResult | None:
+    """在带 _StallMonitor 脉冲的守护线程内执行存储根目录扫描，单步停滞超时返回 None 交外层降级离线。"""
+    completed = Event()
+    abandoned = Event()
+    monitor = StallMonitor()
+    outcomes: list[TResult | BaseException] = []
+
+    def pulse() -> None:
+        if abandoned.is_set():
+            raise InterruptedError("权重目录扫描已因超时或取消放弃")
+        monitor.begin(0)
+
+    def run() -> None:
+        try:
+            pulse()
+            outcomes.append(action(pulse))
+        except InterruptedError:
+            pass
+        except BaseException as error:
+            outcomes.append(error)
+        finally:
+            monitor.end(0)
+            completed.set()
+
+    monitor.begin(0)
+    Thread(
+        target=copy_context().run,
+        args=(run,),
+        daemon=True,
+        name=f"storage-{root_name}-weights",
+    ).start()
+    try:
+        while not completed.wait(STORAGE_CHECKPOINT_INTERVAL_S):
+            checkpoint()
+            if on_poll is not None:
+                on_poll()
+            if monitor.is_stalled(time.monotonic(), timeout_s):
+                abandoned.set()
+                return None
+        checkpoint()
+        if on_poll is not None:
+            on_poll()
+    finally:
+        abandoned.set()
+
+    if not outcomes:
+        return None
+    item = outcomes[0]
+    if isinstance(item, OSError):
+        return None
+    if isinstance(item, BaseException):
+        raise item
+    return item
+
+
+def _probe_and_list_weights_dir(
+    root_path: Path,
+    weights_rel: str,
+    *,
+    pulse: Callable[[], None],
+) -> tuple[bool, list[Path], int]:
+    """在停滞监控线程内安全解析权重根目录并枚举第 1 层子目录（不再做全目录无条件 stat 刷新）。"""
+    pulse()
+    weights_dir = safe_resolve_subdir(
+        root_path, weights_rel, create_missing=False, stage="扫描模型权重"
+    )
+    pulse()
+    if not os.path.lexists(weights_dir) or not weights_dir.is_dir():
+        return False, [], 0
+    top_dirs, bare_file_count = _list_first_level_dirs(weights_dir, pulse=pulse)
+    return True, top_dirs, bare_file_count
+
+
 def _scan_first_level_dirs(
     *,
     top_dirs: list[Path],
     now_ts: float,
     grace_s: float,
     context: ExecutionContext,
-) -> list[_DirObservation]:
-    """逐个测量一级权重子目录并持续上报进度与取消检查。"""
-    observations: list[_DirObservation] = []
+    root_name: str,
+    timeout_s: float,
+) -> list[DirObservation] | None:
+    """在停滞监控线程内逐个测量一级权重子目录，并由主线程安全消费队列上报进度。"""
+    if not top_dirs:
+        return []
+    observations: list[DirObservation] = []
     total_dirs = len(top_dirs)
-    for index, subdir in enumerate(top_dirs, start=1):
-        context.reporter.check_cancelled()
-        obs = _measure_weight_dir(
-            subdir,
-            now_ts=now_ts,
-            grace_s=grace_s,
-            checkpoint=context.reporter.check_cancelled,
-        )
-        observations.append(obs)
-        context.reporter.report(
-            JobProgress(
-                stage_index=1,
-                stage_count=2,
-                stage_name="统计一级权重目录",
-                done=index,
-                total=max(total_dirs, 1),
-                unit="目录",
-                total_items=index,
-                failed_items=0,
-                warning_count=sum(1 for item in observations if item.disk_status == "transferring"),
+    finished_queue: SimpleQueue[tuple[int, DirObservation]] = SimpleQueue()
+
+    def drain_progress() -> None:
+        while True:
+            try:
+                index, obs = finished_queue.get_nowait()
+            except Empty:
+                break
+            observations.append(obs)
+            context.reporter.report(
+                JobProgress(
+                    stage_index=1,
+                    stage_count=2,
+                    stage_name="统计一级权重目录",
+                    done=index,
+                    total=max(total_dirs, 1),
+                    unit="目录",
+                    total_items=index,
+                    failed_items=0,
+                    warning_count=sum(
+                        1 for item in observations if item.disk_status == "transferring"
+                    ),
+                )
             )
-        )
+
+    def scan_all(pulse: Callable[[], None]) -> bool:
+        for index, subdir in enumerate(top_dirs, start=1):
+            pulse()
+            obs = measure_weight_dir(
+                subdir,
+                now_ts=now_ts,
+                grace_s=grace_s,
+                checkpoint=pulse,
+            )
+            finished_queue.put((index, obs))
+        return True
+
+    ok = _run_root_stage(
+        root_name=root_name,
+        timeout_s=timeout_s,
+        checkpoint=context.reporter.check_cancelled,
+        action=scan_all,
+        on_poll=drain_progress,
+    )
+    if ok is None:
+        return None
+    drain_progress()
     return observations
 
 
@@ -489,7 +667,7 @@ def _build_scan_snapshot(
     params: ScanModelWeightsParameters,
     target: _ScanTarget,
     scanned_at: datetime,
-    observations: list[_DirObservation],
+    observations: list[DirObservation],
     bare_file_count: int,
 ) -> WeightsScanSnapshot:
     """结合数据库既有登记计算未登记候选目录与状态计数快照。"""
@@ -550,7 +728,7 @@ def _build_commit_scan_callback(
     params: ScanModelWeightsParameters,
     target: _ScanTarget,
     scanned_at: datetime,
-    observations: list[_DirObservation],
+    observations: list[DirObservation],
 ) -> Callable[[Session], None]:
     """构造在终态事务内原子落库权重状态、可选自动入账与审计日志的回调。"""
     obs_by_rel = {item.rel_name: item for item in observations}
@@ -709,12 +887,20 @@ def _report_scan_completion(
     )
 
 
-def _list_first_level_dirs(weights_dir: Path) -> tuple[list[Path], int]:
+def _list_first_level_dirs(
+    weights_dir: Path,
+    *,
+    pulse: Callable[[], None] = lambda: None,
+) -> tuple[list[Path], int]:
     """严格只列举第 1 层直接真实子目录（不跟随软链、跳过隐藏与系统目录），同时统计裸文件数。"""
     dirs: list[Path] = []
     bare_files = 0
+    visited = 0
     with scan_directory(weights_dir) as entries:
         for entry in entries:
+            visited += 1
+            if visited % _CHECKPOINT_STRIDE == 0:
+                pulse()
             name = entry.name
             if name.startswith(HIDDEN_OR_TRASH_PREFIXES) or name in _SKIPPED_SYSTEM_DIRS:
                 continue
@@ -742,19 +928,20 @@ def _is_transfer_temp_name(name: str) -> bool:
     )
 
 
-def _measure_weight_dir(
+def measure_weight_dir(
     subdir: Path,
     *,
     now_ts: float,
     grace_s: float,
     checkpoint: Callable[[], None],
-) -> _DirObservation:
-    """只读递归统计单个一级权重目录的总大小、文件数、最新 mtime 与传输中临时标记。"""
+) -> DirObservation:
+    """只读有界递归统计单个一级权重目录的总大小、文件数、最新 mtime 与传输中临时标记。"""
     total_size = 0
     file_count = 0
     latest_mtime_s: float | None = None
     temp_marker: str | None = None
     visited = 0
+    checkpoint()
 
     try:
         root_st = subdir.lstat()
@@ -762,9 +949,12 @@ def _measure_weight_dir(
     except OSError:
         pass
 
-    stack: list[Path] = [subdir]
+    stack: list[tuple[Path, int]] = [(subdir, 0)]
     while stack:
-        current = stack.pop()
+        current, depth = stack.pop()
+        visited += 1
+        if visited % _CHECKPOINT_STRIDE == 0:
+            checkpoint()
         try:
             with scan_directory(current) as entries:
                 for entry in entries:
@@ -782,7 +972,8 @@ def _measure_weight_dir(
                     if latest_mtime_s is None or info.st_mtime > latest_mtime_s:
                         latest_mtime_s = info.st_mtime
                     if stat.S_ISDIR(info.st_mode):
-                        stack.append(current / entry.name)
+                        if depth < MAX_DIRECTORY_DEPTH:
+                            stack.append((current / entry.name, depth + 1))
                     elif stat.S_ISREG(info.st_mode):
                         total_size += info.st_size
                         file_count += 1
@@ -802,7 +993,7 @@ def _measure_weight_dir(
     latest_dt = (
         datetime.fromtimestamp(latest_mtime_s, tz=UTC) if latest_mtime_s is not None else None
     )
-    return _DirObservation(
+    return DirObservation(
         rel_name=subdir.name,
         full_path=subdir,
         size_bytes=total_size,

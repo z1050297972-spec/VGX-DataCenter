@@ -1,6 +1,6 @@
 // Tab 3 · 权重仓库：按架构/类型/磁盘状态/生命周期筛选、一级目录扫描入账、手动占位复制路径与非删盘状态流转。
 import { useState, type ReactElement } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   Alert,
@@ -29,11 +29,13 @@ import {
 import { toFailureView } from "../api/problems";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { listDatasets } from "../api/datasets";
-import { DiagnosticCard } from "../DiagnosticCard";
+import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { formatBytes } from "../datasets/formatBytes";
+import { InlineJobProgressBanner } from "../jobs/InlineJobProgressBanner";
 import { formatDateTime } from "../time";
 import {
   useModelArchitectures,
+  useModelJobFeedback,
   useModelWeights,
   useScanModelWeights,
   useSetModelWeightStatus,
@@ -288,29 +290,105 @@ function WeightsSummaryStrip({
 
 export interface WeightsTabProps {
   readonly initialArchId?: number;
+  readonly onArchIdChange?: (archId: number | undefined) => void;
 }
 
-function useDatasetNameMap(): ReadonlyMap<string, string> {
+function useDatasetNameMap(referencedIds: readonly string[]): ReadonlyMap<string, string> {
   const client = useAccountClient();
   const identity = useCurrentAccount();
   const datasetsQuery = useQuery({
-    queryKey: ["models", identity.data?.account_id, "dataset-options"],
+    queryKey: ["models", identity.data?.account_id, "dataset-options", ""],
     enabled: !!identity.data,
-    queryFn: ({ signal }) => listDatasets({ client, payload: { limit: 100, offset: 0 }, signal }),
+    queryFn: ({ signal }) => listDatasets({ client, payload: { limit: 50, offset: 0 }, signal }),
     staleTime: 60_000,
     retry: false,
     refetchOnWindowFocus: false,
   });
-  const byId = new Map<string, string>();
+  const baseMap = new Map<string, string>();
   for (const item of datasetsQuery.data?.items ?? []) {
-    if (item.dataset_id) byId.set(item.dataset_id, item.name);
+    if (item.dataset_id) baseMap.set(item.dataset_id, item.name);
   }
-  return byId;
+  const unresolvedIds = [...new Set(referencedIds)].filter((id) => Boolean(id) && !baseMap.has(id));
+  const resolvedQuery = useQuery({
+    queryKey: ["models", identity.data?.account_id, "dataset-names-resolve", unresolvedIds],
+    enabled: !!identity.data && !datasetsQuery.isPending && unresolvedIds.length > 0,
+    queryFn: async ({ signal }) => {
+      const pages = await Promise.all(
+        unresolvedIds
+          .slice(0, 20)
+          .map((id) => listDatasets({ client, payload: { q: id, limit: 50, offset: 0 }, signal })),
+      );
+      const extra: Record<string, string> = {};
+      for (const page of pages) {
+        for (const item of page.items) {
+          if (item.dataset_id) extra[item.dataset_id] = item.name;
+        }
+      }
+      return extra;
+    },
+    staleTime: 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  for (const [id, name] of Object.entries(resolvedQuery.data ?? {})) {
+    baseMap.set(id, name);
+  }
+  return baseMap;
+}
+
+function useSyncedArchFilter(
+  initialArchId: number | undefined,
+): [number | undefined, (next: number | undefined) => void] {
+  const [syncedPropArchId, setSyncedPropArchId] = useState<number | undefined>(initialArchId);
+  const [archFilter, setArchFilter] = useState<number | undefined>(initialArchId);
+  if (syncedPropArchId !== initialArchId) {
+    setSyncedPropArchId(initialArchId);
+    setArchFilter(initialArchId);
+  }
+  return [archFilter, setArchFilter];
+}
+
+function resolveRefreshScanArchId(
+  architectures: readonly {
+    arch_id: number;
+    storage_root_name: string | null;
+    base_rel_dir: string | null;
+  }[],
+  archFilter: number | undefined,
+): number | undefined {
+  if (archFilter !== undefined) return archFilter;
+  const scannable = architectures.filter((item) =>
+    Boolean(item.storage_root_name && item.base_rel_dir),
+  );
+  return scannable.length === 1 ? scannable[0]?.arch_id : undefined;
+}
+
+function WeightsJobFeedback({
+  scanOpen,
+  feedback,
+}: {
+  readonly scanOpen: boolean;
+  readonly feedback: ReturnType<typeof useModelJobFeedback>;
+}): ReactElement | null {
+  if (scanOpen || !feedback.bannerJob) return null;
+  return (
+    <>
+      <InlineJobProgressBanner
+        job={feedback.bannerJob}
+        labelPrefix="权重目录扫描"
+        onClose={feedback.failedSettledJob ? feedback.clearJobFeedback : undefined}
+      />
+      {feedback.failedSettledJob && feedback.failedSettledJob.diagnostics.length > 0 && (
+        <JobDiagnosticCard job={feedback.failedSettledJob} />
+      )}
+    </>
+  );
 }
 
 /** Tab 3：模型权重仓库台账页签（严格禁止任何物理删除磁盘文件按钮）。 */
-export function WeightsTab({ initialArchId }: WeightsTabProps): ReactElement {
-  const [archFilter, setArchFilter] = useState<number | undefined>(initialArchId);
+export function WeightsTab({ initialArchId, onArchIdChange }: WeightsTabProps): ReactElement {
+  const queryClient = useQueryClient();
+  const [archFilter, setArchFilter] = useSyncedArchFilter(initialArchId);
   const [kindFilter, setKindFilter] = useState<WeightKind | undefined>(undefined);
   const [diskStatusFilter, setDiskStatusFilter] = useState<WeightDiskStatus | undefined>(undefined);
   const [statusFilter, setStatusFilter] = useState<WeightStatus | undefined>(undefined);
@@ -323,7 +401,6 @@ export function WeightsTab({ initialArchId }: WeightsTabProps): ReactElement {
 
   const archQuery = useModelArchitectures(true);
   const architectures = archQuery.data?.items ?? [];
-  const datasetNameById = useDatasetNameMap();
 
   const weightsQuery = useModelWeights(
     buildWeightFilterQuery({
@@ -334,9 +411,19 @@ export function WeightsTab({ initialArchId }: WeightsTabProps): ReactElement {
       searchText,
     }),
   );
+  const items = weightsQuery.data?.items ?? [];
+  const datasetNameById = useDatasetNameMap(items.flatMap((row) => row.dataset_ids));
 
   const setStatusMutation = useSetModelWeightStatus();
   const scanMutation = useScanModelWeights();
+  const jobFeedback = useModelJobFeedback((_settled, succeeded) => {
+    void queryClient.invalidateQueries({ queryKey: ["models"] });
+    if (succeeded) {
+      setNotice("权重大小与磁盘状态扫描已完成，已刷新权重台账。");
+    } else {
+      setNotice(null);
+    }
+  });
 
   function openCreate(prefill: WeightCreatePrefill | null): void {
     setNotice(null);
@@ -362,10 +449,7 @@ export function WeightsTab({ initialArchId }: WeightsTabProps): ReactElement {
 
   function handleRefreshSizes(): void {
     setNotice(null);
-    const scannable = architectures.filter((item) =>
-      Boolean(item.storage_root_name && item.base_rel_dir),
-    );
-    const targetArchId = archFilter ?? (scannable.length === 1 ? scannable[0]?.arch_id : undefined);
+    const targetArchId = resolveRefreshScanArchId(architectures, archFilter);
     if (targetArchId !== undefined) {
       scanMutation.mutate(
         {
@@ -374,6 +458,7 @@ export function WeightsTab({ initialArchId }: WeightsTabProps): ReactElement {
         },
         {
           onSuccess: (job) => {
+            jobFeedback.trackSubmittedJob(job);
             setNotice(
               `已触发权重大小与磁盘状态扫描作业（#${job.job_id}），可打开扫描窗口查看进度。`,
             );
@@ -415,7 +500,6 @@ export function WeightsTab({ initialArchId }: WeightsTabProps): ReactElement {
     onStatusChange: handleStatusChange,
   });
 
-  const items = weightsQuery.data?.items ?? [];
   const activeError =
     archQuery.error ?? weightsQuery.error ?? setStatusMutation.error ?? scanMutation.error;
 
@@ -423,6 +507,7 @@ export function WeightsTab({ initialArchId }: WeightsTabProps): ReactElement {
     <div className="models-tab-body">
       {activeError && <DiagnosticCard failure={toFailureView(activeError)} />}
       {notice && <Alert type="success" showIcon title={notice} />}
+      <WeightsJobFeedback scanOpen={scanOpen} feedback={jobFeedback} />
 
       <WeightsSummaryStrip
         totalCount={weightsQuery.data?.total_count ?? 0}
@@ -437,6 +522,7 @@ export function WeightsTab({ initialArchId }: WeightsTabProps): ReactElement {
               id="weights-arch-filter"
               aria-label="按架构筛选权重"
               className="models-select-wide"
+              virtual={false}
               allowClear
               placeholder="全部模型架构"
               value={archFilter}
@@ -444,8 +530,9 @@ export function WeightsTab({ initialArchId }: WeightsTabProps): ReactElement {
                 value: arch.arch_id,
                 label: `${arch.name} (${arch.slug})`,
               }))}
-              onChange={(next) => {
+              onChange={(next: number | undefined) => {
                 setArchFilter(next);
+                onArchIdChange?.(next);
               }}
             />
             <Select<WeightKind>

@@ -24,6 +24,14 @@ export function ModelsPage(): ReactElement {
     });
   }
 
+  function handleArchIdChange(nextArchId: number | undefined): void {
+    void navigate({
+      search:
+        nextArchId !== undefined ? { tab: activeTab, archId: nextArchId } : { tab: activeTab },
+      replace: true,
+    });
+  }
+
   return (
     <section className="models-page">
       <header className="app-page-header">
@@ -46,8 +54,12 @@ export function ModelsPage(): ReactElement {
       </Card>
 
       {activeTab === "architectures" && <ArchitectureTab />}
-      {activeTab === "admission" && <AdmissionTab initialArchId={search.archId} />}
-      {activeTab === "weights" && <WeightsTab initialArchId={search.archId} />}
+      {activeTab === "admission" && (
+        <AdmissionTab initialArchId={search.archId} onArchIdChange={handleArchIdChange} />
+      )}
+      {activeTab === "weights" && (
+        <WeightsTab initialArchId={search.archId} onArchIdChange={handleArchIdChange} />
+      )}
     </section>
   );
 }

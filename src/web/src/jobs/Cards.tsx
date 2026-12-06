@@ -7,6 +7,7 @@ import type { Job } from "../api/jobs";
 import { toFailureView } from "../api/problems";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { JobCardContext, type ShowJobCard } from "./cardContext";
+import { formatJobWaitReason } from "./InlineJobProgressBanner";
 import { jobStatusLabel } from "./progress";
 import { useJob } from "./queries";
 import "./cards.css";
@@ -74,6 +75,8 @@ function JobCard({
   const job = query.data ?? entry.job;
   const title = `${entry.title} #${job.job_id}`;
   const reason = failureReason(job);
+  const waitReason = job.state === "queued" ? formatJobWaitReason(job) : "";
+  const statusText = waitReason ? `${jobStatusLabel(job)} · ${waitReason}` : jobStatusLabel(job);
   const succeeded = job.state === "completed" && job.summary?.outcome === "succeeded";
   useEffect(() => {
     if (!succeeded) return;
@@ -104,7 +107,7 @@ function JobCard({
       }
     >
       <Flex vertical gap="small">
-        <Typography.Text role="status">{jobStatusLabel(job)}</Typography.Text>
+        <Typography.Text role="status">{statusText}</Typography.Text>
         <CardProgress job={job} />
         {reason && (
           <Typography.Text type="danger" role="alert">
@@ -127,14 +130,18 @@ function JobCard({
   );
 }
 
-// 总数未知只显示已处理计数，避免编造百分比；失败进度不能因计数达到总数显示成成功。
+// 总数未知只显示已处理计数，避免编造百分比；总数已知显示 done/total unit；失败进度不能因计数达到总数显示成成功。
 function CardProgress({ job }: { job: Job }): ReactElement | null {
   const progress = job.progress;
   if (!progress) return null;
+  const countText =
+    progress.total !== null
+      ? `${String(progress.done)}/${String(progress.total)} ${progress.unit}`
+      : `${String(progress.done)} ${progress.unit}`;
   return (
     <Flex vertical gap="small">
       <Typography.Text type="secondary">
-        {progress.stage_name}：{progress.done} {progress.unit}
+        {progress.stage_name}：{countText}
       </Typography.Text>
       {progress.total !== null && (
         <Progress

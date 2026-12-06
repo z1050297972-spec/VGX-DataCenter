@@ -212,17 +212,25 @@ export interface CreateDatasetFormProps {
  * @sideEffects 只发出字段变更和预览事件；不创建入口或来源文件。
  * @timeSemantics pending 禁用按钮；不缓存未提交表单到浏览器存储。
  */
+function hasCompleteLink(
+  optionalLink: boolean,
+  emptyLink: boolean,
+  link: NonNullable<DatasetPreviewInput["link"]>,
+): boolean {
+  if (optionalLink && emptyLink) return true;
+  return Boolean(link.name.trim() && link.target_path.trim());
+}
+
 function collectMissingDatasetFields(
   props: CreateDatasetFormProps,
   validAddress: boolean,
-  optionalLink: boolean,
-  link: NonNullable<DatasetPreviewInput["link"]>,
+  linkComplete: boolean,
 ): string[] {
   const missing: string[] = [];
   if (!props.value.dataset_name.trim()) missing.push("数据集名");
   if (!props.value.data_origin) missing.push("数据来源");
   if (!validAddress) missing.push("第 2 项：地址");
-  if (!optionalLink && (!link.name || !link.target_path)) {
+  if (!linkComplete) {
     missing.push("02 链接（链接名与目标路径）");
   }
   return missing;
@@ -239,7 +247,11 @@ function DatasetLinkAndFormatSection({
   readonly emptyLink: boolean;
   readonly link: NonNullable<DatasetPreviewInput["link"]>;
 }): ReactElement {
-  const [plannedLinkExpanded, setPlannedLinkExpanded] = useState(false);
+  const [plannedLinkExpanded, setPlannedLinkExpanded] = useState(!emptyLink);
+  // 一旦链接字段有内容（如从预览恢复或已填写），强制保持展开，防止清空单字段时区域突然折叠。
+  if (!emptyLink && !plannedLinkExpanded) {
+    setPlannedLinkExpanded(true);
+  }
   const collapsed = Boolean(
     props.collectionMode && optionalLink && emptyLink && !plannedLinkExpanded,
   );
@@ -253,6 +265,7 @@ function DatasetLinkAndFormatSection({
           <Button
             size="small"
             type="link"
+            disabled={!collapsed && !emptyLink}
             onClick={() => {
               setPlannedLinkExpanded((prev) => !prev);
             }}
@@ -290,9 +303,11 @@ export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
   const optionalLink = props.value.collection?.status === "planned";
   const emptyLink = isEmptyLink(link);
   const validAddress = hasRequiredAddress(props);
+  const linkComplete = hasCompleteLink(optionalLink, emptyLink, link);
   const autoApply = Boolean(props.value.auto_apply);
   const submitLabel = autoApply ? "创建数据集" : "生成预览";
-  const missingRequired = collectMissingDatasetFields(props, validAddress, optionalLink, link);
+  const missingRequired = collectMissingDatasetFields(props, validAddress, linkComplete);
+  const canSubmit = missingRequired.length === 0;
   const linkAndFormatSection = (
     <DatasetLinkAndFormatSection
       props={props}
@@ -316,13 +331,10 @@ export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
       className="creation-form"
       onSubmit={(event) => {
         event.preventDefault();
-        // 保留原生下拉框的必选语义，不能通过键盘提交空来源。
-        if (
-          props.value.data_origin &&
-          validAddress &&
-          ((optionalLink && emptyLink) || (link.name && link.target_path))
-        )
+        // 校验全部必填项（含非空白数据集名、来源、采集地址与非可选链接），禁止键盘提交残缺表单。
+        if (canSubmit) {
           props.onPreview({ ...props.value, link: optionalLink && emptyLink ? null : link });
+        }
       }}
     >
       <Card title="01 基本信息">
@@ -387,7 +399,7 @@ export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
         type="primary"
         htmlType="submit"
         aria-label={submitLabel}
-        disabled={props.pending || !props.value.data_origin || !validAddress}
+        disabled={props.pending || !canSubmit}
         loading={props.pending}
       >
         {submitLabel}

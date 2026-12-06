@@ -71,10 +71,26 @@ class SizeDataset:
     scan_id: int | None = None
 
 
-def snapshot(session: Session, dataset_id: str | None, nav_root: Path) -> tuple[SizeDataset, ...]:
-    """同一读事务复制索引代次、入口和链接，不让ORM实例越过事务。"""
+def snapshot(
+    session: Session,
+    dataset_id: str | None,
+    nav_root: Path,
+    *,
+    dataset_ids: tuple[str, ...] | None = None,
+) -> tuple[SizeDataset, ...]:
+    """同一读事务复制索引代次、入口和链接（支持全量、单编号或批量编号），不让ORM实例越过事务。"""
+    if dataset_id is not None and dataset_ids is not None:
+        raise DefectError()
+    if dataset_ids is not None:
+        baseline_items = tuple(
+            item
+            for req_id in dataset_ids
+            for item in read_index_baseline(session, req_id, nav_root=nav_root)
+        )
+    else:
+        baseline_items = read_index_baseline(session, dataset_id, nav_root=nav_root)
     result: list[SizeDataset] = []
-    for dataset in read_index_baseline(session, dataset_id, nav_root=nav_root):
+    for dataset in baseline_items:
         if dataset.dataset_id is None:
             continue
         current = session.get(DatasetRow, dataset.dataset_id)

@@ -289,4 +289,61 @@ describe("布局 B", () => {
       page.close();
     }
   });
+
+  // 契约：超过 50 个顶层树行时布局 B 自动启用分页，超过 80 个树节点时布局 A 树开启有界虚拟高度且保持可交互。
+  it("大规模树节点下布局 B 自动分页且布局 A 启用有界高度渲染", async () => {
+    const baseFetch = datasetFetch();
+    const largeNodes = Array.from({ length: 85 }, (_, index) => ({
+      ...taskEntry,
+      path: `按格式/top_${String(index)}`,
+      entry_path: `按格式/top_${String(index)}`,
+      parent_path: null,
+      name: `large_ds_${String(index)}`,
+      kind: "entry" as const,
+      view: "format" as const,
+      dataset_count: 1,
+      entry_count: 1,
+      size: {
+        known_bytes: 1024,
+        total_bytes: 1024,
+        measured_entry_count: 1,
+        recorded_entry_count: 0,
+        unknown_entry_count: 0,
+        oldest_size_checked_at: null,
+        newest_size_checked_at: null,
+      },
+    }));
+    presetLayout("B");
+    const pageB = mountPage("/datasets", (request) => {
+      if (new URL(request.url).pathname === "/api/datasets/trees") {
+        return Promise.resolve(
+          Response.json({ indexed_at: "2026-11-04T12:00:00Z", nodes: largeNodes }),
+        );
+      }
+      return baseFetch(request);
+    });
+    try {
+      const table = await screen.findByRole("region", { name: "树形表格" });
+      expect(await within(table).findByRole("button", { name: "打开 large_ds_0" })).toBeTruthy();
+      expect(within(table).getByTitle("2")).toBeTruthy();
+      expect(within(table).queryByRole("button", { name: "打开 large_ds_84" })).toBeNull();
+    } finally {
+      pageB.close();
+    }
+
+    presetLayout("A");
+    const pageA = mountPage("/datasets", (request) => {
+      if (new URL(request.url).pathname === "/api/datasets/trees") {
+        return Promise.resolve(
+          Response.json({ indexed_at: "2026-11-04T12:00:00Z", nodes: largeNodes }),
+        );
+      }
+      return baseFetch(request);
+    });
+    try {
+      expect(await screen.findByText("large_ds_0")).toBeTruthy();
+    } finally {
+      pageA.close();
+    }
+  });
 });

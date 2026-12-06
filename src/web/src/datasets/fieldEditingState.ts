@@ -11,6 +11,7 @@ import {
 } from "../api/fieldEditing";
 import { DATASET_GC_TIME_MS, DATASET_STALE_TIME_MS } from "../api/datasets";
 import { useJobAction } from "../jobs/_actions";
+import { useAutoApplyTracker } from "../navwrites/Preview";
 
 /** 兼容 FieldEditing 展示层读取的恢复门禁状态签名；前端恢复自锁已移除，由全局顶栏横幅与后端 409 兜底。 */
 interface UnblockedRecoveryState {
@@ -38,7 +39,7 @@ export type FieldEditingState = ReturnType<typeof useFieldEditing>;
  * @sideEffects 数据集信息GET、预览POST和确认POST；成功确认留在原页显示作业卡片，卸载取消。
  * @timeSemantics 表单不轮询或重试；观察到过期基线后锁住本次编辑会话。
  */
-export function useFieldEditing(datasetId: string) {
+export function useFieldEditing(datasetId: string, onAutoSuccess?: () => void) {
   const client = useAccountClient();
   const account = useCurrentAccount();
   const [expired, setExpired] = useState(false);
@@ -52,8 +53,15 @@ export function useFieldEditing(datasetId: string) {
     (payload, signal) => confirmFieldEdits({ client, payload, signal }),
     { cardTitle: "修改字段" },
   );
+  const confirmJobId = confirm.data?.job_id;
+  const autoPreviewId = !confirmJobId && autoApplied ? preview.data?.job_id : undefined;
+  const autoTracker = useAutoApplyTracker({
+    previewJobId: autoPreviewId,
+    cardTitle: "修改字段",
+    onSuccess: onAutoSuccess,
+  });
   const block = UNBLOCKED_RECOVERY;
-  const busy = preview.isPending || confirm.isPending || confirm.isSuccess;
+  const busy = preview.isPending || confirm.isPending || confirm.isSuccess || autoTracker.running;
   const allowed = !block.isError && block.data?.blocked === false;
   // 就地编辑只读取数据集信息，草稿哈希用于检测编辑期间的文件变化。
   const information = useQuery({
@@ -131,6 +139,8 @@ export function useFieldEditing(datasetId: string) {
     information,
     stale,
     autoApplied,
+    autoPreviewId,
+    autoTracker,
     update,
     submitPreview,
     submitDirect,

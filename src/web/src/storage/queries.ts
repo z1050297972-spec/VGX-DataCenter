@@ -177,6 +177,12 @@ export function useProbeStoragePath(): UseMutationResult<
   });
 }
 
+function invalidateStorageLinkedCaches(queryClient: ReturnType<typeof useQueryClient>): void {
+  void queryClient.invalidateQueries({ queryKey: ["datasets"] });
+  void queryClient.invalidateQueries({ queryKey: ["models"] });
+  void queryClient.invalidateQueries({ queryKey: ["jobs", "list"] });
+}
+
 /** 管理员新增存储根并刷新存储根、宿主机挂载与双向权限缓存。 */
 export function useCreateStorageRoot(): UseMutationResult<
   StorageRootMutationResult,
@@ -193,6 +199,7 @@ export function useCreateStorageRoot(): UseMutationResult<
       void queryClient.invalidateQueries({ queryKey: ["storage-host-mounts"] });
       void queryClient.invalidateQueries({ queryKey: ["storage-root-permissions"] });
       void queryClient.invalidateQueries({ queryKey: ["account-storage-permissions"] });
+      invalidateStorageLinkedCaches(queryClient);
     },
   });
 }
@@ -214,6 +221,7 @@ export function useUpdateStorageRoot(): UseMutationResult<
       void queryClient.invalidateQueries({ queryKey: ["storage-root-impact"] });
       void queryClient.invalidateQueries({ queryKey: ["storage-root-permissions"] });
       void queryClient.invalidateQueries({ queryKey: ["account-storage-permissions"] });
+      invalidateStorageLinkedCaches(queryClient);
     },
   });
 }
@@ -249,6 +257,7 @@ export function useDeleteStorageRoot(): UseMutationResult<
       });
       void queryClient.invalidateQueries({ queryKey: ["storage-root-permissions"] });
       void queryClient.invalidateQueries({ queryKey: ["account-storage-permissions"] });
+      invalidateStorageLinkedCaches(queryClient);
     },
   });
 }
@@ -268,6 +277,7 @@ export function useUpdateStorageRootPermissions(): UseMutationResult<
       void queryClient.invalidateQueries({ queryKey: ["storage-root-permissions"] });
       void queryClient.invalidateQueries({ queryKey: ["account-storage-permissions"] });
       void queryClient.invalidateQueries({ queryKey: ["storage-roots"] });
+      invalidateStorageLinkedCaches(queryClient);
     },
   });
 }
@@ -292,6 +302,7 @@ export function useUpdateAccountStoragePermissions(): UseMutationResult<
       void queryClient.invalidateQueries({ queryKey: ["account-storage-permissions"] });
       void queryClient.invalidateQueries({ queryKey: ["storage-root-permissions"] });
       void queryClient.invalidateQueries({ queryKey: ["storage-roots"] });
+      invalidateStorageLinkedCaches(queryClient);
     },
   });
 }

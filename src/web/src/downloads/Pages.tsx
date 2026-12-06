@@ -1,6 +1,6 @@
 import "./downloads.css";
 // 方案 A 开源下载工作台：实时生成零依赖 rdp-dl 终端命令，并可选通过极简工具引擎（ADR 0013）一键在平台后台执行同一 CLI。
-import { useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import {
   Alert,
   Breadcrumb,
@@ -17,8 +17,9 @@ import {
   Switch,
   Tag,
   Typography,
+  type FormInstance,
 } from "antd";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createLink, getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { getTokenState } from "../api/downloadToken";
@@ -70,17 +71,30 @@ interface WorkbenchState {
   ingestMode: IngestMode;
 }
 
+interface DownloadFormChecks {
+  repoCheck?: string;
+  rootCheck?: string;
+}
+
+function isValidHfRepoId(repo: string): boolean {
+  return /^[^/\s]+\/[^/\s]+$/u.test(repo.trim());
+}
+
 /**
  * 开源下载工作台（方案 A）：终端优先生成 rdp-dl 命令，同时支持在平台一键运行纯 CLI 后台任务。
  */
 export function DownloadPage(): ReactElement {
   const search = downloadsRoute.useSearch();
   const client = useAccountClient();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const account = useCurrentAccount();
+  const accountId = account.data?.account_id;
+  const [form] = Form.useForm<DownloadFormChecks>();
   const roots = useStorageRoots();
   const tools = useQuery({
-    queryKey: ["tools", "list"],
+    queryKey: ["tools", accountId, "list"],
+    enabled: !!account.data,
     queryFn: ({ signal }) => listTools({ client, payload: undefined, signal }),
     retry: false,
     staleTime: 0,
@@ -88,17 +102,22 @@ export function DownloadPage(): ReactElement {
   });
   const isAdmin = account.data?.role === "administrator";
   const tokenQuery = useQuery({
-    queryKey: ["downloads", "token"],
+    queryKey: ["downloads", accountId, "token"],
     queryFn: ({ signal }) => getTokenState(client, signal),
     enabled: isAdmin,
     retry: false,
     staleTime: 0,
   });
 
-  const initialType: DownloadRepoType = search.type ?? "dataset";
+  const searchKey = `${search.repo ?? ""}\0${search.type ?? ""}`;
+  const [syncedSearchKey, setSyncedSearchKey] = useState(searchKey);
   const [state, setState] = useState<WorkbenchState>(() =>
-    createInitialState(search.repo, initialType),
+    createInitialState(search.repo, search.type ?? "dataset"),
   );
+  if (syncedSearchKey !== searchKey) {
+    setSyncedSearchKey(searchKey);
+    setState(createInitialState(search.repo, search.type ?? "dataset"));
+  }
   const writableRoots = (roots.data?.items ?? []).filter(
     (item) => canWriteToStorageRoot(item) && matchesRepoUsageKind(item, state.repoType),
   );
@@ -110,6 +129,13 @@ export function DownloadPage(): ReactElement {
   const selectedRoot = writableRoots.find((item) => item.name === effectiveRootName);
   const rdpDlTool = tools.data?.items.find((item) => item.tool_id === "rdp-dl");
   const built = buildRdpDlCommands(toCommandInput(state, selectedRoot?.path));
+  const validationRef = useRef<{ repo: string; outputRoot: string | undefined }>({
+    repo: built.repo,
+    outputRoot: effectiveRootName,
+  });
+  useEffect(() => {
+    validationRef.current = { repo: built.repo, outputRoot: effectiveRootName };
+  }, [built.repo, effectiveRootName]);
 
   const runMutation = useMutation({
     mutationFn: () => {
@@ -135,6 +161,8 @@ export function DownloadPage(): ReactElement {
       });
     },
     onSuccess: (job) => {
+      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      void queryClient.invalidateQueries({ queryKey: ["scheduling"] });
       void navigate({ to: "/jobs/$jobId", params: { jobId: job.job_id } });
     },
   });
@@ -154,11 +182,14 @@ export function DownloadPage(): ReactElement {
         signal: new AbortController().signal,
       }),
     onSuccess: (job) => {
+      void queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      void queryClient.invalidateQueries({ queryKey: ["scheduling"] });
       void navigate({ to: "/jobs/$jobId", params: { jobId: job.job_id } });
     },
   });
 
   function updateRepoInput(raw: string): void {
+    form.setFields([{ name: "repoCheck", errors: [] }]);
     const parsed = parseRepoInput(raw, state.repoType);
     setState((prev) => {
       const nextType = parsed.detectedFromUrl ? parsed.repoType : prev.repoType;
@@ -184,6 +215,24 @@ export function DownloadPage(): ReactElement {
       targetDir: prev.targetDirTouched ? prev.targetDir : defaultTargetDir(nextType),
       ingestMode: nextType === "model" ? "none" : "new_dataset",
     }));
+  }
+
+  async function handleRunSubmit(): Promise<void> {
+    try {
+      await form.validateFields(["repoCheck", "rootCheck"]);
+      runMutation.mutate();
+    } catch {
+      // 表单未通过校验时保留错误提示，不发起后台下载。
+    }
+  }
+
+  async function handlePreflightSubmit(): Promise<void> {
+    try {
+      await form.validateFields(["repoCheck"]);
+      preflightMutation.mutate();
+    } catch {
+      // 表单未通过校验时保留错误提示，不发起在线预检。
+    }
   }
 
   return (
@@ -224,6 +273,8 @@ export function DownloadPage(): ReactElement {
 
       <div className="downloads-workbench">
         <DownloadConfigCard
+          form={form}
+          validationRef={validationRef}
           state={state}
           effectiveRootName={effectiveRootName}
           writableRoots={writableRoots}
@@ -232,6 +283,9 @@ export function DownloadPage(): ReactElement {
           onRepoInputChange={updateRepoInput}
           onRepoTypeChange={updateRepoType}
           onPatch={(patch) => {
+            if (patch.outputRoot !== undefined) {
+              form.setFields([{ name: "rootCheck", errors: [] }]);
+            }
             setState((prev) => ({ ...prev, ...patch }));
           }}
         />
@@ -247,7 +301,6 @@ export function DownloadPage(): ReactElement {
           <PlatformRunCard
             tool={rdpDlTool}
             toolsLoading={tools.isPending}
-            repo={built.repo}
             repoType={state.repoType}
             outputRoot={effectiveRootName}
             ingestMode={state.repoType === "model" ? "none" : state.ingestMode}
@@ -256,6 +309,12 @@ export function DownloadPage(): ReactElement {
             }}
             runMutation={runMutation}
             preflightMutation={preflightMutation}
+            onSubmitRun={() => {
+              void handleRunSubmit();
+            }}
+            onSubmitPreflight={() => {
+              void handlePreflightSubmit();
+            }}
           />
         </div>
       </div>
@@ -364,7 +423,13 @@ function renderToolStatusTag(tool: ToolSummary | undefined, loading: boolean): R
   return <Tag color="error">清单无效</Tag>;
 }
 
+function ControlledFieldShell({ children }: { readonly children: ReactElement }): ReactElement {
+  return children;
+}
+
 function DownloadConfigCard(props: {
+  form: FormInstance<DownloadFormChecks>;
+  validationRef: React.RefObject<{ repo: string; outputRoot: string | undefined }>;
   state: WorkbenchState;
   effectiveRootName: string | undefined;
   writableRoots: readonly StorageRoot[];
@@ -374,23 +439,34 @@ function DownloadConfigCard(props: {
   onRepoTypeChange: (value: DownloadRepoType) => void;
   onPatch: (patch: Partial<WorkbenchState>) => void;
 }): ReactElement {
-  const { state, built, onPatch } = props;
+  const { form, validationRef, state, built, onPatch } = props;
   return (
     <Card title="1. 下载目标与过滤参数">
-      <Form layout="vertical">
+      <Form form={form} layout="vertical">
         <Form.Item
+          name="repoCheck"
           label="Hugging Face 仓库标识或链接"
           required
+          rules={[
+            {
+              validator: () =>
+                isValidHfRepoId(validationRef.current.repo)
+                  ? Promise.resolve()
+                  : Promise.reject(new Error("请输入有效的仓库标识（如 org/repo）或完整链接")),
+            },
+          ]}
           extra="支持 org/repo 或直接粘贴 huggingface.co / hf-mirror.com 链接（含 /tree/<rev>/<subdir> 自动拆解）"
         >
-          <Input
-            aria-label="仓库标识或链接"
-            placeholder="例如：lerobot/svla_so101_pickplace 或 https://hf-mirror.com/datasets/..."
-            value={state.repoInput}
-            onChange={(event) => {
-              props.onRepoInputChange(event.target.value);
-            }}
-          />
+          <ControlledFieldShell>
+            <Input
+              aria-label="仓库标识或链接"
+              placeholder="例如：lerobot/svla_so101_pickplace 或 https://hf-mirror.com/datasets/..."
+              value={state.repoInput}
+              onChange={(event) => {
+                props.onRepoInputChange(event.target.value);
+              }}
+            />
+          </ControlledFieldShell>
         </Form.Item>
 
         <Form.Item label="仓库类型">
@@ -407,27 +483,38 @@ function DownloadConfigCard(props: {
         </Form.Item>
 
         <Form.Item
+          name="rootCheck"
           label="目标可写存储根"
           required
+          rules={[
+            {
+              validator: () =>
+                validationRef.current.outputRoot
+                  ? Promise.resolve()
+                  : Promise.reject(new Error("请选择目标可写存储根")),
+            },
+          ]}
           extra={
             props.writableRoots.length === 0 && !props.rootsLoading
               ? "当前账号暂无可写存储根，请联系管理员在存储根页配置权限"
               : undefined
           }
         >
-          <Select
-            aria-label="目标可写存储根"
-            placeholder="选择可写存储根"
-            loading={props.rootsLoading}
-            value={props.effectiveRootName}
-            onChange={(value: string) => {
-              onPatch({ outputRoot: value });
-            }}
-            options={props.writableRoots.map((root) => ({
-              value: root.name,
-              label: `${root.name}（${root.path}${root.online ? "" : " · 离线"}）`,
-            }))}
-          />
+          <ControlledFieldShell>
+            <Select
+              aria-label="目标可写存储根"
+              placeholder="选择可写存储根"
+              loading={props.rootsLoading}
+              value={props.effectiveRootName}
+              onChange={(value: string) => {
+                onPatch({ outputRoot: value });
+              }}
+              options={props.writableRoots.map((root) => ({
+                value: root.name,
+                label: `${root.name}（${root.path}${root.online ? "" : " · 离线"}）`,
+              }))}
+            />
+          </ControlledFieldShell>
         </Form.Item>
 
         <Form.Item label="相对分类目录">
@@ -708,17 +795,19 @@ function CommandBlock(props: {
 function PlatformRunCard(props: {
   tool: ToolSummary | undefined;
   toolsLoading: boolean;
-  repo: string;
   repoType: DownloadRepoType;
   outputRoot: string | undefined;
   ingestMode: IngestMode;
   onIngestModeChange: (mode: IngestMode) => void;
-  runMutation: { isPending: boolean; isError: boolean; error: unknown; mutate: () => void };
-  preflightMutation: { isPending: boolean; isError: boolean; error: unknown; mutate: () => void };
+  runMutation: { isPending: boolean; isError: boolean; error: unknown };
+  preflightMutation: { isPending: boolean; isError: boolean; error: unknown };
+  onSubmitRun: () => void;
+  onSubmitPreflight: () => void;
 }): ReactElement {
   const ready = props.tool?.status === "ready";
-  const canSubmitRun = ready && Boolean(props.repo) && Boolean(props.outputRoot);
-  const canSubmitPreflight = ready && Boolean(props.repo);
+  const submitting = props.runMutation.isPending || props.preflightMutation.isPending;
+  const canSubmitRun = ready && Boolean(props.outputRoot) && !submitting;
+  const canSubmitPreflight = ready && !submitting;
   return (
     <Card title="3. 平台后台运行（调用同一 rdp-dl CLI）">
       {!ready && !props.toolsLoading ? (
@@ -783,18 +872,14 @@ function PlatformRunCard(props: {
               type="primary"
               disabled={!canSubmitRun}
               loading={props.runMutation.isPending}
-              onClick={() => {
-                props.runMutation.mutate();
-              }}
+              onClick={props.onSubmitRun}
             >
               在平台后台下载
             </Button>
             <Button
               disabled={!canSubmitPreflight}
               loading={props.preflightMutation.isPending}
-              onClick={() => {
-                props.preflightMutation.mutate();
-              }}
+              onClick={props.onSubmitPreflight}
             >
               平台在线预检（inspect）
             </Button>

@@ -24,6 +24,7 @@ from rdp.jobs.datasets.catalog import RESCAN_NAME, RESCAN_TYPE
 from rdp.jobs.datasets.index import plan_index_replacement, read_index_baseline, replace_index
 from rdp.jobs.datasets.scan_types import NavigationScan, ScanPublication, StorageScan, StorageStage
 from rdp.jobs.execution import ExecutionContext
+from rdp.jobs.policy import JOB_TEXT_MAX_CHARS
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import ExecutionMode, JobProgress, RecoveryMode
 
@@ -113,6 +114,19 @@ class RescanExecutor:
         ):
             raise DefectError()
         context.reporter.check_cancelled()
+        context.reporter.report(
+            JobProgress(
+                stage_index=1,
+                stage_count=3,
+                stage_name="读取导航层",
+                done=0,
+                total=1,
+                unit="阶段",
+                total_items=0,
+                failed_items=0,
+                warning_count=0,
+            )
+        )
         navigation = scan_navigation(context, self.dependencies)
         context.reporter.report(
             JobProgress(
@@ -128,24 +142,75 @@ class RescanExecutor:
             )
         )
         context.reporter.check_cancelled()
-        storage = scan_storage(
-            navigation, self.dependencies, checkpoint=context.reporter.check_cancelled
-        )
-        context.reporter.report(
-            JobProgress(
-                stage_index=2,
-                stage_count=3,
-                stage_name="检查存储根"
-                if storage.stage is StorageStage.COMPLETED
-                else "存储检查未执行",
-                done=1,
-                total=1,
-                unit="阶段",
-                total_items=0,
-                failed_items=0,
-                warning_count=0,
+        total_roots = len(navigation.registered_roots)
+        if self.dependencies.storage is not None and total_roots > 0:
+            context.reporter.report(
+                JobProgress(
+                    stage_index=2,
+                    stage_count=3,
+                    stage_name=f"检查存储根（0/{total_roots}）"[:JOB_TEXT_MAX_CHARS],
+                    done=0,
+                    total=total_roots,
+                    unit="存储根",
+                    total_items=0,
+                    failed_items=0,
+                    warning_count=0,
+                )
             )
+
+        def _report_root_progress(done_roots: int, root_total: int, root_name: str) -> None:
+            context.reporter.report(
+                JobProgress(
+                    stage_index=2,
+                    stage_count=3,
+                    stage_name=f"检查存储根：{root_name}（{done_roots}/{root_total}）"[
+                        :JOB_TEXT_MAX_CHARS
+                    ],
+                    done=done_roots,
+                    total=root_total,
+                    unit="存储根",
+                    total_items=0,
+                    failed_items=0,
+                    warning_count=0,
+                )
+            )
+
+        storage = scan_storage(
+            navigation,
+            self.dependencies,
+            checkpoint=context.reporter.check_cancelled,
+            on_root_progress=_report_root_progress,
         )
+        if storage.stage is StorageStage.COMPLETED and total_roots > 0:
+            context.reporter.report(
+                JobProgress(
+                    stage_index=2,
+                    stage_count=3,
+                    stage_name="检查存储根",
+                    done=total_roots,
+                    total=total_roots,
+                    unit="存储根",
+                    total_items=0,
+                    failed_items=0,
+                    warning_count=0,
+                )
+            )
+        else:
+            context.reporter.report(
+                JobProgress(
+                    stage_index=2,
+                    stage_count=3,
+                    stage_name="检查存储根"
+                    if storage.stage is StorageStage.COMPLETED
+                    else "存储检查未执行",
+                    done=1,
+                    total=1,
+                    unit="阶段",
+                    total_items=0,
+                    failed_items=0,
+                    warning_count=0,
+                )
+            )
         publication = publish_scan(context, self.dependencies, navigation, storage)
         context.reporter.report(
             JobProgress(
@@ -276,6 +341,7 @@ def scan_storage(
     dependencies: RescanDependencies,
     *,
     checkpoint: Callable[[], None],
+    on_root_progress: Callable[[int, int, str], None] | None = None,
 ) -> StorageScan:
     """在导航锁外检查存储根、链接、数据块与元信息，返回③④组发现。
 
@@ -319,7 +385,7 @@ def scan_storage(
         )
         checker = replace(checker, mounts=snapshot_mounts, roots_provider=None)
     started = time.monotonic()
-    result = _storage_scan.scan(navigation, checker, checkpoint)
+    result = _storage_scan.scan(navigation, checker, checkpoint, on_root_progress=on_root_progress)
     logger.info(
         "存储扫描完成",
         extra={

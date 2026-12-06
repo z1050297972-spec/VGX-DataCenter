@@ -1,6 +1,6 @@
 // 模型架构、数据准入矩阵与权重仓库 React Query 钩子（M2-B）。
 // 所有缓存均按当前登录账号隔离；作业活跃期间开启智能轮询，并在终态或写操作成功后联动刷新缓存。
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   useMutation,
   useQuery,
@@ -10,6 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { getJob, type Job } from "../api/jobs";
+import { isJobSucceeded } from "../jobs/InlineJobProgressBanner";
 import { isJobTerminal } from "../jobs/progress";
 import {
   createModelArchitecture,
@@ -283,7 +284,8 @@ export function useTrackedModelJob(
   const identity = useCurrentAccount();
   const settledRef = useRef<string | null>(null);
   const query = useQuery({
-    queryKey: ["models", identity.data?.account_id, "tracked-job", jobId],
+    // 归入 ["jobs", ...] 命名空间，确保点击内联「取消任务」失效 ["jobs"] 时立即重取最新状态。
+    queryKey: ["jobs", "model-tracked", identity.data?.account_id, jobId],
     enabled: Boolean(jobId) && !!identity.data,
     queryFn: ({ signal }) => getJob({ client, jobId: jobId ?? "", payload: undefined, signal }),
     staleTime: 0,
@@ -297,13 +299,84 @@ export function useTrackedModelJob(
   const job = query.data;
   const terminal = safeIsTerminal(job);
   useEffect(() => {
+    if (!jobId) {
+      settledRef.current = null;
+      return;
+    }
     if (!job || !terminal) return;
     if (settledRef.current === job.job_id) return;
     settledRef.current = job.job_id;
     onSettled?.(job);
-  }, [job, terminal, onSettled]);
+  }, [jobId, job, terminal, onSettled]);
 
   return query;
+}
+
+/** 模型页面内嵌作业反馈状态：区分活跃进度、真正成功与失败/取消/中断终态。 */
+export interface ModelJobFeedback {
+  readonly bannerJob: Job | null;
+  readonly failedSettledJob: Job | null;
+  readonly isJobActive: boolean;
+  readonly trackSubmittedJob: (job: Job) => void;
+  readonly clearJobFeedback: () => void;
+}
+
+/**
+ * 统一管理模型相关异步作业的实时进度横幅与非成功终态留存，防止将失败/取消误报为绿色成功。
+ */
+export function useModelJobFeedback(
+  onSettled?: (job: Job, succeeded: boolean) => void,
+  scopeKey: string | number | null = null,
+): ModelJobFeedback {
+  const [syncedScope, setSyncedScope] = useState<string | number | null>(scopeKey);
+  const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
+  const [submittedJob, setSubmittedJob] = useState<Job | null>(null);
+  const [failedSettledJob, setFailedSettledJob] = useState<Job | null>(null);
+  if (syncedScope !== scopeKey) {
+    setSyncedScope(scopeKey);
+    setTrackedJobId(null);
+    setSubmittedJob(null);
+    setFailedSettledJob(null);
+  }
+  const onSettledRef = useRef(onSettled);
+  useEffect(() => {
+    onSettledRef.current = onSettled;
+  }, [onSettled]);
+
+  const handleSettled = useCallback((settled: Job) => {
+    const succeeded = isJobSucceeded(settled);
+    setTrackedJobId(null);
+    setSubmittedJob(null);
+    setFailedSettledJob(succeeded ? null : settled);
+    onSettledRef.current?.(settled, succeeded);
+  }, []);
+
+  const trackedQuery = useTrackedModelJob(trackedJobId, handleSettled);
+
+  const trackSubmittedJob = useCallback((job: Job) => {
+    setFailedSettledJob(null);
+    setTrackedJobId(job.job_id);
+    setSubmittedJob(safeIsTerminal(job) ? null : job);
+  }, []);
+
+  const clearJobFeedback = useCallback(() => {
+    setTrackedJobId(null);
+    setSubmittedJob(null);
+    setFailedSettledJob(null);
+  }, []);
+
+  const activeJob = trackedJobId ? (trackedQuery.data ?? submittedJob) : null;
+  const bannerJob = activeJob ?? failedSettledJob;
+  const isJobActive =
+    Boolean(trackedJobId) && (!trackedQuery.data || !safeIsTerminal(trackedQuery.data));
+
+  return {
+    bannerJob,
+    failedSettledJob,
+    isJobActive,
+    trackSubmittedJob,
+    clearJobFeedback,
+  };
 }
 
 /** 管理员保存全局默认权重存储根与基础目录配置。 */
@@ -416,6 +489,7 @@ export function useEnsureModelArchitectureDir(): UseMutationResult<Job, Error, n
       }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      await queryClient.invalidateQueries({ queryKey: ["scheduling"] });
       await queryClient.invalidateQueries({ queryKey: ["models"] });
     },
     retry: false,
@@ -435,6 +509,7 @@ export function useSubmitDatasetArchChecks(): UseMutationResult<
       submitDatasetArchChecks({ client, archId, payload, signal: new AbortController().signal }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      await queryClient.invalidateQueries({ queryKey: ["scheduling"] });
       await queryClient.invalidateQueries({ queryKey: ["models"] });
     },
     retry: false,
@@ -571,6 +646,7 @@ export function useScanModelWeights(): UseMutationResult<
       }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      await queryClient.invalidateQueries({ queryKey: ["scheduling"] });
       await queryClient.invalidateQueries({ queryKey: ["models"] });
     },
     retry: false,

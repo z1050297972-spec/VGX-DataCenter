@@ -336,11 +336,17 @@ describe("数据集布局 A", () => {
       const listBeforeRefresh = requests.filter(
         (r) => new URL(r.url).pathname === "/api/datasets",
       ).length;
+      const filtersBeforeRefresh = requests.filter(
+        (r) => new URL(r.url).pathname === "/api/datasets/filters",
+      ).length;
       fireEvent.click(screen.getByRole("button", { name: "刷新" }));
       await waitFor(() => {
         expect(
           requests.filter((r) => new URL(r.url).pathname === "/api/datasets").length,
         ).toBeGreaterThan(listBeforeRefresh);
+        expect(
+          requests.filter((r) => new URL(r.url).pathname === "/api/datasets/filters").length,
+        ).toBeGreaterThan(filtersBeforeRefresh);
       });
 
       fireEvent.click(screen.getByRole("button", { name: "打开 libero_10" }));
@@ -366,6 +372,161 @@ describe("数据集布局 A", () => {
         expect(page.router.state.location.pathname).toBe("/jobs");
         expect(page.router.state.location.search).toMatchObject({ q: "libero_10" });
       });
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：跨分页勾选数据集不丢失前序页选择，批量分类等待后继写作业终态，关闭重开弹窗清空旧进度与提示。
+  it("跨分页勾选保留全部已选数据集，批量分类等待写作业完成且重开弹窗清空残留进度", async () => {
+    const requests: Request[] = [];
+    const fallback = datasetFetch(requests);
+    const page1Item = {
+      ...detail.entry,
+      dataset_id: "dataset-p1",
+      name: "page1_alpha",
+      canonical_entry_path: "按任务/page1_alpha",
+      entries: [{ ...taskEntry, dataset_id: "dataset-p1", name: "page1_alpha" }],
+      robot_model: "franka",
+      storage_roots: ["dataset1"],
+      data_origin: "unknown",
+      fps: [30],
+      scene: [],
+      tasks: [],
+      indexed_at: "2026-10-29T12:00:00Z",
+      size: detail.dataset_size,
+    };
+    const page2Item = {
+      ...page1Item,
+      dataset_id: "dataset-p2",
+      name: "page2_beta",
+      canonical_entry_path: "按任务/page2_beta",
+      entries: [{ ...taskEntry, dataset_id: "dataset-p2", name: "page2_beta" }],
+    };
+    let writePolls = 0;
+    const submittedDatasetIds: string[] = [];
+    const page = mountPage("/datasets", async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/datasets") {
+        requests.push(request);
+        const offset = Number(url.searchParams.get("offset") ?? "0");
+        return Response.json({
+          items: offset >= 1 ? [page2Item] : [page1Item],
+          total: 2,
+          offset,
+          limit: 1,
+          indexed_at: "2026-10-29T12:00:00Z",
+        });
+      }
+      if (url.pathname.endsWith("/editable-fields")) {
+        return Response.json({
+          dataset_id: url.pathname.split("/")[3],
+          document: "数据集信息.json",
+          sha256: "sha-batch",
+          offset: 0,
+          limit: 50,
+          total: 2,
+          fields: [
+            { path: ["scene"], label: "场景", value: [], editable: true },
+            { path: ["data_origin"], label: "数据来源", value: "未知", editable: true },
+          ],
+        });
+      }
+      if (url.pathname === "/api/navigation/fields/preview" && request.method === "POST") {
+        const body = (await request.clone().json()) as { dataset_id: string };
+        submittedDatasetIds.push(body.dataset_id);
+        const previewId = body.dataset_id === "dataset-p1" ? "701" : "702";
+        return Response.json({
+          ...completedJob,
+          job_id: previewId,
+          type_name: "nav_fields_preview",
+        });
+      }
+      if (url.pathname === "/api/jobs" && url.searchParams.get("type_name") === "nav_write_apply") {
+        return Response.json({
+          items: [
+            {
+              ...completedJob,
+              job_id: "801",
+              type_name: "nav_write_apply",
+              state: "running",
+              summary: null,
+              parameters: { preview_job_id: "701" },
+            },
+            {
+              ...completedJob,
+              job_id: "802",
+              type_name: "nav_write_apply",
+              state: "running",
+              summary: null,
+              parameters: { preview_job_id: "702" },
+            },
+          ],
+          next_cursor: null,
+        });
+      }
+      if (url.pathname === "/api/jobs/801" || url.pathname === "/api/jobs/802") {
+        writePolls += 1;
+        const done = writePolls >= 2;
+        return Response.json({
+          ...completedJob,
+          job_id: url.pathname.slice("/api/jobs/".length),
+          type_name: "nav_write_apply",
+          state: done ? "completed" : "running",
+          summary: done ? completedJob.summary : null,
+        });
+      }
+      if (url.pathname === "/api/jobs/701" || url.pathname === "/api/jobs/702") {
+        return Response.json({
+          ...completedJob,
+          job_id: url.pathname.slice("/api/jobs/".length),
+          type_name: "nav_fields_preview",
+        });
+      }
+      return fallback(request);
+    });
+    try {
+      expect(await screen.findByText("page1_alpha")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "批量分类标注" }));
+      const rowCheckboxP1 = screen.getAllByRole("checkbox").at(-1);
+      if (!rowCheckboxP1) throw new Error("第 1 页行勾选框缺失");
+      fireEvent.click(rowCheckboxP1);
+      expect(screen.getByRole("button", { name: "编辑所选分类（1）" })).toBeTruthy();
+
+      // 翻到第 2 页后第 1 页选择仍保留，继续勾选第 2 页数据集变为 2 个
+      fireEvent.click(screen.getByTitle("2"));
+      expect(await screen.findByText("page2_beta")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "编辑所选分类（1）" })).toBeTruthy();
+      const rowCheckboxP2 = screen.getAllByRole("checkbox").at(-1);
+      if (!rowCheckboxP2) throw new Error("第 2 页行勾选框缺失");
+      fireEvent.click(rowCheckboxP2);
+      fireEvent.click(screen.getByRole("button", { name: "编辑所选分类（2）" }));
+
+      const modal = await screen.findByRole("dialog");
+      expect(within(modal).getByText("批量分类标注（已选 2 个数据集）")).toBeTruthy();
+      fireEvent.mouseDown(within(modal).getByRole("combobox", { name: "批量数据来源" }));
+      fireEvent.click(await screen.findByRole("option", { name: "开源下载" }));
+      fireEvent.click(within(modal).getByRole("button", { name: "提交批量标注" }));
+
+      expect(await within(modal).findByText("已完成 2 个数据集的分类标注更新。")).toBeTruthy();
+      expect(submittedDatasetIds).toEqual(["dataset-p1", "dataset-p2"]);
+      expect(writePolls).toBeGreaterThanOrEqual(2);
+
+      // 关闭弹窗后再选中打开，不应残留上次的完成横幅或 100% 进度条
+      fireEvent.click(within(modal).getByRole("button", { name: /关\s*闭/ }));
+      await waitFor(() => {
+        expect(modal.className).toContain("ant-zoom-leave");
+      });
+      const rowCheckboxReopen = screen.getAllByRole("checkbox").at(-1);
+      if (!rowCheckboxReopen) throw new Error("重开勾选框缺失");
+      fireEvent.click(rowCheckboxReopen);
+      fireEvent.click(screen.getByRole("button", { name: "编辑所选分类（1）" }));
+      const reopenedModal = await screen.findByRole("dialog");
+      expect(
+        await within(reopenedModal).findByRole("button", { name: "提交批量标注" }),
+      ).toBeTruthy();
+      expect(within(reopenedModal).queryByText(/已完成 .* 个数据集的分类标注更新/)).toBeNull();
+      expect(within(reopenedModal).queryByRole("progressbar")).toBeNull();
     } finally {
       page.close();
     }

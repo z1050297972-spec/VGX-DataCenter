@@ -40,6 +40,8 @@ PRIORITY_TIMEOUT_S = 5.0
 MAX_DIRECTORY_DEPTH = 256
 # 临时inode表的页缓存上限，单位KiB；大规模硬链接去重不占用无界Python集合。
 INODE_CACHE_KIB = 2048
+# 大数据集统计轮询期间向主线程上报实时文件数与字节数的最小间隔（秒）。
+LIVE_PROGRESS_INTERVAL_S = 1.0
 
 
 def measure(
@@ -49,11 +51,13 @@ def measure(
     sources: tuple[SizeSource, ...],
     *,
     root_checked: bool = False,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> SizeValue | None:
     """在独立低优先级线程遍历；访问停滞返回None，取消原样传播并禁止迟到发布。"""
     completed, abandoned = Event(), Event()
     # CPython 单值引用赋值原子，省去百万文件遍历中每个文件两次互斥锁获取与释放。
     last_pulse = time.monotonic()
+    live_counters = [0, 0]
     result: list[SizeValue | Exception] = []
 
     def pulse() -> None:
@@ -77,7 +81,12 @@ def measure(
             )
             pulse()
             result.append(
-                walk(_resolve(path, checker, pulse, root_checked=root_checked), pulse, sources)
+                walk(
+                    _resolve(path, checker, pulse, root_checked=root_checked),
+                    pulse,
+                    sources,
+                    live_counters=live_counters,
+                )
             )
         except Exception as error:
             result.append(error)
@@ -87,11 +96,16 @@ def measure(
     thread = Thread(target=copy_context().run, args=(read,), daemon=True, name="dataset-sizing")
     context.reporter.track_output_thread(thread)
     thread.start()
+    last_report = time.monotonic()
     try:
         while not completed.wait(STORAGE_CHECKPOINT_INTERVAL_S):
             context.reporter.check_cancelled()
-            if time.monotonic() - last_pulse >= checker.options.access_timeout_s:
+            now = time.monotonic()
+            if now - last_pulse >= checker.options.access_timeout_s:
                 return None
+            if on_progress is not None and now - last_report >= LIVE_PROGRESS_INTERVAL_S:
+                last_report = now
+                on_progress(live_counters[0], live_counters[1])
         context.reporter.check_cancelled()
         value = result[0]
         if isinstance(value, Exception):
@@ -171,9 +185,16 @@ def _priority_failure(error: OSError | subprocess.SubprocessError) -> str:
     return f"ionice {type(error).__name__}: {error}"
 
 
-def walk(path: Path, checkpoint: Callable[[], None], sources: tuple[SizeSource, ...]) -> SizeValue:
+def walk(
+    path: Path,
+    checkpoint: Callable[[], None],
+    sources: tuple[SizeSource, ...],
+    *,
+    live_counters: list[int] | None = None,
+) -> SizeValue:
     """流式累计各块的有效字节和全量下载残留；没有数据块才回退为统计整个目标。"""
     size_bytes = aria2 = incomplete = 0
+    scanned_files = 0
     samples: list[Path] = []
     formats = {path / source.relative_path: source.format for source in sources}
     # None 表示尚未进入任何块；(path, None) 表示已覆盖但格式未知，两者不能混同。
@@ -184,7 +205,9 @@ def walk(path: Path, checkpoint: Callable[[], None], sources: tuple[SizeSource, 
         seen.execute(
             "CREATE TABLE inodes (device TEXT, inode TEXT, PRIMARY KEY(device, inode)) WITHOUT ROWID"
         )
-        for current, info, counted in _entries(path, checkpoint, 0, formats, scope):
+        for current, info, counted in _entries(
+            path, checkpoint, 0, formats, scope, live_counters=live_counters
+        ):
             duplicate = False
             if counted and info.st_nlink > 1:
                 duplicate = (
@@ -198,6 +221,7 @@ def walk(path: Path, checkpoint: Callable[[], None], sources: tuple[SizeSource, 
             if counted and not duplicate:
                 size_bytes += info.st_size
             if stat.S_ISREG(info.st_mode):
+                scanned_files += 1
                 aria2 += current.name.endswith(".aria2")
                 incomplete += current.name.endswith(".incomplete")
                 if (
@@ -205,6 +229,9 @@ def walk(path: Path, checkpoint: Callable[[], None], sources: tuple[SizeSource, 
                     and len(samples) < DIAGNOSTIC_SAMPLE_LIMIT
                 ):
                     samples.append(current)
+            if live_counters is not None:
+                live_counters[0] = max(live_counters[0], scanned_files)
+                live_counters[1] = size_bytes
     return SizeValue(size_bytes, aria2, incomplete, tuple(samples))
 
 
@@ -215,8 +242,10 @@ def _entries(
     formats: dict[Path, str | None],
     scope: tuple[Path, str | None] | None,
     info: os.stat_result | None = None,
+    *,
+    live_counters: list[int] | None = None,
 ) -> Iterator[tuple[Path, os.stat_result, bool]]:
-    """进入块时覆盖继承状态，以最深块为准；返回父目录后不影响兄弟块。"""
+    """进入块时覆盖继承状态，以最深块为准；lerobot 模式利用 d_type 剪枝隐藏目录并跳过无关普通文件 stat。"""
     checkpoint()
     if info is None:
         info = path.lstat()
@@ -230,14 +259,54 @@ def _entries(
         return
     if depth >= MAX_DIRECTORY_DEPTH:
         raise OSError("目录深度超过统计上限")
+    is_lerobot_scope = scope is not None and scope[1] == "lerobot"
+    dir_in_hidden = False
+    dir_in_meta = False
+    dir_in_data = False
+    dir_in_videos = False
+    if is_lerobot_scope and scope is not None:
+        rel_parts = path.relative_to(scope[0]).parts
+        dir_in_hidden = any(part.startswith(".") for part in rel_parts)
+        dir_in_meta = "meta" in rel_parts
+        dir_in_data = "data" in rel_parts
+        dir_in_videos = "videos" in rel_parts
+
     with scan_directory(path) as entries:
         checkpoint()
         for entry in entries:
             checkpoint()
+            child_path = path / entry.name
+            if is_lerobot_scope and child_path not in formats:
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name.startswith(".") and not any(
+                        fmt_path.is_relative_to(child_path) for fmt_path in formats
+                    ):
+                        continue
+                elif entry.is_file(follow_symlinks=False):
+                    name = entry.name
+                    is_residual = name.endswith((".aria2", ".incomplete"))
+                    suffix = Path(name).suffix
+                    is_counted_file = (not dir_in_hidden) and (
+                        dir_in_meta
+                        or (dir_in_data and suffix == ".parquet")
+                        or (dir_in_videos and suffix == ".mp4")
+                    )
+                    if not is_counted_file and not is_residual:
+                        if live_counters is not None:
+                            live_counters[0] += 1
+                        continue
             # 复用 DirEntry.stat(follow_symlinks=False)，避免对子项再走一次完整路径解析与 lstat。
             entry_info = entry.stat(follow_symlinks=False)
             yield from _entries(
-                path / entry.name, checkpoint, depth + 1, formats, scope, entry_info
+                child_path,
+                checkpoint,
+                depth + 1,
+                formats,
+                scope,
+                entry_info,
+                live_counters=live_counters,
             )
 
 

@@ -1,4 +1,5 @@
 // 存储根同步审阅抽屉的纯状态建模、载荷构造与文案映射（Platform v2 F1）。
+import type { Job } from "../api/jobs";
 import {
   DATA_ORIGINS,
   DEFAULT_SYNC_DATA_ORIGIN,
@@ -13,6 +14,13 @@ import {
   type StorageSyncPreviewReport,
   type SyncDataOrigin,
 } from "../api/storageSync";
+
+/** 已应用同步的扫描作业编号在 sessionStorage 中的有界持久化键。 */
+export const APPLIED_SCAN_JOB_IDS_KEY = "rdp.storageSync.appliedScanJobIds";
+const MAX_STORED_APPLIED_SCAN_IDS = 100;
+
+/** 扫描预览报告超过 15 分钟提示重新扫描的阈值（毫秒）。 */
+export const STALE_REPORT_THRESHOLD_MS = 15 * 60 * 1000;
 
 /** 审阅抽屉内针对单份扫描报告的编辑与勾选草稿状态。 */
 export interface SyncReviewDraft {
@@ -284,4 +292,97 @@ export function formatDetectedFormat(info: DetectedFormatInfo): string {
 /** 生成诊断项稳定键，用于表格 rowKey 与已取消忽略状态跟踪。 */
 export function diagnosticItemKey(item: ScanDiagnosticItem, index: number): string {
   return `${item.category}:${item.storage_root_name}:${item.rel_path ?? item.abs_path ?? String(index)}:${String(index)}`;
+}
+
+/** 判断存储同步应用作业是否已完成实际写入（含带警告成功或部分成功）。 */
+export function isSyncApplyOutcomeApplied(job: Job | null | undefined): boolean {
+  if (job?.state !== "completed") return false;
+  const outcome = job.summary?.outcome;
+  return (
+    outcome === "succeeded" ||
+    outcome === "succeeded_with_warnings" ||
+    outcome === "partially_succeeded"
+  );
+}
+
+/** 从 sessionStorage 读取已应用同步的扫描作业编号集合。 */
+export function readAppliedScanJobIds(): Set<string> {
+  try {
+    const raw = window.sessionStorage.getItem(APPLIED_SCAN_JOB_IDS_KEY);
+    if (!raw) return new Set<string>();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set<string>();
+    return new Set(
+      parsed.filter((item): item is string => typeof item === "string" && item.length > 0),
+    );
+  } catch {
+    return new Set<string>();
+  }
+}
+
+function writeAppliedScanJobIds(ids: ReadonlySet<string>): void {
+  try {
+    const bounded = Array.from(ids).slice(-MAX_STORED_APPLIED_SCAN_IDS);
+    window.sessionStorage.setItem(APPLIED_SCAN_JOB_IDS_KEY, JSON.stringify(bounded));
+  } catch {
+    // 隐私模式或存储受限时忽略异常，内存状态仍生效。
+  }
+}
+
+/** 将已成功应用的 scan_job_id 记入 sessionStorage 并返回最新集合。 */
+export function recordAppliedScanJobId(scanJobId: string): Set<string> {
+  const next = readAppliedScanJobIds();
+  if (scanJobId.trim()) {
+    next.add(scanJobId.trim());
+    writeAppliedScanJobIds(next);
+  }
+  return next;
+}
+
+/** 新发起扫描返回新作业编号时清除同号历史标记（兼容固定编号测试替身）。 */
+export function clearAppliedScanJobId(scanJobId: string): Set<string> {
+  const next = readAppliedScanJobIds();
+  if (next.delete(scanJobId.trim())) {
+    writeAppliedScanJobIds(next);
+  }
+  return next;
+}
+
+/** 计算扫描报告距今是否超过 15 分钟；超过时返回向下取整的分钟数，否则返回 null。 */
+export function computeStaleReportMinutes(createdAt: string, nowMs: number): number | null {
+  const createdMs = Date.parse(createdAt);
+  if (!Number.isFinite(createdMs)) return null;
+  const elapsedMs = nowMs - createdMs;
+  if (elapsedMs <= STALE_REPORT_THRESHOLD_MS) return null;
+  return Math.max(15, Math.floor(elapsedMs / 60_000));
+}
+
+/** 新增忽略路径后，立即将当前草稿中同存储根且精确或前缀命中的待新增项取消勾选并标为已忽略。 */
+export function applyIgnoreRuleToDraft(
+  report: StorageSyncPreviewReport,
+  draft: SyncReviewDraft,
+  rootName: string,
+  relPath: string,
+): { readonly nextDraft: SyncReviewDraft; readonly matchedCount: number } {
+  const normalizedRule = relPath.trim().replace(/^\/+|\/+$/g, "");
+  if (!normalizedRule) return { nextDraft: draft, matchedCount: 0 };
+  const matchedIds = report.new_datasets
+    .filter((item) => {
+      if (item.storage_root_name !== rootName) return false;
+      const itemRel = item.rel_path.replace(/^\/+|\/+$/g, "");
+      return itemRel === normalizedRule || itemRel.startsWith(`${normalizedRule}/`);
+    })
+    .map((item) => item.item_id);
+  if (matchedIds.length === 0) return { nextDraft: draft, matchedCount: 0 };
+
+  const nextSelected = new Set(draft.selectedIds);
+  const nextIgnored = new Set(draft.ignoredNewIds);
+  for (const id of matchedIds) {
+    nextSelected.delete(id);
+    nextIgnored.add(id);
+  }
+  return {
+    nextDraft: { ...draft, selectedIds: nextSelected, ignoredNewIds: nextIgnored },
+    matchedCount: matchedIds.length,
+  };
 }

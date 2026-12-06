@@ -1,13 +1,15 @@
 // 数据集详情页嵌入的轻量卡片：「模型架构准入与关联权重」（支持快速检查、打开审核抽屉与权重反查跳转）。
 import "./models.css";
 import { useState, type ReactElement } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Alert, Button, Card, Flex, Space, Tag, Typography } from "antd";
 import type { DatasetArchCheck, ModelWeight } from "../api/models";
 import { toFailureView } from "../api/problems";
-import { DiagnosticCard } from "../DiagnosticCard";
+import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { formatBytes } from "../datasets/formatBytes";
-import { useDatasetModelSummary, useSubmitDatasetArchChecks } from "./queries";
+import { InlineJobProgressBanner } from "../jobs/InlineJobProgressBanner";
+import { useDatasetModelSummary, useModelJobFeedback, useSubmitDatasetArchChecks } from "./queries";
 import {
   AutoVerdictTag,
   FreshnessTag,
@@ -32,10 +34,25 @@ export function DatasetModelsCard({
   entryPath,
   onOpenFileViewer,
 }: DatasetModelsCardProps): ReactElement | null {
+  const queryClient = useQueryClient();
   const summaryQuery = useDatasetModelSummary(datasetId, Boolean(datasetId));
   const submitCheck = useSubmitDatasetArchChecks();
   const [reviewArchId, setReviewArchId] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [syncedDatasetId, setSyncedDatasetId] = useState<string | null>(datasetId);
+  if (syncedDatasetId !== datasetId) {
+    setSyncedDatasetId(datasetId);
+    setNotice(null);
+  }
+  const jobFeedback = useModelJobFeedback((_settled, succeeded) => {
+    void summaryQuery.refetch();
+    void queryClient.invalidateQueries({ queryKey: ["models"] });
+    if (succeeded) {
+      setNotice("快速准入检查作业已完成，已自动刷新最新准入结论。");
+    } else {
+      setNotice(null);
+    }
+  }, datasetId);
 
   if (!datasetId) return null;
 
@@ -56,6 +73,7 @@ export function DatasetModelsCard({
       { archId, payload: { dataset_ids: [datasetId], deep: false } },
       {
         onSuccess: (job) => {
+          jobFeedback.trackSubmittedJob(job);
           setNotice(`已提交「${archName}」快速准入检查作业（#${job.job_id}）。`);
         },
       },
@@ -76,6 +94,16 @@ export function DatasetModelsCard({
       >
         <div className="models-stack">
           {notice && <Alert type="success" showIcon title={notice} />}
+          {jobFeedback.bannerJob && (
+            <InlineJobProgressBanner
+              job={jobFeedback.bannerJob}
+              labelPrefix="快速准入检查"
+              onClose={jobFeedback.failedSettledJob ? jobFeedback.clearJobFeedback : undefined}
+            />
+          )}
+          {jobFeedback.failedSettledJob && jobFeedback.failedSettledJob.diagnostics.length > 0 && (
+            <JobDiagnosticCard job={jobFeedback.failedSettledJob} />
+          )}
           {submitCheck.error && <DiagnosticCard failure={toFailureView(submitCheck.error)} />}
           {summaryQuery.error && <DiagnosticCard failure={toFailureView(summaryQuery.error)} />}
 

@@ -1,6 +1,18 @@
 // 存储根同步审阅抽屉内部子面板（Platform v2 F1）：承载 6 组差异面板与内联忽略路径管理，控制主抽屉复杂度。
-import { useState, type ReactElement } from "react";
-import { Alert, Button, Checkbox, Flex, Input, Select, Space, Table, Tag, Typography } from "antd";
+import { useMemo, useState, type ReactElement } from "react";
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Flex,
+  Input,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+  type TablePaginationConfig,
+} from "antd";
 import { toFailureView } from "../api/problems";
 import type { ScanIgnoreEntry } from "../api/storage";
 import {
@@ -49,6 +61,14 @@ const RENAME_MODE_OPTIONS: { readonly value: RenameMode; readonly label: string 
 
 const DATA_ORIGIN_OPTIONS = DATA_ORIGINS.map((origin) => ({ value: origin, label: origin }));
 
+// 同步审阅各表统一启用有界分页，单页不超过 50 行时隐藏分页器，500+ 候选行时杜绝全量 DOM 挂载卡顿。
+const SYNC_TABLE_PAGINATION: TablePaginationConfig = {
+  defaultPageSize: 50,
+  showSizeChanger: true,
+  pageSizeOptions: [20, 50, 100],
+  hideOnSinglePage: true,
+};
+
 function validateIgnoreRelPath(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return "请输入要忽略的相对路径。";
@@ -66,6 +86,7 @@ function validateIgnoreRelPath(raw: string): string | null {
 export function StorageSyncIgnoreManager(props: {
   readonly rootNames: readonly string[];
   readonly onClose: () => void;
+  readonly onRuleAdded?: (rootName: string, relPath: string) => void;
 }): ReactElement {
   const [chosenRoot, setChosenRoot] = useState<string | null>(null);
   const activeRoot =
@@ -84,12 +105,14 @@ export function StorageSyncIgnoreManager(props: {
       setValidationError(error);
       return;
     }
+    const normalizedRelPath = relPath.trim();
     setValidationError(null);
     addIgnore.mutate(
-      { name: activeRoot, payload: { rel_path: relPath.trim() } },
+      { name: activeRoot, payload: { rel_path: normalizedRelPath } },
       {
         onSuccess: () => {
           setRelPath("");
+          props.onRuleAdded?.(activeRoot, normalizedRelPath);
         },
       },
     );
@@ -142,9 +165,9 @@ export function StorageSyncIgnoreManager(props: {
             size="small"
             scroll={{ x: "max-content" }}
             rowKey="ignore_id"
-            pagination={false}
+            pagination={SYNC_TABLE_PAGINATION}
             loading={ignoresQuery.isFetching}
-            dataSource={ignoresQuery.data?.items ?? []}
+            dataSource={ignoresQuery.data?.items}
             locale={{ emptyText: "该存储根暂无扫描忽略路径" }}
             columns={[
               { title: "相对路径", dataIndex: "rel_path", className: "storage-sync-path" },
@@ -197,8 +220,8 @@ export function NewDatasetsPanel(props: {
         size="small"
         scroll={{ x: "max-content" }}
         rowKey="item_id"
-        pagination={false}
-        dataSource={[...props.items]}
+        pagination={SYNC_TABLE_PAGINATION}
+        dataSource={props.items}
         locale={{ emptyText: "本次扫描未发现待新增数据集" }}
         columns={[
           {
@@ -385,8 +408,8 @@ export function RenamesPanel(props: {
         size="small"
         scroll={{ x: "max-content" }}
         rowKey="item_id"
-        pagination={false}
-        dataSource={[...props.items]}
+        pagination={SYNC_TABLE_PAGINATION}
+        dataSource={props.items}
         locale={{ emptyText: "本次扫描未发现同根改名或替换项" }}
         columns={[
           {
@@ -478,8 +501,8 @@ export function ExistingUpdatesPanel(props: {
         size="small"
         scroll={{ x: "max-content" }}
         rowKey="item_id"
-        pagination={false}
-        dataSource={[...props.items]}
+        pagination={SYNC_TABLE_PAGINATION}
+        dataSource={props.items}
         locale={{ emptyText: "本次扫描未发现既有数据集变更" }}
         columns={[
           {
@@ -567,8 +590,8 @@ export function PathMigrationsPanel(props: {
         size="small"
         scroll={{ x: "max-content" }}
         rowKey="item_id"
-        pagination={false}
-        dataSource={[...props.items]}
+        pagination={SYNC_TABLE_PAGINATION}
+        dataSource={props.items}
         locale={{ emptyText: "本次扫描无待折叠的路径迁移项" }}
         columns={[
           {
@@ -640,8 +663,8 @@ export function SuspectedRemovalsPanel(props: {
         size="small"
         scroll={{ x: "max-content" }}
         rowKey="item_id"
-        pagination={false}
-        dataSource={[...props.items]}
+        pagination={SYNC_TABLE_PAGINATION}
+        dataSource={props.items}
         locale={{ emptyText: "本次扫描未发现疑似整库移除项" }}
         columns={[
           {
@@ -709,17 +732,21 @@ export function DiagnosticsPanel(props: {
   readonly disabled: boolean;
   readonly onUnignore: (rowKey: string, item: ScanDiagnosticItem) => void;
 }): ReactElement {
-  const rows: DiagnosticRow[] = props.items.map((item, index) => ({
-    key: diagnosticItemKey(item, index),
-    item,
-  }));
+  const rows = useMemo<DiagnosticRow[]>(
+    () =>
+      props.items.map((item, index) => ({
+        key: diagnosticItemKey(item, index),
+        item,
+      })),
+    [props.items],
+  );
   return (
     <div className="storage-sync-group-wrap">
       <Table<DiagnosticRow>
         size="small"
         scroll={{ x: "max-content" }}
         rowKey="key"
-        pagination={false}
+        pagination={SYNC_TABLE_PAGINATION}
         dataSource={rows}
         locale={{ emptyText: "本次扫描无额外诊断或跳过项" }}
         columns={[

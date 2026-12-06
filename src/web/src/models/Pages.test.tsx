@@ -1,11 +1,15 @@
 // M2-B 模型架构准入与权重仓库前端契约测试：通过真实 Router、Query 与内存 HTTP 替身覆盖全部三页签与数据集详情嵌入卡片。
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import type { Job } from "../api/jobs";
+import { completedJob, job as baseRunningJob } from "../jobs/testSupport";
 import { mountPage } from "../scheduling/pageTestSupport";
 import {
   createModelsFetch,
   memberAccount,
   sampleCheckDetail,
+  sampleScanSnapshot,
+  sampleWeight,
   type RecordedCall,
 } from "./testSupport";
 
@@ -470,6 +474,368 @@ describe("模型与权重页面（/models）", () => {
       expect(fixTasksUrl.searchParams.get("mode")).toBe("rw_rl");
       expect(fixTasksUrl.searchParams.get("inputPath")).toBe(brokenSubsetPath);
       expect(screen.getAllByRole("link", { name: /前往工具库修复/ })).toHaveLength(2);
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：失败或取消的模型作业绝不显示绿色「已完成」，运行中实时展示阶段进度与取消入口，失败后保留红色横幅与诊断卡。
+  it("准入矩阵运行中展示实时阶段进度，作业失败时展示错误横幅与诊断卡且绝不误报绿色已完成", async () => {
+    let jobPhase: "running" | "failed" = "running";
+    const runningCheckJob: Job = {
+      ...baseRunningJob,
+      job_id: "501",
+      type_name: "model_arch_check",
+      display_name: "模型架构准入检查",
+      state: "running",
+      progress: {
+        stage_index: 1,
+        stage_count: 2,
+        stage_name: "探测视频流编码",
+        done: 2,
+        total: 5,
+        unit: "子集",
+        total_items: 5,
+        failed_items: 0,
+        warning_count: 0,
+      },
+    };
+    const failedCheckJob: Job = {
+      ...completedJob,
+      job_id: "501",
+      type_name: "model_arch_check",
+      display_name: "模型架构准入检查",
+      state: "completed",
+      summary: {
+        state: "completed",
+        outcome: "failed",
+        progress: runningCheckJob.progress,
+        total_items: 5,
+        failed_items: 1,
+        warning_count: 0,
+        aborted: false,
+        artifacts: [],
+        tool_exit_code: 1,
+        elapsed_s: 6,
+      },
+      diagnostics: [
+        {
+          source: "arch_check",
+          rule: "VIDEO_PROBE_TIMEOUT",
+          total: 1,
+          error_count: 1,
+          warning_count: 0,
+          samples: [
+            {
+              level: "error",
+              category: "external",
+              stage: "L1",
+              source: "arch_check",
+              objects: [{ key: "dataset", value: "libero_10" }],
+              rule: "VIDEO_PROBE_TIMEOUT",
+              actual: "ffprobe 探测超时",
+              expected: "15 秒内返回视频编码信息",
+              consequence: "本次准入检测中止",
+              next_step: "检查存储根响应后重新检测",
+              error_chain: [],
+            },
+          ],
+        },
+      ],
+    };
+    const baseFetch = createModelsFetch();
+    const page = mountPage("/models?tab=admission", (req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/api/jobs/501") {
+        return Promise.resolve(
+          Response.json(jobPhase === "running" ? runningCheckJob : failedCheckJob),
+        );
+      }
+      return baseFetch(req);
+    });
+    try {
+      expect(await screen.findByText("libero_10")).toBeTruthy();
+      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "快速检查" })));
+
+      // 运行中可见阶段名、done/total 计数与内联「取消任务」按钮。
+      expect(await screen.findByText("探测视频流编码")).toBeTruthy();
+      expect(screen.getByText("2 / 5 子集")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "取消任务" })).toBeTruthy();
+
+      // 切换为失败终态并触发重取：绝不渲染绿色「已完成」，而是渲染错误摘要与诊断卡。
+      jobPhase = "failed";
+      await page.cache.invalidateQueries({ queryKey: ["jobs"] });
+      expect(await screen.findAllByText(/ffprobe 探测超时/)).toBeTruthy();
+      expect(screen.getAllByText(/VIDEO_PROBE_TIMEOUT/).length).toBeGreaterThan(0);
+      expect(screen.queryByText(/准入检测作业已完成/)).toBeNull();
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：DatasetModelsCard 快速检查完成后自动刷新结论；WeightsTab 切换架构同步 URL archId 且切页签不回退旧架构。
+  it("DatasetModelsCard 追踪作业自动更新未检结论，且 WeightsTab 同步 URL archId 与刷新大小进度", async () => {
+    let settled = false;
+    const baseFetch = createModelsFetch({
+      checkDetail: { ...sampleCheckDetail, auto_verdict: "unchecked" },
+    });
+    const datasetPage = mountPage(
+      "/datasets?selected=%E6%8C%89%E4%BB%BB%E5%8A%A1/libero_10",
+      (req) => {
+        const url = new URL(req.url);
+        if (url.pathname === "/api/jobs/501") {
+          return Promise.resolve(
+            Response.json(
+              settled
+                ? { ...completedJob, job_id: "501" }
+                : { ...baseRunningJob, job_id: "501", state: "running" },
+            ),
+          );
+        }
+        if (settled && url.pathname.endsWith("/summary")) {
+          return Promise.resolve(
+            Response.json({
+              dataset_id: "dataset-14",
+              checks: [{ ...sampleCheckDetail, auto_verdict: "pass" }],
+              weights: [sampleWeight],
+            }),
+          );
+        }
+        return baseFetch(req);
+      },
+    );
+    try {
+      const region = await screen.findByRole("region", { name: "模型架构准入与关联权重" });
+      expect(within(region).getByText("未检")).toBeTruthy();
+      fireEvent.click(within(region).getByRole("button", { name: "快速检查" }));
+      expect(await within(region).findByText(/快速准入检查 #/)).toBeTruthy();
+
+      settled = true;
+      await datasetPage.cache.invalidateQueries({ queryKey: ["jobs"] });
+      expect(await within(region).findByText("通过")).toBeTruthy();
+    } finally {
+      datasetPage.close();
+    }
+
+    // 验证 /models?tab=weights&archId=1 下切换架构筛选同步更新 URL，切页签来回不回弹到旧 archId=1。
+    const weightsPage = mountPage("/models?tab=weights&archId=1", createModelsFetch());
+    try {
+      expect(await screen.findByText("LingBot-VLA v2 基座权重")).toBeTruthy();
+      fireEvent.mouseDown(screen.getByRole("combobox", { name: "按架构筛选权重" }));
+      fireEvent.click(await screen.findByRole("option", { name: /Pi0 混合根架构/ }));
+      await waitFor(() => {
+        expect(weightsPage.router.state.location.search).toMatchObject({
+          tab: "weights",
+          archId: 2,
+        });
+      });
+      fireEvent.click(screen.getByRole("tab", { name: "数据准入矩阵" }));
+      await waitFor(() => {
+        expect(weightsPage.router.state.location.search).toMatchObject({
+          tab: "admission",
+          archId: 2,
+        });
+      });
+      fireEvent.click(screen.getByRole("tab", { name: "权重仓库" }));
+      await waitFor(() => {
+        expect(weightsPage.router.state.location.search).toMatchObject({
+          tab: "weights",
+          archId: 2,
+        });
+      });
+
+      // 弹窗关闭状态下点击「刷新大小与磁盘状态」内联展示扫描进度横幅。
+      fireEvent.click(screen.getByRole("button", { name: "刷新大小与磁盘状态" }));
+      expect(await screen.findByText(/权重目录扫描 #/)).toBeTruthy();
+    } finally {
+      weightsPage.close();
+    }
+  });
+
+  // 契约：WeightsScanModal 最近扫描失败且无快照时不显示「尚未执行过权重扫描」，且超过 50 项候选与子集自动开启分页。
+  it("WeightsScanModal 扫描失败无快照时展示错误横幅，且候选与审核子集超 50 项时分页渲染", async () => {
+    const baseSummary = completedJob.summary;
+    if (!baseSummary) throw new Error("测试样本缺失摘要");
+    const failedScanJob: Job = {
+      ...completedJob,
+      job_id: "79",
+      state: "completed",
+      summary: {
+        ...baseSummary,
+        outcome: "failed",
+        failed_items: 1,
+      },
+      diagnostics: [
+        {
+          source: "weights_scan",
+          rule: "WEIGHTS_ROOT_OFFLINE",
+          total: 1,
+          error_count: 1,
+          warning_count: 0,
+          samples: [
+            {
+              level: "error",
+              category: "external",
+              stage: "scan",
+              source: "weights_scan",
+              objects: [],
+              rule: "WEIGHTS_ROOT_OFFLINE",
+              actual: "权重存储根挂载离线",
+              expected: "在线",
+              consequence: "未能生成候选快照",
+              next_step: "恢复挂载后重试",
+              error_chain: [],
+            },
+          ],
+        },
+      ],
+    };
+    const manySubsets = Array.from({ length: 55 }, (_, idx) => ({
+      subset_path: `/mnt/dataset1/sub_${String(idx + 1).padStart(2, "0")}`,
+      storage_root_name: "dataset1",
+      source_label: `s${String(idx + 1)}`,
+      status: "pass",
+      verdict: "pass",
+      offline_reason: null,
+      shallow: null,
+      l1_checks: [],
+      l2_checks: [],
+      evidence: null,
+      l1_fail_count: 0,
+      l2_warn_count: 0,
+    }));
+    const manyCandidates = Array.from({ length: 55 }, (_, idx) => ({
+      storage_rel_path: `cand_${String(idx + 1).padStart(2, "0")}`,
+      full_disk_path: `/mnt/nas_weights/cand_${String(idx + 1).padStart(2, "0")}`,
+      size_bytes: 1024,
+      file_count: 1,
+      disk_status: "present" as const,
+      transferring_reason: null,
+      latest_mtime: "2026-12-05T09:10:00Z",
+    }));
+
+    let returnManyCandidates = false;
+    const baseFetch = createModelsFetch({
+      checkDetail: {
+        ...sampleCheckDetail,
+        subset_total: 55,
+        auto_report: {
+          version: 1,
+          deep: false,
+          spec_version: 2,
+          checked_at: "2026-12-05T09:00:00Z",
+          subsets: manySubsets,
+        },
+      },
+    });
+    const page = mountPage("/models?tab=weights", (req) => {
+      const url = new URL(req.url);
+      if (url.pathname.endsWith("/weights/scan/latest")) {
+        return Promise.resolve(
+          Response.json(
+            returnManyCandidates
+              ? {
+                  arch_id: 1,
+                  job: { ...completedJob, job_id: "80" },
+                  snapshot: {
+                    ...sampleScanSnapshot,
+                    job_id: 80,
+                    unregistered_candidates: manyCandidates,
+                  },
+                }
+              : { arch_id: 1, job: failedScanJob, snapshot: null },
+          ),
+        );
+      }
+      return baseFetch(req);
+    });
+    try {
+      expect(await screen.findByText("LingBot-VLA v2 基座权重")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "扫描新权重并入账" }));
+      const scanDialog = await screen.findByRole("dialog", { name: /扫描新权重并入账/ });
+      expect(await within(scanDialog).findAllByText(/权重存储根挂载离线/)).toBeTruthy();
+      expect(within(scanDialog).queryByText(/尚未执行过权重扫描/)).toBeNull();
+
+      // 切换为 55 项候选快照并点击刷新：首页显示 cand_01 不显示 cand_55，翻到第 2 页显示 cand_55。
+      returnManyCandidates = true;
+      fireEvent.click(await within(scanDialog).findByRole("button", { name: /刷新扫描结果/ }));
+      expect(await within(scanDialog).findByText("cand_01")).toBeTruthy();
+      expect(within(scanDialog).queryByText("cand_55")).toBeNull();
+      fireEvent.click(within(scanDialog).getByTitle("2"));
+      expect(await within(scanDialog).findByText("cand_55")).toBeTruthy();
+      fireEvent.click(within(scanDialog).getByRole("button", { name: "Close" }));
+
+      // 切到准入矩阵打开审核抽屉：验证 55 个子集同样按每页 50 条分页。
+      fireEvent.click(screen.getByRole("tab", { name: "数据准入矩阵" }));
+      fireEvent.click(firstElement(await screen.findAllByRole("button", { name: "审核抽屉" })));
+      expect(await screen.findByText("/mnt/dataset1/sub_01")).toBeTruthy();
+      expect(screen.queryByText("/mnt/dataset1/sub_55")).toBeNull();
+      const drawer = screen.getByRole("dialog", { name: /准入审核/ });
+      fireEvent.click(within(drawer).getByTitle("2"));
+      expect(await within(drawer).findByText("/mnt/dataset1/sub_55")).toBeTruthy();
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：WeightFormModal 关联训练数据集支持远端按名称搜索超百位数据集、保留已有标签且不创建裸名称非法 tag。
+  it("WeightFormModal 支持远端关键词搜索超百位数据集并保留既有跨页标签", async () => {
+    const calls: RecordedCall[] = [];
+    const baseFetch = createModelsFetch({
+      calls,
+      weights: [{ ...sampleWeight, dataset_ids: ["dataset-150"] }],
+    });
+    const page = mountPage("/models?tab=weights", (req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/api/datasets") {
+        const q = url.searchParams.get("q") ?? "";
+        if (q === "dataset-150") {
+          return Promise.resolve(
+            Response.json({
+              items: [{ dataset_id: "dataset-150", name: "agibot_150", entries: [] }],
+              total: 1,
+              offset: 0,
+              limit: 50,
+              indexed_at: "2026-12-05T00:00:00Z",
+            }),
+          );
+        }
+        if (q === "pusht_200") {
+          return Promise.resolve(
+            Response.json({
+              items: [{ dataset_id: "dataset-200", name: "pusht_200", entries: [] }],
+              total: 1,
+              offset: 0,
+              limit: 50,
+              indexed_at: "2026-12-05T00:00:00Z",
+            }),
+          );
+        }
+      }
+      return baseFetch(req);
+    });
+    try {
+      expect(await screen.findByText(/agibot_150 \(dataset-150\)/)).toBeTruthy();
+      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "编辑" })));
+      const dialog = await screen.findByRole("dialog", { name: /编辑权重/ });
+      expect(await within(dialog).findByText("agibot_150 (dataset-150)")).toBeTruthy();
+
+      const dsSelect = within(dialog).getByRole("combobox", { name: "关联训练数据集" });
+      fireEvent.mouseDown(dsSelect);
+      fireEvent.change(dsSelect, { target: { value: "pusht_200" } });
+      fireEvent.click(await screen.findByRole("option", { name: "pusht_200 (dataset-200)" }));
+      // 既有已选标签在远程搜索切换后依然完整保留可读名称。
+      expect(within(dialog).getByText("agibot_150 (dataset-150)")).toBeTruthy();
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "保存权重信息" }));
+      await waitFor(() => {
+        const patchCall = calls.find(
+          (c) => c.method === "PATCH" && c.pathname === "/api/models/weights/101",
+        );
+        expect(patchCall?.body).toMatchObject({
+          dataset_ids: ["dataset-150", "dataset-200"],
+        });
+      });
     } finally {
       page.close();
     }

@@ -6,6 +6,7 @@
 """
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -114,7 +115,7 @@ def ingest_single_staged_item(
     state, item = target.state, target.item
     root = _find_root(deps, state.output_root)
     source_path = _source_path(state, item.relative_name)
-    if not source_path.is_dir():
+    if source_path.is_symlink() or not source_path.is_dir():
         return IngestOutcome(
             item.model_copy(update={"status": "failed", "error": f"暂存目录不存在：{source_path}"}),
             None,
@@ -122,14 +123,14 @@ def ingest_single_staged_item(
     safe_name = validate_entry_name(target.dataset_name)
     target_parts = validate_relative_target_dir(target.target_dir)
     final_path = root.path.joinpath(*target_parts, safe_name)
-    if (deps.rescan.nav_root / "按任务" / safe_name).exists():
+    if os.path.lexists(deps.rescan.nav_root / "按任务" / safe_name):
         return IngestOutcome(
             item.model_copy(
                 update={"status": "conflict", "error": f"导航层已存在同名数据集：{safe_name}"}
             ),
             None,
         )
-    if final_path.exists() or final_path.is_symlink():
+    if os.path.lexists(final_path):
         return IngestOutcome(
             item.model_copy(
                 update={"status": "conflict", "error": f"目标路径已存在：{final_path}"}
@@ -165,7 +166,7 @@ def ingest_single_staged_item(
         locked = write_plan_locked(context, deps, preview, target.actor)
     except BaseException:
         # 导航层未提交时尽最大努力把目录退回暂存区，防止正式区留孤儿目录。
-        if final_path.exists() and not source_path.exists():
+        if os.path.lexists(final_path) and not os.path.lexists(source_path):
             source_path.parent.mkdir(parents=True, exist_ok=True)
             rename_noreplace(final_path, source_path)
         raise
@@ -211,10 +212,15 @@ def _source_path(state: ToolRunState, relative_name: str) -> Path:
 
 
 def _read_optional_meta_info(directory: Path) -> JsonObject:
-    """尽最大努力读取 meta/info.json 提取版本与摘要字段；缺失或格式不符不阻断入库。"""
-    info_path = directory / "meta" / "info.json"
-    refresh_directory_cache(info_path.parent)
+    """尽最大努力读取 meta/info.json 提取版本与摘要字段；缺失、软链或格式不符不阻断入库。"""
+    meta_dir = directory / "meta"
+    info_path = meta_dir / "info.json"
+    if meta_dir.is_symlink() or info_path.is_symlink():
+        return {}
+    refresh_directory_cache(meta_dir)
     try:
+        if info_path.is_symlink() or not info_path.is_file():
+            return {}
         raw = info_path.read_bytes()
         if len(raw) > _MAX_INFO_BYTES:
             return {}

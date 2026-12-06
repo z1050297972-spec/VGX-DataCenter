@@ -7,6 +7,7 @@
 
 import shlex
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -204,7 +205,7 @@ def _execute_preflight(
                 done=0,
                 total=1,
                 unit="命令",
-                total_items=1,
+                total_items=0,
                 failed_items=0,
                 warning_count=0,
             )
@@ -365,18 +366,46 @@ def _execute_ingest(dependencies: ToolRunnerDependencies | None, context: Execut
     state = read_run_state(nav_write.paths, params.run_job_id)
     if state is None:
         raise DefectError()
+    selected = _select_ingest_targets(state, params.items)
+    upfront_total = max(1, len(selected))
+    context.reporter.report(
+        JobProgress(
+            stage_index=1,
+            stage_count=1,
+            stage_name="准备分派逐项入库" if len(selected) > 1 else "准备产物入库",
+            done=0,
+            total=upfront_total,
+            unit="产物",
+            total_items=0,
+            failed_items=0,
+            warning_count=0,
+        )
+    )
     root = require_writable_root(
         nav_write.rescan,
         state.output_root,
         context.reporter.check_cancelled,
         require_dataset_usage=True,
     )
-    selected = _select_ingest_targets(state, params.items)
     if not selected:
+        context.reporter.report(
+            JobProgress(
+                stage_index=1,
+                stage_count=1,
+                stage_name="无待入库产物",
+                done=1,
+                total=1,
+                unit="产物",
+                total_items=0,
+                failed_items=0,
+                warning_count=0,
+            )
+        )
         return
     if len(selected) > 1:
         # 多产物时为每个条目提交独立的单条入库作业，确保每条变更记录与导航回滚互相隔离。
         for item, custom_name in selected:
+            context.reporter.check_cancelled()
             nav_write.service.submit_system(
                 TOOL_INGEST_TYPE,
                 {
@@ -401,7 +430,9 @@ def _execute_ingest(dependencies: ToolRunnerDependencies | None, context: Execut
         )
         return
     item, custom_name = selected[0]
-    actor, data_origin = _load_ingest_context(nav_write, context.job_id, state)
+    actor, data_origin = _load_ingest_context(
+        nav_write, context.job_id, state, checkpoint=context.reporter.check_cancelled
+    )
     target_dir = params.target_dir or state.target_dir
     try:
         outcome = ingest_single_staged_item(
@@ -460,14 +491,45 @@ def _execute_cleanup(
     """手动清理指定工具运行留下的暂存目录和本机临时目录。"""
     if dependencies is None or not isinstance(context.parameters, ToolCleanupParameters):
         raise DefectError()
+    context.reporter.report(
+        JobProgress(
+            stage_index=1,
+            stage_count=1,
+            stage_name="准备清理暂存",
+            done=0,
+            total=1,
+            unit="目录",
+            total_items=0,
+            failed_items=0,
+            warning_count=0,
+        )
+    )
     nav_write = dependencies.nav_write
     state = read_run_state(nav_write.paths, context.parameters.run_job_id)
     if state is None:
+        context.reporter.report(
+            JobProgress(
+                stage_index=1,
+                stage_count=1,
+                stage_name="暂存状态已不存在",
+                done=1,
+                total=1,
+                unit="目录",
+                total_items=0,
+                failed_items=0,
+                warning_count=0,
+            )
+        )
         return
     root = require_writable_root(
         nav_write.rescan, state.output_root, context.reporter.check_cancelled
     )
-    cleanup_run_dirs(root, nav_write.paths, state.run_dir_id)
+    cleanup_run_dirs(
+        root,
+        nav_write.paths,
+        state.run_dir_id,
+        checkpoint=context.reporter.check_cancelled,
+    )
     write_run_state(
         nav_write.paths,
         state.model_copy(
@@ -642,7 +704,7 @@ def _log_run_start(
             done=0,
             total=None,
             unit="阶段",
-            total_items=1,
+            total_items=0,
             failed_items=0,
             warning_count=0,
         )
@@ -662,7 +724,12 @@ def _finalize_run_output(
     if not pending:
         # 只读检查/信息类模式本身不写 {output_dir}，输出目录为空属正常情况，直接清理空暂存且不报警告。
         if not resolved_mode.uses_output_dir and state.ingest_mode == "none":
-            if remove_if_empty(root, nav_write.paths, state.run_dir_id):
+            if remove_if_empty(
+                root,
+                nav_write.paths,
+                state.run_dir_id,
+                checkpoint=context.reporter.check_cancelled,
+            ):
                 write_run_state(
                     nav_write.paths,
                     state.model_copy(
@@ -718,6 +785,7 @@ def _submit_auto_ingest_jobs(
 ) -> None:
     """为每个待入库暂存项提交独立的单条入库作业并写入日志。"""
     for item in pending:
+        context.reporter.check_cancelled()
         record = nav_write.service.submit_system(
             TOOL_INGEST_TYPE,
             {
@@ -749,9 +817,14 @@ def _select_ingest_targets(
 
 
 def _load_ingest_context(
-    nav_write: NavWriteDependencies, job_id: int, state: ToolRunState
+    nav_write: NavWriteDependencies,
+    job_id: int,
+    state: ToolRunState,
+    *,
+    checkpoint: Callable[[], None] = lambda: None,
 ) -> tuple[ActorRef, str]:
     """读取当前入库作业提交人与源数据集数据来源。"""
+    checkpoint()
     with session_scope(nav_write.rescan.engine, read_only=True) as session:
         record = find_job(session, job_id)
     actor = record.submitted_by
@@ -761,8 +834,9 @@ def _load_ingest_context(
         from rdp.jobs.datasets.types import View
 
         for loc in discover_entries(nav_write.rescan.nav_root).entries:
+            checkpoint()
             if loc.view is View.TASK:
-                snap = read_entry(nav_write.rescan.nav_root, loc, checkpoint=lambda: None)
+                snap = read_entry(nav_write.rescan.nav_root, loc, checkpoint=checkpoint)
                 if snap.dataset_id == state.input_dataset_id and snap.data_origin:
                     origin = snap.data_origin
                     break
@@ -799,7 +873,12 @@ def _maybe_auto_cleanup(
     # 若父运行作业失败或被取消，用户可能先入库已完成子目录再点“原地续跑”；此时绝不能删除 scratch 断点目录。
     if not _parent_run_succeeded(nav_write, state.job_id):
         return
-    if remove_if_empty(root, nav_write.paths, state.run_dir_id):
+    if remove_if_empty(
+        root,
+        nav_write.paths,
+        state.run_dir_id,
+        checkpoint=context.reporter.check_cancelled,
+    ):
         write_run_state(
             nav_write.paths,
             state.model_copy(

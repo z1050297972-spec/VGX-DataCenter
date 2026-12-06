@@ -15,14 +15,24 @@ interface Row {
   children?: Row[];
 }
 
-// 从平铺节点按 parent_path 还原当前视图的树；目录没有子行时不带 children，免得显示空展开按钮。
-function toRows(nodes: DatasetTrees["nodes"], parent: string | null): Row[] {
-  return nodes
-    .filter((node) => node.parent_path === parent)
-    .map((node) => {
-      const children = toRows(nodes, node.path);
+// 预先按 parent_path 建 Map 索引以 O(N) 还原当前视图的树，消除 500+ 节点下的 O(N²) 重复过滤。
+function toRows(nodes: DatasetTrees["nodes"], view: DatasetTrees["nodes"][number]["view"]): Row[] {
+  const byParent = new Map<string | null, DatasetTrees["nodes"][number][]>();
+  for (const node of nodes) {
+    if (node.view !== view) continue;
+    const siblings = byParent.get(node.parent_path);
+    if (siblings) siblings.push(node);
+    else byParent.set(node.parent_path, [node]);
+  }
+  function buildLevel(parent: string | null): Row[] {
+    const level = byParent.get(parent);
+    if (!level) return [];
+    return level.map((node) => {
+      const children = buildLevel(node.path);
       return { key: node.path, node, children: children.length ? children : undefined };
     });
+  }
+  return buildLevel(null);
 }
 // 默认展开全部目录，和布局 A 的树一致。
 function directoryKeys(rows: Row[]): string[] {
@@ -43,16 +53,7 @@ export function LayoutB({ query }: { query: BrowserQuery }): ReactElement {
   const { search } = actions;
   const view = search.tree_view ?? "format";
   const nodes = query.trees.data?.nodes;
-  const rows = useMemo(
-    () =>
-      nodes
-        ? toRows(
-            nodes.filter((node) => node.view === view),
-            null,
-          )
-        : [],
-    [nodes, view],
-  );
+  const rows = useMemo(() => (nodes ? toRows(nodes, view) : []), [nodes, view]);
   const defaultExpandedRowKeys = useMemo(() => directoryKeys(rows), [rows]);
   const findingCount = (query.panel.data?.findings ?? []).reduce(
     (sum, item) => sum + item.diagnostics.total,
@@ -90,7 +91,7 @@ export function LayoutB({ query }: { query: BrowserQuery }): ReactElement {
           key={`${view}:${query.trees.data ? "loaded" : "loading"}`}
           size="small"
           scroll={{ x: "max-content" }}
-          pagination={false}
+          pagination={rows.length > 50 ? { defaultPageSize: 50, showSizeChanger: true } : false}
           rowKey="key"
           loading={query.trees.isPending}
           dataSource={rows}
