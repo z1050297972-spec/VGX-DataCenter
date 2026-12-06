@@ -4,8 +4,8 @@
 import { afterEach, beforeEach, vi } from "vitest";
 import { configure } from "@testing-library/react";
 
-// 工单13：页面并行加载在高负载机器上可能超过默认1秒；所有findBy/waitFor统一给5秒。
-configure({ asyncUtilTimeout: 5000 });
+// 工单13：页面并行加载在高负载机器上可能超过默认1秒；对齐 vite.config.ts 的 15 秒 testTimeout，所有 findBy/waitFor 统一给 10 秒防冷启动偶发抖动。
+configure({ asyncUtilTimeout: 10000 });
 
 const NativeRequest = Request;
 

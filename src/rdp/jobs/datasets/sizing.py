@@ -181,11 +181,33 @@ class _SizingExecutor:
 
         cache: dict[tuple[Path, tuple[SizeSource, ...]], SizeValue] = {}
         checked_roots: dict[str, StorageRootStatus] = {}
-        for done, dataset in enumerate(datasets, start=1):
+        for done, initial_dataset in enumerate(datasets, start=1):
             context.reporter.check_cancelled()
             started_s = context.clock.monotonic()
             done_before = done - 1
             warnings_before = warnings
+            dataset = (
+                _refresh_batch_dataset(deps, initial_dataset.dataset_id)
+                if done > 1
+                else initial_dataset
+            )
+            if dataset is None:
+                warnings += 1
+                context.reporter.diagnostic(_skip(initial_dataset.dataset_id, "数据集索引已不存在"))
+                context.reporter.report(
+                    JobProgress(
+                        stage_index=1,
+                        stage_count=1,
+                        stage_name=f"统计大小：{total_bytes}字节，{published}数据集，{warnings}跳过",
+                        done=done,
+                        total=len(datasets),
+                        unit="数据集",
+                        total_items=done,
+                        failed_items=0,
+                        warning_count=warnings,
+                    )
+                )
+                continue
 
             def _report_live(
                 files: int,
@@ -329,6 +351,13 @@ def _collect(
                 cache[cache_key] = value
             values[(entry.path, link.ordinal)] = value
     return values
+
+
+def _refresh_batch_dataset(deps: RescanDependencies, dataset_id: str) -> SizeDataset | None:
+    """多数据集批次进入下一条遍历前重读最新索引代次，避免前序期间发生的重扫连坐跳过后续未变数据集。"""
+    with session_scope(deps.engine, read_only=True) as session:
+        refreshed = _sizing_index.snapshot(session, dataset_id, deps.nav_root)
+    return refreshed[0] if refreshed else None
 
 
 def _skip(dataset_id: str, actual: str) -> Diagnostic:

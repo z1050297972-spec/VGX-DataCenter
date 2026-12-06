@@ -366,3 +366,114 @@ def test_filter_for_acl_batches_cropped_entries_without_n_plus_one(
         assert ds14_paths == {"按任务/libero_10"}
         # 32 个跨根入口总 SQL 次数保持常数级（< 15 条），彻底消除 32 * 4 次 N+1 查询。
         assert sql_count < 15
+
+
+def test_batch_sizing_refreshes_scan_id_between_datasets_and_cancel_releases_slot(
+    tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证契约：首条统计期间若发生重扫推进 scan_id，后续条目自动读取新 scan_id 不连坐跳过；取消遍历时及时回收子线程并归还并发名额。"""
+    from rdp.jobs.execution import ExecutionWork, ExecutorDependencies, execute_job
+    from rdp.jobs.models import JobRow
+    from rdp.jobs.progress import ExecutionMonitor, ExecutionSignals
+    from rdp.jobs.records import StateChange, claim_job, transition_job
+    from rdp.jobs.types import ExecutionMode, JobClock, JobState
+    from tests.jobs.jobs_storage_support import job_row
+    from tests.jobs.scheduling.jobs_scheduling_support import claim_fixture, resources_fixture
+
+    with dataset_case(tmp_path / "state", fake_nav) as case:
+        enable_storage(case)
+        case.run()
+        with session_scope(case.engine, read_only=True) as session:
+            all_ids = tuple(
+                session.scalars(select(DatasetRow.dataset_id).order_by(DatasetRow.dataset_id))
+            )
+        ds_first, ds_second = all_ids[0], all_ids[1]
+
+        reg = production_registry(case.scanning)
+        definition = reg.lookup("dataset_sizing")
+        assert definition is not None
+        resources = resources_fixture(reg)
+        deps = ExecutorDependencies(
+            case.engine,
+            reg,
+            case.paths,
+            JobClock(lambda: NOW, time.monotonic),
+            resources=resources,
+            storage=case.scanning.storage,
+        )
+
+        # 1. 在首条数据集遍历期间触发一次全量重扫推进 scan_id，验证第二条数据集仍正常发布大小。
+        real_walk = _size_access.walk
+        bumped = False
+
+        def walk_then_rescan(*args: Any, **kwargs: Any) -> Any:
+            nonlocal bumped
+            val = real_walk(*args, **kwargs)
+            if not bumped:
+                bumped = True
+                case.run()
+            return val
+
+        monkeypatch.setattr(_size_access, "walk", walk_then_rescan)
+        batch_job_id = case.number
+        case.number += 1
+        with session_scope(case.engine) as session:
+            row = job_row(JobState.QUEUED, job_id=batch_job_id)
+            row.type_name = definition.type_name
+            row.display_name = definition.display_name
+            row.parameters = {"dataset_ids": [ds_first, ds_second]}
+            row.recovery_mode = "restart"
+            session.add(row)
+        with session_scope(case.engine) as session:
+            rec = claim_job(session, batch_job_id, now=NOW, paths=case.paths, gpu_index=None)
+        work = ExecutionWork(rec, ExecutionMode.FRESH, None, claim=claim_fixture(rec, deps))
+        done_rec = execute_job(
+            work, deps, ExecutionSignals(Event(), Event(), ExecutionMonitor([], None, Lock()))
+        )
+        assert done_rec is not None and done_rec.state is JobState.COMPLETED
+        with session_scope(case.engine, read_only=True) as session:
+            second_row = session.get(DatasetRow, ds_second)
+            assert second_row is not None and second_row.size_bytes is not None
+
+        # 2. 模拟遍历子线程在取消信号发出后延迟 80ms 才退出内核调用，验证 measure 回收线程且归还并发槽。
+        entered_walk = Event()
+
+        def slow_interruptible_walk(path: Path, checkpoint: Any, *args: Any, **kwargs: Any) -> Any:
+            entered_walk.set()
+            time.sleep(0.08)
+            checkpoint()
+            return real_walk(path, checkpoint, *args, **kwargs)
+
+        monkeypatch.setattr(_size_access, "walk", slow_interruptible_walk)
+        cancel_job_id = case.number
+        case.number += 1
+        with session_scope(case.engine) as session:
+            c_row = job_row(JobState.QUEUED, job_id=cancel_job_id)
+            c_row.type_name = definition.type_name
+            c_row.display_name = definition.display_name
+            c_row.parameters = {"dataset_id": ds_second}
+            c_row.recovery_mode = "restart"
+            session.add(c_row)
+        with session_scope(case.engine) as session:
+            c_rec = claim_job(session, cancel_job_id, now=NOW, paths=case.paths, gpu_index=None)
+        c_signals = ExecutionSignals(Event(), Event(), ExecutionMonitor([], None, Lock()))
+        c_work = ExecutionWork(c_rec, ExecutionMode.FRESH, None, claim=claim_fixture(c_rec, deps))
+
+        from threading import Thread
+
+        runner = Thread(target=execute_job, args=(c_work, deps, c_signals))
+        runner.start()
+        assert entered_walk.wait(timeout=3.0)
+        with session_scope(case.engine) as session:
+            db_row = session.get(JobRow, cancel_job_id)
+            assert db_row is not None
+            transition_job(
+                session, cancel_job_id, StateChange(JobState.RUNNING, JobState.CANCELLING, NOW)
+            )
+        c_signals.cancelled.set()
+        runner.join(timeout=5.0)
+        assert not runner.is_alive()
+        # 归还后必须能立即再次 reserve 到 dataset_sizing 名额，绝不永久泄漏。
+        re_admission = resources.pool.reserve(cancel_job_id + 1, definition.type_name)
+        assert re_admission.claim is not None
+        resources.pool.release(re_admission.claim)

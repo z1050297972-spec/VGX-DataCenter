@@ -97,11 +97,13 @@ def measure(
     context.reporter.track_output_thread(thread)
     thread.start()
     last_report = time.monotonic()
+    timed_out = False
     try:
         while not completed.wait(STORAGE_CHECKPOINT_INTERVAL_S):
             context.reporter.check_cancelled()
             now = time.monotonic()
             if now - last_pulse >= checker.options.access_timeout_s:
+                timed_out = True
                 return None
             if on_progress is not None and now - last_report >= LIVE_PROGRESS_INTERVAL_S:
                 last_report = now
@@ -113,6 +115,9 @@ def measure(
         return value
     finally:
         abandoned.set()
+        if not timed_out:
+            # 取消或正常退出时等待遍历线程响应 abandoned 退出，避免 _close 见活线程永久扣留名额。
+            thread.join(timeout=2.0)
 
 
 def _idle_priority() -> None:
