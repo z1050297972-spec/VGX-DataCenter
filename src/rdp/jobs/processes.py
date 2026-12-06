@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 import unicodedata
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path
@@ -355,9 +355,13 @@ class _ProcessRun:
             context = copy_context()
             thread = Thread(target=context.run, args=(reader.run,), daemon=True)
             self.reporter.track_output_thread(thread)
+            try:
+                thread.start()
+            except RuntimeError as error:
+                failure = self._failure(f"启动输出读取线程失败：{error}")
+                raise failure from error
             self.readers.append(reader)
             self.threads.append(thread)
-            thread.start()
 
     def _spawn(self) -> None:
         """启动受管外部进程；session、继承边界和GPU设置统一收口。"""
@@ -399,10 +403,15 @@ class _ProcessRun:
         return None
 
     def cleanup(self, *, terminate: bool) -> None:
-        """TERM有宽限，KILL后仍有独立回收上限；存活daemon读线程交monitor保留。"""
+        """TERM有宽限，KILL后仍有独立回收上限；未成功接管读线程的管道先关闭，存活daemon读线程交monitor保留。"""
         process = self.process
         if process is None:
             return
+        owned_streams = {reader.stream for reader in self.readers}
+        for candidate in (process.stdout, process.stderr):
+            if candidate is not None and candidate not in owned_streams:
+                with suppress(OSError):
+                    candidate.close()
         if terminate or process.poll() is None:
             self._signal(signal.SIGTERM)
             deadline = self.clock.read() + PROCESS_TERM_GRACE_S
@@ -424,12 +433,14 @@ class _ProcessRun:
             self._signal(signal.SIGTERM)
         deadline = self.clock.read() + OUTPUT_JOIN_TIMEOUT_S
         for thread in self.threads:
-            thread.join(timeout=max(0, deadline - self.clock.read()))
+            if thread.ident is not None:
+                thread.join(timeout=max(0, deadline - self.clock.read()))
         if any(thread.is_alive() for thread in self.threads):
             self._signal(signal.SIGKILL)
             deadline = self.clock.read() + OUTPUT_JOIN_TIMEOUT_S
             for thread in self.threads:
-                thread.join(timeout=max(0, deadline - self.clock.read()))
+                if thread.ident is not None:
+                    thread.join(timeout=max(0, deadline - self.clock.read()))
         if any(thread.is_alive() for thread in self.threads) or any(
             reader.error is not None for reader in self.readers
         ):

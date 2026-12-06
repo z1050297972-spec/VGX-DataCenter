@@ -8,7 +8,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, Engine, delete
+from sqlalchemy import CursorResult, Engine, delete, select, text
 
 from rdp.audit import _validation as validate
 from rdp.audit._storage import operation
@@ -24,9 +24,13 @@ from rdp.audit.types import (
     PurgeResult,
 )
 from rdp.infra.db.connection import session_scope, session_scope_with_lock_timeout
+from rdp.infra.db.utc import format_utc_text
 from rdp.infra.diagnostics import DefectError
 
 logger = logging.getLogger(__name__)
+# 单批清除上限为 5000 行，避免清理数十万条历史日志时长时间独占 SQLite 写锁阻塞在线请求。
+PURGE_BATCH_SIZE = 5000
+_SESSION_IDLE_DAYS = 365
 
 
 def append_failed_operation(engine: Engine, event: OperationEvent) -> None:
@@ -185,21 +189,84 @@ class AuditMaintenance:
             SQLite BEGIN 最多等 5000 毫秒，无自动重试；不承诺磁盘 I/O 的硬实时上限。
         """
         moment = validate.moment(now)
-        with session_scope(self.engine) as session, operation(session, write=True):
-            days = get_retention(session)
-            try:
-                cutoff = moment - timedelta(days=days)
-            except OverflowError:
-                failure = validate.invalid("now")
-                raise failure from None
-            operations = session.execute(
-                delete(OperationLogRow).where(OperationLogRow.occurred_at < cutoff)
+        total_operations = 0
+        total_logins = 0
+        days = 0
+        cutoff = moment
+        op_more = True
+        login_more = True
+        session_more = True
+        try:
+            session_cutoff_text: str | None = format_utc_text(
+                moment - timedelta(days=_SESSION_IDLE_DAYS)
             )
-            logins = session.execute(delete(LoginLogRow).where(LoginLogRow.occurred_at < cutoff))
-            result = PurgeResult(
-                cast(CursorResult[Any], operations).rowcount,
-                cast(CursorResult[Any], logins).rowcount,
-                days,
-                cutoff,
-            )
-        return result
+        except OverflowError:
+            session_cutoff_text = None
+
+        first_iteration = True
+        while op_more or login_more or session_more:
+            with session_scope(self.engine) as session, operation(session, write=True):
+                if first_iteration:
+                    days = get_retention(session)
+                    try:
+                        cutoff = moment - timedelta(days=days)
+                    except OverflowError:
+                        failure = validate.invalid("now")
+                        raise failure from None
+                    first_iteration = False
+                op_deleted = 0
+                if op_more:
+                    op_subq = (
+                        select(OperationLogRow.log_id)
+                        .where(OperationLogRow.occurred_at < cutoff)
+                        .order_by(OperationLogRow.occurred_at, OperationLogRow.log_id)
+                        .limit(PURGE_BATCH_SIZE)
+                    )
+                    operations = session.execute(
+                        delete(OperationLogRow).where(OperationLogRow.log_id.in_(op_subq))
+                    )
+                    op_deleted = cast(CursorResult[Any], operations).rowcount
+                    op_more = op_deleted >= PURGE_BATCH_SIZE
+                login_deleted = 0
+                if login_more:
+                    login_subq = (
+                        select(LoginLogRow.log_id)
+                        .where(LoginLogRow.occurred_at < cutoff)
+                        .order_by(LoginLogRow.occurred_at, LoginLogRow.log_id)
+                        .limit(PURGE_BATCH_SIZE)
+                    )
+                    logins = session.execute(
+                        delete(LoginLogRow).where(LoginLogRow.log_id.in_(login_subq))
+                    )
+                    login_deleted = cast(CursorResult[Any], logins).rowcount
+                    login_more = login_deleted >= PURGE_BATCH_SIZE
+                if session_more:
+                    if (
+                        session_cutoff_text is not None
+                        and session.scalar(
+                            text(
+                                "SELECT 1 FROM sqlite_master "
+                                "WHERE type='table' AND name='account_sessions'"
+                            )
+                        )
+                        is not None
+                    ):
+                        sess_res = session.execute(
+                            text(
+                                "DELETE FROM account_sessions WHERE token_digest IN ("
+                                "SELECT token_digest FROM account_sessions "
+                                "WHERE last_seen_at <= :session_cutoff "
+                                "ORDER BY last_seen_at, token_digest LIMIT :batch_limit)"
+                            ),
+                            {
+                                "session_cutoff": session_cutoff_text,
+                                "batch_limit": PURGE_BATCH_SIZE,
+                            },
+                        )
+                        sess_deleted = cast(CursorResult[Any], sess_res).rowcount
+                        session_more = sess_deleted >= PURGE_BATCH_SIZE
+                    else:
+                        session_more = False
+                total_operations += op_deleted
+                total_logins += login_deleted
+        return PurgeResult(total_operations, total_logins, days, cutoff)

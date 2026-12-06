@@ -31,17 +31,49 @@ const DATASET_SIZING_POLL_DELAY_MS = 1_500;
 const DATASET_SIZING_MAX_POLLS = 6;
 
 const activeSizingTimers = new WeakMap<QueryClient, ReturnType<typeof setTimeout>>();
+const activeSizingCleanups = new WeakMap<QueryClient, () => void>();
 
-function scheduleDatasetSizingFollowup(cache: QueryClient, client?: AccountClient): void {
+function clearSizingFollowup(cache: QueryClient): void {
   const existing = activeSizingTimers.get(cache);
   if (existing !== undefined) {
     clearTimeout(existing);
+    activeSizingTimers.delete(cache);
   }
+  const cleanup = activeSizingCleanups.get(cache);
+  if (cleanup !== undefined) {
+    cleanup();
+    activeSizingCleanups.delete(cache);
+  }
+}
+
+function scheduleDatasetSizingFollowup(cache: QueryClient, client?: AccountClient): void {
+  clearSizingFollowup(cache);
+  const waitUntilVisible = (resumeAttempt: number): void => {
+    if (typeof document === "undefined") return;
+    const onVisibilityChange = (): void => {
+      if (document.hidden) return;
+      clearSizingFollowup(cache);
+      if (cache.getQueryCache().getAll().length === 0) return;
+      poll(resumeAttempt);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    activeSizingCleanups.set(cache, () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    });
+  };
   const poll = (attempt: number): void => {
+    if (typeof document !== "undefined" && document.hidden) {
+      waitUntilVisible(attempt);
+      return;
+    }
     const timer = setTimeout(() => {
       activeSizingTimers.delete(cache);
       // 页面或测试卸载调用 cache.clear() 后立即停止，避免残余请求。
       if (cache.getQueryCache().getAll().length === 0) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        waitUntilVisible(attempt);
+        return;
+      }
       if (!client) {
         void cache.invalidateQueries({ queryKey: ["datasets"] });
         return;

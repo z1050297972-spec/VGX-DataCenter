@@ -365,7 +365,8 @@ function JobFilters({
 }): ReactElement {
   const queryClient = useQueryClient();
   const listFetchingCount = useIsFetching({ queryKey: ["jobs", "list"] });
-  const scheduling = useScheduling();
+  // 筛选下拉仅需读取一次静态作业类型目录，关闭持续轮询避免驻留 /jobs 时后台刷 /api/worker/scheduling。
+  const scheduling = useScheduling({ poll: false });
   const externalQ = search.q ?? "";
   const [syncedQ, setSyncedQ] = useState(externalQ);
   const [draftQ, setDraftQ] = useState(externalQ);

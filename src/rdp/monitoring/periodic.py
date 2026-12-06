@@ -93,7 +93,7 @@ class MirrorMonitor:
         Time Semantics:
             检查期间到达的新序号或新文件戳留待下一轮观察。
         """
-        with self._engine.connect() as connection:
+        with self._engine.connect().execution_options(rdp_read_only=True) as connection:
             row = connection.execute(
                 text("SELECT requested_seq, completed_seq FROM monitoring_mirror WHERE id=1")
             ).first()

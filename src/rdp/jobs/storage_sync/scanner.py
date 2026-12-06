@@ -121,6 +121,24 @@ _AGIBOT_NATIVE_MARKERS: frozenset[str] = frozenset(
 _TOKEN_SPLIT_RE = re.compile(r"[^0-9A-Za-z\u4e00-\u9fff]+")
 
 
+def _is_valid_utf8(value: str) -> bool:
+    """判断路径或文件名是否为合法 UTF-8（不含 surrogateescape 孤立代理码点）。"""
+    try:
+        value.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _sanitize_utf8(value: str) -> str:
+    """将孤立代理码点可逆转义为合法 UTF-8 文本，防止预览报告 JSON 序列化或入库崩溃。"""
+    try:
+        value.encode("utf-8")
+        return value
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 @dataclass(frozen=True)
 class _ExistingDataset:
     """从导航层按任务与按格式入口聚合得到的既有数据集事实视图。"""
@@ -2042,15 +2060,16 @@ def _read_dir_children_for_classify(
                 entry_name = entry.name
                 if _is_in_progress_name(entry_name):
                     if emit_diagnostics:
+                        safe_entry = _sanitize_utf8(entry_name)
                         diagnostics.append(
                             ScanDiagnosticItem(
                                 category="in_progress",
                                 storage_root_name=root.name,
-                                rel_path=rel_path,
-                                abs_path=abs_str,
+                                rel_path=_sanitize_utf8(rel_path) if rel_path is not None else None,
+                                abs_path=_sanitize_utf8(abs_str),
                                 layer="system_builtin",
-                                reason=f"目录内存在在途写入标记（{entry_name}），暂不入库",
-                                detail=entry_name,
+                                reason=f"目录内存在在途写入标记（{safe_entry}），暂不入库",
+                                detail=safe_entry,
                             )
                         )
                     return "in_progress", child_dirs, child_files
@@ -2058,6 +2077,26 @@ def _read_dir_children_for_classify(
                     confirmed_dirs > _LARGE_CONTAINER_BRANCH_THRESHOLD
                     and not _needs_explicit_kind_check(entry_name)
                 ):
+                    if not _is_valid_utf8(entry_name):
+                        if emit_diagnostics:
+                            safe_entry = _sanitize_utf8(entry_name)
+                            safe_rel = (
+                                f"{_sanitize_utf8(rel_path)}/{safe_entry}"
+                                if rel_path
+                                else safe_entry
+                            )
+                            diagnostics.append(
+                                ScanDiagnosticItem(
+                                    category="unrecognized",
+                                    storage_root_name=root.name,
+                                    rel_path=safe_rel,
+                                    abs_path=_sanitize_utf8(f"{abs_str}/{entry_name}"),
+                                    layer="format_inspect",
+                                    reason=f"子项名称含非法 UTF-8 字节（{safe_entry}），已跳过识别",
+                                    detail=safe_entry,
+                                )
+                            )
+                        continue
                     if (
                         not entry_name.startswith(HIDDEN_OR_TRASH_PREFIXES)
                         and entry_name not in _ANY_DEPTH_RESERVED_DIRS
@@ -2067,34 +2106,55 @@ def _read_dir_children_for_classify(
                 is_dir, is_file, perm_err = _classify_dir_entry_kind(entry)
                 if perm_err is not None:
                     if emit_diagnostics:
+                        safe_entry = _sanitize_utf8(entry_name)
                         diagnostics.append(
                             ScanDiagnosticItem(
                                 category="permission_denied",
                                 storage_root_name=root.name,
-                                rel_path=rel_path,
-                                abs_path=abs_str,
+                                rel_path=_sanitize_utf8(rel_path) if rel_path is not None else None,
+                                abs_path=_sanitize_utf8(abs_str),
                                 layer="format_inspect",
-                                reason=f"读取子项 {entry_name} 权限不足",
-                                detail=perm_err,
+                                reason=f"读取子项 {safe_entry} 权限不足",
+                                detail=_sanitize_utf8(perm_err),
                             )
                         )
                     return "permission_denied", child_dirs, child_files
                 if is_dir:
+                    if not _is_valid_utf8(entry_name):
+                        if emit_diagnostics:
+                            safe_entry = _sanitize_utf8(entry_name)
+                            safe_rel = (
+                                f"{_sanitize_utf8(rel_path)}/{safe_entry}"
+                                if rel_path
+                                else safe_entry
+                            )
+                            diagnostics.append(
+                                ScanDiagnosticItem(
+                                    category="unrecognized",
+                                    storage_root_name=root.name,
+                                    rel_path=safe_rel,
+                                    abs_path=_sanitize_utf8(f"{abs_str}/{entry_name}"),
+                                    layer="format_inspect",
+                                    reason=f"子目录名称含非法 UTF-8 字节（{safe_entry}），已跳过识别",
+                                    detail=safe_entry,
+                                )
+                            )
+                        continue
                     child_dirs.add(entry_name)
                     confirmed_dirs += 1
                 elif is_file:
-                    child_files.add(entry_name)
+                    child_files.add(_sanitize_utf8(entry_name))
     except PermissionError as error:
         if emit_diagnostics:
             diagnostics.append(
                 ScanDiagnosticItem(
                     category="permission_denied",
                     storage_root_name=root.name,
-                    rel_path=rel_path,
-                    abs_path=abs_str,
+                    rel_path=_sanitize_utf8(rel_path) if rel_path is not None else None,
+                    abs_path=_sanitize_utf8(abs_str),
                     layer="format_inspect",
                     reason="读取目录权限不足（EACCES）",
-                    detail=str(error),
+                    detail=_sanitize_utf8(str(error)),
                 )
             )
         return "permission_denied", child_dirs, child_files
@@ -2115,7 +2175,7 @@ def _classify_dir_entry_kind(entry: os.DirEntry[str]) -> tuple[bool, bool, str |
         try:
             mode = entry.stat(follow_symlinks=False).st_mode
         except PermissionError as error:
-            return False, False, str(error)
+            return False, False, _sanitize_utf8(str(error))
         except OSError:
             return False, False, None
         if stat.S_ISLNK(mode):
@@ -2289,6 +2349,28 @@ def _list_child_dirs(
                     checkpoint()
                 is_dir, _is_file, _perm_err = _classify_dir_entry_kind(entry)
                 if is_dir:
+                    if not _is_valid_utf8(entry.name):
+                        if emit_error:
+                            safe_entry = _sanitize_utf8(entry.name)
+                            safe_rel = (
+                                f"{_sanitize_utf8(rel_path)}/{safe_entry}"
+                                if rel_path
+                                else safe_entry
+                            )
+                            diagnostics.append(
+                                ScanDiagnosticItem(
+                                    category="unrecognized",
+                                    storage_root_name=root.name,
+                                    rel_path=safe_rel,
+                                    abs_path=_sanitize_utf8(
+                                        f"{normalize_storage_path(directory)}/{entry.name}"
+                                    ),
+                                    layer="format_inspect",
+                                    reason=f"目录名称含非法 UTF-8 字节（{safe_entry}），已跳过入库识别",
+                                    detail=safe_entry,
+                                )
+                            )
+                        continue
                     names.append(entry.name)
     except PermissionError as error:
         if emit_error:
@@ -2296,11 +2378,11 @@ def _list_child_dirs(
                 ScanDiagnosticItem(
                     category="permission_denied",
                     storage_root_name=root.name,
-                    rel_path=rel_path or None,
-                    abs_path=normalize_storage_path(directory),
+                    rel_path=_sanitize_utf8(rel_path) if rel_path else None,
+                    abs_path=_sanitize_utf8(normalize_storage_path(directory)),
                     layer="format_inspect",
                     reason="枚举目录子项权限不足（EACCES）",
-                    detail=str(error),
+                    detail=_sanitize_utf8(str(error)),
                 )
             )
         return None
@@ -2671,22 +2753,27 @@ def _name_tokens(value: str) -> set[str]:
     return {token for token in _TOKEN_SPLIT_RE.split(value.lower()) if token}
 
 
+def _encode_surrogate_safe(value: str) -> bytes:
+    """使用 surrogateescape 还原原始路径字节；若遇到高位孤立代理则忽略异常码点。"""
+    try:
+        return value.encode("utf-8", errors="surrogateescape")
+    except UnicodeEncodeError:
+        return value.encode("utf-8", errors="ignore")
+
+
 def fit_dataset_name_utf8(base_name: str, suffix: str = "") -> str:
-    """按 Linux 255 UTF-8 字节上限截断数据集基础名称并安全拼接后缀，防止创建目录报 ENAMETOOLONG。"""
-    suffix_bytes = suffix.encode("utf-8")
+    """按 Linux 255 UTF-8 字节上限截断数据集基础名称并清洗代理码点，防止崩溃或报 ENAMETOOLONG。"""
+    suffix_clean = _encode_surrogate_safe(suffix).decode("utf-8", errors="ignore")
+    suffix_bytes = suffix_clean.encode("utf-8")
     budget = max(1, _MAX_FILENAME_BYTES - len(suffix_bytes))
-    encoded = base_name.encode("utf-8")
-    if len(encoded) > budget:
-        trimmed = encoded[:budget].decode("utf-8", errors="ignore").rstrip()
-    else:
-        trimmed = base_name
+    encoded = _encode_surrogate_safe(base_name)
+    trimmed = encoded[:budget].decode("utf-8", errors="ignore").rstrip()
     if not trimmed or trimmed in {".", ".."} or trimmed.startswith("."):
         trimmed = "dataset"[:budget] or "d"
-    combined = f"{trimmed}{suffix}"
-    if len(combined.encode("utf-8")) > _MAX_FILENAME_BYTES:
-        return (
-            combined.encode("utf-8")[:_MAX_FILENAME_BYTES].decode("utf-8", errors="ignore") or "d"
-        )
+    combined = f"{trimmed}{suffix_clean}"
+    combined_bytes = combined.encode("utf-8")
+    if len(combined_bytes) > _MAX_FILENAME_BYTES:
+        return combined_bytes[:_MAX_FILENAME_BYTES].decode("utf-8", errors="ignore") or "d"
     return combined
 
 
@@ -2784,7 +2871,8 @@ def _build_removal_candidate(
 
 def removed_target_dirname(dataset_id: str, dataset_name: str) -> str:
     """生成符合 navwrite.allocation 编号不复用正则 `^dataset-<N>_` 的已移除隔离目录名。"""
-    safe_name = dataset_name.replace("/", "_").replace("\\", "_").replace("\x00", "").strip()
+    clean_input = _encode_surrogate_safe(dataset_name).decode("utf-8", errors="ignore")
+    safe_name = clean_input.replace("/", "_").replace("\\", "_").replace("\x00", "").strip()
     if not safe_name or safe_name in {".", ".."}:
         safe_name = "dataset"
     prefix = f"{dataset_id}_"
@@ -2792,15 +2880,7 @@ def removed_target_dirname(dataset_id: str, dataset_name: str) -> str:
     budget = max(16, max_bytes - len(prefix.encode("utf-8")))
     encoded = safe_name.encode("utf-8")
     if len(encoded) > budget:
-        chars: list[str] = []
-        used = 0
-        for ch in safe_name:
-            size = len(ch.encode("utf-8"))
-            if used + size > budget:
-                break
-            chars.append(ch)
-            used += size
-        safe_name = "".join(chars).rstrip() or "dataset"
+        safe_name = encoded[:budget].decode("utf-8", errors="ignore").rstrip() or "dataset"
     return f"{prefix}{safe_name}"
 
 
@@ -2847,7 +2927,7 @@ def _path_exists_readonly(path: Path) -> tuple[bool, str | None]:
     except NotADirectoryError:
         return False, None
     except PermissionError as error:
-        return False, str(error)
+        return False, _sanitize_utf8(str(error))
     except OSError:
         return False, None
 
@@ -2881,6 +2961,10 @@ def _clean_rel_dir(raw: str | None) -> str:
 
 
 def _make_id(prefix: str, seed: str) -> str:
-    """生成稳定、简短且确定的扫描条目编号，便于前后端勾选回传。"""
-    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
+    """生成稳定、简短且确定的扫描条目编号，用 os.fsencode 兼容含孤立代理码点的路径种子。"""
+    try:
+        raw_seed = os.fsencode(seed)
+    except UnicodeEncodeError:
+        raw_seed = seed.encode("utf-8", "backslashreplace")
+    digest = hashlib.sha256(raw_seed).hexdigest()[:16]
     return f"{prefix}:{digest}"

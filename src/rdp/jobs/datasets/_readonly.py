@@ -58,8 +58,14 @@ def open_fd(
 
 @contextmanager
 def open_file(path: Path) -> Generator[BinaryIO]:
-    """将已打开描述符交给标准库文件对象，退出时关闭，不改数据内容。"""
-    with os.fdopen(open_fd(path), "rb") as stream:
+    """将已打开描述符交给标准库文件对象，fdopen 异常时立即关闭描述符防止泄漏。"""
+    descriptor = open_fd(path)
+    try:
+        stream = os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with stream:
         yield stream
 
 

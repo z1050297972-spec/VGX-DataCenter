@@ -73,3 +73,58 @@ it("原文件JSON格式化保留数字原词法并分页", async () => {
     valid: true,
   });
 });
+
+// 契约：2 MiB 至 4 MiB 文档开启 format 时走流式词法格式化，不触发 raw.match 全量物化且完整保留 64 位大整数词法。
+it("2.5 MiB JSON 开启格式化时流式重排并保留超安全整数精度", async () => {
+  const scope = {
+    onmessage: null as ((event: MessageEvent<JsonRequest>) => void) | null,
+    postMessage: vi.fn<(value: JsonPage) => void>(),
+  };
+  vi.stubGlobal("self", scope);
+  await import("./json.worker");
+  const raw =
+    '{"id":9007199254740993,"blob":"' + "b".repeat(2_600_000) + '","tail":9007199254740995}';
+  scope.onmessage?.(
+    new MessageEvent("message", { data: { type: "load", text: raw, format: true } }),
+  );
+  const first = scope.postMessage.mock.calls[0]?.[0];
+  if (!first) throw new Error("没有收到流式格式化首页响应");
+  expect(first.valid).toBe(true);
+  expect(first.text.startsWith('{\n  "id": 9007199254740993,\n  "blob": "')).toBe(true);
+  scope.onmessage?.(
+    new MessageEvent("message", { data: { type: "page", page: first.totalPages - 1 } }),
+  );
+  const last = scope.postMessage.mock.calls[1]?.[0];
+  if (!last) throw new Error("没有收到流式格式化末页响应");
+  expect(last.text.endsWith(',\n  "tail": 9007199254740995\n}')).toBe(true);
+});
+
+// 契约：超过 4 MiB 的合法大 JSON 开启 format 时校验语法后回退原文分页，避免千万级词法数组撑爆 Worker 内存。
+it("超过 4 MiB 的合法 JSON 在开启 format 时跳过正则全量格式化并按原文稳定分页", async () => {
+  const scope = {
+    onmessage: null as ((event: MessageEvent<JsonRequest>) => void) | null,
+    postMessage: vi.fn<(value: JsonPage) => void>(),
+  };
+  vi.stubGlobal("self", scope);
+  await import("./json.worker");
+  const raw =
+    '{"task_id":9007199254740993,"subtasks":"' +
+    "z".repeat(4 * 1024 * 1024 + 64_000) +
+    '","tail":"ok"}';
+  scope.onmessage?.(
+    new MessageEvent("message", { data: { type: "load", text: raw, format: true } }),
+  );
+  const first = scope.postMessage.mock.calls[0]?.[0];
+  if (!first) throw new Error("没有收到大 JSON 首页响应");
+  expect(first.valid).toBe(true);
+  expect(first.totalPages).toBe(Math.ceil(raw.length / 20_000));
+  expect(first.text).toBe(raw.slice(0, 20_000));
+  scope.onmessage?.(
+    new MessageEvent("message", { data: { type: "page", page: first.totalPages - 1 } }),
+  );
+  const last = scope.postMessage.mock.calls[1]?.[0];
+  if (!last) throw new Error("没有收到大 JSON 末页响应");
+  expect(last.page).toBe(first.totalPages - 1);
+  expect(last.text).toBe(raw.slice((first.totalPages - 1) * 20_000));
+  expect(last.text.endsWith('"tail":"ok"}')).toBe(true);
+});

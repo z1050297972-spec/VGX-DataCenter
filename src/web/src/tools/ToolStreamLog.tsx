@@ -1,15 +1,25 @@
 import "./tools.css";
-// 增量流式日志面板（ADR 0013）：按字节偏移追加输出行，保留有界行数缓冲并支持自动滚底。
+// 增量流式日志面板（ADR 0013）：按字节偏移追加输出行，支持超长初始日志跳尾、隐藏标签页暂停轮询与暂停滚底有界缓冲。
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { Button, Flex, Switch, Tag, Typography } from "antd";
 import { useAccountClient } from "../accounts/runtime";
-import { getJobLogChunk, JOB_STREAM_POLL_INTERVAL_MS, type Job } from "../api/jobs";
+import {
+  getJobLogChunk,
+  JOB_STREAM_POLL_INTERVAL_MS,
+  type Job,
+  type JobLogChunk,
+} from "../api/jobs";
 import { toFailureView } from "../api/problems";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { isJobTerminal } from "../jobs/progress";
 
-/** 浏览器内存中最多保留的日志行数，防止长时间大输出拖垮页面内存。 */
-const MAX_STREAM_LINES = 2000;
+/** 浏览器可见区与暂停滚底缓冲区最多保留的日志行数，防止长时大输出耗尽页面内存。 */
+export const MAX_RENDERED_LINES = 2000;
+const MAX_STREAM_LINES = MAX_RENDERED_LINES;
+/** 首次读取偏移为 0 且总日志超过 256 KiB 时直接跳至末尾窗口，避免从头连发数千次 64 KiB 分片请求。 */
+const TAIL_JUMP_THRESHOLD_BYTES = 256 * 1024;
+/** 存在后续分片时的连续追赶间隔（毫秒）。 */
+const STREAM_CATCHUP_DELAY_MS = 80;
 
 interface LogLineEntry {
   readonly seq: number;
@@ -22,14 +32,13 @@ interface StreamState {
   readonly nextSeq: number;
   readonly totalBytes: number;
   readonly trimmed: boolean;
+  readonly hasBufferedNewOutput: boolean;
   readonly error: unknown;
 }
 
-interface FrozenLogSnapshot {
-  readonly jobId: string;
-  readonly status: StreamState["status"];
-  readonly lines: readonly LogLineEntry[];
-  readonly lastSeq: number;
+interface StreamProps {
+  /** 当前展示的作业记录，用于判断运行态与终态。 */
+  job: Job;
 }
 
 const INITIAL_STREAM: StreamState = {
@@ -38,12 +47,42 @@ const INITIAL_STREAM: StreamState = {
   nextSeq: 1,
   totalBytes: 0,
   trimmed: false,
+  hasBufferedNewOutput: false,
   error: undefined,
 };
 
-interface StreamProps {
-  /** 当前展示的作业记录，用于判断运行态与终态。 */
-  job: Job;
+function isDocumentHidden(): boolean {
+  return typeof document !== "undefined" && document.hidden;
+}
+
+/** 跳读至字节偏移中段后，丢弃首个换行符之前的半截 UTF-8 字符或残缺行前缀。 */
+function trimJumpedChunkLines(lines: readonly string[]): string[] {
+  const first = lines[0];
+  if (first === undefined) return [];
+  const newlineIndex = first.indexOf("\n");
+  if (newlineIndex >= 0) {
+    const rest = first.slice(newlineIndex + 1);
+    return rest.length > 0 ? [rest, ...lines.slice(1)] : lines.slice(1);
+  }
+  return lines.slice(1);
+}
+
+/** 暂停滚底期间将待刷新的新输出限制在 MAX_RENDERED_LINES 行以内，防止数小时运行撑爆内存。 */
+function appendBoundedLines(
+  current: readonly string[],
+  incoming: readonly string[],
+): { lines: string[]; trimmed: boolean } {
+  if (incoming.length >= MAX_RENDERED_LINES) {
+    return { lines: incoming.slice(-MAX_RENDERED_LINES), trimmed: true };
+  }
+  const combinedLength = current.length + incoming.length;
+  if (combinedLength <= MAX_RENDERED_LINES) {
+    return { lines: [...current, ...incoming], trimmed: false };
+  }
+  return {
+    lines: [...current.slice(combinedLength - MAX_RENDERED_LINES), ...incoming],
+    trimmed: true,
+  };
 }
 
 /**
@@ -51,18 +90,22 @@ interface StreamProps {
  * @param props - 包含当前作业记录的属性对象。
  * @returns 含状态标签、自动滚底开关、复制按钮和可滚动等宽终端面板的视图。
  * @throws 无；请求失败通过 DiagnosticCard 呈现。
- * @sideEffects 定时调用 GET /api/jobs/{job_id}/log-chunk 并按 offset 增量追加行。
- * @timeSemantics 运行中每 JOB_STREAM_POLL_INTERVAL_MS 拉取新分片；进入终态拉完末尾后停止。
+ * @sideEffects 定时调用 GET /api/jobs/{job_id}/log-chunk 并按 offset 增量追加行；标签页隐藏期间暂停定时器直至重新可见。
+ * @timeSemantics 运行中每 JOB_STREAM_POLL_INTERVAL_MS 拉取新分片；超 256 KiB 初始日志直接跳读末尾窗口；进入终态拉完末尾后停止。
  */
 export function ToolStreamLog(props: StreamProps): ReactElement {
   const { job } = props;
   const client = useAccountClient();
   const [state, setState] = useState<StreamState>(INITIAL_STREAM);
   const [autoScroll, setAutoScroll] = useState(true);
-  const [frozenSnapshot, setFrozenSnapshot] = useState<FrozenLogSnapshot | null>(null);
   const [copied, setCopied] = useState(false);
   const logRef = useRef<HTMLPreElement | null>(null);
   const offsetRef = useRef(0);
+  const skipPartialLineRef = useRef(false);
+  const bufferedLinesRef = useRef<string[]>([]);
+  const bufferedTrimmedRef = useRef(false);
+  const bufferedTotalBytesRef = useRef(0);
+  const autoScrollRef = useRef(true);
   const activeKeyRef = useRef<{ client: unknown; jobId: string }>({ client, jobId: job.job_id });
   const terminal = isJobTerminal(job);
   const terminalRef = useRef(terminal);
@@ -70,43 +113,159 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
     terminalRef.current = terminal;
   }, [terminal]);
   useEffect(() => {
+    autoScrollRef.current = autoScroll;
+  }, [autoScroll]);
+  useEffect(() => {
     // 仅当切换作业编号或客户端时才归零游标并重置缓冲；同一作业从 queued -> running -> completed
     // 状态跃迁时必须延续 offsetRef.current，避免从第 0 字节把整份历史日志重复拼接多遍。
     if (activeKeyRef.current.client !== client || activeKeyRef.current.jobId !== job.job_id) {
       activeKeyRef.current = { client, jobId: job.job_id };
       offsetRef.current = 0;
+      skipPartialLineRef.current = false;
+      bufferedLinesRef.current = [];
+      bufferedTrimmedRef.current = false;
+      bufferedTotalBytesRef.current = 0;
       setState(INITIAL_STREAM);
     }
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let pausedByHidden = false;
+    let inFlight = false;
+
+    const scheduleNext = (delayMs: number): void => {
+      if (controller.signal.aborted) return;
+      if (isDocumentHidden()) {
+        pausedByHidden = true;
+        return;
+      }
+      pausedByHidden = false;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (isDocumentHidden()) {
+          pausedByHidden = true;
+          return;
+        }
+        void poll();
+      }, delayMs);
+    };
+
+    const handleAvailableChunk = (chunk: JobLogChunk["chunk"]): void => {
+      offsetRef.current = chunk.next_offset;
+      let lines = chunk.lines;
+      if (skipPartialLineRef.current) {
+        if (lines.length > 0) {
+          lines = trimJumpedChunkLines(lines);
+          skipPartialLineRef.current = false;
+        } else if (chunk.next_offset > chunk.offset) {
+          skipPartialLineRef.current = false;
+        }
+      }
+      if (!autoScrollRef.current) {
+        bufferedTotalBytesRef.current = chunk.total_bytes;
+        if (lines.length > 0) {
+          const bounded = appendBoundedLines(bufferedLinesRef.current, lines);
+          bufferedLinesRef.current = bounded.lines;
+          if (bounded.trimmed) bufferedTrimmedRef.current = true;
+          setState((prev) =>
+            prev.hasBufferedNewOutput && prev.error === undefined
+              ? prev
+              : { ...prev, hasBufferedNewOutput: true, error: undefined },
+          );
+        } else {
+          setState((prev) => (prev.error === undefined ? prev : { ...prev, error: undefined }));
+        }
+        return;
+      }
+      setState((prev) => mergeChunk(prev, { ...chunk, lines }));
+    };
+
     const poll = async (): Promise<void> => {
+      inFlight = true;
+      pausedByHidden = false;
       try {
+        const requestedOffset = offsetRef.current;
         const result = await getJobLogChunk({
           client,
-          payload: { jobId: job.job_id, offset: offsetRef.current },
+          payload: { jobId: job.job_id, offset: requestedOffset },
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
         const { chunk } = result;
-        offsetRef.current = chunk.status === "available" ? chunk.next_offset : 0;
-        setState((prev) => mergeChunk(prev, chunk));
+        if (
+          requestedOffset === 0 &&
+          chunk.status === "available" &&
+          chunk.has_more &&
+          chunk.total_bytes > TAIL_JUMP_THRESHOLD_BYTES
+        ) {
+          offsetRef.current = chunk.total_bytes - TAIL_JUMP_THRESHOLD_BYTES;
+          skipPartialLineRef.current = true;
+          bufferedTrimmedRef.current = true;
+          setState((prev) => ({
+            ...prev,
+            totalBytes: chunk.total_bytes,
+            trimmed: true,
+            error: undefined,
+          }));
+          inFlight = false;
+          scheduleNext(0);
+          return;
+        }
+        if (chunk.status === "available") {
+          handleAvailableChunk(chunk);
+        } else {
+          offsetRef.current = 0;
+          skipPartialLineRef.current = false;
+          bufferedLinesRef.current = [];
+          bufferedTrimmedRef.current = false;
+          bufferedTotalBytesRef.current = 0;
+          setState((prev) => mergeChunk(prev, chunk));
+        }
+        inFlight = false;
         if (chunk.has_more) {
-          timer = setTimeout(() => void poll(), 80);
+          scheduleNext(STREAM_CATCHUP_DELAY_MS);
           return;
         }
         if (!terminalRef.current) {
-          timer = setTimeout(() => void poll(), JOB_STREAM_POLL_INTERVAL_MS);
+          scheduleNext(JOB_STREAM_POLL_INTERVAL_MS);
         }
       } catch (error: unknown) {
+        inFlight = false;
         if (!controller.signal.aborted) {
           setState((prev) => ({ ...prev, error }));
         }
       }
     };
-    void poll();
+
+    const onVisibilityChange = (): void => {
+      if (controller.signal.aborted) return;
+      if (isDocumentHidden()) {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+          pausedByHidden = true;
+        }
+        return;
+      }
+      if (pausedByHidden && !inFlight) {
+        pausedByHidden = false;
+        void poll();
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (isDocumentHidden()) {
+      pausedByHidden = true;
+    } else {
+      void poll();
+    }
     return () => {
       controller.abort();
       if (timer !== undefined) clearTimeout(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
   }, [client, job.job_id, job.state]);
   useEffect(() => {
@@ -115,26 +274,34 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
     }
   }, [state.nextSeq, autoScroll]);
 
-  const activeFreeze = !autoScroll && frozenSnapshot?.jobId === job.job_id ? frozenSnapshot : null;
-  const hasBufferedNewOutput = activeFreeze !== null && state.nextSeq - 1 > activeFreeze.lastSeq;
-  const visibleStatus: StreamState["status"] =
-    state.status === "cleared" ? "cleared" : (activeFreeze?.status ?? state.status);
-  const visibleLines: readonly LogLineEntry[] =
-    state.status === "cleared" ? [] : (activeFreeze?.lines ?? state.lines);
+  const visibleStatus: StreamState["status"] = state.status;
+  const visibleLines: readonly LogLineEntry[] = state.status === "cleared" ? [] : state.lines;
 
   function handleToggleAutoScroll(checked: boolean): void {
-    if (checked) {
-      setFrozenSnapshot(null);
-      setAutoScroll(true);
-      return;
-    }
-    setFrozenSnapshot({
-      jobId: job.job_id,
-      status: state.status,
-      lines: state.lines,
-      lastSeq: state.nextSeq - 1,
+    autoScrollRef.current = checked;
+    setAutoScroll(checked);
+    if (!checked) return;
+    const pendingLines = bufferedLinesRef.current;
+    const pendingTrimmed = bufferedTrimmedRef.current;
+    const pendingTotalBytes = bufferedTotalBytesRef.current;
+    bufferedLinesRef.current = [];
+    bufferedTrimmedRef.current = false;
+    bufferedTotalBytesRef.current = 0;
+    setState((prev) => {
+      const base: StreamState = {
+        ...prev,
+        trimmed: prev.trimmed || pendingTrimmed,
+        hasBufferedNewOutput: false,
+      };
+      if (pendingLines.length === 0 && pendingTotalBytes === 0) {
+        return base;
+      }
+      return mergeChunk(base, {
+        status: "available",
+        lines: pendingLines,
+        total_bytes: Math.max(prev.totalBytes, pendingTotalBytes),
+      });
     });
-    setAutoScroll(false);
   }
 
   return (
@@ -144,7 +311,9 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
           <Tag color={terminal ? "default" : "processing"}>
             {terminal ? "输出已结束" : "实时流式输出中"}
           </Tag>
-          {hasBufferedNewOutput && <Tag color="warning">已暂停滚底（有新输出）</Tag>}
+          {!autoScroll && state.hasBufferedNewOutput && (
+            <Tag color="warning">已暂停滚底（有新输出）</Tag>
+          )}
           <Typography.Text type="secondary">
             共 {state.lines.length} 行（{state.totalBytes} bytes）
             {state.trimmed ? ` · 仅保留最近 ${String(MAX_STREAM_LINES)} 行` : ""}
@@ -207,11 +376,18 @@ function mergeChunk(
       nextSeq: 1,
       totalBytes: 0,
       trimmed: false,
+      hasBufferedNewOutput: false,
       error: undefined,
     };
   }
   if (chunk.lines.length === 0) {
-    return { ...prev, status: "available", totalBytes: chunk.total_bytes, error: undefined };
+    return {
+      ...prev,
+      status: "available",
+      totalBytes: chunk.total_bytes,
+      hasBufferedNewOutput: false,
+      error: undefined,
+    };
   }
   const appended: LogLineEntry[] = chunk.lines.map((text, idx) => ({
     seq: prev.nextSeq + idx,
@@ -226,6 +402,7 @@ function mergeChunk(
     nextSeq: prev.nextSeq + chunk.lines.length,
     totalBytes: chunk.total_bytes,
     trimmed,
+    hasBufferedNewOutput: false,
     error: undefined,
   };
 }

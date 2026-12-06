@@ -1,5 +1,6 @@
 // 全局活动作业浮层卡片；复用 antd Card 和 useJob，已成功的短作业延迟自动收起，避免遮挡右侧抽屉按钮。
 import { useCallback, useEffect, useState, type ReactElement, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { createLink } from "@tanstack/react-router";
 import { Button, Card, Flex, Progress, Typography } from "antd";
 import { useCurrentAccount } from "../accounts/runtime";
@@ -8,12 +9,14 @@ import { toFailureView } from "../api/problems";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { JobCardContext, type ShowJobCard } from "./cardContext";
 import { formatJobWaitReason } from "./InlineJobProgressBanner";
-import { jobStatusLabel } from "./progress";
+import { isJobTerminal, jobStatusLabel } from "./progress";
 import { useJob } from "./queries";
 import "./cards.css";
 
 /** 已成功完成的作业卡片自动收起延时（毫秒）；失败/警告/取消等需人工关注的结果不自动关闭。 */
 export const AUTO_CLOSE_SUCCEEDED_MS = 6_000;
+/** 浮层最多同时挂载的作业卡片数量上限，防止长会话累积无界 useJob 轮询观察者。 */
+export const MAX_JOB_CARDS = 8;
 
 // Router 注入类型化链接属性，实际锚点由 antd 渲染，避免嵌套两个交互元素。
 const JobDetailsLink = createLink(Typography.Link);
@@ -30,6 +33,7 @@ interface CardEntry {
 }
 
 export function JobCardsProvider({ children }: ProviderProps): ReactElement {
+  const queryClient = useQueryClient();
   const account = useCurrentAccount();
   const accountId = account.data?.account_id;
   const [owner, setOwner] = useState(accountId);
@@ -39,13 +43,28 @@ export function JobCardsProvider({ children }: ProviderProps): ReactElement {
     setOwner(accountId);
     setCards([]);
   }
-  const show = useCallback<ShowJobCard>((job, title) => {
-    setCards((current) =>
-      current.some((entry) => entry.job.job_id === job.job_id)
-        ? current
-        : [...current, { job, title }],
-    );
-  }, []);
+  const show = useCallback<ShowJobCard>(
+    (job, title) => {
+      setCards((current) => {
+        if (current.some((entry) => entry.job.job_id === job.job_id)) {
+          return current;
+        }
+        const next = [...current, { job, title }];
+        if (next.length <= MAX_JOB_CARDS) {
+          return next;
+        }
+        // 超过 8 张上限时优先淘汰最早已进入终态的卡片，保留排队或运行中的卡片；若均未终态则淘汰最早卡片。
+        const oldestTerminalIndex = current.findIndex((entry) => {
+          const latest =
+            queryClient.getQueryData<Job>(["jobs", "detail", entry.job.job_id]) ?? entry.job;
+          return isJobTerminal(latest);
+        });
+        const evictIndex = oldestTerminalIndex >= 0 ? oldestTerminalIndex : 0;
+        return next.filter((_, index) => index !== evictIndex);
+      });
+    },
+    [queryClient],
+  );
   const close = useCallback((jobId: string) => {
     setCards((current) => current.filter((item) => item.job.job_id !== jobId));
   }, []);

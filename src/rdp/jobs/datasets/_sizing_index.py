@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from pydantic import ValidationError
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
@@ -15,9 +16,13 @@ from rdp.infra.diagnostics import (
     DiagnosticLevel,
     DiagnosticObject,
 )
-from rdp.jobs.datasets.fingerprint import DatasetFingerprint
-from rdp.jobs.datasets.index import read_index_baseline
+from rdp.jobs.datasets._issues import input_error
+from rdp.jobs.datasets.catalog import MAX_SCAN_ENTRIES
+from rdp.jobs.datasets.fingerprint import DatasetFingerprint, EntryFingerprint
 from rdp.jobs.datasets.models import DatasetRow, EntryRow, FindingRow, LinkRow, SourceRow
+
+# 分块上限保证大批量 IN 查询远低于 SQLite 绑定参数限制。
+_BULK_CHUNK_SIZE = 500
 
 
 class IndexGenerationChangedError(Exception):
@@ -78,51 +83,176 @@ def snapshot(
     *,
     dataset_ids: tuple[str, ...] | None = None,
 ) -> tuple[SizeDataset, ...]:
-    """同一读事务复制索引代次、入口和链接（支持全量、单编号或批量编号），不让ORM实例越过事务。"""
+    """用四条批量 SELECT（datasets/entries/links/sources）一次性装配统计输入，消除逐集逐入口 N+1 查询。"""
     if dataset_id is not None and dataset_ids is not None:
         raise DefectError()
-    if dataset_ids is not None:
-        baseline_items = tuple(
-            item
-            for req_id in dataset_ids
-            for item in read_index_baseline(session, req_id, nav_root=nav_root)
-        )
-    else:
-        baseline_items = read_index_baseline(session, dataset_id, nav_root=nav_root)
+    requested_ids = _normalize_requested_ids(dataset_id, dataset_ids)
+    if requested_ids == ():
+        return ()
+
+    ordered_datasets, fingerprints = _load_snapshot_datasets(session, requested_ids)
+    entries_by_ds, all_entry_paths = _load_snapshot_entries(
+        session,
+        requested_ids,
+        nav_root=nav_root,
+        dataset_count=len(ordered_datasets),
+    )
+    if not ordered_datasets:
+        return ()
+
+    links_by_entry, sources_by_entry = _load_snapshot_links_and_sources(
+        session, requested_ids, all_entry_paths
+    )
     result: list[SizeDataset] = []
-    for dataset in baseline_items:
-        if dataset.dataset_id is None:
-            continue
-        current = session.get(DatasetRow, dataset.dataset_id)
-        if current is None:
-            raise DefectError()
+    for ds_row in ordered_datasets:
         entries: list[SizeEntry] = []
-        for entry in session.scalars(
-            select(EntryRow)
-            .where(EntryRow.dataset_id == dataset.dataset_id)
-            .order_by(EntryRow.path)
-        ):
-            sources = tuple(
-                session.scalars(select(SourceRow).where(SourceRow.entry_path == entry.path))
-            )
+        for entry in entries_by_ds.get(ds_row.dataset_id, ()):
+            entry_sources = tuple(sources_by_entry.get(entry.path, ()))
             links = tuple(
                 SizeLink(
                     row.ordinal,
                     row.source_path,
                     row.observed_target,
-                    _source_scopes(row.source_path, sources),
+                    _source_scopes(row.source_path, entry_sources),
                 )
-                for row in session.scalars(
-                    select(LinkRow)
-                    .where(LinkRow.entry_path == entry.path)
-                    .order_by(LinkRow.ordinal)
-                )
+                for row in links_by_entry.get(entry.path, ())
             )
             entries.append(SizeEntry(entry.path, entry.view == "task", links))
         result.append(
-            SizeDataset(dataset.dataset_id, dataset.fingerprint, tuple(entries), current.scan_id)
+            SizeDataset(
+                ds_row.dataset_id,
+                fingerprints[ds_row.dataset_id],
+                tuple(entries),
+                ds_row.scan_id,
+            )
         )
     return tuple(result)
+
+
+def _normalize_requested_ids(
+    dataset_id: str | None,
+    dataset_ids: tuple[str, ...] | None,
+) -> tuple[str, ...] | None:
+    """校验并去重调用方指定的数据集编号列表；全量统计返回 None。"""
+    if dataset_id is not None:
+        if not dataset_id.strip():
+            raise input_error("索引", "数据集编号为空")
+        return (dataset_id,)
+    if dataset_ids is not None:
+        for req_id in dataset_ids:
+            if not req_id.strip():
+                raise input_error("索引", "数据集编号为空")
+        return tuple(dict.fromkeys(dataset_ids))
+    return None
+
+
+def _load_snapshot_datasets(
+    session: Session,
+    requested_ids: tuple[str, ...] | None,
+) -> tuple[tuple[DatasetRow, ...], dict[str, DatasetFingerprint]]:
+    """批量加载目标数据集行并校验持久化指纹。"""
+    if requested_ids is None:
+        rows = tuple(
+            session.scalars(
+                select(DatasetRow).order_by(DatasetRow.dataset_id).limit(MAX_SCAN_ENTRIES + 1)
+            )
+        )
+        if len(rows) > MAX_SCAN_ENTRIES:
+            raise input_error("索引", "基线入口超过预算")
+        ordered = rows
+    else:
+        by_id: dict[str, DatasetRow] = {}
+        for offset in range(0, len(requested_ids), _BULK_CHUNK_SIZE):
+            chunk = requested_ids[offset : offset + _BULK_CHUNK_SIZE]
+            for row in session.scalars(select(DatasetRow).where(DatasetRow.dataset_id.in_(chunk))):
+                by_id[row.dataset_id] = row
+        ordered = tuple(by_id[req_id] for req_id in requested_ids if req_id in by_id)
+    fingerprints: dict[str, DatasetFingerprint] = {}
+    try:
+        for row in ordered:
+            fingerprints[row.dataset_id] = DatasetFingerprint.model_validate(row.fingerprint)
+    except ValidationError as error:
+        raise input_error("索引", "持久化指纹损坏") from error
+    return ordered, fingerprints
+
+
+def _load_snapshot_entries(
+    session: Session,
+    requested_ids: tuple[str, ...] | None,
+    *,
+    nav_root: Path | None,
+    dataset_count: int,
+) -> tuple[dict[str, list[EntryRow]], list[str]]:
+    """批量加载入口行并在内存中按 dataset_id 分组。"""
+    entries_by_ds: dict[str, list[EntryRow]] = {}
+    all_paths: list[str] = []
+    if requested_ids is None:
+        rows = tuple(
+            session.scalars(
+                select(EntryRow).order_by(EntryRow.path).limit(MAX_SCAN_ENTRIES * 4 + 1)
+            )
+        )
+        orphan_count = 0
+        try:
+            for row in rows:
+                if row.dataset_id is None:
+                    if nav_root is None:
+                        raise DefectError()
+                    EntryFingerprint.model_validate(row.fingerprint)
+                    orphan_count += 1
+                    continue
+                entries_by_ds.setdefault(row.dataset_id, []).append(row)
+                all_paths.append(row.path)
+        except ValidationError as error:
+            raise input_error("索引", "持久化指纹损坏") from error
+        if dataset_count + orphan_count > MAX_SCAN_ENTRIES:
+            raise input_error("索引", "基线入口超过预算")
+        return entries_by_ds, all_paths
+
+    if not dataset_count:
+        return entries_by_ds, all_paths
+    for offset in range(0, len(requested_ids), _BULK_CHUNK_SIZE):
+        chunk = requested_ids[offset : offset + _BULK_CHUNK_SIZE]
+        for row in session.scalars(
+            select(EntryRow).where(EntryRow.dataset_id.in_(chunk)).order_by(EntryRow.path)
+        ):
+            if row.dataset_id is not None:
+                entries_by_ds.setdefault(row.dataset_id, []).append(row)
+                all_paths.append(row.path)
+    return entries_by_ds, all_paths
+
+
+def _load_snapshot_links_and_sources(
+    session: Session,
+    requested_ids: tuple[str, ...] | None,
+    entry_paths: list[str],
+) -> tuple[dict[str, list[LinkRow]], dict[str, list[SourceRow]]]:
+    """批量加载全部关联链接与数据块行，在内存中按 entry_path 归组。"""
+    links_by_entry: dict[str, list[LinkRow]] = {}
+    sources_by_entry: dict[str, list[SourceRow]] = {}
+    if not entry_paths:
+        return links_by_entry, sources_by_entry
+    if requested_ids is None:
+        allowed_paths = set(entry_paths)
+        for link in session.scalars(select(LinkRow).order_by(LinkRow.entry_path, LinkRow.ordinal)):
+            if link.entry_path in allowed_paths:
+                links_by_entry.setdefault(link.entry_path, []).append(link)
+        for source in session.scalars(select(SourceRow)):
+            if source.entry_path in allowed_paths:
+                sources_by_entry.setdefault(source.entry_path, []).append(source)
+        return links_by_entry, sources_by_entry
+
+    for offset in range(0, len(entry_paths), _BULK_CHUNK_SIZE):
+        chunk = entry_paths[offset : offset + _BULK_CHUNK_SIZE]
+        for link in session.scalars(
+            select(LinkRow)
+            .where(LinkRow.entry_path.in_(chunk))
+            .order_by(LinkRow.entry_path, LinkRow.ordinal)
+        ):
+            links_by_entry.setdefault(link.entry_path, []).append(link)
+        for source in session.scalars(select(SourceRow).where(SourceRow.entry_path.in_(chunk))):
+            sources_by_entry.setdefault(source.entry_path, []).append(source)
+    return links_by_entry, sources_by_entry
 
 
 def _source_scopes(target: str, sources: tuple[SourceRow, ...]) -> tuple[SizeSource, ...]:

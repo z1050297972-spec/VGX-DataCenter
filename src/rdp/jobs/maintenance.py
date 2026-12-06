@@ -3,12 +3,16 @@
 报错保留期来自配置，操作/登录日志共用数据库设置；数据库事务在服务里，执行上下文只拿能力对象。
 """
 
+import shutil
+import stat
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 
 from rdp.audit.errors import AuditInputError
 from rdp.audit.service import AuditMaintenance
@@ -16,12 +20,25 @@ from rdp.audit.types import PurgeResult
 from rdp.infra.config import MAX_RETENTION_DAYS
 from rdp.infra.db.connection import session_scope
 from rdp.infra.db.records import clear_expired_errors
-from rdp.infra.diagnostics import DefectError
+from rdp.infra.diagnostics import DefectError, ExternalError
 from rdp.infra.ids import MAX_SQLITE_INTEGER
+from rdp.infra.state import WORKER_LOCK_FILENAME, StatePaths
 from rdp.jobs import _storage
 from rdp.jobs.execution import ExecutionContext
-from rdp.jobs.registry import PURGE_ERRORS_NAME
-from rdp.jobs.types import JobProgress
+from rdp.jobs.logs import safe_log_path
+from rdp.jobs.models import JobRow
+from rdp.jobs.registry import PURGE_AUDIT_LOGS_TYPE, PURGE_ERRORS_NAME, PURGE_ERRORS_TYPE
+from rdp.jobs.types import JobProgress, JobState
+
+# 作业日志文件最短保留 30 天（若审计保留期更长则跟随审计保留期）。
+_MIN_JOB_LOG_RETENTION_DAYS = 30
+# 无运行中非维护作业时，tool-scratch 下超过 7 天的孤儿临时目录自动回收。
+_TOOL_SCRATCH_RETENTION_DAYS = 7
+# tool-runs 下超过 30 天的历史轻量运行状态 JSON 自动回收。
+_TOOL_RUNS_RETENTION_DAYS = 30
+# nav-previews 与 nav-snapshots 下超过 24 小时的中断残留 .tmp 临时文件自动清扫。
+_STALE_TMP_RETENTION_HOURS = 24
+_MAINTENANCE_TYPES = (PURGE_ERRORS_TYPE, PURGE_AUDIT_LOGS_TYPE)
 
 
 @dataclass(frozen=True)
@@ -46,12 +63,19 @@ class PurgeParameters(BaseModel):
 class MaintenanceService:
     """仅供 worker 清除类型使用的能力，不把 Session 暴露给类型执行函数。"""
 
-    def __init__(self, engine: Engine, error_retention_days: int) -> None:
-        """绑定报错清除配置与受管数据库。
+    def __init__(
+        self,
+        engine: Engine,
+        error_retention_days: int,
+        *,
+        paths: StatePaths | None = None,
+    ) -> None:
+        """绑定报错清除配置、受管数据库与可选状态目录布局。
 
         Args:
             engine: 已迁移引擎，生命周期归入口，不跨方法保存 Session。
             error_retention_days: 最终配置 [errors] retention_days，1 至 MAX_RETENTION_DAYS，单位 UTC 天。
+            paths: 可选显式状态目录布局；省略时从受管 SQLite 库路径自动推导同级状态根目录。
 
         Returns:
             无；记录依赖，不读取或修改日志保留设置。
@@ -71,6 +95,7 @@ class MaintenanceService:
         ):
             raise DefectError()
         self.engine, self.error_retention_days = engine, error_retention_days
+        self._paths = _resolve_state_paths(engine, paths)
 
     def purge_errors(self, now: datetime) -> int:
         """用配置保留期调用 clear_expired_errors 并提交删除计数。
@@ -128,10 +153,78 @@ class MaintenanceService:
         """
         moment = _storage.moment(now)
         try:
-            return AuditMaintenance(self.engine).purge_expired(moment)
+            result = AuditMaintenance(self.engine).purge_expired(moment)
         except AuditInputError as error:
             # purge_expired唯一的调用输入是内部时钟；设置损坏仍由其通用InputError传播。
             raise DefectError() from error
+        if self._paths is not None:
+            self._prune_state_disk(moment, retention_days=result.retention_days)
+        return result
+
+    def _prune_state_disk(self, moment: datetime, *, retention_days: int) -> None:
+        """在审计日志提交清理后，顺手回收状态目录内过期的作业日志、工具临时目录、运行状态与残留 .tmp 文件。"""
+        paths = self._paths
+        if paths is None:
+            return
+        log_days = max(_MIN_JOB_LOG_RETENTION_DAYS, retention_days)
+        try:
+            log_cutoff = moment - timedelta(days=log_days)
+        except OverflowError:
+            log_cutoff = None
+        terminal_states = (
+            JobState.COMPLETED.value,
+            JobState.CANCELLED.value,
+            JobState.INTERRUPTED.value,
+        )
+        expired_log_paths: tuple[str | None, ...] = ()
+        active_job_ids: set[int] = set()
+        has_active_non_maintenance = False
+        with suppress(Exception), session_scope(self.engine, read_only=True) as session:
+            if log_cutoff is not None:
+                expired_log_paths = tuple(
+                    session.scalars(
+                        select(JobRow.log_path).where(
+                            JobRow.state.in_(terminal_states),
+                            JobRow.ended_at.is_not(None),
+                            JobRow.ended_at < log_cutoff,
+                            JobRow.log_path.is_not(None),
+                        )
+                    )
+                )
+            active_rows = session.execute(
+                select(JobRow.job_id, JobRow.type_name).where(
+                    JobRow.state.in_((JobState.RUNNING.value, JobState.CANCELLING.value))
+                )
+            ).all()
+            for job_id, type_name in active_rows:
+                active_job_ids.add(job_id)
+                if type_name not in _MAINTENANCE_TYPES:
+                    has_active_non_maintenance = True
+
+        for rel_path in expired_log_paths:
+            if not rel_path:
+                continue
+            try:
+                log_file = safe_log_path(paths, rel_path)
+            except (DefectError, ExternalError):
+                continue
+            with suppress(OSError):
+                log_file.unlink(missing_ok=True)
+
+        now_ts = moment.timestamp()
+        if not has_active_non_maintenance:
+            _prune_stale_tool_scratch(
+                paths.tool_scratch,
+                cutoff_ts=now_ts - timedelta(days=_TOOL_SCRATCH_RETENTION_DAYS).total_seconds(),
+            )
+        _prune_stale_tool_runs(
+            paths.tool_runs,
+            cutoff_ts=now_ts - timedelta(days=_TOOL_RUNS_RETENTION_DAYS).total_seconds(),
+            active_job_ids=active_job_ids,
+        )
+        tmp_cutoff_ts = now_ts - timedelta(hours=_STALE_TMP_RETENTION_HOURS).total_seconds()
+        _sweep_stale_temp_files(paths.nav_previews, cutoff_ts=tmp_cutoff_ts)
+        _sweep_stale_temp_files(paths.root / "nav-snapshots", cutoff_ts=tmp_cutoff_ts)
 
 
 def execute_purge_errors(context: ExecutionContext) -> None:
@@ -230,3 +323,95 @@ def _report(context: ExecutionContext, count: int, name: str) -> None:
         )
     )
     context.reporter.check_cancelled()
+
+
+def _resolve_state_paths(engine: Engine, explicit: StatePaths | None) -> StatePaths | None:
+    """优先使用显式注入布局，否则从受管 SQLite 文件引擎定位同级状态根目录。"""
+    if explicit is not None:
+        return explicit
+    db_file = engine.url.database
+    if not db_file or db_file == ":memory:":
+        return None
+    db_path = Path(db_file)
+    if not db_path.is_absolute():
+        return None
+    root = db_path.parent
+    return StatePaths(
+        root=root,
+        database=db_path,
+        logs=root / "logs",
+        job_logs=(),
+        worker_lock=root / WORKER_LOCK_FILENAME,
+    )
+
+
+def _prune_stale_tool_scratch(scratch_root: Path, *, cutoff_ts: float) -> None:
+    """无活跃作业时回收 tool-scratch 下 mtime 早于截止时刻的孤儿目录或残留文件。"""
+    try:
+        if scratch_root.is_symlink() or not scratch_root.is_dir():
+            return
+        entries = list(scratch_root.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            st = entry.lstat()
+        except OSError:
+            continue
+        if st.st_mtime >= cutoff_ts:
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            shutil.rmtree(entry, ignore_errors=True)
+        elif stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            with suppress(OSError):
+                entry.unlink(missing_ok=True)
+
+
+def _prune_stale_tool_runs(
+    tool_runs_dir: Path, *, cutoff_ts: float, active_job_ids: set[int]
+) -> None:
+    """清理 tool-runs 下超过保留期且不属于活跃作业的旧 .json 元数据文件。"""
+    try:
+        if tool_runs_dir.is_symlink() or not tool_runs_dir.is_dir():
+            return
+        entries = list(tool_runs_dir.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if not entry.name.endswith(".json"):
+            continue
+        stem = entry.name[:-5]
+        if stem.isdigit() and int(stem) in active_job_ids:
+            continue
+        try:
+            st = entry.lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff_ts:
+            with suppress(OSError):
+                entry.unlink(missing_ok=True)
+
+
+def _is_stale_temp_name(name: str) -> bool:
+    """匹配状态子目录下原子写中断遗留的 .tmp* 与 .*.tmp* 临时文件名。"""
+    return name.startswith(".tmp") or (name.startswith(".") and ".tmp" in name)
+
+
+def _sweep_stale_temp_files(directory: Path, *, cutoff_ts: float) -> None:
+    """清扫 nav-previews / nav-snapshots 等目录内超过 24 小时的孤儿临时文件。"""
+    try:
+        if directory.is_symlink() or not directory.is_dir():
+            return
+        entries = list(directory.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if not _is_stale_temp_name(entry.name):
+            continue
+        try:
+            st = entry.lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_mtime < cutoff_ts:
+            with suppress(OSError):
+                entry.unlink(missing_ok=True)

@@ -13,6 +13,7 @@ import shutil
 import stat
 import tarfile
 import tempfile
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Final
@@ -27,6 +28,8 @@ SNAPSHOT_PREFIX: Final = "nav-snapshot-"
 SNAPSHOT_SUFFIX: Final = ".tar.gz"
 # 限制单份快照最大成员数，防止恶意或损坏归档触发解压炸弹。
 _MAX_ARCHIVE_MEMBERS: Final = 200_000
+# 限制导航目录树打包递归层数上限，防止异常超深嵌套触发 RecursionError。
+_MAX_SNAPSHOT_DEPTH: Final = 32
 _SAFE_LABEL_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _READ_CHUNK = 1024 * 1024
 
@@ -85,12 +88,14 @@ def create_nav_snapshot(
         tmp_path.replace(final_path)
         _fsync_dir(snapshot_dir)
     except OSError as error:
-        tmp_path.unlink(missing_ok=True)
+        with suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
         raise nav_external_error(
             _RULE, "写入导航快照失败", objects=(("snapshot", str(final_path)),)
         ) from error
     except BaseException:
-        tmp_path.unlink(missing_ok=True)
+        with suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
         raise
 
     _prune_old_snapshots(snapshot_dir, max_keep=max_keep)
@@ -160,8 +165,16 @@ def _allocate_snapshot_path(snapshot_dir: Path, safe_label: str) -> Path:
     return candidate
 
 
-def _archive_tree(archive: tarfile.TarFile, directory: Path, arc_dir: str) -> None:
-    """递归打包单个目录树：只收目录、软链接原目标与 JSON 文件，绝不跟随软链接。"""
+def _archive_tree(
+    archive: tarfile.TarFile, directory: Path, arc_dir: str, *, _depth: int = 0
+) -> None:
+    """递归打包单个目录树：只收目录、软链接原目标与 JSON 文件，绝不跟随软链接且限制最大深度 32。"""
+    if _depth > _MAX_SNAPSHOT_DEPTH:
+        raise nav_input_error(
+            _RULE,
+            f"导航目录层级超过上限（{_MAX_SNAPSHOT_DEPTH}）",
+            objects=(("path", str(directory)),),
+        )
     dir_stat = directory.lstat()
     dir_info = tarfile.TarInfo(name=arc_dir)
     dir_info.type = tarfile.DIRTYPE
@@ -184,7 +197,7 @@ def _archive_tree(archive: tarfile.TarFile, directory: Path, arc_dir: str) -> No
             link_info.mtime = int(entry_stat.st_mtime)
             archive.addfile(link_info)
         elif stat.S_ISDIR(mode):
-            _archive_tree(archive, child, arc_child)
+            _archive_tree(archive, child, arc_child, _depth=_depth + 1)
         elif stat.S_ISREG(mode) and entry.name.lower().endswith(".json"):
             content = _read_regular_file_nofollow(child)
             file_info = tarfile.TarInfo(name=arc_child)
@@ -241,7 +254,8 @@ def _prune_old_snapshots(snapshot_dir: Path, *, max_keep: int) -> None:
         reverse=True,
     )
     for stale in existing[max_keep:]:
-        stale.unlink(missing_ok=True)
+        with suppress(OSError):
+            stale.unlink(missing_ok=True)
 
 
 def _validate_members(archive: tarfile.TarFile) -> list[tuple[PurePosixPath, tarfile.TarInfo]]:

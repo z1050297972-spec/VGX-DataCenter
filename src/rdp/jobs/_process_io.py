@@ -1,8 +1,15 @@
-"""外部进程的流式读出；标准库os.read限制每次分配，只在内存保留有界stderr尾部。"""
+"""外部进程的流式读出与有界命令执行；标准库 os.read 限制单次分配，隔离进程组并防内核 D 状态挂死。"""
 
 import os
+import signal
+import subprocess
+import time
 from collections import deque
 from collections.abc import Callable, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from threading import Event, Thread
 from typing import BinaryIO
 
 from rdp.jobs.logs import JobLog
@@ -151,3 +158,160 @@ class OutputReader:
     def tail_text(self) -> str:
         """返回共用分行器保留的有界stderr摘要。"""
         return self.capture.tail_text()
+
+
+# SIGKILL 后等待内核回收直接子进程的上限（秒）；若因 NFS/GPU D 状态超时则移交后台守护线程收割僵尸。
+_BOUNDED_REAP_TIMEOUT_S = 2.0
+# 管道读线程在子进程退出或强杀后的收尾汇合上限（秒）。
+_BOUNDED_JOIN_TIMEOUT_S = 1.0
+# 有界短命令单次读取块大小（64 KiB）。
+_BOUNDED_READ_CHUNK_BYTES = 65_536
+
+
+@dataclass(frozen=True)
+class BoundedCommandResult:
+    """有界外部短命令结果：包含退出码、截断保护后的原始字节及是否发生截断。"""
+
+    returncode: int
+    stdout: bytes
+    stderr: bytes
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
+
+
+def reap_process_in_background(process: subprocess.Popen[bytes]) -> None:
+    """当子进程陷入内核不可中断睡眠（D 状态）无法即时回收时，交由守护线程等待其退出收割僵尸。"""
+
+    def _reap() -> None:
+        with suppress(Exception):
+            process.wait()
+
+    with suppress(RuntimeError):
+        Thread(target=_reap, daemon=True, name=f"reap-pid-{process.pid}").start()
+
+
+def run_bounded_command(
+    argv: Sequence[str],
+    *,
+    timeout_s: float,
+    max_stdout_bytes: int = 8 * 1024 * 1024,
+    max_stderr_bytes: int = 8 * 1024 * 1024,
+    cwd: Path | str | None = None,
+) -> BoundedCommandResult:
+    """在独立会话中执行短命令，防 communicate() 因后代持管道或内核 D 状态无限挂死。
+
+    读线程各自在 finally 关闭所属管道，绝不跨线程调用 BufferedReader.close()；
+    超时或异常时强杀整个进程组并有界等待回收。
+    """
+    cmd = list(argv)
+    budget_s = max(0.001, float(timeout_s))
+    deadline = time.monotonic() + budget_s
+    process = subprocess.Popen(  # noqa: S603  # 理由：调用方传入固定可执行程序与参数列表，禁止 shell。
+        cmd,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+        close_fds=True,
+    )
+    if process.stdout is None or process.stderr is None:
+        raise RuntimeError("子进程标准输出或错误管道未创建")
+    abandoned = Event()
+    stdout_buf = bytearray()
+    stderr_buf = bytearray()
+    truncated = [False, False]
+
+    def _drain(stream: BinaryIO, target: bytearray, limit: int, slot: int) -> None:
+        try:
+            fd = stream.fileno()
+            while chunk := os.read(fd, _BOUNDED_READ_CHUNK_BYTES):
+                if abandoned.is_set():
+                    continue
+                remaining = limit - len(target)
+                if remaining > 0:
+                    if len(chunk) <= remaining:
+                        target.extend(chunk)
+                    else:
+                        target.extend(chunk[:remaining])
+                        truncated[slot] = True
+                else:
+                    truncated[slot] = True
+        except OSError:
+            pass
+        finally:
+            with suppress(OSError):
+                stream.close()
+
+    out_thread = Thread(
+        target=_drain,
+        args=(process.stdout, stdout_buf, max_stdout_bytes, 0),
+        daemon=True,
+        name=f"bounded-out-{process.pid}",
+    )
+    err_thread = Thread(
+        target=_drain,
+        args=(process.stderr, stderr_buf, max_stderr_bytes, 1),
+        daemon=True,
+        name=f"bounded-err-{process.pid}",
+    )
+    out_started = False
+    err_started = False
+    try:
+        out_thread.start()
+        out_started = True
+        err_thread.start()
+        err_started = True
+    except BaseException:
+        abandoned.set()
+        if not out_started:
+            with suppress(OSError):
+                process.stdout.close()
+        if not err_started:
+            with suppress(OSError):
+                process.stderr.close()
+        with suppress(ProcessLookupError, OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+        try:
+            process.wait(timeout=_BOUNDED_REAP_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            reap_process_in_background(process)
+        if out_started:
+            out_thread.join(timeout=_BOUNDED_JOIN_TIMEOUT_S)
+        if err_started:
+            err_thread.join(timeout=_BOUNDED_JOIN_TIMEOUT_S)
+        raise
+
+    try:
+        returncode = process.wait(timeout=max(0.001, deadline - time.monotonic()))
+    except BaseException:
+        abandoned.set()
+        with suppress(ProcessLookupError, OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+        try:
+            process.wait(timeout=_BOUNDED_REAP_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            reap_process_in_background(process)
+        out_thread.join(timeout=_BOUNDED_JOIN_TIMEOUT_S)
+        err_thread.join(timeout=_BOUNDED_JOIN_TIMEOUT_S)
+        raise
+
+    join_budget = min(_BOUNDED_JOIN_TIMEOUT_S, max(0.2, deadline - time.monotonic()))
+    out_thread.join(timeout=join_budget)
+    err_thread.join(timeout=join_budget)
+    if out_thread.is_alive() or err_thread.is_alive():
+        with suppress(ProcessLookupError, OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+        out_thread.join(timeout=_BOUNDED_JOIN_TIMEOUT_S)
+        err_thread.join(timeout=_BOUNDED_JOIN_TIMEOUT_S)
+        if out_thread.is_alive() or err_thread.is_alive():
+            abandoned.set()
+            raise subprocess.TimeoutExpired(cmd, budget_s)
+
+    return BoundedCommandResult(
+        returncode=returncode,
+        stdout=bytes(stdout_buf),
+        stderr=bytes(stderr_buf),
+        stdout_truncated=truncated[0],
+        stderr_truncated=truncated[1],
+    )

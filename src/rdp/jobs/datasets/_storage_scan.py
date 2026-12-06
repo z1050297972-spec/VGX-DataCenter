@@ -36,6 +36,7 @@ from rdp.infra.storage import (
     StorageRootStatus,
 )
 from rdp.infra.timeutil import ensure_utc
+from rdp.jobs.datasets import _json
 from rdp.jobs.datasets._issues import difference
 from rdp.jobs.datasets._readonly import open_file, scan_directory
 from rdp.jobs.datasets._storage_paths import (
@@ -480,7 +481,7 @@ def _sources(
 
 
 def _meta(path: Path, root: Path) -> tuple[str | None, float | None, str | None]:
-    """有界读取结构化元信息，坏JSON和未知标量不伪造筛选值。"""
+    """有界读取结构化元信息，兼容 UTF-8 BOM 并拒绝 NaN/Inf，坏JSON和未知标量不伪造筛选值。"""
     try:
         observed = inspect_path(path / "meta/info.json", root)
         if observed.exists is not True:
@@ -489,8 +490,12 @@ def _meta(path: Path, root: Path) -> tuple[str | None, float | None, str | None]
             raw = stream.read(MAX_META_BYTES + 1)
         if len(raw) > MAX_META_BYTES:
             return None, None, None
-        value: object = json.loads(raw)
-    except (OSError, ValueError):
+        value: object = json.loads(
+            raw.decode("utf-8-sig"),
+            parse_float=_json.finite_number,
+            parse_constant=_json.finite_number,
+        )
+    except (OSError, UnicodeDecodeError, ValueError):
         return None, None, None
     if not isinstance(value, dict):
         return None, None, None
@@ -503,10 +508,14 @@ def _meta(path: Path, root: Path) -> tuple[str | None, float | None, str | None]
 
 
 def _label(value: object) -> str | None:
-    """null、unknown和空字符串统一为未知，不从Markdown猜测。"""
-    return (
-        value if isinstance(value, str) and value.strip() and value.lower() != "unknown" else None
-    )
+    """null、unknown和空字符串统一为未知，并转义孤立代理码点。"""
+    if not isinstance(value, str) or not value.strip() or value.lower() == "unknown":
+        return None
+    try:
+        value.encode("utf-8")
+        return value
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _links(

@@ -230,6 +230,21 @@ def find_job(session: Session, job_id: int) -> JobRecord:
         return _views.record(row)
 
 
+def find_job_state(session: Session, job_id: int) -> JobState:
+    """轻量读取单条作业当前状态，避免主循环每秒轮询取消时反序列化整行大参数 JSON。"""
+    job_id = _storage.identifier(job_id)
+    with _storage.operation(session):
+        raw_state = session.scalar(select(JobRow.state).where(JobRow.job_id == job_id))
+        if raw_state is None:
+            raise JobNotFoundError(
+                (_storage.diagnostic(job_id, "作业记录不存在", DiagnosticCategory.INPUT),)
+            )
+        try:
+            return JobState(raw_state)
+        except (ValueError, TypeError):
+            raise DefectError() from None
+
+
 def find_jobs(session: Session, job_ids: Collection[int]) -> dict[int, JobRecord]:
     """按主键集合一次批量读取多条永久作业记录，消除子任务状态轮询的 N+1 单查。
 
@@ -466,11 +481,21 @@ def save_progress(
     now = _storage.moment(now)
     checked, values = _views.snapshot_data(snapshot)
     with _storage.operation(session, write=True):
-        current = find_job(session, job_id)
-        if current.state not in {JobState.RUNNING, JobState.CANCELLING}:
+        state_row = session.execute(
+            select(JobRow.state, JobRow.progress.is_not(None)).where(JobRow.job_id == job_id)
+        ).one_or_none()
+        if state_row is None:
+            raise JobNotFoundError(
+                (_storage.diagnostic(job_id, "作业记录不存在", DiagnosticCategory.INPUT),)
+            )
+        try:
+            current_state = JobState(state_row[0])
+        except (ValueError, TypeError):
+            raise DefectError() from None
+        if current_state not in {JobState.RUNNING, JobState.CANCELLING}:
             failure = _state_conflict(job_id)
             raise failure
-        if checked.progress is None and current.progress is not None:
+        if checked.progress is None and bool(state_row[1]):
             raise DefectError()
         progress = checked.progress
         updates = values | {

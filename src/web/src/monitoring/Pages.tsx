@@ -17,6 +17,8 @@ import { formatDateTime } from "../time";
 const RESOURCE_REFRESH_INTERVAL_MS = 2_000;
 const NETWORK_STATUS_IDLE_INTERVAL_MS = 15_000;
 const MIRROR_CHECK_POLL_INTERVAL_MS = 2_000;
+/** 手动触发镜像检查后的快速轮询上限（30 秒）；worker 离线超时后退回 15 秒低频轮询，避免永久 2 秒刷接口。 */
+const MIRROR_CHECK_POLL_TIMEOUT_MS = 30_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 type Mirror = components["schemas"]["MirrorResponse"];
 type Vpn = components["schemas"]["VpnResponse"];
@@ -30,6 +32,7 @@ interface NetworkStatusSnapshot {
 interface MirrorCheckAttempt {
   baseline: string | null;
   accepted: boolean;
+  startedAtMs: number;
 }
 
 async function getNetworkStatus(
@@ -280,9 +283,13 @@ export function MonitoringPage(): ReactElement {
     retry: false,
     refetchInterval: (query) => {
       if (!checkAttempt) return NETWORK_STATUS_IDLE_INTERVAL_MS;
-      return isMirrorCheckDone(checkAttempt, query.state.data?.mirror.checked_at)
-        ? NETWORK_STATUS_IDLE_INTERVAL_MS
-        : MIRROR_CHECK_POLL_INTERVAL_MS;
+      if (isMirrorCheckDone(checkAttempt, query.state.data?.mirror.checked_at)) {
+        return NETWORK_STATUS_IDLE_INTERVAL_MS;
+      }
+      if (performance.now() - checkAttempt.startedAtMs >= MIRROR_CHECK_POLL_TIMEOUT_MS) {
+        return NETWORK_STATUS_IDLE_INTERVAL_MS;
+      }
+      return MIRROR_CHECK_POLL_INTERVAL_MS;
     },
   });
   if (resourcesQuery.isPending || networkQuery.isPending) {
@@ -313,7 +320,11 @@ export function MonitoringPage(): ReactElement {
             isSubmitting={checkMutation.isPending}
             error={checkMutation.error}
             onTrigger={() => {
-              setCheckAttempt({ baseline: mirror.checked_at, accepted: false });
+              setCheckAttempt({
+                baseline: mirror.checked_at,
+                accepted: false,
+                startedAtMs: performance.now(),
+              });
               checkMutation.mutate();
             }}
           />

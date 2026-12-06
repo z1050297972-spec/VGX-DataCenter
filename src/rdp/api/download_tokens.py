@@ -3,6 +3,7 @@
 import os
 import re
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from typing import Annotated
 
@@ -27,6 +28,12 @@ from rdp.audit.types import (
 )
 from rdp.infra.actors import ActorRef
 from rdp.infra.db.connection import session_scope
+from rdp.infra.diagnostics import (
+    Diagnostic,
+    DiagnosticCategory,
+    DiagnosticLevel,
+    ExternalError,
+)
 from rdp.infra.hf_token import CREDENTIAL_FILENAME
 
 router = APIRouter(prefix="/api/downloads", tags=["downloads"])
@@ -101,21 +108,33 @@ def set_download_token(request: Request, context: Admin, body: TokenInput) -> To
         先重验管理员身份，再同步写入；不访问存储根。
     """
     paths = get_job_context(request, context).paths
+    target = paths.root / CREDENTIAL_FILENAME
     with session_scope(request.app.state.database_engine) as session:
         actor = authorize(session, identity(context), context.now, admin=True)
         _audit_change(session, context, actor, OperationType.SET_DOWNLOAD_TOKEN)
-        # 临时文件与目标同目录，原子替换使 worker 不会读到截断的凭据。
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=paths.root, delete=False
-        ) as stream:
-            temporary = Path(stream.name)
-            try:
+        # 临时文件与目标同目录，先刷盘并设 0600 再原子替换；写盘失败抛 ExternalError 使事务同步回滚审计记录。
+        temporary: Path | None = None
+        try:
+            paths.root.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=paths.root,
+                prefix=f".{CREDENTIAL_FILENAME}.tmp-",
+                delete=False,
+            ) as stream:
+                temporary = Path(stream.name)
+                os.fchmod(stream.fileno(), 0o600)
                 stream.write(body.token.get_secret_value())
                 stream.flush()
-                os.fchmod(stream.fileno(), 0o600)
-                Path(temporary).replace(paths.root / CREDENTIAL_FILENAME)
-            finally:
-                temporary.unlink(missing_ok=True)
+                os.fsync(stream.fileno())
+            temporary.replace(target)
+        except OSError as error:
+            raise _credential_io_error("写入") from error
+        finally:
+            if temporary is not None:
+                with suppress(OSError):
+                    temporary.unlink(missing_ok=True)
     return TokenState(configured=True)
 
 
@@ -144,8 +163,31 @@ def clear_download_token(request: Request, context: Admin) -> TokenState:
     with session_scope(request.app.state.database_engine) as session:
         actor = authorize(session, identity(context), context.now, admin=True)
         _audit_change(session, context, actor, OperationType.CLEAR_DOWNLOAD_TOKEN)
-        (paths.root / CREDENTIAL_FILENAME).unlink(missing_ok=True)
+        try:
+            (paths.root / CREDENTIAL_FILENAME).unlink(missing_ok=True)
+        except OSError as error:
+            raise _credential_io_error("清除") from error
     return TokenState(configured=False)
+
+
+def _credential_io_error(action: str) -> ExternalError:
+    """构造不含任何凭据内容的五段外部存储故障诊断。"""
+    return ExternalError(
+        (
+            Diagnostic(
+                level=DiagnosticLevel.ERROR,
+                category=DiagnosticCategory.EXTERNAL,
+                stage="HF 凭据",
+                source="平台",
+                objects=(),
+                rule="download.credential",
+                actual=f"HF 凭据文件{action}失败",
+                expected="状态目录具备写权限且有足够磁盘空间",
+                consequence=f"本次凭据{action}未生效",
+                next_step="检查平台状态目录权限与剩余磁盘空间后重试",
+            ),
+        )
+    )
 
 
 def _audit_change(

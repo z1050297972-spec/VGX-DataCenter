@@ -48,6 +48,9 @@ from rdp.jobs.types import (
 )
 
 _SUMMARY_ADAPTER = TypeAdapter(JobSummary)
+# 单份作业日志文件过程输出字节上限（128 MiB）；超限后省略后续过程行，但保留中断、诊断与结尾摘要。
+JOB_LOG_MAX_FILE_BYTES = 128 * 1024 * 1024
+_CAP_NOTICE = "[日志已达 128 MiB 上限，后续过程输出省略；尾部摘要与诊断仍正常保留]"
 
 
 @dataclass(frozen=True)
@@ -126,10 +129,15 @@ class JobLog:
         self._path = path
         self._lock = Lock()
         self._closed = False
+        self._written_bytes = 0
+        self._cap_reached = False
         try:
             if path.is_symlink() or (path.exists() and not path.is_file()):
                 raise DefectError()
+            initial_size = path.stat().st_size if path.exists() else 0
             self._stream = path.open("a", encoding="utf-8")
+            self._written_bytes = initial_size
+            self._cap_reached = initial_size >= JOB_LOG_MAX_FILE_BYTES
         except OSError as error:
             failure = _io_error(path, "打开")
             raise failure from error
@@ -192,7 +200,12 @@ class JobLog:
             "parameters=" + parameters,
         ]
         lines.extend(f"{key}={value}" for key, value, _ in values if value is not None)
-        self.write_line("\n".join(lines), now=record.started_at)
+        header_text = "\n".join(lines)
+        if type(self).write_line is not _DEFAULT_WRITE_LINE:
+            self.write_line(header_text, now=record.started_at)
+            return
+        self._validate_message_size(header_text)
+        self._append(header_text, record.started_at, bypass_cap=True)
 
     def write_line(self, text: str, *, now: datetime) -> None:
         """在线程间互斥地追加平台过程消息。
@@ -214,12 +227,8 @@ class JobLog:
         Time Semantics:
             写锁等待最多 OUTPUT_JOIN_TIMEOUT_S；超时为 ExternalError，不无限等线程。
         """
-        try:
-            if len(text.encode("utf-8")) > JOB_LOG_TAIL_MAX_BYTES:
-                raise DefectError()
-        except (AttributeError, UnicodeError):
-            raise DefectError() from None
-        self._append(text, now)
+        self._validate_message_size(text)
+        self._append(text, now, bypass_cap=False)
 
     def write_lines(self, texts: Sequence[str], *, now: datetime) -> None:
         """在单次写锁内批量追加多条输出行并一次 flush，降低高频子进程日志的锁与系统调用开销。"""
@@ -230,31 +239,56 @@ class JobLog:
             for text in texts:
                 self.write_line(text, now=now)
             return
+        for text in texts:
+            self._validate_message_size(text)
+        timestamp = _storage.moment(now).isoformat().replace("+00:00", "Z")
+        raw_lines = [line for text in texts for line in (text.splitlines() or [""])]
+        self._write_lines(timestamp, raw_lines, bypass_cap=False)
+
+    @staticmethod
+    def _validate_message_size(text: str) -> None:
+        """核对单条过程消息不超过 64 KiB UTF-8 字节上限。"""
         try:
-            for text in texts:
-                if len(text.encode("utf-8")) > JOB_LOG_TAIL_MAX_BYTES:
-                    raise DefectError()
+            if len(text.encode("utf-8")) > JOB_LOG_TAIL_MAX_BYTES:
+                raise DefectError()
         except (AttributeError, UnicodeError):
             raise DefectError() from None
-        timestamp = _storage.moment(now).isoformat().replace("+00:00", "Z")
-        payload = "".join(
-            f"{timestamp} {line}\n" for text in texts for line in (text.splitlines() or [""])
-        )
-        with self._writing():
-            if self._closed:
-                raise DefectError()
-            self._stream.write(payload)
-            self._stream.flush()
 
-    def _append(self, text: str, now: datetime) -> None:
-        """调用方各按字段容量校验；冻结摘要可能大于过程消息上限，仍须完整追加。"""
+    def _append(self, text: str, now: datetime, *, bypass_cap: bool = False) -> None:
+        """调用方各按字段容量校验；冻结摘要、中断与诊断在达到过程输出上限后仍须完整追加。"""
         timestamp = _storage.moment(now).isoformat().replace("+00:00", "Z")
-        payload = "".join(f"{timestamp} {line}\n" for line in (text.splitlines() or [""]))
+        self._write_lines(timestamp, text.splitlines() or [""], bypass_cap=bypass_cap)
+
+    def _write_lines(self, timestamp: str, raw_lines: Sequence[str], *, bypass_cap: bool) -> None:
+        """在写锁内执行带 128 MiB 过程输出上限的追加与刷新。"""
         with self._writing():
             if self._closed:
                 raise DefectError()
-            self._stream.write(payload)
-            self._stream.flush()
+            if bypass_cap:
+                payload = "".join(f"{timestamp} {line}\n" for line in raw_lines)
+                self._stream.write(payload)
+                self._stream.flush()
+                self._written_bytes += len(payload.encode("utf-8"))
+                return
+            if self._cap_reached:
+                return
+            accepted: list[str] = []
+            accepted_bytes = 0
+            for line in raw_lines:
+                entry = f"{timestamp} {line}\n"
+                entry_bytes = len(entry.encode("utf-8"))
+                if self._written_bytes + accepted_bytes + entry_bytes > JOB_LOG_MAX_FILE_BYTES:
+                    self._cap_reached = True
+                    notice = f"{timestamp} {_CAP_NOTICE}\n"
+                    accepted.append(notice)
+                    accepted_bytes += len(notice.encode("utf-8"))
+                    break
+                accepted.append(entry)
+                accepted_bytes += entry_bytes
+            if accepted:
+                self._stream.write("".join(accepted))
+                self._stream.flush()
+                self._written_bytes += accepted_bytes
 
     def write_diagnostic(self, diagnostic: Diagnostic, *, now: datetime) -> None:
         """将统一诊断完整写到作业日志，内存聚合不影响原始日志内容。
@@ -280,7 +314,12 @@ class JobLog:
             validated = Diagnostic.model_validate(diagnostic.model_dump())
         except (AttributeError, ValidationError):
             raise DefectError() from None
-        self.write_line(render_diagnostic(validated), now=now)
+        rendered = render_diagnostic(validated)
+        if type(self).write_line is not _DEFAULT_WRITE_LINE:
+            self.write_line(rendered, now=now)
+            return
+        self._validate_message_size(rendered)
+        self._append(rendered, now, bypass_cap=True)
 
     def write_interruption(
         self,
@@ -329,7 +368,11 @@ class JobLog:
         text += " interruption=" + json.dumps(
             {"progress": data, "mode": mode, "reason": reason}, ensure_ascii=False
         )
-        self.write_line(text, now=now)
+        if type(self).write_line is not _DEFAULT_WRITE_LINE:
+            self.write_line(text, now=now)
+            return
+        self._validate_message_size(text)
+        self._append(text, now, bypass_cap=True)
 
     def write_summary(self, summary: JobSummary, *, now: datetime) -> None:
         """把已提交的冻结摘要逐项追加为日志结尾。
@@ -355,7 +398,9 @@ class JobLog:
         _validate_summary(summary)
         data = _SUMMARY_ADAPTER.dump_python(summary, mode="json")
         self._append(
-            "作业结尾 summary=" + json.dumps(data, ensure_ascii=False, allow_nan=False), now
+            "作业结尾 summary=" + json.dumps(data, ensure_ascii=False, allow_nan=False),
+            now,
+            bypass_cap=True,
         )
 
     def close(self) -> None:

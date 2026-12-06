@@ -8,7 +8,10 @@
 """
 
 import json
+import os
+import tempfile
 import threading
+from contextlib import suppress
 from pathlib import Path
 from typing import Literal, cast
 from weakref import WeakKeyDictionary
@@ -16,6 +19,13 @@ from weakref import WeakKeyDictionary
 from sqlalchemy import Engine
 
 from rdp.infra.db.validation import invalid_field
+from rdp.infra.diagnostics import (
+    Diagnostic,
+    DiagnosticCategory,
+    DiagnosticLevel,
+    DiagnosticObject,
+    ExternalError,
+)
 from rdp.jobs.dataset_browser.errors import DatasetQueryError
 from rdp.jobs.datasets import vocabulary
 
@@ -27,6 +37,13 @@ _MEMORY_STORE: WeakKeyDictionary[
 ] = WeakKeyDictionary()
 _FILENAME = "classification-vocabulary.json"
 _MAX_CUSTOM_TERMS = 500
+# 自定义词表状态文件读取上限（4 MiB），防止异常膨胀文件耗尽内存。
+_MAX_VOCAB_BYTES = 4 * 1024 * 1024
+
+
+def _reject_json_constant(token: str) -> object:
+    """拒绝词表 JSON 中的 NaN / Infinity 非标浮点常量。"""
+    raise ValueError(f"非法 JSON 常量：{token}")
 
 
 def _vocab_file(engine: Engine) -> Path | None:
@@ -66,11 +83,15 @@ def _read_unlocked(
         if stored is None:
             return {"scene": [], "tasks": []}
         return {"scene": list(stored["scene"]), "tasks": list(stored["tasks"])}
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         return {"scene": [], "tasks": []}
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        with path.open("rb") as stream:
+            raw_bytes = stream.read(_MAX_VOCAB_BYTES + 1)
+        if len(raw_bytes) > _MAX_VOCAB_BYTES:
+            return {"scene": [], "tasks": []}
+        raw = json.loads(raw_bytes.decode("utf-8-sig"), parse_constant=_reject_json_constant)
+    except (OSError, UnicodeDecodeError, ValueError):
         return {"scene": [], "tasks": []}
     if not isinstance(raw, dict):
         return {"scene": [], "tasks": []}
@@ -113,14 +134,46 @@ def _write_unlocked(
             "tasks": list(data["tasks"]),
         }
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "scene": [{"code": t.code, "name": t.name} for t in data["scene"]],
         "tasks": [{"code": t.code, "name": t.name} for t in data["tasks"]],
     }
-    tmp_path = path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp_path.replace(path)
+    temporary: Path | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.tmp-",
+            delete=False,
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(json.dumps(payload, ensure_ascii=False, indent=2))
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+    except OSError as error:
+        raise ExternalError(
+            (
+                Diagnostic(
+                    level=DiagnosticLevel.ERROR,
+                    category=DiagnosticCategory.EXTERNAL,
+                    stage="自定义分类词表",
+                    source="平台",
+                    objects=(DiagnosticObject(key="path", value=str(path)),),
+                    rule="CUSTOM_VOCAB_IO",
+                    actual="写入自定义分类词表状态文件失败",
+                    expected="状态目录具备写权限且有足够磁盘空间",
+                    consequence="本次词表变更未保存",
+                    next_step="检查平台状态目录权限与剩余磁盘空间后重试",
+                ),
+            )
+        ) from error
+    finally:
+        if temporary is not None:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
 
 
 def load_custom_terms(

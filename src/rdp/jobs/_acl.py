@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import cast
 
 from sqlalchemy import Engine, select, text
@@ -49,6 +50,7 @@ from rdp.storage_access.acl import (
     storage_access_denied,
     writable_root_names,
 )
+from rdp.storage_access.models import StorageRootRow
 
 # 级联追查关联作业的最大深度，防止异常循环引用。
 _MAX_REFERENCE_DEPTH = 6
@@ -129,6 +131,89 @@ def _is_in_place_tool_mutation(type_name: str, parameters: Mapping[str, object])
 
 
 @dataclass
+class MemberJobAclSnapshot:
+    """单次作业列表查询内复用的成员级存储根、路径前缀与可读数据集快照，消除逐行 N+1 查询。"""
+
+    account_id: int
+    role: str | None
+    enforced: bool
+    role_missing: bool = False
+    readable_roots: frozenset[str] = frozenset()
+    sorted_root_paths: tuple[tuple[str, Path], ...] = ()
+    _dataset_sets: tuple[frozenset[str], frozenset[str]] | None = None
+    arch_roots: dict[int, str | None] = field(default_factory=dict)
+    ref_jobs: dict[int, tuple[str, Mapping[str, object]] | None] = field(default_factory=dict)
+
+    def dataset_sets(self, session: Session) -> tuple[frozenset[str], frozenset[str]]:
+        """按需一次性批量计算全部已索引数据集编号与当前成员可见数据集编号集合。"""
+        if self._dataset_sets is None:
+            all_ids = tuple(session.scalars(select(DatasetRow.dataset_id)))
+            if not all_ids or self.role_missing:
+                self._dataset_sets = (frozenset(all_ids), frozenset())
+            else:
+                scopes = resolve_dataset_access(
+                    session, all_ids, account_id=self.account_id, role=self.role
+                )
+                visible = frozenset(ds_id for ds_id, sc in scopes.items() if sc.visible)
+                self._dataset_sets = (frozenset(all_ids), visible)
+        return self._dataset_sets
+
+
+def build_member_acl_snapshot(
+    session: Session,
+    *,
+    account_id: int,
+    role: str | None = None,
+) -> MemberJobAclSnapshot:
+    """在遍历作业行前一次性构建成员存储根与路径前缀 ACL 快照。"""
+    roots = tuple(session.scalars(select(StorageRootRow)))
+    if not roots:
+        return MemberJobAclSnapshot(account_id=account_id, role=role, enforced=False)
+    resolved_role = (
+        role
+        if role is not None
+        else session.scalar(select(AccountRow.role).where(AccountRow.account_id == account_id))
+    )
+    if resolved_role == "administrator":
+        return MemberJobAclSnapshot(account_id=account_id, role=resolved_role, enforced=False)
+    if resolved_role is None:
+        return MemberJobAclSnapshot(
+            account_id=account_id,
+            role=None,
+            enforced=True,
+            role_missing=True,
+        )
+    readable = readable_root_names(session, account_id=account_id, role=resolved_role)
+    sorted_paths = tuple(
+        sorted(
+            ((root.name, Path(root.path)) for root in roots),
+            key=lambda item: len(item[1].parts),
+            reverse=True,
+        )
+    )
+    return MemberJobAclSnapshot(
+        account_id=account_id,
+        role=resolved_role,
+        enforced=True,
+        readable_roots=readable,
+        sorted_root_paths=sorted_paths,
+    )
+
+
+def _match_snapshot_root_by_path(
+    raw_path: str, root_paths: tuple[tuple[str, Path], ...]
+) -> str | None:
+    """在内存中按由深到浅词法前缀匹配路径所属已登记存储根名称。"""
+    if not raw_path.startswith("/") or "\x00" in raw_path:
+        return None
+    target = Path(raw_path)
+    for name, root_path in root_paths:
+        if target.is_relative_to(root_path):
+            return name
+    return None
+
+
+@dataclass
 class _AccessAccumulator:
     """递归遍历作业引用树时累积收集的读写存储根、路径与数据集集合。"""
 
@@ -174,6 +259,8 @@ def _collect_direct_fields(
     type_name: str,
     parameters: Mapping[str, object],
     acc: _AccessAccumulator,
+    *,
+    snapshot: MemberJobAclSnapshot | None = None,
 ) -> None:
     """从单层作业参数中提取直接声明的存储根、路径与数据集编号。"""
     in_place_mutation = _is_in_place_tool_mutation(type_name, parameters)
@@ -230,6 +317,7 @@ def _collect_direct_fields(
         parameters,
         read_roots=acc.read_roots,
         write_roots=acc.write_roots,
+        snapshot=snapshot,
     )
 
     # 人工血缘删除记录时，若该记录关联禁访数据集，同样纳入数据集校验集合。
@@ -253,6 +341,7 @@ def _collect_model_job_roots(
     *,
     read_roots: set[str],
     write_roots: set[str],
+    snapshot: MemberJobAclSnapshot | None = None,
 ) -> None:
     """为模型架构目录准备与权重扫描作业解析目标绑定存储根的读写需求。"""
     if type_name not in {"model_arch_ensure_dir", "model_weights_scan"}:
@@ -260,13 +349,19 @@ def _collect_model_job_roots(
     arch_id = _parse_job_ref(parameters.get("arch_id"))
     if arch_id is None:
         return
-    arch = session.get(ModelArchitectureRow, arch_id)
-    if arch is None or not arch.storage_root_name:
+    if snapshot is not None and arch_id in snapshot.arch_roots:
+        root_name = snapshot.arch_roots[arch_id]
+    else:
+        arch = session.get(ModelArchitectureRow, arch_id)
+        root_name = arch.storage_root_name if arch is not None else None
+        if snapshot is not None:
+            snapshot.arch_roots[arch_id] = root_name
+    if not root_name:
         return
     if type_name == "model_arch_ensure_dir" or parameters.get("auto_register") is True:
-        write_roots.add(arch.storage_root_name)
+        write_roots.add(root_name)
     else:
-        read_roots.add(arch.storage_root_name)
+        read_roots.add(root_name)
 
 
 def extract_job_requirements(
@@ -276,6 +371,7 @@ def extract_job_requirements(
     *,
     definition: JobDefinition | None = None,
     paths: StatePaths | None = None,
+    snapshot: MemberJobAclSnapshot | None = None,
 ) -> JobAccessRequirements:
     """递归提取作业（含级联引用的预览/下载/转换作业及保存预览文件）涉及的全部 ACL 目标。"""
     acc = _AccessAccumulator()
@@ -291,7 +387,7 @@ def extract_job_requirements(
     def walk(current_type: str, current_params: Mapping[str, object], depth: int) -> None:
         if depth > _MAX_REFERENCE_DEPTH:
             return
-        _collect_direct_fields(session, current_type, current_params, acc)
+        _collect_direct_fields(session, current_type, current_params, acc, snapshot=snapshot)
         for key in _JOB_REF_KEYS:
             ref_id = _parse_job_ref(current_params.get(key))
             if ref_id is None or ref_id in visited_jobs:
@@ -305,9 +401,17 @@ def extract_job_requirements(
                 _collect_saved_preview(
                     paths, ref_id, dataset_ids=acc.dataset_ids, read_paths=acc.read_paths
                 )
-            ref_job = session.get(JobRow, ref_id)
-            if ref_job is not None:
-                walk(ref_job.type_name, ref_job.parameters, depth + 1)
+            if snapshot is not None and ref_id in snapshot.ref_jobs:
+                cached_ref = snapshot.ref_jobs[ref_id]
+            else:
+                ref_job = session.get(JobRow, ref_id)
+                cached_ref = (
+                    (ref_job.type_name, ref_job.parameters) if ref_job is not None else None
+                )
+                if snapshot is not None:
+                    snapshot.ref_jobs[ref_id] = cached_ref
+            if cached_ref is not None:
+                walk(cached_ref[0], cached_ref[1], depth + 1)
 
     walk(type_name, parameters, 0)
     return JobAccessRequirements(
@@ -347,8 +451,35 @@ def is_job_visible(
     role: str | None = None,
     definition: JobDefinition | None = None,
     paths: StatePaths | None = None,
+    snapshot: MemberJobAclSnapshot | None = None,
 ) -> bool:
     """判断指定作业对当前账号是否可见（读视角：全部关联根/路径可读且关联数据集可见）。"""
+    if snapshot is not None:
+        if not snapshot.enforced:
+            return True
+        if type_name in _ADMIN_ONLY_SYNC_TYPES:
+            return False
+        req = extract_job_requirements(
+            session,
+            type_name,
+            parameters,
+            definition=definition,
+            paths=paths,
+            snapshot=snapshot,
+        )
+        all_roots = req.read_roots | req.write_roots
+        if all_roots and (snapshot.role_missing or not (all_roots <= snapshot.readable_roots)):
+            return False
+        for path in req.read_paths | req.write_paths:
+            matched = _match_snapshot_root_by_path(path, snapshot.sorted_root_paths)
+            if snapshot.role_missing or matched is None or matched not in snapshot.readable_roots:
+                return False
+        if req.dataset_ids:
+            existing_ids, visible_ids = snapshot.dataset_sets(session)
+            if not ((req.dataset_ids & existing_ids) <= visible_ids):
+                return False
+        return True
+
     if not is_acl_enforced_for_member(session, account_id=account_id, role=role):
         return True
     if type_name in _ADMIN_ONLY_SYNC_TYPES:

@@ -1,4 +1,5 @@
 // 作业 Query 契约（08）；缓存按身份清理，所有请求由 useAccountClient 的统一传输发出。
+import { useSyncExternalStore } from "react";
 import {
   useMutation,
   useQuery,
@@ -24,21 +25,44 @@ import {
 import { isJobTerminal } from "./progress";
 import type { BatchCancelResult, Job, JobList, JobLog, JobSearch, WorkerStatus } from "../api/jobs";
 
+function subscribeVisibility(onStoreChange: () => void): () => void {
+  if (typeof document === "undefined") return () => undefined;
+  document.addEventListener("visibilitychange", onStoreChange);
+  return () => {
+    document.removeEventListener("visibilitychange", onStoreChange);
+  };
+}
+
+function getDocumentVisible(): boolean {
+  return typeof document === "undefined" || !document.hidden;
+}
+
+/** 订阅标签页可见性，document.hidden 期间暂停轮询定时器并在恢复可见时重新挂载轮询。 */
+function useDocumentVisible(): boolean {
+  return useSyncExternalStore(subscribeVisibility, getDocumentVisible, () => true);
+}
+
 /**
  * 按 URL 筛选轮询一页作业。
  * @param _search - 已校验的 Router search，筛选与游标都参与 Query key。
  * @returns JobList 查询状态；空列表正常，无效 search 由页面禁止调用。
  * @throws Error 缺少账号 Provider；请求故障保存在 error 供 DiagnosticCard 显示。
  * @sideEffects 通过 listJobs 查询，不全量翻页；401 统一取消并清理当前账号缓存。
- * @timeSemantics 每 JOB_POLL_INTERVAL_MS 轮询，staleTime/gcTime=0、retry=false，离页取消。
+ * @timeSemantics 每 JOB_POLL_INTERVAL_MS 轮询（隐藏标签页暂停），staleTime/gcTime=0、retry=false，离页取消。
  */
 export function useJobs(_search: JobSearch): UseQueryResult<JobList> {
   const client = useAccountClient();
+  const visible = useDocumentVisible();
   return useQuery({
     queryKey: ["jobs", "list", _search],
     queryFn: ({ signal }) => listJobs({ client, payload: _search, signal }),
-    refetchInterval: (query) =>
-      query.state.data?.items.some((item) => !isJobTerminal(item)) ? JOB_POLL_INTERVAL_MS : 10_000,
+    refetchInterval: !visible
+      ? false
+      : (query) =>
+          query.state.data?.items.some((item) => !isJobTerminal(item))
+            ? JOB_POLL_INTERVAL_MS
+            : 10_000,
+    refetchIntervalInBackground: false,
     staleTime: JOB_STALE_TIME_MS,
     gcTime: JOB_GC_TIME_MS,
     retry: false,
@@ -51,18 +75,22 @@ export function useJobs(_search: JobSearch): UseQueryResult<JobList> {
  * @returns Job 查询状态；cancelling 仍轮询，终态保留最后记录。
  * @throws Error Provider 缺失；服务器错误由 error 返回。
  * @sideEffects getJob 请求；页面另用 useJobTiming 维护有界十秒样本；导航写入、重新检查和统计大小作业终态使 datasets 缓存失效，刷新详情、列表、树及筛选计数，并刷新作业列表。
- * @timeSemantics 每秒一次，终态 refetchInterval=false，聚焦只在进行中刷新，无自动重试。
+ * @timeSemantics 每 2.5 秒一次（隐藏标签页暂停），终态 refetchInterval=false，聚焦只在进行中刷新，无自动重试。
  */
 export function useJob(_jobId: string): UseQueryResult<Job> {
   const client = useAccountClient();
+  const visible = useDocumentVisible();
   const query = useQuery({
     queryKey: ["jobs", "detail", _jobId],
     queryFn: ({ signal }) => getJob({ client, jobId: _jobId, payload: undefined, signal }),
     retry: false,
     staleTime: JOB_STALE_TIME_MS,
     gcTime: JOB_GC_TIME_MS,
-    refetchInterval: (query) =>
-      query.state.data && isJobTerminal(query.state.data) ? false : JOB_POLL_INTERVAL_MS,
+    refetchInterval: !visible
+      ? false
+      : (query) =>
+          query.state.data && isJobTerminal(query.state.data) ? false : JOB_POLL_INTERVAL_MS,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: (query) => !query.state.data || !isJobTerminal(query.state.data),
   });
   // 第 08、10 张共用同一终态刷新入口；失败或中断也可能已经提交导航变更。
@@ -77,15 +105,17 @@ export function useJob(_jobId: string): UseQueryResult<Job> {
  * @returns JobLog 查询状态，cleared 与 not_started 各有明确页面提示。
  * @throws Error Provider 缺失；文件/API 失败进入 error。
  * @sideEffects 调 getJobLog，进入终态再读一次最终尾部后停止，卸载取消并忽略迟到响应。
- * @timeSemantics 进行中每 2.5 秒轮询，暂停或终态停止；单次 10 秒上限，不重试。
+ * @timeSemantics 进行中每 2.5 秒轮询（隐藏标签页暂停），暂停或终态停止；单次 10 秒上限，不重试。
  */
 export function useJobLog(_job: Job, _paused = false): UseQueryResult<JobLog> {
   const client = useAccountClient();
+  const visible = useDocumentVisible();
   const terminal = isJobTerminal(_job);
   return useQuery({
     queryKey: ["jobs", "log", _job.job_id, terminal ? _job.state : "active"],
     queryFn: ({ signal }) => getJobLog({ client, jobId: _job.job_id, payload: undefined, signal }),
-    refetchInterval: terminal || _paused ? false : JOB_POLL_INTERVAL_MS,
+    refetchInterval: terminal || _paused || !visible ? false : JOB_POLL_INTERVAL_MS,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: !terminal && !_paused,
     retry: false,
     staleTime: JOB_STALE_TIME_MS,
@@ -98,16 +128,18 @@ export function useJobLog(_job: Job, _paused = false): UseQueryResult<JobLog> {
  * @returns WorkerStatus 查询状态，错误单独呈现，不当作在线或离线。
  * @throws Error 缺少账号 Provider；请求错误保留在 error。
  * @sideEffects getWorkerStatus 共享一个 Query，任何登录页面顶部用它；未登录或强制改密时不请求。
- * @timeSemantics 每秒轮询、无重试，身份切换/卸载清缓存和取消；作业终态不停止此查询。
+ * @timeSemantics 每 10 秒轮询（隐藏标签页暂停）、无重试，身份切换/卸载清缓存和取消；作业终态不停止此查询。
  */
 export function useWorkerStatus(): UseQueryResult<WorkerStatus> {
   const client = useAccountClient();
   const account = useCurrentAccount();
+  const visible = useDocumentVisible();
   return useQuery({
     queryKey: ["worker", "status"],
     queryFn: ({ signal }) => getWorkerStatus({ client, payload: undefined, signal }),
     enabled: !!account.data,
-    refetchInterval: 10_000,
+    refetchInterval: visible ? 10_000 : false,
+    refetchIntervalInBackground: false,
     retry: false,
     staleTime: JOB_STALE_TIME_MS,
     gcTime: JOB_GC_TIME_MS,

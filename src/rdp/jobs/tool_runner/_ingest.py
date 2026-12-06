@@ -14,6 +14,7 @@ from typing import cast
 from rdp.infra.actors import ActorRef
 from rdp.infra.config import StorageRootConfig
 from rdp.infra.diagnostics import ConflictError, InputError
+from rdp.infra.fs_readonly import read_bytes_limited
 from rdp.jobs._download_receipt import (
     DownloadReceipt,
     build_download_lineage,
@@ -211,6 +212,11 @@ def _source_path(state: ToolRunState, relative_name: str) -> Path:
     return out_dir if relative_name == "." else out_dir / relative_name
 
 
+def _reject_json_constant(token: str) -> object:
+    """拒绝可选 meta/info.json 中的 NaN / Infinity 非标浮点常量。"""
+    raise ValueError(f"非法 JSON 常量：{token}")
+
+
 def _read_optional_meta_info(directory: Path) -> JsonObject:
     """尽最大努力读取 meta/info.json 提取版本与摘要字段；缺失、软链或格式不符不阻断入库。"""
     meta_dir = directory / "meta"
@@ -221,12 +227,13 @@ def _read_optional_meta_info(directory: Path) -> JsonObject:
     try:
         if info_path.is_symlink() or not info_path.is_file():
             return {}
-        raw = info_path.read_bytes()
-        if len(raw) > _MAX_INFO_BYTES:
-            return {}
-        loaded = cast(object, json.loads(raw))
+        raw = read_bytes_limited(info_path, max_bytes=_MAX_INFO_BYTES)
+        loaded = cast(
+            object,
+            json.loads(raw.decode("utf-8-sig"), parse_constant=_reject_json_constant),
+        )
         return cast(JsonObject, loaded) if isinstance(loaded, dict) else {}
-    except (OSError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError):
         return {}
 
 

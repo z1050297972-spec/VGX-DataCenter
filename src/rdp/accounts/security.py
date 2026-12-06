@@ -16,7 +16,11 @@ import base64
 import hashlib
 import re
 import secrets
+import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from threading import BoundedSemaphore
 
 from argon2 import PasswordHasher, Type, extract_parameters
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
@@ -33,7 +37,27 @@ from rdp.accounts.policy import (
     SESSION_TOKEN_BYTES,
     SESSION_TOKEN_PATTERN,
 )
-from rdp.infra.diagnostics import DefectError, InputError
+from rdp.infra.diagnostics import DefectError, ExternalError, InputError
+
+# 限制单进程同时执行的 Argon2id 内存工作区上限为 4 路，防止突发 40 并发登录风暴耗尽主机物理内存。
+ARGON2_CONCURRENCY_LIMIT = 4
+# 单调时钟入场等待上限（秒），超时立即抛 502 ExternalError，绝不无限堆积线程。
+ARGON2_ACQUIRE_TIMEOUT_S = 1.5
+_ARGON2_SLOTS = BoundedSemaphore(ARGON2_CONCURRENCY_LIMIT)
+
+
+@contextmanager
+def _argon2_slot() -> Generator[None, None, None]:
+    """按单调时钟预算申请共享 Argon2 并发名额，超时抛 502 ExternalError，退出必释放。"""
+    deadline = time.monotonic() + ARGON2_ACQUIRE_TIMEOUT_S
+    remaining = max(0.0, deadline - time.monotonic())
+    if not _ARGON2_SLOTS.acquire(timeout=remaining):
+        failure = problem(ExternalError, "哈希资源繁忙，请稍后重试", field="password")
+        raise failure
+    try:
+        yield
+    finally:
+        _ARGON2_SLOTS.release()
 
 
 @dataclass(frozen=True)
@@ -103,19 +127,21 @@ class PasswordCodec:
 
         Raises:
             AccountInputError: 类型错误、码点数不在范围或含代理码点。
+            ExternalError: 进程内 Argon2 并发名额排队超过 ARGON2_ACQUIRE_TIMEOUT_S 秒（502）。
             DefectError: Argon2 或熵源失败。
 
         Side Effects:
             仅熵源读取和内存哈希；不存储原文或写日志。
 
         Time Semantics:
-            直接同步哈希，不再受 2 并发信号量 1 秒排队限制。
+            最多等待 ARGON2_ACQUIRE_TIMEOUT_S 秒申请 4 路共享信号量名额，运算结束后在 finally 释放。
         """
         raw = password_text(password)
-        try:
-            return self.hasher.hash(raw)
-        except Exception:
-            raise DefectError() from None
+        with _argon2_slot():
+            try:
+                return self.hasher.hash(raw)
+            except Exception:
+                raise DefectError() from None
 
     def verify(self, encoded: str | None, password: SecretStr) -> PasswordCheck:
         """验证密码，并在成功且参数过时时产生替代哈希。
@@ -131,29 +157,33 @@ class PasswordCodec:
         Raises:
             AccountInputError: password 不满足 hash 的输入约束。
             InputError: 已存编码损坏或不是 Argon2id。
+            ExternalError: 进程内 Argon2 并发名额排队超过 ARGON2_ACQUIRE_TIMEOUT_S 秒（502）。
             DefectError: Argon2 运行失败。
 
         Side Effects:
             只做内存核验/可选重哈希；不存数据库、不计失败次数。
 
         Time Semantics:
-            直接同步核验，不再排队等待全局信号量。
+            verify 与可选重哈希共享单次信号量名额（最多排队 ARGON2_ACQUIRE_TIMEOUT_S 秒），不递归申请名额。
         """
         raw = password_text(password)
         if encoded is None:
             return PasswordCheck(matched=False, replacement_hash=None)
         _check_encoded(encoded)
-        try:
-            self.hasher.verify(encoded, raw)
-            replacement = self.hasher.hash(raw) if self.hasher.check_needs_rehash(encoded) else None
-            return PasswordCheck(matched=True, replacement_hash=replacement)
-        except VerifyMismatchError:
-            return PasswordCheck(matched=False, replacement_hash=None)
-        except (InvalidHashError, VerificationError):
-            failure = problem(InputError, "已存密码编码不合法", field="password_hash")
-            raise failure from None
-        except Exception:
-            raise DefectError() from None
+        with _argon2_slot():
+            try:
+                self.hasher.verify(encoded, raw)
+                replacement = (
+                    self.hasher.hash(raw) if self.hasher.check_needs_rehash(encoded) else None
+                )
+                return PasswordCheck(matched=True, replacement_hash=replacement)
+            except VerifyMismatchError:
+                return PasswordCheck(matched=False, replacement_hash=None)
+            except (InvalidHashError, VerificationError):
+                failure = problem(InputError, "已存密码编码不合法", field="password_hash")
+                raise failure from None
+            except Exception:
+                raise DefectError() from None
 
 
 def new_session_token() -> SecretStr:

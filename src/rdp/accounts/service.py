@@ -9,12 +9,16 @@
 """
 
 import sqlite3
+import threading
+import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
+from typing import Any, cast
 
 from pydantic import SecretStr
-from sqlalchemy import Engine, select
+from sqlalchemy import CursorResult, Engine, delete, select
 from sqlalchemy.orm import Session
 
 from rdp.accounts import _audit as audit_log
@@ -74,6 +78,10 @@ from rdp.infra.db.connection import session_scope, session_scope_with_lock_timeo
 from rdp.infra.diagnostics import ConflictError, DefectError, InputError
 from rdp.infra.timeutil import ensure_utc
 
+# 同令牌多页签并发请求 60 秒活动刷新内存去重映射上限与过期会话分批清理块大小。
+_SESSION_TOUCH_CACHE_LIMIT = 512
+_SESSION_PURGE_BATCH_SIZE = 5000
+
 
 class AccountService:
     """绑定引擎和密码编码器的领域服务，不缓存账号权限或持有长事务。
@@ -109,6 +117,10 @@ class AccountService:
             raise DefectError()
         self.engine = engine
         self.passwords = passwords
+        self._touch_lock = threading.Lock()
+        self._last_touch_monotonic: OrderedDict[str, float] = OrderedDict()
+        self._last_touch_utc: dict[str, datetime] = {}
+        self._touching_threads: dict[str, int] = {}
 
     @protect
     def list_operations(
@@ -401,7 +413,47 @@ class AccountService:
         elapsed = moment - previous.last_seen_at
         if elapsed < SESSION_TOUCH_INTERVAL:
             return previous
-        return _refresh_identity(self.engine, digest, moment, previous, audit=audit)
+        if elapsed >= SESSION_IDLE_TIMEOUT:
+            return _refresh_identity(self.engine, digest, moment, previous, audit=audit)
+
+        me = threading.get_ident()
+        acquired_inflight = False
+        mono_now = time.monotonic()
+        with self._touch_lock:
+            last_mono = self._last_touch_monotonic.get(digest)
+            last_utc = self._last_touch_utc.get(digest)
+            if (
+                last_mono is not None
+                and last_utc is not None
+                and last_utc > previous.last_seen_at
+                and 0.0 <= mono_now - last_mono < SESSION_TOUCH_INTERVAL.total_seconds()
+                and timedelta(0) <= moment - last_utc < SESSION_TOUCH_INTERVAL
+            ):
+                self._last_touch_monotonic.move_to_end(digest)
+                return replace(previous, last_seen_at=last_utc, activity_refreshed=False)
+            owner = self._touching_threads.get(digest)
+            if owner is not None and owner != me:
+                # 同一会话令牌已有另一并发页签线程正在提交 60s 刷新，直接跳过避免排他写锁风暴。
+                return previous
+            if owner is None:
+                self._touching_threads[digest] = me
+                acquired_inflight = True
+        try:
+            refreshed = _refresh_identity(self.engine, digest, moment, previous, audit=audit)
+        finally:
+            if acquired_inflight:
+                with self._touch_lock:
+                    if self._touching_threads.get(digest) == me:
+                        self._touching_threads.pop(digest, None)
+        if refreshed.activity_refreshed:
+            with self._touch_lock:
+                self._last_touch_monotonic[digest] = time.monotonic()
+                self._last_touch_monotonic.move_to_end(digest)
+                self._last_touch_utc[digest] = refreshed.last_seen_at
+                while len(self._last_touch_monotonic) > _SESSION_TOUCH_CACHE_LIMIT:
+                    evicted, _ = self._last_touch_monotonic.popitem(last=False)
+                    self._last_touch_utc.pop(evicted, None)
+        return refreshed
 
     @protect
     def logout(
@@ -460,6 +512,9 @@ class AccountService:
                     audit,
                 ),
             )
+        with self._touch_lock:
+            self._last_touch_monotonic.pop(identity.token_digest, None)
+            self._last_touch_utc.pop(identity.token_digest, None)
 
     @protect
     def change_password(
@@ -1129,6 +1184,43 @@ class AccountService:
                 result = records.view(row)
                 audit_log.finish(session, audit_event, row)
         return result
+
+    @protect
+    def purge_expired_sessions(self, *, now: datetime) -> int:
+        """在后台维护时按批次清理已超过空闲有效期的过期会话行（不伪造访问触发的 SESSION_EXPIRED 审计）。"""
+        moment = records.utc(now)
+        try:
+            cutoff = moment - SESSION_IDLE_TIMEOUT
+        except OverflowError:
+            failure = problem(AccountInputError, "时间参数超出可表示范围", field="now")
+            raise failure from None
+        total_deleted = 0
+        while True:
+            with session_scope(self.engine) as session:
+                batch_ids = (
+                    select(SessionRow.token_digest)
+                    .where(SessionRow.last_seen_at <= cutoff)
+                    .order_by(SessionRow.last_seen_at, SessionRow.token_digest)
+                    .limit(_SESSION_PURGE_BATCH_SIZE)
+                )
+                deleted = cast(
+                    CursorResult[Any],
+                    session.execute(
+                        delete(SessionRow).where(SessionRow.token_digest.in_(batch_ids)),
+                        execution_options={"synchronize_session": False},
+                    ),
+                ).rowcount
+            total_deleted += deleted
+            if deleted < _SESSION_PURGE_BATCH_SIZE:
+                break
+        with self._touch_lock:
+            expired_keys = [
+                digest for digest, seen_at in self._last_touch_utc.items() if seen_at <= cutoff
+            ]
+            for digest in expired_keys:
+                self._last_touch_monotonic.pop(digest, None)
+                self._last_touch_utc.pop(digest, None)
+        return total_deleted
 
 
 def _refresh_identity(

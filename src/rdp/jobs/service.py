@@ -34,7 +34,6 @@ from rdp.jobs.schedule_records import insert_submission
 from rdp.jobs.scheduling_models import ScheduleSubmissionRow
 from rdp.jobs.scheduling_types import ScheduledJob, ScheduleSubmission
 from rdp.jobs.types import JobPage, JobQuery, JobRecord, JobState, WorkerHeartbeat
-from rdp.storage_access.acl import is_acl_enforced_for_member
 
 
 @dataclass(frozen=True)
@@ -614,18 +613,18 @@ class JobService:
             if cursor is not None:
                 statement = statement.where(JobRow.job_id < cursor[1])
             account = request.identity.account
-            enforced = is_acl_enforced_for_member(
+            acl_snapshot = _acl.build_member_acl_snapshot(
                 session, account_id=account.account_id, role=account.role.value
             )
             rows: list[JobRow]
-            if not enforced:
+            if not acl_snapshot.enforced:
                 rows = list(
                     session.scalars(
                         statement.order_by(JobRow.job_id.desc()).limit(query.limit + 1)
                     ).all()
                 )
             else:
-                # 成员视图分批扫描并按存储根 ACL 过滤，确保游标翻页不出现空页或泄露隐藏作业。
+                # 成员视图预先计算存储根、权限与可读数据集快照，分批扫描时零逐行重复 SQL。
                 rows = []
                 batch_size = max(query.limit * 2, 50)
                 scan_before: int | None = None
@@ -648,6 +647,7 @@ class JobService:
                             account_id=account.account_id,
                             role=account.role.value,
                             definition=self.registry.lookup(candidate.type_name),
+                            snapshot=acl_snapshot,
                         ):
                             rows.append(candidate)
                             if len(rows) > query.limit:

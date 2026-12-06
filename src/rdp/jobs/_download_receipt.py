@@ -103,8 +103,11 @@ def read_download_receipt(directory: Path) -> DownloadReceipt | None:
     if len(raw) > MAX_RECEIPT_BYTES:
         return None
     try:
-        loaded = cast(object, json.loads(raw))
-    except ValueError:
+        loaded = cast(
+            object,
+            json.loads(raw.decode("utf-8-sig"), parse_constant=_reject_json_constant),
+        )
+    except (UnicodeDecodeError, ValueError):
         return None
     if not isinstance(loaded, dict):
         return None
@@ -119,7 +122,11 @@ def read_download_receipt(directory: Path) -> DownloadReceipt | None:
     filters = cast(JsonObject, raw_filters) if isinstance(raw_filters, dict) else {}
     raw_subdirs = filters.get("subdirs")
     subdirs = (
-        tuple(item for item in cast(list[object], raw_subdirs) if isinstance(item, str) and item)
+        tuple(
+            _sanitize_utf8(item)
+            for item in cast(list[object], raw_subdirs)
+            if isinstance(item, str) and item
+        )
         if isinstance(raw_subdirs, list)
         else ()
     )
@@ -297,9 +304,23 @@ def format_receipt_source_note(receipt: DownloadReceipt, *, now_iso: str) -> str
     )
 
 
+def _reject_json_constant(token: str) -> object:
+    """拒绝回执 JSON 中的 NaN / Infinity 非标浮点常量。"""
+    raise ValueError(f"非法 JSON 常量：{token}")
+
+
+def _sanitize_utf8(value: str) -> str:
+    """转义任何孤立代理码点，防止脏 JSON 字符串污染报告或来源序列化。"""
+    try:
+        value.encode("utf-8")
+        return value
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _str_field(data: JsonObject, key: str) -> str:
     value = data.get(key)
-    return value.strip() if isinstance(value, str) else ""
+    return _sanitize_utf8(value.strip()) if isinstance(value, str) else ""
 
 
 def _int_field(data: JsonObject, key: str) -> int:

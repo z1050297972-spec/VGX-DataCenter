@@ -33,6 +33,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/monitoring", tags=["monitoring"])
 PROC_ROOT = Path("/proc")
 NETWORK_INTERFACES = Path("/sys/class/net")
+# 代理进程名扫描短 TTL 缓存（单位秒），消除多页签并发轮询 /api/monitoring/vpn 时重复遍历 /proc/<pid>/comm。
+VPN_PROCESS_CACHE_TTL_S = 3.0
+_PROCESS_NAMES_LOCK = Lock()
+_PROCESS_NAMES_CACHE: dict[str, tuple[Path, float, tuple[str, ...] | None]] = {}
 
 
 class VpnResponse(BaseModel):
@@ -51,10 +55,10 @@ class VpnResponse(BaseModel):
     proxy_hosts: tuple[str, ...]
 
 
-def _process_names() -> list[str] | None:
-    """读取可见进程名；无法列举进程时结果未知。"""
+def _scan_process_names(proc_root: Path) -> tuple[str, ...] | None:
+    """遍历指定 proc 目录读取可见进程名；无法列举进程或读取异常时返回 None。"""
     try:
-        entries = list(PROC_ROOT.iterdir())
+        entries = list(proc_root.iterdir())
     except OSError:
         return None
     names: list[str] = []
@@ -68,7 +72,23 @@ def _process_names() -> list[str] | None:
             except OSError:
                 # 无法读取进程时不能误报没有代理。
                 return None
-    return names
+    return tuple(names)
+
+
+def _process_names() -> list[str] | None:
+    """在互斥锁保护下读取带 3 秒短 TTL 缓存的可见进程名。"""
+    with _PROCESS_NAMES_LOCK:
+        now = _monotonic()
+        cached = _PROCESS_NAMES_CACHE.get("latest")
+        if (
+            cached is not None
+            and cached[0] == PROC_ROOT
+            and 0.0 <= now - cached[1] < VPN_PROCESS_CACHE_TTL_S
+        ):
+            return list(cached[2]) if cached[2] is not None else None
+        scanned = _scan_process_names(PROC_ROOT)
+        _PROCESS_NAMES_CACHE["latest"] = (PROC_ROOT, now, scanned)
+        return list(scanned) if scanned is not None else None
 
 
 def _worker_environment(pid: int | None) -> dict[str, str] | None:
@@ -356,6 +376,8 @@ class ResourceSampler:
             两次内核采样至少间隔 RESOURCE_SAMPLE_INTERVAL_S；无快照时请求戳间隔至少 3 秒，
             已有快照时续期间隔至少 15 秒；并发请求串行共享结果。
         """
+        should_touch = False
+        previous_request_at: float | None = None
         with self._lock:
             before = self._previous
             if before is None or timestamp - before.timestamp >= RESOURCE_SAMPLE_INTERVAL_S:
@@ -383,22 +405,28 @@ class ResourceSampler:
                     if worker is None
                     else RESOURCE_REQUEST_REFRESH_INTERVAL_S
                 )
-                if (
-                    self._last_request_at is None or timestamp - self._last_request_at >= interval
-                ) and _touch_resource_request(request_path):
+                if self._last_request_at is None or timestamp - self._last_request_at >= interval:
+                    previous_request_at = self._last_request_at
                     self._last_request_at = timestamp
+                    should_touch = True
             current = cast(ProcSample, self._previous)
             total, available, swap_total, swap_free = current.memory_bytes
-            return ResourceResponse(
-                cpu_percent=self._cpu,
-                memory_total_bytes=total,
-                memory_available_bytes=available,
-                swap_total_bytes=swap_total,
-                swap_free_bytes=swap_free,
-                history=list(self._history),
-                download_speed_bytes_per_s=download_speed,
-                worker=worker,
-            )
+            cpu_percent = self._cpu
+            history = list(self._history)
+        if should_touch and request_path is not None and not _touch_resource_request(request_path):
+            with self._lock:
+                if self._last_request_at == timestamp:
+                    self._last_request_at = previous_request_at
+        return ResourceResponse(
+            cpu_percent=cpu_percent,
+            memory_total_bytes=total,
+            memory_available_bytes=available,
+            swap_total_bytes=swap_total,
+            swap_free_bytes=swap_free,
+            history=history,
+            download_speed_bytes_per_s=download_speed,
+            worker=worker,
+        )
 
 
 @router.get("/resources", response_model=ResourceResponse, operation_id="get_monitoring_resources")

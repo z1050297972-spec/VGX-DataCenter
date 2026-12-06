@@ -12,6 +12,7 @@ import gzip
 import hashlib
 import logging
 import os
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -39,6 +40,7 @@ from rdp.jobs.navwrite.models import (
     WriteFileStep,
 )
 from rdp.jobs.navwrite.policy import CHANGE_FORMAT_VERSION, CHANGE_INLINE_MAX_BYTES
+from rdp.jobs.navwrite.previews import RawGzipReadError, read_gzip_bounded
 
 logger = logging.getLogger(__name__)
 _RULE = "NAV_CHANGES"
@@ -234,45 +236,41 @@ def archive_journal(
         problem = nav_input_error(_RULE, "计划与写入日志的步骤对不上", objects=_job(journal))
         raise problem
     blobs = paths.nav_changes / f"{journal.job_id}{_BLOBS_SUFFIX}"
-    pending_blobs: dict[str, bytes] = {}
-    steps: list[ChangeStep] = []
-    for index, step in enumerate(journal.steps):
-        planned = plan_steps[index] if plan_steps is not None else None
-        before = _before_image(directory, step, pending_blobs)
-        after = _after_image(planned, pending_blobs) if planned is not None else None
-        steps.append(
-            ChangeStep(
-                index=step.index,
-                op=step.op,
-                path=step.path,
-                to_path=step.to_path,
-                before=before,
-                after=after,
-            )
-        )
-    record = ChangeRecord(
-        job_id=journal.job_id,
-        operation=journal.operation,
-        outcome=request.outcome,
-        actor_id=request.actor_id,
-        actor_name=request.actor_name,
-        preview_job_id=request.preview_job_id,
-        reverts_job_id=journal.reverts_job_id,
-        started_at=request.started_at,
-        finished_at=max(request.started_at, request.finished_at),
-        nav_root=journal.nav_root,
-        dataset_ids=journal.dataset_ids,
-        steps=tuple(steps),
-        mismatches=request.mismatches,
-        report=request.report,
-    )
     target = change_record_path(paths, journal.job_id)
+    written_blobs: set[str] = set()
+    steps: list[ChangeStep] = []
     try:
         paths.nav_changes.mkdir(exist_ok=True)
-        if pending_blobs:
-            blobs.mkdir(exist_ok=True)
-            for digest, content in pending_blobs.items():
-                _write_atomic(blobs / f"{digest}.gz", _compress(content))
+        for index, step in enumerate(journal.steps):
+            planned = plan_steps[index] if plan_steps is not None else None
+            before = _before_image(directory, step, blobs, written_blobs)
+            after = _after_image(planned, blobs, written_blobs) if planned is not None else None
+            steps.append(
+                ChangeStep(
+                    index=step.index,
+                    op=step.op,
+                    path=step.path,
+                    to_path=step.to_path,
+                    before=before,
+                    after=after,
+                )
+            )
+        record = ChangeRecord(
+            job_id=journal.job_id,
+            operation=journal.operation,
+            outcome=request.outcome,
+            actor_id=request.actor_id,
+            actor_name=request.actor_name,
+            preview_job_id=request.preview_job_id,
+            reverts_job_id=journal.reverts_job_id,
+            started_at=request.started_at,
+            finished_at=max(request.started_at, request.finished_at),
+            nav_root=journal.nav_root,
+            dataset_ids=journal.dataset_ids,
+            steps=tuple(steps),
+            mismatches=request.mismatches,
+            report=request.report,
+        )
         _write_atomic(target, _compress(record.model_dump_json().encode("utf-8")))
     except OSError as error:
         problem = nav_external_error(
@@ -304,16 +302,24 @@ def read_change_record(paths: StatePaths, job_id: int) -> ChangeRecord:
     """
     path = change_record_path(paths, job_id)
     try:
-        raw = path.read_bytes()
+        decompressed = read_gzip_bounded(path)
     except FileNotFoundError as error:
         problem = nav_input_error(_RULE, "这个作业没有变更记录", objects=(("job_id", str(job_id)),))
         raise problem from error
-    except OSError as error:
+    except RawGzipReadError as error:
         problem = nav_external_error(_RULE, "读取变更记录失败", objects=(("job_id", str(job_id)),))
+        raise problem from error.cause
+    except (OSError, EOFError, ValueError) as error:
+        problem = nav_input_error(
+            _RULE,
+            "变更记录损坏或版本不认识",
+            expected=f"format_version={CHANGE_FORMAT_VERSION}",
+            objects=(("job_id", str(job_id)),),
+        )
         raise problem from error
     try:
-        return ChangeRecord.model_validate_json(gzip.decompress(raw))
-    except (OSError, EOFError, ValueError, ValidationError) as error:
+        return ChangeRecord.model_validate_json(decompressed)
+    except (ValueError, ValidationError) as error:
         problem = nav_input_error(
             _RULE,
             "变更记录损坏或版本不认识",
@@ -355,7 +361,8 @@ def _write_atomic(target: Path, content: bytes) -> None:
             os.close(descriptor)
         temporary.replace(target)
     except OSError:
-        temporary.unlink(missing_ok=True)
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
         raise
     directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -364,8 +371,8 @@ def _write_atomic(target: Path, content: bytes) -> None:
         os.close(directory)
 
 
-def _file_record(content: bytes, pending: dict[str, bytes]) -> ImageRecord:
-    """文件正文的记录：不超过上限内联全文，更大的只存哈希和大小，正文放旁路 blob。"""
+def _file_record(content: bytes, blobs_dir: Path, written_blobs: set[str]) -> ImageRecord:
+    """文件正文的记录：不超过上限内联全文，更大的只存哈希和大小并立即将旁路 blob 落盘释放内存。"""
     digest = hashlib.sha256(content).hexdigest()
     base = {"exists": True, "sha256": digest, "size_bytes": len(content)}
     if len(content) <= CHANGE_INLINE_MAX_BYTES:
@@ -373,14 +380,19 @@ def _file_record(content: bytes, pending: dict[str, bytes]) -> ImageRecord:
             return ImageRecord.model_validate({**base, "content": content.decode("utf-8")})
         except UnicodeDecodeError:
             pass
-    pending[digest] = content
+    if digest not in written_blobs:
+        blobs_dir.mkdir(exist_ok=True)
+        _write_atomic(blobs_dir / f"{digest}.gz", _compress(content))
+        written_blobs.add(digest)
     return ImageRecord.model_validate({**base, "blob": f"{digest}.gz"})
 
 
-def _before_image(directory: Path, step: JournalStep, pending: dict[str, bytes]) -> ImageRecord:
+def _before_image(
+    directory: Path, step: JournalStep, blobs_dir: Path, written_blobs: set[str]
+) -> ImageRecord:
     """一步的前像记录。"""
     if step.before_blob is not None:
-        return _file_record(read_before_image(directory, step), pending)
+        return _file_record(read_before_image(directory, step), blobs_dir, written_blobs)
     if step.op == "set_link" or (step.op == "remove_path" and step.entry_kind == "symlink"):
         return ImageRecord(exists=step.before_target is not None, link_target=step.before_target)
     if step.op in ("move_path", "remove_path"):
@@ -388,11 +400,11 @@ def _before_image(directory: Path, step: JournalStep, pending: dict[str, bytes])
     return ImageRecord(exists=False)
 
 
-def _after_image(planned: Step, pending: dict[str, bytes]) -> ImageRecord:
+def _after_image(planned: Step, blobs_dir: Path, written_blobs: set[str]) -> ImageRecord:
     """一步的后像记录，只在提交成功时由计划得到。"""
     match planned:
         case WriteFileStep():
-            return _file_record(planned.after_content.encode("utf-8"), pending)
+            return _file_record(planned.after_content.encode("utf-8"), blobs_dir, written_blobs)
         case SetLinkStep():
             return ImageRecord(exists=True, link_target=planned.after_target)
         case MakeDirStep() | MovePathStep():

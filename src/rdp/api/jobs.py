@@ -177,19 +177,34 @@ def get_job_context(request: Request, account: AuthenticatedContext) -> JobApiCo
 JobContext = Annotated[JobApiContext, Depends(get_job_context)]
 
 
-def _response(context: JobApiContext, record: JobRecord) -> JobResponse:
+def _member_denied_paths(context: JobApiContext) -> tuple[Path, ...]:
+    """为普通成员一次性查询禁访存储根路径集合；管理员直接返回空元组。"""
+    who = identity(context.account).account
+    if who.role is not Role.MEMBER:
+        return ()
+    from rdp.infra.db.connection import session_scope
+    from rdp.storage_access.acl import denied_root_paths
+
+    with session_scope(context.service.engine, read_only=True) as session:
+        return denied_root_paths(session, account_id=who.account_id, role=who.role.value)
+
+
+def _response(
+    context: JobApiContext,
+    record: JobRecord,
+    *,
+    denied_paths: tuple[Path, ...] | None = None,
+) -> JobResponse:
     """所有作业响应都依据当前身份过滤诊断并脱敏禁访存储根路径，包括取消和重新提交的返回值。"""
     who = identity(context.account).account
     resp = _raw_response(record, role=who.role)
     if who.role is not Role.MEMBER:
         return resp
-    from rdp.infra.db.connection import session_scope
-    from rdp.storage_access.acl import denied_root_paths, redact_denied_json_value
-
-    with session_scope(context.service.engine, read_only=True) as session:
-        denied = denied_root_paths(session, account_id=who.account_id, role=who.role.value)
+    denied = _member_denied_paths(context) if denied_paths is None else denied_paths
     if not denied:
         return resp
+    from rdp.storage_access.acl import redact_denied_json_value
+
     cleaned = redact_denied_json_value(resp.model_dump(mode="json"), denied)
     return JobResponse.model_validate(cleaned)
 
@@ -199,16 +214,14 @@ def _redact_member_log_lines(
     lines: tuple[str, ...],
     *,
     redact_host_paths: bool,
+    denied_paths: tuple[Path, ...] | None = None,
 ) -> tuple[str, ...]:
     """为普通成员脱敏日志中的禁访存储根路径，并在查看他人/管理员作业时隐藏宿主机内部目录前缀。"""
     if not lines:
         return lines
-    from rdp.infra.db.connection import session_scope
-    from rdp.storage_access.acl import denied_root_paths, redact_denied_text
+    from rdp.storage_access.acl import redact_denied_text
 
-    who = identity(context.account).account
-    with session_scope(context.service.engine, read_only=True) as session:
-        denied = denied_root_paths(session, account_id=who.account_id, role=who.role.value)
+    denied = _member_denied_paths(context) if denied_paths is None else denied_paths
     state_prefix = str(context.paths.root).rstrip("/")
     out: list[str] = []
     for line in lines:
@@ -221,13 +234,19 @@ def _redact_member_log_lines(
     return tuple(out)
 
 
-def _redact_log_tail_for_member(context: JobApiContext, tail: LogTail) -> LogTail:
-    """对普通成员日志尾部同时应用既有日志规则与禁访存储根路径脱敏。"""
-    base = member_log_tail(tail)
-    if base.status != "available" or not base.lines:
-        return base
-    cleaned = _redact_member_log_lines(context, base.lines, redact_host_paths=False)
-    return LogTail(base.status, cleaned, base.truncated)
+def _redact_log_tail_for_member(
+    context: JobApiContext,
+    tail: LogTail,
+    *,
+    denied_paths: tuple[Path, ...] | None = None,
+) -> LogTail:
+    """对已过通用成员日志规则处理的尾部按当前请求成员身份执行禁访根路径脱敏。"""
+    if tail.status != "available" or not tail.lines:
+        return tail
+    cleaned = _redact_member_log_lines(
+        context, tail.lines, redact_host_paths=False, denied_paths=denied_paths
+    )
+    return LogTail(tail.status, cleaned, tail.truncated)
 
 
 async def _submission_context(request: Request, context: JobContext) -> JobApiContext:
@@ -284,8 +303,9 @@ def list_jobs(context: JobContext, filters: Annotated[JobFilters, Query()]) -> J
             exclude_subjobs=filters.exclude_subjobs,
         ),
     )
+    denied = _member_denied_paths(context) if page.items else ()
     return JobListResponse(
-        items=tuple(_response(context, record) for record in page.items),
+        items=tuple(_response(context, record, denied_paths=denied) for record in page.items),
         next_cursor=page.next_cursor,
     )
 
@@ -417,15 +437,19 @@ def batch_cancel_jobs(context: JobContext, body: BatchCancelRequest) -> BatchCan
     from rdp.jobs.errors import JobNotFoundError
 
     request = _request(context)
-    cancelled: list[JobResponse] = []
+    cancelled_records: list[JobRecord] = []
     skipped: list[BatchCancelSkipped] = []
     for raw_id in dict.fromkeys(body.job_ids):
         try:
-            cancelled.append(_response(context, context.service.cancel(request, int(raw_id))))
+            cancelled_records.append(context.service.cancel(request, int(raw_id)))
         except (ConflictError, JobNotFoundError, AuthorizationError) as error:
             reason = error.diagnostics[0].actual if error.diagnostics else "作业不可取消"
             skipped.append(BatchCancelSkipped(job_id=raw_id, reason=reason))
-    return BatchCancelResponse(cancelled=tuple(cancelled), skipped=tuple(skipped))
+    denied = _member_denied_paths(context) if cancelled_records else ()
+    cancelled = tuple(
+        _response(context, record, denied_paths=denied) for record in cancelled_records
+    )
+    return BatchCancelResponse(cancelled=cancelled, skipped=tuple(skipped))
 
 
 @router.post("/{job_id}/cancel", response_model=JobResponse, operation_id="cancel_job")
@@ -530,6 +554,7 @@ def get_job_log(context: JobContext, job_id: str) -> JobLogResponse:
         return JobLogResponse(tail=LogTail("cleared", (), False))
     except OSError:
         metadata = None
+    tail: LogTail | None = None
     if metadata is not None:
         cache_key = (
             str(context.paths.root),
@@ -542,16 +567,19 @@ def get_job_log(context: JobContext, job_id: str) -> JobLogResponse:
             cached = _LOG_TAIL_CACHE.get(cache_key)
             if cached is not None:
                 _LOG_TAIL_CACHE.move_to_end(cache_key)
-                return JobLogResponse(tail=cached)
-    tail = read_log_tail(context.paths, relative_path)
+                tail = cached
+    if tail is None:
+        raw_tail = read_log_tail(context.paths, relative_path)
+        # 缓存仅保存与具体成员账号无关的角色通用日志尾部，绝不缓存按账号脱敏后的结果，防止跨账号泄露可读根路径。
+        tail = member_log_tail(raw_tail) if is_member else raw_tail
+        if cache_key is not None and tail.status == "available":
+            with _LOG_TAIL_LOCK:
+                _LOG_TAIL_CACHE[cache_key] = tail
+                _LOG_TAIL_CACHE.move_to_end(cache_key)
+                while len(_LOG_TAIL_CACHE) > _LOG_TAIL_CACHE_LIMIT:
+                    _LOG_TAIL_CACHE.popitem(last=False)
     if is_member:
         tail = _redact_log_tail_for_member(context, tail)
-    if cache_key is not None and tail.status == "available":
-        with _LOG_TAIL_LOCK:
-            _LOG_TAIL_CACHE[cache_key] = tail
-            _LOG_TAIL_CACHE.move_to_end(cache_key)
-            while len(_LOG_TAIL_CACHE) > _LOG_TAIL_CACHE_LIMIT:
-                _LOG_TAIL_CACHE.popitem(last=False)
     return JobLogResponse(tail=tail)
 
 

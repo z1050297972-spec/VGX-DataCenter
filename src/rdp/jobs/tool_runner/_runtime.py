@@ -24,6 +24,7 @@ from rdp.infra.diagnostics import (
     InputError,
 )
 from rdp.infra.state import StatePaths
+from rdp.jobs._process_io import run_bounded_command
 from rdp.jobs.datasets._readonly import refresh_directory_cache
 from rdp.jobs.datasets.reading import discover_entries, read_entry
 from rdp.jobs.datasets.rescan import RescanDependencies
@@ -550,16 +551,15 @@ def _probe_git_commit(tool_dir: Path) -> str | None:
     if not (tool_dir / ".git").exists():
         return None
     try:
-        result = subprocess.run(  # noqa: S603  # 理由：固定只读 git rev-parse 命令，无 shell。
-            ["/usr/bin/git", "-C", str(tool_dir), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=_GIT_PROBE_TIMEOUT_S,
-            check=False,
+        result = run_bounded_command(
+            ("/usr/bin/git", "-C", str(tool_dir), "rev-parse", "HEAD"),
+            timeout_s=_GIT_PROBE_TIMEOUT_S,
+            max_stdout_bytes=4096,
+            max_stderr_bytes=4096,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.SubprocessError):
         return None
-    commit = result.stdout.strip()
+    commit = result.stdout.decode("utf-8", errors="replace").strip()
     return commit if result.returncode == 0 and commit else None
 
 

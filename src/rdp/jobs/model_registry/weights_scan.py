@@ -12,7 +12,8 @@ import os
 import stat
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from contextlib import suppress
 from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -44,8 +45,9 @@ from rdp.infra.diagnostics import (
     DiagnosticCategory,
     DiagnosticLevel,
     DiagnosticObject,
+    ExternalError,
 )
-from rdp.infra.fs_readonly import scan_directory
+from rdp.infra.fs_readonly import read_bytes_limited, scan_directory
 from rdp.infra.state import StatePaths
 from rdp.infra.storage import (
     OFFLINE_REASON_LABELS,
@@ -81,6 +83,28 @@ _EXTRA_TEMP_SUFFIXES = (".tmp", ".part", ".aria2", ".incomplete", ".partial")
 _CHECKPOINT_STRIDE = 16
 # 限制单个一级权重目录内部递归深度上限，防止异常深层目录树消耗无界描述符。
 MAX_DIRECTORY_DEPTH = 64
+# 状态目录下权重扫描快照保留策略：至少保留最新 20 份，清理超过 7 天的历史快照；单份读取上限 32 MiB。
+_SNAPSHOT_KEEP_NEWEST = 20
+_SNAPSHOT_RETENTION_S = 7 * 86_400
+_MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
+
+
+def _is_valid_utf8(value: str) -> bool:
+    """检查路径分量是否为合法 UTF-8（不含 surrogateescape 孤立代理码点）。"""
+    try:
+        value.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _sanitize_utf8(value: str) -> str:
+    """将含孤立代理码点的字符串可逆转义为合法 UTF-8 展示文本，防止 JSON 序列化或入库崩溃。"""
+    try:
+        value.encode("utf-8")
+        return value
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 class ScanModelWeightsParameters(BaseModel):
@@ -209,7 +233,7 @@ class ScanModelWeightsExecutor:
                 reason_text=OFFLINE_REASON_LABELS[OfflineReason.TIMEOUT],
             )
             return
-        dir_exists, top_dirs, bare_file_count = listing
+        dir_exists, top_dirs, bare_file_count, invalid_utf8_dirs = listing
         if not dir_exists:
             self._handle_missing_dir(
                 context=context,
@@ -281,6 +305,7 @@ class ScanModelWeightsExecutor:
             arch_id=params.arch_id,
             total_dirs=len(top_dirs),
             snapshot=snapshot,
+            invalid_utf8_dirs=invalid_utf8_dirs,
         )
 
     def _handle_offline(
@@ -583,7 +608,7 @@ def _probe_and_list_weights_dir(
     weights_rel: str,
     *,
     pulse: Callable[[], None],
-) -> tuple[bool, list[Path], int]:
+) -> tuple[bool, list[Path], int, tuple[str, ...]]:
     """在停滞监控线程内安全解析权重根目录并枚举第 1 层子目录（不再做全目录无条件 stat 刷新）。"""
     pulse()
     weights_dir = safe_resolve_subdir(
@@ -591,9 +616,12 @@ def _probe_and_list_weights_dir(
     )
     pulse()
     if not os.path.lexists(weights_dir) or not weights_dir.is_dir():
-        return False, [], 0
-    top_dirs, bare_file_count = _list_first_level_dirs(weights_dir, pulse=pulse)
-    return True, top_dirs, bare_file_count
+        return False, [], 0, ()
+    invalid_utf8: list[str] = []
+    top_dirs, bare_file_count = _list_first_level_dirs(
+        weights_dir, pulse=pulse, invalid_utf8_names=invalid_utf8
+    )
+    return True, top_dirs, bare_file_count, tuple(invalid_utf8)
 
 
 def _scan_first_level_dirs(
@@ -695,8 +723,8 @@ def _build_scan_snapshot(
         else:
             unregistered.append(
                 WeightsScanCandidate(
-                    storage_rel_path=obs.rel_name,
-                    full_disk_path=str(obs.full_path),
+                    storage_rel_path=_sanitize_utf8(obs.rel_name),
+                    full_disk_path=_sanitize_utf8(str(obs.full_path)),
                     size_bytes=obs.size_bytes,
                     file_count=obs.file_count,
                     disk_status=obs.disk_status,
@@ -851,9 +879,35 @@ def _report_scan_completion(
     arch_id: int,
     total_dirs: int,
     snapshot: WeightsScanSnapshot,
+    invalid_utf8_dirs: Sequence[str] = (),
 ) -> None:
-    """写入裸文件告警并上报权重扫描最终进度。"""
-    warnings = snapshot.transferring_count + (1 if snapshot.bare_file_count > 0 else 0)
+    """写入裸文件与非法 UTF-8 目录告警，并上报权重扫描最终进度。"""
+    warnings = (
+        snapshot.transferring_count
+        + (1 if snapshot.bare_file_count > 0 else 0)
+        + (1 if invalid_utf8_dirs else 0)
+    )
+    if invalid_utf8_dirs:
+        context.reporter.diagnostic(
+            Diagnostic(
+                level=DiagnosticLevel.WARNING,
+                category=DiagnosticCategory.INPUT,
+                stage="扫描模型权重",
+                source="平台",
+                objects=(
+                    DiagnosticObject(key="arch_id", value=str(arch_id)),
+                    DiagnosticObject(key="sample_dir", value=invalid_utf8_dirs[0]),
+                ),
+                rule="model_weights.invalid_utf8_ignored",
+                actual=(
+                    f"权重根目录下存在 {len(invalid_utf8_dirs)} 个非 UTF-8 编码的一级子目录"
+                    f"（示例：{invalid_utf8_dirs[0]}），已跳过登记"
+                ),
+                expected="权重一级子目录名应为合法 UTF-8 文本",
+                consequence="非 UTF-8 目录不会进入候选预览或自动入账，避免污染数据库与 JSON 快照",
+                next_step="将该目录重命名为合法 UTF-8 名称后重新触发扫描",
+            )
+        )
     if snapshot.bare_file_count > 0:
         context.reporter.diagnostic(
             Diagnostic(
@@ -891,8 +945,9 @@ def _list_first_level_dirs(
     weights_dir: Path,
     *,
     pulse: Callable[[], None] = lambda: None,
+    invalid_utf8_names: list[str] | None = None,
 ) -> tuple[list[Path], int]:
-    """严格只列举第 1 层直接真实子目录（不跟随软链、跳过隐藏与系统目录），同时统计裸文件数。"""
+    """严格只列举第 1 层直接真实子目录（不跟随软链、跳过隐藏/系统与非 UTF-8 目录），同时统计裸文件数。"""
     dirs: list[Path] = []
     bare_files = 0
     visited = 0
@@ -908,6 +963,10 @@ def _list_first_level_dirs(
                 continue
             try:
                 if entry.is_dir(follow_symlinks=False):
+                    if not _is_valid_utf8(name):
+                        if invalid_utf8_names is not None:
+                            invalid_utf8_names.append(_sanitize_utf8(name))
+                        continue
                     dirs.append(weights_dir / name)
                 elif entry.is_file(follow_symlinks=False):
                     bare_files += 1
@@ -962,7 +1021,7 @@ def measure_weight_dir(
                     if visited % _CHECKPOINT_STRIDE == 0:
                         checkpoint()
                     if temp_marker is None and _is_transfer_temp_name(entry.name):
-                        temp_marker = entry.name
+                        temp_marker = _sanitize_utf8(entry.name)
                     if entry.is_symlink():
                         continue
                     try:
@@ -994,7 +1053,7 @@ def measure_weight_dir(
         datetime.fromtimestamp(latest_mtime_s, tz=UTC) if latest_mtime_s is not None else None
     )
     return DirObservation(
-        rel_name=subdir.name,
+        rel_name=_sanitize_utf8(subdir.name),
         full_path=subdir,
         size_bytes=total_size,
         file_count=file_count,
@@ -1024,30 +1083,71 @@ def weights_scan_snapshot_path(paths: StatePaths, job_id: int) -> Path:
     return paths.nav_previews / f"model-weights-scan-{job_id}.json"
 
 
+def _prune_old_weights_scan_snapshots(directory: Path) -> None:
+    """保留至少最新 20 份权重扫描快照，清理超过 7 天的旧快照文件以防状态目录膨胀。"""
+    now_s = time.time()
+    candidates: list[tuple[float, Path]] = []
+    with suppress(OSError):
+        for item in directory.glob("model-weights-scan-*.json"):
+            with suppress(OSError):
+                st = item.lstat()
+                if stat.S_ISREG(st.st_mode):
+                    candidates.append((st.st_mtime, item))
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    for index, (mtime_s, path) in enumerate(candidates):
+        if index < _SNAPSHOT_KEEP_NEWEST:
+            continue
+        if (now_s - mtime_s) > _SNAPSHOT_RETENTION_S:
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+
+
 def write_weights_scan_snapshot(paths: StatePaths, snapshot: WeightsScanSnapshot) -> Path:
-    """原子写出权重扫描快照 JSON，供 Web 侧无磁盘访问读取最近一次扫描候选。"""
+    """原子写出权重扫描快照 JSON 并顺带修剪过期旧快照，I/O 失败统一转为 ExternalError。"""
     target = weights_scan_snapshot_path(paths, snapshot.job_id)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=target.parent, delete=False
-    ) as stream:
-        temporary = Path(stream.name)
-        try:
-            stream.write(snapshot.model_dump_json())
+    temporary: Path | None = None
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = snapshot.model_dump_json()
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, prefix=".tmp-", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-            temporary.replace(target)
-        finally:
-            temporary.unlink(missing_ok=True)
+        temporary.replace(target)
+    except OSError as error:
+        raise ExternalError(
+            (
+                Diagnostic(
+                    level=DiagnosticLevel.ERROR,
+                    category=DiagnosticCategory.EXTERNAL,
+                    stage="扫描模型权重",
+                    source="平台",
+                    objects=(DiagnosticObject(key="path", value=str(target)),),
+                    rule="model_weights.snapshot_write",
+                    actual=f"写出权重扫描快照失败：{error}",
+                    expected="状态目录可写且磁盘空间充足",
+                    consequence="本次权重扫描快照未能持久化",
+                    next_step="检查状态目录剩余空间与权限后重试",
+                ),
+            )
+        ) from error
+    finally:
+        if temporary is not None:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
+    _prune_old_weights_scan_snapshots(target.parent)
     return target
 
 
 def read_weights_scan_snapshot(paths: StatePaths, job_id: int) -> WeightsScanSnapshot | None:
-    """读取指定权重扫描作业已发布的结构化快照；尚未完成或文件缺失返回 None。"""
+    """有界读取指定权重扫描作业已发布的结构化快照（上限 32 MiB）；缺失、超限或损坏返回 None。"""
     target = weights_scan_snapshot_path(paths, job_id)
     try:
-        raw = target.read_bytes()
-    except FileNotFoundError:
+        raw = read_bytes_limited(target, max_bytes=_MAX_SNAPSHOT_BYTES, retry_delays=())
+    except (FileNotFoundError, ValueError, OSError):
         return None
     try:
         return WeightsScanSnapshot.model_validate_json(raw)

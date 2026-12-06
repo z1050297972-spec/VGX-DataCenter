@@ -32,9 +32,14 @@ from rdp.infra.fs_readonly import (
     refresh_directory_cache,
     scan_directory,
 )
+from rdp.jobs._process_io import run_bounded_command
 
 # 逐批读取 Arrow 行数上限，避免百万帧高维向量整表物化撑爆内存（规范 2.7）。
-_PARQUET_BATCH_ROWS = 1024
+_PARQUET_BATCH_ROWS = 2048
+# 统计文件读取硬上限基线（32 MiB），兼容多相机图像统计同时防止异常大文件耗尽内存。
+_MIN_STATS_BUDGET_BYTES = 32 * 1024 * 1024
+# SQLite INTEGER 与常规索引安全边界，拒绝超大整数防溢出。
+_MAX_SAFE_INT = 2**63 - 1
 # L3 每维用于估算中位数 p50 的确定性蓄水池采样上限；快速模式 3 集通常全量落入其中。
 _P50_SAMPLE_CAP = 2048
 # 扫描残留文件与目录探测的条目硬上限，防止海量小文件目录拖垮扫描。
@@ -342,27 +347,102 @@ def _safe_subpath(root: Path, relative: str) -> Path:
     return current
 
 
+def _sanitize_utf8(value: str) -> str:
+    """将含孤立代理码点的字符串转义为合法 UTF-8 文本，防止模型或数据库 JSON 序列化崩溃。"""
+    try:
+        value.encode("utf-8")
+        return value
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _sanitize_json_value(value: object) -> JsonValue:
+    """递归清洗将写入 InspectCheckItem.evidence 的动态 JSON 值，转义孤立代理并兜底异常标量。"""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value if abs(value) <= _MAX_SAFE_INT else str(value)
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if isinstance(value, str):
+        return _sanitize_utf8(value)
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(item) for item in cast(Sequence[object], value)]
+    if isinstance(value, dict):
+        return {
+            _sanitize_utf8(str(k)): _sanitize_json_value(v)
+            for k, v in cast(dict[object, object], value).items()
+        }
+    return _sanitize_utf8(str(value))
+
+
+def _parse_finite_json_float(token: str) -> float:
+    """解析 JSON 浮点字面量并拒绝溢出为 inf/nan 的数值（如 1e400）。"""
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"包含超界非有限浮点数 {token}")
+    return value
+
+
+def _coerce_strict_int(raw: object) -> int:
+    """严格提取有界整数（拒绝 bool、NaN/Inf、小数、容器及超出 int64 范围的巨型整数）。"""
+    if isinstance(raw, bool) or raw is None:
+        raise TypeError("索引或长度字段不能为布尔值或空")
+    if isinstance(raw, int):
+        if abs(raw) > _MAX_SAFE_INT:
+            raise OverflowError("整数超出 int64 安全范围")
+        return raw
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer() or abs(raw) > _MAX_SAFE_INT:
+            raise ValueError("浮点索引或长度不是有限整数")
+        return int(raw)
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped and (
+            stripped.isdecimal() or (stripped.startswith("-") and stripped[1:].isdecimal())
+        ):
+            parsed = int(stripped)
+            if abs(parsed) > _MAX_SAFE_INT:
+                raise OverflowError("整数超出 int64 安全范围")
+            return parsed
+        raise ValueError(f"非法整数文本：{raw!r}")
+    raise TypeError(f"期望整数，实际为 {type(raw).__name__}")
+
+
+def _try_ep_index(episode: dict[str, Any]) -> int | None:
+    """容错提取 episode_index，遇到缺失或脏数据时返回 None 而不抛未捕获异常。"""
+    if "episode_index" not in episode:
+        return None
+    try:
+        return _coerce_strict_int(episode["episode_index"])
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _parse_int_tuple(raw: object) -> tuple[int, ...] | None:
     """将 shape 列表解析为纯整数元组。"""
     if not isinstance(raw, list):
         return None
     values: list[int] = []
     for item in cast(list[object], raw):
-        if type(item) is not int or item <= 0:
+        if type(item) is not int or item <= 0 or item > _MAX_SAFE_INT:
             return None
         values.append(item)
     return tuple(values) if values else None
 
 
 def _parse_optional_int(raw: object) -> int | None:
-    """安全提取严格整数，排除 bool。"""
-    return raw if type(raw) is int else None
+    """安全提取有界严格整数，排除 bool 与超大溢出整数。"""
+    return raw if type(raw) is int and abs(raw) <= _MAX_SAFE_INT else None
 
 
 def _parse_optional_float(raw: object) -> float | None:
-    """安全提取有限浮点/整数值，排除 bool。"""
+    """安全提取有限浮点/整数值，排除 bool 与超大整数转 float 溢出。"""
     if type(raw) in (int, float):
-        value = float(cast(int | float, raw))
+        try:
+            value = float(cast(int | float, raw))
+        except OverflowError:
+            return None
         return value if math.isfinite(value) else None
     return None
 
@@ -373,15 +453,19 @@ def _extract_feature_names(raw_names: object) -> tuple[str, ...]:
         result: list[str] = []
         for item in cast(list[object], raw_names):
             if isinstance(item, str):
-                result.append(item)
+                result.append(_sanitize_utf8(item))
             elif isinstance(item, list):
-                result.extend(sub for sub in cast(list[object], item) if isinstance(sub, str))
+                result.extend(
+                    _sanitize_utf8(sub) for sub in cast(list[object], item) if isinstance(sub, str)
+                )
         return tuple(result)
     if isinstance(raw_names, dict):
         result = []
         for value in cast(dict[str, object], raw_names).values():
             if isinstance(value, list):
-                result.extend(sub for sub in cast(list[object], value) if isinstance(sub, str))
+                result.extend(
+                    _sanitize_utf8(sub) for sub in cast(list[object], value) if isinstance(sub, str)
+                )
         return tuple(result)
     return ()
 
@@ -460,16 +544,16 @@ def _parse_cameras(features: dict[str, object]) -> tuple[CameraInfo, ...]:
         )
         cameras.append(
             CameraInfo(
-                key=key,
+                key=_sanitize_utf8(key),
                 dtype=cast(str, dtype),
                 shape=shape,
                 height=height,
                 width=width,
                 channels=channels,
                 is_depth_map=is_depth,
-                codec=codec_raw if isinstance(codec_raw, str) else None,
+                codec=_sanitize_utf8(codec_raw) if isinstance(codec_raw, str) else None,
                 fps=_parse_optional_float(info_dict.get("video.fps")),
-                pix_fmt=pix_fmt_raw if isinstance(pix_fmt_raw, str) else None,
+                pix_fmt=_sanitize_utf8(pix_fmt_raw) if isinstance(pix_fmt_raw, str) else None,
                 aspect_ratio=aspect,
             )
         )
@@ -518,11 +602,11 @@ def _find_files_by_suffix(
                                 found.sort()
                                 return found, perm_error
                     except PermissionError as error:
-                        perm_error = perm_error or f"遍历 {child} 权限不足：{error}"
+                        perm_error = perm_error or _sanitize_utf8(f"遍历 {child} 权限不足：{error}")
                     except OSError:
                         continue
         except PermissionError as error:
-            perm_error = perm_error or f"读取目录 {current} 权限不足：{error}"
+            perm_error = perm_error or _sanitize_utf8(f"读取目录 {current} 权限不足：{error}")
         except FileNotFoundError:
             continue
         except OSError:
@@ -536,23 +620,30 @@ def _find_files_by_suffix(
 def _load_info_payload(
     directory: Path, max_meta_bytes: int
 ) -> tuple[dict[str, object] | None, str | None, str | None, bool]:
-    """读取并解析 meta/info.json；返回 (payload, permission_error, parse_error, missing)。"""
+    """读取并解析 meta/info.json（兼容 UTF-8 BOM 并拒绝 NaN/Inf）；返回 (payload, permission_error, parse_error, missing)。"""
     try:
         info_path = _safe_subpath(directory, "meta/info.json")
     except ValueError as error:
-        return None, None, str(error), True
+        return None, None, _sanitize_utf8(str(error)), True
     try:
         raw = read_bytes_limited(info_path, max_bytes=max_meta_bytes)
     except PermissionError as error:
-        return None, f"读取 meta/info.json 权限不足：{error}", None, True
+        return None, _sanitize_utf8(f"读取 meta/info.json 权限不足：{error}"), None, True
     except FileNotFoundError:
         return None, None, None, True
     except (OSError, ValueError) as error:
-        return None, None, f"读取 meta/info.json 失败：{error}", False
+        return None, None, _sanitize_utf8(f"读取 meta/info.json 失败：{error}"), False
     try:
-        parsed = cast(object, json.loads(raw))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        return None, None, f"meta/info.json 解析失败：{error}", False
+        parsed = cast(
+            object,
+            json.loads(
+                raw.decode("utf-8-sig"),
+                parse_float=_parse_finite_json_float,
+                parse_constant=_reject_json_constant,
+            ),
+        )
+    except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
+        return None, None, _sanitize_utf8(f"meta/info.json 解析失败：{error}"), False
     if not isinstance(parsed, dict):
         return None, None, "meta/info.json 顶层必须为 JSON 对象", False
     return cast(dict[str, object], parsed), None, None, False
@@ -577,7 +668,7 @@ def _check_shallow_completeness(
             if not target.is_file():
                 missing.append(relative)
         except PermissionError as error:
-            perm_error = perm_error or f"访问 {relative} 权限不足：{error}"
+            perm_error = perm_error or _sanitize_utf8(f"访问 {relative} 权限不足：{error}")
             missing.append(relative)
         except (OSError, ValueError):
             missing.append(relative)
@@ -598,7 +689,7 @@ def _check_shallow_completeness(
             if not files:
                 missing.append(f"{relative}/*.parquet")
         except PermissionError as error:
-            perm_error = perm_error or f"访问 {relative}/ 权限不足：{error}"
+            perm_error = perm_error or _sanitize_utf8(f"访问 {relative}/ 权限不足：{error}")
             missing.append(f"{relative}/")
         except (OSError, ValueError):
             missing.append(f"{relative}/")
@@ -622,7 +713,7 @@ def _check_shallow_completeness(
             if not videos_dir.is_dir():
                 missing.append("videos/")
         except PermissionError as error:
-            perm_error = perm_error or f"访问 videos/ 权限不足：{error}"
+            perm_error = perm_error or _sanitize_utf8(f"访问 videos/ 权限不足：{error}")
             missing.append("videos/")
         except (OSError, ValueError):
             missing.append("videos/")
@@ -643,7 +734,7 @@ def _inspect_shallow_with_payload(
     if payload is None:
         return (
             LeRobotShallowInfo(
-                directory=str(directory),
+                directory=_sanitize_utf8(str(directory)),
                 has_path_whitespace=whitespace,
                 is_complete=False,
                 missing_items=("meta/info.json",) if info_missing else (),
@@ -654,10 +745,10 @@ def _inspect_shallow_with_payload(
         )
 
     raw_version = payload.get("codebase_version")
-    codebase_version = raw_version if isinstance(raw_version, str) else None
+    codebase_version = _sanitize_utf8(raw_version) if isinstance(raw_version, str) else None
     normalized_version = _normalize_version(codebase_version)
     raw_robot = payload.get("robot_type")
-    robot_type = raw_robot if isinstance(raw_robot, str) else None
+    robot_type = _sanitize_utf8(raw_robot) if isinstance(raw_robot, str) else None
     fps = _parse_optional_float(payload.get("fps"))
     total_episodes = _parse_optional_int(payload.get("total_episodes"))
     total_frames = _parse_optional_int(payload.get("total_frames"))
@@ -696,7 +787,7 @@ def _inspect_shallow_with_payload(
 
     return (
         LeRobotShallowInfo(
-            directory=str(directory),
+            directory=_sanitize_utf8(str(directory)),
             codebase_version=codebase_version,
             normalized_version=normalized_version,
             robot_type=robot_type,
@@ -776,15 +867,21 @@ def _load_episodes_metadata(
                         checkpoint()
                     if len(raw_line) > max_meta_bytes:
                         return [], f"meta/episodes.jsonl 单行超过 {max_meta_bytes} 字节"
+                    if line_idx == 1:
+                        raw_line = raw_line.removeprefix(b"\xef\xbb\xbf")
                     stripped = raw_line.strip()
                     if not stripped:
                         continue
-                    record = json.loads(stripped)
+                    record = json.loads(
+                        stripped.decode("utf-8"),
+                        parse_float=_parse_finite_json_float,
+                        parse_constant=_reject_json_constant,
+                    )
                     if not isinstance(record, dict):
                         return [], "meta/episodes.jsonl 存在非对象行"
                     episodes.append(cast(dict[str, Any], record))
-    except (OSError, ValueError, json.JSONDecodeError) as error:
-        return [], f"读取 episode 元数据失败：{error}"
+    except (OSError, ValueError, TypeError, OverflowError, json.JSONDecodeError) as error:
+        return [], _sanitize_utf8(f"读取 episode 元数据失败：{error}")
     return episodes, None
 
 
@@ -860,14 +957,18 @@ def _extract_pandas_index_column_name(idx_spec: object) -> str | None:
 def _inspect_v3_tasks_parquet_index(schema: Any) -> _V3TasksIndexInfo:
     """仅靠 pyarrow schema 与 b'pandas' JSON 元数据判定 v3.x tasks.parquet 是否具备字符串索引。"""
     pa = import_module("pyarrow")
-    column_names = [str(name) for name in schema.names]
+    column_names = [_sanitize_utf8(str(name)) for name in schema.names]
     raw_metadata = cast(dict[bytes, bytes] | None, schema.metadata)
     raw_pandas: bytes | None = raw_metadata.get(b"pandas") if raw_metadata is not None else None
 
     if raw_pandas is not None:
         try:
-            decoded: object = json.loads(raw_pandas.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            decoded: object = json.loads(
+                raw_pandas.decode("utf-8-sig"),
+                parse_float=_parse_finite_json_float,
+                parse_constant=_reject_json_constant,
+            )
+        except (UnicodeDecodeError, ValueError, TypeError, OverflowError, json.JSONDecodeError):
             return _V3TasksIndexInfo(
                 is_string_index=False,
                 has_pandas_metadata=True,
@@ -886,7 +987,9 @@ def _inspect_v3_tasks_parquet_index(schema: Any) -> _V3TasksIndexInfo:
         pandas_meta = cast(dict[str, object], decoded)
         raw_idx_cols = pandas_meta.get("index_columns")
         index_columns: list[JsonValue] = (
-            list(cast(list[JsonValue], raw_idx_cols)) if isinstance(raw_idx_cols, list) else []
+            [_sanitize_json_value(item) for item in cast(list[object], raw_idx_cols)]
+            if isinstance(raw_idx_cols, list)
+            else []
         )
         col_pandas_types = _extract_pandas_column_types(pandas_meta)
         string_index_cols: list[str] = []
@@ -977,14 +1080,24 @@ def _load_tasks_metadata(
                 if task_col is None:
                     return {}, [], "meta/tasks.parquet 缺少任务文本列", v3_index_info
                 has_idx = "task_index" in names
+                target_cols = (
+                    [task_col]
+                    if not has_idx or task_col == "task_index"
+                    else [task_col, "task_index"]
+                )
                 ordinal = 0
-                for batch in pf.iter_batches(batch_size=_PARQUET_BATCH_ROWS):
+                for batch in pf.iter_batches(batch_size=_PARQUET_BATCH_ROWS, columns=target_cols):
                     checkpoint()
-                    for row in batch.to_pylist():
-                        raw_text = row.get(task_col)
-                        raw_idx = row.get("task_index", ordinal) if has_idx else ordinal
-                        idx = int(raw_idx)
-                        text = str(raw_text).strip() if raw_text is not None else ""
+                    text_col = batch.column(task_col).to_pylist()
+                    idx_col = batch.column("task_index").to_pylist() if has_idx else None
+                    for row_pos, raw_text in enumerate(text_col):
+                        raw_idx = (
+                            idx_col[row_pos]
+                            if idx_col is not None and idx_col[row_pos] is not None
+                            else ordinal
+                        )
+                        idx = _coerce_strict_int(raw_idx)
+                        text = _sanitize_utf8(str(raw_text).strip()) if raw_text is not None else ""
                         if not text:
                             empty_keys.append(str(idx))
                         tasks[idx] = text
@@ -1000,22 +1113,29 @@ def _load_tasks_metadata(
                         checkpoint()
                     if len(raw_line) > max_meta_bytes:
                         return {}, [], f"meta/tasks.jsonl 单行超过 {max_meta_bytes} 字节", None
+                    if line_idx == 1:
+                        raw_line = raw_line.removeprefix(b"\xef\xbb\xbf")
                     stripped = raw_line.strip()
                     if not stripped:
                         continue
-                    record = json.loads(stripped)
+                    record = json.loads(
+                        stripped.decode("utf-8"),
+                        parse_float=_parse_finite_json_float,
+                        parse_constant=_reject_json_constant,
+                    )
                     if not isinstance(record, dict):
                         return {}, [], "meta/tasks.jsonl 存在非对象行", None
                     rec = cast(dict[str, Any], record)
-                    idx = int(rec.get("task_index", ordinal))
+                    raw_tidx = rec.get("task_index")
+                    idx = _coerce_strict_int(ordinal if raw_tidx is None else raw_tidx)
                     raw_text = rec.get("task")
-                    text = str(raw_text).strip() if raw_text is not None else ""
+                    text = _sanitize_utf8(str(raw_text).strip()) if raw_text is not None else ""
                     if not text:
                         empty_keys.append(str(idx))
                     tasks[idx] = text
                     ordinal += 1
-    except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
-        return {}, [], f"读取任务元数据失败：{error}", v3_index_info
+    except (OSError, ValueError, TypeError, OverflowError, json.JSONDecodeError) as error:
+        return {}, [], _sanitize_utf8(f"读取任务元数据失败：{error}"), v3_index_info
     return tasks, empty_keys, None, v3_index_info
 
 
@@ -1054,16 +1174,16 @@ def _resolve_episode_data_path(
     )
     chunks_size = _parse_optional_int(payload.get("chunks_size")) or 1000
     try:
-        ep_index = int(episode["episode_index"])
+        ep_index = _coerce_strict_int(episode["episode_index"])
         values: dict[str, int | str] = {
             "episode_index": ep_index,
             "episode_chunk": ep_index // chunks_size,
         }
         if is_v3 and "data/chunk_index" in episode and "data/file_index" in episode:
-            values["chunk_index"] = int(episode["data/chunk_index"])
-            values["file_index"] = int(episode["data/file_index"])
+            values["chunk_index"] = _coerce_strict_int(episode["data/chunk_index"])
+            values["file_index"] = _coerce_strict_int(episode["data/file_index"])
         return _safe_subpath(directory, template.format_map(values))
-    except (KeyError, ValueError, TypeError):
+    except (KeyError, ValueError, TypeError, OverflowError, IndexError):
         return None
 
 
@@ -1084,7 +1204,7 @@ def _resolve_episode_video_path(
     )
     chunks_size = _parse_optional_int(payload.get("chunks_size")) or 1000
     try:
-        ep_index = int(episode["episode_index"])
+        ep_index = _coerce_strict_int(episode["episode_index"])
         values: dict[str, int | str] = {
             "video_key": video_key,
             "episode_index": ep_index,
@@ -1093,10 +1213,10 @@ def _resolve_episode_video_path(
         chunk_key = f"videos/{video_key}/chunk_index"
         file_key = f"videos/{video_key}/file_index"
         if is_v3 and chunk_key in episode and file_key in episode:
-            values["chunk_index"] = int(episode[chunk_key])
-            values["file_index"] = int(episode[file_key])
+            values["chunk_index"] = _coerce_strict_int(episode[chunk_key])
+            values["file_index"] = _coerce_strict_int(episode[file_key])
         return _safe_subpath(directory, template.format_map(values))
-    except (KeyError, ValueError, TypeError):
+    except (KeyError, ValueError, TypeError, OverflowError, IndexError):
         return None
 
 
@@ -1114,7 +1234,7 @@ def _count_parquet_rows(
             with open_file(path) as stream:
                 total_rows += int(parquet.ParquetFile(stream).metadata.num_rows)
         except Exception as error:
-            return 0, f"读取 {path.name} parquet footer 失败：{error}"
+            return 0, _sanitize_utf8(f"读取 {path.name} parquet footer 失败：{error}")
     return total_rows, None
 
 
@@ -1152,7 +1272,10 @@ def _consume_vector(
                 )
             all_finite = False
             continue
-        val = float(cast(int | float, raw_val))
+        try:
+            val = float(cast(int | float, raw_val))
+        except OverflowError:
+            val = math.inf
         if not math.isfinite(val):
             stats.non_finite_count += 1
             if stats.first_non_finite is None:
@@ -1190,15 +1313,82 @@ def _collect_scalar_list_violations(
 
 
 def _unwrap_scalar_int(raw: object) -> int:
-    """将普通整型或单元素列表包装的索引列解析为 int，避免标量列被 list 包裹时提前触发读取崩溃。"""
+    """将普通整型或单元素列表包装的索引列解析为有界 int，避免标量列被 list 包裹时提前触发读取崩溃。"""
     if isinstance(raw, list):
         items = cast(list[object], raw)
-        if len(items) == 1 and type(items[0]) is int:
-            return items[0]
+        if len(items) == 1:
+            return _coerce_strict_int(items[0])
         raise TypeError("列表索引列长度不是 1 或元素非整数")
-    if type(raw) is bool:
-        raise TypeError("索引列不得为布尔值")
-    return int(cast(Any, raw))
+    return _coerce_strict_int(raw)
+
+
+def _scan_parquet_batch(
+    batch: Any,
+    *,
+    selected_episodes: set[int],
+    deep: bool,
+    flags: tuple[bool, bool],
+    dims: tuple[int, int],
+    valid_task_indices: set[int],
+    outlier_limit: float,
+    stats: _DataScanStats,
+) -> None:
+    """在单个有界 Arrow RecordBatch 上按列数组流式累加数值、维度与 task_index 指标。"""
+    has_ep, has_task = flags
+    state_dim, action_dim = dims
+    row_count = int(batch.num_rows)
+    if row_count <= 0:
+        return
+    ep_values: list[int] | None = None
+    if has_ep:
+        ep_values = [
+            _unwrap_scalar_int(raw_ep) for raw_ep in batch.column("episode_index").to_pylist()
+        ]
+        if not deep and not any(ep in selected_episodes for ep in ep_values):
+            return
+    state_col = batch.column("observation.state").to_pylist()
+    action_col = batch.column("action").to_pylist()
+    task_col = batch.column("task_index").to_pylist() if has_task else None
+    for row_idx in range(row_count):
+        ep_idx = ep_values[row_idx] if ep_values is not None else 0
+        if not deep and has_ep and ep_idx not in selected_episodes:
+            continue
+        stats.sampled_frames += 1
+        if task_col is not None:
+            try:
+                tidx = _unwrap_scalar_int(task_col[row_idx])
+                if tidx not in valid_task_indices:
+                    stats.invalid_task_indices.add(tidx)
+            except (TypeError, ValueError, OverflowError):
+                stats.invalid_task_indices.add(-1)
+        state_vals = _consume_vector(
+            state_col[row_idx],
+            state_dim,
+            "observation.state",
+            ep_idx,
+            stats.state_dims,
+            stats,
+            outlier_limit,
+        )
+        action_vals = _consume_vector(
+            action_col[row_idx],
+            action_dim,
+            "action",
+            ep_idx,
+            stats.action_dims,
+            stats,
+            outlier_limit,
+        )
+        if state_vals is not None and action_vals is not None and state_dim == action_dim:
+            stats.comparable_frames += 1
+            all_same = True
+            for dim_idx, (s_val, a_val) in enumerate(zip(state_vals, action_vals, strict=True)):
+                if abs(a_val - s_val) <= _SAME_FRAME_EPS:
+                    stats.same_dim_counts[dim_idx] += 1
+                else:
+                    all_same = False
+            if all_same:
+                stats.same_overall_frames += 1
 
 
 def _scan_parquet_content(
@@ -1233,7 +1423,9 @@ def _scan_parquet_content(
                 required = ["observation.state", "action"]
                 missing_cols = [col for col in required if col not in available]
                 if missing_cols:
-                    stats.read_error = f"{path.name} 缺少列：{', '.join(missing_cols)}"
+                    stats.read_error = _sanitize_utf8(
+                        f"{path.name} 缺少列：{', '.join(missing_cols)}"
+                    )
                     return stats
                 cols = list(required)
                 has_ep = "episode_index" in available
@@ -1245,55 +1437,18 @@ def _scan_parquet_content(
                     stats.observed_task_index_column = True
                 for batch in pf.iter_batches(batch_size=_PARQUET_BATCH_ROWS, columns=cols):
                     checkpoint()
-                    for row in batch.to_pylist():
-                        ep_idx = _unwrap_scalar_int(row["episode_index"]) if has_ep else 0
-                        if not deep and has_ep and ep_idx not in selected_episodes:
-                            continue
-                        stats.sampled_frames += 1
-                        if has_task:
-                            raw_tidx = row.get("task_index")
-                            try:
-                                tidx = _unwrap_scalar_int(raw_tidx)
-                                if tidx not in valid_task_indices:
-                                    stats.invalid_task_indices.add(tidx)
-                            except (TypeError, ValueError):
-                                stats.invalid_task_indices.add(-1)
-                        state_vals = _consume_vector(
-                            row.get("observation.state"),
-                            state_dim,
-                            "observation.state",
-                            ep_idx,
-                            stats.state_dims,
-                            stats,
-                            outlier_limit,
-                        )
-                        action_vals = _consume_vector(
-                            row.get("action"),
-                            action_dim,
-                            "action",
-                            ep_idx,
-                            stats.action_dims,
-                            stats,
-                            outlier_limit,
-                        )
-                        if (
-                            state_vals is not None
-                            and action_vals is not None
-                            and state_dim == action_dim
-                        ):
-                            stats.comparable_frames += 1
-                            all_same = True
-                            for dim_idx, (s_val, a_val) in enumerate(
-                                zip(state_vals, action_vals, strict=True)
-                            ):
-                                if abs(a_val - s_val) <= _SAME_FRAME_EPS:
-                                    stats.same_dim_counts[dim_idx] += 1
-                                else:
-                                    all_same = False
-                            if all_same:
-                                stats.same_overall_frames += 1
+                    _scan_parquet_batch(
+                        batch,
+                        selected_episodes=selected_episodes,
+                        deep=deep,
+                        flags=(has_ep, has_task),
+                        dims=dims,
+                        valid_task_indices=valid_task_indices,
+                        outlier_limit=outlier_limit,
+                        stats=stats,
+                    )
         except Exception as error:
-            stats.read_error = f"流式读取 {path.name} 失败：{error}"
+            stats.read_error = _sanitize_utf8(f"流式读取 {path.name} 失败：{error}")
             return stats
     return stats
 
@@ -1326,34 +1481,45 @@ def _run_ffprobe_json(
     for attempt in range(len(_FFPROBE_NFS_RETRY_DELAYS) + 1):
         checkpoint()
         try:
-            completed = subprocess.run(  # noqa: S603  # 理由：固定 ffprobe 只读探测参数列表，禁用 shell。
+            completed = run_bounded_command(
                 command,
-                capture_output=True,
-                check=True,
-                timeout=timeout_s,
+                timeout_s=timeout_s,
+                max_stdout_bytes=1024 * 1024,
+                max_stderr_bytes=65536,
             )
-            parsed = cast(object, json.loads(completed.stdout))
+            if completed.returncode != 0:
+                if attempt < len(_FFPROBE_NFS_RETRY_DELAYS) and is_nfs_transient_stderr(
+                    completed.stderr
+                ):
+                    checkpoint()
+                    refresh_directory_cache(path.parent)
+                    time.sleep(_FFPROBE_NFS_RETRY_DELAYS[attempt])
+                    continue
+                stderr_text = completed.stderr.decode(errors="replace").strip()
+                raise ValueError(
+                    _sanitize_utf8(f"ffprobe 退出码 {completed.returncode}：{stderr_text[:200]}")
+                )
+            if completed.stdout_truncated:
+                raise ValueError("ffprobe 输出超过 1 MiB 上限")
+            parsed = cast(
+                object,
+                json.loads(
+                    completed.stdout.decode("utf-8-sig"),
+                    parse_float=_parse_finite_json_float,
+                    parse_constant=_reject_json_constant,
+                ),
+            )
             if not isinstance(parsed, dict):
                 raise ValueError("ffprobe 返回非 JSON 对象")
             return cast(dict[str, Any], parsed)
-        except subprocess.CalledProcessError as error:
-            if attempt >= len(_FFPROBE_NFS_RETRY_DELAYS) or not is_nfs_transient_stderr(
-                error.stderr
-            ):
-                stderr_text = (
-                    error.stderr.decode(errors="replace").strip()
-                    if isinstance(error.stderr, bytes)
-                    else str(error.stderr or "").strip()
-                )
-                raise ValueError(
-                    f"ffprobe 退出码 {error.returncode}：{stderr_text[:200]}"
-                ) from error
         except OSError as error:
             if attempt >= len(_FFPROBE_NFS_RETRY_DELAYS) or error.errno not in (
                 errno.EACCES,
                 errno.ESTALE,
             ):
-                raise ValueError(f"无法执行 ffprobe（{executable}）：{error}") from error
+                raise ValueError(
+                    _sanitize_utf8(f"无法执行 ffprobe（{executable}）：{error}")
+                ) from error
         checkpoint()
         refresh_directory_cache(path.parent)
         time.sleep(_FFPROBE_NFS_RETRY_DELAYS[attempt])
@@ -1392,8 +1558,9 @@ def _probe_single_camera(
 
     for video_path in unique_paths:
         checkpoint()
+        safe_vname = _sanitize_utf8(video_path.name)
         if not video_path.is_file():
-            key_errors.append(f"缺少视频文件：{video_path.name}")
+            key_errors.append(f"缺少视频文件：{safe_vname}")
             continue
         try:
             probe = _run_ffprobe_json(
@@ -1402,18 +1569,23 @@ def _probe_single_camera(
                 timeout_s=spec.ffprobe_timeout_s,
                 checkpoint=checkpoint,
             )
-        except (ValueError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
-            key_errors.append(f"{video_path.name} 探测失败：{error}")
+        except (
+            ValueError,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+            subprocess.TimeoutExpired,
+        ) as error:
+            key_errors.append(_sanitize_utf8(f"{safe_vname} 探测失败：{error}"))
             continue
         streams = probe.get("streams")
         if not isinstance(streams, list) or not streams or not isinstance(streams[0], dict):
-            key_errors.append(f"{video_path.name} 无有效视频流")
+            key_errors.append(f"{safe_vname} 无有效视频流")
             continue
         stream = cast(dict[str, Any], streams[0])
         probed_count += 1
         codec = stream.get("codec_name")
         if isinstance(codec, str) and probed_codec is None:
-            probed_codec = codec
+            probed_codec = _sanitize_utf8(codec)
         actual_w = _parse_optional_int(stream.get("width"))
         actual_h = _parse_optional_int(stream.get("height"))
         if probed_width is None and actual_w is not None:
@@ -1426,7 +1598,7 @@ def _probe_single_camera(
             and (actual_w != cam.width or actual_h != cam.height)
         ):
             key_errors.append(
-                f"{video_path.name} 分辨率不匹配：实测 {actual_w}x{actual_h}，"
+                f"{safe_vname} 分辨率不匹配：实测 {actual_w}x{actual_h}，"
                 f"声明 {cam.width}x{cam.height}"
             )
         raw_b = stream.get("has_b_frames")
@@ -1435,7 +1607,7 @@ def _probe_single_camera(
             observed_b_frames = has_b if observed_b_frames is None else (observed_b_frames or has_b)
             if spec.require_zero_b_frames and has_b:
                 key_errors.append(
-                    f"{video_path.name} 检测到 B 帧（has_b_frames={raw_b}），违反零 B 帧门槛"
+                    f"{safe_vname} 检测到 B 帧（has_b_frames={raw_b}），违反零 B 帧门槛"
                 )
 
     evidence = VideoKeyEvidence(
@@ -1496,11 +1668,11 @@ def _probe_videos(
             tuple(evidence_list),
         )
 
-    selected_eps = [
-        ep
-        for ep in episodes
-        if "episode_index" in ep and int(ep["episode_index"]) in selected_indices
-    ]
+    selected_eps: list[dict[str, Any]] = []
+    for ep in episodes:
+        ep_idx = _try_ep_index(ep)
+        if ep_idx is not None and ep_idx in selected_indices:
+            selected_eps.append(ep)
     failures: list[str] = []
     total_probed = 0
 
@@ -1555,7 +1727,8 @@ def _reject_json_constant(token: str) -> object:
 
 
 def _check_stats_validity(directory: Path, max_meta_bytes: int) -> InspectCheckItem:
-    """L2：校验 meta/stats.json（或 v2.1 的 meta/episodes_stats.jsonl）存在且不含 NaN/Inf。"""
+    """L2：有界（至多 32 MiB）校验 meta/stats.json（或 v2.1 meta/episodes_stats.jsonl）存在且不含 NaN/Inf。"""
+    stats_budget = max(max_meta_bytes, _MIN_STATS_BUDGET_BYTES)
     try:
         stats_path = _safe_subpath(directory, "meta/stats.json")
     except ValueError as error:
@@ -1564,13 +1737,18 @@ def _check_stats_validity(directory: Path, max_meta_bytes: int) -> InspectCheckI
             code="stats_validity",
             status="warn",
             title="统计文件有效性",
-            detail=str(error),
+            detail=_sanitize_utf8(str(error)),
         )
     if stats_path.is_file():
         try:
-            raw = read_bytes_limited(stats_path, max_bytes=max_meta_bytes)
+            raw = read_bytes_limited(stats_path, max_bytes=stats_budget)
             parsed = cast(
-                object, json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+                object,
+                json.loads(
+                    raw.decode("utf-8-sig"),
+                    parse_float=_parse_finite_json_float,
+                    parse_constant=_reject_json_constant,
+                ),
             )
         except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
             return InspectCheckItem(
@@ -1578,7 +1756,7 @@ def _check_stats_validity(directory: Path, max_meta_bytes: int) -> InspectCheckI
                 code="stats_validity",
                 status="warn",
                 title="统计文件有效性",
-                detail=f"meta/stats.json 不可用或含非法值：{error}",
+                detail=_sanitize_utf8(f"meta/stats.json 不可用或含非法值：{error}"),
             )
         if not isinstance(parsed, dict) or not parsed:
             return InspectCheckItem(
@@ -1596,7 +1774,7 @@ def _check_stats_validity(directory: Path, max_meta_bytes: int) -> InspectCheckI
             detail=f"meta/stats.json 有效，含 {len(cast(dict[str, object], parsed))} 个特征键",
         )
 
-    # 兼容 v2.1 按集统计文件 meta/episodes_stats.jsonl。
+    # 兼容 v2.1 按集统计文件 meta/episodes_stats.jsonl（有界读取前 20 条非空行且总字节不超 stats_budget）。
     try:
         ep_stats_path = _safe_subpath(directory, "meta/episodes_stats.jsonl")
     except ValueError:
@@ -1604,16 +1782,26 @@ def _check_stats_validity(directory: Path, max_meta_bytes: int) -> InspectCheckI
     if ep_stats_path is not None and ep_stats_path.is_file():
         try:
             checked_lines = 0
+            total_read = 0
+            first_read = True
             with open_file(ep_stats_path) as stream:
-                while checked_lines < 20 and (raw_line := stream.readline(max_meta_bytes + 1)):
-                    if len(raw_line) > max_meta_bytes:
-                        raise ValueError("单行统计超出大小预算")
+                while checked_lines < 20 and (raw_line := stream.readline(stats_budget + 1)):
+                    total_read += len(raw_line)
+                    if len(raw_line) > stats_budget or total_read > stats_budget:
+                        raise ValueError("统计文件超出有界读取上限")
+                    if first_read:
+                        raw_line = raw_line.removeprefix(b"\xef\xbb\xbf")
+                        first_read = False
                     stripped = raw_line.strip()
                     if not stripped:
                         continue
                     line_obj = cast(
                         object,
-                        json.loads(stripped.decode("utf-8"), parse_constant=_reject_json_constant),
+                        json.loads(
+                            stripped.decode("utf-8"),
+                            parse_float=_parse_finite_json_float,
+                            parse_constant=_reject_json_constant,
+                        ),
                     )
                     if not isinstance(line_obj, dict):
                         raise ValueError("存在非对象统计行")
@@ -1626,7 +1814,7 @@ def _check_stats_validity(directory: Path, max_meta_bytes: int) -> InspectCheckI
                 code="stats_validity",
                 status="warn",
                 title="统计文件有效性",
-                detail=f"meta/episodes_stats.jsonl 无效：{error}",
+                detail=_sanitize_utf8(f"meta/episodes_stats.jsonl 无效：{error}"),
             )
         return InspectCheckItem(
             layer="L2",
@@ -1674,7 +1862,7 @@ def _check_incomplete_artifacts(
                     child = current / entry.name
                     lower = entry.name.lower()
                     if lower.endswith((".aria2", ".incomplete")):
-                        residuals.append(str(child.relative_to(directory)))
+                        residuals.append(_sanitize_utf8(str(child.relative_to(directory))))
                     elif depth < _MAX_SCAN_DEPTH:
                         try:
                             if entry.is_dir(follow_symlinks=False):
@@ -1925,12 +2113,15 @@ def _build_topology_l2_checks(
     checks: list[InspectCheckItem] = []
 
     # 极短 episode（< 50 帧）
-    short_eps = [
-        int(ep.get("episode_index", idx))
-        for idx, ep in enumerate(episodes)
-        if _parse_optional_int(ep.get("length")) is not None
-        and cast(int, ep.get("length")) < spec.min_episode_frames_warn
-    ]
+    short_eps: list[int] = []
+    for idx, ep in enumerate(episodes):
+        try:
+            ep_len = _coerce_strict_int(ep["length"]) if "length" in ep else None
+        except (TypeError, ValueError, OverflowError):
+            ep_len = None
+        if ep_len is not None and ep_len < spec.min_episode_frames_warn:
+            ep_idx = _try_ep_index(ep)
+            short_eps.append(ep_idx if ep_idx is not None else idx)
     if short_eps:
         checks.append(
             InspectCheckItem(
@@ -2328,7 +2519,12 @@ def _sample_parquet_counts_check(
             if resolved is None:
                 resolvable = False
                 break
-            expected_by_file[resolved] = expected_by_file.get(resolved, 0) + int(ep["length"])
+            try:
+                ep_len_val = _coerce_strict_int(ep["length"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                resolvable = False
+                break
+            expected_by_file[resolved] = expected_by_file.get(resolved, 0) + ep_len_val
         if resolvable and len(expected_by_file) != len(data_files):
             return InspectCheckItem(
                 layer="L1",
@@ -2360,6 +2556,7 @@ def _sample_parquet_counts_check(
     sampled_rows = 0
     for sample_path in sample_files:
         checkpoint()
+        safe_sname = _sanitize_utf8(sample_path.name)
         try:
             with open_file(sample_path) as stream:
                 actual_rows = int(parquet.ParquetFile(stream).metadata.num_rows)
@@ -2369,7 +2566,7 @@ def _sample_parquet_counts_check(
                 code="counts_consistency",
                 status="fail",
                 title="元数据与数据行数一致性",
-                detail=f"读取 {sample_path.name} parquet footer 失败：{error}",
+                detail=_sanitize_utf8(f"读取 {safe_sname} parquet footer 失败：{error}"),
             )
         expected_rows = expected_by_file.get(sample_path)
         if expected_rows is not None and actual_rows != expected_rows:
@@ -2379,11 +2576,11 @@ def _sample_parquet_counts_check(
                 status="fail",
                 title="元数据与数据行数一致性",
                 detail=(
-                    f"抽样分片 {sample_path.name} 行数不一致：实测 {actual_rows}，"
+                    f"抽样分片 {safe_sname} 行数不一致：实测 {actual_rows}，"
                     f"episode元数据期望 {expected_rows}"
                 ),
                 evidence={
-                    "file": sample_path.name,
+                    "file": safe_sname,
                     "actual_rows": actual_rows,
                     "expected_rows": expected_rows,
                 },
@@ -2445,14 +2642,19 @@ def _build_counts_l1_check(
         )
     ep_count = len(episodes)
     try:
-        ep_frames = sum(int(ep["length"]) for ep in episodes)
-    except (KeyError, TypeError, ValueError) as error:
+        ep_frames = 0
+        for ep in episodes:
+            length_val = _coerce_strict_int(ep["length"])
+            if length_val < 0:
+                raise ValueError("episode length 不能为负数")
+            ep_frames += length_val
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
         return InspectCheckItem(
             layer="L1",
             code="counts_consistency",
             status="fail",
             title="元数据与数据行数一致性",
-            detail=f"episode 元数据缺少合法 length 字段：{error}",
+            detail=_sanitize_utf8(f"episode 元数据缺少合法 length 字段：{error}"),
         )
     if not deep and len(data_files) > _FAST_PARQUET_SAMPLE_THRESHOLD:
         directory, payload = fast_sample_ctx if fast_sample_ctx is not None else (None, None)
@@ -2509,11 +2711,11 @@ def _build_counts_l1_check(
 
 
 def _relative_posix_label(directory: Path, path: Path) -> str:
-    """将子集内文件路径格式化为相对 POSIX 路径，绝不泄露宿主机绝对前缀。"""
+    """将子集内文件路径格式化为相对 POSIX 路径，绝不泄露宿主机绝对前缀并转义孤立代理。"""
     try:
-        return path.relative_to(directory).as_posix()
+        return _sanitize_utf8(path.relative_to(directory).as_posix())
     except ValueError:
-        return path.name
+        return _sanitize_utf8(path.name)
 
 
 def _build_scalar_list_l1_check(
@@ -2676,7 +2878,8 @@ def _select_target_data_files(
     resolved_files: list[Path] = []
     seen: set[Path] = set()
     for ep in episodes:
-        if "episode_index" not in ep or int(ep["episode_index"]) not in selected_set:
+        ep_idx = _try_ep_index(ep)
+        if ep_idx is None or ep_idx not in selected_set:
             continue
         candidate = _resolve_episode_data_path(directory, payload, normalized_version, ep)
         if candidate is not None and candidate.is_file() and candidate not in seen:
@@ -2805,11 +3008,7 @@ def inspect_lerobot_subset(
     )[:_MAX_SAMPLE_TASKS]
     scalar_feature_cols = _extract_scalar_feature_columns(features)
 
-    ep_indices = [
-        int(ep["episode_index"])
-        for ep in episodes
-        if "episode_index" in ep and type(ep["episode_index"]) is int
-    ]
+    ep_indices = [ep_idx for ep in episodes if (ep_idx := _try_ep_index(ep)) is not None]
     selected_indices = _select_episode_indices(
         ep_indices, sample_count=spec.sample_episodes, deep=deep
     )
@@ -3024,7 +3223,7 @@ def _finalize_result(
         "fail" if l1_fails > 0 else ("warn" if l2_warns > 0 else "pass")
     )
     return SubsetInspectResult(
-        directory=str(directory),
+        directory=_sanitize_utf8(str(directory)),
         deep=deep,
         verdict=verdict,
         shallow=shallow,

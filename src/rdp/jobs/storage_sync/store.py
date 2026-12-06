@@ -8,13 +8,16 @@ Web 与 Worker 均可安全导入，不含任何导航层写入依赖。
 import gzip
 import logging
 import os
+from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
+from threading import Lock
 
 from pydantic import ValidationError
 
 from rdp.infra.state import StatePaths
 from rdp.jobs.navwrite.errors import nav_external_error, nav_input_error
+from rdp.jobs.navwrite.previews import RawGzipReadError, read_gzip_bounded
 from rdp.jobs.storage_sync.models import (
     SYNC_REPORT_FORMAT_VERSION,
     SYNC_REPORT_RETENTION_DAYS,
@@ -25,6 +28,9 @@ logger = logging.getLogger(__name__)
 _RULE = "STORAGE_SYNC_REPORT"
 _FILE_PREFIX = "storage-sync-scan-"
 _FILE_SUFFIX = ".json.gz"
+# 单槽内存缓存 (路径, scan_job_id, st_mtime_ns) -> 已校验报告，避免前端轮询/筛选反复解压 .json.gz。
+_CACHE_LOCK = Lock()
+_REPORT_CACHE_SLOT: list[tuple[tuple[str, int, int], StorageSyncPreviewReport]] = []
 
 
 def scan_report_path(paths: StatePaths, scan_job_id: int) -> Path:
@@ -57,22 +63,26 @@ def write_scan_report(paths: StatePaths, report: StorageSyncPreviewReport) -> Pa
         finally:
             os.close(directory)
     except OSError as error:
-        temporary.unlink(missing_ok=True)
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
         problem = nav_external_error(
             _RULE,
             "保存存储同步扫描报告失败",
             objects=(("scan_job_id", str(report.scan_job_id)),),
         )
         raise problem from error
+    with _CACHE_LOCK:
+        if _REPORT_CACHE_SLOT and _REPORT_CACHE_SLOT[0][0][1] == report.scan_job_id:
+            _REPORT_CACHE_SLOT.clear()
     _prune_expired_reports(paths, report.created_at.timestamp(), keep=target)
     return target
 
 
 def read_scan_report(paths: StatePaths, scan_job_id: int) -> StorageSyncPreviewReport:
-    """只读加载并校验指定扫描作业的预览报告。"""
+    """只读加载并校验指定扫描作业的预览报告，命中单槽 (job_id, mtime_ns) 缓存时免重复解压。"""
     target = scan_report_path(paths, scan_job_id)
     try:
-        raw = target.read_bytes()
+        st = target.stat()
     except FileNotFoundError as error:
         problem = nav_input_error(
             _RULE,
@@ -87,9 +97,27 @@ def read_scan_report(paths: StatePaths, scan_job_id: int) -> StorageSyncPreviewR
             objects=(("scan_job_id", str(scan_job_id)),),
         )
         raise problem from error
+    cache_key = (str(target), scan_job_id, st.st_mtime_ns)
+    with _CACHE_LOCK:
+        if _REPORT_CACHE_SLOT and _REPORT_CACHE_SLOT[0][0] == cache_key:
+            return _REPORT_CACHE_SLOT[0][1]
     try:
-        return StorageSyncPreviewReport.model_validate_json(gzip.decompress(raw))
-    except (OSError, EOFError, ValueError, ValidationError) as error:
+        decompressed = read_gzip_bounded(target)
+    except FileNotFoundError as error:
+        problem = nav_input_error(
+            _RULE,
+            "扫描预览报告不存在：扫描作业未完成、编号无效或已过保留期",
+            objects=(("scan_job_id", str(scan_job_id)),),
+        )
+        raise problem from error
+    except RawGzipReadError as error:
+        problem = nav_external_error(
+            _RULE,
+            "读取存储同步扫描报告失败",
+            objects=(("scan_job_id", str(scan_job_id)),),
+        )
+        raise problem from error.cause
+    except (OSError, EOFError, ValueError) as error:
         problem = nav_input_error(
             _RULE,
             "存储同步扫描报告损坏或格式版本不受支持",
@@ -97,6 +125,19 @@ def read_scan_report(paths: StatePaths, scan_job_id: int) -> StorageSyncPreviewR
             objects=(("scan_job_id", str(scan_job_id)),),
         )
         raise problem from error
+    try:
+        parsed = StorageSyncPreviewReport.model_validate_json(decompressed)
+    except (ValueError, ValidationError) as error:
+        problem = nav_input_error(
+            _RULE,
+            "存储同步扫描报告损坏或格式版本不受支持",
+            expected=f"format_version={SYNC_REPORT_FORMAT_VERSION}",
+            objects=(("scan_job_id", str(scan_job_id)),),
+        )
+        raise problem from error
+    with _CACHE_LOCK:
+        _REPORT_CACHE_SLOT[:] = [(cache_key, parsed)]
+    return parsed
 
 
 def _prune_expired_reports(paths: StatePaths, now_ts: float, *, keep: Path) -> None:

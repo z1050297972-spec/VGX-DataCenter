@@ -250,7 +250,13 @@ def _target(
     try:
         with _io.directory(nav_root / entry) as descriptor:
             content = _io.read_file(descriptor, "原始路径.json", _checkpoint)
-            document = _json.object_value(json.loads(content))
+            document = _json.object_value(
+                json.loads(
+                    content.decode("utf-8-sig"),
+                    parse_float=_json.finite_number,
+                    parse_constant=_json.finite_number,
+                )
+            )
             if document.get("dataset_id") != dataset_id:
                 raise _reject("规范清单身份不一致，请重新扫描")
             links: object = document.get("links")
@@ -298,6 +304,15 @@ def _safe_open(path: Path, root: Path, relative: str) -> int:
             os.close(descriptor)
 
 
+def _sanitize_utf8_text(value: str) -> str:
+    """将文件系统孤立代理码点可逆转义为合法 UTF-8 文本，防止 JSON 序列化崩溃。"""
+    try:
+        value.encode("utf-8")
+        return value
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def stat_dir_entry(entry: os.DirEntry[str], dir_fd: int) -> FileItem:
     """读取单个目录项的不跟随软链属性并构造 FileItem。"""
     info = entry.stat(follow_symlinks=False)
@@ -306,13 +321,13 @@ def stat_dir_entry(entry: os.DirEntry[str], dir_fd: int) -> FileItem:
     if stat.S_ISLNK(info.st_mode):
         kind = "symlink"
         try:
-            symlink_target = os.readlink(entry.name, dir_fd=dir_fd)
+            symlink_target = _sanitize_utf8_text(os.readlink(entry.name, dir_fd=dir_fd))
         except OSError:
             symlink_target = None
     elif not stat.S_ISDIR(info.st_mode) and not stat.S_ISREG(info.st_mode):
         kind = "special"
     return FileItem(
-        name=entry.name,
+        name=_sanitize_utf8_text(entry.name),
         kind=kind,
         size_bytes=info.st_size,
         modified_at=datetime.fromtimestamp(info.st_mtime, UTC),
@@ -615,13 +630,17 @@ class FileViewerService:
 
         def read(path: Path, root: Path) -> _file_parquet.ParquetPage:
             descriptor = _safe_open(path, root, query.path)
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                os.close(descriptor)
-                raise _reject("只能预览普通parquet文件")
+            fd_owned = True
             try:
+                if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    raise _reject("只能预览普通parquet文件")
+                fd_owned = False
                 return _file_parquet.read_page(descriptor, query.offset, query.limit, _checkpoint)
             except (ValueError, TypeError) as error:
                 raise _reject("parquet文件损坏或内容无法解析") from error
+            finally:
+                if fd_owned:
+                    os.close(descriptor)
 
         return self._access(request, dataset_id, query, read)
 
@@ -941,9 +960,9 @@ def _identified_failure(
 ) -> InputError | ExternalError:
     """在掌握请求身份的查看器边界补上数据集和相对路径，保留原异常类别与状态。"""
     identity = (
-        DiagnosticObject(key="dataset_id", value=dataset_id),
-        DiagnosticObject(key="link_name", value=query.link_name),
-        DiagnosticObject(key="relative_path", value=query.path or "/"),
+        DiagnosticObject(key="dataset_id", value=_sanitize_utf8_text(dataset_id)),
+        DiagnosticObject(key="link_name", value=_sanitize_utf8_text(query.link_name)),
+        DiagnosticObject(key="relative_path", value=_sanitize_utf8_text(query.path or "/")),
     )
     diagnostics = tuple(
         Diagnostic.model_validate(item.model_dump() | {"objects": (*item.objects, *identity)})

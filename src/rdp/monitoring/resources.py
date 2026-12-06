@@ -205,7 +205,7 @@ def latest_resources(engine: Engine) -> WorkerResourceSnapshot | None:
     Time Semantics:
         返回已提交的最近一次观察，不代表实时状态。
     """
-    with engine.connect() as connection:
+    with engine.connect().execution_options(rdp_read_only=True) as connection:
         value = connection.execute(
             text("SELECT snapshot FROM monitoring_resources WHERE id=1")
         ).scalar_one_or_none()

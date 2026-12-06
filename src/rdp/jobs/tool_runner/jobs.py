@@ -6,6 +6,7 @@
 """
 
 import shlex
+import shutil
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from rdp.infra.diagnostics import (
     DiagnosticCategory,
     DiagnosticLevel,
     DiagnosticObject,
+    ExternalError,
 )
 from rdp.infra.hf_token import read_hf_token
 from rdp.jobs._download_receipt import derive_repo_dataset_name, read_download_receipt
@@ -183,7 +185,30 @@ def _execute_preflight(
         f"git_commit={trace.git_commit or 'none'} sha256={trace.executable_sha256 or 'unknown'}",
         now=context.clock.now(),
     )
-    with tempfile.TemporaryDirectory(prefix=f"rdp-preflight-{context.job_id}-") as temp_root:
+    scratch_base = dependencies.nav_write.paths.tool_scratch
+    try:
+        scratch_base.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise ExternalError(
+            (
+                Diagnostic(
+                    level=DiagnosticLevel.ERROR,
+                    category=DiagnosticCategory.EXTERNAL,
+                    stage="工具预检",
+                    source="平台",
+                    objects=(DiagnosticObject(key="path", value=str(scratch_base)),),
+                    rule="TOOL_PREFLIGHT_SCRATCH",
+                    actual=f"创建工具预检本机临时根目录失败：{error}",
+                    expected="平台状态目录下 tool-scratch 可创建并写入",
+                    consequence="本次只读预检未执行",
+                    next_step="检查状态目录权限与剩余磁盘空间后重试",
+                ),
+            )
+        ) from error
+    with tempfile.TemporaryDirectory(
+        prefix=f"rdp-preflight-{context.job_id}-",
+        dir=scratch_base,
+    ) as temp_root:
         temp_path = Path(temp_root)
         argv = build_command_argv(
             ToolContext(
@@ -327,6 +352,7 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
         if resolved_mode.requires_input
         else resolved.default_name
     )
+    active_exception: BaseException | None = None
     try:
         context.run_process(
             ToolCommand(
@@ -342,18 +368,28 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
                 ),
             )
         )
+    except BaseException as error:
+        active_exception = error
+        raise
     finally:
-        # 无论成功、失败或取消，都扫描暂存中的整包输出与一级子目录概览，方便续跑或手动登记。
-        discovered = scan_staged_items(
-            output_dir,
-            layout=tool.manifest.output_layout,
-            default_single_name=default_single,
-            previous_items=state.items,
-        )
-        state = state.model_copy(
-            update={"items": discovered, "updated_at": utc_iso(context.clock.now())}
-        )
-        write_run_state(nav_write.paths, state)
+        if is_model_download and not scratch_dir.is_symlink() and scratch_dir.exists():
+            shutil.rmtree(scratch_dir, ignore_errors=True)
+        try:
+            # 无论成功、失败或取消，都扫描暂存中的整包输出与一级子目录概览，方便续跑或手动登记。
+            discovered = scan_staged_items(
+                output_dir,
+                layout=tool.manifest.output_layout,
+                default_single_name=default_single,
+                previous_items=state.items,
+            )
+            state = state.model_copy(
+                update={"items": discovered, "updated_at": utc_iso(context.clock.now())}
+            )
+            write_run_state(nav_write.paths, state)
+        except (OSError, ExternalError) as state_error:
+            if active_exception is None:
+                raise
+            active_exception.add_note(f"收尾写工具运行状态失败：{state_error}")
     _finalize_run_output(nav_write, root, context, state, resolved_mode)
 
 

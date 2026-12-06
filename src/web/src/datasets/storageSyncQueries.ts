@@ -1,5 +1,5 @@
 // 存储根一键扫描与同步的 React Query 封装（Platform v2 F1）：管理轮询、终态停止与成功后数据集/一致性缓存刷新。
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import {
   useMutation,
   useQuery,
@@ -25,6 +25,27 @@ import { isJobTerminal } from "../jobs/progress";
 import { isSyncApplyOutcomeApplied, recordAppliedScanJobId } from "./storageSyncState";
 import { invalidateDatasetWriteCaches } from "./useDatasetWriteRefresh";
 
+function subscribeStorageSyncVisibility(onStoreChange: () => void): () => void {
+  if (typeof document === "undefined") return () => undefined;
+  document.addEventListener("visibilitychange", onStoreChange);
+  return () => {
+    document.removeEventListener("visibilitychange", onStoreChange);
+  };
+}
+
+function getStorageSyncDocumentVisible(): boolean {
+  return typeof document === "undefined" || !document.hidden;
+}
+
+/** 标签页隐藏（document.hidden）时暂停存储同步轮询定时器，恢复可见后自动继续。 */
+function useStorageSyncDocumentVisible(): boolean {
+  return useSyncExternalStore(
+    subscribeStorageSyncVisibility,
+    getStorageSyncDocumentVisible,
+    () => true,
+  );
+}
+
 /** 判断管理员身份，普通成员绝不发起管理员同步端点请求。 */
 function useCanAccessStorageSync(): { readonly allowed: boolean; readonly accountId?: string } {
   const identity = useCurrentAccount();
@@ -35,21 +56,25 @@ function useCanAccessStorageSync(): { readonly allowed: boolean; readonly accoun
 }
 
 /**
- * 查询最近一次存储根扫描作业及预览报告；若该作业尚未进入终态则按 2.5 秒间隔自动轮询，终态或出错即停止。
+ * 查询最近一次存储根扫描作业及预览报告；若该作业尚未进入终态则按 2.5 秒间隔自动轮询，终态、隐藏标签页或出错即停止。
  */
 export function useLatestStorageSyncScan(enabled: boolean): UseQueryResult<StorageSyncScanResult> {
   const client = useAccountClient();
+  const visible = useStorageSyncDocumentVisible();
   const { allowed, accountId } = useCanAccessStorageSync();
   return useQuery({
     queryKey: ["storage-sync", accountId, "latest"],
     enabled: enabled && allowed,
     queryFn: ({ signal }) => getLatestStorageSyncScan({ client, payload: undefined, signal }),
-    refetchInterval: (query) => {
-      if (query.state.error) return false;
-      const currentJob = query.state.data?.job;
-      if (!currentJob) return false;
-      return isJobTerminal(currentJob) ? false : STORAGE_SYNC_POLL_INTERVAL_MS;
-    },
+    refetchInterval: !visible
+      ? false
+      : (query) => {
+          if (query.state.error) return false;
+          const currentJob = query.state.data?.job;
+          if (!currentJob) return false;
+          return isJobTerminal(currentJob) ? false : STORAGE_SYNC_POLL_INTERVAL_MS;
+        },
+    refetchIntervalInBackground: false,
     staleTime: 0,
     gcTime: STORAGE_SYNC_GC_TIME_MS,
     retry: false,
@@ -59,25 +84,29 @@ export function useLatestStorageSyncScan(enabled: boolean): UseQueryResult<Stora
 }
 
 /**
- * 按指定扫描作业编号轮询进度与冻结预览报告，进入终态或请求报错后停止轮询。
+ * 按指定扫描作业编号轮询进度与冻结预览报告，进入终态、隐藏标签页或请求报错后停止轮询。
  */
 export function useStorageSyncScan(
   jobId: string | null,
   enabled = true,
 ): UseQueryResult<StorageSyncScanResult> {
   const client = useAccountClient();
+  const visible = useStorageSyncDocumentVisible();
   const { allowed, accountId } = useCanAccessStorageSync();
   return useQuery({
     queryKey: ["storage-sync", accountId, "scan", jobId],
     enabled: enabled && Boolean(jobId) && allowed,
     queryFn: ({ signal }) =>
       getStorageSyncScan({ client, jobId: jobId ?? "", payload: undefined, signal }),
-    refetchInterval: (query) => {
-      if (query.state.error) return false;
-      const currentJob = query.state.data?.job;
-      if (!currentJob) return STORAGE_SYNC_POLL_INTERVAL_MS;
-      return isJobTerminal(currentJob) ? false : STORAGE_SYNC_POLL_INTERVAL_MS;
-    },
+    refetchInterval: !visible
+      ? false
+      : (query) => {
+          if (query.state.error) return false;
+          const currentJob = query.state.data?.job;
+          if (!currentJob) return STORAGE_SYNC_POLL_INTERVAL_MS;
+          return isJobTerminal(currentJob) ? false : STORAGE_SYNC_POLL_INTERVAL_MS;
+        },
+    refetchIntervalInBackground: false,
     staleTime: 0,
     gcTime: STORAGE_SYNC_GC_TIME_MS,
     retry: false,
@@ -92,17 +121,21 @@ export function useStorageSyncScan(
 export function useStorageSyncApplyJob(jobId: string | null, enabled = true): UseQueryResult<Job> {
   const client = useAccountClient();
   const queryClient = useQueryClient();
+  const visible = useStorageSyncDocumentVisible();
   const { allowed, accountId } = useCanAccessStorageSync();
   const query = useQuery({
     queryKey: ["storage-sync", accountId, "apply-job", jobId],
     enabled: enabled && Boolean(jobId) && allowed,
     queryFn: ({ signal }) => getJob({ client, jobId: jobId ?? "", payload: undefined, signal }),
-    refetchInterval: (current) => {
-      if (current.state.error) return false;
-      const job = current.state.data;
-      if (!job) return STORAGE_SYNC_POLL_INTERVAL_MS;
-      return isJobTerminal(job) ? false : STORAGE_SYNC_POLL_INTERVAL_MS;
-    },
+    refetchInterval: !visible
+      ? false
+      : (current) => {
+          if (current.state.error) return false;
+          const job = current.state.data;
+          if (!job) return STORAGE_SYNC_POLL_INTERVAL_MS;
+          return isJobTerminal(job) ? false : STORAGE_SYNC_POLL_INTERVAL_MS;
+        },
+    refetchIntervalInBackground: false,
     staleTime: 0,
     gcTime: STORAGE_SYNC_GC_TIME_MS,
     retry: false,

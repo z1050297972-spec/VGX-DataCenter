@@ -12,6 +12,7 @@ from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from sqlite3 import dbapi2
+from threading import Lock
 
 from sqlalchemy import URL, Connection, Engine, create_engine, event
 from sqlalchemy.exc import SQLAlchemyError, StatementError
@@ -28,6 +29,16 @@ from rdp.infra.diagnostics import (
     InputError,
 )
 
+# 适配 AnyIO 40 工作线程并发高峰，消除默认 5 连接池的排队饥饿。
+_POOL_SIZE = 16
+_POOL_MAX_OVERFLOW = 32
+# 限制检查点截断后的 WAL 文件上限为 64 MiB，防止长读或大批量写入期间 -wal 膨胀至数 GB。
+_WAL_SIZE_LIMIT_BYTES = 67_108_864
+# 达到 2000 页（默认 4 KiB 页下约 8 MiB）触发自动检查点，平滑刷盘开销。
+_WAL_AUTOCHECKPOINT_PAGES = 2000
+# 负数在 SQLite 中表示 KiB，每连接页缓存上限设为 16 MiB。
+_PAGE_CACHE_KIB = -16_384
+
 
 def create_database_engine(database: Path) -> Engine:
     """为单个状态数据库建立同步引擎及逐连接初始化规则。
@@ -37,13 +48,13 @@ def create_database_engine(database: Path) -> Engine:
             不接受内存库、URI 或目录，父目录须由 initialize_state 创建且可信。
 
     Returns:
-        独立 SQLite Engine；NullPool 避免额外池等待，check_same_thread=False 允许
-        FastAPI 顺序跨线程使用，绝不允许同一 Session 并发使用；hide_parameters=True。
-        延迟连接，不 create_all、不迁移。每个新 DBAPI 连接先设 isolation_level=None，
-        再在无事务状态设 busy_timeout=BUSY_TIMEOUT_MS、journal_mode=WAL、foreign_keys=ON，
-        验证实际值；然后 begin 事件默认发 BEGIN IMMEDIATE。
-        仅 session_scope(read_only=True) 使用 rdp_read_only 执行选项切为 BEGIN，
-        并在事务前设置 query_only=ON；连接关闭后不复用该设置。
+        独立 SQLite Engine；使用有界连接池（pool_size=16, max_overflow=32），
+        check_same_thread=False 允许 FastAPI 顺序跨线程使用，绝不允许同一 Session 并发使用；
+        hide_parameters=True。延迟连接，不 create_all、不迁移。每个新 DBAPI 连接先设
+        isolation_level=None，再在无事务状态设 busy_timeout=BUSY_TIMEOUT_MS、journal_mode=WAL
+        （由引擎级锁串行初始化）、journal_size_limit=64MiB、wal_autocheckpoint=2000、
+        cache_size=16MiB、foreign_keys=ON；然后 begin 事件默认发 BEGIN IMMEDIATE。
+        仅只读工作单元使用 rdp_read_only 执行选项切为 BEGIN，并在事务前设置 query_only=ON。
 
     Raises:
         InputError: 路径形式非法，诊断只含数据库路径、路径规则、实际、期望、拒绝建立、修正路径。
@@ -75,11 +86,14 @@ def create_database_engine(database: Path) -> Engine:
         engine = create_engine(
             URL.create("sqlite", database=str(database)),
             creator=lambda: _open_database(database),
+            pool_size=_POOL_SIZE,
+            max_overflow=_POOL_MAX_OVERFLOW,
         )
         wal_ready = [False]
+        wal_lock = Lock()
 
         def on_connect(connection: sqlite3.Connection, record: ConnectionPoolEntry) -> None:
-            _initialize_connection(connection, record, wal_ready)
+            _initialize_connection(connection, record, wal_ready, wal_lock)
 
         event.listen(engine, "connect", on_connect)
         event.listen(engine, "begin", _begin_transaction)
@@ -98,19 +112,29 @@ def _open_database(database: Path) -> sqlite3.Connection:
 
 
 def _initialize_connection(
-    connection: sqlite3.Connection, _record: ConnectionPoolEntry, wal_ready: list[bool]
+    connection: sqlite3.Connection,
+    _record: ConnectionPoolEntry,
+    wal_ready: list[bool],
+    wal_lock: Lock,
 ) -> None:
-    """事务外设置每个连接；WAL 模式持久化在库文件头，每引擎只需设置一次。"""
+    """事务外设置每个连接；WAL 模式持久化在库文件头，由每引擎互斥锁保护首次并发初始化。"""
     try:
         connection.isolation_level = None
         cursor = connection.cursor()
         try:
             cursor.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
-            if not wal_ready[0]:
-                cursor.execute("PRAGMA journal_mode=WAL")
-                if cursor.fetchone() != ("wal",):
-                    raise sqlite3.OperationalError("无法启用 WAL")
-                wal_ready[0] = True
+            with wal_lock:
+                if not wal_ready[0]:
+                    cursor.execute("PRAGMA journal_mode=WAL")
+                    if cursor.fetchone() != ("wal",):
+                        raise sqlite3.OperationalError("无法启用 WAL")
+                    cursor.execute(f"PRAGMA journal_size_limit={_WAL_SIZE_LIMIT_BYTES}")
+                    cursor.execute(f"PRAGMA wal_autocheckpoint={_WAL_AUTOCHECKPOINT_PAGES}")
+                    wal_ready[0] = True
+                else:
+                    cursor.execute(f"PRAGMA journal_size_limit={_WAL_SIZE_LIMIT_BYTES}")
+                    cursor.execute(f"PRAGMA wal_autocheckpoint={_WAL_AUTOCHECKPOINT_PAGES}")
+            cursor.execute(f"PRAGMA cache_size={_PAGE_CACHE_KIB}")
             cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.execute("PRAGMA temp_store=MEMORY")
             cursor.execute("PRAGMA foreign_keys=ON")
@@ -194,7 +218,7 @@ def session_scope_with_lock_timeout(
         实现时用 engine.execution_options(rdp_lock_timeout_ms=busy_timeout_ms) 的局部派生引擎，
         在 _begin_transaction 中于 BEGIN 前设置本连接 PRAGMA；复用 _work_unit 的资源管理。
         不修改父引擎、默认 BUSY_TIMEOUT_MS 或全局事件监听器；不 dispose 派生引擎以免影响共享池。
-        NullPool 使本连接关闭后丢弃，后续普通 session_scope 仍为 5000 毫秒；失败不遗留短超时配置。
+        连接归还连接池后，后续普通 session_scope 会在 _begin_transaction 中重置回 5000 毫秒，不遗留短超时配置。
         连接初始化和 WAL/外键校验仍复用现有受管引擎；不新增表或记录日志。
 
     Time Semantics:

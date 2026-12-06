@@ -184,7 +184,8 @@ async def read_dataset_file(
         raise
     background = BackgroundTasks()
     background.add_task(handle.close)
-    return StreamingResponse(
+    return _FileStreamResponse(
+        handle,
         _stream_fd(handle, first_chunk, start + len(first_chunk), end, timeout_s),
         status_code=status_code,
         media_type=info.media_type,
@@ -479,6 +480,37 @@ def _close_late_video(task: asyncio.Task[VideoStream]) -> None:
     """启动阶段已经断开时，关闭迟到进程；取出失败以免后台Task异常无人读取。"""
     if not task.cancelled() and task.exception() is None:
         task.result().close()
+
+
+class _FileStreamResponse(StreamingResponse):
+    """无论 ASGI 发送异常、客户端取消还是生成器未迭代，都在最外层 finally 回收描述符与并发槽。"""
+
+    def __init__(
+        self,
+        handle: _StreamHandle,
+        content: AsyncIterator[bytes],
+        *,
+        status_code: int,
+        media_type: str,
+        headers: dict[str, str],
+        background: BackgroundTasks,
+    ) -> None:
+        """将 _StreamHandle 绑定到 ASGI 响应生命周期。"""
+        self._handle = handle
+        super().__init__(
+            content,
+            status_code=status_code,
+            media_type=media_type,
+            headers=headers,
+            background=background,
+        )
+
+    async def __call__(self, scope: ASGIMessage, receive: Receive, send: Send) -> None:
+        """包括 send 抛 OSError 或中途取消在内，确保立即调用幂等 close。"""
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._handle.close()
 
 
 class _VideoResponse(StreamingResponse):

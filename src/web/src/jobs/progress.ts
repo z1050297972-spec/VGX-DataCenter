@@ -116,10 +116,22 @@ export function useJobTiming(_job: Job | undefined): JobTiming {
     store.accept(_job, performance.now());
     if (!_job || _job.state === "queued" || isJobTerminal(_job)) return;
     const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       store.tick(performance.now());
     }, 1000);
+    const onVisibilityChange = (): void => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        store.tick(performance.now());
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
     return () => {
       clearInterval(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
   }, [_job, store]);
   return useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);

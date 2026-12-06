@@ -18,7 +18,7 @@ from typing import Final, Literal, cast
 
 from pydantic import JsonValue, ValidationError
 from sqlalchemy import func, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from rdp.audit.records import append_operation
 from rdp.audit.types import (
@@ -1079,16 +1079,29 @@ def list_weights_for_dataset(
     *,
     scope: ActorScope,
 ) -> tuple[ModelWeightView, ...]:
-    """按 dataset_ids_json 软引用反查指定数据集关联且当前账号有读权限的权重列表。"""
+    """按 dataset_ids_json 软引用在 SQLite 内反查指定数据集关联且当前账号有读权限的权重列表。"""
+    if not dataset_id:
+        return ()
     readable = _effective_readable_roots(session, scope)
     if readable is not None and not readable:
         return ()
-    stmt = select(ModelWeightRow).order_by(
-        ModelWeightRow.updated_at.desc(), ModelWeightRow.weight_id.desc()
+    stmt = (
+        select(ModelWeightRow)
+        .where(
+            ModelWeightRow.dataset_ids_json.is_not(None),
+            text(
+                "CASE WHEN json_type(model_weights.dataset_ids_json) = 'array' "
+                "THEN EXISTS ("
+                "SELECT 1 FROM json_each(model_weights.dataset_ids_json) "
+                "WHERE json_each.value = :target_dataset_id"
+                ") ELSE 0 END = 1"
+            ).bindparams(target_dataset_id=dataset_id),
+        )
+        .order_by(ModelWeightRow.updated_at.desc(), ModelWeightRow.weight_id.desc())
     )
     if readable is not None:
         stmt = stmt.where(ModelWeightRow.storage_root_name.in_(sorted(readable)))
-    matched = tuple(row for row in session.scalars(stmt) if dataset_id in row.dataset_ids_json)
+    matched = tuple(session.scalars(stmt))
     return _build_weight_views(session, matched, scope=scope)
 
 
@@ -1112,11 +1125,15 @@ def list_admission_matrix(
     visible_datasets = tuple(item for item in datasets if access_map[item.dataset_id].visible)
     visible_ids = {item.dataset_id for item in visible_datasets}
 
+    # 矩阵列表无需消费百万级子集明细或复核问卷全文，显式延迟加载大 JSON 列以消除多 GB 内存膨胀。
     checks_by_ds = {
         row.dataset_id: row
         for row in session.scalars(
-            select(DatasetArchitectureCheckRow).where(
-                DatasetArchitectureCheckRow.arch_id == arch_id
+            select(DatasetArchitectureCheckRow)
+            .where(DatasetArchitectureCheckRow.arch_id == arch_id)
+            .options(
+                defer(DatasetArchitectureCheckRow.auto_report_json),
+                defer(DatasetArchitectureCheckRow.manual_checklist_json),
             )
         )
     }

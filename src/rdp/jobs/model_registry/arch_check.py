@@ -19,7 +19,7 @@ from typing import Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from rdp.accounts.types import Role
 from rdp.infra.config import StorageRootConfig
@@ -284,7 +284,9 @@ class DatasetArchCheckExecutor:
         def _commit_checks(session: Session) -> None:
             for item in outcomes:
                 existing = session.scalar(
-                    select(DatasetArchitectureCheckRow).where(
+                    select(DatasetArchitectureCheckRow)
+                    .options(defer(DatasetArchitectureCheckRow.auto_report_json))
+                    .where(
                         DatasetArchitectureCheckRow.dataset_id == item.dataset_id,
                         DatasetArchitectureCheckRow.arch_id == params.arch_id,
                     )

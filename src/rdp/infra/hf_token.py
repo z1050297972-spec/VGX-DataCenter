@@ -3,6 +3,7 @@
 import os
 import re
 import stat
+from contextlib import suppress
 from pathlib import Path
 from typing import NoReturn
 
@@ -18,6 +19,8 @@ from rdp.infra.diagnostics import (
 CREDENTIAL_FILENAME = "hf_token"
 # 令牌内容必须为非空 ASCII 可见字符，防止 HTTP 头注入。
 _TOKEN_PATTERN = re.compile(r"[!-~]+")
+# 凭据文件大小硬上限（4 KiB），防止误放巨型文件占用内存。
+_MAX_CREDENTIAL_BYTES = 4096
 
 
 def read_hf_token(state_root: Path) -> str | None:
@@ -48,14 +51,23 @@ def read_hf_token(state_root: Path) -> str | None:
         return None
     except OSError:
         _raise_credential_error(external=True)
+    fd_owned = True
     try:
-        with os.fdopen(descriptor, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
-                _raise_credential_error(external=True)
-            raw = stream.read()
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+            _raise_credential_error(external=True)
+        stream = os.fdopen(descriptor, "rb")
+        fd_owned = False
+        with stream:
+            raw = stream.read(_MAX_CREDENTIAL_BYTES + 1)
     except OSError:
         _raise_credential_error(external=True)
+    finally:
+        if fd_owned:
+            with suppress(OSError):
+                os.close(descriptor)
+    if len(raw) > _MAX_CREDENTIAL_BYTES:
+        _raise_credential_error(external=False)
     try:
         token = raw.decode("ascii").removesuffix("\n").removesuffix("\r")
     except UnicodeDecodeError:

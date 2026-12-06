@@ -11,12 +11,16 @@ import os
 import secrets
 import stat
 import tempfile
+from collections import OrderedDict
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
+from time import monotonic as _monotonic
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Query, Request
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, func, select
 
 from rdp.accounts._sessions import authorize
 from rdp.accounts.types import Role
@@ -128,6 +132,10 @@ _WEIGHT_USAGES = frozenset({StorageUsageKind.MODEL_WEIGHTS.value, StorageUsageKi
 # 受控状态目录中保存通过子集清单的子目录名与历史文件保留上限，防止状态盘无限增长（规范 2.7）。
 _MODEL_MANIFESTS_DIRNAME = "model-manifests"
 _MAX_SAVED_MANIFEST_FILES = 50
+# 追踪账号与架构最近一次保存清单单调时间的 LRU 映射，严格限定最多 256 项防止进程常驻内存泄漏。
+_MANIFEST_SAVE_TS_LIMIT = 256
+_MANIFEST_SAVE_LOCK = Lock()
+_MANIFEST_SAVE_TS: OrderedDict[tuple[int, int], float] = OrderedDict()
 
 
 def configure_models(
@@ -617,6 +625,7 @@ def post_save_model_passed_manifest(
             ),
         )
     file_path, filename, size_bytes = _write_saved_manifest(state_dir, manifest)
+    _record_manifest_save_timestamp(scope.account_id, arch_id)
     return SavedManifestResponse(
         file_path=str(file_path),
         filename=filename,
@@ -702,6 +711,10 @@ def post_model_weight(
     """手动登记或占位模型权重并返回完整落盘路径（若命中最近一次扫描快照则直接带入就绪体积与文件数）。"""
     engine = _require_engine(request)
     paths = _optional_paths(request)
+    # 在进入 BEGIN IMMEDIATE 排他写事务前先完成扫描作业查询与磁盘快照读取，避免文件 I/O 期间长持写锁。
+    initial_scan = _lookup_scanned_weight_candidate(
+        engine, paths, body.arch_id, body.storage_rel_path
+    )
     with session_scope(engine) as session:
         actor_row = authorize(session, identity(context), context.now, admin=False)
         ctx = WriteContext(
@@ -709,9 +722,6 @@ def post_model_weight(
             audit=context.audit,
             now=context.now,
             role=actor_row.role,
-        )
-        initial_scan = _match_scanned_weight_candidate(
-            session, paths, body.arch_id, body.storage_rel_path
         )
         return create_weight(
             session,
@@ -728,31 +738,28 @@ def post_model_weight(
         )
 
 
-def _match_scanned_weight_candidate(
-    session: object,
+def _lookup_scanned_weight_candidate(
+    engine: Engine,
     paths: StatePaths | None,
     arch_id: int,
     raw_rel_path: str,
 ) -> tuple[Literal["present"], int | None, int | None, datetime | None] | None:
-    """只读匹配最近一次权重扫描快照中的已就绪候选，使一键预填登记后立即显示体积与文件数。"""
+    """在写事务外先按只读查询定位最近一次权重扫描作业编号，再于无事务状态读取快照候选。"""
     if paths is None:
-        return None
-    from sqlalchemy.orm import Session as OrmSession
-
-    if not isinstance(session, OrmSession):
         return None
     cleaned = raw_rel_path.strip().strip("/")
     if not cleaned:
         return None
-    rows = session.scalars(
-        select(JobRow)
-        .where(JobRow.type_name == MODEL_WEIGHTS_SCAN_TYPE)
-        .order_by(JobRow.job_id.desc())
-    )
-    matched_job_id = next(
-        (row.job_id for row in rows if row.parameters.get("arch_id") == arch_id),
-        None,
-    )
+    with session_scope(engine, read_only=True) as session:
+        matched_job_id = session.scalar(
+            select(JobRow.job_id)
+            .where(
+                JobRow.type_name == MODEL_WEIGHTS_SCAN_TYPE,
+                func.json_extract(JobRow.parameters, "$.arch_id") == arch_id,
+            )
+            .order_by(JobRow.job_id.desc())
+            .limit(1)
+        )
     if matched_job_id is None:
         return None
     snapshot = read_weights_scan_snapshot(paths, matched_job_id)
@@ -940,16 +947,15 @@ def get_latest_model_weights_scan(
             require_root_readable(
                 session, arch.storage_root_name, account_id=scope.account_id, role=scope.role
             )
-        rows = session.scalars(
-            select(JobRow)
-            .where(JobRow.type_name == MODEL_WEIGHTS_SCAN_TYPE)
+        matched_job_id = session.scalar(
+            select(JobRow.job_id)
+            .where(
+                JobRow.type_name == MODEL_WEIGHTS_SCAN_TYPE,
+                func.json_extract(JobRow.parameters, "$.arch_id") == arch_id,
+            )
             .order_by(JobRow.job_id.desc())
+            .limit(1)
         )
-        matched_job_id: int | None = None
-        for row in rows:
-            if row.parameters.get("arch_id") == arch_id:
-                matched_job_id = row.job_id
-                break
         if matched_job_id is not None:
             latest_record = find_job(session, matched_job_id)
 
@@ -1085,9 +1091,20 @@ def _write_saved_manifest(state_dir: Path, manifest: PassedManifestExport) -> tu
         ) from error
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
     _prune_saved_manifests(manifests_dir, keep_path=target)
     return target, filename, len(payload_bytes)
+
+
+def _record_manifest_save_timestamp(account_id: int, arch_id: int) -> None:
+    """记录账号在指定架构下最近一次保存清单的单调时间，并严格将缓存大小约束在 256 项以内。"""
+    key = (account_id, arch_id)
+    with _MANIFEST_SAVE_LOCK:
+        _MANIFEST_SAVE_TS[key] = _monotonic()
+        _MANIFEST_SAVE_TS.move_to_end(key)
+        while len(_MANIFEST_SAVE_TS) > _MANIFEST_SAVE_TS_LIMIT:
+            _MANIFEST_SAVE_TS.popitem(last=False)
 
 
 def _prune_saved_manifests(manifests_dir: Path, *, keep_path: Path) -> None:

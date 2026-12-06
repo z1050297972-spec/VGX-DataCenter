@@ -324,7 +324,7 @@ def latest_mirror(engine: Engine) -> MirrorResult | None:
     Time Semantics:
         返回最后完成并保存的检查时间。
     """
-    with engine.connect() as connection:
+    with engine.connect().execution_options(rdp_read_only=True) as connection:
         row = connection.execute(
             text("SELECT status, checked_at FROM monitoring_mirror WHERE id=1")
         ).first()

@@ -5,7 +5,9 @@
 Web 进程只读此小文件，不碰存储根，绝不把大报告塞进数据库。
 """
 
+import os
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from typing import Literal
 
@@ -18,6 +20,7 @@ from rdp.infra.diagnostics import (
     DiagnosticObject,
     ExternalError,
 )
+from rdp.infra.fs_readonly import read_bytes_limited
 from rdp.infra.state import StatePaths
 
 _FROZEN = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
@@ -167,15 +170,15 @@ def read_run_state(paths: StatePaths, job_id: int) -> ToolRunState | None:
     """
     target = run_state_path(paths, job_id)
     try:
-        raw = target.read_bytes()
+        raw = read_bytes_limited(target, max_bytes=MAX_RUN_STATE_BYTES, retry_delays=())
     except FileNotFoundError:
         return None
+    except ValueError as error:
+        failure = _state_io_error(target, "文件体积超过上限")
+        raise failure from error
     except OSError as error:
         failure = _state_io_error(target, "读取")
         raise failure from error
-    if len(raw) > MAX_RUN_STATE_BYTES:
-        failure = _state_io_error(target, "文件体积超过上限")
-        raise failure
     try:
         return ToolRunState.model_validate_json(raw)
     except ValueError as error:
@@ -208,17 +211,24 @@ def write_run_state(paths: StatePaths, state: ToolRunState) -> None:
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=target.parent, delete=False
+            mode="w",
+            encoding="utf-8",
+            dir=target.parent,
+            prefix=f".{target.name}.tmp-",
+            delete=False,
         ) as stream:
             temp_path = Path(stream.name)
             stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
         temp_path.replace(target)
     except OSError as error:
         failure = _state_io_error(target, "写入")
         raise failure from error
     finally:
         if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
+            with suppress(OSError):
+                temp_path.unlink(missing_ok=True)
 
 
 def _state_io_error(path: Path, action: str) -> ExternalError:

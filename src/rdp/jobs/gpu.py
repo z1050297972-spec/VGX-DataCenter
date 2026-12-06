@@ -1,4 +1,4 @@
-"""GPU 存在性核对（领域层，09）；复用标准库 subprocess.run 简化探活，不自写非阻塞选择器循环。"""
+"""GPU 存在性核对（领域层，09）；经独立进程组有界命令辅助执行探活，防内核 D 状态挂死。"""
 
 import logging
 import subprocess
@@ -15,6 +15,7 @@ from rdp.infra.diagnostics import (
     ExternalError,
 )
 from rdp.jobs import policy
+from rdp.jobs._process_io import run_bounded_command
 from rdp.jobs.logs import JobLog
 
 logger = logging.getLogger(__name__)
@@ -49,27 +50,20 @@ def verify_gpu(gpu_index: int, nvidia_smi: Path, *, log: JobLog | None) -> None:
         raise DefectError()
     argv = (str(nvidia_smi), "--query-gpu=index", "--format=csv,noheader,nounits")
     try:
-        completed = subprocess.run(  # noqa: S603  # 理由：注入绝对可执行路径与固定只读查询参数，禁止 shell。
-            argv,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=policy.GPU_PROBE_TIMEOUT_S,
-            check=False,
-        )
+        completed = run_bounded_command(argv, timeout_s=policy.GPU_PROBE_TIMEOUT_S)
     except subprocess.TimeoutExpired as error:
         problem = _failure(gpu_index, argv, None, "", "nvidia-smi核对超时")
         raise problem from error
     except (OSError, subprocess.SubprocessError) as error:
         problem = _failure(gpu_index, argv, None, "", "核对进程启动或读取失败")
         raise problem from error
-    _record_output(log, completed.stdout, completed.stderr)
+    stdout_text = completed.stdout.decode("utf-8", errors="replace")
+    stderr_text = completed.stderr.decode("utf-8", errors="replace")
+    _record_output(log, stdout_text, stderr_text)
     if completed.returncode != 0:
-        problem = _failure(
-            gpu_index, argv, completed.returncode, completed.stderr, "nvidia-smi非零退出"
-        )
+        problem = _failure(gpu_index, argv, completed.returncode, stderr_text, "nvidia-smi非零退出")
         raise problem
-    _check_indices(gpu_index, argv, completed.stdout, completed.stderr)
+    _check_indices(gpu_index, argv, stdout_text, stderr_text)
 
 
 def _record_output(log: JobLog | None, stdout: str, stderr: str) -> None:

@@ -69,8 +69,17 @@ def apply(session: Session, plan: IndexReplacement) -> ScanPublication:
     if not isinstance(used, set) or id(plan) in used:
         raise DefectError()
     cast(set[int], used).add(id(plan))
-    previous_roots = tuple(
-        session.scalars(select(ScanRootRow).order_by(ScanRootRow.scan_id.desc()))
+    registered_names = [root.name for root in plan.navigation.registered_roots]
+    previous_roots = (
+        tuple(
+            session.scalars(
+                select(ScanRootRow)
+                .where(ScanRootRow.name.in_(registered_names))
+                .order_by(ScanRootRow.scan_id.desc())
+            )
+        )
+        if registered_names
+        else ()
     )
     session.execute(update(DatasetScanRow).values(is_current=False))
     nav = plan.navigation
@@ -472,12 +481,13 @@ def _entry(
         )
     )
     session.flush()
+    # 详情接口始终从导航层原文件实时读取 JSON；索引表仅保留版本与摘要元数据，不持久化数 MB 的死载荷以消除数据库与 -wal 膨胀。
     for doc in entry.documents:
         session.add(
             DocumentRow(
                 entry_path=path,
                 name=doc.name,
-                payload=doc.payload,
+                payload=None,
                 schema_version=doc.schema_version,
                 sha256=doc.sha256,
             )
@@ -602,17 +612,20 @@ def _findings(
 
 
 def _cleanup(session: Session) -> None:
-    """只清已经没有索引引用的旧代次，跳过数据集依旧引用其原扫描元数据。"""
+    """只清已经没有索引引用的旧代次及其存储根状态行，跳过数据集依旧引用其原扫描元数据。"""
     referenced = (
-        set(session.scalars(select(DatasetRow.scan_id)))
-        | set(session.scalars(select(EntryRow.scan_id)))
-        | set(session.scalars(select(FindingRow.scan_id)))
+        set(session.scalars(select(DatasetRow.scan_id).distinct()))
+        | set(session.scalars(select(EntryRow.scan_id).distinct()))
+        | set(session.scalars(select(FindingRow.scan_id).distinct()))
     )
-    session.execute(
-        delete(DatasetScanRow).where(
-            DatasetScanRow.is_current.is_(False), DatasetScanRow.scan_id.not_in(referenced)
-        )
-    )
+    obsolete_stmt = select(DatasetScanRow.scan_id).where(DatasetScanRow.is_current.is_(False))
+    if referenced:
+        obsolete_stmt = obsolete_stmt.where(DatasetScanRow.scan_id.not_in(referenced))
+    obsolete_ids = tuple(session.scalars(obsolete_stmt))
+    if not obsolete_ids:
+        return
+    session.execute(delete(ScanRootRow).where(ScanRootRow.scan_id.in_(obsolete_ids)))
+    session.execute(delete(DatasetScanRow).where(DatasetScanRow.scan_id.in_(obsolete_ids)))
 
 
 def _storage_findings(session: Session, plan: IndexReplacement) -> int:

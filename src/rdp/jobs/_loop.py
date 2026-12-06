@@ -22,7 +22,7 @@ from rdp.jobs._clock import ClockReader
 from rdp.jobs.execution import ExecutionWork, ExecutorDependencies, execute_job, recover_job
 from rdp.jobs.models import JobRow
 from rdp.jobs.progress import ExecutionMonitor, ExecutionSignals
-from rdp.jobs.records import find_job, return_unstarted_job, save_heartbeat
+from rdp.jobs.records import find_job_state, return_unstarted_job, save_heartbeat
 from rdp.jobs.scheduling import Scheduler
 from rdp.jobs.types import JobState, WorkerHeartbeat
 from rdp.jobs.worker import WorkerLoopResult
@@ -274,8 +274,8 @@ class Loop:
                 self.running.pop(number)
             return
         with session_scope(self.dependencies.engine, read_only=True) as session:
-            record = find_job(session, number)
-        if record.state is JobState.CANCELLING:
+            state = find_job_state(session, number)
+        if state is JobState.CANCELLING:
             running.signals.cancelled.set()
             self._cancel_stall(running)
 

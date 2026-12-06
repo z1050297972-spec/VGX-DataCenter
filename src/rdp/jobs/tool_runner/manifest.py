@@ -23,6 +23,7 @@ from rdp.infra.diagnostics import (
     DiagnosticObject,
     InputError,
 )
+from rdp.infra.fs_readonly import read_bytes_limited
 from rdp.jobs.datasets.catalog import FORMAT_DIRECTORIES
 from rdp.jobs.errors import JobInputError, JobNotFoundError
 
@@ -720,10 +721,11 @@ def _collect_manifest_paths(library: Path) -> list[tuple[Path, str]]:
 def _load_one(manifest_path: Path, fallback_id: str) -> DiscoveredTool:
     """只读解析单份清单并探测可执行文件是否存在且可执行。"""
     try:
-        raw = manifest_path.read_bytes()
-        if len(raw) > MAX_MANIFEST_BYTES:
+        try:
+            raw = read_bytes_limited(manifest_path, max_bytes=MAX_MANIFEST_BYTES, retry_delays=())
+        except ValueError:
             return _invalid_tool(fallback_id, manifest_path, "清单文件超过 256 KiB 大小上限")
-        loaded = tomllib.loads(raw.decode("utf-8"))
+        loaded = tomllib.loads(raw.decode("utf-8-sig"))
         manifest = ToolManifest.model_validate(loaded)
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ValidationError) as error:
         return _invalid_tool(fallback_id, manifest_path, f"清单解析失败：{error}")
