@@ -7,6 +7,7 @@ export type DatasetSearch = Pick<
   | "q"
   | "data_origin"
   | "robot_model"
+  | "storage_root"
   | "offset"
   | "fps"
   | "entry_path"
@@ -19,6 +20,7 @@ export type DatasetSearch = Pick<
 > & {
   /** URL 错误仅作页面提示，不传 API。 */ invalidDatasetSearch?: true;
   /** 顶栏一致性面板是否打开。 */ panel?: boolean;
+  /** 管理员从外部页面深链进入时自动展开一键扫描存储根抽屉。 */ sync?: boolean;
   /** 当前详情入口，不用于筛选。 */ selected?: string;
   /** 仅决定树页签。 */ tree_view?: "task" | "format" | "scene";
 };
@@ -46,6 +48,10 @@ export function validateDatasetSearch(input: Record<string, unknown>): DatasetSe
   try {
     return {
       panel: input.panel === true ? true : undefined,
+      sync:
+        input.sync === true || input.sync === 1 || input.sync === "1" || input.sync === "true"
+          ? true
+          : undefined,
       selected: optionalText(input.selected),
       tree_view:
         input.tree_view === "scene" ? "scene" : input.tree_view === "task" ? "task" : "format",
@@ -53,6 +59,7 @@ export function validateDatasetSearch(input: Record<string, unknown>): DatasetSe
       q: optionalKeyword(input.q),
       fps: input.fps === "unknown" ? "unknown" : optionalInteger(input.fps),
       robot_model: optionalText(input.robot_model),
+      storage_root: optionalText(input.storage_root),
       data_origin: optionalOrigin(input.data_origin),
       scene: optionalText(input.scene),
       collection_status: optionalCollectionStatus(input.collection_status),

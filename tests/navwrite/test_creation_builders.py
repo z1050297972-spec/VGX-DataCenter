@@ -532,3 +532,61 @@ def test_report_matches_exact_plan(tmp_path: Path, fake_nav: FakeNavigation) -> 
         assert build.report.file_count == len(details.file_paths)
         assert {item.scope.value for item in build.report.checks} == {"full", "after_execution"}
         assert details.dataset_roots_added and details.sources_added
+
+
+def test_link_preview_completes_planned_collection(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """验证契约：勾选 complete_planned_collection 时，仅当原采集状态为 planned 才原子更新数据集信息.json 为 done；普通数据集不改动数据集信息.json。"""
+    import json
+
+    from rdp.jobs.navwrite.create_builders import build_link_preview
+    from tests.navwrite.creation_support import creation_case, link_parameters
+    from tests.navwrite.navwrite_support import noop, run_committed
+
+    with creation_case(tmp_path, fake_nav) as h:
+        # 普通数据集即使传 complete_planned_collection=True 也不改动规范数据集信息.json。
+        unchanged = build_link_preview(
+            h.case.scanning,
+            link_parameters(h, complete_planned_collection=True),
+            checkpoint=noop,
+        )
+        assert not any(
+            step.path == "按任务/EgoProDemo/数据集信息.json" for step in unchanged.plan.steps
+        )
+        assert not any(
+            note.code == "will_complete_planned_collection" for note in unchanged.report.notices
+        )
+
+        # 将 EgoProDemo 预置为 planned 采集任务，验证建链原子翻转为 done。
+        for rel in (
+            "按任务/EgoProDemo/数据集信息.json",
+            "按格式/lerobot/3.0/EgoProDemo/数据集信息.json",
+        ):
+            info_path = h.nav / rel
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+            info["collection"] = {
+                "status": "planned",
+                "method_id": 1,
+                "purpose_id": None,
+                "robot_ids": [],
+            }
+            info_path.write_text(
+                json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+
+        planned_build = build_link_preview(
+            h.case.scanning,
+            link_parameters(h, complete_planned_collection=True),
+            checkpoint=noop,
+        )
+        assert any(
+            note.code == "will_complete_planned_collection" for note in planned_build.report.notices
+        )
+        run_committed(h.case.paths, h.nav, planned_build.plan, 901)
+        for rel in (
+            "按任务/EgoProDemo/数据集信息.json",
+            "按格式/lerobot/3.0/EgoProDemo/数据集信息.json",
+        ):
+            updated = json.loads((h.nav / rel).read_text(encoding="utf-8"))
+            assert updated["collection"]["status"] == "done"

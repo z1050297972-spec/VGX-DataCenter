@@ -5,17 +5,21 @@ import {
   lazyRouteComponent,
   createRoute,
   createRouter,
+  Link,
   Outlet,
   useLocation,
   notFound,
   type RouterHistory,
 } from "@tanstack/react-router";
-import { Result } from "antd";
+import { Button, Result } from "antd";
 // M1-04：鉴权外壳和轻量首页保持同步，业务页面（含改密与管理员账号管理）按路由按需加载。
 import { AccountLayout, LoginPage, RoutePageErrorFallback } from "./accounts/AccountLayout";
 const AccountsPage = lazyRouteComponent(() => import("./accounts/Pages"), "AccountsPage");
 const PasswordPage = lazyRouteComponent(() => import("./accounts/Pages"), "PasswordPage");
 import { JobCardsProvider } from "./jobs/Cards";
+import { JobCardContext, type ShowJobCard } from "./jobs/cardContext";
+
+const noopShowJobCard: ShowJobCard = () => undefined;
 import { AccountClientProvider } from "./accounts/runtime";
 import {
   ADMINISTRATOR_PAGE_PATHS,
@@ -61,7 +65,7 @@ const NavigationRecoveryPage = lazyRouteComponent(
   () => import("./navigation/Pages"),
   "NavigationRecoveryPage",
 );
-import { validateToolsSearch } from "./tools/ToolsPage";
+import { validateToolsSearch } from "./tools/search";
 const ToolsPage = lazyRouteComponent(() => import("./tools/ToolsPage"), "ToolsPage");
 import { validateModelsSearch } from "./models/search";
 const ModelsPage = lazyRouteComponent(() => import("./models/Pages"), "ModelsPage");
@@ -97,13 +101,26 @@ export function createAppRouter(options: AppRouterOptions) {
     },
   });
   const root = createRootRoute({
-    notFoundComponent: () => <Result status="404" title="404" subTitle="页面不存在" />,
+    notFoundComponent: () => (
+      <Result
+        status="404"
+        title="404"
+        subTitle="页面不存在"
+        extra={
+          <Link to="/">
+            <Button type="primary">返回首页</Button>
+          </Link>
+        }
+      />
+    ),
     component: function RootShell() {
       const pathname = useLocation({ select: (location) => location.pathname });
       return (
         <AccountClientProvider client={client}>
           {pathname === "/login" ? (
-            <Outlet />
+            <JobCardContext.Provider value={noopShowJobCard}>
+              <Outlet />
+            </JobCardContext.Provider>
           ) : (
             <JobCardsProvider>
               <AccountLayout />
@@ -222,8 +239,15 @@ export function createAppRouter(options: AppRouterOptions) {
   const vocabulary = createRoute({
     getParentRoute: () => root,
     path: "/collection-vocabulary",
-    validateSearch: (search: Record<string, unknown>): { tab: "methods" | "purposes" } => ({
-      tab: search.tab === "purposes" ? "purposes" : "methods",
+    validateSearch: (
+      search: Record<string, unknown>,
+    ): { tab: "methods" | "purposes" | "classification" } => ({
+      tab:
+        search.tab === "purposes"
+          ? "purposes"
+          : search.tab === "classification"
+            ? "classification"
+            : "methods",
     }),
     component: VocabularyPage,
   });

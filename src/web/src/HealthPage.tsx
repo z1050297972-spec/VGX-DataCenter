@@ -76,8 +76,8 @@ const WORKBENCH_ENTRIES: readonly WorkbenchEntry[] = [
   {
     to: "/tools",
     title: "工具库",
-    tag: "运行环境",
-    description: "查看已登记的转换与清洗工具、支持机型及 LeRobot 环境状态。",
+    tag: "工具执行",
+    description: "动态扫描独立转换、清洗与验收工具清单，实时预览命令并流式查看输出。",
   },
   {
     to: "/monitoring",
@@ -89,7 +89,7 @@ const WORKBENCH_ENTRIES: readonly WorkbenchEntry[] = [
     to: "/scheduling",
     title: "并发与调度",
     tag: "队列配置",
-    description: "查看作业并发上限与导航层定时巡检任务状态。",
+    description: "查看后台 worker 并发上限、GPU 名额池、导航层写锁与定时任务状态。",
   },
 ];
 

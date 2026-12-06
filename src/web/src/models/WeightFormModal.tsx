@@ -131,7 +131,7 @@ function WeightFormBody({
   // 拉取一页可见数据集供下拉快捷勾选，同时也允许直接输入 dataset_id 标签。
   const datasetsQuery = useQuery({
     queryKey: ["models", identity.data?.account_id, "dataset-options"],
-    enabled: !!identity.data && !identity.data.must_change_password,
+    enabled: !!identity.data,
     queryFn: ({ signal }) => listDatasets({ client, payload: { limit: 100, offset: 0 }, signal }),
     staleTime: 60_000,
     retry: false,
@@ -289,7 +289,7 @@ function WeightFormBody({
 
       <div className="models-field">
         <label htmlFor="weight-datasets-select" className="models-field-label">
-          关联训练数据集（dataset_ids）
+          关联训练数据集
         </label>
         <Select<string[]>
           id="weight-datasets-select"
@@ -363,13 +363,22 @@ function WeightCreatedCallout({
   const fullPath =
     createdWeight.full_disk_path ??
     `${createdWeight.storage_root_name}:${createdWeight.base_rel_dir}/${createdWeight.storage_rel_path}`;
+  const isAlreadyPresent = createdWeight.disk_status === "present";
   return (
     <div className="models-stack">
       <Alert
         type="success"
         showIcon
-        title={`权重「${createdWeight.name}」已登记占位`}
-        description="请将权重文件通过 rsync 同步到下方完整磁盘目录，传输结束后点击“扫描新权重并入账”或“刷新大小与磁盘状态”即可自动回填体积与就绪态。"
+        title={
+          isAlreadyPresent
+            ? `权重「${createdWeight.name}」已完成入账（磁盘文件已就绪）`
+            : `权重「${createdWeight.name}」已登记占位`
+        }
+        description={
+          isAlreadyPresent
+            ? "已在磁盘上检测到该权重目录并同步回填文件大小与数量，无需额外 rsync 传输。"
+            : "请将权重文件通过 rsync 同步到下方完整磁盘目录，传输结束后点击“扫描新权重并入账”或“刷新大小与磁盘状态”即可自动回填体积与就绪态。"
+        }
       />
       <div className="models-path-callout">
         <Flex justify="space-between" align="center" gap="small" wrap>
@@ -471,7 +480,7 @@ function WeightLocationSection({
         </div>
         <div className="models-field">
           <label htmlFor="weight-rel-path" className="models-field-label">
-            一级权重目录名（storage_rel_path）
+            一级权重目录名
           </label>
           <Input
             id="weight-rel-path"

@@ -78,8 +78,12 @@ function DeleteRootBody({
   readonly onDeleted: (result: DeleteStorageRootResult) => void;
 }): ReactElement {
   const [confirmName, setConfirmName] = useState("");
-  const impactQuery = useStorageRootImpact(root.name);
   const deleteMutation = useDeleteStorageRoot();
+  const impactQuery = useStorageRootImpact(
+    root.name,
+    0,
+    !deleteMutation.isPending && !deleteMutation.isSuccess,
+  );
   const impact = impactQuery.data;
   const blocked = impactQuery.isFetching || hasDeleteBlockers(impact);
   const canConfirm = !blocked && confirmName === root.name && !deleteMutation.isPending;

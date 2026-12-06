@@ -246,6 +246,21 @@ function Directory(props: {
   );
 }
 
+function fileKindLabel(kind: string): string {
+  switch (kind) {
+    case "directory":
+      return "目录";
+    case "file":
+      return "文件";
+    case "symlink":
+      return "软链接";
+    case "special":
+      return "特殊文件";
+    default:
+      return kind;
+  }
+}
+
 function FileRow({
   item,
   onOpen,
@@ -268,7 +283,12 @@ function FileRow({
         {item.name}
       </Button>
       <small>
-        {item.kind} · {formatBytes(item.size_bytes)} · {formatDateTime(item.modified_at)}
+        {/* 目录的 stat.st_size 是文件系统 inode 元数据块字节而非内容总大小，仅对非目录项展示字节体积；软链接展示指向目标。 */}
+        {item.kind === "directory"
+          ? `目录 · ${formatDateTime(item.modified_at)}`
+          : item.kind === "symlink"
+            ? `软链接${item.symlink_target ? ` → ${item.symlink_target}` : ""} · ${formatDateTime(item.modified_at)}`
+            : `${fileKindLabel(item.kind)} · ${formatBytes(item.size_bytes)} · ${formatDateTime(item.modified_at)}`}
       </small>
     </div>
   );

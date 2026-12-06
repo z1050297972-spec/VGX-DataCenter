@@ -1,8 +1,8 @@
 """查询用索引快照与元信息投影；只读SQL，绝不打开索引内保存的路径。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, defer
 
 from rdp.collection.index_models import DatasetCollectionRobotRow, DatasetCollectionRow
@@ -34,6 +34,7 @@ class Index:
     sources: tuple[SourceRow, ...]
     scans: tuple[DatasetScanRow, ...]
     collections: dict[str, CollectionInformation]
+    storage_roots: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def load(session: Session) -> Index:
@@ -90,7 +91,19 @@ def load(session: Session) -> Index:
         or sum(map(len, robot_ids.values())) > MAX_SCAN_ENTRIES * MAX_COLLECTION_ROBOTS
     ):
         raise invalid_field("index", "采集投影不得超过入口预算")
-    return Index(datasets, entries, (), scans, collections)
+    roots_map: dict[str, set[str]] = {}
+    for ds_id, root_name in session.execute(
+        text(
+            "SELECT de.dataset_id, dl.storage_root_name "
+            "FROM dataset_links AS dl "
+            "JOIN dataset_entries AS de ON de.path = dl.entry_path "
+            "WHERE de.dataset_id IS NOT NULL AND dl.storage_root_name IS NOT NULL"
+        )
+    ).all():
+        if isinstance(ds_id, str) and ds_id and isinstance(root_name, str) and root_name:
+            roots_map.setdefault(ds_id, set()).add(root_name)
+    sorted_roots = {ds_id: tuple(sorted(names)) for ds_id, names in roots_map.items()}
+    return Index(datasets, entries, (), scans, collections, sorted_roots)
 
 
 def load_for_entry(session: Session, entry_path: str) -> Index:
@@ -182,4 +195,9 @@ def filter_for_acl(
     collections = {
         ds_id: value for ds_id, value in index.collections.items() if ds_id in visible_ids
     }
-    return Index(datasets, entries, index.sources, index.scans, collections)
+    filtered_roots = {
+        ds_id: tuple(sorted(set(index.storage_roots.get(ds_id, ())) & scopes[ds_id].readable_roots))
+        for ds_id in visible_ids
+        if ds_id in index.storage_roots
+    }
+    return Index(datasets, entries, index.sources, index.scans, collections, filtered_roots)

@@ -31,6 +31,8 @@ const offlineLabels: Record<NonNullable<StorageRoot["reason"]>, string> = OFFLIN
 interface ActionNotice {
   readonly message: string;
   readonly rescanJobId?: string | null;
+  readonly showDatasetSyncGuide?: boolean;
+  readonly showWeightSyncGuide?: boolean;
 }
 
 interface FormModalState {
@@ -86,7 +88,7 @@ function buildAdminColumns(handlers: {
   readonly onDelete: (root: StorageRoot) => void;
 }): ColumnsType<StorageRoot> {
   return [
-    { title: "名字", dataIndex: "name" },
+    { title: "名字", dataIndex: "name", fixed: "left" },
     {
       title: "路径",
       className: "storage-path",
@@ -125,6 +127,7 @@ function buildAdminColumns(handlers: {
     },
     {
       title: "操作",
+      fixed: "right",
       render: (_, root) => (
         <Space wrap size="small">
           <Button
@@ -144,16 +147,18 @@ function buildAdminColumns(handlers: {
           >
             访问权限
           </Button>
-          <Button
-            size="small"
-            onClick={() => {
-              handlers.onIgnores(root);
-            }}
-          >
-            {root.scan_ignore_count > 0
-              ? `扫描忽略 (${String(root.scan_ignore_count)})`
-              : "扫描忽略"}
-          </Button>
+          {root.usage_kind !== "model_weights" && (
+            <Button
+              size="small"
+              onClick={() => {
+                handlers.onIgnores(root);
+              }}
+            >
+              {root.scan_ignore_count > 0
+                ? `扫描忽略 (${String(root.scan_ignore_count)})`
+                : "扫描忽略"}
+            </Button>
+          )}
           <Button
             aria-label="删除"
             size="small"
@@ -168,6 +173,58 @@ function buildAdminColumns(handlers: {
       ),
     },
   ];
+}
+
+function StorageActionNotice({
+  notice,
+  onClose,
+}: {
+  readonly notice: ActionNotice;
+  readonly onClose: () => void;
+}): ReactElement {
+  const hasGuide = Boolean(notice.showDatasetSyncGuide || notice.showWeightSyncGuide);
+  const hasDescription = Boolean(notice.rescanJobId || hasGuide);
+  return (
+    <Alert
+      type="success"
+      showIcon
+      closable={{ onClose }}
+      title={notice.message}
+      description={
+        hasDescription ? (
+          <Flex vertical gap={4}>
+            {notice.rescanJobId && (
+              <Space wrap size="small">
+                <Typography.Text>
+                  已自动触发重扫作业 #{notice.rescanJobId}（仅核对现有导航层入口）：
+                </Typography.Text>
+                <Link to="/jobs/$jobId" params={{ jobId: notice.rescanJobId }}>
+                  查看重扫作业
+                </Link>
+              </Space>
+            )}
+            {hasGuide && (
+              <Space wrap size="small">
+                <Typography.Text type="secondary">
+                  若该存储根磁盘上已有存量文件，请继续执行扫描入库：
+                </Typography.Text>
+                {notice.showDatasetSyncGuide && (
+                  <Link to="/datasets" search={{ sync: true }}>
+                    前往一键扫描存储根入库
+                  </Link>
+                )}
+                {notice.showWeightSyncGuide && (
+                  <Link to="/models" search={{ tab: "weights" }}>
+                    前往扫描模型权重入账
+                  </Link>
+                )}
+              </Space>
+            )}
+          </Flex>
+        ) : undefined
+      }
+    />
+  );
 }
 
 /** 展示存储根列表及（管理员专属）挂载路径 5 项检测、动态登记编辑解绑、按盘配权与扫描忽略管理。 */
@@ -236,6 +293,8 @@ export function StorageRootsPage(): ReactElement {
     setNotice({
       message: `${baseText}${downgradeText}`,
       rescanJobId: result.rescan_job_id,
+      showDatasetSyncGuide: result.root.usage_kind !== "model_weights",
+      showWeightSyncGuide: result.root.usage_kind !== "dataset",
     });
   }
 
@@ -284,25 +343,11 @@ export function StorageRootsPage(): ReactElement {
       {dismissMigration.error && <DiagnosticCard failure={toFailureView(dismissMigration.error)} />}
 
       {notice && (
-        <Alert
-          type="success"
-          showIcon
-          closable={{
-            onClose: () => {
-              setNotice(null);
-            },
+        <StorageActionNotice
+          notice={notice}
+          onClose={() => {
+            setNotice(null);
           }}
-          title={notice.message}
-          description={
-            notice.rescanJobId ? (
-              <Space wrap size="small">
-                <Typography.Text>已自动触发重扫作业 #{notice.rescanJobId}：</Typography.Text>
-                <Link to="/jobs/$jobId" params={{ jobId: notice.rescanJobId }}>
-                  查看重扫作业
-                </Link>
-              </Space>
-            ) : undefined
-          }
         />
       )}
 
@@ -318,6 +363,9 @@ export function StorageRootsPage(): ReactElement {
                 {root.pending_migration_old_path ?? "原路径"} →{" "}
                 {root.pending_migration_new_path ?? root.path}
               </span>
+              <Link to="/datasets" search={{ sync: true }}>
+                一键扫描批量同步
+              </Link>
               <Link to="/datasets">前往数据集改指向</Link>
             </Space>
           }

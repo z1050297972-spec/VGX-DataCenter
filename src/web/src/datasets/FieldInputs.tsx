@@ -1,7 +1,7 @@
 // M1.5-09/10 共用字段输入；供新建与详情就地编辑使用，不维护独立编辑器。
 import { CollectionInput } from "./CollectionInput";
 import { useState, type ReactElement } from "react";
-import { Alert, AutoComplete, Input, InputNumber, Select } from "antd";
+import { Alert, AutoComplete, Button, Flex, Input, InputNumber, Select } from "antd";
 import type { DatasetFilters } from "../api/datasets";
 import type { EditablePage } from "../api/fieldEditing";
 import type { FieldChange } from "./fieldEditingState";
@@ -158,6 +158,7 @@ function ClassificationInput({
   vocabulary,
 }: InputProps): ReactElement {
   const [search, setSearch] = useState("");
+  const [open, setOpen] = useState(false);
   const selected = typeof value === "string" ? [value].filter(Boolean) : list(value);
   const settings = classificationSettings[field.path[0] === "tasks" ? "tasks" : "scene"];
   const terms = vocabulary?.[settings.terms];
@@ -168,9 +169,18 @@ function ClassificationInput({
       <span>{field.label}</span>
       <Select<string[], { value: string; label: string }>
         mode="tags"
+        maxTagCount="responsive"
+        open={open}
+        onOpenChange={setOpen}
+        onInputKeyDown={(event) => {
+          if (event.key === "Enter") setOpen(false);
+        }}
         showSearch={{
           searchValue: search,
-          onSearch: setSearch,
+          onSearch: (next) => {
+            setSearch(next);
+            if (next) setOpen(true);
+          },
           filterOption: (input, option) =>
             !!option &&
             (option.label.includes(input.trim()) || option.value.includes(input.trim())),
@@ -192,7 +202,7 @@ function ClassificationInput({
     </label>
   );
 }
-// 按词表、平台已有值、当前草稿的顺序去重，确保词表中文名优先；筛选哨兵不是分类候选。
+// 按词表、平台已有值、当前草稿的顺序去重，确保内置与自定义中文名优先；筛选哨兵不是分类候选。
 function classificationOptions(
   terms: DatasetFilters["scene_vocabulary"] | undefined,
   candidates: DatasetFilters["scenes"] | undefined,
@@ -200,7 +210,11 @@ function classificationOptions(
 ) {
   const options = new Map<string, { value: string; label: string }>();
   for (const term of terms ?? []) options.set(term.code, { value: term.code, label: term.name });
-  for (const value of [...(candidates?.map((item) => item.value) ?? []), ...selected]) {
+  for (const item of candidates ?? []) {
+    if (item.value !== "unlabeled" && !options.has(item.value))
+      options.set(item.value, { value: item.value, label: item.label });
+  }
+  for (const value of selected) {
     if (value !== "unlabeled" && !options.has(value)) options.set(value, { value, label: value });
   }
   return [...options.values()];
@@ -222,9 +236,13 @@ function normalizeClassification(next: string[]): string[] {
 export function ModelReference({
   data,
   changes,
+  disabled,
+  onApply,
 }: {
   data: EditablePage;
   changes: Record<string, FieldChange>;
+  disabled?: boolean;
+  onApply?: (model: string) => void;
 }): ReactElement {
   const model =
     changes[JSON.stringify([data.document, ["robot_model"]])]?.value ??
@@ -238,7 +256,23 @@ export function ModelReference({
     );
   return (
     <>
-      <p>原文件 robot_type（索引参考）：{data.original_robot_types.join("、") || "未知"}</p>
+      <Flex align="center" gap="small" wrap>
+        <span>原文件 robot_type（索引参考）：{data.original_robot_types.join("、") || "未知"}</span>
+        {onApply &&
+          data.original_robot_types.map((candidate) => (
+            <Button
+              key={candidate}
+              size="small"
+              type="link"
+              disabled={disabled}
+              onClick={() => {
+                onApply(candidate);
+              }}
+            >
+              填入 {candidate}
+            </Button>
+          ))}
+      </Flex>
       {differs && <Alert type="info" title="导航型号与原文件型号不同" />}
     </>
   );

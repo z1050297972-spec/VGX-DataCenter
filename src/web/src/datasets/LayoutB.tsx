@@ -54,6 +54,10 @@ export function LayoutB({ query }: { query: BrowserQuery }): ReactElement {
     [nodes, view],
   );
   const defaultExpandedRowKeys = useMemo(() => directoryKeys(rows), [rows]);
+  const findingCount = (query.panel.data?.findings ?? []).reduce(
+    (sum, item) => sum + item.diagnostics.total,
+    0,
+  );
   return (
     <div className="dataset-layout-b">
       <div className="dataset-toolbar">
@@ -70,8 +74,12 @@ export function LayoutB({ query }: { query: BrowserQuery }): ReactElement {
             { value: "scene", label: "按场景" },
           ]}
         />
-        <Button aria-expanded={search.panel === true} onClick={actions.togglePanel}>
-          一致性面板
+        <Button
+          aria-label="一致性面板"
+          aria-expanded={search.panel === true}
+          onClick={actions.togglePanel}
+        >
+          {findingCount > 0 ? `一致性面板（${String(findingCount)}）` : "一致性面板"}
         </Button>
       </div>
       {query.panel.error && <DiagnosticCard failure={toFailureView(query.panel.error)} />}

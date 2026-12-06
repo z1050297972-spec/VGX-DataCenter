@@ -44,7 +44,9 @@ class AccountSecurityBoundary:
                 ):
                     response = Response()
                     set_session_cookie(
-                        response, SessionGrant(context.identity, request.state.account_cookie)
+                        response,
+                        SessionGrant(context.identity, request.state.account_cookie),
+                        secure=request.url.scheme == "https",
                     )
                     headers.extend(
                         (key, value) for key, value in response.raw_headers if key == b"set-cookie"

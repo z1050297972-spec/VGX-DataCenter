@@ -465,7 +465,16 @@ function BasicAndStorageSection({
           checked={inheritDefaultStorage}
           disabled={busy}
           onChange={(event) => {
-            onInheritChange(event.target.checked);
+            const checked = event.target.checked;
+            onInheritChange(checked);
+            if (!checked) {
+              if (!storageRootName && settings?.default_storage_root_name) {
+                onRootChange(settings.default_storage_root_name);
+              }
+              if (!baseRelDir && settings?.default_base_rel_dir && slug.trim()) {
+                onBaseRelChange(`${settings.default_base_rel_dir}/${slug.trim()}`);
+              }
+            }
           }}
         >
           继承全局默认权重存储根
@@ -514,14 +523,14 @@ function BasicAndStorageSection({
           </div>
           <div className="models-field">
             <label htmlFor="arch-weights-rel" className="models-field-label">
-              权重子目录（留空默认 weights）
+              权重子目录（可选，留空直接挂在架构基础目录）
             </label>
             <Input
               id="arch-weights-rel"
               aria-label="权重子目录"
               value={weightsRelDir}
               disabled={busy}
-              placeholder="默认 weights"
+              placeholder="可选，例如 weights"
               onChange={(event) => {
                 onWeightsRelChange(event.target.value);
               }}

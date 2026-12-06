@@ -52,6 +52,23 @@ class JobRequest:
     audit: AuditContext
 
 
+_SYSTEM_SUBJOB_TYPES = (
+    "dataset_sizing",
+    "nav_size_sync",
+    "nav_create_dataset_preview",
+    "nav_create_link_preview",
+    "nav_fields_preview",
+    "nav_repoint_preview",
+    "nav_lineage_preview",
+    "nav_classification_rename_preview",
+    "nav_classification_remove_preview",
+    "dataset_size",
+    "dataset_size_sync",
+    "nav_write_preview",
+    "download_ingest_preview",
+)
+
+
 class JobService:
     """短事务领域服务，不持有 Session、线程或可变请求状态。"""
 
@@ -340,12 +357,11 @@ class JobService:
             with session_scope(self.engine) as session:
                 actor = authorize_job_actor(session, request.identity, now=request.now)
                 current = find_job(session, job_id)
-                _acl.require_job_visible(
+                _acl.require_job_cancellable(
                     session,
-                    job_id=job_id,
-                    type_name=current.type_name,
-                    parameters=current.parameters,
+                    current,
                     account_id=request.identity.account.account_id,
+                    role=request.identity.account.role.value,
                     definition=self.registry.lookup(current.type_name),
                 )
                 if current.state not in {JobState.QUEUED, JobState.RUNNING}:
@@ -573,6 +589,8 @@ class JobService:
                 statement = statement.where(JobRow.state == query.state.value)
             if query.type_name is not None:
                 statement = statement.where(JobRow.type_name == query.type_name)
+            if query.exclude_subjobs:
+                statement = statement.where(JobRow.type_name.notin_(_SYSTEM_SUBJOB_TYPES))
             needle = (query.q or "").strip()
             if needle:
                 escaped = (

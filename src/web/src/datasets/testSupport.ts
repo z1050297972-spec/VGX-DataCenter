@@ -38,6 +38,7 @@ export const datasets: DatasetList = {
       canonical_entry_path: taskEntry.entry_path,
       entries: [formatEntry, taskEntry],
       robot_model: "franka",
+      storage_roots: [],
       fps: [20],
       data_origin: "unknown",
       scene: ["tabletop", "kitchen", "自定义场景"],
@@ -53,6 +54,7 @@ export const datasets: DatasetList = {
         { ...taskEntry, dataset_id: "dataset-20", entry_path: "按任务/other", name: "other" },
       ],
       robot_model: "g2a",
+      storage_roots: [],
       fps: [30],
       data_origin: "unknown",
       scene: [],
@@ -168,6 +170,7 @@ export const filters: DatasetFilters = {
     { value: "g2a", label: "g2a", count: 1 },
     { value: "unlabeled", label: "未标注", count: 0 },
   ],
+  storage_roots: [],
   fps: [
     { value: "20", label: "20", count: 1 },
     { value: "30", label: "30", count: 1 },

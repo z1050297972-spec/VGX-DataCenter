@@ -6,6 +6,7 @@
 """
 
 from pathlib import Path
+from typing import Literal
 
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
@@ -361,6 +362,29 @@ class DatasetBrowserService:
             普通锁5秒；不跨请求持Session，不在事务内做文件I/O。
         """
         return self.queries.set_layout(_write_access(request), layout)
+
+    def upsert_custom_vocabulary(
+        self,
+        request: JobRequest,
+        *,
+        kind: Literal["scene", "tasks"],
+        code: str,
+        name: str | None = None,
+    ) -> DatasetFilterOptions:
+        """新增或更新预建的自定义场景/任务词表项。"""
+        return self.queries.upsert_custom_vocabulary(
+            _write_access(request), kind=kind, code=code, name=name
+        )
+
+    def delete_custom_vocabulary(
+        self,
+        request: JobRequest,
+        *,
+        kind: Literal["scene", "tasks"],
+        code: str,
+    ) -> DatasetFilterOptions:
+        """移除预建的自定义场景/任务词表项。"""
+        return self.queries.delete_custom_vocabulary(_write_access(request), kind=kind, code=code)
 
 
 def _read_access(request: JobRequest) -> QueryAccess:

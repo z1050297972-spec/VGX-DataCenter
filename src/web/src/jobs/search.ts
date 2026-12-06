@@ -16,9 +16,16 @@ export function validateJobSearch(_search: Record<string, unknown>): JobSearch {
     state: stateField(_search.state),
     type_name: typeNameField(_search.type_name),
     q: queryField(_search.q),
+    exclude_subjobs: excludeSubjobsField(_search.exclude_subjobs),
     limit: limitField(_search.limit),
     cursor: cursorField(_search.cursor),
   };
+}
+
+function excludeSubjobsField(value: unknown): JobSearch["exclude_subjobs"] {
+  if (value === undefined || value === false || value === "false") return undefined;
+  if (value === true || value === "true" || value === 1 || value === "1") return true;
+  throw new Error("作业筛选参数不合法");
 }
 
 function stateField(value: unknown): JobSearch["state"] {

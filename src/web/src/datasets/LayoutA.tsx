@@ -19,6 +19,11 @@ import { BrowserPanel, useBrowserActions, type BrowserQuery } from "./browserSta
 export function LayoutA({ query }: { query: BrowserQuery }): ReactElement {
   const actions = useBrowserActions();
   const { search } = actions;
+  // 在入口按钮直接提示待关注的一致性问题条数；保持 aria-label 稳定供无障碍与契约查询。
+  const findingCount = (query.panel.data?.findings ?? []).reduce(
+    (sum, item) => sum + item.diagnostics.total,
+    0,
+  );
   return (
     <>
       <Flex justify={search.panel ? "end" : "space-between"} align="center" gap="middle" wrap>
@@ -27,7 +32,16 @@ export function LayoutA({ query }: { query: BrowserQuery }): ReactElement {
             按任务入口代表完整数据集，按格式入口代表对应格式下可使用的部分。
           </Typography.Text>
         )}
-        <Button onClick={actions.togglePanel}>{search.panel ? "返回数据集" : "一致性面板"}</Button>
+        <Button
+          aria-label={search.panel ? "返回数据集" : "一致性面板"}
+          onClick={actions.togglePanel}
+        >
+          {search.panel
+            ? "返回数据集"
+            : findingCount > 0
+              ? `一致性面板（${String(findingCount)}）`
+              : "一致性面板"}
+        </Button>
       </Flex>
       {query.panel.error && <DiagnosticCard failure={toFailureView(query.panel.error)} />}
       {search.panel ? (

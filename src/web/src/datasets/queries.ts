@@ -38,6 +38,7 @@ export function useDatasetBrowser(
   const treeFilters = {
     q: filters.q,
     robot_model: filters.robot_model,
+    storage_root: filters.storage_root,
     data_origin: filters.data_origin,
     scene: filters.scene,
     collection_status: filters.collection_status,

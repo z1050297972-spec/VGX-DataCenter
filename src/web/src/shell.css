@@ -97,9 +97,12 @@
   --rdp-scrollbar-track: transparent;
   /* 停靠栏留白包含安全区域，避免最后的内容被底部胶囊菜单遮挡。 */
   --rdp-dock-clearance: calc(100px + env(safe-area-inset-bottom));
-  /* 顶栏和停靠栏均低于 antd 弹层。 */
+  /* 就地编辑吸底操作栏停靠在底部悬浮菜单上方，避免与 .app-menu 重叠误触。 */
+  --rdp-sticky-above-dock: calc(72px + env(safe-area-inset-bottom));
+  /* 顶栏和停靠栏均低于 antd 弹层；吸底编辑条高于停靠栏但低于 antd 抽屉与弹窗。 */
   --rdp-z-header: 10;
   --rdp-z-dock: 20;
+  --rdp-z-sticky-bar: 25;
   /* 玻璃层放在 sticky 顶栏自身层叠上下文的底层，不能遮住字标与控件。 */
   --rdp-z-header-glass: -1;
   /* 装饰色块在根层叠上下文的最底层：高于画布底色，低于所有内容。 */
@@ -411,6 +414,44 @@ a:hover {
   background: var(--rdp-dock-active-bg);
   color: var(--rdp-dock-active-text);
   font-weight: 600;
+}
+.app-menu-toggle {
+  flex: 0 0 auto;
+  padding: var(--rdp-space-2) var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-dock-border);
+  border-radius: var(--rdp-radius-pill);
+  background: transparent;
+  color: var(--rdp-dock-text);
+  font-family: var(--rdp-font);
+  font-size: var(--rdp-font-brand);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--rdp-transition),
+    color var(--rdp-transition);
+}
+.app-menu-toggle:hover {
+  color: var(--rdp-dock-active-bg);
+  background: var(--rdp-dock-hover);
+}
+.app-menu-secondary {
+  display: flex;
+  gap: var(--rdp-space-1);
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    max-width var(--rdp-transition),
+    opacity var(--rdp-transition);
+}
+.app-menu-secondary.is-expanded {
+  max-width: 960px;
+  padding-left: var(--rdp-space-1);
+  border-left: var(--rdp-line) solid var(--rdp-dock-border);
+  opacity: 1;
+  pointer-events: auto;
 }
 :focus-visible {
   outline: var(--rdp-focus-width) solid var(--rdp-accent);

@@ -758,11 +758,12 @@ export function DiagnosticsPanel(props: {
                 {row.item.detail != null && row.item.detail.length > 0 && (
                   <span className="storage-sync-meta-text">{row.item.detail}</span>
                 )}
-                {row.item.missing_items.length > 0 && (
-                  <span className="storage-sync-meta-text">
-                    缺失：{row.item.missing_items.join("、")}
-                  </span>
-                )}
+                {row.item.missing_items.length > 0 &&
+                  !(row.item.detail?.includes("缺失") ?? false) && (
+                    <span className="storage-sync-meta-text">
+                      缺失：{row.item.missing_items.join("、")}
+                    </span>
+                  )}
               </div>
             ),
           },

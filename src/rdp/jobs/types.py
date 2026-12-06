@@ -224,6 +224,7 @@ class JobQuery:
     limit: int = JOB_PAGE_LIMIT
     type_name: str | None = None
     q: str | None = None
+    exclude_subjobs: bool = False
 
 
 @dataclass(frozen=True)

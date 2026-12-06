@@ -47,25 +47,33 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
   const [autoScroll, setAutoScroll] = useState(true);
   const [copied, setCopied] = useState(false);
   const logRef = useRef<HTMLPreElement | null>(null);
+  const offsetRef = useRef(0);
+  const activeKeyRef = useRef<{ client: unknown; jobId: string }>({ client, jobId: job.job_id });
   const terminal = isJobTerminal(job);
   const terminalRef = useRef(terminal);
   useEffect(() => {
     terminalRef.current = terminal;
   }, [terminal]);
   useEffect(() => {
+    // 仅当切换作业编号或客户端时才归零游标并重置缓冲；同一作业从 queued -> running -> completed
+    // 状态跃迁时必须延续 offsetRef.current，避免从第 0 字节把整份历史日志重复拼接多遍。
+    if (activeKeyRef.current.client !== client || activeKeyRef.current.jobId !== job.job_id) {
+      activeKeyRef.current = { client, jobId: job.job_id };
+      offsetRef.current = 0;
+      setState(INITIAL_STREAM);
+    }
     const controller = new AbortController();
-    let offset = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async (): Promise<void> => {
       try {
         const result = await getJobLogChunk({
           client,
-          payload: { jobId: job.job_id, offset },
+          payload: { jobId: job.job_id, offset: offsetRef.current },
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
         const { chunk } = result;
-        offset = chunk.next_offset;
+        offsetRef.current = chunk.status === "available" ? chunk.next_offset : 0;
         setState((prev) => mergeChunk(prev, chunk));
         if (chunk.has_more) {
           timer = setTimeout(() => void poll(), 80);

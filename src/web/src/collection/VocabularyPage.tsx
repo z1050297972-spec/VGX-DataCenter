@@ -21,6 +21,7 @@ import { listVocabulary, saveTerm } from "../api/collection";
 import type { DataOrigin, MethodInput, Term, VocabularyKind } from "../api/collection";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
+import { ClassificationForm } from "../datasets/ClassificationManagement";
 import { RegistryRowActions, useRegistryAction } from "./shared";
 import "./collection.css";
 
@@ -49,15 +50,31 @@ export function VocabularyPage(): ReactElement {
         <Tabs
           activeKey={search.tab}
           onChange={(key) => {
-            void navigate({ search: { tab: key === "purposes" ? "purposes" : "methods" } });
+            void navigate({
+              search: {
+                tab:
+                  key === "purposes"
+                    ? "purposes"
+                    : key === "classification"
+                      ? "classification"
+                      : "methods",
+              },
+            });
           }}
           items={[
             { key: "methods", label: "采集方式" },
             { key: "purposes", label: "用途" },
+            { key: "classification", label: "场景与任务" },
           ]}
         />
       </Card>
-      <VocabularyTable key={search.tab} kind={search.tab} />
+      {search.tab === "classification" ? (
+        <Card title="数据集场景与任务词表">
+          <ClassificationForm hideCollectionLink />
+        </Card>
+      ) : (
+        <VocabularyTable key={search.tab} kind={search.tab} />
+      )}
     </Flex>
   );
 }

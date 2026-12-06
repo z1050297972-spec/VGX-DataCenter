@@ -203,6 +203,7 @@ export function RobotsPage(): ReactElement {
         <Form
           form={form}
           layout="vertical"
+          initialValues={EMPTY_ROBOT}
           disabled={action.isPending}
           onFinish={(values: RobotInput) => {
             if (editor === null) return;
@@ -222,7 +223,10 @@ export function RobotsPage(): ReactElement {
             );
           }}
         >
-          <RobotFields models={models.data?.items ?? []} />
+          <RobotFields
+            models={models.data?.items ?? []}
+            profileModels={(profiles.data?.items ?? []).map((item) => item.model)}
+          />
           <Button type="primary" htmlType="submit" loading={action.isPending}>
             保存机器人
           </Button>
@@ -232,22 +236,41 @@ export function RobotsPage(): ReactElement {
   );
 }
 
-// 型号候选只辅助输入，允许新型号；复杂合法性及重复检测交服务端字段诊断。
-function RobotFields({ models }: { models: string[] }): ReactElement {
+// 型号候选合并已登记型号与服务端 RobotProfile 型号，提示精确匹配的型号可直接开启 Web 实时预览。
+function RobotFields({
+  models,
+  profileModels,
+}: {
+  models: string[];
+  profileModels: string[];
+}): ReactElement {
+  const profileSet = new Set(profileModels);
+  const mergedModels = [...new Set([...profileModels, ...models])];
   return (
     <>
       <Form.Item name="name" label="名称" rules={[{ required: true, whitespace: true, max: 64 }]}>
-        <Input maxLength={64} />
+        <Input maxLength={64} placeholder="例如 R1-Lite-01" />
       </Form.Item>
       <Form.Item
         name="robot_model"
         label="型号"
+        extra={
+          profileModels.length > 0
+            ? `支持实时预览的内置型号：${profileModels.join("、")}（需精确一致）`
+            : undefined
+        }
         rules={[{ required: true, whitespace: true, max: 64 }]}
       >
-        <AutoComplete options={models.map((value) => ({ value }))} />
+        <AutoComplete
+          placeholder="选择内置预览型号或输入新型号"
+          options={mergedModels.map((value) => ({
+            value,
+            label: profileSet.has(value) ? `${value}（支持实时预览）` : value,
+          }))}
+        />
       </Form.Item>
       <Form.Item name="serial_number" label="序列号">
-        <Input maxLength={64} />
+        <Input maxLength={64} placeholder="可选，例如 SN-2026-001" />
       </Form.Item>
       <Form.List name="macs">
         {(fields, { add, remove }) => (
@@ -287,7 +310,7 @@ function RobotFields({ models }: { models: string[] }): ReactElement {
         )}
       </Form.List>
       <Form.Item name="address" label="地址">
-        <Input maxLength={253} />
+        <Input maxLength={253} placeholder="IP 或主机名，例如 192.168.1.50" />
       </Form.Item>
       <Form.Item
         name="ssh_port"
@@ -297,7 +320,7 @@ function RobotFields({ models }: { models: string[] }): ReactElement {
         <InputNumber min={1} max={65535} precision={0} />
       </Form.Item>
       <Form.Item name="ssh_user" label="SSH 用户">
-        <Input maxLength={32} />
+        <Input maxLength={32} placeholder="例如 nvidia 或 ubuntu" />
       </Form.Item>
     </>
   );

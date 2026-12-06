@@ -88,6 +88,7 @@ class ToolModeResponse(_ToolApiModel):
     default_ingest_mode: IngestMode = "new_dataset"
     has_preflight: bool = False
     uses_output_dir: bool = True
+    modifies_input: bool = False
     run_args: tuple[str, ...] = ()
     preflight_args: tuple[str, ...] | None = None
     preflight_append_flags: bool = False
@@ -146,6 +147,7 @@ class ToolSummaryResponse(_ToolApiModel):
     default_ingest_mode: IngestMode = "new_dataset"
     has_preflight: bool = False
     uses_output_dir: bool = True
+    modifies_input: bool = False
     run_args: tuple[str, ...] = ()
     preflight_args: tuple[str, ...] | None = None
     preflight_append_flags: bool = False

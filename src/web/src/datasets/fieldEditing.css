@@ -34,15 +34,18 @@
   flex-direction: column;
   gap: var(--rdp-space-3);
 }
-/* 吸底浮动操作条：作为详情 section 的直接子项，避免点编辑后滚过 9 个区块才能保存或取消。 */
+/* 吸底浮动操作条：页面流内悬停在底部胶囊主菜单上方，抽屉内贴合抽屉底部，避免与 .app-menu 重叠误点。 */
 .field-edit-sticky-bar {
   position: sticky;
-  bottom: 0;
-  z-index: 5;
+  bottom: var(--rdp-sticky-above-dock);
+  z-index: var(--rdp-z-sticky-bar);
   margin-top: var(--rdp-space-4);
   padding: var(--rdp-space-3) var(--rdp-space-4);
   background: var(--rdp-surface);
   border-top: var(--rdp-line) solid var(--rdp-border-strong);
   border-radius: var(--rdp-radius-control) var(--rdp-radius-control) 0 0;
   box-shadow: 0 -6px 18px var(--rdp-hover);
+}
+.ant-drawer-body .field-edit-sticky-bar {
+  bottom: 0;
 }

@@ -116,6 +116,7 @@ class ToolRunParameters(_ToolParamModel):
     dataset_name: EntryName | None = None
     ingest_mode: IngestMode | None = None
     auto_ingest: bool = True
+    modifies_input: bool = False
     resume_from_job_id: int | None = Field(default=None, strict=True, ge=1)
 
     @model_validator(mode="after")

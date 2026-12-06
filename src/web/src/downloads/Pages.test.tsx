@@ -357,3 +357,165 @@ it("普通成员访问 /downloads 不请求管理员 HF Token 接口，且缺少
   });
   expect(tokenRequested).toBe(false);
 });
+
+it("回归契约：/downloads 按仓库类型隔离存储根用途（数据集排除 model_weights 根），且结构子目录 meta 不覆盖仓库名", async () => {
+  expect(
+    buildRdpDlCommands({
+      repoInput: "https://hf-mirror.com/datasets/lerobot/pusht/tree/main/meta",
+      repoType: "dataset",
+      revision: "main",
+      rootPath: "/mnt/nas_platform",
+      targetDir: "开源下载",
+      folderName: "",
+      subdir: "meta",
+      stripSubdir: true,
+      excludeVideo: false,
+      excludeCamera: "",
+      include: "",
+      exclude: "",
+      workers: 8,
+      limitRate: 0,
+      endpoint: "https://hf-mirror.com",
+      proxy: "none",
+      useSystemd: false,
+    }).derivedFolderName,
+  ).toBe("pusht");
+
+  let submittedRoot: string | null = null;
+  const fetchImpl: FetchImplementation = async (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api/auth/me") return Response.json(account);
+    if (pathname === "/api/worker/status") return Response.json(onlineWorker);
+    if (pathname === "/api/version") return Response.json({ version: "0.1.0" });
+    if (pathname === "/api/navigation/recovery") {
+      return Response.json({ blocked: false, job_id: null, failed_at: null, summary: null });
+    }
+    if (pathname === "/api/downloads/token") return Response.json({ configured: false });
+    if (pathname === "/api/tools") {
+      return Response.json({ tools_dir: "/mnt/datasets/工具", items: [RDP_DL_TOOL] });
+    }
+    if (pathname === "/api/storage-roots") {
+      return Response.json({
+        items: [
+          {
+            name: "a_weights_only",
+            path: "/mnt/weights_only",
+            writable: true,
+            usage_kind: "model_weights",
+            effective_permission: "read_write",
+            online: true,
+            reason: null,
+            checked_at: "2026-12-05T00:00:00Z",
+          },
+          {
+            name: "z_dataset_rw",
+            path: "/mnt/dataset_rw",
+            writable: true,
+            usage_kind: "dataset",
+            effective_permission: "read_write",
+            online: true,
+            reason: null,
+            checked_at: "2026-12-05T00:00:00Z",
+          },
+        ],
+      });
+    }
+    if (pathname === "/api/tools/rdp-dl/run" && request.method === "POST") {
+      const body = (await request.json()) as { output_root: string };
+      submittedRoot = body.output_root;
+      return Response.json(CREATED_TOOL_JOB, { status: 201 });
+    }
+    if (pathname === "/api/jobs/901") return Response.json(CREATED_TOOL_JOB);
+    if (pathname.endsWith("/log-chunk")) {
+      return Response.json({
+        chunk: {
+          status: "not_started",
+          offset: 0,
+          next_offset: 0,
+          total_bytes: 0,
+          lines: [],
+          has_more: false,
+        },
+      });
+    }
+    if (pathname.startsWith("/api/tools/runs/"))
+      return Response.json({ job_id: "901", state: null });
+    return Response.json({});
+  };
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({
+      initialEntries: ["/downloads?repo=lerobot/pusht&type=dataset"],
+    }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  const cmdBox = await screen.findByLabelText("终端下载命令");
+  await waitFor(() => {
+    expect(cmdBox.textContent).toContain("/mnt/dataset_rw/开源下载/pusht");
+  });
+  expect(cmdBox.textContent).not.toContain("/mnt/weights_only");
+
+  fireEvent.click(screen.getByRole("button", { name: "在平台后台下载" }));
+  await waitFor(() => {
+    expect(submittedRoot).toBe("z_dataset_rw");
+  });
+});
+
+it("rdp-dl 清单处于 invalid 状态时精准展示校验错误提示而非误报未安装清单", async () => {
+  const fetchImpl: FetchImplementation = (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api/auth/me") return Promise.resolve(Response.json(account));
+    if (pathname === "/api/worker/status") return Promise.resolve(Response.json(onlineWorker));
+    if (pathname === "/api/navigation/recovery-status") {
+      return Promise.resolve(Response.json({ blocked: false, failure: null }));
+    }
+    if (pathname === "/api/settings/hf-token") {
+      return Promise.resolve(
+        Response.json({ configured: false, masked_preview: null, updated_at: null }),
+      );
+    }
+    if (pathname === "/api/storage-roots") {
+      return Promise.resolve(Response.json({ items: [] }));
+    }
+    if (pathname === "/api/tools") {
+      return Promise.resolve(
+        Response.json({
+          tools_dir: "/mnt/datasets/工具",
+          items: [
+            {
+              ...RDP_DL_TOOL,
+              status: "invalid" as const,
+              error: "TOML 第 12 行缺少闭合引号",
+            },
+          ],
+        }),
+      );
+    }
+    return Promise.resolve(Response.json({}));
+  };
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/downloads"] }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByText("rdp-dl 工具清单校验未通过")).toBeTruthy();
+  expect(screen.getByText("TOML 第 12 行缺少闭合引号")).toBeTruthy();
+});

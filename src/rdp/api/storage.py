@@ -83,6 +83,7 @@ from rdp.storage_access.models import (
     DynamicStorageRoot,
     StoragePermission,
     StorageScanIgnoreRow,
+    StorageUsageKind,
 )
 from rdp.storage_access.service import (
     UNSET,
@@ -470,7 +471,11 @@ def create_storage_root_endpoint(
             now=context.now,
             nav_root=mgmt.nav_root,
         )
-    rescan_job_id = _trigger_post_mutation_hooks(request, context)
+    rescan_job_id = _trigger_post_mutation_hooks(
+        request,
+        context,
+        trigger_rescan=created.usage_kind is not StorageUsageKind.MODEL_WEIGHTS,
+    )
     return StorageRootMutationResponse(
         root=_build_admin_root_response(request, context, created, pending=None, ignore_count=0),
         rescan_job_id=rescan_job_id,
@@ -572,6 +577,7 @@ def update_storage_root_endpoint(
                     "acknowledge_local_dir", "登记系统盘本地目录必须勾选风险知情确认"
                 ).diagnostics
             )
+        prev_usage = current.usage_kind
         result = update_storage_root(
             session,
             name,
@@ -611,7 +617,14 @@ def update_storage_root_endpoint(
             or 0
         )
         pending = next(iter(list_pending_path_migrations(session, root_name=name)), None)
-    rescan_job_id = _trigger_post_mutation_hooks(request, context)
+    rescan_job_id = _trigger_post_mutation_hooks(
+        request,
+        context,
+        trigger_rescan=not (
+            prev_usage == StorageUsageKind.MODEL_WEIGHTS.value
+            and result.root.usage_kind is StorageUsageKind.MODEL_WEIGHTS
+        ),
+    )
     return StorageRootMutationResponse(
         root=_build_admin_root_response(
             request, context, result.root, pending=pending, ignore_count=ignore_count
@@ -647,7 +660,11 @@ def delete_storage_root_endpoint(
             now=context.now,
             usage_inspector=_USAGE_INSPECTOR,
         )
-    rescan_job_id = _trigger_post_mutation_hooks(request, context)
+    rescan_job_id = _trigger_post_mutation_hooks(
+        request,
+        context,
+        trigger_rescan=deleted.deleted.usage_kind is not StorageUsageKind.MODEL_WEIGHTS,
+    )
     return DeleteStorageRootResponse(
         deleted_name=deleted.deleted.name,
         affected_dataset_count=deleted.affected_dataset_count,
@@ -883,8 +900,13 @@ def _parse_account_permission_map(
     return result
 
 
-def _trigger_post_mutation_hooks(request: Request, context: AdminContext) -> str | None:
-    """存储根变更生效后唤醒资源监控采集，并在装配了作业服务时自动提交一次 dataset_rescan。"""
+def _trigger_post_mutation_hooks(
+    request: Request,
+    context: AdminContext,
+    *,
+    trigger_rescan: bool = True,
+) -> str | None:
+    """存储根变更生效后唤醒资源监控采集；涉及数据集/混合用途根时自动提交一次 dataset_rescan。"""
     mgmt = _management_config(request)
     req_path = mgmt.monitoring_request_path
     if req_path is None:
@@ -894,6 +916,8 @@ def _trigger_post_mutation_hooks(request: Request, context: AdminContext) -> str
     if req_path is not None:
         _touch_monitoring_request(req_path)
 
+    if not trigger_rescan:
+        return None
     job_service = mgmt.job_service
     if job_service is None:
         candidate = getattr(request.app.state, "job_service", None)

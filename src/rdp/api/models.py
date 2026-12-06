@@ -11,9 +11,9 @@ import os
 import secrets
 import stat
 import tempfile
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Query, Request
 from sqlalchemy import Engine, select
@@ -592,6 +592,19 @@ def post_save_model_passed_manifest(
     state_dir = _require_state_dir(request)
     scope = _actor_scope(context)
     with session_scope(engine, read_only=True) as session:
+        from rdp.storage_access.acl import (
+            is_acl_enforced_for_member,
+            readable_root_names,
+            storage_access_denied,
+        )
+
+        if is_acl_enforced_for_member(
+            session, account_id=scope.account_id, role=scope.role
+        ) and not readable_root_names(session, account_id=scope.account_id, role=scope.role):
+            raise storage_access_denied(
+                "当前账号未授权访问任何存储根，无法在服务端落盘保存训练清单",
+                stage="导出模型通过子集清单",
+            )
         manifest = export_passed_manifest(
             session,
             arch_id,
@@ -686,8 +699,9 @@ def get_model_weight_detail(
 def post_model_weight(
     body: CreateWeightRequest, request: Request, context: AuthenticatedContext
 ) -> ModelWeightView:
-    """手动登记或占位模型权重并返回完整落盘路径（供 rsync 复制）。"""
+    """手动登记或占位模型权重并返回完整落盘路径（若命中最近一次扫描快照则直接带入就绪体积与文件数）。"""
     engine = _require_engine(request)
+    paths = _optional_paths(request)
     with session_scope(engine) as session:
         actor_row = authorize(session, identity(context), context.now, admin=False)
         ctx = WriteContext(
@@ -695,6 +709,9 @@ def post_model_weight(
             audit=context.audit,
             now=context.now,
             role=actor_row.role,
+        )
+        initial_scan = _match_scanned_weight_candidate(
+            session, paths, body.arch_id, body.storage_rel_path
         )
         return create_weight(
             session,
@@ -707,7 +724,44 @@ def post_model_weight(
                 dataset_ids=body.dataset_ids,
             ),
             ctx=ctx,
+            initial_scan=initial_scan,
         )
+
+
+def _match_scanned_weight_candidate(
+    session: object,
+    paths: StatePaths | None,
+    arch_id: int,
+    raw_rel_path: str,
+) -> tuple[Literal["present"], int | None, int | None, datetime | None] | None:
+    """只读匹配最近一次权重扫描快照中的已就绪候选，使一键预填登记后立即显示体积与文件数。"""
+    if paths is None:
+        return None
+    from sqlalchemy.orm import Session as OrmSession
+
+    if not isinstance(session, OrmSession):
+        return None
+    cleaned = raw_rel_path.strip().strip("/")
+    if not cleaned:
+        return None
+    rows = session.scalars(
+        select(JobRow)
+        .where(JobRow.type_name == MODEL_WEIGHTS_SCAN_TYPE)
+        .order_by(JobRow.job_id.desc())
+    )
+    matched_job_id = next(
+        (row.job_id for row in rows if row.parameters.get("arch_id") == arch_id),
+        None,
+    )
+    if matched_job_id is None:
+        return None
+    snapshot = read_weights_scan_snapshot(paths, matched_job_id)
+    if snapshot is None:
+        return None
+    for cand in snapshot.unregistered_candidates:
+        if cand.storage_rel_path == cleaned and cand.disk_status == "present":
+            return ("present", cand.size_bytes, cand.file_count, snapshot.scanned_at)
+    return None
 
 
 @router.patch(

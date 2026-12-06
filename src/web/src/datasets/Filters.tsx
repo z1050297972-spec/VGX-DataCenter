@@ -50,6 +50,7 @@ export function DatasetFilterBar(props: FilterProps): ReactElement {
   const hasActiveFilters = Boolean(
     search.q ||
     search.robot_model ||
+    search.storage_root ||
     search.data_origin ||
     search.scene ||
     search.tasks?.length ||
@@ -75,6 +76,7 @@ export function DatasetFilterBar(props: FilterProps): ReactElement {
       entry_path: search.entry_path,
       q: undefined,
       robot_model: undefined,
+      storage_root: undefined,
       data_origin: undefined,
       scene: undefined,
       tasks: undefined,
@@ -131,75 +133,7 @@ export function DatasetFilterBar(props: FilterProps): ReactElement {
           </Button>
         )}
       </Flex>
-      <Row gutter={[12, 12]}>
-        <Col xs={24} sm={12} md={8} className="browser-filter-column">
-          <label>
-            机器人型号
-            <Select
-              aria-label="机器人型号"
-              allowClear
-              virtual={false}
-              className="browser-filter-wide"
-              value={search.robot_model ?? undefined}
-              options={props.options.robot_models.map((item) => ({
-                value: item.value,
-                label: `${item.label}（${String(item.count)}）`,
-              }))}
-              onChange={(value: string | undefined) => {
-                onChange({ ...search, robot_model: value, offset: undefined });
-              }}
-            />
-          </label>
-        </Col>
-        <Col xs={24} sm={12} md={8} className="browser-filter-column">
-          <label>
-            数据来源
-            <Select
-              aria-label="数据来源"
-              allowClear
-              virtual={false}
-              className="browser-filter-medium"
-              value={search.data_origin ?? undefined}
-              options={props.options.data_origins.map((item) => ({
-                value: item.value,
-                label: `${item.label}（${String(item.count)}）`,
-              }))}
-              onChange={(value: DatasetSearch["data_origin"]) => {
-                onChange({ ...search, data_origin: value, offset: undefined });
-              }}
-            />
-          </label>
-        </Col>
-        <ClassificationFilters {...props} />
-        <Col xs={24} sm={12} md={8} className="browser-filter-column">
-          <label>
-            FPS
-            <Select
-              aria-label="FPS"
-              allowClear
-              virtual={false}
-              className="browser-filter-medium"
-              value={search.fps == null ? undefined : String(search.fps)}
-              options={props.options.fps.map((item) => ({
-                value: item.value,
-                label: `${item.label}（${String(item.count)}）`,
-              }))}
-              onChange={(value: string | undefined) => {
-                onChange({
-                  ...search,
-                  fps:
-                    value === undefined
-                      ? undefined
-                      : value === "unknown"
-                        ? "unknown"
-                        : Number(value),
-                  offset: undefined,
-                });
-              }}
-            />
-          </label>
-        </Col>
-      </Row>
+      <PrimaryFilters {...props} />
       {moreOpen && (
         <Row gutter={[12, 12]} className="browser-filter-more">
           {collectionFilters.map(([key, options, label]) => (
@@ -226,6 +160,98 @@ export function DatasetFilterBar(props: FilterProps): ReactElement {
         </Row>
       )}
     </div>
+  );
+}
+
+function PrimaryFilters(props: FilterProps): ReactElement {
+  const { search, onChange } = props;
+  return (
+    <Row gutter={[12, 12]}>
+      <Col xs={24} sm={12} md={8} className="browser-filter-column">
+        <label>
+          机器人型号
+          <Select
+            aria-label="机器人型号"
+            allowClear
+            virtual={false}
+            className="browser-filter-wide"
+            value={search.robot_model ?? undefined}
+            options={props.options.robot_models.map((item) => ({
+              value: item.value,
+              label: `${item.label}（${String(item.count)}）`,
+            }))}
+            onChange={(value: string | undefined) => {
+              onChange({ ...search, robot_model: value, offset: undefined });
+            }}
+          />
+        </label>
+      </Col>
+      {props.options.storage_roots.length > 0 && (
+        <Col xs={24} sm={12} md={8} className="browser-filter-column">
+          <label>
+            存储根
+            <Select
+              aria-label="存储根"
+              allowClear
+              virtual={false}
+              className="browser-filter-medium"
+              value={search.storage_root ?? undefined}
+              options={props.options.storage_roots.map((item) => ({
+                value: item.value,
+                label: `${item.label}（${String(item.count)}）`,
+              }))}
+              onChange={(value: string | undefined) => {
+                onChange({ ...search, storage_root: value, offset: undefined });
+              }}
+            />
+          </label>
+        </Col>
+      )}
+      <Col xs={24} sm={12} md={8} className="browser-filter-column">
+        <label>
+          数据来源
+          <Select
+            aria-label="数据来源"
+            allowClear
+            virtual={false}
+            className="browser-filter-medium"
+            value={search.data_origin ?? undefined}
+            options={props.options.data_origins.map((item) => ({
+              value: item.value,
+              label: `${item.label}（${String(item.count)}）`,
+            }))}
+            onChange={(value: DatasetSearch["data_origin"]) => {
+              onChange({ ...search, data_origin: value, offset: undefined });
+            }}
+          />
+        </label>
+      </Col>
+      <ClassificationFilters {...props} />
+      <Col xs={24} sm={12} md={8} className="browser-filter-column">
+        <label>
+          FPS
+          <Select
+            aria-label="FPS"
+            allowClear
+            virtual={false}
+            className="browser-filter-medium"
+            value={search.fps == null ? undefined : String(search.fps)}
+            options={props.options.fps.map((item) => ({
+              value: item.value,
+              label: `${item.label}（${String(item.count)}）`,
+            }))}
+            onChange={(value: string | undefined) => {
+              onChange({
+                ...search,
+                fps:
+                  value === undefined ? undefined : value === "unknown" ? "unknown" : Number(value),
+                offset: undefined,
+              });
+            }}
+          />
+        </label>
+      </Col>
+    </Row>
   );
 }
 

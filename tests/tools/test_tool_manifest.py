@@ -432,3 +432,31 @@ def test_example_manifests_validate_and_render_cli_flags(tmp_path: Path) -> None
     assert extra_raw in ego_run and "--workers" in ego_run and "1" in ego_run
     assert "--verify-hash" in ego_run
     assert resolve_tool_mode(ego, "verify").default_ingest_mode == "none"
+
+    # rdp-dl 默认 limit_rate=0.0 表示不限速，不应追加 --limit-rate 0.0；显式指定正数时正常追加。
+    rdp_dl = ToolManifest.model_validate(
+        tomllib.loads((examples_dir / "rdp-dl.toml").read_text(encoding="utf-8"))
+    )
+    dl_tool = DiscoveredTool(
+        rdp_dl.id,
+        examples_dir / "rdp-dl.toml",
+        tmp_path,
+        tmp_path / "rdp-dl",
+        "ready",
+        None,
+        rdp_dl,
+    )
+    dl_default = normalize_params(rdp_dl, {"repo": "lerobot/pusht"}, mode_id="download")
+    dl_argv_default = build_command_argv(
+        ToolContext(dl_tool, None, tmp_path / "out", tmp_path / "tmp", dl_default, "download"),
+        mode="run",
+    )
+    assert "--limit-rate" not in dl_argv_default
+    dl_limited = normalize_params(
+        rdp_dl, {"repo": "lerobot/pusht", "limit_rate": 12.5}, mode_id="download"
+    )
+    dl_argv_limited = build_command_argv(
+        ToolContext(dl_tool, None, tmp_path / "out", tmp_path / "tmp", dl_limited, "download"),
+        mode="run",
+    )
+    assert "--limit-rate" in dl_argv_limited and "12.5" in dl_argv_limited

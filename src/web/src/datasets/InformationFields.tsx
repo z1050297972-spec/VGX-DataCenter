@@ -1,9 +1,10 @@
-// M1.5-09 新建信息表单；复用编辑器控件与分类词表，只组装工单约定的请求，不生成导航文件。
-import type { ReactElement } from "react";
-import { Card } from "antd";
+// M1.5-09 新建信息表单；结构化检索规格置顶、14 项说明默认可折叠，只组装工单约定的请求。
+import { useState, type ReactElement } from "react";
+import { Button, Card, Flex, InputNumber, Select, Typography } from "antd";
 import type { DatasetInformationInput } from "../api/datasetCreation";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
+import { useStorageRoots } from "../storage/queries";
 import { FieldInput } from "./FieldInputs";
 import { useDatasetFilterOptions } from "./queries";
 
@@ -23,9 +24,12 @@ const ITEMS = [
   [13, "轨迹／帧数"],
   [14, "信息来源与核验日期"],
 ] as const;
+
 const EMPTY: DatasetInformationInput = { fields: [], robot_model: "", scene: [], tasks: [] };
+
 interface Props {
-  /** 采集模式要求第2项地址非空，其余项仍可选。 */ addressRequired?: boolean;
+  /** 采集模式要求第2项地址非空，其余项仍可选。 */
+  addressRequired?: boolean;
   /** 未填写时为 undefined 或 null；编号只包含可编辑项。 */
   value?: DatasetInformationInput | null;
   /** 请求在途或写入被挡住时禁用。 */
@@ -33,89 +37,213 @@ interface Props {
   /** 交回整份信息并使旧预览失效；清空后省略 information。 */
   onChange: (value: DatasetInformationInput | undefined) => void;
 }
+
+function setMarkdownField(
+  fields: DatasetInformationInput["fields"],
+  number: number,
+  markdown: string,
+): DatasetInformationInput["fields"] {
+  const rest = fields.filter((field) => field.number !== number);
+  return markdown !== "" ? [...rest, { number, value_markdown: markdown }] : rest;
+}
+
+function PlannedAddressBlock({
+  addressValue,
+  disabled,
+  onAddressChange,
+}: {
+  readonly addressValue: string;
+  readonly disabled: boolean;
+  readonly onAddressChange: (next: string) => void;
+}): ReactElement {
+  const rootsQuery = useStorageRoots();
+  const datasetRoots = (rootsQuery.data?.items ?? []).filter(
+    (item) => (item as Partial<{ usage_kind: string }>).usage_kind !== "model_weights",
+  );
+  return (
+    <div className="creation-subcard creation-fields" role="group" aria-label="计划存放地址">
+      <Typography.Text strong>计划存放地址（必填）</Typography.Text>
+      {datasetRoots.length > 0 && (
+        <label>
+          从已登记存储根填入计划地址前缀（可选快捷填充）
+          <Select<string>
+            virtual={false}
+            allowClear
+            aria-label="选择计划地址存储根前缀"
+            disabled={disabled}
+            className="creation-select-full"
+            placeholder="选择存储根自动带出绝对路径前缀…"
+            options={datasetRoots.map((root) => ({
+              value: root.path,
+              label: `${root.name}（${root.path}）`,
+            }))}
+            onChange={(prefix: string | undefined) => {
+              if (!prefix) return;
+              const normalized = prefix.endsWith("/") ? prefix : `${prefix}/`;
+              onAddressChange(normalized);
+            }}
+          />
+        </label>
+      )}
+      <FieldInput
+        required
+        field={{
+          path: ["fields", 2, "value_markdown"],
+          label: "第 2 项：地址",
+          value: "",
+          multiple: false,
+        }}
+        value={addressValue}
+        disabled={disabled}
+        onChange={(next) => {
+          if (typeof next === "string") onAddressChange(next);
+        }}
+      />
+    </div>
+  );
+}
+
 /**
- * 展示可选的14项信息，将型号、场景与任务放在第5、6项内。
- * @param props - 当前初始信息、禁用状态及变更回调。
- * @returns 13个说明文字框、自动计算提示和共用分类控件。
- * @throws 无；词表请求错误通过诊断卡片展示。
- * @sideEffects 读取分类候选；输入变化仅调用 onChange，不提交预览。
- * @timeSemantics 词表沿用数据集查询缓存与取消语义，无轮询；草稿仅留内存。
+ * 展示核心结构化分类规格（机器人型号、场景、任务、整数 FPS）与可折叠的 14 项原始整理说明。
  */
 export function InformationFields(props: Props): ReactElement {
   const vocabulary = useDatasetFilterOptions();
+  const [notesExpanded, setNotesExpanded] = useState(false);
   const value = props.value ?? EMPTY;
+
   function change(next: DatasetInformationInput): void {
+    const hasFps = typeof next.fps === "number" && Number.isInteger(next.fps) && next.fps > 0;
+    const normalized: DatasetInformationInput = {
+      fields: next.fields,
+      robot_model: next.robot_model,
+      scene: next.scene,
+      tasks: next.tasks,
+      ...(hasFps ? { fps: next.fps } : {}),
+    };
     props.onChange(
-      next.fields.length || next.robot_model || next.scene.length || next.tasks.length
-        ? next
+      normalized.fields.length ||
+        normalized.robot_model ||
+        normalized.scene.length ||
+        normalized.tasks.length ||
+        hasFps
+        ? normalized
         : undefined,
     );
   }
+
+  function handleMarkdownChange(number: number, next: string): void {
+    const fields = setMarkdownField(value.fields, number, next);
+    const trimmed = next.trim();
+    // 当用户在第 8 项说明里直接填写纯正整数（如 "30"）且尚未单独填写顶层整数 FPS 时，自动同步顶层 fps，消除列表显示“未知”的落差。
+    const syncedFps =
+      number === 8 && value.fps == null && /^[1-9]\d{0,5}$/u.test(trimmed)
+        ? Number(trimmed)
+        : value.fps;
+    change({ ...value, fields, fps: syncedFps });
+  }
+
+  const noteItems = ITEMS.filter(([number]) => !(props.addressRequired && number === 2));
+
   return (
     <Card
-      title={props.addressRequired ? "14 项数据集信息（地址必填）" : "14 项数据集信息（可选）"}
+      title={props.addressRequired ? "分类规格与数据集信息（地址必填）" : "14 项数据集信息（可选）"}
       role="region"
       aria-label="14 项数据集信息（可选）"
     >
       <div className="creation-fields">
-        <p>
-          {props.addressRequired
-            ? "第 2 项地址必填，填写计划存放采集数据的目录；其他项可稍后补充。"
-            : "全部可选，空着的以后可以在编辑器中补充。"}
-        </p>
         {vocabulary.error && <DiagnosticCard failure={toFailureView(vocabulary.error)} />}
-        {ITEMS.map(([number, name]) => {
-          const label = `第 ${String(number)} 项：${name}`;
-          const classification =
-            number === 5
-              ? (["robot_model"] as const)
-              : number === 6
-                ? (["scene", "tasks"] as const)
-                : [];
-          return (
-            <div key={number} role="group" aria-label={label} className="creation-fields">
-              {number === 5 && <p>第 4 项：数据大小（自动计算）</p>}
-              {classification.map((key) => (
+
+        {props.addressRequired && (
+          <PlannedAddressBlock
+            addressValue={value.fields.find((field) => field.number === 2)?.value_markdown ?? ""}
+            disabled={props.disabled}
+            onAddressChange={(next) => {
+              handleMarkdownChange(2, next);
+            }}
+          />
+        )}
+
+        <div className="creation-subcard creation-fields">
+          <Typography.Text strong>核心分类与规格（用于列表筛选、检索与展示，可选）</Typography.Text>
+          {(["robot_model", "scene", "tasks"] as const).map((key) => (
+            <FieldInput
+              key={key}
+              field={{
+                path: [key],
+                label: { robot_model: "机器人型号", scene: "场景", tasks: "任务" }[key],
+                value: value[key],
+                multiple: key !== "robot_model",
+              }}
+              value={value[key]}
+              vocabulary={vocabulary.data}
+              disabled={props.disabled}
+              onChange={(next) => {
+                if (key !== "robot_model" && Array.isArray(next)) change({ ...value, [key]: next });
+                else if (key === "robot_model" && typeof next === "string")
+                  change({ ...value, [key]: next });
+              }}
+            />
+          ))}
+          <label className="field-input">
+            <span>帧率（FPS，正整数）</span>
+            <InputNumber
+              aria-label="帧率（FPS）"
+              min={1}
+              step={1}
+              precision={0}
+              disabled={props.disabled}
+              style={{ width: "100%" }}
+              placeholder="例如 30（填写后直接用于数据集列表展示与 FPS 筛选）"
+              value={typeof value.fps === "number" ? value.fps : null}
+              onChange={(next) => {
+                change({ ...value, fps: typeof next === "number" && next > 0 ? next : undefined });
+              }}
+            />
+          </label>
+        </div>
+
+        <Flex justify="space-between" align="center" wrap="wrap" gap="small">
+          <Typography.Text type="secondary">
+            14 项原始整理说明（可选 Markdown 备注，留空可后续在详情页补充）
+          </Typography.Text>
+          <Button
+            size="small"
+            type="link"
+            onClick={() => {
+              setNotesExpanded((prev) => !prev);
+            }}
+          >
+            {notesExpanded ? "收起 14 项说明备注" : "展开填写 14 项说明备注"}
+          </Button>
+        </Flex>
+
+        <div
+          className={notesExpanded ? "creation-fields" : "creation-fields creation-notes-collapsed"}
+        >
+          {noteItems.map(([number, name]) => {
+            const label = `第 ${String(number)} 项：${name}`;
+            return (
+              <div key={number} role="group" aria-label={label} className="creation-fields">
+                {number === 5 && <p>第 4 项：数据大小（自动计算）</p>}
                 <FieldInput
-                  key={key}
                   field={{
-                    path: [key],
-                    label: { robot_model: "机器人型号", scene: "场景", tasks: "任务" }[key],
-                    value: value[key],
-                    multiple: key !== "robot_model",
+                    path: ["fields", number, "value_markdown"],
+                    label,
+                    value: "",
+                    multiple: false,
                   }}
-                  value={value[key]}
-                  vocabulary={vocabulary.data}
+                  value={
+                    value.fields.find((field) => field.number === number)?.value_markdown ?? ""
+                  }
                   disabled={props.disabled}
                   onChange={(next) => {
-                    if (key !== "robot_model" && Array.isArray(next))
-                      change({ ...value, [key]: next });
-                    else if (key === "robot_model" && typeof next === "string")
-                      change({ ...value, [key]: next });
+                    if (typeof next === "string") handleMarkdownChange(number, next);
                   }}
                 />
-              ))}
-              <FieldInput
-                required={props.addressRequired && number === 2}
-                field={{
-                  path: ["fields", number, "value_markdown"],
-                  label,
-                  value: "",
-                  multiple: false,
-                }}
-                value={value.fields.find((field) => field.number === number)?.value_markdown ?? ""}
-                disabled={props.disabled}
-                onChange={(next) => {
-                  if (typeof next !== "string") return;
-                  // 空项不发给服务端；先移除旧项再追加，保证编号唯一且不改写说明正文。
-                  const fields = value.fields.filter((field) => field.number !== number);
-                  if (next !== "") fields.push({ number, value_markdown: next });
-                  change({ ...value, fields });
-                }}
-              />
-            </div>
-          );
-        })}
+              </div>
+            );
+          })}
+        </div>
       </div>
     </Card>
   );

@@ -409,3 +409,47 @@ def test_rename_classification_into_existing_tag_deduplicates_on_auto_apply(
         tasks = {item["value"]: item["count"] for item in filters["tasks"]}
         assert "桌面实验" not in scenes and scenes["tabletop"] == 2
         assert "整理桌面" not in tasks and tasks["tidy"] == 2
+
+
+def test_custom_classification_vocabulary_crud(tmp_path: Path, fake_nav: FakeNavigation) -> None:
+    """契约：预建分类词表支持 POST 新增与 DELETE 移除零计数自定义项，拒绝哨兵与内置编码，并在 filters 中透出中文标签。"""
+    with browser_case(tmp_path / "state", fake_nav) as case:
+        # 哨兵与内置编码禁止重复注册。
+        assert (
+            case.client.post(
+                "/api/datasets/classification-vocabulary",
+                json={"kind": "scene", "code": "unlabeled", "name": "非法"},
+            ).status_code
+            == 422
+        )
+        assert (
+            case.client.post(
+                "/api/datasets/classification-vocabulary",
+                json={"kind": "scene", "code": "kitchen", "name": "重复内置"},
+            ).status_code
+            == 422
+        )
+
+        added_scene = case.client.post(
+            "/api/datasets/classification-vocabulary",
+            json={"kind": "scene", "code": "cleanroom", "name": "洁净室"},
+        )
+        assert added_scene.status_code == 200, added_scene.text
+        added_task = case.client.post(
+            "/api/datasets/classification-vocabulary",
+            json={"kind": "tasks", "code": "screw_fasten", "name": "拧螺丝"},
+        )
+        assert added_task.status_code == 200, added_task.text
+
+        filters = case.client.get("/api/datasets/filters").json()
+        scenes = {item["value"]: item for item in filters["scenes"]}
+        tasks = {item["value"]: item for item in filters["tasks"]}
+        assert scenes["cleanroom"] == {"value": "cleanroom", "label": "洁净室", "count": 0}
+        assert tasks["screw_fasten"] == {"value": "screw_fasten", "label": "拧螺丝", "count": 0}
+
+        deleted = case.client.delete(
+            "/api/datasets/classification-vocabulary",
+            params={"kind": "scene", "code": "cleanroom"},
+        )
+        assert deleted.status_code == 200, deleted.text
+        assert "cleanroom" not in {item["value"] for item in deleted.json()["scenes"]}

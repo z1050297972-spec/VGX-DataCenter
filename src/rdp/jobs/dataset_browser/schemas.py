@@ -55,6 +55,9 @@ class DatasetFilters(BrowserValue):
     robot_model: str | None = Field(
         default=None, min_length=1, description="机器人型号文本；unlabeled 表示未标注"
     )
+    storage_root: str | None = Field(
+        default=None, min_length=1, description="所属存储根名称；unlabeled 表示无链接或未归属存储根"
+    )
     fps: Annotated[int, Field(gt=0)] | Literal["unknown"] | None = Field(
         default=None, description="导航信息顶层正整数帧/秒或 unknown"
     )
@@ -103,6 +106,14 @@ class VocabularyTerm(BrowserValue):
     name: str
 
 
+class CustomClassificationTermRequest(BrowserValue):
+    """新增或更新自定义场景/任务词表项的请求体。"""
+
+    kind: Literal["scene", "tasks"]
+    code: str = Field(min_length=1, max_length=128)
+    name: str | None = Field(default=None, max_length=128)
+
+
 class DatasetFilterOptions(BrowserValue):
     """未应用当前筛选的全局候选。
 
@@ -110,6 +121,7 @@ class DatasetFilterOptions(BrowserValue):
     """
 
     robot_models: tuple[FilterOption, ...]
+    storage_roots: tuple[FilterOption, ...] = ()
     fps: tuple[FilterOption, ...] = Field(
         description="value 为整数十进制文本或 unknown；已知按数值排序"
     )
@@ -173,6 +185,7 @@ class DatasetListItem(BrowserValue):
     scene: tuple[str, ...] = ()
     tasks: tuple[str, ...] = ()
     robot_model: str | None = None
+    storage_roots: tuple[str, ...] = ()
     size: DatasetSize = Field(
         description="数据集取按任务入口；无唯一规范入口时未知，不叠加格式副本"
     )

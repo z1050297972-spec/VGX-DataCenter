@@ -112,9 +112,19 @@ function MirrorCheckButton({
   );
 }
 
+function formatDiskUnit(bytes: number): string {
+  const raw = formatBytes(bytes);
+  // >= 1 TB 时 formatBytes 返回 "1121.23 GB / 1.12 TB"，改为括号形式避免与外层“可用 / 总量”拼成双斜杠。
+  const parts = raw.split(" / ");
+  if (parts.length === 2) {
+    return `${parts[1] ?? ""}（${parts[0] ?? ""}）`;
+  }
+  return raw;
+}
+
 function diskDescription(space: components["schemas"]["DiskSpace"]): string {
   if (space.total_bytes === null || space.free_bytes === null) return "未知";
-  return `可用 ${formatBytes(space.free_bytes)} / ${formatBytes(space.total_bytes)}`;
+  return `可用 ${formatDiskUnit(space.free_bytes)} / ${formatDiskUnit(space.total_bytes)}`;
 }
 
 function WorkerResources({ worker }: { worker: Resources["worker"] }): ReactElement {
@@ -154,7 +164,10 @@ function exactSpeed(bytesPerSec: number | null | undefined): string | undefined 
   return exact ? `${exact}/s` : undefined;
 }
 
+const VIRTUAL_NIC_PATTERN = /^(?:veth|br-|docker|virbr|cni|flannel|cali)/i;
+
 function NetworkChart({ history }: { history: Resources["history"] }): ReactElement {
+  const [showVirtualNics, setShowVirtualNics] = useState(false);
   const points = history.map((point) => ({
     receive: Object.values(point.network).reduce((sum, rate) => sum + rate.receive_bytes_per_s, 0),
     send: Object.values(point.network).reduce((sum, rate) => sum + rate.send_bytes_per_s, 0),
@@ -170,24 +183,45 @@ function NetworkChart({ history }: { history: Resources["history"] }): ReactElem
       )
       .join(" ");
   const last = history.at(-1);
+  const allEntries = last ? Object.entries(last.network) : [];
+  const primaryEntries = allEntries.filter(([name]) => !VIRTUAL_NIC_PATTERN.test(name));
+  const virtualEntries = allEntries.filter(([name]) => VIRTUAL_NIC_PATTERN.test(name));
+  // 存在物理网卡时默认折叠容器/网桥虚拟网卡，避免长列表挤出视口；仅虚拟网卡时不折叠。
+  const visibleEntries =
+    primaryEntries.length > 0 && !showVirtualNics ? primaryEntries : allEntries;
   return (
     <div>
       {last ? (
-        Object.entries(last.network).map(([name, rate]) => (
-          <p className="monitoring-rate" key={name}>
-            <span>{name}：</span>
-            <span>
-              接收{" "}
-              <span title={exactSpeed(rate.receive_bytes_per_s)}>
-                {formatSpeed(rate.receive_bytes_per_s)}
+        <>
+          {visibleEntries.map(([name, rate]) => (
+            <p className="monitoring-rate" key={name}>
+              <span>{name}：</span>
+              <span>
+                接收{" "}
+                <span title={exactSpeed(rate.receive_bytes_per_s)}>
+                  {formatSpeed(rate.receive_bytes_per_s)}
+                </span>
+                ；发送{" "}
+                <span title={exactSpeed(rate.send_bytes_per_s)}>
+                  {formatSpeed(rate.send_bytes_per_s)}
+                </span>
               </span>
-              ；发送{" "}
-              <span title={exactSpeed(rate.send_bytes_per_s)}>
-                {formatSpeed(rate.send_bytes_per_s)}
-              </span>
-            </span>
-          </p>
-        ))
+            </p>
+          ))}
+          {primaryEntries.length > 0 && virtualEntries.length > 0 && (
+            <Button
+              type="link"
+              size="small"
+              onClick={() => {
+                setShowVirtualNics((prev) => !prev);
+              }}
+            >
+              {showVirtualNics
+                ? `收起 ${String(virtualEntries.length)} 个虚拟/容器网卡`
+                : `展开 ${String(virtualEntries.length)} 个虚拟/容器网卡`}
+            </Button>
+          )}
+        </>
       ) : (
         <p>等待下一次采样</p>
       )}
@@ -297,7 +331,7 @@ export function MonitoringPage(): ReactElement {
           <p>
             隧道网卡：{vpn.interfaces}；代理进程：{vpn.processes}；代理变量：{vpn.proxy}
           </p>
-          <p>代理地址：{vpn.proxy_hosts.join("、") || "无"}</p>
+          <p>代理地址：{Array.from(new Set(vpn.proxy_hosts)).join("、") || "无"}</p>
         </Card>
 
         <Card title="网速" className="monitoring-card">

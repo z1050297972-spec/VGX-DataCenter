@@ -752,18 +752,18 @@ it.each(["administrator", "member"] as const)(
     expect(screen.getByText("至少 4 个字符")).toBeTruthy();
     const menu = within(screen.getByRole("navigation", { name: "主菜单" }));
     expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([
-      "修改密码",
-      "作业",
-      "下载",
-      "网络与资源",
-      "调度",
       "数据集",
+      "存储根",
       "模型与权重",
+      "下载",
+      "工具库",
+      "作业",
       "机器人",
       "采集词表",
-      "存储根",
-      "工具库",
+      "网络与资源",
+      "调度",
       ...(role === "administrator" ? ["账号管理", "操作日志", "登录日志"] : []),
+      "修改密码",
     ]);
     expect(screen.getByRole("button", { name: "登出" })).toBeTruthy();
   },
@@ -780,18 +780,18 @@ it.each(["administrator", "member"] as const)(
     expect(screen.queryByRole("alert")).toBeNull();
     const menu = within(screen.getByRole("navigation", { name: "主菜单" }));
     expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([
-      "修改密码",
-      "作业",
-      "下载",
-      "网络与资源",
-      "调度",
       "数据集",
+      "存储根",
       "模型与权重",
+      "下载",
+      "工具库",
+      "作业",
       "机器人",
       "采集词表",
-      "存储根",
-      "工具库",
+      "网络与资源",
+      "调度",
       ...(role === "administrator" ? ["账号管理", "操作日志", "登录日志"] : []),
+      "修改密码",
     ]);
     expect(screen.getByRole("button", { name: "登出" })).toBeTruthy();
   },
@@ -818,20 +818,20 @@ it("验证验收14：改密码成功后回到 returnTo 目标页并保持完整�
   expect(screen.queryByRole("alert")).toBeNull();
   const menu = within(screen.getByRole("navigation", { name: "主菜单" }));
   expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([
-    "修改密码",
-    "作业",
-    "下载",
-    "网络与资源",
-    "调度",
     "数据集",
+    "存储根",
     "模型与权重",
+    "下载",
+    "工具库",
+    "作业",
     "机器人",
     "采集词表",
-    "存储根",
-    "工具库",
+    "网络与资源",
+    "调度",
     "账号管理",
     "操作日志",
     "登录日志",
+    "修改密码",
   ]);
   expect(screen.getByRole("button", { name: "登出" })).toBeTruthy();
 });
@@ -1025,6 +1025,31 @@ it("验证功能3：新建普通成员弹窗提供可折叠初始存储根权限
       role: "member",
       initial_storage_permissions: { nas_rw: "none" },
     });
+  } finally {
+    view.unmount();
+  }
+});
+
+it("验证契约：底部主菜单默认折叠低频运维项，点击系统运维按钮可展开与收起", async () => {
+  const transport = vi.fn<FetchImplementation>((request) =>
+    Promise.resolve(
+      new URL(request.url).pathname === "/api/auth/me"
+        ? Response.json(account)
+        : Response.json({ status: "ok" }),
+    ),
+  );
+  const view = mount("/", transport);
+  try {
+    await screen.findByText("后端正常");
+    const expandBtn = screen.getByRole("button", { name: "展开运维菜单" });
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(expandBtn);
+    const collapseBtn = screen.getByRole("button", { name: "收起运维菜单" });
+    expect(collapseBtn.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(collapseBtn);
+    expect(screen.getByRole("button", { name: "展开运维菜单" }).getAttribute("aria-expanded")).toBe(
+      "false",
+    );
   } finally {
     view.unmount();
   }

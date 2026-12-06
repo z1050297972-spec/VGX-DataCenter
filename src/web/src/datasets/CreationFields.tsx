@@ -3,6 +3,7 @@ import "./creation.css";
 import type { ReactElement } from "react";
 import { Card, Input, Select } from "antd";
 import type { CreationOptions, LinkPreviewInput } from "../api/datasetCreation";
+import { useStorageRoots } from "../storage/queries";
 
 /** 链接字段的受控属性。 */
 export interface LinkFieldsProps {
@@ -26,6 +27,10 @@ export interface LinkFieldsProps {
  * @timeSemantics 同步输入，请求在父表单提交时发生。
  */
 export function LinkFields(props: LinkFieldsProps): ReactElement {
+  const rootsQuery = useStorageRoots();
+  const datasetRoots = (rootsQuery.data?.items ?? []).filter(
+    (item) => (item as Partial<{ usage_kind: string }>).usage_kind !== "model_weights",
+  );
   return (
     <Card title="02 链接">
       <fieldset disabled={props.disabled} className="creation-fields">
@@ -43,6 +48,28 @@ export function LinkFields(props: LinkFieldsProps): ReactElement {
             }}
           />
         </label>
+        {datasetRoots.length > 0 && (
+          <label>
+            从已登记存储根填入路径前缀（可选快捷填充）
+            <Select<string>
+              virtual={false}
+              allowClear
+              aria-label="选择存储根前缀"
+              disabled={props.disabled}
+              className="creation-select-full"
+              placeholder="选择存储根自动带出绝对路径前缀，随后补充具体目录名…"
+              options={datasetRoots.map((root) => ({
+                value: root.path.endsWith("/") ? root.path : `${root.path}/`,
+                label: `${root.name}（${root.path}）`,
+              }))}
+              onChange={(prefix: string | undefined) => {
+                if (prefix) {
+                  props.onChange({ ...props.value, target_path: prefix });
+                }
+              }}
+            />
+          </label>
+        )}
         <label>
           目标路径
           <Input

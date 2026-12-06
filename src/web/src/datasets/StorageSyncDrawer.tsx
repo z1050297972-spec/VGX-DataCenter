@@ -1,7 +1,7 @@
 // 存储根一键扫描与批量动态同步入口及宽审阅抽屉（Platform v2 F1）：仅管理员可见可用，绝不删磁盘文件。
 import "./storageSync.css";
-import { useId, useState, type ReactElement } from "react";
-import { Link } from "@tanstack/react-router";
+import { useEffect, useId, useState, type ReactElement } from "react";
+import { getRouteApi, Link } from "@tanstack/react-router";
 import { Alert, Button, Collapse, Drawer, Flex, Select, Space, Tag, Typography } from "antd";
 import { useCurrentAccount } from "../accounts/runtime";
 import type { Job } from "../api/jobs";
@@ -59,10 +59,36 @@ export interface StorageSyncDrawerProps {
 /**
  * 管理员专属「一键扫描存储根」按钮入口；普通成员完全不渲染任何 DOM 节点。
  */
-export function StorageSyncEntry(): ReactElement | null {
+const datasetsSyncRoute = getRouteApi("/datasets");
+
+/**
+ * 管理员专属「一键扫描存储根」按钮入口；支持通过 `/datasets?sync=true`（兼容 `?sync=1`）自动展开抽屉，普通成员完全不渲染任何 DOM 节点。
+ */
+export function StorageSyncEntry(props?: {
+  readonly autoOpenFromUrl?: boolean;
+}): ReactElement | null {
   const account = useCurrentAccount();
+  const search = datasetsSyncRoute.useSearch();
+  const navigate = datasetsSyncRoute.useNavigate();
   const [open, setOpen] = useState(false);
-  if (account.data?.role !== "administrator") return null;
+  const [consumedUrlSync, setConsumedUrlSync] = useState(false);
+  const isAdmin = account.data?.role === "administrator";
+  const shouldAutoOpen = Boolean(props?.autoOpenFromUrl && isAdmin && search.sync);
+
+  if (shouldAutoOpen && !consumedUrlSync) {
+    setConsumedUrlSync(true);
+    setOpen(true);
+  } else if (!search.sync && consumedUrlSync) {
+    setConsumedUrlSync(false);
+  }
+
+  useEffect(() => {
+    if (!shouldAutoOpen) return;
+    // 消费一次 URL 自动打开指令后立即清理参数，避免展示 ?sync=%221%22 或刷新重复弹窗。
+    void navigate({ search: { ...search, sync: undefined }, replace: true });
+  }, [navigate, search, shouldAutoOpen]);
+
+  if (!isAdmin) return null;
   return (
     <>
       <Button
@@ -498,7 +524,14 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
           <Typography.Text strong>本次勾选影响摘要</Typography.Text>
           <span className="storage-sync-meta-text">
             扫描生成时间：{formatDateTime(report.created_at)} · 在线根{" "}
-            {report.summary.online_root_count}/{report.summary.scanned_root_count}
+            {report.summary.online_root_count}/
+            {Math.max(
+              report.summary.online_root_count,
+              report.summary.scanned_root_count - report.summary.skipped_root_count,
+            )}
+            {report.summary.skipped_root_count > 0
+              ? `（跳过权重根 ${String(report.summary.skipped_root_count)}）`
+              : ""}
           </span>
         </Flex>
         <div className="storage-sync-summary-metrics">

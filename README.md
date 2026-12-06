@@ -517,6 +517,32 @@ Lichtblick 仍使用官方 1.30.0 原始包，安装器校验包结构后自动�
 
 1. **开源下载（`/downloads`）**：粘贴 Hugging Face / `hf-mirror.com` 仓库标识或链接，选择有写权限的目标存储根、分类目录及可选的子目录/相机过滤参数：
    - **终端直接运行（推荐大仓库）**：复制右侧生成的 `rdp-dl download ...`（可一键切换 `systemd-run --user` 后台运行）、`rdp-dl inspect ...` 或 `rdp-dl verify ... --hash` 命令在服务器终端执行；下载完成后在 `/datasets` 点「一键扫描存储根」即可由 `.download_receipt.json` 自动识别为「开源下载」，或下载权重后前往 `/models` 权重仓库扫描入账。
+   - **本机零 VPN 终端下载与 NAS 落盘示例**（公开仓库隔离 `~/.local/share/rdp-8601/hf_token`，防止 `hf-mirror.com` 重定向至走代理的 `us.aws.cdn.hf.co`，确保全流量走 `cas-bridge.xethub.hf.co` 直连）：
+     ```bash
+     # 1) 公开单数据集直连下载（0 VPN 流量；如需限速追加 --limit-rate 25）
+     mkdir -p /tmp/rdp_no_token
+     env -u HF_TOKEN -u HUGGING_FACE_HUB_TOKEN -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
+       HOME=/tmp/rdp_no_token \
+       rdp-dl download <org>/<repo_name> \
+         --type dataset --endpoint https://hf-mirror.com --proxy none --workers 8 \
+         -o /mnt/dataset1/<dataset_name>
+
+     # 2) 大仓按子目录与相机过滤（--strip-subdir 直接生成标准 LeRobot 根）
+     env -u HF_TOKEN -u HUGGING_FACE_HUB_TOKEN -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
+       HOME=/tmp/rdp_no_token \
+       rdp-dl download <org>/<multi_task_repo> \
+         --type dataset --endpoint https://hf-mirror.com --proxy none --workers 8 \
+         --subdir <task_subdir> --strip-subdir \
+         --exclude-camera observation.images.front --exclude '*depth*' --exclude '*mask*' \
+         -o /mnt/dataset1/<collection>/<task_subdir>
+
+     # 3) 全量哈希校验并按现有结构安全同步到绿联 NAS（避免 rsync -a 触发 NFS chgrp 报错与 mode=0000）
+     rdp-dl verify /mnt/dataset1/<dataset_name> --hash
+     rsync -rt --no-p --no-g --no-o --chmod=ugo=rwX \
+       /mnt/dataset1/<dataset_name>/ /mnt/nas_platform/<dataset_name>/
+     chmod -R 0777 /mnt/nas_platform/<dataset_name>
+     ```
+     受限（Gated）仓库请去掉 `HOME=/tmp/rdp_no_token` 以使用平台 Token；尾部最后 1–3 个文件若掉速，按 `Ctrl+C` 重跑同一命令即可断点续传换新连接快速收尾。更多参数见 `/mnt/datasets/工具/rdp-dl/README.md`。
    - **平台一键后台执行**：确认 `<nav_root>/工具/_manifests/rdp-dl.toml` 就绪后，直接点「在平台后台下载」或「平台在线预检（inspect）」在作业详情页实时查看流式日志；受限仓库由管理员在 `/accounts` 配置 Hugging Face Token，通过子进程 `HF_TOKEN` 环境变量注入且绝不入日志。
 2. **外部转换/清洗工具（`/tools`）**：工具清单放在 `<nav_root>/工具/<工具名>/rdp-tool.toml` 或 `<nav_root>/工具/_manifests/<工具名>.toml`（参考样例见 [docs/tools/examples/](docs/tools/examples/)）。在网页选择工具、切换模式、调整参数并核对底部 CLI 预览后提交，在 `/jobs/<id>` 约每 500 ms 实时流式查看 stdout/stderr；退出码为 0 时按模式整包 O(1) 改名入库或保留在暂存区供原地续跑/改名入库/清理。
 

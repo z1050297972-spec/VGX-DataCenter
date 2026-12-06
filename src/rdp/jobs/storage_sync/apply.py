@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -438,7 +439,7 @@ class _BatchPlanBuilder:
         link_rel = str(location.path / link_name)
         self.steps.append(SetLinkStep(path=link_rel, before_target=None, after_target=link_target))
 
-        supplied_info = _build_new_dataset_info(selection)
+        supplied_info = _build_new_dataset_info(selection, detected_format)
         canonical = create_plan.new_snapshot(location, dataset_id, supplied_info)
         manifest = create_plan.payload(canonical, 0)
         manifest["dataset_roots"] = [link_target]
@@ -1178,14 +1179,39 @@ def _resolve_applied_migrations(
                 continue
 
 
-def _build_new_dataset_info(selection: ApplyItemSelection) -> DatasetInformation | None:
-    """将管理员对新数据集的可选标签覆盖封装为 DatasetInformation。"""
-    if selection.tasks is None and selection.robot_model is None and selection.scene is None:
+def _build_new_dataset_info(
+    selection: ApplyItemSelection,
+    detected_format: DetectedFormatInfo | None = None,
+) -> DatasetInformation | None:
+    """将管理员对新数据集的可选标签覆盖及扫描识别到的客观机型/FPS 封装为 DatasetInformation。"""
+    inferred_robot = (
+        detected_format.robot_type.strip()
+        if detected_format is not None and detected_format.robot_type
+        else ""
+    )
+    robot_model = selection.robot_model if selection.robot_model is not None else inferred_robot
+    inferred_fps: int | None = None
+    if (
+        detected_format is not None
+        and detected_format.fps is not None
+        and math.isfinite(detected_format.fps)
+        and 0 < detected_format.fps < 2**63 - 1
+    ):
+        rounded = int(detected_format.fps + 0.5)
+        if rounded > 0:
+            inferred_fps = rounded
+    if (
+        selection.tasks is None
+        and not robot_model
+        and selection.scene is None
+        and inferred_fps is None
+    ):
         return None
     return DatasetInformation(
-        robot_model=selection.robot_model or "",
+        robot_model=robot_model,
         scene=selection.scene or (),
         tasks=selection.tasks or (),
+        fps=inferred_fps,
     )
 
 

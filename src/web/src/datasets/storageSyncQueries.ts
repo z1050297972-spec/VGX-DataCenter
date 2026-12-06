@@ -23,11 +23,11 @@ import {
 } from "../api/storageSync";
 import { isJobTerminal } from "../jobs/progress";
 
-/** 判断管理员身份且无需先改密，普通成员绝不发起管理员同步端点请求。 */
+/** 判断管理员身份，普通成员绝不发起管理员同步端点请求。 */
 function useCanAccessStorageSync(): { readonly allowed: boolean; readonly accountId?: string } {
   const identity = useCurrentAccount();
   return {
-    allowed: identity.data?.role === "administrator" && !identity.data.must_change_password,
+    allowed: identity.data?.role === "administrator",
     accountId: identity.data?.account_id,
   };
 }

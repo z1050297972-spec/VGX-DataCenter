@@ -61,6 +61,7 @@ function GlobalWeightSettingsCard({
   readonly storageRoots: readonly StorageRoot[];
 }): ReactElement {
   const updateSettings = useUpdateModelSettings();
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const eligibleRoots = storageRoots.filter(isWritableWeightRoot);
   const settingsKey = `${settings?.default_storage_root_name ?? ""}|${settings?.default_base_rel_dir ?? ""}`;
 
@@ -91,6 +92,8 @@ function GlobalWeightSettingsCard({
       settings={settings}
       eligibleRoots={eligibleRoots}
       updateSettings={updateSettings}
+      savedNotice={savedNotice}
+      onSavedNotice={setSavedNotice}
     />
   );
 }
@@ -99,19 +102,22 @@ function AdminWeightSettingsEditor({
   settings,
   eligibleRoots,
   updateSettings,
+  savedNotice,
+  onSavedNotice,
 }: {
   readonly settings: ModelSettings | undefined;
   readonly eligibleRoots: readonly StorageRoot[];
   readonly updateSettings: ReturnType<typeof useUpdateModelSettings>;
+  readonly savedNotice: string | null;
+  readonly onSavedNotice: (notice: string | null) => void;
 }): ReactElement {
   const [rootName, setRootName] = useState<string | null>(
     settings?.default_storage_root_name ?? null,
   );
   const [baseDir, setBaseDir] = useState<string>(settings?.default_base_rel_dir ?? "");
-  const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   function handleSave(): void {
-    setSavedNotice(null);
+    onSavedNotice(null);
     updateSettings.mutate(
       {
         default_storage_root_name: rootName,
@@ -119,7 +125,7 @@ function AdminWeightSettingsEditor({
       },
       {
         onSuccess: () => {
-          setSavedNotice("全局默认权重存储配置已保存。");
+          onSavedNotice("全局默认权重存储配置已保存。");
         },
       },
     );

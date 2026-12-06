@@ -189,10 +189,17 @@ def ingest_single_staged_item(
 
 
 def _find_root(deps: NavWriteDependencies, root_name: str) -> StorageRootConfig:
-    """从 worker 依赖中实时查找输出可写根配置。"""
-    matched = next((item for item in deps.rescan.resolved_roots() if item.name == root_name), None)
+    """从 worker 依赖中实时查找输出可写根配置，并拒绝在纯模型权重根上入库数据集。"""
+    from rdp.storage_access.models import StorageUsageKind
+    from rdp.storage_access.provider import StorageRootProvider
+
+    provider = StorageRootProvider(deps.rescan.engine, fallback_roots=deps.rescan.resolved_roots())
+    matched = next((item for item in provider.to_config_roots() if item.name == root_name), None)
     if matched is None or not matched.writable:
         raise ConflictError(())
+    dyn_root = provider.get(root_name)
+    if dyn_root is not None and dyn_root.usage_kind is StorageUsageKind.MODEL_WEIGHTS:
+        raise InputError(())
     return matched
 
 

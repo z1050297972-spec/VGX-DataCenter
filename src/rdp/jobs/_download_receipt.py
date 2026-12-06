@@ -130,43 +130,71 @@ def read_download_receipt(directory: Path) -> DownloadReceipt | None:
     )
 
 
-def derive_repo_dataset_name(repo_input: str, subdir_param: str | None = None) -> str:
-    """从仓库标识、完整 HF 链接及可选子目录派生可读的默认数据集目录名。
+# 数据集内部标准结构子目录集合：当用户仅拉取单结构目录（如 /tree/main/meta）时，
+# 目录末段是结构名而非子数据集名，必须回退使用仓库名，避免多个仓库都入库成名为 meta 的数据集。
+_STRUCTURAL_SUBDIR_NAMES = frozenset(
+    {"meta", "data", "videos", "video", "images", "episodes", "annotations", "lerobot"}
+)
 
-    Args:
-        repo_input: `org/repo` 或 `https://huggingface.co/datasets/.../tree/<rev>/<subdir>`。
-        subdir_param: 可选用户填写的 `--subdir` 参数文本。
 
-    Returns:
-        非空单层名称文本（调用方仍会经 `_safe_name` 清洗）。
-
-    Raises:
-        无。
-
-    Side Effects:
-        无（纯字符串推导）。
-
-    Time Semantics:
-        同步纯函数。
-    """
-    if subdir_param:
-        first_sub = subdir_param.strip().split()[0].strip("/")
-        if first_sub:
-            return first_sub.split("/")[-1]
+def _extract_repo_leaf(repo_input: str) -> str:
+    """从 org/repo 或 Hugging Face URL 提取仓库名末段（不含 tree/<rev>/<subdir>）。"""
     trimmed = repo_input.strip()
     matched = _HF_URL_RE.match(trimmed)
     if matched:
         parts = [seg for seg in matched.group(1).split("/") if seg]
         if parts and parts[0] in {"datasets", "models", "spaces"}:
             parts = parts[1:]
-        # URL 含 /tree/<rev>/<subdir...> 时优先取子目录末段，更贴合多子集仓库命名习惯。
-        if len(parts) >= 5 and parts[2] == "tree":
-            return parts[-1]
         if len(parts) >= 2:
             return parts[1]
     cleaned = urlsplit(trimmed).path.strip("/")
     segments = [seg for seg in cleaned.split("/") if seg]
+    if segments and segments[0] in {"datasets", "models", "spaces"}:
+        segments = segments[1:]
+    if len(segments) >= 2 and (len(segments) < 3 or segments[2] in {"tree", "blob"}):
+        return segments[1]
     return segments[-1] if segments else "downloaded_dataset"
+
+
+def derive_repo_dataset_name(
+    repo_input: str,
+    subdir_param: str | None = None,
+    *,
+    strip_subdir: bool | None = None,
+) -> str:
+    """从仓库标识、完整 HF 链接及可选子目录派生可读的默认数据集目录名。
+
+    Args:
+        repo_input: `org/repo` 或 `https://huggingface.co/datasets/.../tree/<rev>/<subdir>`。
+        subdir_param: 可选用户填写的 `--subdir` 参数文本。
+        strip_subdir: 是否剥离单子目录顶层前缀；显式为 False 时保留仓库顶层命名。
+
+    Returns:
+        非空单层名称文本（调用方仍会经 `_safe_name` 清洗）。
+    """
+    repo_leaf = _extract_repo_leaf(repo_input)
+    if strip_subdir is False:
+        return repo_leaf
+    if subdir_param:
+        tokens = [tok.strip("/") for tok in subdir_param.strip().split() if tok.strip("/")]
+        if len(tokens) == 1:
+            sub_leaf = tokens[0].split("/")[-1]
+            if sub_leaf and sub_leaf.lower() not in _STRUCTURAL_SUBDIR_NAMES:
+                return sub_leaf
+        elif len(tokens) > 1:
+            return repo_leaf
+    trimmed = repo_input.strip()
+    matched = _HF_URL_RE.match(trimmed)
+    if matched:
+        parts = [seg for seg in matched.group(1).split("/") if seg]
+        if parts and parts[0] in {"datasets", "models", "spaces"}:
+            parts = parts[1:]
+        # URL 含 /tree/<rev>/<subdir...> 且末段并非 meta/data/videos 等结构目录时，取子目录末段。
+        if len(parts) >= 5 and parts[2] == "tree":
+            url_leaf = parts[-1]
+            if url_leaf.lower() not in _STRUCTURAL_SUBDIR_NAMES:
+                return url_leaf
+    return repo_leaf
 
 
 def build_download_lineage(

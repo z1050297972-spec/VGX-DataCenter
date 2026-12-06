@@ -19,6 +19,7 @@ from rdp.infra.timeutil import ensure_utc
 from rdp.jobs.dataset_browser import (
     _classification,
     _collection,
+    _custom_vocab,
     _documents,
     _index,
     _lineage,
@@ -254,18 +255,25 @@ class DatasetQueries:
                 session, _index.load(session), account_id=account_id, role=request.role
             )
             collection_options = _collection.options(session, index)
+        custom_scenes, custom_tasks = _custom_vocab.load_custom_terms(self.engine)
         return DatasetFilterOptions(
             **collection_options,
             robot_models=_classification.options(
                 tuple((row.robot_model,) if row.robot_model else () for row in index.datasets), ()
             ),
+            storage_roots=_classification.options(
+                tuple(index.storage_roots.get(row.dataset_id, ()) for row in index.datasets), ()
+            ),
             fps=_options([{row.fps} for row in index.datasets]),
             scenes=_classification.options(
                 tuple(tuple(row.scene) for row in index.datasets),
                 vocabulary.SCENES,
+                custom_scenes,
             ),
             tasks=_classification.options(
-                tuple(tuple(row.tasks) for row in index.datasets), vocabulary.TASKS
+                tuple(tuple(row.tasks) for row in index.datasets),
+                vocabulary.TASKS,
+                custom_tasks,
             ),
             scene_vocabulary=_classification.terms(vocabulary.SCENES),
             task_vocabulary=_classification.terms(vocabulary.TASKS),
@@ -282,6 +290,35 @@ class DatasetQueries:
                 )
             ),
         )
+
+    def upsert_custom_vocabulary(
+        self,
+        request: QueryAccess,
+        *,
+        kind: _custom_vocab.ClassificationKind,
+        code: str,
+        name: str | None = None,
+    ) -> DatasetFilterOptions:
+        """校验登录身份后新增或更新自定义场景/任务词表项，并返回最新筛选候选快照。"""
+        _moment(request.now)
+        with session_scope(self.engine, read_only=True) as session:
+            request.authorize(session)
+        _custom_vocab.upsert_custom_term(self.engine, kind=kind, code=code, name=name)
+        return self.filter_options(request)
+
+    def delete_custom_vocabulary(
+        self,
+        request: QueryAccess,
+        *,
+        kind: _custom_vocab.ClassificationKind,
+        code: str,
+    ) -> DatasetFilterOptions:
+        """校验登录身份后从预建自定义词表删除指定编码，并返回最新筛选候选快照。"""
+        _moment(request.now)
+        with session_scope(self.engine, read_only=True) as session:
+            request.authorize(session)
+        _custom_vocab.remove_custom_term(self.engine, kind=kind, code=code)
+        return self.filter_options(request)
 
     def panel(self, request: QueryAccess, dataset_id: str | None) -> DatasetPanelResponse:
         """读取四组两级聚合发现以及最近扫描的存储根顶部提示。

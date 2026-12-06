@@ -187,3 +187,56 @@ it("重命名或合并标签提交 auto_apply: true 并在完成后刷新候选"
     page.close();
   }
 });
+
+// 契约：支持在管理弹窗直接预建新增 0 计数自定义场景/任务，并允许一键删除未在用的自定义词条。
+it("预建新增零计数自定义场景并支持直接删除", async () => {
+  const requests: Request[] = [];
+  let customAdded = false;
+  const page = mountPage(
+    "/datasets",
+    originFetch(requests, {
+      "/api/datasets/filters": () =>
+        Response.json({
+          ...filters,
+          scenes: [
+            ...filters.scenes.filter((item) => item.value !== "unlabeled"),
+            ...(customAdded ? [{ value: "cleanroom", label: "洁净室", count: 0 }] : []),
+            { value: "unlabeled", label: "未标注", count: 1 },
+          ],
+        }),
+      "/api/datasets/classification-vocabulary": (request) => {
+        customAdded = request.method === "POST";
+        return Response.json({
+          ...filters,
+          scenes: [
+            ...filters.scenes.filter((item) => item.value !== "unlabeled"),
+            ...(customAdded ? [{ value: "cleanroom", label: "洁净室", count: 0 }] : []),
+            { value: "unlabeled", label: "未标注", count: 1 },
+          ],
+        });
+      },
+    }),
+  );
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "管理场景/任务" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "管理场景/任务" }));
+    expect(dialog.getByRole("link", { name: /管理采集方式与用途/ })).toBeTruthy();
+    fireEvent.change(dialog.getByRole("textbox", { name: "新增场景编码" }), {
+      target: { value: "cleanroom" },
+    });
+    fireEvent.change(dialog.getByRole("textbox", { name: "新增场景显示名" }), {
+      target: { value: "洁净室" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "新增场景" }));
+    const customRow = within(await dialog.findByRole("row", { name: /洁净室/ }));
+    expect(customRow.getByText("自定义")).toBeTruthy();
+    expect(customRow.getByText("0")).toBeTruthy();
+    fireEvent.click(customRow.getByRole("button", { name: "删除 洁净室" }));
+    fireEvent.click(await screen.findByRole("button", { name: /确认删除/ }));
+    await waitFor(() => {
+      expect(dialog.queryByRole("row", { name: /洁净室/ })).toBeNull();
+    });
+  } finally {
+    page.close();
+  }
+});

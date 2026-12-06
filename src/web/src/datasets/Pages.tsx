@@ -70,6 +70,7 @@ function BrowserContent(): ReactElement {
     {
       q: search.q,
       robot_model: search.robot_model,
+      storage_root: search.storage_root,
       data_origin: search.data_origin,
       scene: search.scene,
       collection_status: search.collection_status,
@@ -120,7 +121,7 @@ function BrowserContent(): ReactElement {
             刷新
           </Button>
           <Link to="/downloads">开源下载</Link>
-          <StorageSyncEntry />
+          <StorageSyncEntry autoOpenFromUrl />
           <ClassificationManagementEntry />
           <CreateDatasetEntry />
         </Flex>

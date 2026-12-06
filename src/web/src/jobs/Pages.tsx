@@ -14,6 +14,7 @@ import {
   Row,
   Select,
   Space,
+  Switch,
   Table,
   Tag,
   Typography,
@@ -46,12 +47,28 @@ const JOB_SEARCH_DEBOUNCE_MS = 300;
 const LOG_STICK_BOTTOM_THRESHOLD_PX = 24;
 const COPY_FEEDBACK_DURATION_MS = 2000;
 const DATASET_APPLY_TYPES = new Set(["download_ingest_apply", "tool_ingest", "nav_write_apply"]);
+const SYSTEM_SUBJOB_TYPES = new Set([
+  "dataset_sizing",
+  "nav_size_sync",
+  "nav_create_dataset_preview",
+  "nav_create_link_preview",
+  "nav_fields_preview",
+  "nav_repoint_preview",
+  "nav_lineage_preview",
+  "nav_classification_rename_preview",
+  "nav_classification_remove_preview",
+  "dataset_size",
+  "dataset_size_sync",
+  "nav_write_preview",
+  "download_ingest_preview",
+]);
 
 function cleanJobSearch(input: JobSearch): JobSearch {
   return {
     ...(input.state ? { state: input.state } : {}),
     ...(input.type_name ? { type_name: input.type_name } : {}),
     ...(input.q ? { q: input.q } : {}),
+    ...(input.exclude_subjobs ? { exclude_subjobs: true } : {}),
     ...(input.limit !== undefined ? { limit: input.limit } : {}),
     ...(input.cursor ? { cursor: input.cursor } : {}),
   };
@@ -74,7 +91,7 @@ export function JobsPage(): ReactElement {
   const routerInstance = useRouter();
   const search = jobsRoute.useSearch();
   const navigate = jobsRoute.useNavigate();
-  const filterKey = `${search.state ?? ""}\0${search.type_name ?? ""}\0${search.q ?? ""}\0${String(search.limit ?? "")}`;
+  const filterKey = `${search.state ?? ""}\0${search.type_name ?? ""}\0${search.q ?? ""}\0${search.exclude_subjobs ? "1" : "0"}\0${String(search.limit ?? "")}`;
   const [cursorStack, setCursorStackState] = useState<(string | undefined)[]>(() => {
     const saved = cursorHistoryByRouter.get(routerInstance);
     if (!saved || saved.filterKey !== filterKey) return [];
@@ -186,6 +203,16 @@ export function JobsPage(): ReactElement {
               onNextPage={(nextCursor) => {
                 pushOrPopCursorStack([...cursorStack, search.cursor ?? undefined], nextCursor);
                 void navigate({ search: cleanJobSearch({ ...search, cursor: nextCursor }) });
+              }}
+              onToggleExcludeSubjobs={(exclude) => {
+                clearCursorStack();
+                void navigate({
+                  search: cleanJobSearch({
+                    ...search,
+                    exclude_subjobs: exclude ? true : undefined,
+                    cursor: undefined,
+                  }),
+                });
               }}
             />
           )}
@@ -506,32 +533,51 @@ function JobListContent({
   onFirstPage,
   onPrevPage,
   onNextPage,
+  onToggleExcludeSubjobs,
 }: {
   search: JobSearch;
   canGoPrev: boolean;
   onFirstPage: () => void;
   onPrevPage: () => void;
   onNextPage: (nextCursor: string) => void;
+  onToggleExcludeSubjobs: (exclude: boolean) => void;
 }): ReactElement {
   const query = useJobs(search);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const hideSubjobs = Boolean(search.exclude_subjobs);
   if (query.isError) return <DiagnosticCard failure={toFailureView(query.error)} />;
-  const items = query.data?.items ?? [];
+  const allItems = query.data?.items ?? [];
+  const items = hideSubjobs
+    ? allItems.filter((item) => !SYSTEM_SUBJOB_TYPES.has(item.type_name))
+    : allItems;
   return (
     <>
-      <JobBatchActions
-        items={items}
-        selectedIds={selectedIds}
-        onClear={() => {
-          setSelectedIds([]);
-        }}
-      />
+      <Flex justify="space-between" align="center" gap="small" wrap>
+        <JobBatchActions
+          items={items}
+          selectedIds={selectedIds}
+          onClear={() => {
+            setSelectedIds([]);
+          }}
+        />
+        <Space size="small">
+          <Switch
+            size="small"
+            aria-label="隐藏派生子作业"
+            checked={hideSubjobs}
+            onChange={(checked) => {
+              onToggleExcludeSubjobs(checked);
+            }}
+          />
+          <Typography.Text type="secondary">隐藏体积刷新与预览子作业</Typography.Text>
+        </Space>
+      </Flex>
       <Table<Job>
         scroll={{ x: "max-content" }}
         rowKey="job_id"
         pagination={false}
         loading={query.isPending}
-        dataSource={query.data?.items}
+        dataSource={items}
         rowSelection={{
           selectedRowKeys: selectedIds,
           onChange: (keys) => {
@@ -655,8 +701,7 @@ function jobStatusTagColor(job: Job): "processing" | "success" | "warning" | "er
   return "default";
 }
 
-function summarizeJobTarget(job: Job): string {
-  const params = job.parameters;
+function summarizeStringTarget(params: Record<string, unknown>): string | null {
   if (typeof params.tool_id === "string" && params.tool_id.trim()) {
     const nested = params.params;
     if (nested && typeof nested === "object" && !Array.isArray(nested)) {
@@ -675,23 +720,82 @@ function summarizeJobTarget(job: Job): string {
     "target_dir",
     "target_subdir",
     "link_path",
+    "storage_root_name",
   ] as const) {
     const value = params[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
+    if (typeof value === "string" && value.trim()) {
+      const baseRel = params.base_rel_dir;
+      if (key === "storage_root_name" && typeof baseRel === "string" && baseRel.trim()) {
+        return `${value.trim()}:${baseRel.trim()}`;
+      }
+      return value.trim();
+    }
   }
-  const previewId = params.preview_job_id;
-  if (
-    (typeof previewId === "number" && Number.isFinite(previewId)) ||
-    (typeof previewId === "string" && previewId.trim())
-  ) {
-    return `预览 #${String(previewId).trim()}`;
+  return null;
+}
+
+function summarizeToolIngestTarget(params: Record<string, unknown>): string | null {
+  if (Array.isArray(params.items)) {
+    const first: unknown = (params.items as unknown[])[0];
+    if (first && typeof first === "object" && !Array.isArray(first)) {
+      const rec = first as Record<string, unknown>;
+      if (typeof rec.dataset_name === "string" && rec.dataset_name.trim()) {
+        return rec.dataset_name.trim();
+      }
+      if (
+        typeof rec.relative_name === "string" &&
+        rec.relative_name.trim() &&
+        rec.relative_name !== "."
+      ) {
+        return rec.relative_name.trim();
+      }
+    }
   }
-  const robotId = params.robot_id;
+  const runId = params.run_job_id;
   if (
-    (typeof robotId === "number" && Number.isFinite(robotId)) ||
-    (typeof robotId === "string" && robotId.trim())
+    (typeof runId === "number" && Number.isFinite(runId)) ||
+    (typeof runId === "string" && runId.trim())
   ) {
-    return `机器人 #${String(robotId).trim()}`;
+    const dirText =
+      typeof params.target_dir === "string" && params.target_dir.trim()
+        ? `${params.target_dir.trim()} · `
+        : "";
+    return `${dirText}运行 #${String(runId).trim()}`;
+  }
+  return null;
+}
+
+function summarizeJobTarget(job: Job): string {
+  const params = job.parameters;
+  if (job.type_name === "tool_ingest") {
+    const ingestTarget = summarizeToolIngestTarget(params);
+    if (ingestTarget) return ingestTarget;
+  }
+  const direct = summarizeStringTarget(params);
+  if (direct) return direct;
+  if (Array.isArray(params.root_names)) {
+    const names = params.root_names.filter((item): item is string => typeof item === "string");
+    if (names.length > 0) return names.join("、");
+  }
+  if (Array.isArray(params.dataset_ids)) {
+    const ids = params.dataset_ids.filter((item): item is string => typeof item === "string");
+    if (ids.length === 1 && ids[0]) return ids[0];
+    if (ids.length > 1) return `${String(ids.length)} 个数据集`;
+  }
+  for (const [key, prefix] of [
+    ["preview_job_id", "预览"],
+    ["scan_job_id", "扫描"],
+    ["run_job_id", "运行"],
+    ["arch_id", "架构"],
+    ["robot_id", "机器人"],
+  ] as const) {
+    const raw = params[key];
+    if (
+      (typeof raw === "number" && Number.isFinite(raw)) ||
+      (typeof raw === "string" && raw.trim())
+    ) {
+      return `${prefix} #${String(raw).trim()}`;
+    }
   }
   return "—";
 }

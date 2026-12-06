@@ -48,8 +48,9 @@ export function CreationScreen(props: CreationScreenProps): ReactElement {
   const account = useCurrentAccount();
   const [link, setLink] = useState<LinkPreviewInput>({
     dataset_id: props.search.dataset_id ?? "",
-    link: { name: "", target_path: "", fallback_format: null },
+    link: { name: "原始数据", target_path: "", fallback_format: null },
     format_entries: [],
+    complete_planned_collection: true,
     auto_apply: true,
   });
   const [dataset, setDataset] = useState<DatasetPreviewInput>({

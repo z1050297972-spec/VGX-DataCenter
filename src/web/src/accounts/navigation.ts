@@ -47,7 +47,26 @@ interface CachedGuardAccount {
 }
 
 const guardAccountCache = new WeakMap<HealthClient, CachedGuardAccount>();
+// 按客户端与 QueryClient 实例隔离记录刚确认未登录的时间戳，避免跨测试串扰并消除跳 /login 后的重复 401。
+const recentUnauthenticatedAt = new WeakMap<HealthClient, number>();
+const recentUnauthenticatedQueryAt = new WeakMap<QueryClient, number>();
+const RECENT_UNAUTHENTICATED_TTL_MS = 1500;
 let guardCacheGeneration = 0;
+
+/**
+ * 检查当前应用实例是否刚刚由路由守卫或 401 处理确认过未登录，防止跳到 /login 后重复请求 /api/auth/me。
+ */
+export function consumeRecentUnauthenticated(
+  client: HealthClient,
+  queryClient?: QueryClient,
+): boolean {
+  const recordedAt = Math.max(
+    recentUnauthenticatedAt.get(client) ?? 0,
+    queryClient ? (recentUnauthenticatedQueryAt.get(queryClient) ?? 0) : 0,
+  );
+  if (recordedAt === 0) return false;
+  return Date.now() - recordedAt < RECENT_UNAUTHENTICATED_TTL_MS;
+}
 
 /**
  * 立即清空路由守卫的短期身份缓存（登录、登出、改密或收到 401 时调用）。
@@ -112,6 +131,8 @@ export function cacheAuthenticatedAccount(
   queryClient: QueryClient | undefined,
   account: Account,
 ): void {
+  recentUnauthenticatedAt.delete(client);
+  if (queryClient) recentUnauthenticatedQueryAt.delete(queryClient);
   syncGuardAccountCache(client, account);
   queryClient?.setQueryData(ACCOUNT_QUERY_KEY, account);
 }
@@ -167,6 +188,9 @@ export function guardAccountRoute(input: AccountGuardInput): Promise<Account> {
       const failure = toFailureView(error);
       if (failure.kind === "problem" && failure.problem.status === 401) {
         invalidateAccountGuardCache();
+        const now = Date.now();
+        recentUnauthenticatedAt.set(input.client, now);
+        if (input.queryClient) recentUnauthenticatedQueryAt.set(input.queryClient, now);
         input.queryClient?.removeQueries({ queryKey: ACCOUNT_QUERY_KEY });
         routeRedirect("/login?returnTo=" + encodeURIComponent(safeReturnTo(input.destination)));
       }
@@ -188,6 +212,7 @@ export function handleUnauthorized(input: UnauthorizedNavigation): void {
   pendingNavigation.add(input.queryClient);
   try {
     invalidateAccountGuardCache();
+    recentUnauthenticatedQueryAt.set(input.queryClient, Date.now());
     void input.queryClient.cancelQueries().catch(() => undefined);
     input.queryClient.clear();
     if (input.currentPath.split(/[?#]/u)[0] !== "/login") {
@@ -197,6 +222,9 @@ export function handleUnauthorized(input: UnauthorizedNavigation): void {
     /* 导航适配器失效也不能把异常或敏感位置带到页面。 */
   } finally {
     queueMicrotask(() => {
+      if (input.queryClient.getQueryData<Account>(ACCOUNT_QUERY_KEY) === undefined) {
+        input.queryClient.clear();
+      }
       pendingNavigation.delete(input.queryClient);
     });
   }

@@ -430,3 +430,90 @@ args = ["verify", "{input_path}"]
         assert state.mode_id == "verify" and state.ingest_mode == "none"
     finally:
         harness.close()
+
+
+def test_dataset_ingest_rejects_model_weights_root_and_structural_subdir_naming(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """回归契约：纯 model_weights 存储根拒绝数据集自动入库，且单结构子目录（如 meta）下载默认沿用仓库名而非 meta。"""
+    from rdp.jobs._download_receipt import derive_repo_dataset_name
+    from rdp.storage_access.models import StoragePermission, StorageRootRow, StorageUsageKind
+
+    assert (
+        derive_repo_dataset_name("https://hf-mirror.com/datasets/lerobot/pusht/tree/main/meta")
+        == "pusht"
+    )
+    assert derive_repo_dataset_name("lerobot/pusht", "meta", strip_subdir=False) == "pusht"
+    assert (
+        derive_repo_dataset_name(
+            "https://huggingface.co/datasets/MINT-SJTU/RW-RL-Dataset/tree/main/r1lite_toast"
+        )
+        == "r1lite_toast"
+    )
+
+    weights_dir = tmp_path / "weights_only"
+    weights_dir.mkdir(parents=True, exist_ok=True)
+    script_body = """
+import sys
+from pathlib import Path
+out_dir = Path(sys.argv[2])
+out_dir.mkdir(parents=True, exist_ok=True)
+(out_dir / "data.bin").write_bytes(b"payload")
+"""
+    manifest = """
+schema_version = 1
+id = "dl_demo"
+name = "下载入库演示"
+version = "0.1.0"
+executable = "run.py"
+requires_input = false
+output_format = "lerobot"
+
+[run]
+args = ["dl", "{output_dir}"]
+"""
+    _install_fake_tool(fake_nav.nav_root, "dl_demo", script_body, manifest)
+    harness = _RunnerHarness(tmp_path, fake_nav)
+    try:
+        with session_scope(harness.engine) as session:
+            session.add_all(
+                [
+                    StorageRootRow(
+                        name="platform_nas",
+                        path=str(harness.writable_root),
+                        nfs_export="10.0.0.1:/platform",
+                        writable=True,
+                        usage_kind=StorageUsageKind.MIXED.value,
+                        default_member_permission=StoragePermission.READ_WRITE.value,
+                        created_at=NOW,
+                        updated_at=NOW,
+                    ),
+                    StorageRootRow(
+                        name="weights_nas",
+                        path=str(weights_dir),
+                        nfs_export="10.0.0.1:/weights",
+                        writable=True,
+                        usage_kind=StorageUsageKind.MODEL_WEIGHTS.value,
+                        default_member_permission=StoragePermission.READ_WRITE.value,
+                        created_at=NOW,
+                        updated_at=NOW,
+                    ),
+                ]
+            )
+        rejected = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "dl_demo",
+                "params": {},
+                "output_root": "weights_nas",
+                "target_dir": "开源下载",
+                "ingest_mode": "new_dataset",
+                "auto_ingest": True,
+            },
+        )
+        assert rejected.summary is not None
+        assert rejected.summary.outcome is JobOutcome.FAILED
+        assert any(diag.rule == "TOOL_OUTPUT_ROOT_USAGE" for diag in rejected.diagnostics)
+        assert harness.queued_jobs_of(TOOL_INGEST_TYPE) == []
+    finally:
+        harness.close()

@@ -131,3 +131,44 @@ it.each(["采集中", "已完成", "无采集信息"])("%s 不能省略第一条
     page.close();
   }
 });
+
+// 验证选择单一型号机器人时自动回填「机器人型号」，且顶层整数 FPS 可直接提交。
+it("选择采集机器人自动带出型号，顶层整数帧率直接写入 information.fps", async () => {
+  const requests: Request[] = [];
+  const customTransport = creationFetch(requests, {
+    "/api/robots": () =>
+      Response.json({
+        items: [
+          { robot_id: 1, name: "A2-01", robot_model: "Agibot-A2", status: "active", notes: "" },
+        ],
+      }),
+    "/api/collection-vocabulary": () =>
+      Response.json({
+        methods: [{ id: 1, name: "VR 遥操作", data_origin: "真机采集", status: "active" }],
+        purposes: [],
+      }),
+  });
+  const page = mountPage("/datasets/new?mode=collection", customTransport);
+  try {
+    fireEvent.change(await screen.findByLabelText("数据集名"), { target: { value: "自动带出" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "第 2 项：地址" }), {
+      target: { value: "/fake/collection/a2" },
+    });
+    await choose("采集方式", "VR 遥操作（真机采集）");
+    await choose("机器人", "A2-01");
+    const fpsInput = screen.getByRole("spinbutton", { name: "帧率（FPS）" });
+    fireEvent.change(fpsInput, { target: { value: "30" } });
+    fireEvent.blur(fpsInput);
+    fireEvent.click(screen.getByRole("checkbox", { name: "预览无冲突时自动生效" }));
+    fireEvent.click(screen.getByRole("button", { name: "生成预览" }));
+    await screen.findByRole("heading", { name: "预览差异" });
+    expect(await previewRequests(requests)[0]?.clone().json()).toMatchObject({
+      information: {
+        robot_model: "Agibot-A2",
+        fps: 30,
+      },
+    });
+  } finally {
+    page.close();
+  }
+});

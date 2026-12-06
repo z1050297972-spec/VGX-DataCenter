@@ -27,7 +27,7 @@ export function NavigationRecoveryPage(): ReactElement {
       <header className="app-page-header">
         <Breadcrumb items={[{ title: "导航层" }, { title: "恢复" }]} />
         <Typography.Title level={2} className="app-page-title">
-          导航层写操作被挡住
+          {query.data.blocked ? "导航层写操作被挡住" : "导航层恢复状态"}
         </Typography.Title>
       </header>
       {query.data.blocked ? (

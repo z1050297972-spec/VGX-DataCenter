@@ -1,5 +1,5 @@
 // M1.5-10 详情就地编辑会话与底部操作；不提供独立编辑器或文档选择。
-import { useEffect, type ReactElement, type ReactNode } from "react";
+import { useEffect, useRef, type ReactElement, type ReactNode } from "react";
 import { Alert, Button, Flex, Typography } from "antd";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
@@ -85,6 +85,17 @@ export function InlineEditActions({
   ].filter(Boolean);
   const hasFeedback =
     !state.allowed || errors.length > 0 || state.stale || Boolean(state.preview.data);
+  const feedbackRef = useRef<HTMLDivElement | null>(null);
+  const manualPreviewJobId = !state.autoApplied ? state.preview.data?.job_id : undefined;
+
+  // 点击“预览改动”生成差异卡片后自动滚动至反馈区，避免长详情页下用户误以为点击无响应。
+  useEffect(() => {
+    if (!manualPreviewJobId) return;
+    const node = feedbackRef.current;
+    if (node && typeof node.scrollIntoView === "function") {
+      node.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [manualPreviewJobId]);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent): void {
@@ -109,7 +120,7 @@ export function InlineEditActions({
   return (
     <>
       {hasFeedback && (
-        <div className="browser-detail-section field-edit-feedback">
+        <div ref={feedbackRef} className="browser-detail-section field-edit-feedback">
           <RecoveryStatus state={state} />
           {errors.map((error, i) => (
             <DiagnosticCard key={i} failure={toFailureView(error)} />

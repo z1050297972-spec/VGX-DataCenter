@@ -81,8 +81,8 @@ def difference(
 
 
 def _preview(value: object) -> str:
-    """省略标记明确说明诊断预览被截短，完整文件仍由导航提供。"""
-    rendered = repr(value)
+    """省略标记明确说明诊断预览被截短，完整文件仍由导航提供；纯字符串不再套外层 repr 单引号。"""
+    rendered = value if isinstance(value, str) else repr(value)
     return (
         rendered if len(rendered) <= VALUE_PREVIEW_CHARS else rendered[:VALUE_PREVIEW_CHARS] + "…"
     )

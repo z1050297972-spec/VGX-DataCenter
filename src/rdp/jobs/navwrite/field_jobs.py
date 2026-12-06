@@ -143,7 +143,7 @@ def _build(
             CheckNote(
                 name="导航层字段与副本",
                 scope=CheckScope.FULL,
-                detail="读取编辑字段；规范副本先写，全部按格式副本按 L8-L11 重新生成",
+                detail="读取编辑字段；先写入按任务规范入口，再自动同步重新生成全部按格式入口",
             ),
         ),
         notices=(),

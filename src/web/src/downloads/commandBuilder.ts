@@ -75,6 +75,17 @@ export interface BuiltRdpDlCommands {
 const HF_HOSTS = new Set(["huggingface.co", "www.huggingface.co", "hf-mirror.com"]);
 const SAFE_SHELL_TOKEN_RE = /^[a-zA-Z0-9_./:=,@+-]+$/;
 const SAFE_NAME_REPLACE_RE = /[^a-zA-Z0-9._\u4e00-\u9fff-]+/g;
+// 数据集内部结构目录名集合：单结构目录下载时不替代仓库名，避免多个仓库均被命名为 meta/data。
+const STRUCTURAL_SUBDIR_NAMES = new Set([
+  "meta",
+  "data",
+  "videos",
+  "video",
+  "images",
+  "episodes",
+  "annotations",
+  "lerobot",
+]);
 
 /**
  * 解析 Hugging Face / hf-mirror.com 链接或 org/repo 简写。
@@ -191,10 +202,15 @@ export function splitShellTokens(raw: string): string[] {
  */
 export function deriveDefaultFolderName(repo: string, subdir = "", stripSubdir = false): string {
   const subdirs = splitShellTokens(subdir);
+  const subLeaf = subdirs[0]?.split("/").filter(Boolean).at(-1) ?? "";
+  const repoLeaf = repo.split("/").filter(Boolean).at(-1) ?? "";
   const candidate =
-    stripSubdir && subdirs.length === 1
-      ? (subdirs[0]?.split("/").filter(Boolean).at(-1) ?? "")
-      : (repo.split("/").filter(Boolean).at(-1) ?? "");
+    stripSubdir &&
+    subdirs.length === 1 &&
+    subLeaf &&
+    !STRUCTURAL_SUBDIR_NAMES.has(subLeaf.toLowerCase())
+      ? subLeaf
+      : repoLeaf;
   const cleaned = candidate.replace(SAFE_NAME_REPLACE_RE, "_").replace(/^[._]+|[._]+$/g, "");
   return cleaned || "downloaded_dataset";
 }

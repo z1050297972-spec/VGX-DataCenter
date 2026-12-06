@@ -80,7 +80,7 @@ export function useModelTemplates(enabled = true): UseQueryResult<ModelTemplates
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["models", identity.data?.account_id, "templates"],
-    enabled: enabled && !!identity.data && !identity.data.must_change_password,
+    enabled: enabled && !!identity.data,
     queryFn: ({ signal }) => listModelTemplates({ client, payload: undefined, signal }),
     staleTime: 5 * 60_000,
     gcTime: MODEL_GC_TIME_MS,
@@ -95,7 +95,7 @@ export function useModelSettings(enabled = true): UseQueryResult<ModelSettings> 
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["models", identity.data?.account_id, "settings"],
-    enabled: enabled && !!identity.data && !identity.data.must_change_password,
+    enabled: enabled && !!identity.data,
     queryFn: ({ signal }) => getModelSettings({ client, payload: undefined, signal }),
     staleTime: MODEL_STALE_TIME_MS,
     gcTime: MODEL_GC_TIME_MS,
@@ -113,7 +113,7 @@ export function useModelArchitectures(
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["models", identity.data?.account_id, "architectures", includeRetired],
-    enabled: enabled && !!identity.data && !identity.data.must_change_password,
+    enabled: enabled && !!identity.data,
     queryFn: ({ signal }) =>
       listModelArchitectures({ client, payload: { includeRetired }, signal }),
     staleTime: MODEL_STALE_TIME_MS,
@@ -132,7 +132,7 @@ export function useModelArchitecture(
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["models", identity.data?.account_id, "architecture", archId],
-    enabled: enabled && archId !== null && !!identity.data && !identity.data.must_change_password,
+    enabled: enabled && archId !== null && !!identity.data,
     queryFn: ({ signal }) =>
       getModelArchitecture({ client, archId: archId ?? 0, payload: undefined, signal }),
     staleTime: MODEL_STALE_TIME_MS,
@@ -153,7 +153,7 @@ export function useModelAdmissionMatrix(
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["models", identity.data?.account_id, "admission-matrix", archId, filters],
-    enabled: enabled && archId !== null && !!identity.data && !identity.data.must_change_password,
+    enabled: enabled && archId !== null && !!identity.data,
     queryFn: ({ signal }) =>
       getModelAdmissionMatrix({ client, archId: archId ?? 0, payload: filters, signal }),
     staleTime: MODEL_STALE_TIME_MS,
@@ -174,12 +174,7 @@ export function useDatasetArchCheck(
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["models", identity.data?.account_id, "check", archId, datasetId],
-    enabled:
-      enabled &&
-      archId !== null &&
-      Boolean(datasetId) &&
-      !!identity.data &&
-      !identity.data.must_change_password,
+    enabled: enabled && archId !== null && Boolean(datasetId) && !!identity.data,
     queryFn: ({ signal }) =>
       getDatasetArchCheck({
         client,
@@ -204,8 +199,7 @@ export function useDatasetModelSummary(
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["models", identity.data?.account_id, "dataset-summary", datasetId],
-    enabled:
-      enabled && Boolean(datasetId) && !!identity.data && !identity.data.must_change_password,
+    enabled: enabled && Boolean(datasetId) && !!identity.data,
     queryFn: ({ signal }) => getDatasetModelSummary({ client, payload: datasetId ?? "", signal }),
     staleTime: MODEL_STALE_TIME_MS,
     gcTime: MODEL_GC_TIME_MS,
@@ -223,7 +217,7 @@ export function useModelWeights(
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["models", identity.data?.account_id, "weights", filters],
-    enabled: enabled && !!identity.data && !identity.data.must_change_password,
+    enabled: enabled && !!identity.data,
     queryFn: ({ signal }) => listModelWeights({ client, payload: filters, signal }),
     staleTime: MODEL_STALE_TIME_MS,
     gcTime: MODEL_GC_TIME_MS,
@@ -245,7 +239,7 @@ export function useLatestWeightsScan(
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ["models", identity.data?.account_id, "weights-scan-latest", archId],
-    enabled: enabled && archId !== null && !!identity.data && !identity.data.must_change_password,
+    enabled: enabled && archId !== null && !!identity.data,
     queryFn: ({ signal }) =>
       getLatestModelWeightsScan({ client, archId: archId ?? 0, payload: undefined, signal }),
     staleTime: 0,
@@ -290,7 +284,7 @@ export function useTrackedModelJob(
   const settledRef = useRef<string | null>(null);
   const query = useQuery({
     queryKey: ["models", identity.data?.account_id, "tracked-job", jobId],
-    enabled: Boolean(jobId) && !!identity.data && !identity.data.must_change_password,
+    enabled: Boolean(jobId) && !!identity.data,
     queryFn: ({ signal }) => getJob({ client, jobId: jobId ?? "", payload: undefined, signal }),
     staleTime: 0,
     gcTime: MODEL_GC_TIME_MS,

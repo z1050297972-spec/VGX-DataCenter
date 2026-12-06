@@ -1,5 +1,6 @@
 // Tab 3 · 权重仓库：按架构/类型/磁盘状态/生命周期筛选、一级目录扫描入账、手动占位复制路径与非删盘状态流转。
 import { useState, type ReactElement } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   Alert,
@@ -26,6 +27,8 @@ import {
   type WeightStatus,
 } from "../api/models";
 import { toFailureView } from "../api/problems";
+import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
+import { listDatasets } from "../api/datasets";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { formatBytes } from "../datasets/formatBytes";
 import { formatDateTime } from "../time";
@@ -74,6 +77,7 @@ const INITIAL_MODAL: WeightModalState = {
 
 function buildWeightColumns(handlers: {
   readonly copiedId: number | null;
+  readonly datasetNameById: ReadonlyMap<string, string>;
   readonly onCopyPath: (weight: ModelWeight) => void;
   readonly onEdit: (weight: ModelWeight) => void;
   readonly onStatusChange: (weight: ModelWeight, status: WeightStatus) => void;
@@ -155,13 +159,16 @@ function buildWeightColumns(handlers: {
       render: (_, row) =>
         row.dataset_ids.length > 0 ? (
           <Flex wrap gap={4}>
-            {row.dataset_ids.map((dsId) => (
-              <Link key={dsId} to="/datasets" search={{ q: dsId }}>
-                <Tag color="geekblue" className="models-mono">
-                  {dsId}
-                </Tag>
-              </Link>
-            ))}
+            {row.dataset_ids.map((dsId) => {
+              const dsName = handlers.datasetNameById.get(dsId);
+              return (
+                <Link key={dsId} aria-label={dsId} to="/datasets" search={{ q: dsId }}>
+                  <Tag color="geekblue" className="models-mono">
+                    {dsName ? `${dsName} (${dsId})` : dsId}
+                  </Tag>
+                </Link>
+              );
+            })}
           </Flex>
         ) : (
           <Typography.Text type="secondary">未关联</Typography.Text>
@@ -283,6 +290,24 @@ export interface WeightsTabProps {
   readonly initialArchId?: number;
 }
 
+function useDatasetNameMap(): ReadonlyMap<string, string> {
+  const client = useAccountClient();
+  const identity = useCurrentAccount();
+  const datasetsQuery = useQuery({
+    queryKey: ["models", identity.data?.account_id, "dataset-options"],
+    enabled: !!identity.data,
+    queryFn: ({ signal }) => listDatasets({ client, payload: { limit: 100, offset: 0 }, signal }),
+    staleTime: 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const byId = new Map<string, string>();
+  for (const item of datasetsQuery.data?.items ?? []) {
+    if (item.dataset_id) byId.set(item.dataset_id, item.name);
+  }
+  return byId;
+}
+
 /** Tab 3：模型权重仓库台账页签（严格禁止任何物理删除磁盘文件按钮）。 */
 export function WeightsTab({ initialArchId }: WeightsTabProps): ReactElement {
   const [archFilter, setArchFilter] = useState<number | undefined>(initialArchId);
@@ -298,6 +323,7 @@ export function WeightsTab({ initialArchId }: WeightsTabProps): ReactElement {
 
   const archQuery = useModelArchitectures(true);
   const architectures = archQuery.data?.items ?? [];
+  const datasetNameById = useDatasetNameMap();
 
   const weightsQuery = useModelWeights(
     buildWeightFilterQuery({
@@ -381,6 +407,7 @@ export function WeightsTab({ initialArchId }: WeightsTabProps): ReactElement {
 
   const columns = buildWeightColumns({
     copiedId,
+    datasetNameById,
     onCopyPath: (weight) => {
       void handleCopyWeightPath(weight);
     },

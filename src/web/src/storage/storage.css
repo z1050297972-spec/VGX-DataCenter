@@ -25,9 +25,14 @@
   font-size: var(--rdp-font-label);
 }
 
-/* 5 项可视化挂载路径探针面板。 */
+/* 5 项可视化挂载路径探针面板；预留吸顶顶栏高度避免滚动定位时按钮被遮挡。 */
 .storage-probe-card {
   min-width: 0;
+  scroll-margin-top: 72px;
+}
+
+.storage-probe-controls button {
+  scroll-margin-top: 72px;
 }
 
 .storage-probe-embedded {

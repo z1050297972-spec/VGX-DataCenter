@@ -539,45 +539,59 @@ function RootBasicIdentityFields({
   isEdit,
   name,
   path,
+  writable,
   onNameChange,
   onPathChange,
+  onWritableChange,
 }: {
   readonly isEdit: boolean;
   readonly name: string;
   readonly path: string;
+  readonly writable: boolean;
   readonly onNameChange: (next: string) => void;
   readonly onPathChange: (next: string) => void;
+  readonly onWritableChange: (next: boolean) => void;
 }): ReactElement {
   return (
-    <div className="storage-form-grid">
-      <div className="storage-field">
-        <Typography.Text strong>存储根名称</Typography.Text>
-        <Input
-          aria-label="存储根名称"
-          disabled={isEdit}
-          placeholder="例如 nas_models（匹配 [a-z][a-z0-9_]{0,63}）"
-          value={name}
-          onChange={(event) => {
-            onNameChange(event.target.value);
-          }}
-        />
-        <Typography.Text type="secondary" className="storage-field-hint">
-          规则：[a-z][a-z0-9_]&#123;0,63&#125;，登记后名称不可修改。
-        </Typography.Text>
+    <>
+      <div className="storage-form-grid">
+        <div className="storage-field">
+          <Typography.Text strong>存储根名称</Typography.Text>
+          <Input
+            aria-label="存储根名称"
+            disabled={isEdit}
+            placeholder="例如 nas_models（小写字母开头，可含数字与下划线）"
+            value={name}
+            onChange={(event) => {
+              onNameChange(event.target.value);
+            }}
+          />
+          <Typography.Text type="secondary" className="storage-field-hint">
+            以小写字母开头，仅含小写字母、数字和下划线（最长 64 字符），登记后不可修改。
+          </Typography.Text>
+        </div>
+
+        <div className="storage-field">
+          <Typography.Text strong>绝对路径</Typography.Text>
+          <Input
+            aria-label="存储根路径"
+            placeholder="例如 /mnt/nas_platform 或 /mnt/nas/rdp_datasets"
+            value={path}
+            onChange={(event) => {
+              onPathChange(event.target.value);
+            }}
+          />
+        </div>
       </div>
 
-      <div className="storage-field">
-        <Typography.Text strong>绝对路径</Typography.Text>
-        <Input
-          aria-label="存储根路径"
-          placeholder="例如 /mnt/nas_platform 或 /mnt/nas/rdp_datasets"
-          value={path}
-          onChange={(event) => {
-            onPathChange(event.target.value);
-          }}
-        />
-      </div>
-    </div>
+      {/* 将读写许可置于挂载路径预检上方，使第 4 项写权限检测一次到位，不在滑到底部切换时使预检失效。 */}
+      <Flex align="center" gap="small" wrap="wrap">
+        <Switch aria-label="允许平台写入" checked={writable} onChange={onWritableChange} />
+        <Typography.Text>
+          {writable ? "可写（允许下载、转换与写入）" : "只读（禁止任何平台写入，成员读写选项禁用）"}
+        </Typography.Text>
+      </Flex>
+    </>
   );
 }
 
@@ -587,46 +601,35 @@ function RootPolicyFields({
   writable,
   onUsageChange,
   onDefaultPermissionChange,
-  onWritableChange,
 }: {
   readonly usageKind: StorageUsageKind;
   readonly defaultPermission: StoragePermission;
   readonly writable: boolean;
   readonly onUsageChange: (next: StorageUsageKind) => void;
   readonly onDefaultPermissionChange: (next: StoragePermission) => void;
-  readonly onWritableChange: (next: boolean) => void;
 }): ReactElement {
   return (
-    <>
-      <div className="storage-form-grid">
-        <div className="storage-field">
-          <Typography.Text strong>用途分类</Typography.Text>
-          <Select<StorageUsageKind>
-            aria-label="用途分类"
-            value={usageKind}
-            options={usageOptions()}
-            onChange={onUsageChange}
-          />
-        </div>
-
-        <div className="storage-field">
-          <Typography.Text strong>新建普通成员默认权限</Typography.Text>
-          <Select<StoragePermission>
-            aria-label="默认成员权限"
-            value={defaultPermission}
-            options={permissionOptions(writable)}
-            onChange={onDefaultPermissionChange}
-          />
-        </div>
+    <div className="storage-form-grid">
+      <div className="storage-field">
+        <Typography.Text strong>用途分类</Typography.Text>
+        <Select<StorageUsageKind>
+          aria-label="用途分类"
+          value={usageKind}
+          options={usageOptions()}
+          onChange={onUsageChange}
+        />
       </div>
 
-      <Flex align="center" gap="small">
-        <Switch aria-label="允许平台写入" checked={writable} onChange={onWritableChange} />
-        <Typography.Text>
-          {writable ? "可写（允许下载、转换与写入）" : "只读（禁止任何平台写入，成员读写选项禁用）"}
-        </Typography.Text>
-      </Flex>
-    </>
+      <div className="storage-field">
+        <Typography.Text strong>新建普通成员默认权限</Typography.Text>
+        <Select<StoragePermission>
+          aria-label="默认成员权限"
+          value={defaultPermission}
+          options={permissionOptions(writable)}
+          onChange={onDefaultPermissionChange}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -727,6 +730,18 @@ function submitRootMutation(params: {
   );
 }
 
+function resolveInitialProbedLocalAck(prefill: ProbePrefill | null): boolean {
+  return Boolean(prefill?.probeResult?.requires_local_dir_ack && prefill.probeResult.can_submit);
+}
+
+function resolveEmbeddedInitialProbe(
+  isEdit: boolean,
+  prefill: ProbePrefill | null,
+): StorageProbeResult | null {
+  if (isEdit) return null;
+  return prefill?.probeResult ?? null;
+}
+
 /** 仅在弹窗打开时挂载的内部表单体，关闭卸载自动重置全部状态，避免在 useEffect 中同步 setState。 */
 function RootFormBody({
   sessionId,
@@ -782,6 +797,15 @@ function RootFormBody({
     mountOverride,
   );
 
+  const [probedLocalAckVisible, setProbedLocalAckVisible] = useState(() =>
+    resolveInitialProbedLocalAck(prefill),
+  );
+
+  function handlePathChange(nextPath: string): void {
+    setProbedLocalAckVisible(false);
+    setPath(nextPath);
+  }
+
   function handleWritableChange(next: boolean): void {
     setWritable(next);
     if (!next && defaultPermission === "read_write") setDefaultPermission("read");
@@ -789,6 +813,7 @@ function RootFormBody({
 
   function handleProbeComplete(probeResult: StorageProbeResult): void {
     setPath(probeResult.normalized_path);
+    setProbedLocalAckVisible(probeResult.requires_local_dir_ack && probeResult.can_submit);
     setMountOverride({
       mountKind: probeResult.mount_kind,
       mountPoint: probeResult.mount_point ?? "",
@@ -864,8 +889,10 @@ function RootFormBody({
         isEdit={isEdit}
         name={name}
         path={path}
+        writable={writable}
         onNameChange={setName}
-        onPathChange={setPath}
+        onPathChange={handlePathChange}
+        onWritableChange={handleWritableChange}
       />
 
       <StorageProbePanel
@@ -874,7 +901,8 @@ function RootFormBody({
         path={path}
         writable={writable}
         localDirAck={localDirAck}
-        onPathChange={setPath}
+        initialResult={resolveEmbeddedInitialProbe(isEdit, prefill)}
+        onPathChange={handlePathChange}
         onWritableChange={handleWritableChange}
         onLocalDirAckChange={setLocalDirAck}
         onProbeComplete={handleProbeComplete}
@@ -884,7 +912,7 @@ function RootFormBody({
       <MountIdentityFields
         mount={effectiveMount}
         onChange={setMountOverride}
-        needsLocalAck={needsLocalAck}
+        needsLocalAck={needsLocalAck && !probedLocalAckVisible}
         localDirAck={localDirAck}
         onLocalDirAckChange={setLocalDirAck}
       />
@@ -895,7 +923,6 @@ function RootFormBody({
         writable={writable}
         onUsageChange={setUsageKind}
         onDefaultPermissionChange={setDefaultPermission}
-        onWritableChange={handleWritableChange}
       />
 
       {!isEdit && (

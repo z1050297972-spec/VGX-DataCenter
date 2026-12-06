@@ -89,3 +89,17 @@
 .creation-header {
   margin-bottom: var(--rdp-space-4);
 }
+
+.creation-subcard {
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+}
+
+/* 可折叠的 14 项说明与计划中可选链接区：不卸载或隐藏可访问性树，消除超长首屏瀑布流。 */
+.creation-notes-collapsed {
+  max-height: 0;
+  overflow: hidden;
+  gap: 0;
+}

@@ -472,7 +472,13 @@ export function AccountsPage(): ReactElement {
               )}
             </>
           )}
-          <Form.Item name="password" label="初始密码" validateFirst rules={NEW_PASSWORD_RULES}>
+          <Form.Item
+            name="password"
+            label="初始密码"
+            extra={`至少 ${String(PASSWORD_MIN_CHARS)} 个字符`}
+            validateFirst
+            rules={NEW_PASSWORD_RULES}
+          >
             <Input.Password autoComplete="new-password" />
           </Form.Item>
           <Button aria-label="保存账号" htmlType="submit" type="primary" loading={action.busy}>
@@ -536,17 +542,19 @@ function DownloadTokenSection(): ReactElement {
           >
             <Input.Password autoComplete="off" />
           </Form.Item>
-          <Button htmlType="submit" loading={action.busy} disabled={action.busy}>
-            设置 token
-          </Button>
-          <Button
-            disabled={action.busy || !state.data?.configured}
-            onClick={() => {
-              apply(null);
-            }}
-          >
-            清除 token
-          </Button>
+          <Space size="small">
+            <Button htmlType="submit" loading={action.busy} disabled={action.busy}>
+              设置 token
+            </Button>
+            <Button
+              disabled={action.busy || !state.data?.configured}
+              onClick={() => {
+                apply(null);
+              }}
+            >
+              清除 token
+            </Button>
+          </Space>
         </Form>
       </Card>
     </section>

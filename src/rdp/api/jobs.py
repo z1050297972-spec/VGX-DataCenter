@@ -178,8 +178,56 @@ JobContext = Annotated[JobApiContext, Depends(get_job_context)]
 
 
 def _response(context: JobApiContext, record: JobRecord) -> JobResponse:
-    """所有作业响应都依据当前身份过滤诊断，包括取消和重新提交的返回值。"""
-    return _raw_response(record, role=identity(context.account).account.role)
+    """所有作业响应都依据当前身份过滤诊断并脱敏禁访存储根路径，包括取消和重新提交的返回值。"""
+    who = identity(context.account).account
+    resp = _raw_response(record, role=who.role)
+    if who.role is not Role.MEMBER:
+        return resp
+    from rdp.infra.db.connection import session_scope
+    from rdp.storage_access.acl import denied_root_paths, redact_denied_json_value
+
+    with session_scope(context.service.engine, read_only=True) as session:
+        denied = denied_root_paths(session, account_id=who.account_id, role=who.role.value)
+    if not denied:
+        return resp
+    cleaned = redact_denied_json_value(resp.model_dump(mode="json"), denied)
+    return JobResponse.model_validate(cleaned)
+
+
+def _redact_member_log_lines(
+    context: JobApiContext,
+    lines: tuple[str, ...],
+    *,
+    redact_host_paths: bool,
+) -> tuple[str, ...]:
+    """为普通成员脱敏日志中的禁访存储根路径，并在查看他人/管理员作业时隐藏宿主机内部目录前缀。"""
+    if not lines:
+        return lines
+    from rdp.infra.db.connection import session_scope
+    from rdp.storage_access.acl import denied_root_paths, redact_denied_text
+
+    who = identity(context.account).account
+    with session_scope(context.service.engine, read_only=True) as session:
+        denied = denied_root_paths(session, account_id=who.account_id, role=who.role.value)
+    state_prefix = str(context.paths.root).rstrip("/")
+    out: list[str] = []
+    for line in lines:
+        updated = redact_denied_text(line, denied) if denied else line
+        if redact_host_paths:
+            if state_prefix:
+                updated = updated.replace(state_prefix + "/", "<状态目录>/")
+            updated = re.sub(r"/[^\s\"']+/工具/", "<工具库>/", updated)
+        out.append(updated)
+    return tuple(out)
+
+
+def _redact_log_tail_for_member(context: JobApiContext, tail: LogTail) -> LogTail:
+    """对普通成员日志尾部同时应用既有日志规则与禁访存储根路径脱敏。"""
+    base = member_log_tail(tail)
+    if base.status != "available" or not base.lines:
+        return base
+    cleaned = _redact_member_log_lines(context, base.lines, redact_host_paths=False)
+    return LogTail(base.status, cleaned, base.truncated)
 
 
 async def _submission_context(request: Request, context: JobContext) -> JobApiContext:
@@ -233,6 +281,7 @@ def list_jobs(context: JobContext, filters: Annotated[JobFilters, Query()]) -> J
             filters.limit,
             type_name=filters.type_name,
             q=filters.q,
+            exclude_subjobs=filters.exclude_subjobs,
         ),
     )
     return JobListResponse(
@@ -363,6 +412,7 @@ def batch_cancel_jobs(context: JobContext, body: BatchCancelRequest) -> BatchCan
     Time Semantics:
         按提交顺序逐条写入，每条沿用单作业锁等待预算，不重试。
     """
+    from rdp.accounts.errors import AuthorizationError
     from rdp.infra.diagnostics import ConflictError
     from rdp.jobs.errors import JobNotFoundError
 
@@ -372,7 +422,7 @@ def batch_cancel_jobs(context: JobContext, body: BatchCancelRequest) -> BatchCan
     for raw_id in dict.fromkeys(body.job_ids):
         try:
             cancelled.append(_response(context, context.service.cancel(request, int(raw_id))))
-        except (ConflictError, JobNotFoundError) as error:
+        except (ConflictError, JobNotFoundError, AuthorizationError) as error:
             reason = error.diagnostics[0].actual if error.diagnostics else "作业不可取消"
             skipped.append(BatchCancelSkipped(job_id=raw_id, reason=reason))
     return BatchCancelResponse(cancelled=tuple(cancelled), skipped=tuple(skipped))
@@ -495,7 +545,7 @@ def get_job_log(context: JobContext, job_id: str) -> JobLogResponse:
                 return JobLogResponse(tail=cached)
     tail = read_log_tail(context.paths, relative_path)
     if is_member:
-        tail = member_log_tail(tail)
+        tail = _redact_log_tail_for_member(context, tail)
     if cache_key is not None and tail.status == "available":
         with _LOG_TAIL_LOCK:
             _LOG_TAIL_CACHE[cache_key] = tail
@@ -540,18 +590,22 @@ def get_job_log_chunk(
     """
     record = context.service.get(_request(context), _identifier(job_id))
     chunk = read_log_chunk(context.paths, record.log_path, offset=offset, limit_bytes=limit_bytes)
-    if (
-        identity(context.account).account.role is Role.MEMBER
-        and record.type_name not in TOOL_STREAM_JOB_TYPES
-        and chunk.status == "available"
-    ):
-        redacted = member_log_tail(LogTail("available", chunk.lines, False))
+    who = identity(context.account).account
+    if who.role is Role.MEMBER and chunk.status == "available":
+        lines = chunk.lines
+        if record.type_name not in TOOL_STREAM_JOB_TYPES:
+            lines = member_log_tail(LogTail("available", lines, False)).lines
+        lines = _redact_member_log_lines(
+            context,
+            lines,
+            redact_host_paths=record.submitted_by.account_id != who.account_id,
+        )
         chunk = LogChunk(
             chunk.status,
             chunk.offset,
             chunk.next_offset,
             chunk.total_bytes,
-            redacted.lines,
+            lines,
             chunk.has_more,
         )
     return JobLogChunkResponse(chunk=chunk)

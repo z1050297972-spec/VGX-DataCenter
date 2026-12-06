@@ -3,6 +3,7 @@
 读写会话复用已有 function scope 依赖，响应发送前完成提交；领域写操作重验账号身份。
 """
 
+import ipaddress
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query
@@ -10,6 +11,9 @@ from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from rdp.accounts._issues import problem
+from rdp.accounts.errors import AuthorizationError
+from rdp.accounts.types import Role
 from rdp.api._account_context import identity
 from rdp.api._audit_views import actor
 from rdp.api.account_auth import AccountRequestContext, get_authenticated_context
@@ -192,6 +196,38 @@ def collection_vocabulary(session: ReadSession, context: Context) -> VocabularyR
     )
 
 
+def _is_restricted_local_robot_address(address: str | None) -> bool:
+    """判定地址是否指向平台服务器本机回环、未指定或链路本地管理网段（仅限管理员绑定，防成员 SSRF）。"""
+    if address is None:
+        return False
+    lowered = address.strip().lower().removesuffix(".")
+    if lowered == "localhost" or lowered.endswith(".localhost"):
+        return True
+    try:
+        parsed = ipaddress.ip_address(lowered)
+    except ValueError:
+        return False
+    return parsed.is_loopback or parsed.is_unspecified or parsed.is_link_local
+
+
+def _check_member_robot_target_permission(
+    context: AccountRequestContext,
+    *,
+    new_address: str | None = None,
+    existing_address: str | None = None,
+) -> None:
+    """拦截普通成员新建、修改、停用或删除绑定在服务器本机/管理地址上的机器人。"""
+    if identity(context).account.role is Role.ADMINISTRATOR:
+        return
+    if _is_restricted_local_robot_address(new_address) or _is_restricted_local_robot_address(
+        existing_address
+    ):
+        raise problem(
+            AuthorizationError,
+            "普通成员无权将机器人连接地址配置为服务器本机回环或链路本地地址，请联系管理员操作",
+        )
+
+
 @router.post("/robots", response_model=RobotResponse, status_code=201)
 def create_robot(body: RobotInput, session: WriteSession, context: Context) -> RobotResponse:
     """创建机器人并记录操作日志。
@@ -217,6 +253,7 @@ def create_robot(body: RobotInput, session: WriteSession, context: Context) -> R
         领域层先重验身份再创建，采用本请求UTC时刻；修改时刻不倒退。
         提交完成后才发送201，不执行外部机器人通信。
     """
+    _check_member_robot_target_permission(context, new_address=body.address)
     record = service.save_record(
         session,
         "robots",
@@ -256,6 +293,12 @@ def update_robot(
         领域层先重验身份再修改，采用本请求UTC时刻；修改时刻不倒退。
         提交完成后才发送200，不执行外部机器人通信。
     """
+    existing = session.get(RobotRow, robot_id)
+    _check_member_robot_target_permission(
+        context,
+        new_address=body.address,
+        existing_address=None if existing is None else existing.address,
+    )
     record = service.save_record(
         session,
         "robots",
@@ -290,6 +333,10 @@ def retire_robot(robot_id: Identifier, session: WriteSession, context: Context) 
         领域层先重验身份再停用，采用本请求UTC时刻；修改时刻不倒退。
         提交完成后才发送200，不执行外部机器人通信。
     """
+    existing = session.get(RobotRow, robot_id)
+    _check_member_robot_target_permission(
+        context, existing_address=None if existing is None else existing.address
+    )
     record = service.set_status(
         session,
         "robots",
@@ -359,6 +406,10 @@ def delete_robot(robot_id: Identifier, session: WriteSession, context: Context) 
         领域层先重验身份再删除，采用本请求UTC时刻；修改时刻不倒退。
         提交完成后才发送204，不执行外部机器人通信。
     """
+    existing = session.get(RobotRow, robot_id)
+    _check_member_robot_target_permission(
+        context, existing_address=None if existing is None else existing.address
+    )
     service.delete_record(
         session,
         "robots",

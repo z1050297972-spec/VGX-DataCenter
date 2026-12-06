@@ -1086,6 +1086,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/datasets/classification-vocabulary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upsert Classification Term
+         * @description 新增或更新预建的自定义场景/任务词表项，使尚未绑定数据集的新标签立即可选。
+         */
+        post: operations["upsert_classification_term"];
+        /**
+         * Delete Classification Term
+         * @description 从预建自定义词表删除指定场景/任务编码。
+         */
+        delete: operations["delete_classification_term"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/datasets/creation-options": {
         parameters: {
             query?: never;
@@ -2853,7 +2877,7 @@ export interface paths {
         put?: never;
         /**
          * Post Model Weight
-         * @description 手动登记或占位模型权重并返回完整落盘路径（供 rsync 复制）。
+         * @description 手动登记或占位模型权重并返回完整落盘路径（若命中最近一次扫描快照则直接带入就绪体积与文件数）。
          */
         post: operations["create_model_weight"];
         delete?: never;
@@ -5426,6 +5450,21 @@ export interface components {
             report: components["schemas"]["PlanReport"];
         };
         /**
+         * CustomClassificationTermRequest
+         * @description 新增或更新自定义场景/任务词表项的请求体。
+         */
+        CustomClassificationTermRequest: {
+            /** Code */
+            code: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "scene" | "tasks";
+            /** Name */
+            name?: string | null;
+        };
+        /**
          * DataOrigin
          * @description 13 Q5 的六种来源编码；信息顶层中文值由扫描映射到这些稳定编码。
          * @enum {string}
@@ -5594,6 +5633,11 @@ export interface components {
             scene_vocabulary: components["schemas"]["VocabularyTerm"][];
             /** Scenes */
             scenes: components["schemas"]["FilterOption"][];
+            /**
+             * Storage Roots
+             * @default []
+             */
+            storage_roots: components["schemas"]["FilterOption"][];
             /** Task Vocabulary */
             task_vocabulary: components["schemas"]["VocabularyTerm"][];
             /** Tasks */
@@ -5718,6 +5762,11 @@ export interface components {
             scene: string[];
             /** @description 数据集取按任务入口；无唯一规范入口时未知，不叠加格式副本 */
             size: components["schemas"]["DatasetSize"];
+            /**
+             * Storage Roots
+             * @default []
+             */
+            storage_roots: string[];
             /**
              * Tasks
              * @default []
@@ -6333,6 +6382,8 @@ export interface components {
             name: string;
             /** Size Bytes */
             size_bytes: number;
+            /** Symlink Target */
+            symlink_target?: string | null;
         };
         /**
          * FilePage
@@ -6931,6 +6982,8 @@ export interface components {
         LinkPreviewParameters: {
             /** Auto Apply */
             auto_apply?: boolean | null;
+            /** Complete Planned Collection */
+            complete_planned_collection?: boolean | null;
             /** Dataset Id */
             dataset_id: string;
             /**
@@ -9581,6 +9634,11 @@ export interface components {
             /** Label */
             label: string;
             /**
+             * Modifies Input
+             * @default false
+             */
+            modifies_input: boolean;
+            /**
              * Output Format
              * @default lerobot
              */
@@ -9832,6 +9890,11 @@ export interface components {
              * @default []
              */
             modes: components["schemas"]["ToolModeResponse"][];
+            /**
+             * Modifies Input
+             * @default false
+             */
+            modifies_input: boolean;
             /** Name */
             name: string;
             /**
@@ -13370,6 +13433,8 @@ export interface operations {
                 q?: string | null;
                 /** @description 机器人型号文本；unlabeled 表示未标注 */
                 robot_model?: string | null;
+                /** @description 所属存储根名称；unlabeled 表示无链接或未归属存储根 */
+                storage_root?: string | null;
                 /** @description 导航信息顶层正整数帧/秒或 unknown */
                 fps?: number | "unknown" | null;
                 /** @description 场景原编码；unlabeled 表示未标注 */
@@ -13404,6 +13469,233 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DatasetListResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    upsert_classification_term: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomClassificationTermRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetFilterOptions"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    delete_classification_term: {
+        parameters: {
+            query: {
+                kind: "scene" | "tasks";
+                code: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetFilterOptions"];
                 };
             };
             /** @description Bad Request */
@@ -14973,6 +15265,8 @@ export interface operations {
                 q?: string | null;
                 /** @description 机器人型号文本；unlabeled 表示未标注 */
                 robot_model?: string | null;
+                /** @description 所属存储根名称；unlabeled 表示无链接或未归属存储根 */
+                storage_root?: string | null;
                 /** @description 导航信息顶层正整数帧/秒或 unknown */
                 fps?: number | "unknown" | null;
                 /** @description 场景原编码；unlabeled 表示未标注 */
@@ -16490,6 +16784,7 @@ export interface operations {
                 state?: components["schemas"]["JobState"] | null;
                 type_name?: string | null;
                 q?: string | null;
+                exclude_subjobs?: boolean;
                 cursor?: string | null;
                 limit?: number;
             };

@@ -1,6 +1,6 @@
 // 布局无关的树、列表和大小展示（M1-04、16）；树汇总值由服务端提供，不叠加跨视图副本。
-import type { ReactElement } from "react";
-import { Button, Table, Tree } from "antd";
+import { useState, type ReactElement } from "react";
+import { Button, Flex, Space, Table, Tree } from "antd";
 import type { TreeDataNode } from "antd";
 import type { components } from "../api/schema";
 import type { DatasetList, DatasetTrees } from "../api/datasets";
@@ -9,6 +9,7 @@ import { formatDateTime } from "../time";
 
 import { useDatasetFilterOptions } from "./queries";
 import { classificationScenes, classificationTasks } from "./classificationLabels";
+import { BatchClassificationModal } from "./BatchClassificationModal";
 
 type Size = components["schemas"]["DatasetSize"];
 
@@ -124,14 +125,63 @@ interface ListProps {
  */
 export function DatasetListTable(props: ListProps): ReactElement {
   const vocabulary = useDatasetFilterOptions().data;
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [modalOpen, setModalOpen] = useState(false);
+
+  const selectedTargets = props.data.items
+    .filter((item): item is typeof item & { dataset_id: string } =>
+      Boolean(item.dataset_id && selectedIds.includes(item.dataset_id)),
+    )
+    .map((item) => ({ datasetId: item.dataset_id, name: item.name }));
+
   return (
     <section aria-label="数据集列表">
-      <p>共 {props.data.total} 个数据集</p>
+      <Flex justify="space-between" align="center" wrap gap="small">
+        <p>共 {props.data.total} 个数据集</p>
+        <Space size="small" wrap>
+          {batchMode && selectedTargets.length > 0 && (
+            <Button
+              type="primary"
+              size="small"
+              onClick={() => {
+                setModalOpen(true);
+              }}
+            >
+              编辑所选分类（{String(selectedTargets.length)}）
+            </Button>
+          )}
+          <Button
+            size="small"
+            onClick={() => {
+              setBatchMode((prev) => {
+                if (prev) setSelectedIds([]);
+                return !prev;
+              });
+            }}
+          >
+            {batchMode ? "退出批量标注" : "批量分类标注"}
+          </Button>
+        </Space>
+      </Flex>
       <Table
         scroll={{ x: "max-content" }}
         size="middle"
         rowKey={(item) => item.dataset_id ?? item.entries[0]?.entry_path ?? item.name}
         dataSource={props.data.items}
+        rowSelection={
+          batchMode
+            ? {
+                selectedRowKeys: selectedIds,
+                onChange: (keys) => {
+                  setSelectedIds(keys.map(String));
+                },
+                getCheckboxProps: (record) => ({
+                  disabled: !record.dataset_id || !record.canonical_entry_path,
+                }),
+              }
+            : undefined
+        }
         columns={[
           {
             title: "数据集",
@@ -152,13 +202,35 @@ export function DatasetListTable(props: ListProps): ReactElement {
                 </Button>
                 <div className="dataset-classification">
                   <span>
-                    场景：{classificationScenes(item.scene, vocabulary?.scene_vocabulary)}
+                    场景：
+                    {classificationScenes(
+                      item.scene,
+                      vocabulary?.scene_vocabulary,
+                      vocabulary?.scenes,
+                    )}
                   </span>
-                  <span>任务：{classificationTasks(item.tasks, vocabulary?.task_vocabulary)}</span>
+                  <span>
+                    任务：
+                    {classificationTasks(
+                      item.tasks,
+                      vocabulary?.task_vocabulary,
+                      vocabulary?.tasks,
+                    )}
+                  </span>
                   <span>机器人型号：{item.robot_model || "未填写"}</span>
+                  {item.storage_roots.length > 0 && (
+                    <span>存储根：{item.storage_roots.join("、")}</span>
+                  )}
                 </div>
               </div>
             ),
+          },
+          {
+            title: "数据来源",
+            key: "origin",
+            render: (_, item) =>
+              vocabulary?.data_origins.find((opt) => opt.value === item.data_origin)?.label ??
+              (item.data_origin === "unknown" ? "未知" : item.data_origin),
           },
           {
             title: "大小",
@@ -179,6 +251,17 @@ export function DatasetListTable(props: ListProps): ReactElement {
           onChange: (page) => {
             props.onPage((page - 1) * props.data.limit);
           },
+        }}
+      />
+      <BatchClassificationModal
+        open={modalOpen}
+        targets={selectedTargets}
+        vocabulary={vocabulary}
+        onClose={() => {
+          setModalOpen(false);
+        }}
+        onCompleted={() => {
+          setSelectedIds([]);
         }}
       />
     </section>

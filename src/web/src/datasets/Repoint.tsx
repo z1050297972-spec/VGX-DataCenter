@@ -104,6 +104,13 @@ interface FieldsProps {
   /** 当前新前缀。 */ next: string;
   /** 任何输入变化：丢弃旧预览。 */ onChange: (old: string, next: string) => void;
 }
+// 失焦时自动剥除绝对路径末尾冗余的 /（保留根目录 /），减少用户手动修剪报错。
+function normalizePrefixInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length <= 1) return trimmed;
+  return trimmed.replace(/\/+$/u, "") || "/";
+}
+
 function RepointFields({ targets, old, next, onChange }: FieldsProps): ReactElement {
   return (
     <>
@@ -129,6 +136,10 @@ function RepointFields({ targets, old, next, onChange }: FieldsProps): ReactElem
           onChange={(event) => {
             onChange(event.target.value, next);
           }}
+          onBlur={() => {
+            const normalized = normalizePrefixInput(old);
+            if (normalized !== old) onChange(normalized, next);
+          }}
         />
       </label>
       <label>
@@ -139,9 +150,15 @@ function RepointFields({ targets, old, next, onChange }: FieldsProps): ReactElem
           onChange={(event) => {
             onChange(old, event.target.value);
           }}
+          onBlur={() => {
+            const normalized = normalizePrefixInput(next);
+            if (normalized !== next) onChange(old, normalized);
+          }}
         />
       </label>
-      <p>前缀须为不带结尾 / 的绝对路径；original_path 和来源.json 保持原值。</p>
+      <p>
+        前缀须为不带结尾 / 的绝对路径（失焦自动去除末尾 /）；original_path 和来源.json 保持原值。
+      </p>
     </>
   );
 }

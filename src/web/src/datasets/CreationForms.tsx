@@ -1,7 +1,7 @@
 import "./creation.css";
 // M1-08 创建表单组件；负责受控输入与交互，不读文件、不自行生成计划。
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import { Button, Card, Checkbox, Input, Select } from "antd";
+import { Button, Card, Checkbox, Flex, Input, Select, Typography } from "antd";
 import { CollectionInput } from "./CollectionInput";
 import { InformationFields } from "./InformationFields";
 import { LinkFields } from "./CreationFields";
@@ -77,6 +77,13 @@ export function CreateLinkForm(props: CreateLinkFormProps): ReactElement {
     ),
   ];
 
+  const matchedDataset = props.datasets.items.find(
+    (item) => item.dataset_id === props.value.dataset_id,
+  );
+  const selectedDatasetName =
+    matchedDataset?.name ??
+    (props.value.dataset_id ? knownLabels[props.value.dataset_id] : undefined);
+
   return (
     <form
       className="creation-form"
@@ -89,7 +96,7 @@ export function CreateLinkForm(props: CreateLinkFormProps): ReactElement {
       <Card title="01 基本信息">
         <fieldset disabled={props.pending} className="creation-fields">
           <label>
-            数据集
+            数据集 *
             <Select<string>
               virtual={false}
               allowClear
@@ -115,6 +122,14 @@ export function CreateLinkForm(props: CreateLinkFormProps): ReactElement {
               }}
             />
           </label>
+          {props.value.dataset_id && (
+            <p className="creation-note">
+              当前目标数据集：
+              {selectedDatasetName
+                ? `${selectedDatasetName}（${props.value.dataset_id}）`
+                : props.value.dataset_id}
+            </p>
+          )}
         </fieldset>
       </Card>
       <LinkFields
@@ -125,17 +140,27 @@ export function CreateLinkForm(props: CreateLinkFormProps): ReactElement {
           props.onChange({ ...props.value, link });
         }}
       />
-      {!!props.entryOptions?.length && (
-        <FormatEntryPicker
-          options={props.options.formats}
-          choices={props.entryOptions}
-          value={props.value.format_entries}
-          disabled={props.pending}
-          onChange={(format_entries) => {
-            props.onChange({ ...props.value, format_entries });
-          }}
-        />
-      )}
+      <FormatEntryPicker
+        options={props.options.formats}
+        choices={props.entryOptions?.length ? props.entryOptions : undefined}
+        value={props.value.format_entries}
+        disabled={props.pending}
+        onChange={(format_entries) => {
+          props.onChange({ ...props.value, format_entries });
+        }}
+      />
+      <Checkbox
+        checked={props.value.complete_planned_collection !== false}
+        disabled={props.pending}
+        onChange={(event) => {
+          props.onChange({
+            ...props.value,
+            complete_planned_collection: event.target.checked,
+          });
+        }}
+      >
+        若该数据集处于「计划中」采集状态，建链时同步将状态更新为「已完成」
+      </Checkbox>
       <Checkbox
         checked={autoApply}
         disabled={props.pending}
@@ -187,6 +212,79 @@ export interface CreateDatasetFormProps {
  * @sideEffects 只发出字段变更和预览事件；不创建入口或来源文件。
  * @timeSemantics pending 禁用按钮；不缓存未提交表单到浏览器存储。
  */
+function collectMissingDatasetFields(
+  props: CreateDatasetFormProps,
+  validAddress: boolean,
+  optionalLink: boolean,
+  link: NonNullable<DatasetPreviewInput["link"]>,
+): string[] {
+  const missing: string[] = [];
+  if (!props.value.dataset_name.trim()) missing.push("数据集名");
+  if (!props.value.data_origin) missing.push("数据来源");
+  if (!validAddress) missing.push("第 2 项：地址");
+  if (!optionalLink && (!link.name || !link.target_path)) {
+    missing.push("02 链接（链接名与目标路径）");
+  }
+  return missing;
+}
+
+function DatasetLinkAndFormatSection({
+  props,
+  optionalLink,
+  emptyLink,
+  link,
+}: {
+  readonly props: CreateDatasetFormProps;
+  readonly optionalLink: boolean;
+  readonly emptyLink: boolean;
+  readonly link: NonNullable<DatasetPreviewInput["link"]>;
+}): ReactElement {
+  const [plannedLinkExpanded, setPlannedLinkExpanded] = useState(false);
+  const collapsed = Boolean(
+    props.collectionMode && optionalLink && emptyLink && !plannedLinkExpanded,
+  );
+  return (
+    <>
+      {props.collectionMode && optionalLink && (
+        <Flex justify="space-between" align="center" wrap="wrap" gap="small">
+          <Typography.Text type="secondary">
+            当前采集状态为「计划中」，暂无需填写数据链接与格式入口；采集完成后通过详情页「建链」挂接即可。
+          </Typography.Text>
+          <Button
+            size="small"
+            type="link"
+            onClick={() => {
+              setPlannedLinkExpanded((prev) => !prev);
+            }}
+          >
+            {collapsed ? "展开预填链接与格式入口" : "收起可选链接与格式入口"}
+          </Button>
+        </Flex>
+      )}
+      <div className={collapsed ? "creation-fields creation-notes-collapsed" : "creation-fields"}>
+        <LinkFields
+          optional={optionalLink}
+          value={link}
+          options={props.options}
+          disabled={props.pending}
+          onChange={(nextLink) => {
+            props.onChange({ ...props.value, link: nextLink });
+          }}
+        />
+        <FormatEntryPicker
+          options={props.options.formats}
+          choices={props.entryOptions?.length ? props.entryOptions : undefined}
+          value={props.value.format_entries}
+          disabled={props.pending}
+          onChange={(format_entries) => {
+            props.onChange({ ...props.value, format_entries });
+          }}
+        />
+      </div>
+    </>
+  );
+}
+
 export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
   const link = props.value.link ?? { name: "", target_path: "", fallback_format: null };
   const optionalLink = props.value.collection?.status === "planned";
@@ -194,6 +292,25 @@ export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
   const validAddress = hasRequiredAddress(props);
   const autoApply = Boolean(props.value.auto_apply);
   const submitLabel = autoApply ? "创建数据集" : "生成预览";
+  const missingRequired = collectMissingDatasetFields(props, validAddress, optionalLink, link);
+  const linkAndFormatSection = (
+    <DatasetLinkAndFormatSection
+      props={props}
+      optionalLink={optionalLink}
+      emptyLink={emptyLink}
+      link={link}
+    />
+  );
+  const infoSection = (
+    <InformationFields
+      addressRequired={props.collectionMode}
+      value={props.value.information}
+      disabled={props.pending}
+      onChange={(information) => {
+        props.onChange({ ...props.value, information });
+      }}
+    />
+  );
   return (
     <form
       className="creation-form"
@@ -211,7 +328,7 @@ export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
       <Card title="01 基本信息">
         <fieldset disabled={props.pending} className="creation-fields">
           <label>
-            数据集名
+            数据集名 *
             <Input
               aria-label="数据集名"
               required
@@ -222,7 +339,7 @@ export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
             />
           </label>
           <label>
-            数据来源
+            数据来源 *
             <Select<string>
               virtual={false}
               aria-label="数据来源"
@@ -240,32 +357,17 @@ export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
         </fieldset>
       </Card>
       {props.collectionMode && <NewCollectionFields {...props} />}
-      <LinkFields
-        optional={optionalLink}
-        value={link}
-        options={props.options}
-        disabled={props.pending}
-        onChange={(link) => {
-          props.onChange({ ...props.value, link });
-        }}
-      />
-      <FormatEntryPicker
-        options={props.options.formats}
-        choices={props.entryOptions?.length ? props.entryOptions : undefined}
-        value={props.value.format_entries}
-        disabled={props.pending}
-        onChange={(format_entries) => {
-          props.onChange({ ...props.value, format_entries });
-        }}
-      />
-      <InformationFields
-        addressRequired={props.collectionMode}
-        value={props.value.information}
-        disabled={props.pending}
-        onChange={(information) => {
-          props.onChange({ ...props.value, information });
-        }}
-      />
+      {props.collectionMode ? (
+        <>
+          {infoSection}
+          {linkAndFormatSection}
+        </>
+      ) : (
+        <>
+          {linkAndFormatSection}
+          {infoSection}
+        </>
+      )}
       <Checkbox
         checked={autoApply}
         disabled={props.pending}
@@ -278,6 +380,9 @@ export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
       >
         预览无冲突时自动生效
       </Checkbox>
+      {missingRequired.length > 0 && (
+        <p className="creation-note">待填写必填项：{missingRequired.join("、")}</p>
+      )}
       <Button
         type="primary"
         htmlType="submit"
@@ -378,11 +483,22 @@ function NewCollectionFields(props: CreateDatasetFormProps): ReactElement {
         value={props.value.collection ?? null}
         original={null}
         disabled={props.pending}
-        onChange={(collection, origin) => {
-          // 方式与带出的来源必须一次更新，避免同一事件的旧表单覆盖刚选的方式。
+        onChange={(collection, origin, robotModel) => {
+          // 方式、单型号机器人与带出的来源合并为一次原子更新，仅当机器人型号未填时自动带出。
+          const currentInfo = props.value.information ?? {
+            fields: [],
+            robot_model: "",
+            scene: [],
+            tasks: [],
+          };
+          const nextInfo =
+            robotModel && !currentInfo.robot_model
+              ? { ...currentInfo, robot_model: robotModel }
+              : props.value.information;
           props.onChange({
             ...props.value,
             collection,
+            information: nextInfo,
             data_origin:
               origin && (!props.value.data_origin || props.value.data_origin === "未知")
                 ? origin

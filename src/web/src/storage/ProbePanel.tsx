@@ -21,6 +21,7 @@ export interface ProbePrefill {
   readonly uuid: string | null;
   readonly nfsExport: string | null;
   readonly acknowledgeLocalDir: boolean;
+  readonly probeResult?: StorageProbeResult;
 }
 
 interface ProbeRuleDefinition {
@@ -87,6 +88,7 @@ export interface EmbeddedProbePanelProps extends SharedProbeProps {
   readonly path: string;
   readonly writable: boolean;
   readonly localDirAck: boolean;
+  readonly initialResult?: StorageProbeResult | null;
   readonly onPathChange: (nextPath: string) => void;
   readonly onWritableChange: (nextWritable: boolean) => void;
   readonly onLocalDirAckChange: (checked: boolean) => void;
@@ -118,6 +120,7 @@ function buildPrefill(
     uuid: result.uuid,
     nfsExport: result.nfs_export,
     acknowledgeLocalDir,
+    probeResult: result,
   };
 }
 
@@ -153,7 +156,21 @@ function ProbeChecklist({ result }: { readonly result: StorageProbeResult | null
   );
 }
 
-function ProbeResultFooter({
+function ProbeResultSummary({ result }: { readonly result: StorageProbeResult }): ReactElement {
+  return (
+    <div className="storage-probe-summary">
+      <Space wrap size="small">
+        <Tag>挂载方式：{STORAGE_MOUNT_KIND_LABELS[result.mount_kind]}</Tag>
+        {result.mount_point && <Tag>祖先挂载点：{result.mount_point}</Tag>}
+        {result.is_subdirectory && <Tag>子目录登记</Tag>}
+        {result.uuid && <Tag className="storage-mono-tag">UUID：{result.uuid}</Tag>}
+        {result.nfs_export && <Tag className="storage-mono-tag">NFS：{result.nfs_export}</Tag>}
+      </Space>
+    </div>
+  );
+}
+
+function LocalDirRiskAckAlert({
   result,
   ackValue,
   onAckChange,
@@ -161,41 +178,29 @@ function ProbeResultFooter({
   readonly result: StorageProbeResult;
   readonly ackValue: boolean;
   readonly onAckChange: (checked: boolean) => void;
-}): ReactElement {
+}): ReactElement | null {
+  if (!result.requires_local_dir_ack || !result.can_submit) return null;
   return (
-    <>
-      <div className="storage-probe-summary">
-        <Space wrap size="small">
-          <Tag>挂载方式：{STORAGE_MOUNT_KIND_LABELS[result.mount_kind]}</Tag>
-          {result.mount_point && <Tag>祖先挂载点：{result.mount_point}</Tag>}
-          {result.is_subdirectory && <Tag>子目录登记</Tag>}
-          {result.uuid && <Tag className="storage-mono-tag">UUID：{result.uuid}</Tag>}
-          {result.nfs_export && <Tag className="storage-mono-tag">NFS：{result.nfs_export}</Tag>}
+    <Alert
+      type="warning"
+      showIcon
+      title="系统盘本地目录风险提醒"
+      description={
+        <Space orientation="vertical" size="small">
+          <Typography.Text>
+            当前路径位于系统盘本地目录，未绑定外挂盘或 NFS，缺少“未挂载即拦截”防写爆保护。
+          </Typography.Text>
+          <Checkbox
+            checked={ackValue}
+            onChange={(event) => {
+              onAckChange(event.target.checked);
+            }}
+          >
+            我已知晓系统盘本地目录风险，确认继续登记
+          </Checkbox>
         </Space>
-      </div>
-      {result.requires_local_dir_ack && result.can_submit && (
-        <Alert
-          type="warning"
-          showIcon
-          title="系统盘本地目录风险提醒"
-          description={
-            <Space orientation="vertical" size="small">
-              <Typography.Text>
-                当前路径位于系统盘本地目录，未绑定外挂盘或 NFS，缺少“未挂载即拦截”防写爆保护。
-              </Typography.Text>
-              <Checkbox
-                checked={ackValue}
-                onChange={(event) => {
-                  onAckChange(event.target.checked);
-                }}
-              >
-                我已知晓系统盘本地目录风险，确认继续登记
-              </Checkbox>
-            </Space>
-          }
-        />
-      )}
-    </>
+      }
+    />
   );
 }
 
@@ -206,13 +211,49 @@ function validateProbePath(raw: string): string | null {
   return null;
 }
 
+function resolveInitialProbeResult(props: StorageProbePanelProps): StorageProbeResult | null {
+  return props.mode === "embedded" ? (props.initialResult ?? null) : null;
+}
+
+function StandaloneApplyActions({
+  result,
+  writableValue,
+  ackValue,
+  onApply,
+}: {
+  readonly result: StorageProbeResult;
+  readonly writableValue: boolean;
+  readonly ackValue: boolean;
+  readonly onApply: (prefill: ProbePrefill) => void;
+}): ReactElement {
+  const canApply = result.can_submit && (!result.requires_local_dir_ack || ackValue);
+  return (
+    <>
+      <Button
+        type="primary"
+        disabled={!canApply}
+        onClick={() => {
+          onApply(buildPrefill(result, writableValue, ackValue));
+        }}
+      >
+        一键带入添加存储根
+      </Button>
+      {result.can_submit && result.requires_local_dir_ack && !ackValue && (
+        <Typography.Text type="warning">请先勾选紧接下方的本地目录风险确认</Typography.Text>
+      )}
+    </>
+  );
+}
+
 /** 渲染 5 项可视化挂载路径检测面板；支持独立卡片模式与弹窗内嵌模式。 */
 export function StorageProbePanel(props: StorageProbePanelProps): ReactElement {
   const [standalonePath, setStandalonePath] = useState("");
   const [standaloneWritable, setStandaloneWritable] = useState(false);
   const [standaloneAck, setStandaloneAck] = useState(false);
   const [mountsRequested, setMountsRequested] = useState(false);
-  const [result, setResult] = useState<StorageProbeResult | null>(null);
+  const [result, setResult] = useState<StorageProbeResult | null>(() =>
+    resolveInitialProbeResult(props),
+  );
   const [inputError, setInputError] = useState<string | null>(null);
 
   const probe = useProbeStoragePath();
@@ -223,8 +264,6 @@ export function StorageProbePanel(props: StorageProbePanelProps): ReactElement {
   const writableValue = isEmbedded ? props.writable : standaloneWritable;
   const ackValue = isEmbedded ? props.localDirAck : standaloneAck;
   const mountItems = Array.isArray(hostMounts.data?.items) ? hostMounts.data.items : [];
-  const canApply =
-    result !== null && result.can_submit && (!result.requires_local_dir_ack || ackValue);
 
   function updatePath(next: string): void {
     setInputError(null);
@@ -347,15 +386,12 @@ export function StorageProbePanel(props: StorageProbePanelProps): ReactElement {
             检测挂载路径
           </Button>
           {props.mode === "standalone" && result !== null && (
-            <Button
-              type="primary"
-              disabled={!canApply}
-              onClick={() => {
-                props.onApplyToCreate(buildPrefill(result, writableValue, ackValue));
-              }}
-            >
-              一键带入添加存储根
-            </Button>
+            <StandaloneApplyActions
+              result={result}
+              writableValue={writableValue}
+              ackValue={ackValue}
+              onApply={props.onApplyToCreate}
+            />
           )}
         </Flex>
       </div>
@@ -364,8 +400,12 @@ export function StorageProbePanel(props: StorageProbePanelProps): ReactElement {
       {hostMounts.error && <DiagnosticCard failure={toFailureView(hostMounts.error)} />}
       {probe.error && <DiagnosticCard failure={toFailureView(probe.error)} />}
 
+      {/* 将本地目录风险确认紧贴操作按钮下方渲染，避免 600px 上下折返滚动解锁按钮。 */}
+      {result && (
+        <LocalDirRiskAckAlert result={result} ackValue={ackValue} onAckChange={updateAck} />
+      )}
       <ProbeChecklist result={result} />
-      {result && <ProbeResultFooter result={result} ackValue={ackValue} onAckChange={updateAck} />}
+      {result && <ProbeResultSummary result={result} />}
     </div>
   );
 

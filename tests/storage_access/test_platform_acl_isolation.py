@@ -1561,3 +1561,147 @@ def test_navwrite_tool_runner_staging_and_jobs_isolation(tmp_path: Path) -> None
                 session.scalar(select(JobRow.state).where(JobRow.job_id == int(work_dl_id)))
                 == JobState.CANCELLED.value
             )
+
+
+def test_acl_hardening_cropped_link_inplace_cancel_errors_and_storage_filter(
+    tmp_path: Path,
+) -> None:
+    """验证加固契约：跨根禁访 link_name 拦截、只读根禁原位改写、只读成员禁取消他人写作业、受限作业报错 403 与存储根筛选隔离。"""
+    from rdp.infra.db.records import ErrorRecord, write_error
+
+    with _acl_app(tmp_path) as env:
+        work_dir = env.roots_dir / "work"
+        (work_dir / "ds_work").mkdir(parents=True, exist_ok=True)
+
+        env.login_admin()
+        admin_sec_job = env.client.post(
+            "/api/jobs",
+            json={
+                "type_name": "tool_run",
+                "parameters": {
+                    "tool_id": "rdp-dl",
+                    "params": {"repo": "org/sec_err"},
+                    "output_root": "root_sec",
+                },
+            },
+        )
+        assert admin_sec_job.status_code == 201
+        sec_job_id = admin_sec_job.json()["job_id"]
+
+        admin_work_job = env.client.post(
+            "/api/jobs",
+            json={
+                "type_name": "tool_run",
+                "parameters": {
+                    "tool_id": "rdp-dl",
+                    "params": {"repo": "org/admin_active"},
+                    "output_root": "root_work",
+                },
+            },
+        )
+        assert admin_work_job.status_code == 201
+        admin_work_job_id = admin_work_job.json()["job_id"]
+
+        with session_scope(env.engine) as session:
+            write_error(
+                session,
+                ErrorRecord(
+                    error_id=sec_job_id,
+                    occurred_at=T1,
+                    category=DiagnosticCategory.DEFECT,
+                    summary="涉密根内部错误",
+                    report=f"Traceback on {env.roots_dir / 'sec' / 'secret_file'}",
+                    source_kind="job",
+                ),
+            )
+
+        env.login_member()
+        # 1. 跨根裁剪数据集 ds-mixed：显式指定禁访侧 sec_link 被 403 拒绝，指定可读侧 pub_link 允许提交。
+        assert (
+            env.client.post(
+                "/api/jobs",
+                json={
+                    "type_name": "tool_run",
+                    "parameters": {
+                        "tool_id": "demo_tool",
+                        "dataset_id": "ds-mixed",
+                        "link_name": "sec_link",
+                        "output_root": "root_work",
+                    },
+                },
+            ).status_code
+            == 403
+        )
+        assert (
+            env.client.post(
+                "/api/jobs",
+                json={
+                    "type_name": "tool_run",
+                    "parameters": {
+                        "tool_id": "demo_tool",
+                        "dataset_id": "ds-mixed",
+                        "link_name": "pub_link",
+                        "output_root": "root_work",
+                    },
+                },
+            ).status_code
+            == 201
+        )
+
+        # 2. 原位修改模式（fix_scalar / modifies_input）：对只读权限的 root_pub 拒绝 403，对具备写权限的 root_work 放行 201。
+        assert (
+            env.client.post(
+                "/api/jobs",
+                json={
+                    "type_name": "tool_run",
+                    "parameters": {
+                        "tool_id": "demo_tool",
+                        "mode": "fix_scalar",
+                        "dataset_id": "ds-pub",
+                        "output_root": "root_work",
+                    },
+                },
+            ).status_code
+            == 403
+        )
+        member_own_job = env.client.post(
+            "/api/jobs",
+            json={
+                "type_name": "tool_run",
+                "parameters": {
+                    "tool_id": "demo_tool",
+                    "mode": "fix_scalar",
+                    "input_path": str(work_dir / "ds_work"),
+                    "output_root": "root_work",
+                },
+            },
+        )
+        assert member_own_job.status_code == 201, member_own_job.text
+        member_own_job_id = member_own_job.json()["job_id"]
+
+        # 3. 报错详情接口对禁访根作业返回 403，不泄露堆栈与路径。
+        assert env.client.get(f"/api/errors/{sec_job_id}").status_code == 403
+
+        # 4. 将成员在 root_work 上的权限降为只读后：成员不可取消管理员写作业（403），但仍可取消本人提交的作业（200）。
+        with session_scope(env.engine) as session:
+            set_account_permissions(
+                session,
+                account_id=env.member_id,
+                permissions={"root_work": StoragePermission.READ},
+                updated_by_account_id=env.admin_id,
+                now=T2,
+            )
+        assert env.client.post(f"/api/jobs/{admin_work_job_id}/cancel").status_code == 403
+        assert env.client.post(f"/api/jobs/{member_own_job_id}/cancel").status_code == 200
+
+        # 5. 按存储根筛选数据集：成员筛选可读根返回裁剪后存储根标签，筛选禁访根返回空集且候选不暴露 root_sec。
+        filter_opts = env.client.get("/api/datasets/filters").json()
+        root_opt_values = {opt["value"] for opt in filter_opts["storage_roots"]}
+        assert "root_pub" in root_opt_values
+        assert "root_sec" not in root_opt_values
+        by_pub = env.client.get("/api/datasets", params={"storage_root": "root_pub"}).json()
+        assert {row["dataset_id"] for row in by_pub["items"]} == {"ds-pub", "ds-mixed"}
+        mixed_row = next(row for row in by_pub["items"] if row["dataset_id"] == "ds-mixed")
+        assert mixed_row["storage_roots"] == ["root_pub"]
+        by_sec = env.client.get("/api/datasets", params={"storage_root": "root_sec"}).json()
+        assert by_sec["items"] == []

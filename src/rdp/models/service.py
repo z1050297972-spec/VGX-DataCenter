@@ -778,6 +778,7 @@ def create_weight(
     data: CreateWeightInput,
     *,
     ctx: WriteContext,
+    initial_scan: tuple[WeightDiskStatus, int | None, int | None, datetime | None] | None = None,
 ) -> ModelWeightView:
     """手动登记或占位一条模型权重，校验一级目录名、写权限与唯一性并返回完整落盘路径。"""
     utc_now = _utc_moment(ctx.now)
@@ -837,19 +838,22 @@ def create_weight(
         exclude_weight_id=None,
     )
 
+    init_status, init_bytes, init_files, init_checked = (
+        initial_scan if initial_scan is not None else ("unchecked", None, None, None)
+    )
     row = ModelWeightRow(
         arch_id=arch.arch_id,
         name=name,
         storage_root_name=root.name,
         base_rel_dir=base_rel_dir,
         storage_rel_path=rel_path,
-        size_bytes=None,
-        file_count=None,
-        size_checked_at=None,
+        size_bytes=init_bytes,
+        file_count=init_files,
+        size_checked_at=init_checked,
         description=description,
         weight_kind=weight_kind,
         dataset_ids_json=list(dataset_ids),
-        disk_status="unchecked",
+        disk_status=init_status,
         status="active",
         created_by_id=ctx.actor.account_id,
         created_by_name=ctx.actor.name,
@@ -2126,11 +2130,7 @@ def _resolve_create_storage_binding(
                 )
             return None, None, None
     elif base_rel is None:
-        default_prefix = (
-            settings.default_base_rel_dir
-            if settings is not None and settings.default_storage_root_name == raw_root
-            else None
-        )
+        default_prefix = settings.default_base_rel_dir if settings is not None else None
         base_rel = _default_arch_base_rel(default_prefix, slug)
     return raw_root, base_rel, weights_rel
 

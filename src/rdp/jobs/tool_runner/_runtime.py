@@ -90,31 +90,56 @@ def resolve_input_source(
     link_name: str | None,
     input_path: str | None,
     checkpoint: object,
+    readable_roots: frozenset[str] | None = None,
+    writable_roots: frozenset[str] | None = None,
+    require_writable_input: bool = False,
 ) -> ResolvedInput:
-    """解析数据集或显式路径输入，并校验对应存储根在线可读。"""
+    """解析数据集或显式路径输入，并校验对应存储根在线可读（原位修改模式额外核验存储根可写与写权限）。"""
     from collections.abc import Callable
     from typing import cast
 
     check_fn = cast(Callable[[], None], checkpoint)
     if dataset_id is not None:
-        return _resolve_dataset_input(rescan, dataset_id, link_name, check_fn)
+        return _resolve_dataset_input(
+            rescan,
+            dataset_id,
+            link_name,
+            check_fn,
+            readable_roots=readable_roots,
+            writable_roots=writable_roots,
+            require_writable_input=require_writable_input,
+        )
     if input_path is None:
         raise _runner_input_error(
             "TOOL_INPUT_MISSING", "缺少输入数据集或路径", "提供 dataset_id 或 input_path"
         )
-    return _resolve_direct_input(rescan, Path(input_path), check_fn)
+    return _resolve_direct_input(
+        rescan,
+        Path(input_path),
+        check_fn,
+        readable_roots=readable_roots,
+        writable_roots=writable_roots,
+        require_writable_input=require_writable_input,
+    )
 
 
 def require_writable_root(
     rescan: RescanDependencies,
     root_name: str,
     checkpoint: object,
+    *,
+    require_dataset_usage: bool = False,
 ) -> StorageRootConfig:
-    """核验输出存储根已登记、允许写入且当前在线。"""
+    """核验输出存储根已登记、允许写入、符合数据/权重用途边界且当前在线。"""
     from collections.abc import Callable
     from typing import cast
 
-    matched = next((item for item in rescan.resolved_roots() if item.name == root_name), None)
+    from rdp.storage_access.models import StorageUsageKind
+    from rdp.storage_access.provider import StorageRootProvider
+
+    provider = StorageRootProvider(rescan.engine, fallback_roots=rescan.resolved_roots())
+    active_roots = provider.to_config_roots()
+    matched = next((item for item in active_roots if item.name == root_name), None)
     if matched is None:
         raise _runner_input_error(
             "TOOL_OUTPUT_ROOT",
@@ -127,6 +152,14 @@ def require_writable_root(
             f"存储根 {root_name!r} 为只读，不能作为工具输出位置",
             "选择登记为可写的存储根（例如平台区）",
         )
+    if require_dataset_usage:
+        dyn_root = provider.get(root_name)
+        if dyn_root is not None and dyn_root.usage_kind is StorageUsageKind.MODEL_WEIGHTS:
+            raise _runner_input_error(
+                "TOOL_OUTPUT_ROOT_USAGE",
+                f"存储根 {root_name!r} 用途为模型权重（model_weights），不能用于数据集暂存或入库",
+                "选择用途为数据集（dataset）或混合（mixed）的可写存储根",
+            )
     if rescan.storage is not None:
         check_storage_before_job(
             (StorageUse(matched.name, write=True),),
@@ -237,12 +270,17 @@ def _resolve_dataset_input(
     dataset_id: str,
     link_name: str | None,
     checkpoint: object,
+    *,
+    readable_roots: frozenset[str] | None = None,
+    writable_roots: frozenset[str] | None = None,
+    require_writable_input: bool = False,
 ) -> ResolvedInput:
-    """从导航层按任务视图找到 dataset_id 对应的数据路径并校验所在存储根在线。"""
+    """从导航层按任务视图找到 dataset_id 对应的数据路径并校验所在存储根在线与 ACL 权限。"""
     from collections.abc import Callable
     from typing import cast
 
     check_fn = cast(Callable[[], None], checkpoint)
+    active_roots = _active_storage_roots(rescan)
     catalog = discover_entries(rescan.nav_root)
     for location in catalog.entries:
         if location.view is not View.TASK:
@@ -250,9 +288,23 @@ def _resolve_dataset_input(
         snapshot = read_entry(rescan.nav_root, location, checkpoint=check_fn)
         if snapshot.dataset_id != dataset_id:
             continue
-        link = _pick_link(snapshot.links, link_name, dataset_id)
+        link = _pick_link(
+            snapshot.links,
+            link_name,
+            dataset_id,
+            active_roots=active_roots,
+            readable_roots=readable_roots,
+        )
         target = Path(link.source_path)
-        _verify_input_path_readable(rescan, target, check_fn)
+        _verify_input_path_readable(
+            rescan,
+            target,
+            check_fn,
+            active_roots=active_roots,
+            readable_roots=readable_roots,
+            writable_roots=writable_roots,
+            require_writable_input=require_writable_input,
+        )
         source = next(
             (item for item in snapshot.sources if item.direct_path == link.source_path),
             None,
@@ -273,8 +325,33 @@ def _resolve_dataset_input(
     )
 
 
-def _pick_link(links: tuple[Link, ...], link_name: str | None, dataset_id: str) -> Link:
-    """从数据集链接列表中选取指定链接或第一条链接。"""
+def _match_active_root(
+    target: Path, active_roots: tuple[StorageRootConfig, ...]
+) -> StorageRootConfig | None:
+    """按路径层级由深到浅匹配输入路径所属的已登记存储根。"""
+    ordered = sorted(active_roots, key=lambda item: len(item.path.parts), reverse=True)
+    return next((root for root in ordered if target.is_relative_to(root.path)), None)
+
+
+def _active_storage_roots(rescan: RescanDependencies) -> tuple[StorageRootConfig, ...]:
+    """优先从动态存储根表读取最新配置快照，空表回退静态配置。"""
+    from rdp.storage_access.provider import StorageRootProvider
+
+    provider = StorageRootProvider(rescan.engine, fallback_roots=rescan.resolved_roots())
+    return provider.to_config_roots()
+
+
+def _pick_link(
+    links: tuple[Link, ...],
+    link_name: str | None,
+    dataset_id: str,
+    *,
+    active_roots: tuple[StorageRootConfig, ...] = (),
+    readable_roots: frozenset[str] | None = None,
+) -> Link:
+    """从数据集链接列表中选取指定链接或第一条可读链接；跨根裁剪场景拦截禁访链接。"""
+    from rdp.storage_access.acl import storage_access_denied
+
     if not links:
         raise _runner_input_error(
             "TOOL_DATASET_NO_LINKS",
@@ -282,7 +359,17 @@ def _pick_link(links: tuple[Link, ...], link_name: str | None, dataset_id: str) 
             "先为该数据集建链，或改用显式输入路径",
         )
     if link_name is None:
-        return links[0]
+        if readable_roots is None:
+            return links[0]
+        for candidate in links:
+            matched_root = _match_active_root(Path(candidate.source_path), active_roots)
+            if matched_root is not None and matched_root.name in readable_roots:
+                return candidate
+        raise storage_access_denied(
+            "当前账号无权读取该数据集的任何可用数据链接",
+            stage="工具运行准备",
+            objects=(DiagnosticObject(key="dataset_id", value=dataset_id),),
+        )
     matched = next((item for item in links if item.name == link_name), None)
     if matched is None:
         raise _runner_input_error(
@@ -290,6 +377,14 @@ def _pick_link(links: tuple[Link, ...], link_name: str | None, dataset_id: str) 
             f"数据集 {dataset_id} 中不存在链接 {link_name}",
             "选择该数据集现有的链接名",
         )
+    if readable_roots is not None:
+        matched_root = _match_active_root(Path(matched.source_path), active_roots)
+        if matched_root is None or matched_root.name not in readable_roots:
+            raise storage_access_denied(
+                "当前账号无权访问所选数据链接指向的存储根",
+                stage="工具运行准备",
+                objects=(DiagnosticObject(key="dataset_id", value=dataset_id),),
+            )
     return matched
 
 
@@ -297,13 +392,25 @@ def _resolve_direct_input(
     rescan: RescanDependencies,
     target: Path,
     checkpoint: object,
+    *,
+    readable_roots: frozenset[str] | None = None,
+    writable_roots: frozenset[str] | None = None,
+    require_writable_input: bool = False,
 ) -> ResolvedInput:
-    """验证显式输入路径位于已登记存储根内且可读，拒绝指向导航层。"""
+    """验证显式输入路径位于已登记存储根内且具备对应读写权限，拒绝指向导航层。"""
     from collections.abc import Callable
     from typing import cast
 
     check_fn = cast(Callable[[], None], checkpoint)
-    _verify_input_path_readable(rescan, target, check_fn)
+    _verify_input_path_readable(
+        rescan,
+        target,
+        check_fn,
+        active_roots=_active_storage_roots(rescan),
+        readable_roots=readable_roots,
+        writable_roots=writable_roots,
+        require_writable_input=require_writable_input,
+    )
     return ResolvedInput(
         input_path=target,
         dataset_id=None,
@@ -317,23 +424,46 @@ def _verify_input_path_readable(
     rescan: RescanDependencies,
     target: Path,
     checkpoint: object,
+    *,
+    active_roots: tuple[StorageRootConfig, ...] | None = None,
+    readable_roots: frozenset[str] | None = None,
+    writable_roots: frozenset[str] | None = None,
+    require_writable_input: bool = False,
 ) -> None:
-    """确认输入路径位于已登记且在线的存储根下，避免误读系统盘或未挂载目录。"""
+    """确认输入路径位于已登记且在线的存储根下，并在原位修改模式下强制要求存储根可写及写权限。"""
     from collections.abc import Callable
     from typing import cast
 
-    matched = next(
-        (root for root in rescan.resolved_roots() if target.is_relative_to(root.path)), None
-    )
+    from rdp.storage_access.acl import storage_access_denied
+
+    roots = _active_storage_roots(rescan) if active_roots is None else active_roots
+    matched = _match_active_root(target, roots)
     if matched is None:
         raise _runner_input_error(
             "TOOL_INPUT_OUTSIDE_STORAGE",
             f"输入路径 {target} 不在任何已登记存储根下",
             "选择位于已登记存储根下的数据路径",
         )
+    if readable_roots is not None and matched.name not in readable_roots:
+        raise storage_access_denied(
+            "当前账号无权读取输入数据所在的存储根",
+            stage="工具运行准备",
+        )
+    if require_writable_input:
+        if not matched.writable:
+            raise _runner_input_error(
+                "TOOL_INPUT_ROOT_READONLY",
+                f"输入所在存储根 {matched.name!r} 为只读，禁止运行原位修改模式",
+                "仅对可写存储根执行原位修复，或改用输出到新目录的转换模式",
+            )
+        if writable_roots is not None and matched.name not in writable_roots:
+            raise storage_access_denied(
+                f"原位修改模式需要输入数据所在存储根 {matched.name!r} 的写入权限",
+                stage="工具运行准备",
+            )
     if rescan.storage is not None:
         check_storage_before_job(
-            (StorageUse(matched.name, write=False),),
+            (StorageUse(matched.name, write=require_writable_input),),
             checker=rescan.storage,
             checkpoint=cast(Callable[[], None], checkpoint),
         )

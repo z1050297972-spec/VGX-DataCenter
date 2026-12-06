@@ -10,6 +10,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI, Request
 
+from rdp.accounts.types import Role
 from rdp.api._account_context import identity
 from rdp.api._job_views import response as _raw_job_response
 from rdp.api.account_auth import AccountRequestContext, get_authenticated_context
@@ -54,6 +55,7 @@ from rdp.jobs.tool_runner import (
     resolve_tool_mode,
     tools_library_root,
 )
+from rdp.jobs.tool_runner.state import ToolRunState
 from rdp.jobs.types import JobRecord, JobState
 
 router = APIRouter(prefix="/api/tools", tags=["tools"])
@@ -111,8 +113,10 @@ def list_tools(request: Request, _account: AuthenticatedContext) -> ToolListResp
         每次请求现场扫描，无重启缓存。
     """
     nav_root = _require_nav_root(request)
-    items = tuple(_to_summary(item) for item in discover_tools(nav_root))
-    return ToolListResponse(tools_dir=str(tools_library_root(nav_root)), items=items)
+    is_admin = identity(_account).account.role is Role.ADMINISTRATOR
+    items = tuple(_to_summary(item, is_admin=is_admin) for item in discover_tools(nav_root))
+    tools_dir_display = str(tools_library_root(nav_root)) if is_admin else "工具/"
+    return ToolListResponse(tools_dir=tools_dir_display, items=items)
 
 
 @router.post(
@@ -218,6 +222,17 @@ def submit_tool_run(
     _validate_mode_input(resolved_mode.requires_input, body.dataset_id, body.input_path)
     normalized = normalize_params(tool.manifest, body.params, mode_id=resolved_mode.mode_id)
     ingest_mode = _resolve_submit_ingest_mode(body, resolved_mode.default_ingest_mode)
+    is_model_download = (
+        tool.manifest.id == "rdp-dl"
+        and normalized.get("repo_type") == "model"
+        and ingest_mode == "none"
+    )
+    if resolved_mode.modifies_input:
+        _validate_in_place_input_root_writable(
+            request, body.dataset_id, body.link_name, body.input_path
+        )
+    if not is_model_download:
+        _validate_dataset_output_root_usage(request, body.output_root)
     job_type = TOOL_RUN_GPU_TYPE if resolved_mode.requires_gpu else TOOL_RUN_TYPE
     record = context.service.submit(
         _job_request(context),
@@ -234,6 +249,7 @@ def submit_tool_run(
             "dataset_name": body.dataset_name,
             "ingest_mode": ingest_mode,
             "auto_ingest": ingest_mode == "new_dataset",
+            "modifies_input": resolved_mode.modifies_input,
             "resume_from_job_id": None,
         },
     )
@@ -241,7 +257,7 @@ def submit_tool_run(
 
 
 @router.get("/runs/{job_id}", response_model=ToolRunDetailResponse, operation_id="get_tool_run")
-def get_tool_run(context: JobContext, job_id: str) -> ToolRunDetailResponse:
+def get_tool_run(request: Request, context: JobContext, job_id: str) -> ToolRunDetailResponse:
     """读取工具运行作业的轻量状态（执行命令、溯源信息、发现的暂存与已入库产物）。
 
     Args:
@@ -265,6 +281,8 @@ def get_tool_run(context: JobContext, job_id: str) -> ToolRunDetailResponse:
     identifier = _identifier(job_id)
     record = context.service.get(_job_request(context), identifier)
     state = read_run_state(context.paths, record.job_id)
+    if state is not None and identity(context.account).account.role is Role.MEMBER:
+        state = _redact_tool_run_state_for_member(request, context, record, state)
     return ToolRunDetailResponse(job_id=str(record.job_id), state=state)
 
 
@@ -317,7 +335,9 @@ def resume_tool_run(context: JobContext, job_id: str) -> JobResponse:
     status_code=201,
     operation_id="ingest_tool_run",
 )
-def ingest_tool_run(context: JobContext, job_id: str, body: SubmitToolIngestPayload) -> JobResponse:
+def ingest_tool_run(
+    request: Request, context: JobContext, job_id: str, body: SubmitToolIngestPayload
+) -> JobResponse:
     """提交将工具暂存产物（全部或选中项、可改名解决冲突）入库的作业。
 
     Args:
@@ -345,6 +365,7 @@ def ingest_tool_run(context: JobContext, job_id: str, body: SubmitToolIngestPayl
     if state is None or state.staging_cleaned:
         failure = _conflict("暂存目录不存在或已清理，没有可入库产物")
         raise failure
+    _validate_dataset_output_root_usage(request, state.output_root)
     created = context.service.submit(
         _job_request(context),
         TOOL_INGEST_TYPE,
@@ -452,6 +473,7 @@ def _mode_responses(manifest: ToolManifest) -> tuple[ToolModeResponse, ...]:
                 default_ingest_mode=resolved.default_ingest_mode,
                 has_preflight=preflight is not None,
                 uses_output_dir=resolved.uses_output_dir,
+                modifies_input=resolved.modifies_input,
                 run_args=resolved.run.args,
                 preflight_args=None if preflight is None else preflight.args,
                 preflight_append_flags=bool(preflight and preflight.append_flags),
@@ -460,9 +482,10 @@ def _mode_responses(manifest: ToolManifest) -> tuple[ToolModeResponse, ...]:
     return tuple(responses)
 
 
-def _to_summary(item: DiscoveredTool) -> ToolSummaryResponse:
-    """把领域 DiscoveredTool 投影为 HTTP 响应模型。"""
+def _to_summary(item: DiscoveredTool, *, is_admin: bool = True) -> ToolSummaryResponse:
+    """把领域 DiscoveredTool 投影为 HTTP 响应模型；普通成员隐藏宿主机物理路径。"""
     manifest = item.manifest
+    manifest_display = str(item.manifest_path) if is_admin else item.manifest_path.name
     if manifest is None:
         return ToolSummaryResponse(
             tool_id=item.tool_id,
@@ -470,23 +493,33 @@ def _to_summary(item: DiscoveredTool) -> ToolSummaryResponse:
             version="unknown",
             description="",
             status=item.status,
-            error=item.error,
-            manifest_path=str(item.manifest_path),
+            error=item.error if is_admin else "工具清单配置无效，请联系管理员核查",
+            manifest_path=manifest_display,
             tool_dir=None,
             executable_path=None,
         )
     default_mode = resolve_tool_mode(manifest)
     preflight = default_mode.preflight
+    exec_display = (
+        (None if item.executable_path is None else str(item.executable_path))
+        if is_admin
+        else (None if item.executable_path is None else item.executable_path.name)
+    )
+    tool_dir_display = (
+        (None if item.tool_dir is None else str(item.tool_dir)) if is_admin else "<工具目录>"
+    )
     return ToolSummaryResponse(
         tool_id=manifest.id,
         name=manifest.name,
         version=manifest.version,
         description=manifest.description,
         status=item.status,
-        error=item.error,
-        manifest_path=str(item.manifest_path),
-        tool_dir=None if item.tool_dir is None else str(item.tool_dir),
-        executable_path=None if item.executable_path is None else str(item.executable_path),
+        error=item.error
+        if is_admin
+        else ("工具可执行程序尚未就绪，请联系管理员检查" if item.error else None),
+        manifest_path=manifest_display,
+        tool_dir=tool_dir_display,
+        executable_path=exec_display,
         requires_gpu=default_mode.requires_gpu,
         requires_input=default_mode.requires_input,
         allow_network=manifest.allow_network,
@@ -500,6 +533,7 @@ def _to_summary(item: DiscoveredTool) -> ToolSummaryResponse:
         default_ingest_mode=default_mode.default_ingest_mode,
         has_preflight=preflight is not None,
         uses_output_dir=default_mode.uses_output_dir,
+        modifies_input=default_mode.modifies_input,
         run_args=default_mode.run.args,
         preflight_args=None if preflight is None else preflight.args,
         preflight_append_flags=bool(preflight and preflight.append_flags),
@@ -523,6 +557,36 @@ def _to_summary(item: DiscoveredTool) -> ToolSummaryResponse:
     )
 
 
+def _validate_dataset_output_root_usage(request: Request | None, root_name: str) -> None:
+    """当输出目标已登记为纯模型权重存储根时，提前在 HTTP 边界拒绝数据集工具运行或入库（ADR 0014）。"""
+    if request is None:
+        return
+    engine = getattr(request.app.state, "database_engine", None)
+    if engine is None:
+        return
+    from rdp.storage_access.models import StorageUsageKind
+    from rdp.storage_access.provider import StorageRootProvider
+
+    dyn_root = StorageRootProvider(engine).get(root_name)
+    if dyn_root is not None and dyn_root.usage_kind is StorageUsageKind.MODEL_WEIGHTS:
+        raise JobInputError(
+            (
+                Diagnostic(
+                    level=DiagnosticLevel.ERROR,
+                    category=DiagnosticCategory.INPUT,
+                    stage="工具运行准备",
+                    source="平台",
+                    objects=(),
+                    rule="TOOL_OUTPUT_ROOT_USAGE",
+                    actual=f"存储根 {root_name!r} 用途为模型权重（model_weights），不能用于数据集暂存或入库",
+                    expected="选择用途为数据集（dataset）或混合（mixed）的可写存储根",
+                    consequence="本次工具作业未提交",
+                    next_step="切换输出存储根为数据集或混合用途存储根后重试",
+                ),
+            )
+        )
+
+
 def _validate_mode_input(
     requires_input: bool, dataset_id: str | None, input_path: str | None
 ) -> None:
@@ -538,6 +602,128 @@ def _validate_mode_input(
                 "dataset_id", "该工具模式无需本地输入，请省略 dataset_id 和 input_path"
             ).diagnostics
         )
+
+
+def _validate_in_place_input_root_writable(
+    request: Request,
+    dataset_id: str | None,
+    link_name: str | None,
+    input_path: str | None,
+) -> None:
+    """原位修改模式提交前校验输入路径或数据集所在存储根本身并非只读根（writable=True）。"""
+    from sqlalchemy import Engine, select, text
+
+    from rdp.infra.db.connection import session_scope
+    from rdp.infra.diagnostics import InputError
+    from rdp.storage_access.models import StorageRootRow
+
+    engine = getattr(request.app.state, "database_engine", None)
+    if not isinstance(engine, Engine):
+        return
+    with session_scope(engine, read_only=True) as session:
+        roots = tuple(session.scalars(select(StorageRootRow)))
+        if not roots:
+            return
+        roots_by_name = {item.name: item for item in roots}
+        ordered = sorted(roots, key=lambda item: len(Path(item.path).parts), reverse=True)
+        if input_path:
+            target = Path(input_path)
+            matched = next((r for r in ordered if target.is_relative_to(Path(r.path))), None)
+            if matched is not None and not matched.writable:
+                raise InputError(
+                    (
+                        Diagnostic(
+                            level=DiagnosticLevel.ERROR,
+                            category=DiagnosticCategory.INPUT,
+                            stage="工具运行准备",
+                            source="平台",
+                            objects=(),
+                            rule="TOOL_INPUT_ROOT_READONLY",
+                            actual=f"输入所在存储根 {matched.name!r} 为只读，禁止运行原位修改模式",
+                            expected="选择位于可写存储根的数据，或使用输出到新目录的转换模式",
+                            consequence="本次工具运行请求被拒绝，未修改源数据",
+                            next_step="改选可写存储根上的数据集或切换非原位模式",
+                        ),
+                    )
+                )
+        elif dataset_id:
+            sql = (
+                "SELECT dl.storage_root_name FROM dataset_links AS dl "
+                "JOIN dataset_entries AS de ON de.path = dl.entry_path "
+                "WHERE de.dataset_id = :ds_id"
+            )
+            params: dict[str, object] = {"ds_id": dataset_id}
+            if link_name:
+                sql += " AND dl.name = :link_name"
+                params["link_name"] = link_name
+            link_roots = [
+                row[0]
+                for row in session.execute(text(sql), params).all()
+                if isinstance(row[0], str)
+            ]
+            if link_roots and all(
+                not roots_by_name[name].writable for name in link_roots if name in roots_by_name
+            ):
+                raise InputError(
+                    (
+                        Diagnostic(
+                            level=DiagnosticLevel.ERROR,
+                            category=DiagnosticCategory.INPUT,
+                            stage="工具运行准备",
+                            source="平台",
+                            objects=(),
+                            rule="TOOL_INPUT_ROOT_READONLY",
+                            actual="目标数据集关联的存储根为只读，禁止运行原位修改模式",
+                            expected="选择位于可写存储根的数据集，或使用输出到新目录的转换模式",
+                            consequence="本次工具运行请求被拒绝，未修改已入库只读数据",
+                            next_step="改用转换模式输出到可写存储根",
+                        ),
+                    )
+                )
+
+
+def _redact_tool_run_state_for_member(
+    request: Request,
+    context: JobApiContext,
+    record: JobRecord,
+    state: ToolRunState,
+) -> ToolRunState:
+    """对普通成员脱敏工具运行状态中的宿主机可执行路径与禁访存储根路径。"""
+    import shlex
+
+    from sqlalchemy import Engine
+
+    from rdp.infra.db.connection import session_scope
+    from rdp.storage_access.acl import denied_root_paths, redact_denied_path, redact_denied_text
+
+    del record
+    who = identity(context.account).account
+    denied: tuple[Path, ...] = ()
+    engine = getattr(request.app.state, "database_engine", None)
+    if isinstance(engine, Engine):
+        with session_scope(engine, read_only=True) as session:
+            denied = denied_root_paths(session, account_id=who.account_id, role=who.role.value)
+    nav_root = getattr(request.app.state, "tools_nav_root", None)
+    tools_prefix = str(tools_library_root(nav_root)) if isinstance(nav_root, Path) else None
+
+    def clean_token(token: str) -> str:
+        cleaned = redact_denied_text(token, denied)
+        if tools_prefix and cleaned.startswith(tools_prefix + "/"):
+            cleaned = "<工具库>/" + cleaned.removeprefix(tools_prefix + "/")
+        return cleaned
+
+    new_argv = tuple(clean_token(tok) for tok in state.argv)
+    new_exec = Path(state.tool.executable).name
+    new_trace = state.tool.model_copy(update={"executable": new_exec})
+    new_input = None if state.input_path is None else redact_denied_path(state.input_path, denied)
+    return state.model_copy(
+        update={
+            "tool": new_trace,
+            "argv": new_argv,
+            "command_line": shlex.join(new_argv),
+            "input_path": new_input,
+        }
+    )
 
 
 def _job_request(context: JobApiContext) -> JobRequest:

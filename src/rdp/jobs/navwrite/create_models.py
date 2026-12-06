@@ -210,6 +210,7 @@ class LinkPreviewParameters(CreationParameters):
 
     dataset_id: DatasetId
     link: FirstLink
+    complete_planned_collection: bool | None = None
 
 
 class DatasetInformationField(CreationValue):

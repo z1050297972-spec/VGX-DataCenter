@@ -32,72 +32,14 @@ import {
   type ToolSummary,
 } from "../api/tools";
 import { DiagnosticCard } from "../DiagnosticCard";
-import { canWriteToStorageRoot } from "../api/storage";
+import { canWriteToStorageRoot, type StorageRoot } from "../api/storage";
 import { useStorageRoots } from "../storage/queries";
 import { buildCommandPreview } from "./commandPreview";
+import { validateToolsSearch, type ToolsSearch } from "./search";
+
+export { validateToolsSearch, type ToolsSearch };
 
 const toolsRoute = getRouteApi("/tools");
-
-/** /tools 页面允许的 URL 搜索参数，支持从数据集详情页与模型准入页预选工具、模式与表单参数。 */
-export interface ToolsSearch {
-  /** 预选的输入数据集永久编号。 */
-  datasetId?: string;
-  /** 预选的工具标识。 */
-  toolId?: string;
-  /** 预选的工具运行模式标识。 */
-  mode?: string;
-  /** 预选的输入存储根绝对路径（当目标模式需要输入时自动切至路径模式）。 */
-  inputPath?: string;
-  /** 预填的通过子集清单绝对路径（映射到参数 manifest）。 */
-  manifest?: string;
-  /** 预填的机器人型号名（映射到参数 robot_name）。 */
-  robotName?: string;
-  /** 预填的仅严格通过开关（映射到参数 pass_only）。 */
-  passOnly?: boolean;
-  /** 预填的仅已审核可进管线开关（映射到参数 only_ready）。 */
-  onlyReady?: boolean;
-  /** 预填的排除过期数据/规则开关（映射到参数 exclude_stale）。 */
-  excludeStale?: boolean;
-}
-
-function parseOptionalString(raw: unknown): string | undefined {
-  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
-}
-
-// URL query 经 TanStack Router 解析后可能为 boolean、数字 1/0 或字符串 "true"/"1"/"false"/"0"，统一归一化。
-function parseOptionalBoolean(raw: unknown): boolean | undefined {
-  if (typeof raw === "boolean") return raw;
-  if (typeof raw === "number") {
-    if (raw === 1) return true;
-    if (raw === 0) return false;
-    return undefined;
-  }
-  if (typeof raw === "string") {
-    const normalized = raw.trim().toLowerCase();
-    if (normalized === "true" || normalized === "1") return true;
-    if (normalized === "false" || normalized === "0") return false;
-  }
-  return undefined;
-}
-
-/**
- * 校验 /tools 路由的 URL 搜索参数。
- * @param raw - 路由解析得到的原始查询对象。
- * @returns 安全的 ToolsSearch 对象，忽略非法或空值项。
- */
-export function validateToolsSearch(raw: Record<string, unknown>): ToolsSearch {
-  return {
-    datasetId: parseOptionalString(raw.datasetId),
-    toolId: parseOptionalString(raw.toolId),
-    mode: parseOptionalString(raw.mode),
-    inputPath: parseOptionalString(raw.inputPath),
-    manifest: parseOptionalString(raw.manifest),
-    robotName: parseOptionalString(raw.robotName),
-    passOnly: parseOptionalBoolean(raw.passOnly),
-    onlyReady: parseOptionalBoolean(raw.onlyReady),
-    excludeStale: parseOptionalBoolean(raw.excludeStale),
-  };
-}
 
 /**
  * 极简通用工具库页面：动态展示所有 rdp-tool.toml 工具并提供统一运行与预检表单。
@@ -276,6 +218,7 @@ interface LaunchFormValues {
 
 interface EffectiveModeView {
   modeId: string | null;
+  label: string;
   description: string;
   requiresGpu: boolean;
   requiresInput: boolean;
@@ -284,6 +227,7 @@ interface EffectiveModeView {
   defaultIngestMode: IngestMode;
   hasPreflight: boolean;
   usesOutputDir: boolean;
+  modifiesInput: boolean;
   runArgs: readonly string[];
 }
 
@@ -292,6 +236,7 @@ function resolveActiveMode(tool: ToolSummary, selectedModeId?: string): Effectiv
   if (matched) return fromModeSummary(tool, matched);
   return {
     modeId: null,
+    label: tool.name,
     description: tool.description,
     requiresGpu: tool.requires_gpu,
     requiresInput: tool.requires_input,
@@ -300,6 +245,7 @@ function resolveActiveMode(tool: ToolSummary, selectedModeId?: string): Effectiv
     defaultIngestMode: tool.default_ingest_mode,
     hasPreflight: tool.has_preflight,
     usesOutputDir: tool.uses_output_dir,
+    modifiesInput: Boolean((tool as Partial<{ modifies_input: boolean }>).modifies_input),
     runArgs: tool.run_args,
   };
 }
@@ -307,6 +253,7 @@ function resolveActiveMode(tool: ToolSummary, selectedModeId?: string): Effectiv
 function fromModeSummary(tool: ToolSummary, mode: ToolMode): EffectiveModeView {
   return {
     modeId: mode.id,
+    label: mode.label,
     description: mode.description || tool.description,
     requiresGpu: mode.requires_gpu,
     requiresInput: mode.requires_input,
@@ -315,6 +262,7 @@ function fromModeSummary(tool: ToolSummary, mode: ToolMode): EffectiveModeView {
     defaultIngestMode: mode.default_ingest_mode,
     hasPreflight: mode.has_preflight,
     usesOutputDir: mode.uses_output_dir,
+    modifiesInput: Boolean((mode as Partial<{ modifies_input: boolean }>).modifies_input),
     runArgs: mode.run_args,
   };
 }
@@ -329,13 +277,17 @@ function resolveInitialModeId(tool: ToolSummary, requestedMode?: string): string
 function ToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch }): ReactElement {
   const { tool, prefill } = props;
   if (tool.status !== "ready") {
+    const previewMode = resolveActiveMode(tool, resolveInitialModeId(tool, prefill.mode));
     return (
       <Card title={`${tool.name}（${tool.tool_id}）`}>
-        <Alert
-          type="error"
-          title="该工具当前不可运行"
-          description={tool.error ?? "请检查清单配置"}
-        />
+        <div className="tools-unready-stack">
+          {tool.status !== "invalid" && <ToolMetaTags tool={tool} activeMode={previewMode} />}
+          <Alert
+            type="error"
+            title="该工具当前不可运行"
+            description={tool.error ?? "请检查清单配置"}
+          />
+        </div>
       </Card>
     );
   }
@@ -365,10 +317,17 @@ function ReadyToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch })
     retry: false,
     staleTime: 0,
   });
-  const writableRoots = (roots.data?.items ?? []).filter((item) => canWriteToStorageRoot(item));
-  const defaultWritableRoot = pickDefaultWritableRoot(writableRoots);
-  useDefaultOutputRoot(form, defaultWritableRoot);
   const watchedValues = Form.useWatch([], form) as Partial<LaunchFormValues> | undefined;
+  const currentIngestMode = watchedValues?.ingest_mode ?? activeMode.defaultIngestMode;
+  const isModelDownload =
+    tool.tool_id === "rdp-dl" &&
+    watchedValues?.params?.repo_type === "model" &&
+    currentIngestMode === "none";
+  const writableRoots = (roots.data?.items ?? []).filter((item) =>
+    matchesToolStorageUsage(item, isModelDownload),
+  );
+  const defaultWritableRoot = pickDefaultWritableRoot(writableRoots);
+  useDefaultOutputRoot(form, defaultWritableRoot, writableRoots);
   const runMutation = useMutation({
     mutationFn: (values: LaunchFormValues) =>
       submitToolRun({
@@ -394,7 +353,6 @@ function ReadyToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch })
     },
   });
   const datasetOptions = buildDatasetOptions(datasets.data?.items ?? []);
-  const currentIngestMode = watchedValues?.ingest_mode ?? activeMode.defaultIngestMode;
   const effectivePreviewValues: Partial<LaunchFormValues> = watchedValues ?? {
     inputMode: initialInputMode,
     dataset_id: initialInputMode === "dataset" ? prefill.datasetId : undefined,
@@ -484,16 +442,26 @@ function pickDefaultWritableRoot(
   return (writableRoots.find((item) => item.online) ?? writableRoots[0])?.name;
 }
 
+function matchesToolStorageUsage(root: StorageRoot, isModelDownload: boolean): boolean {
+  if (!canWriteToStorageRoot(root)) return false;
+  const usage = (root as Partial<StorageRoot>).usage_kind;
+  if (!usage) return true;
+  return isModelDownload ? usage !== "dataset" : usage !== "model_weights";
+}
+
 function useDefaultOutputRoot(
   form: ReturnType<typeof Form.useForm<LaunchFormValues>>[0],
   defaultRoot: string | undefined,
+  writableRoots: readonly { name: string }[],
 ): void {
   useEffect(() => {
-    // 存储根列表异步返回后，AntD Form 不会重新应用 initialValues，需补填首个在线可写根。
-    if (defaultRoot && !form.getFieldsValue().output_root) {
+    // 存储根列表异步返回或切换模式导致原选存储根不再适用时，自动切回首个合法在线可写根。
+    const current = form.getFieldsValue().output_root;
+    const stillValid = Boolean(current && writableRoots.some((item) => item.name === current));
+    if (defaultRoot && (!current || !stillValid)) {
       form.setFieldValue("output_root", defaultRoot);
     }
-  }, [defaultRoot, form]);
+  }, [defaultRoot, form, writableRoots]);
 }
 
 function extractInputSource(
@@ -518,7 +486,7 @@ function buildRunPayload(
   activeParams: readonly ToolParam[],
 ) {
   const source = extractInputSource(values, activeMode.requiresInput);
-  const ingestMode = values.ingest_mode;
+  const ingestMode: IngestMode = activeMode.usesOutputDir ? values.ingest_mode : "none";
   const targetName = values.dataset_name?.trim() || null;
   return {
     mode: activeMode.modeId,
@@ -579,8 +547,22 @@ function buildLivePreview(
   });
 }
 
+function isInPlaceMutatingMode(activeMode: EffectiveModeView): boolean {
+  if (activeMode.modifiesInput) return true;
+  if (activeMode.usesOutputDir || !activeMode.requiresInput) return false;
+  const text = `${activeMode.label} ${activeMode.description}`.toLowerCase();
+  return (
+    text.includes("原位") ||
+    text.includes("in-place") ||
+    text.includes("inplace") ||
+    text.includes("重写") ||
+    text.includes("修复")
+  );
+}
+
 function ToolMetaTags(props: { tool: ToolSummary; activeMode: EffectiveModeView }): ReactElement {
   const { tool, activeMode } = props;
+  const inPlace = isInPlaceMutatingMode(activeMode);
   return (
     <Flex gap="small" wrap className="tools-meta-tags">
       {tool.formats.map((fmt) => (
@@ -592,7 +574,13 @@ function ToolMetaTags(props: { tool: ToolSummary; activeMode: EffectiveModeView 
       {activeMode.requiresGpu && <Tag color="processing">使用 GPU</Tag>}
       {tool.allow_network && <Tag color="cyan">支持联网</Tag>}
       {!activeMode.requiresInput && <Tag color="geekblue">无需本地输入</Tag>}
-      <Tag>{activeMode.usesOutputDir ? "整包输出（1 个数据集）" : "只读检查模式"}</Tag>
+      {activeMode.usesOutputDir ? (
+        <Tag>整包输出（1 个数据集）</Tag>
+      ) : inPlace ? (
+        <Tag color="warning">原位修改输入（无新目录产物）</Tag>
+      ) : (
+        <Tag>无新目录产物</Tag>
+      )}
     </Flex>
   );
 }
@@ -717,7 +705,7 @@ function ToolOutputFields(props: {
   rootsLoading: boolean;
   writableRoots: { name: string; path: string; online: boolean }[];
 }): ReactElement {
-  const showRegisterFields = props.ingestMode === "new_dataset";
+  const showRegisterFields = props.usesOutputDir && props.ingestMode === "new_dataset";
   return (
     <>
       <Form.Item
@@ -734,14 +722,16 @@ function ToolOutputFields(props: {
           }))}
         />
       </Form.Item>
-      <Form.Item name="ingest_mode" label="完成后结果登记方式">
-        <Radio.Group
-          options={[
-            { value: "new_dataset", label: "自动整包登记为 1 个新数据集" },
-            { value: "none", label: "仅运行输出（暂不动数据集列表）" },
-          ]}
-        />
-      </Form.Item>
+      {props.usesOutputDir && (
+        <Form.Item name="ingest_mode" label="完成后结果登记方式">
+          <Radio.Group
+            options={[
+              { value: "new_dataset", label: "自动整包登记为 1 个新数据集" },
+              { value: "none", label: "仅运行输出（暂不动数据集列表）" },
+            ]}
+          />
+        </Form.Item>
+      )}
       {showRegisterFields && (
         <>
           <Form.Item

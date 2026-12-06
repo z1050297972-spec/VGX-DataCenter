@@ -99,10 +99,14 @@ export function DownloadPage(): ReactElement {
   const [state, setState] = useState<WorkbenchState>(() =>
     createInitialState(search.repo, initialType),
   );
-  const writableRoots = (roots.data?.items ?? []).filter((item) => canWriteToStorageRoot(item));
+  const writableRoots = (roots.data?.items ?? []).filter(
+    (item) => canWriteToStorageRoot(item) && matchesRepoUsageKind(item, state.repoType),
+  );
   const defaultRoot = pickDefaultRoot(writableRoots);
 
-  const effectiveRootName = state.outputRoot ?? defaultRoot;
+  const effectiveRootName = writableRoots.some((item) => item.name === state.outputRoot)
+    ? state.outputRoot
+    : defaultRoot;
   const selectedRoot = writableRoots.find((item) => item.name === effectiveRootName);
   const rdpDlTool = tools.data?.items.find((item) => item.tool_id === "rdp-dl");
   const built = buildRdpDlCommands(toCommandInput(state, selectedRoot?.path));
@@ -191,7 +195,11 @@ export function DownloadPage(): ReactElement {
             开源下载（rdp-dl 终端工作台）
           </Typography.Title>
           <Space wrap>
-            <RouteLinkButton to="/datasets">数据集一键扫描</RouteLinkButton>
+            {isAdmin && (
+              <RouteLinkButton to="/datasets" search={{ sync: true }}>
+                数据集一键扫描
+              </RouteLinkButton>
+            )}
             <RouteLinkButton to="/models">模型权重扫描</RouteLinkButton>
             <RouteLinkButton to="/tools" search={{ toolId: "rdp-dl" }}>
               完整工具表单
@@ -290,6 +298,13 @@ function defaultTargetDir(repoType: DownloadRepoType): string {
 
 function pickDefaultRoot(writableRoots: readonly StorageRoot[]): string | undefined {
   return (writableRoots.find((item) => item.online) ?? writableRoots[0])?.name;
+}
+
+// 按仓库类型隔离存储根用途：数据集允许 dataset/mixed，模型允许 model_weights/mixed（未带 usage_kind 的旧测试夹具兼容放行）。
+function matchesRepoUsageKind(root: StorageRoot, repoType: DownloadRepoType): boolean {
+  const usage = (root as Partial<StorageRoot>).usage_kind;
+  if (!usage) return true;
+  return repoType === "model" ? usage !== "dataset" : usage !== "model_weights";
 }
 
 function toCommandInput(state: WorkbenchState, rootPath?: string): RdpDlCommandInput {
@@ -707,12 +722,34 @@ function PlatformRunCard(props: {
   return (
     <Card title="3. 平台后台运行（调用同一 rdp-dl CLI）">
       {!ready && !props.toolsLoading ? (
-        <Alert
-          type="info"
-          showIcon
-          title="平台未启用 rdp-dl 工具清单"
-          description="您仍可直接复制上方终端命令下载；如需在平台后台一键触发，请将 docs/tools/examples/rdp-dl.toml 放入 /mnt/datasets/工具/_manifests/rdp-dl.toml 并刷新。"
-        />
+        props.tool === undefined ? (
+          <Alert
+            type="info"
+            showIcon
+            title="平台未启用 rdp-dl 工具清单"
+            description="您仍可直接复制上方终端命令下载；如需在平台后台一键触发，请将 docs/tools/examples/rdp-dl.toml 放入 /mnt/datasets/工具/_manifests/rdp-dl.toml 并刷新。"
+          />
+        ) : props.tool.status === "missing_executable" ? (
+          <Alert
+            type="warning"
+            showIcon
+            title="已发现 rdp-dl 清单，但可执行文件未就绪"
+            description={
+              props.tool.error ??
+              "请确认 rdp-dl 可执行文件已安装且具备执行权限，您仍可先复制上方终端命令运行。"
+            }
+          />
+        ) : (
+          <Alert
+            type="error"
+            showIcon
+            title="rdp-dl 工具清单校验未通过"
+            description={
+              props.tool.error ??
+              "请修正 /mnt/datasets/工具/_manifests/rdp-dl.toml 清单语法或字段配置后刷新。"
+            }
+          />
+        )
       ) : (
         <div className="downloads-cmd-group">
           <Typography.Text type="secondary">

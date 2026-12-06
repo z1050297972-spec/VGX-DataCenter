@@ -52,7 +52,7 @@ export function useStorageRoots(enabled = true): UseQueryResult<StorageRoots> {
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["storage-roots", identity.data?.account_id],
-    enabled: enabled && !!identity.data && !identity.data.must_change_password,
+    enabled: enabled && !!identity.data,
     queryFn: ({ signal }) => getStorageRoots({ client, payload: undefined, signal }),
     staleTime: STORAGE_STALE_TIME_MS,
     gcTime: STORAGE_GC_TIME_MS,
@@ -69,8 +69,7 @@ export function useHostMounts(enabled: boolean): UseQueryResult<HostMounts> {
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["storage-host-mounts", identity.data?.account_id],
-    enabled:
-      enabled && identity.data?.role === "administrator" && !identity.data.must_change_password,
+    enabled: enabled && identity.data?.role === "administrator",
     queryFn: ({ signal }) => listHostMounts({ client, payload: undefined, signal }),
     staleTime: 0,
     gcTime: 0,
@@ -85,15 +84,13 @@ export function useHostMounts(enabled: boolean): UseQueryResult<HostMounts> {
 export function useStorageRootImpact(
   name: string | null,
   sessionId = 0,
+  enabled = true,
 ): UseQueryResult<StorageRootImpact> {
   const client = useAccountClient();
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["storage-root-impact", identity.data?.account_id, name, sessionId],
-    enabled:
-      Boolean(name) &&
-      identity.data?.role === "administrator" &&
-      !identity.data.must_change_password,
+    enabled: enabled && Boolean(name) && identity.data?.role === "administrator",
     queryFn: ({ signal }) =>
       getStorageRootImpact({ client, name: name ?? "", payload: undefined, signal }),
     staleTime: 0,
@@ -112,10 +109,7 @@ export function useStorageRootPermissions(name: string | null): UseQueryResult<R
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["storage-root-permissions", identity.data?.account_id, name],
-    enabled:
-      Boolean(name) &&
-      identity.data?.role === "administrator" &&
-      !identity.data.must_change_password,
+    enabled: Boolean(name) && identity.data?.role === "administrator",
     queryFn: ({ signal }) =>
       getStorageRootPermissions({ client, name: name ?? "", payload: undefined, signal }),
     staleTime: 0,
@@ -133,10 +127,7 @@ export function useStorageScanIgnores(name: string | null): UseQueryResult<ScanI
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["storage-scan-ignores", identity.data?.account_id, name],
-    enabled:
-      Boolean(name) &&
-      identity.data?.role === "administrator" &&
-      !identity.data.must_change_password,
+    enabled: Boolean(name) && identity.data?.role === "administrator",
     queryFn: ({ signal }) =>
       listStorageScanIgnores({ client, name: name ?? "", payload: undefined, signal }),
     staleTime: 0,
@@ -156,10 +147,7 @@ export function useAccountStoragePermissions(
   const identity = useCurrentAccount();
   return useQuery({
     queryKey: ["account-storage-permissions", identity.data?.account_id, accountId],
-    enabled:
-      Boolean(accountId) &&
-      identity.data?.role === "administrator" &&
-      !identity.data.must_change_password,
+    enabled: Boolean(accountId) && identity.data?.role === "administrator",
     queryFn: ({ signal }) =>
       getAccountStoragePermissions({
         client,
@@ -247,10 +235,18 @@ export function useDeleteStorageRoot(): UseMutationResult<
         payload: undefined,
         signal: new AbortController().signal,
       }),
-    onSuccess: () => {
+    onSuccess: (_result, variables) => {
+      // 先移除已解绑根的 impact 缓存，避免弹窗卸载前失效重拉触发 404 Not Found。
+      queryClient.removeQueries({
+        predicate: (query) =>
+          query.queryKey[0] === "storage-root-impact" && query.queryKey[2] === variables.name,
+      });
       void queryClient.invalidateQueries({ queryKey: ["storage-roots"] });
       void queryClient.invalidateQueries({ queryKey: ["storage-host-mounts"] });
-      void queryClient.invalidateQueries({ queryKey: ["storage-root-impact"] });
+      void queryClient.invalidateQueries({
+        predicate: (query) =>
+          query.queryKey[0] === "storage-root-impact" && query.queryKey[2] !== variables.name,
+      });
       void queryClient.invalidateQueries({ queryKey: ["storage-root-permissions"] });
       void queryClient.invalidateQueries({ queryKey: ["account-storage-permissions"] });
     },

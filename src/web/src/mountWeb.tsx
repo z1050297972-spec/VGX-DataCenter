@@ -2,6 +2,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { ConfigProvider, theme, type ThemeConfig } from "antd";
+import zhCN from "antd/locale/zh_CN";
 import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { appQueryClient, router } from "./router";
@@ -166,6 +167,7 @@ function AppTheme() {
   const dark = useSyncExternalStore(subscribeToColorScheme, isDarkScheme, () => false);
   return (
     <ConfigProvider
+      locale={zhCN}
       theme={{
         // 保留既有变量作用域和系统主题订阅，只替换视觉 token。
         cssVar: { key: "css-var-root" },

@@ -14,9 +14,10 @@ interface Props {
   /** 当前草稿；null 表示无采集信息。 */ value: CollectionValue | null;
   /** 编辑页基线，用于保留原来引用的停用项。 */ original: CollectionValue | null;
   /** 请求提交中或基线过期。 */ disabled: boolean;
-  /** 将完整 collection 交回草稿；选择方式时同时提供来源，供新建表单原子更新。 */ onChange: (
+  /** 将完整 collection 交回草稿；选择方式或单型号机器人时同时带出来源与推荐机器人型号，供新建表单原子更新。 */ onChange: (
     value: CollectionValue | null,
     origin?: string,
+    robotModel?: string,
   ) => void;
   /** 选择方式时把对应来源交回会话，是否补齐由会话判断。 */ onOrigin?: (origin: string) => void;
 }
@@ -201,7 +202,20 @@ function RobotReference(props: ReferencesProps): ReactElement {
           value.robot_ids,
         )}
         onChange={(robot_ids) => {
-          props.onChange({ ...value, robot_ids });
+          const models = [
+            ...new Set(
+              (robots.data?.items ?? [])
+                .filter(
+                  (item) => robot_ids.includes(item.robot_id) && item.robot_model.trim().length > 0,
+                )
+                .map((item) => item.robot_model.trim()),
+            ),
+          ];
+          props.onChange(
+            { ...value, robot_ids },
+            undefined,
+            models.length === 1 ? models[0] : undefined,
+          );
         }}
       />
     </label>

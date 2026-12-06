@@ -7,22 +7,31 @@ from rdp.jobs.datasets import vocabulary
 
 
 def options(
-    values: tuple[tuple[str, ...], ...], terms: tuple[vocabulary.VocabularyTerm, ...]
+    values: tuple[tuple[str, ...], ...],
+    terms: tuple[vocabulary.VocabularyTerm, ...],
+    custom_terms: tuple[vocabulary.VocabularyTerm, ...] = (),
 ) -> tuple[FilterOption, ...]:
-    """按数据集去重计数；推荐词表允许自定义值，未标注最后，零计数词表项仍可选。"""
+    """按数据集去重计数；合并内置词表、预建自定义词表与数据集实际出现的编码，未标注最后。"""
     counts: dict[str, int] = {}
     for row in values:
         for code in set(row):
             counts[code] = counts.get(code, 0) + 1
-    known = {term.code for term in terms}
+    builtin_codes = {term.code for term in terms}
+    dedup_custom = tuple(term for term in custom_terms if term.code not in builtin_codes)
+    custom_map = {term.code: term.name for term in dedup_custom}
+    extra_codes = sorted((set(counts.keys()) | set(custom_map.keys())) - builtin_codes)
     return (
         tuple(
             FilterOption(value=term.code, label=term.name, count=counts.get(term.code, 0))
             for term in terms
         )
         + tuple(
-            FilterOption(value=code, label=code, count=counts[code])
-            for code in sorted(counts.keys() - known)
+            FilterOption(
+                value=code,
+                label=custom_map.get(code, code),
+                count=counts.get(code, 0),
+            )
+            for code in extra_codes
         )
         + (
             FilterOption(

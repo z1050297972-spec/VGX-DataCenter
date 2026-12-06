@@ -971,4 +971,86 @@ describe("存储根页面", () => {
       page.close();
     }
   });
+
+  it("回归契约：must_change_password 账号正常加载存储根并显示改密提醒，且解绑成功后不再对已删根请求 /impact", async () => {
+    const base = storageRoots.items[0];
+    if (!base) throw new Error("测试样本缺失");
+    let deleted = false;
+    let postDeleteImpact404Count = 0;
+    const rootItem = {
+      ...base,
+      name: "temp_disk",
+      path: "/mnt/temp_disk",
+      writable: false,
+      usage_kind: "dataset" as const,
+    };
+    const impact: StorageRootImpact = {
+      root_name: "temp_disk",
+      path: "/mnt/temp_disk",
+      writable: false,
+      usage_kind: "dataset",
+      default_member_permission: "read",
+      mount_kind: "ext4",
+      mount_point: "/mnt/temp_disk",
+      uuid: "11111111-2222-3333-4444-555555555555",
+      nfs_export: null,
+      active_jobs: [],
+      affected_dataset_count: 0,
+      affected_dataset_ids: [],
+      model_architectures: [],
+      model_weights: [],
+      write_member_count: 0,
+      scan_ignore_count: 0,
+      pending_migration: null,
+      can_delete: true,
+      delete_block_reasons: [],
+    };
+
+    const page = mountPage("/storage-roots", (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/auth/me") {
+        return Promise.resolve(Response.json({ ...account, must_change_password: true }));
+      }
+      if (url.pathname === "/api/storage-roots" && request.method === "GET") {
+        return Promise.resolve(Response.json({ items: deleted ? [] : [rootItem] }));
+      }
+      if (url.pathname === "/api/storage-roots/temp_disk/impact") {
+        if (deleted) {
+          postDeleteImpact404Count += 1;
+          return Promise.resolve(Response.json({ detail: "Not Found" }, { status: 404 }));
+        }
+        return Promise.resolve(Response.json(impact));
+      }
+      if (url.pathname === "/api/storage-roots/temp_disk" && request.method === "DELETE") {
+        deleted = true;
+        return Promise.resolve(
+          Response.json({
+            deleted_name: "temp_disk",
+            affected_dataset_count: 0,
+            rescan_job_id: "701",
+          }),
+        );
+      }
+      return Promise.resolve(Response.json({ status: "ok" }));
+    });
+
+    try {
+      expect(await screen.findByText("temp_disk")).toBeTruthy();
+      expect(screen.getByText(/当前正在使用初始或重置后的密码/)).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: /删除|解绑/ }));
+      const delDialog = await screen.findByRole("dialog");
+      const confirmInput = await within(delDialog).findByLabelText("输入存储根名称确认解绑");
+      await waitFor(() => {
+        expect(confirmInput).toHaveProperty("disabled", false);
+      });
+      fireEvent.change(confirmInput, { target: { value: "temp_disk" } });
+      fireEvent.click(within(delDialog).getByRole("button", { name: "确认解绑存储根" }));
+
+      expect(await screen.findByText(/已解绑存储根 temp_disk/)).toBeTruthy();
+      expect(postDeleteImpact404Count).toBe(0);
+    } finally {
+      page.close();
+    }
+  });
 });

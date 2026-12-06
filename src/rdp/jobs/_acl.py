@@ -7,10 +7,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import cast
 
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session
 
 from rdp.accounts.errors import AuthorizationError
@@ -47,6 +47,7 @@ from rdp.storage_access.acl import (
     require_root_writable,
     resolve_dataset_access,
     storage_access_denied,
+    writable_root_names,
 )
 
 # 级联追查关联作业的最大深度，防止异常循环引用。
@@ -84,6 +85,7 @@ class JobAccessRequirements:
     read_paths: frozenset[str] = frozenset()
     write_paths: frozenset[str] = frozenset()
     dataset_ids: frozenset[str] = frozenset()
+    mutating_dataset_ids: frozenset[str] = frozenset()
 
 
 def _parse_job_ref(value: object) -> int | None:
@@ -107,51 +109,127 @@ def _extend_non_empty_strs(target: set[str], value: object) -> None:
             target.add(item)
 
 
+def _is_in_place_tool_mutation(type_name: str, parameters: Mapping[str, object]) -> bool:
+    """判断工具运行作业是否会对输入数据集或输入路径做原位改写。"""
+    if type_name not in {"tool_run", "tool_run_gpu"}:
+        return False
+    if parameters.get("modifies_input") is True:
+        return True
+    raw_mode = parameters.get("mode")
+    if isinstance(raw_mode, str) and raw_mode:
+        lowered = raw_mode.lower()
+        if lowered.startswith(("fix_", "rw_")) or "inplace" in lowered or "in_place" in lowered:
+            return True
+    raw_params = parameters.get("params")
+    if isinstance(raw_params, Mapping):
+        inner = cast(Mapping[str, object], raw_params)
+        if inner.get("in_place") is True or inner.get("inplace") is True:
+            return True
+    return False
+
+
+@dataclass
+class _AccessAccumulator:
+    """递归遍历作业引用树时累积收集的读写存储根、路径与数据集集合。"""
+
+    read_roots: set[str] = field(default_factory=set)
+    write_roots: set[str] = field(default_factory=set)
+    read_paths: set[str] = field(default_factory=set)
+    write_paths: set[str] = field(default_factory=set)
+    dataset_ids: set[str] = field(default_factory=set)
+    mutating_dataset_ids: set[str] = field(default_factory=set)
+
+
+def _collect_dataset_link_targets(
+    session: Session,
+    dataset_id: str,
+    link_name: str | None,
+    *,
+    require_write: bool,
+    acc: _AccessAccumulator,
+) -> None:
+    """解析数据集指定链接（或原位修改时关联存储根）的目标根与路径，防止跨根裁剪数据集越权访问。"""
+    target_roots = acc.write_roots if require_write else acc.read_roots
+    target_paths = acc.write_paths if require_write else acc.read_paths
+    if link_name:
+        rows = session.execute(
+            text(
+                "SELECT dl.storage_root_name, dl.source_path, dl.observed_target "
+                "FROM dataset_links AS dl "
+                "JOIN dataset_entries AS de ON de.path = dl.entry_path "
+                "WHERE de.dataset_id = :ds_id AND dl.name = :link_name"
+            ),
+            {"ds_id": dataset_id, "link_name": link_name},
+        ).all()
+        for root_name, source_path, observed_target in rows:
+            if isinstance(root_name, str) and root_name:
+                target_roots.add(root_name)
+            for candidate in (source_path, observed_target):
+                if isinstance(candidate, str) and candidate.startswith("/"):
+                    target_paths.add(candidate)
+
+
 def _collect_direct_fields(
     session: Session,
     type_name: str,
     parameters: Mapping[str, object],
-    *,
-    read_roots: set[str],
-    write_roots: set[str],
-    read_paths: set[str],
-    dataset_ids: set[str],
+    acc: _AccessAccumulator,
 ) -> None:
     """从单层作业参数中提取直接声明的存储根、路径与数据集编号。"""
+    in_place_mutation = _is_in_place_tool_mutation(type_name, parameters)
     raw_storage_root = parameters.get("storage_root")
     if isinstance(raw_storage_root, str) and raw_storage_root:
         if type_name in _STORAGE_ROOT_WRITE_TYPES:
-            write_roots.add(raw_storage_root)
+            acc.write_roots.add(raw_storage_root)
         else:
-            read_roots.add(raw_storage_root)
+            acc.read_roots.add(raw_storage_root)
 
-    _extend_non_empty_strs(read_roots, parameters.get("root_names"))
+    _extend_non_empty_strs(acc.read_roots, parameters.get("root_names"))
 
     raw_output_root = parameters.get("output_root")
     if isinstance(raw_output_root, str) and raw_output_root:
-        write_roots.add(raw_output_root)
+        acc.write_roots.add(raw_output_root)
 
     raw_dataset_id = parameters.get("dataset_id")
+    raw_link_name = parameters.get("link_name")
+    link_name = raw_link_name if isinstance(raw_link_name, str) and raw_link_name else None
     if isinstance(raw_dataset_id, str) and raw_dataset_id:
-        dataset_ids.add(raw_dataset_id)
+        acc.dataset_ids.add(raw_dataset_id)
+        if in_place_mutation:
+            acc.mutating_dataset_ids.add(raw_dataset_id)
+        if link_name is not None:
+            _collect_dataset_link_targets(
+                session,
+                raw_dataset_id,
+                link_name,
+                require_write=in_place_mutation,
+                acc=acc,
+            )
 
     for list_key in ("dataset_ids", "input_dataset_ids"):
-        _extend_non_empty_strs(dataset_ids, parameters.get(list_key))
+        _extend_non_empty_strs(acc.dataset_ids, parameters.get(list_key))
 
     for path_key in ("old_prefix", "new_prefix", "target_path", "source_path", "input_path"):
         raw_path = parameters.get(path_key)
         if isinstance(raw_path, str) and raw_path.startswith("/"):
-            read_paths.add(raw_path)
+            if path_key == "input_path" and in_place_mutation:
+                acc.write_paths.add(raw_path)
+            else:
+                acc.read_paths.add(raw_path)
 
     raw_link = parameters.get("link")
     if isinstance(raw_link, Mapping):
         target = cast(Mapping[str, object], raw_link).get("target_path")
         if isinstance(target, str) and target.startswith("/"):
-            read_paths.add(target)
+            acc.read_paths.add(target)
 
     # 模型架构目录创建需绑定根 read_write；权重扫描默认需 read，开启 auto_register 需 read_write。
     _collect_model_job_roots(
-        session, type_name, parameters, read_roots=read_roots, write_roots=write_roots
+        session,
+        type_name,
+        parameters,
+        read_roots=acc.read_roots,
+        write_roots=acc.write_roots,
     )
 
     # 人工血缘删除记录时，若该记录关联禁访数据集，同样纳入数据集校验集合。
@@ -165,7 +243,7 @@ def _collect_direct_fields(
                 )
             )
             for item in linked:
-                dataset_ids.add(item)
+                acc.dataset_ids.add(item)
 
 
 def _collect_model_job_roots(
@@ -200,32 +278,20 @@ def extract_job_requirements(
     paths: StatePaths | None = None,
 ) -> JobAccessRequirements:
     """递归提取作业（含级联引用的预览/下载/转换作业及保存预览文件）涉及的全部 ACL 目标。"""
-    read_roots: set[str] = set()
-    write_roots: set[str] = set()
-    read_paths: set[str] = set()
-    write_paths: set[str] = set()
-    dataset_ids: set[str] = set()
+    acc = _AccessAccumulator()
     visited_jobs: set[int] = set()
 
     if definition is not None:
         for use in definition.storage:
             if use.write:
-                write_roots.add(use.name)
+                acc.write_roots.add(use.name)
             else:
-                read_roots.add(use.name)
+                acc.read_roots.add(use.name)
 
     def walk(current_type: str, current_params: Mapping[str, object], depth: int) -> None:
         if depth > _MAX_REFERENCE_DEPTH:
             return
-        _collect_direct_fields(
-            session,
-            current_type,
-            current_params,
-            read_roots=read_roots,
-            write_roots=write_roots,
-            read_paths=read_paths,
-            dataset_ids=dataset_ids,
-        )
+        _collect_direct_fields(session, current_type, current_params, acc)
         for key in _JOB_REF_KEYS:
             ref_id = _parse_job_ref(current_params.get(key))
             if ref_id is None or ref_id in visited_jobs:
@@ -237,7 +303,7 @@ def extract_job_requirements(
                 and current_type in _PREVIEW_APPLY_TYPES
             ):
                 _collect_saved_preview(
-                    paths, ref_id, dataset_ids=dataset_ids, read_paths=read_paths
+                    paths, ref_id, dataset_ids=acc.dataset_ids, read_paths=acc.read_paths
                 )
             ref_job = session.get(JobRow, ref_id)
             if ref_job is not None:
@@ -245,11 +311,12 @@ def extract_job_requirements(
 
     walk(type_name, parameters, 0)
     return JobAccessRequirements(
-        read_roots=frozenset(read_roots),
-        write_roots=frozenset(write_roots),
-        read_paths=frozenset(read_paths),
-        write_paths=frozenset(write_paths),
-        dataset_ids=frozenset(dataset_ids),
+        read_roots=frozenset(acc.read_roots),
+        write_roots=frozenset(acc.write_roots),
+        read_paths=frozenset(acc.read_paths),
+        write_paths=frozenset(acc.write_paths),
+        dataset_ids=frozenset(acc.dataset_ids),
+        mutating_dataset_ids=frozenset(acc.mutating_dataset_ids),
     )
 
 
@@ -363,6 +430,72 @@ def require_job_submittable(
     for ds_id in sorted(req.dataset_ids):
         if session.get(DatasetRow, ds_id) is not None:
             require_dataset_visible(session, ds_id, account_id=account_id, role=role)
+    if req.mutating_dataset_ids:
+        writable = writable_root_names(session, account_id=account_id, role=role)
+        existing_mut = tuple(
+            ds_id for ds_id in sorted(req.mutating_dataset_ids) if session.get(DatasetRow, ds_id)
+        )
+        if existing_mut:
+            scopes = resolve_dataset_access(session, existing_mut, account_id=account_id, role=role)
+            for ds_id in existing_mut:
+                if not (scopes[ds_id].readable_roots & writable):
+                    raise storage_access_denied(
+                        "原位修改模式需要目标数据集所在存储根具备写入权限（read_write）",
+                        stage="作业权限校验",
+                        objects=(DiagnosticObject(key="dataset_id", value=ds_id),),
+                    )
+
+
+def require_job_cancellable(
+    session: Session,
+    record: JobRecord,
+    *,
+    account_id: int,
+    role: str | None = None,
+    definition: JobDefinition | None = None,
+    paths: StatePaths | None = None,
+) -> None:
+    """校验当前账号可取消指定作业：首先须可见；非本人提交时禁取消系统/管理员作业且须具备同级写入权限。"""
+    require_job_visible(
+        session,
+        job_id=record.job_id,
+        type_name=record.type_name,
+        parameters=record.parameters,
+        account_id=account_id,
+        role=role,
+        definition=definition,
+        paths=paths,
+    )
+    if role == "administrator":
+        return
+    account = session.get(AccountRow, account_id)
+    effective_role = role or (None if account is None else account.role)
+    if effective_role == "administrator":
+        return
+    submitter_id = record.submitted_by.account_id
+    if submitter_id == account_id:
+        return
+    if submitter_id is None and has_dynamic_storage_roots(session):
+        raise storage_access_denied(
+            "普通成员无权取消系统后台自动触发的作业",
+            stage="作业取消权限校验",
+            objects=(DiagnosticObject(key="job_id", value=str(record.job_id)),),
+        )
+    if definition is not None and definition.submission_role is Role.ADMINISTRATOR:
+        raise storage_access_denied(
+            "普通成员无权取消管理员专属作业",
+            stage="作业取消权限校验",
+            objects=(DiagnosticObject(key="job_id", value=str(record.job_id)),),
+        )
+    require_job_submittable(
+        session,
+        type_name=record.type_name,
+        parameters=record.parameters,
+        account_id=account_id,
+        role=effective_role,
+        definition=definition,
+        paths=paths,
+    )
 
 
 def recheck_worker_job_acl(
@@ -441,6 +574,22 @@ def _verify_member_requirements(
             for ds_id in existing:
                 if not scopes[ds_id].visible:
                     raise _worker_acl_denied(record, f"提交人对目标数据集 {ds_id} 已无访问权限")
+    if req.mutating_dataset_ids:
+        writable = writable_root_names(session, account_id=submitter_id, role=role)
+        existing_mut = tuple(
+            ds_id
+            for ds_id in sorted(req.mutating_dataset_ids)
+            if session.get(DatasetRow, ds_id) is not None
+        )
+        if existing_mut:
+            scopes = resolve_dataset_access(
+                session, existing_mut, account_id=submitter_id, role=role
+            )
+            for ds_id in existing_mut:
+                if not (scopes[ds_id].readable_roots & writable):
+                    raise _worker_acl_denied(
+                        record, f"提交人对原位修改目标数据集 {ds_id} 所在存储根已无写入权限"
+                    )
 
 
 def _worker_acl_denied(record: JobRecord, actual: str) -> AuthorizationError:

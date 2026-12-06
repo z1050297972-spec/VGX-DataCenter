@@ -32,10 +32,6 @@ SESSION_COOKIE_NAME = "rdp_session"
 SESSION_COOKIE_MAX_AGE_S = int(SESSION_IDLE_TIMEOUT.total_seconds())
 # 白名单按方法+精确路径，禁止 startswith 绕过；健康 HEAD 不是公开操作，只按错误方法返回 405。
 PUBLIC_API_OPERATIONS = frozenset({("GET", "/api/health"), ("POST", "/api/auth/login")})
-# 强制改密仍可查本人、改密和登出；没有管理员或错误详情的特例。
-PASSWORD_CHANGE_OPERATIONS = frozenset(
-    {("GET", "/api/auth/me"), ("POST", "/api/auth/password"), ("POST", "/api/auth/logout")}
-)
 # 仅公开 APIKeyCookie 声明，auto_error=False 让缺失凭据走统一 401 ProblemResponse。
 SESSION_COOKIE = APIKeyCookie(
     name=SESSION_COOKIE_NAME, auto_error=False, scheme_name="SessionCookie"
@@ -101,32 +97,29 @@ def install_account_security(app: FastAPI) -> None:
 
 
 def enforce_api_access(request: Request) -> None:
-    """为 API 请求统一校验来源、身份及强制改密码限制。
+    """为 API 请求统一校验来源、身份及管理员角色边界。
 
     Args:
         request: 当前请求，不可空；只读方法、路径、Origin/Host 和 cookie，不回显凭据。
 
     Returns:
         无；按以下固定优先级处理，不得为了先报路由错误而跳过 Origin 或认证：
-        1. 非 GET/HEAD/OPTIONS 先检查 Origin；缺失、null、非法或不一致一律 403，任何路径都适用。
+        1. 非 GET/HEAD/OPTIONS 且显式携带 Origin 时检查同源；非法或不同源一律 403。
         2. 公开操作仅 GET /api/health 与 POST /api/auth/login；免身份认证，不免第一步。
-           健康/登录公开路径的错误方法只保留到第六步返回 405，不执行公开操作，也不要求身份。
-        3. 其余路径认证；缺失或过期会话返回 401，包括未知业务路径。
-        4. 已认证账号若必须改密且不在允许操作集合，返回 403，包括未知路径或错误方法。
-        5. 对管理员路径检查角色，成员返回 403。由声明 get_admin_context 的已注册路由收集路径模板，
+           健康/登录公开路径的错误方法只保留到第五步返回 405，不执行公开操作，也不要求身份。
+        3. 其余路径认证；缺失或过期会话返回 401，包括未知业务路径（must_change_password 仅作前端提示，不再 403 阻断）。
+        4. 对管理员路径检查角色，成员返回 403。由声明 get_admin_context 的已注册路由收集路径模板，
            用 FastAPI 的 iter_route_contexts 展开 include_router 的有效路径和依赖，包含前缀及嵌套，
            不可只扫描 app.routes 顶层的 APIRoute；后注册路由也须纳入同一分类。
            忽略 HTTP 方法匹配权限，不先校验目标编号的取值；不能因方法错或 body/path/query 错而绕过角色。
            成员以 PUT /api/accounts 或错误编号调用已知管理员模板仍先 403；管理员随后才可能得到 405/422。
-        6. 再按路由返回不存在的 404，或方法不对的 405/Allow；未知且不匹配管理员模板的路径不猜角色限制。
-        7. 身份、强制改密、角色和路由均通过后才让 FastAPI 读取/解析请求体及校验参数，不合格返回 422。
+        5. 再按路由返回不存在的 404，或方法不对的 405/Allow；未知且不匹配管理员模板的路径不猜角色限制。
+        6. 身份、角色和路由均通过后才让 FastAPI 读取/解析请求体及校验参数，不合格返回 422。
         需要账号能力时缓存同请求 AccountRequestContext；健康白名单不要求数据库、cookie 或业务时钟。
-        所有已登录且已完成改密的账号（含成员）可读错误详情，不把该接口划为管理员路径。
 
     Raises:
         AuthenticationError: 非白名单缺失/失效会话，401 带诊断；响应删除无效 cookie。
-        AuthorizationError: 不安全方法的 Origin 缺失/null/非法/不同源，或成员访问管理员路径（包括错方法），403 带诊断。
-        PasswordChangeRequiredError: 强制改密账号请求 PASSWORD_CHANGE_OPERATIONS 以外接口，403 带诊断。
+        AuthorizationError: 不安全方法的 Origin 非法/不同源，或成员访问管理员路径（包括错方法），403 带诊断。
         InputError: 数据库损坏。
         ConflictError: 初始认证查询及已获锁后的删除/刷新写入约束冲突；过期删除入场忙仍抛 AuthenticationError。
         ExternalError: 数据库缺失或 I/O 失败，不按匿名放行。
@@ -369,23 +362,23 @@ def get_admin_context(
     return context
 
 
-def set_session_cookie(response: Response, grant: SessionGrant) -> None:
-    """仅在会话签发或活动刷新已提交后设置 cookie。
+def set_session_cookie(response: Response, grant: SessionGrant, *, secure: bool = False) -> None:
+    """仅在会话签发或活动刷新已提交后设置 cookie，HTTPS 连接自动附加 Secure 属性。
 
     Args:
         response: 尚未发送的响应对象，不可空。
         grant: 登录/改密已提交的新 SessionGrant，或 authenticate 实际提交活动更新后，
             由其 identity 和当前已验证 cookie 原文组成的 SessionGrant；其他情况禁止调用。
+        secure: 当前请求是否为 HTTPS（request.url.scheme == 'https'）；默认 False 兼容 HTTP 部署与单测。
 
     Returns:
-        无；设置 rdp_session、HttpOnly、SameSite=Lax、Path=/、Max-Age=604800、无 Domain。
+        无；设置 rdp_session、HttpOnly、SameSite=Lax、Path=/、Max-Age、无 Domain，HTTPS 时附带 Secure。
 
     Raises:
         DefectError: grant 或响应对象类型非法、响应头不可修改；只输出安全诊断，不附令牌异常链。
 
     Side Effects:
         只在登录成功、本人改密成功或 activity_refreshed=True 时修改 Set-Cookie，普通响应不重发；
-        Secure=False 是 M0-M4 HTTP 的权宜，M5 上 HTTPS 时改 True。
         服务端过期判断优先于 cookie；发包失败可能留下服务端会话，之后按过期规则清理，不回滚已提交事务。
 
     Time Semantics:
@@ -400,18 +393,19 @@ def set_session_cookie(response: Response, grant: SessionGrant) -> None:
             max_age=SESSION_COOKIE_MAX_AGE_S,
             httponly=True,
             samesite="lax",
-            secure=False,
+            secure=secure,
             path="/",
         )
     except Exception:
         raise DefectError() from None
 
 
-def clear_session_cookie(response: Response) -> None:
+def clear_session_cookie(response: Response, *, secure: bool = False) -> None:
     """用与设置一致的属性删除浏览器会话 cookie。
 
     Args:
         response: 尚未发送的响应对象，不可空。
+        secure: 当前请求是否为 HTTPS，与 set_session_cookie 保持一致。
 
     Returns:
         无；rdp_session 的 Max-Age=0，Path=/、无 Domain、HttpOnly、SameSite=Lax。
@@ -427,7 +421,7 @@ def clear_session_cookie(response: Response) -> None:
     """
     try:
         response.delete_cookie(
-            SESSION_COOKIE_NAME, path="/", httponly=True, samesite="lax", secure=False
+            SESSION_COOKIE_NAME, path="/", httponly=True, samesite="lax", secure=secure
         )
     except Exception:
         raise DefectError() from None

@@ -68,6 +68,7 @@ def items(index: _index.Index) -> tuple[DatasetListItem, ...]:
                 scene=tuple(dataset.scene),
                 tasks=tuple(dataset.tasks),
                 robot_model=dataset.robot_model,
+                storage_roots=index.storage_roots.get(dataset.dataset_id, ()),
                 size=size(dataset) if dataset.canonical_entry_path else size(None),
                 indexed_at=moments[dataset.scan_id],
             )
@@ -112,6 +113,7 @@ def _matches_keyword(item: DatasetListItem, keyword: str | None) -> bool:
         *(row.entry_path for row in item.entries),
         *item.scene,
         *item.tasks,
+        *item.storage_roots,
     ]
     return any(needle in value.lower() for value in candidates)
 
@@ -145,6 +147,10 @@ def matches(
     model = None if filters.robot_model == UNLABELED else filters.robot_model
     return (
         (filters.robot_model is None or model == item.robot_model)
+        and (
+            filters.storage_root is None
+            or filters.storage_root in (item.storage_roots or (UNLABELED,))
+        )
         and (filters.fps is None or fps in item.fps)
         and (filters.data_origin is None or filters.data_origin == item.data_origin)
         and (filters.scene is None or filters.scene in (item.scene or (UNLABELED,)))

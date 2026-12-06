@@ -23,6 +23,7 @@ import { RecoveryBlockBanner } from "../navigation/RecoveryBlockBanner";
 import {
   ADMINISTRATOR_PAGE_PATHS,
   cacheAuthenticatedAccount,
+  consumeRecentUnauthenticated,
   invalidateAccountGuardCache,
   safeReturnTo,
 } from "./navigation";
@@ -41,7 +42,9 @@ export function LoginPage(): ReactElement {
   const [form] = Form.useForm<LoginInput>();
   const action = useAccountAction();
   const redirectingRef = useRef(false);
-  const [checking, setChecking] = useState(true);
+  const [checking, setChecking] = useState(
+    () => !consumeRecentUnauthenticated(client, queryClient),
+  );
   const [checkError, setCheckError] = useState<unknown>();
   function complete(authenticated: Account): void {
     redirectingRef.current = true;
@@ -59,6 +62,7 @@ export function LoginPage(): ReactElement {
       }
       return;
     }
+    if (!checking) return;
     const controller = new AbortController();
     void fetchCurrentAccount({ client, payload: undefined, signal: controller.signal })
       .then((authenticated) => {
@@ -79,7 +83,7 @@ export function LoginPage(): ReactElement {
     return () => {
       controller.abort();
     };
-  }, [client, queryClient, router, target]);
+  }, [checking, client, queryClient, router, target]);
   return (
     <Card title="登录">
       {checking ? (
@@ -131,15 +135,37 @@ export function LoginPage(): ReactElement {
   );
 }
 
-/** 顶部毛玻璃账号栏 + 底部悬浮珊瑚红胶囊主菜单（.app-menu）；左侧字标可点击返回首页概览。 */
+const OPS_MENU_PREFIXES = [
+  "/robots",
+  "/collection-vocabulary",
+  "/monitoring",
+  "/scheduling",
+  "/accounts",
+  "/audit/",
+  "/change-password",
+] as const;
+
+function isOpsPathname(pathname: string): boolean {
+  return OPS_MENU_PREFIXES.some((prefix) =>
+    prefix.endsWith("/") ? pathname.startsWith(prefix) : pathname === prefix,
+  );
+}
+
+/** 顶部毛玻璃账号栏 + 底部悬浮珊瑚红胶囊主菜单（.app-menu）；高频工作台常驻，低频系统运维按需展开。 */
 export function AccountMenu(): ReactElement {
   const identity = useCurrentAccount();
   const client = useAccountClient();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const pathname = useLocation({ select: (loc) => loc.pathname });
   const action = useAccountAction();
+  const [manualOpsToggle, setManualOpsToggle] = useState<{ path: string; open: boolean } | null>(
+    null,
+  );
   if (!identity.data) return <></>;
   const isAdmin = identity.data.role === "administrator";
+  const showOps =
+    manualOpsToggle?.path === pathname ? manualOpsToggle.open : isOpsPathname(pathname);
   return (
     <div className="accounts-menu-row">
       <Link to="/" className="accounts-brand">
@@ -147,27 +173,41 @@ export function AccountMenu(): ReactElement {
       </Link>
       <Typography.Text>{identity.data.display_name}</Typography.Text>
       <Typography.Text>角色：{isAdmin ? "管理员" : "成员"}</Typography.Text>
+      {/* 底部胶囊主导航收敛为 6 个核心工作台 + 可展开的「系统运维」分区，减轻首次上手视觉噪音。 */}
       <nav aria-label="主菜单" className="app-menu">
-        <Link to="/change-password">修改密码</Link>
-        <Link to="/jobs">作业</Link>
-        <Link to="/downloads">下载</Link>
-        <Link to="/monitoring">网络与资源</Link>
-        <Link to="/scheduling">调度</Link>
         <Link to="/datasets">数据集</Link>
-        <Link to="/models">模型与权重</Link>
-        <Link to="/robots">机器人</Link>
-        <Link to="/collection-vocabulary" search={{ tab: "methods" }}>
-          采集词表
-        </Link>
         <Link to="/storage-roots">存储根</Link>
+        <Link to="/models">模型与权重</Link>
+        <Link to="/downloads">下载</Link>
         <Link to="/tools">工具库</Link>
-        {isAdmin && <Link to="/accounts">账号管理</Link>}
-        {isAdmin && (
-          <>
-            <Link to="/audit/operations">操作日志</Link>
-            <Link to="/audit/logins">登录日志</Link>
-          </>
-        )}
+        <Link to="/jobs">作业</Link>
+        <button
+          type="button"
+          className="app-menu-toggle"
+          aria-expanded={showOps}
+          aria-label={showOps ? "收起运维菜单" : "展开运维菜单"}
+          onClick={() => {
+            setManualOpsToggle({ path: pathname, open: !showOps });
+          }}
+        >
+          {showOps ? "收起运维 ◂" : "系统运维 ▸"}
+        </button>
+        <div className={showOps ? "app-menu-secondary is-expanded" : "app-menu-secondary"}>
+          <Link to="/robots">机器人</Link>
+          <Link to="/collection-vocabulary" search={{ tab: "methods" }}>
+            采集词表
+          </Link>
+          <Link to="/monitoring">网络与资源</Link>
+          <Link to="/scheduling">调度</Link>
+          {isAdmin && <Link to="/accounts">账号管理</Link>}
+          {isAdmin && (
+            <>
+              <Link to="/audit/operations">操作日志</Link>
+              <Link to="/audit/logins">登录日志</Link>
+            </>
+          )}
+          <Link to="/change-password">修改密码</Link>
+        </div>
       </nav>
       <Button
         aria-label="登出"
@@ -212,6 +252,19 @@ export function AccountLayout(): ReactElement {
       <AccountMenu />
       <WorkerStatusBanner />
       <RecoveryBlockBanner />
+      {identity.data.must_change_password && location.pathname !== "/change-password" && (
+        <Alert
+          type="warning"
+          showIcon
+          title="密码安全提醒"
+          description={
+            <>
+              当前正在使用初始或重置后的密码，建议及时{" "}
+              <Link to="/change-password">前往修改密码</Link>。
+            </>
+          }
+        />
+      )}
       {new URLSearchParams(location.searchStr).get("permission") === "denied" && (
         <Alert
           type="warning"

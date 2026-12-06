@@ -158,6 +158,7 @@ class ToolModeSpec(BaseModel):
     output_version: str | None = Field(default=None, min_length=1, max_length=64)
     default_target_dir: str | None = Field(default=None, min_length=1, max_length=512)
     default_ingest_mode: IngestMode | None = None
+    modifies_input: bool | None = None
 
     @model_validator(mode="after")
     def validate_mode(self) -> Self:
@@ -215,6 +216,7 @@ class ToolManifest(BaseModel):
     default_target_dir: str = Field(default="转换", min_length=1, max_length=512)
     output_layout: Literal["single", "multi_subdir"] = "single"
     default_ingest_mode: IngestMode = "new_dataset"
+    modifies_input: bool = False
     preflight: ToolCommandSpec | None = None
     run: ToolCommandSpec | None = None
     resume: ToolCommandSpec | None = None
@@ -317,6 +319,7 @@ class ResolvedToolMode:
     default_ingest_mode: IngestMode
     params: tuple[ToolParamSpec, ...]
     uses_output_dir: bool
+    modifies_input: bool = False
 
 
 @dataclass(frozen=True)
@@ -481,24 +484,36 @@ def resolve_tool_mode(manifest: ToolManifest, mode_id: str | None = None) -> Res
             default_ingest_mode=manifest.default_ingest_mode,
             params=manifest.params,
             uses_output_dir=_uses_output_dir(manifest.run.args),
+            modifies_input=_infer_modifies_input(
+                explicit=manifest.modifies_input,
+                requires_input=manifest.requires_input,
+                uses_output_dir=_uses_output_dir(manifest.run.args),
+                mode_id=None,
+                label=manifest.name,
+                description=manifest.description,
+                run_args=manifest.run.args,
+            ),
         )
     chosen = _find_mode_spec(manifest, mode_id)
     scoped_params = tuple(
         spec for spec in manifest.params if not spec.modes or chosen.id in spec.modes
     )
+    eff_requires_input = (
+        manifest.requires_input if chosen.requires_input is None else chosen.requires_input
+    )
+    eff_uses_output = _uses_output_dir(chosen.run.args)
+    eff_desc = chosen.description or manifest.description
     return ResolvedToolMode(
         mode_id=chosen.id,
         label=chosen.label,
-        description=chosen.description or manifest.description,
+        description=eff_desc,
         run=chosen.run,
         resume=chosen.resume,
         preflight=chosen.preflight,
         requires_gpu=(
             manifest.requires_gpu if chosen.requires_gpu is None else chosen.requires_gpu
         ),
-        requires_input=(
-            manifest.requires_input if chosen.requires_input is None else chosen.requires_input
-        ),
+        requires_input=eff_requires_input,
         timeout_s=manifest.timeout_s if chosen.timeout_s is None else chosen.timeout_s,
         output_format=chosen.output_format or manifest.output_format,
         output_version=(
@@ -507,7 +522,18 @@ def resolve_tool_mode(manifest: ToolManifest, mode_id: str | None = None) -> Res
         default_target_dir=chosen.default_target_dir or manifest.default_target_dir,
         default_ingest_mode=chosen.default_ingest_mode or manifest.default_ingest_mode,
         params=scoped_params,
-        uses_output_dir=_uses_output_dir(chosen.run.args),
+        uses_output_dir=eff_uses_output,
+        modifies_input=_infer_modifies_input(
+            explicit=(
+                manifest.modifies_input if chosen.modifies_input is None else chosen.modifies_input
+            ),
+            requires_input=eff_requires_input,
+            uses_output_dir=eff_uses_output,
+            mode_id=chosen.id,
+            label=chosen.label,
+            description=eff_desc,
+            run_args=chosen.run.args,
+        ),
     )
 
 
@@ -791,6 +817,31 @@ def _uses_output_dir(args: tuple[str, ...]) -> bool:
     return any("{output_dir}" in token for token in args)
 
 
+def _infer_modifies_input(
+    *,
+    explicit: bool,
+    requires_input: bool,
+    uses_output_dir: bool,
+    mode_id: str | None,
+    label: str | None,
+    description: str,
+    run_args: tuple[str, ...],
+) -> bool:
+    """判定工具模式是否原位修改输入数据（支持清单显式声明及针对既有原位修复子命令的启发式识别）。"""
+    if explicit:
+        return True
+    if not requires_input or uses_output_dir:
+        return False
+    mode_key = (mode_id or "").lower()
+    if mode_key.startswith(("fix_", "rw_")) or "inplace" in mode_key or "in_place" in mode_key:
+        return True
+    lowered_args = tuple(arg.lower() for arg in run_args)
+    if any(arg in {"--in-place", "--inplace"} for arg in lowered_args):
+        return True
+    combined = f"{label or ''} {description}".lower()
+    return any(token in combined for token in ("原位", "in-place", "inplace", "原地修复"))
+
+
 def _find_mode_spec(manifest: ToolManifest, mode_id: str | None) -> ToolModeSpec:
     """从多模式清单中查找目标模式，未传时默认取第一项。"""
     if mode_id is None:
@@ -903,6 +954,9 @@ def _append_flag_params(
             if tokens:
                 argv.append(spec.flag)
                 argv.extend(tokens)
+            continue
+        # 非必填数值类参数若默认值即为 0/0.0（例如 limit_rate=0.0 表示不限速），取 0 时省略该 flag。
+        if not spec.required and spec.kind in {"int", "float"} and spec.default == 0 and value == 0:
             continue
         text = str(value)
         if text:

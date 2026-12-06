@@ -11,7 +11,7 @@ from functools import partial
 from typing import Annotated
 
 import anyio
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -100,7 +100,9 @@ async def _password_work[T](callback: Callable[[], T]) -> T:
 
 
 @router.post("/auth/login", response_model=AccountResponse, status_code=200, operation_id="login")
-async def login(body: LoginRequest, response: Response, context: LoginContext) -> AccountResponse:
+async def login(
+    request: Request, body: LoginRequest, response: Response, context: LoginContext
+) -> AccountResponse:
     """验证登录并设置新会话 cookie。
 
     Args:
@@ -139,12 +141,12 @@ async def login(body: LoginRequest, response: Response, context: LoginContext) -
             audit=context.audit,
         )
     )
-    set_session_cookie(response, grant)
+    set_session_cookie(response, grant, secure=request.url.scheme == "https")
     return account_response(grant.identity.account)
 
 
 @router.post("/auth/logout", response_class=Response, status_code=204, operation_id="logout")
-def logout(response: Response, context: AuthenticatedContext) -> Response:
+def logout(request: Request, response: Response, context: AuthenticatedContext) -> Response:
     """撤销当前登录并删除 cookie。
 
     Args:
@@ -170,7 +172,7 @@ def logout(response: Response, context: AuthenticatedContext) -> Response:
         同步撤销事务提交后才返回 204 并清 cookie，SQLite 单次锁等待约 5 秒，无自动重试。
     """
     context.service.logout(_identity(context), now=context.now, audit=context.audit)
-    clear_session_cookie(response)
+    clear_session_cookie(response, secure=request.url.scheme == "https")
     response.status_code = 204
     return response
 
@@ -210,7 +212,10 @@ def who_am_i(context: AuthenticatedContext) -> AccountResponse:
     operation_id="change_own_password",
 )
 async def change_own_password(
-    body: ChangePasswordRequest, response: Response, context: AuthenticatedContext
+    request: Request,
+    body: ChangePasswordRequest,
+    response: Response,
+    context: AuthenticatedContext,
 ) -> AccountResponse:
     """本人改密码并轮换 cookie。
 
@@ -251,7 +256,7 @@ async def change_own_password(
             audit=context.audit,
         )
     )
-    set_session_cookie(response, grant)
+    set_session_cookie(response, grant, secure=request.url.scheme == "https")
     return account_response(grant.identity.account)
 
 

@@ -21,7 +21,7 @@ from rdp.jobs.navwrite.create_models import DatasetPreviewParameters, LinkPrevie
 from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.jobs import PreviewBuild
 from rdp.jobs.navwrite.jsonio import dump_navigation_json, regenerate_derived_fields
-from rdp.jobs.navwrite.models import NavOperation, NavWritePlan
+from rdp.jobs.navwrite.models import NavOperation, NavWritePlan, PreviewNotice
 from rdp.jobs.navwrite.preview_state import capture_preview_state, verify_preview_state
 from rdp.jobs.navwrite.previews import preview_differences
 from rdp.jobs.navwrite.provenance import ActorStamp, dump_provenance, new_provenance
@@ -133,9 +133,33 @@ def build_link_preview(
         planning.write(
             str(current.location.path / REQUIRED_DOCUMENTS[0]), raw[REQUIRED_DOCUMENTS[0]], content
         )
-        updated = plans.with_documents(
-            current, (content, raw[REQUIRED_DOCUMENTS[1]], raw[REQUIRED_DOCUMENTS[2]])
-        )
+        info_bytes = raw[REQUIRED_DOCUMENTS[1]]
+        if parameters.complete_planned_collection:
+            info_payload = plans.payload(current, 1)
+            coll = info_payload.get("collection")
+            if isinstance(coll, dict) and coll.get("status") == "planned":
+                info_payload["collection"] = {**coll, "status": "done"}
+                info_bytes = dump_navigation_json(info_payload)
+                planning.write(
+                    str(current.location.path / REQUIRED_DOCUMENTS[1]),
+                    raw[REQUIRED_DOCUMENTS[1]],
+                    info_bytes,
+                )
+                planning.counts.append(
+                    plans.FieldChangeCount(
+                        file=str(current.location.path / REQUIRED_DOCUMENTS[1]),
+                        field="collection.status",
+                        count=1,
+                    )
+                )
+                planning.notices.append(
+                    PreviewNotice(
+                        code="will_complete_planned_collection",
+                        message="检测到该数据集处于「计划中」，本次建链将同步把采集状态更新为「已完成」",
+                        objects=(("dataset_id", parameters.dataset_id),),
+                    )
+                )
+        updated = plans.with_documents(current, (content, info_bytes, raw[REQUIRED_DOCUMENTS[2]]))
         replicas = tuple(item for item in snapshots if item[0].location.view is View.FORMAT)
         formats = planning.replicas(updated, replicas, selected, parameters.link, target)
     verify_preview_state(dependencies.nav_root, state, checkpoint=checkpoint)

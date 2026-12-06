@@ -7,7 +7,7 @@ HTTP 全局边界要求登录并完成强制改密；所有这样的账号都可
 from http import HTTPStatus
 from typing import Annotated, ClassVar
 
-from fastapi import Depends, Path
+from fastapi import Depends, Path, Request
 from sqlalchemy.orm import Session
 
 from rdp.api.database import get_read_session
@@ -47,6 +47,11 @@ class InvalidErrorIdentifierError(InputError):
     http_status: ClassVar[HTTPStatus] = HTTPStatus.UNPROCESSABLE_ENTITY
 
 
+def _current_request(request: Request) -> Request:
+    """向 FastAPI 路由注入当前请求对象，同时允许 Python 单测直接省略该参数。"""
+    return request
+
+
 def get_error_details(
     error_id: Annotated[
         str,
@@ -57,6 +62,7 @@ def get_error_details(
         ),
     ],
     session: Annotated[Session, Depends(get_read_session, scope="function")],
+    request: Annotated[Request | None, Depends(_current_request)] = None,
 ) -> ErrorRecord:
     """为 GET /api/errors/{error_id} 返回一条完整报错。
 
@@ -110,4 +116,58 @@ def get_error_details(
                 ),
             )
         )
-    return record
+    return _authorize_and_sanitize_error_record(request, session, error_id, record)
+
+
+def _authorize_and_sanitize_error_record(
+    request: Request | None,
+    session: Session,
+    error_id: str,
+    record: ErrorRecord,
+) -> ErrorRecord:
+    """对真实存在的作业报错核验成员可见性并脱敏禁访存储根路径，防止按自增编号枚举受限堆栈。"""
+    if request is None:
+        return record
+    from rdp.accounts.types import Role
+    from rdp.api.account_auth import AccountRequestContext
+    from rdp.infra.state import StatePaths
+    from rdp.jobs._acl import require_job_visible
+    from rdp.jobs.models import JobRow
+    from rdp.jobs.registry import JobRegistry
+    from rdp.storage_access.acl import denied_root_paths, redact_denied_text
+
+    ctx = getattr(request.state, "account_context", None)
+    if not isinstance(ctx, AccountRequestContext) or ctx.identity is None:
+        return record
+    who = ctx.identity.account
+    if who.role is Role.ADMINISTRATOR:
+        return record
+    if record.source_kind == "job" and error_id.isascii() and error_id.isdecimal():
+        job_id = int(error_id)
+        job_row = session.get(JobRow, job_id)
+        if job_row is not None:
+            registry = getattr(request.app.state, "job_registry", None)
+            definition = (
+                registry.lookup(job_row.type_name) if isinstance(registry, JobRegistry) else None
+            )
+            raw_paths = getattr(request.app.state, "job_paths", None)
+            paths = raw_paths if isinstance(raw_paths, StatePaths) else None
+            require_job_visible(
+                session,
+                job_id=job_id,
+                type_name=job_row.type_name,
+                parameters=job_row.parameters,
+                account_id=who.account_id,
+                role=who.role.value,
+                definition=definition,
+                paths=paths,
+            )
+    denied = denied_root_paths(session, account_id=who.account_id, role=who.role.value)
+    if not denied:
+        return record
+    return record.model_copy(
+        update={
+            "summary": redact_denied_text(record.summary, denied),
+            "report": redact_denied_text(record.report, denied),
+        }
+    )

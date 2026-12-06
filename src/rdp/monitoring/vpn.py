@@ -94,5 +94,6 @@ def vpn_status(
             if host:
                 if port is not None:
                     host += f":{port}"
-                hosts.append(host)
+                if host not in hosts:
+                    hosts.append(host)
     return VpnStatus(interface_status, process_status, proxy_status, tuple(hosts))

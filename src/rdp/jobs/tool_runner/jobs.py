@@ -165,15 +165,16 @@ def _execute_preflight(
         raise DefectError()
     resolved_mode = resolve_tool_mode(tool.manifest, params.mode)
     normalized = normalize_params(tool.manifest, params.params, mode_id=resolved_mode.mode_id)
+    submitter_scopes = _resolve_submitter_root_scopes(rescan.engine, context.job_id)
     resolved = _resolve_mode_input(
         rescan,
         tool=tool,
         resolved_mode=resolved_mode,
-        dataset_id=params.dataset_id,
-        link_name=params.link_name,
-        input_path=params.input_path,
+        params=params,
         normalized_params=normalized,
         checkpoint=context.reporter.check_cancelled,
+        submitter_scopes=submitter_scopes,
+        require_writable_input=False,
     )
     trace = collect_tool_trace(tool)
     context.log.write_line(
@@ -254,17 +255,29 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
         raise DefectError()
     resolved_mode = resolve_tool_mode(tool.manifest, params.mode)
     normalized = normalize_params(tool.manifest, params.params, mode_id=resolved_mode.mode_id)
+    submitter_scopes = _resolve_submitter_root_scopes(rescan.engine, context.job_id)
     resolved = _resolve_mode_input(
         rescan,
         tool=tool,
         resolved_mode=resolved_mode,
-        dataset_id=params.dataset_id,
-        link_name=params.link_name,
-        input_path=params.input_path,
+        params=params,
         normalized_params=normalized,
         checkpoint=context.reporter.check_cancelled,
+        submitter_scopes=submitter_scopes,
+        require_writable_input=resolved_mode.modifies_input or params.modifies_input,
     )
-    root = require_writable_root(rescan, params.output_root, context.reporter.check_cancelled)
+    ingest_mode = _effective_ingest_mode(params)
+    is_model_download = (
+        tool.manifest.id == "rdp-dl"
+        and normalized.get("repo_type") == "model"
+        and ingest_mode == "none"
+    )
+    root = require_writable_root(
+        rescan,
+        params.output_root,
+        context.reporter.check_cancelled,
+        require_dataset_usage=not is_model_download,
+    )
     run_dir_id, previous_items = _resolve_resume_dir(nav_write, params, context.job_id)
     staging_dir, output_dir, scratch_dir = prepare_run_dirs(root, nav_write.paths, run_dir_id)
     phase = "resume" if params.resume_from_job_id is not None else "run"
@@ -279,7 +292,6 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
         ),
         mode=phase,
     )
-    ingest_mode = _effective_ingest_mode(params)
     state = ToolRunState(
         job_id=context.job_id,
         run_dir_id=run_dir_id,
@@ -354,7 +366,10 @@ def _execute_ingest(dependencies: ToolRunnerDependencies | None, context: Execut
     if state is None:
         raise DefectError()
     root = require_writable_root(
-        nav_write.rescan, state.output_root, context.reporter.check_cancelled
+        nav_write.rescan,
+        state.output_root,
+        context.reporter.check_cancelled,
+        require_dataset_usage=True,
     )
     selected = _select_ingest_targets(state, params.items)
     if not selected:
@@ -486,35 +501,72 @@ def _resolve_resume_dir(
     return previous.run_dir_id, previous.items
 
 
+def _resolve_submitter_root_scopes(
+    engine: object, job_id: int
+) -> tuple[frozenset[str] | None, frozenset[str] | None]:
+    """查询当前工具作业提交人在动态存储根隔离下的可读/可写存储根集合；管理员或未启用隔离时返回 (None, None)。"""
+    from sqlalchemy import Engine
+
+    from rdp.storage_access.acl import (
+        is_acl_enforced_for_member,
+        readable_root_names,
+        writable_root_names,
+    )
+
+    if not isinstance(engine, Engine):
+        return None, None
+    with session_scope(engine, read_only=True) as session:
+        try:
+            record = find_job(session, job_id)
+        except Exception:
+            return None, None
+        submitter_id = record.submitted_by.account_id
+        if submitter_id is None:
+            return None, None
+        if not is_acl_enforced_for_member(session, account_id=submitter_id):
+            return None, None
+        return (
+            readable_root_names(session, account_id=submitter_id),
+            writable_root_names(session, account_id=submitter_id),
+        )
+
+
 def _resolve_mode_input(
     rescan: object,
     *,
     tool: DiscoveredTool,
     resolved_mode: ResolvedToolMode,
-    dataset_id: str | None,
-    link_name: str | None,
-    input_path: str | None,
+    params: ToolPreflightParameters | ToolRunParameters,
     normalized_params: dict[str, ParamValue],
     checkpoint: object,
+    submitter_scopes: tuple[frozenset[str] | None, frozenset[str] | None] = (None, None),
+    require_writable_input: bool = False,
 ) -> ResolvedInput:
     """依据当前模式是否需要本地输入解析来源，无输入模式自动派生默认产物名。"""
     from rdp.jobs.datasets.rescan import RescanDependencies
 
     if not isinstance(rescan, RescanDependencies) or tool.manifest is None:
         raise DefectError()
+    readable_roots, writable_roots = submitter_scopes
     if resolved_mode.requires_input:
         return resolve_input_source(
             rescan,
-            dataset_id=dataset_id,
-            link_name=link_name,
-            input_path=input_path,
+            dataset_id=params.dataset_id,
+            link_name=params.link_name,
+            input_path=params.input_path,
             checkpoint=checkpoint,
+            readable_roots=readable_roots,
+            writable_roots=writable_roots,
+            require_writable_input=require_writable_input,
         )
     repo_val = normalized_params.get("repo")
     subdir_val = normalized_params.get("subdir")
+    strip_val = normalized_params.get("strip_subdir")
     if isinstance(repo_val, str) and repo_val.strip():
         default_name = derive_repo_dataset_name(
-            repo_val, subdir_val if isinstance(subdir_val, str) else None
+            repo_val,
+            subdir_val if isinstance(subdir_val, str) else None,
+            strip_subdir=strip_val if isinstance(strip_val, bool) else None,
         )
     else:
         default_name = tool.manifest.id

@@ -42,7 +42,9 @@ from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.service import JobRequest
 from rdp.storage_access.acl import (
     can_read_root,
+    denied_root_paths,
     is_acl_enforced_for_member,
+    redact_denied_path,
     require_dataset_visible,
     storage_access_denied,
 )
@@ -102,6 +104,7 @@ class FileItem(BaseModel):
     kind: str
     size_bytes: int
     modified_at: datetime
+    symlink_target: str | None = None
 
 
 class FilePage(BaseModel):
@@ -270,8 +273,13 @@ def _list(path: Path, root: Path, query: FileQuery) -> FilePage:
                     )
                 info = entry.stat(follow_symlinks=False)
                 kind = "directory" if stat.S_ISDIR(info.st_mode) else "file"
+                symlink_target: str | None = None
                 if stat.S_ISLNK(info.st_mode):
                     kind = "symlink"
+                    try:
+                        symlink_target = os.readlink(entry.name, dir_fd=descriptor)
+                    except OSError:
+                        symlink_target = None
                 elif not stat.S_ISDIR(info.st_mode) and not stat.S_ISREG(info.st_mode):
                     kind = "special"
                 items.append(
@@ -280,6 +288,7 @@ def _list(path: Path, root: Path, query: FileQuery) -> FilePage:
                         kind=kind,
                         size_bytes=info.st_size,
                         modified_at=datetime.fromtimestamp(info.st_mtime, UTC),
+                        symlink_target=symlink_target,
                     )
                 )
         return FilePage(items=tuple(items), offset=query.offset, limit=query.limit, has_more=False)
@@ -340,7 +349,27 @@ class FileViewerService:
         Time Semantics:
             每次现场读取；存储操作含挂载核对共用options.access_timeout_s秒；跨页允许目录变化。
         """
-        return self._access(request, dataset_id, query, lambda path, root: _list(path, root, query))
+        page = self._access(request, dataset_id, query, lambda path, root: _list(path, root, query))
+        account = request.identity.account
+        with session_scope(self.engine, read_only=True) as session:
+            if not is_acl_enforced_for_member(
+                session, account_id=account.account_id, role=account.role.value
+            ):
+                return page
+            denied = denied_root_paths(
+                session, account_id=account.account_id, role=account.role.value
+            )
+        if not denied:
+            return page
+        cleaned_items = tuple(
+            item.model_copy(
+                update={"symlink_target": redact_denied_path(item.symlink_target, denied)}
+            )
+            if item.symlink_target
+            else item
+            for item in page.items
+        )
+        return page.model_copy(update={"items": cleaned_items})
 
     def file_info(self, request: JobRequest, dataset_id: str, query: FileQuery) -> FileInfo:
         """检查普通文件类型、大小和内容身份，尚不读取正文。

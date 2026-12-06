@@ -47,6 +47,7 @@ import {
   useModelArchitecture,
   useSaveDatasetArchReview,
   useSubmitDatasetArchChecks,
+  useTrackedModelJob,
 } from "./queries";
 import { AutoVerdictTag, FreshnessTag, PipelineDecisionTag } from "./badges";
 
@@ -90,25 +91,59 @@ export function ReviewDrawer({
   const checkQuery = useDatasetArchCheck(archId, datasetId, open);
   const archQuery = useModelArchitecture(archId, open && !checkSpec);
   const effectiveSpec = checkSpec ?? archQuery.data?.check_spec;
+  const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
+  const [autoRefreshNotice, setAutoRefreshNotice] = useState<string | null>(null);
+  const trackedJob = useTrackedModelJob(trackedJobId, () => {
+    setTrackedJobId(null);
+    setAutoRefreshNotice("准入检测作业已完成，已自动刷新最新检测报告。");
+    void checkQuery.refetch();
+  });
 
   const title = checkQuery.data
     ? `准入审核：${checkQuery.data.dataset_name ?? checkQuery.data.dataset_id} · ${checkQuery.data.arch_name}`
     : "数据集准入审核";
 
   return (
-    <Drawer open={open} title={title} size={1120} destroyOnHidden onClose={onClose}>
+    <Drawer
+      open={open}
+      title={title}
+      size={1120}
+      destroyOnHidden
+      onClose={() => {
+        setTrackedJobId(null);
+        setAutoRefreshNotice(null);
+        onClose();
+      }}
+    >
       {checkQuery.isPending && (
         <Flex justify="center" align="center">
           <Spin description="正在加载准入检测报告与人工复核状态…" />
         </Flex>
       )}
       {checkQuery.error && <DiagnosticCard failure={toFailureView(checkQuery.error)} />}
+      {trackedJobId && (
+        <Alert
+          type="info"
+          showIcon
+          title={`准入检测作业运行中（#${trackedJobId}，状态：${trackedJob.data?.state ?? "排队中"}），完成后将自动刷新报告…`}
+        />
+      )}
+      {autoRefreshNotice && <Alert type="success" showIcon title={autoRefreshNotice} />}
       {checkQuery.data && (
         <ReviewDrawerContent
           key={`${String(checkQuery.data.arch_id)}-${checkQuery.data.dataset_id}-${checkQuery.data.reviewed_at ?? "none"}-${checkQuery.data.checked_at ?? "none"}`}
           check={checkQuery.data}
           checklistDefs={effectiveSpec?.manual_checklist ?? []}
           entryPath={entryPath}
+          refreshing={checkQuery.isFetching}
+          onRefreshReport={() => {
+            setAutoRefreshNotice(null);
+            void checkQuery.refetch();
+          }}
+          onJobSubmitted={(jobId) => {
+            setAutoRefreshNotice(null);
+            setTrackedJobId(jobId);
+          }}
           onOpenFileViewer={onOpenFileViewer}
           onClose={onClose}
         />
@@ -121,6 +156,9 @@ interface ReviewDrawerContentProps {
   readonly check: DatasetArchCheck;
   readonly checklistDefs: readonly ManualChecklistItemDef[];
   readonly entryPath?: string;
+  readonly refreshing: boolean;
+  readonly onRefreshReport: () => void;
+  readonly onJobSubmitted: (jobId: string) => void;
   readonly onOpenFileViewer?: () => void;
   readonly onClose: () => void;
 }
@@ -143,6 +181,9 @@ function ReviewDrawerContent({
   check,
   checklistDefs,
   entryPath,
+  refreshing,
+  onRefreshReport,
+  onJobSubmitted,
   onOpenFileViewer,
   onClose,
 }: ReviewDrawerContentProps): ReactElement {
@@ -185,6 +226,17 @@ function ReviewDrawerContent({
     });
   }
 
+  function markAllChecklistPass(): void {
+    setAnswers((prev) => {
+      const next = { ...prev };
+      for (const item of displayChecklist) {
+        const current = next[item.key] ?? { key: item.key, status: "pending" as const, note: "" };
+        next[item.key] = { ...current, status: "pass" };
+      }
+      return next;
+    });
+  }
+
   function handleSaveReview(): void {
     setNotice(null);
     const ordered: ManualChecklistAnswer[] = displayChecklist.map((item) => {
@@ -222,8 +274,9 @@ function ReviewDrawerContent({
       },
       {
         onSuccess: (job) => {
+          onJobSubmitted(job.job_id);
           setNotice(
-            `已提交${deep ? "深度全检" : "快速抽样检查"}作业（#${job.job_id}），完成后可刷新查看最新结果。`,
+            `已提交${deep ? "深度全检" : "快速抽样检查"}作业（#${job.job_id}），正在自动等待并刷新最新结果…`,
           );
         },
       },
@@ -238,6 +291,8 @@ function ReviewDrawerContent({
         check={check}
         entryPath={entryPath}
         submitting={submitCheck.isPending}
+        refreshing={refreshing}
+        onRefreshReport={onRefreshReport}
         onOpenFileViewer={onOpenFileViewer}
         onClose={onClose}
         onRunCheck={handleRunCheck}
@@ -290,6 +345,7 @@ function ReviewDrawerContent({
             decisionNote={decisionNote}
             saving={saveReview.isPending}
             onUpdateAnswer={updateAnswer}
+            onMarkAllPass={markAllChecklistPass}
             onDecisionChange={setDecision}
             onNoteChange={setDecisionNote}
             onSave={handleSaveReview}
@@ -304,6 +360,8 @@ function ReviewHeaderCard({
   check,
   entryPath,
   submitting,
+  refreshing,
+  onRefreshReport,
   onOpenFileViewer,
   onClose,
   onRunCheck,
@@ -311,6 +369,8 @@ function ReviewHeaderCard({
   readonly check: DatasetArchCheck;
   readonly entryPath?: string;
   readonly submitting: boolean;
+  readonly refreshing: boolean;
+  readonly onRefreshReport: () => void;
   readonly onOpenFileViewer?: () => void;
   readonly onClose: () => void;
   readonly onRunCheck: (deep: boolean) => void;
@@ -367,6 +427,9 @@ function ReviewHeaderCard({
           >
             深度全检
           </Button>
+          <Button size="small" loading={refreshing} onClick={onRefreshReport}>
+            刷新报告
+          </Button>
         </Space>
       </Flex>
       <div className="models-sub-caption">
@@ -391,6 +454,7 @@ function ManualChecklistCard({
   decisionNote,
   saving,
   onUpdateAnswer,
+  onMarkAllPass,
   onDecisionChange,
   onNoteChange,
   onSave,
@@ -401,12 +465,26 @@ function ManualChecklistCard({
   readonly decisionNote: string;
   readonly saving: boolean;
   readonly onUpdateAnswer: (key: string, partial: Partial<ManualChecklistAnswer>) => void;
+  readonly onMarkAllPass: () => void;
   readonly onDecisionChange: (value: PipelineDecision) => void;
   readonly onNoteChange: (value: string) => void;
   readonly onSave: () => void;
 }): ReactElement {
+  const hasPendingRequired = displayChecklist.some(
+    (item) => item.required && (answers[item.key]?.status ?? "pending") === "pending",
+  );
   return (
-    <Card size="small" title="L3 人工复核清单与放行结论">
+    <Card
+      size="small"
+      title="L3 人工复核清单与放行结论"
+      extra={
+        displayChecklist.length > 0 ? (
+          <Button size="small" onClick={onMarkAllPass}>
+            一键全部设为通过
+          </Button>
+        ) : null
+      }
+    >
       <div className="models-stack">
         {displayChecklist.length === 0 ? (
           <Typography.Text type="secondary">
@@ -488,6 +566,14 @@ function ManualChecklistCard({
             }}
           />
         </div>
+
+        {decision === "ready" && hasPendingRequired && (
+          <Alert
+            type="warning"
+            showIcon
+            title="仍有「必核」清单项处于待核对状态，建议逐项确认后再放行进管线。"
+          />
+        )}
 
         <Flex justify="end">
           <Button type="primary" loading={saving} onClick={onSave}>

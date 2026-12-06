@@ -266,3 +266,46 @@ def test_collection_origins_match_dataset_policy() -> None:
     from rdp.jobs.navwrite.policy import DATA_ORIGINS
 
     assert set(DATA_ORIGINS) - {"开源下载", "未知"} == COLLECTION_DATA_ORIGINS
+
+
+def test_member_cannot_bind_robot_to_loopback_or_link_local(tmp_path: Path) -> None:
+    """验证契约：普通成员禁止将机器人 SSH 地址指向 127.0.0.1 / localhost / 169.254.x.x，管理员允许。"""
+    from pydantic import SecretStr
+
+    from tests.accounts.account_api_support import add_actor
+
+    with api_case(tmp_path) as case:
+        add_actor(case)
+        assert case.login("member", SecretStr("member-updated-value")).status_code == 200
+        for forbidden_addr in ("127.0.0.1", "localhost", "169.254.169.254"):
+            resp = case.client.post(
+                "/api/robots",
+                json={
+                    "name": f"探测_{forbidden_addr}",
+                    "robot_model": "R1",
+                    "address": forbidden_addr,
+                },
+            )
+            assert resp.status_code == 403
+        # 普通局域网机器人地址仍允许成员正常维护。
+        lan_resp = case.client.post(
+            "/api/robots",
+            json={"name": "局域网机器人", "robot_model": "R1", "address": "192.168.10.50"},
+        )
+        assert lan_resp.status_code == 201
+        # 管理员绑定本地测试地址不受限，且成员不能篡改管理员绑定的本地地址机器人。
+        assert case.login().status_code == 200
+        admin_local = case.client.post(
+            "/api/robots",
+            json={"name": "本机调试桩", "robot_model": "R1", "address": "127.0.0.1"},
+        )
+        assert admin_local.status_code == 201
+        robot_id = admin_local.json()["robot_id"]
+        assert case.login("member", SecretStr("member-updated-value")).status_code == 200
+        assert (
+            case.client.put(
+                f"/api/robots/{robot_id}",
+                json={"name": "本机调试桩", "robot_model": "R1", "address": "192.168.10.51"},
+            ).status_code
+            == 403
+        )

@@ -60,7 +60,8 @@ def target(
     """在同一次 M0 总预算内核对动态存储根、权限、目标及元信息；迟到结果不发布。"""
     if deps.storage is None or not deps.nav_root.is_absolute():
         raise DefectError()
-    active_roots = StorageRootProvider(deps.engine, fallback_roots=deps.roots).to_config_roots()
+    snapshot_roots = StorageRootProvider(deps.engine, fallback_roots=deps.roots).snapshot()
+    active_roots = snapshot_roots.to_config_roots()
     path = locate_path(Path(link.target_path), tuple(root.path for root in active_roots))
     if actor_account_id is not None:
         with session_scope(deps.engine, read_only=True) as session:
@@ -69,6 +70,11 @@ def target(
     if not path.is_absolute() or path.is_relative_to(deps.nav_root) or not roots:
         raise nav_input_error(_RULE, "目标必须在登记根下且不能在导航层内")
     root = max(roots, key=lambda item: len(item.path.parts))
+    from rdp.storage_access.models import StorageUsageKind
+
+    dyn_root = snapshot_roots.get(root.name)
+    if dyn_root is not None and dyn_root.usage_kind is StorageUsageKind.MODEL_WEIGHTS:
+        raise nav_input_error(_RULE, f"存储根「{root.name}」用途为模型权重，不允许绑定数据集链接")
     found: list[Target] = []
     problems: list[InputError] = []
 

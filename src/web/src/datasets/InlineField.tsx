@@ -1,5 +1,6 @@
 // M1.5-10 单个位置的草稿投影；结构化顶层字段与 14 项说明解耦，不再向 14 项行内递归嵌套控件。
 import type { ReactElement } from "react";
+import { Button, Flex } from "antd";
 import type { EditablePage } from "../api/fieldEditing";
 import type { FieldEditingState } from "./fieldEditingState";
 import { FieldInput, ModelReference } from "./FieldInputs";
@@ -19,9 +20,33 @@ export function InlineField(props: Props): ReactElement {
   const vocabulary = useDatasetFilterOptions().data;
   return (
     <div className="field-inline">
-      {field.path[0] === "robot_model" && <ModelReference data={data} changes={state.changes} />}
+      {field.path[0] === "robot_model" && (
+        <ModelReference
+          data={data}
+          changes={state.changes}
+          disabled={state.busy || state.stale}
+          onApply={(nextModel) => {
+            state.update(data, field, nextModel);
+          }}
+        />
+      )}
       {field.path[0] === "fps" && (
-        <p>原文件 fps（索引参考）：{data.original_fps.join("、") || "未知"}</p>
+        <Flex align="center" gap="small" wrap>
+          <span>原文件 fps（索引参考）：{data.original_fps.join("、") || "未知"}</span>
+          {data.original_fps.map((fps) => (
+            <Button
+              key={fps}
+              size="small"
+              type="link"
+              disabled={state.busy || state.stale}
+              onClick={() => {
+                state.update(data, field, fps);
+              }}
+            >
+              填入 {String(fps)}
+            </Button>
+          ))}
+        </Flex>
       )}
       <FieldInput
         field={field}

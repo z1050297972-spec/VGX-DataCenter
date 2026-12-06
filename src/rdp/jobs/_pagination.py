@@ -41,6 +41,7 @@ def decode(query: JobQuery) -> tuple[int, int] | None:
         if keys not in (
             {"v", "state", "limit", "head", "last"},
             {"v", "state", "type_name", "q", "limit", "head", "last"},
+            {"v", "state", "type_name", "q", "exclude_subjobs", "limit", "head", "last"},
         ):
             raise ValueError("非法结构")
         if (
@@ -49,6 +50,7 @@ def decode(query: JobQuery) -> tuple[int, int] | None:
             or fields["state"] != query.state
             or fields.get("type_name") != query.type_name
             or fields.get("q") != norm_q
+            or bool(fields.get("exclude_subjobs", False)) != query.exclude_subjobs
             or fields["limit"] != query.limit
             or type(fields["limit"]) is not int
         ):
@@ -69,7 +71,7 @@ def decode(query: JobQuery) -> tuple[int, int] | None:
 
 def encode(query: JobQuery, head: int, last: int) -> str:
     """只编码必要的固定字段，编号整数在服务端编码，不经浏览器Number。"""
-    data = {
+    data: dict[str, object] = {
         "v": 1,
         "state": query.state,
         "type_name": query.type_name,
@@ -78,6 +80,8 @@ def encode(query: JobQuery, head: int, last: int) -> str:
         "head": head,
         "last": last,
     }
+    if query.exclude_subjobs:
+        data["exclude_subjobs"] = True
     return (
         base64.urlsafe_b64encode(json.dumps(data, separators=(",", ":")).encode())
         .decode()

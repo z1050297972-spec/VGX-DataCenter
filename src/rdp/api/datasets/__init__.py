@@ -7,7 +7,7 @@
 import logging
 import time
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.responses import PlainTextResponse, Response
@@ -19,6 +19,7 @@ from rdp.api.job_schemas import JobResponse
 from rdp.infra.db.validation import invalid_field
 from rdp.infra.diagnostics import DefectError, DiagnosticCategory, ExternalError
 from rdp.jobs.dataset_browser.schemas import (
+    CustomClassificationTermRequest,
     DatasetDetailResponse,
     DatasetFilterOptions,
     DatasetFilters,
@@ -458,6 +459,34 @@ def set_dataset_layout(context: DatasetContext, body: LayoutRequest) -> LayoutRe
         最后提交者生效，同值不写；时钟回拨不降低updated_at，锁预算沿用M0。
     """
     return context.service.set_layout(_request(context), body.layout)
+
+
+@router.post(
+    "/classification-vocabulary",
+    response_model=DatasetFilterOptions,
+    operation_id="upsert_classification_term",
+)
+def upsert_classification_term(
+    context: DatasetContext, body: CustomClassificationTermRequest
+) -> DatasetFilterOptions:
+    """新增或更新预建的自定义场景/任务词表项，使尚未绑定数据集的新标签立即可选。"""
+    return context.service.upsert_custom_vocabulary(
+        _request(context), kind=body.kind, code=body.code, name=body.name
+    )
+
+
+@router.delete(
+    "/classification-vocabulary",
+    response_model=DatasetFilterOptions,
+    operation_id="delete_classification_term",
+)
+def delete_classification_term(
+    context: DatasetContext,
+    kind: Annotated[Literal["scene", "tasks"], Query()],
+    code: Annotated[str, Query(min_length=1, max_length=128)],
+) -> DatasetFilterOptions:
+    """从预建自定义词表删除指定场景/任务编码。"""
+    return context.service.delete_custom_vocabulary(_request(context), kind=kind, code=code)
 
 
 # 固定路径先声明，避免dataset_id捕获layout、panel等名字；新接口均在全局API兜底之前注册。

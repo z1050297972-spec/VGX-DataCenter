@@ -40,6 +40,7 @@ class JobFilters(JobPayload):
     state: JobState | None = None
     type_name: str | None = Field(default=None, min_length=1, max_length=JOB_TYPE_MAX_CHARS)
     q: str | None = Field(default=None, max_length=200)
+    exclude_subjobs: bool = False
     cursor: str | None = Field(default=None, min_length=1, max_length=JOB_CURSOR_MAX_CHARS)
     limit: int = Field(default=JOB_PAGE_LIMIT, ge=1, le=JOB_PAGE_LIMIT)
 

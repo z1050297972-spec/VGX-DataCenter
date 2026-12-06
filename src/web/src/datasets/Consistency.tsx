@@ -18,6 +18,27 @@ const GROUP_LABELS = {
   storage: "存储状况",
 } as const;
 const SEVERITY_LABELS = { action_required: "需要处理", notice: "提示" } as const;
+// 为高频规则码补充直观中文说明，同时保留原始规则码便于对照排障手册。
+const RULE_LABELS: Record<string, string> = {
+  PROVENANCE_MISSING: "缺少来源记录",
+  TOP_LEVEL_UNREGISTERED: "导航层或数据盘顶层存在未登记目录",
+  INFO_ROBOT_MODEL_DIFFERS: "导航型号与原文件 robot_type 不一致",
+  INFO_FPS_DIFFERS: "导航帧率与原文件 fps 不一致",
+  MISSING_FORMAT_VIEW: "缺少按格式入口",
+  MISSING_SCENE_VIEW: "缺少按场景入口",
+  MISSING_TASK_VIEW: "缺少按任务规范入口",
+  FORMAT_UNREGISTERED: "按格式视图目录未登记对应格式",
+  BROKEN_LINK: "软链接目标失效",
+  LINK_TARGET_MISSING: "链接指向的数据目录缺失",
+  SOURCE_MISSING: "来源记录指向的源路径缺失",
+  DUPLICATE_DATASET_ID: "多个规范入口使用了重复的数据集编号",
+  UNREADABLE_JSON: "元数据 JSON 无法解析",
+  STORAGE_OFFLINE: "存储根离线",
+};
+
+function ruleLabel(rule: string): string | undefined {
+  return RULE_LABELS[rule];
+}
 
 /**
  * 展示四组两级的一致性发现和前若干样例。
@@ -91,15 +112,23 @@ export function ConsistencyPanel(props: {
             <Typography.Title level={3}>{label}</Typography.Title>
             {severities.map(({ severity, title, items }) => (
               <Card key={severity} title={title}>
-                {items.map((item) => (
-                  <section key={`${item.diagnostics.source}:${item.diagnostics.rule}`}>
-                    <p>
-                      {item.diagnostics.rule} · 共 {item.diagnostics.total} 条（展示{" "}
-                      {item.diagnostics.samples.length} 条）
-                    </p>
-                    <DiagnosticEntries diagnostics={item.diagnostics.samples} />
-                  </section>
-                ))}
+                {items.map((item) => {
+                  const explanation = ruleLabel(item.diagnostics.rule);
+                  return (
+                    <section key={`${item.diagnostics.source}:${item.diagnostics.rule}`}>
+                      <p>
+                        <span>
+                          {item.diagnostics.rule} · 共 {item.diagnostics.total} 条（展示{" "}
+                          {item.diagnostics.samples.length} 条）
+                        </span>
+                        {explanation && (
+                          <Typography.Text type="secondary">（{explanation}）</Typography.Text>
+                        )}
+                      </p>
+                      <DiagnosticEntries diagnostics={item.diagnostics.samples} />
+                    </section>
+                  );
+                })}
               </Card>
             ))}
           </section>
