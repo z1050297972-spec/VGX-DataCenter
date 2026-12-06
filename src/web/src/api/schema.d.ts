@@ -4749,7 +4749,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "new_dataset" | "rename_or_replacement" | "existing_update" | "suspected_removal" | "path_migration";
+            kind: "new_dataset" | "rename_or_replacement" | "existing_update" | "suspected_removal" | "path_migration" | "unregistered_nav_entry";
             /** Link Name */
             link_name?: string | null;
             /** Rename Mode */
@@ -9306,6 +9306,8 @@ export interface components {
              * @default []
              */
             suspected_removals: components["schemas"]["SuspectedRemovalCandidate"][];
+            /** Unregistered Nav Entries */
+            unregistered_nav_entries?: components["schemas"]["UnregisteredNavCandidate"][] | null;
         };
         /**
          * StorageSyncReportSummary
@@ -10048,6 +10050,28 @@ export interface components {
             running_count: number;
             /** Type Name */
             type_name: string;
+        };
+        /**
+         * UnregisteredNavCandidate
+         * @description 导航层顶层未登记目录或文件（TOP_LEVEL_UNREGISTERED），手动勾选后安全移入 已移除/。
+         */
+        UnregisteredNavCandidate: {
+            /**
+             * Default Selected
+             * @default false
+             */
+            default_selected: boolean;
+            /**
+             * Entry Kind
+             * @enum {string}
+             */
+            entry_kind: "directory" | "symlink" | "file";
+            /** Entry Name */
+            entry_name: string;
+            /** Item Id */
+            item_id: string;
+            /** Removed Target Path */
+            removed_target_path: string;
         };
         /**
          * UpdateAccountStoragePermissionsRequest

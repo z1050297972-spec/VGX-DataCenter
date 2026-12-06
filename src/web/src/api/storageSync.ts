@@ -26,6 +26,8 @@ export type ExistingUpdateCandidate = components["schemas"]["ExistingUpdateCandi
 export type SuspectedRemovalCandidate = components["schemas"]["SuspectedRemovalCandidate"];
 /** 发现组 5：F3 路径迁移单折叠生成的批量改指向候选。 */
 export type PathMigrationCandidate = components["schemas"]["PathMigrationCandidate"];
+/** 导航层顶层未登记条目归档清理候选（默认绝不勾选）。 */
+export type UnregisteredNavCandidate = components["schemas"]["UnregisteredNavCandidate"];
 /** 发现组 6：只读诊断与跳过项。 */
 export type ScanDiagnosticItem = components["schemas"]["ScanDiagnosticItem"];
 /** 单个存储根在本次扫描中的在线与跳过摘要。 */

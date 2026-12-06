@@ -34,6 +34,7 @@ SyncItemKind = Literal[
     "existing_update",
     "suspected_removal",
     "path_migration",
+    "unregistered_nav_entry",
 ]
 ContainerMode = Literal["merged", "split"]
 RenameMode = Literal["rename", "split_new_and_remove"]
@@ -217,6 +218,16 @@ class PathMigrationCandidate(_SyncModel):
     expected_link_targets: tuple[str, ...] = ()
 
 
+class UnregisteredNavCandidate(_SyncModel):
+    """导航层顶层未登记目录或文件（TOP_LEVEL_UNREGISTERED），手动勾选后安全移入 已移除/。"""
+
+    item_id: str = Field(min_length=1, max_length=128)
+    entry_name: str = Field(min_length=1, max_length=255)
+    entry_kind: Literal["directory", "symlink", "file"]
+    removed_target_path: str = Field(min_length=1, max_length=1024)
+    default_selected: bool = False
+
+
 class ScanDiagnosticItem(_SyncModel):
     """发现组 6：离线根、在途目录、不完整目录、权限受限与命中忽略/权重/保留规则的诊断项。"""
 
@@ -275,6 +286,7 @@ class StorageSyncPreviewReport(_SyncModel):
     existing_updates: tuple[ExistingUpdateCandidate, ...] = ()
     suspected_removals: tuple[SuspectedRemovalCandidate, ...] = ()
     path_migrations: tuple[PathMigrationCandidate, ...] = ()
+    unregistered_nav_entries: tuple[UnregisteredNavCandidate, ...] | None = None
     diagnostics: tuple[ScanDiagnosticItem, ...] = ()
     summary: StorageSyncReportSummary
 

@@ -34,6 +34,12 @@ const RULE_LABELS: Record<string, string> = {
   DUPLICATE_DATASET_ID: "多个规范入口使用了重复的数据集编号",
   UNREADABLE_JSON: "元数据 JSON 无法解析",
   STORAGE_OFFLINE: "存储根离线",
+  MARKDOWN_REFERENCE_MISSING: "数据集信息 Markdown 引用的本地路径不存在",
+  ROOT_CONTENT_UNLINKED: "数据集根目录下存在未建链且未登记排除的条目",
+  TASK_REFERENCE_MISSING: "子任务文件引用的本地路径不存在",
+  EXCLUDED_PATH_MISSING: "已登记排除的路径在磁盘上已不存在",
+  SUMMARY_PATH_MISSING: "摘要路径指向的文件不存在",
+  DOWNLOAD_INCOMPLETE: "发现未完成下载残留控制文件（.aria2 / .incomplete）",
 };
 
 function ruleLabel(rule: string): string | undefined {

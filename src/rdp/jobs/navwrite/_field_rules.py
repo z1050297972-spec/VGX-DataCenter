@@ -4,6 +4,7 @@
 """
 
 import copy
+from pathlib import PurePosixPath
 from typing import cast
 
 from sqlalchemy import Engine
@@ -115,6 +116,28 @@ def page_fields(
                 multiple=isinstance(payload.get("notes", []), list),
             )
         )
+        excluded_raw = payload.get("excluded_from_navigation", [])
+        if isinstance(excluded_raw, list):
+            fields.append(
+                _field(
+                    ("excluded_from_navigation",),
+                    "排除未建链路径",
+                    excluded_raw,
+                    multiple=True,
+                )
+            )
+    if array == "tasks" and offset == 0:
+        archive_details = payload.get("archive_instruction_details")
+        if isinstance(archive_details, dict) and isinstance(
+            archive_details.get("metadata_source"), str
+        ):
+            fields.append(
+                _field(
+                    ("archive_instruction_details", "metadata_source"),
+                    "包内元数据来源说明",
+                    archive_details["metadata_source"],
+                )
+            )
     return len(rows), tuple(fields)
 
 
@@ -133,7 +156,14 @@ def apply_edit(
     )
     target = payload
     key = str(path[-1])
-    if len(path) == 3 and isinstance(path[1], int):
+    if len(path) == 2 and path == ("archive_instruction_details", "metadata_source"):
+        details = payload.get("archive_instruction_details")
+        if not isinstance(details, dict):
+            raise nav_input_error("NAV_FIELDS", "当前子任务文件不含包内元数据来源结构")
+        if not isinstance(value, str):
+            raise nav_input_error("NAV_FIELDS", "包内元数据来源说明必须是文字")
+        target = cast(JsonObject, details)
+    elif len(path) == 3 and isinstance(path[1], int):
         array = str(path[0])
         rows = objects(payload, array)
         if path[1] >= len(rows):
@@ -186,11 +216,24 @@ def check_shape(edit: FieldEdit) -> None:
         allowed = (
             {name for name, _ in INFO_LABELS}
             if edit.document == "数据集信息.json"
-            else {"notes"}
+            else {"notes", "excluded_from_navigation"}
             if edit.document == "原始路径.json"
             else set[str]()
         )
-        valid = key in allowed and (key == "notes" or array_value == (key in {"scene", "tasks"}))
+        valid = key in allowed and (
+            key == "notes"
+            or (key == "excluded_from_navigation" and array_value)
+            or (
+                key not in {"notes", "excluded_from_navigation"}
+                and array_value == (key in {"scene", "tasks"})
+            )
+        )
+    elif len(path) == 2:
+        valid = (
+            edit.document == "子任务.json"
+            and path == ("archive_instruction_details", "metadata_source")
+            and not array_value
+        )
     elif len(path) == 3 and isinstance(path[1], int):
         allowed = (
             {"value_markdown"}
@@ -230,6 +273,25 @@ def _classification_value(edit: FieldEdit) -> FieldValue:
         and isinstance(edit.value, str)
     ):
         return edit.value.strip()
+    if (
+        edit.document == "原始路径.json"
+        and edit.path == ("excluded_from_navigation",)
+        and isinstance(edit.value, tuple)
+    ):
+        cleaned = tuple(dict.fromkeys(item.strip() for item in edit.value))
+        if any(
+            not item
+            or not item.startswith("/")
+            or "\x00" in item
+            or ".." in PurePosixPath(item).parts
+            for item in cleaned
+        ):
+            raise JobInputError(
+                nav_input_error(
+                    "NAV_FIELDS", "排除未建链路径必须是非空绝对路径且不含 .."
+                ).diagnostics
+            )
+        return cleaned
     if edit.document != "数据集信息.json" or edit.path not in {("scene",), ("tasks",)}:
         return edit.value
     return normalize_classification(edit.value)

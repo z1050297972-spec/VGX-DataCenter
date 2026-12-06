@@ -188,6 +188,9 @@ def _validate_items_exist(
         "existing_update": {item.item_id for item in report.existing_updates},
         "suspected_removal": {item.item_id for item in report.suspected_removals},
         "path_migration": {item.item_id for item in report.path_migrations},
+        "unregistered_nav_entry": {
+            item.item_id for item in (report.unregistered_nav_entries or ())
+        },
     }
     for selection in items:
         if selection.item_id not in buckets[selection.kind]:

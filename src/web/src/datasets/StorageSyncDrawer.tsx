@@ -42,6 +42,7 @@ import {
   readAppliedScanJobIds,
   recordAppliedScanJobId,
   type SyncReviewDraft,
+  type SyncSelectionCounts,
 } from "./storageSyncState";
 import {
   DiagnosticsPanel,
@@ -51,6 +52,7 @@ import {
   RenamesPanel,
   StorageSyncIgnoreManager,
   SuspectedRemovalsPanel,
+  UnregisteredNavEntriesPanel,
 } from "./_storageSyncPanels";
 
 const DATA_ORIGIN_OPTIONS = DATA_ORIGINS.map((origin) => ({ value: origin, label: origin }));
@@ -560,6 +562,7 @@ function defaultOpenPanelKeys(report: StorageSyncPreviewReport): string[] {
   if (report.existing_updates.length > 0) keys.push("existing_updates");
   if (report.path_migrations.length > 0) keys.push("path_migrations");
   if (report.suspected_removals.length > 0) keys.push("suspected_removals");
+  if ((report.unregistered_nav_entries?.length ?? 0) > 0) keys.push("unregistered_nav_entries");
   return keys;
 }
 
@@ -597,6 +600,66 @@ function SyncReportTopBanners(props: {
   );
 }
 
+function SyncSummaryBar(props: {
+  readonly report: StorageSyncPreviewReport;
+  readonly counts: SyncSelectionCounts;
+}): ReactElement {
+  const { report, counts } = props;
+  return (
+    <section className="storage-sync-summary-bar" aria-label="影响摘要">
+      <Flex justify="space-between" align="center" wrap gap="small">
+        <Typography.Text strong>本次勾选影响摘要</Typography.Text>
+        <span className="storage-sync-meta-text">
+          扫描生成时间：{formatDateTime(report.created_at)} · 在线根{" "}
+          {report.summary.online_root_count}/
+          {Math.max(
+            report.summary.online_root_count,
+            report.summary.scanned_root_count - report.summary.skipped_root_count,
+          )}
+          {report.summary.skipped_root_count > 0
+            ? `（跳过权重根 ${String(report.summary.skipped_root_count)}）`
+            : ""}
+        </span>
+      </Flex>
+      <div className="storage-sync-summary-metrics">
+        <span className="storage-sync-metric-chip">
+          待新增 {counts.newDatasets}/{counts.newDatasetsTotal}
+        </span>
+        <span className="storage-sync-metric-chip">
+          改名替换 {counts.renames}/{counts.renamesTotal}
+        </span>
+        <span className="storage-sync-metric-chip">
+          既有变更 {counts.existingUpdates}/{counts.existingUpdatesTotal}
+        </span>
+        <span className="storage-sync-metric-chip">
+          路径迁移 {counts.pathMigrations}/{counts.pathMigrationsTotal}
+        </span>
+        <span
+          className={
+            counts.suspectedRemovals > 0
+              ? "storage-sync-metric-chip storage-sync-metric-warn"
+              : "storage-sync-metric-chip"
+          }
+        >
+          安全移入已移除 {counts.suspectedRemovals}/{counts.suspectedRemovalsTotal}
+        </span>
+        {counts.unregisteredNavEntriesTotal > 0 && (
+          <span
+            className={
+              counts.unregisteredNavEntries > 0
+                ? "storage-sync-metric-chip storage-sync-metric-warn"
+                : "storage-sync-metric-chip"
+            }
+          >
+            顶层未登记归档 {counts.unregisteredNavEntries}/{counts.unregisteredNavEntriesTotal}
+          </span>
+        )}
+        <span className="storage-sync-metric-chip">诊断跳过 {report.diagnostics.length}</span>
+      </div>
+    </section>
+  );
+}
+
 function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
   const { report, onUpdateDraft } = props;
   const effectiveDraft = props.isReportApplied
@@ -619,7 +682,8 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
       counts.renamesTotal +
       counts.existingUpdatesTotal +
       counts.pathMigrationsTotal +
-      counts.suspectedRemovalsTotal >
+      counts.suspectedRemovalsTotal +
+      counts.unregisteredNavEntriesTotal >
     0;
 
   function toggleItem(itemId: string, checked: boolean): void {
@@ -717,46 +781,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
         staleMinutes={staleMinutes}
       />
 
-      <section className="storage-sync-summary-bar" aria-label="影响摘要">
-        <Flex justify="space-between" align="center" wrap gap="small">
-          <Typography.Text strong>本次勾选影响摘要</Typography.Text>
-          <span className="storage-sync-meta-text">
-            扫描生成时间：{formatDateTime(report.created_at)} · 在线根{" "}
-            {report.summary.online_root_count}/
-            {Math.max(
-              report.summary.online_root_count,
-              report.summary.scanned_root_count - report.summary.skipped_root_count,
-            )}
-            {report.summary.skipped_root_count > 0
-              ? `（跳过权重根 ${String(report.summary.skipped_root_count)}）`
-              : ""}
-          </span>
-        </Flex>
-        <div className="storage-sync-summary-metrics">
-          <span className="storage-sync-metric-chip">
-            待新增 {counts.newDatasets}/{counts.newDatasetsTotal}
-          </span>
-          <span className="storage-sync-metric-chip">
-            改名替换 {counts.renames}/{counts.renamesTotal}
-          </span>
-          <span className="storage-sync-metric-chip">
-            既有变更 {counts.existingUpdates}/{counts.existingUpdatesTotal}
-          </span>
-          <span className="storage-sync-metric-chip">
-            路径迁移 {counts.pathMigrations}/{counts.pathMigrationsTotal}
-          </span>
-          <span
-            className={
-              counts.suspectedRemovals > 0
-                ? "storage-sync-metric-chip storage-sync-metric-warn"
-                : "storage-sync-metric-chip"
-            }
-          >
-            安全移入已移除 {counts.suspectedRemovals}/{counts.suspectedRemovalsTotal}
-          </span>
-          <span className="storage-sync-metric-chip">诊断跳过 {report.diagnostics.length}</span>
-        </div>
-      </section>
+      <SyncSummaryBar report={report} counts={counts} />
 
       {report.new_datasets.length > 0 && (
         <section className="storage-sync-batch-bar" aria-label="批量来源设置">
@@ -970,6 +995,33 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
               />
             ),
           },
+          ...(counts.unregisteredNavEntriesTotal > 0
+            ? [
+                {
+                  key: "unregistered_nav_entries",
+                  label: (
+                    <div className="storage-sync-panel-header">
+                      <span>
+                        7. 导航层顶层未登记条目清理（已选 {counts.unregisteredNavEntries} / 共{" "}
+                        {counts.unregisteredNavEntriesTotal}，默认不勾选）
+                      </span>
+                      {renderSelectAllButton(
+                        (report.unregistered_nav_entries ?? []).map((item) => item.item_id),
+                        counts.unregisteredNavEntries,
+                      )}
+                    </div>
+                  ),
+                  children: (
+                    <UnregisteredNavEntriesPanel
+                      items={report.unregistered_nav_entries ?? []}
+                      draft={effectiveDraft}
+                      disabled={disabled}
+                      onToggle={toggleItem}
+                    />
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
 

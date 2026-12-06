@@ -650,7 +650,8 @@
               "rename_or_replacement",
               "existing_update",
               "suspected_removal",
-              "path_migration"
+              "path_migration",
+              "unregistered_nav_entry"
             ],
             "title": "Kind",
             "type": "string"
@@ -11420,6 +11421,20 @@
             },
             "title": "Suspected Removals",
             "type": "array"
+          },
+          "unregistered_nav_entries": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UnregisteredNavCandidate"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unregistered Nav Entries"
           }
         },
         "required": [
@@ -12779,6 +12794,52 @@
           "running_count"
         ],
         "title": "TypeUsageResponse",
+        "type": "object"
+      },
+      "UnregisteredNavCandidate": {
+        "additionalProperties": false,
+        "description": "导航层顶层未登记目录或文件（TOP_LEVEL_UNREGISTERED），手动勾选后安全移入 已移除/。",
+        "properties": {
+          "default_selected": {
+            "default": false,
+            "title": "Default Selected",
+            "type": "boolean"
+          },
+          "entry_kind": {
+            "enum": [
+              "directory",
+              "symlink",
+              "file"
+            ],
+            "title": "Entry Kind",
+            "type": "string"
+          },
+          "entry_name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Entry Name",
+            "type": "string"
+          },
+          "item_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Item Id",
+            "type": "string"
+          },
+          "removed_target_path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Removed Target Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "entry_name",
+          "entry_kind",
+          "removed_target_path"
+        ],
+        "title": "UnregisteredNavCandidate",
         "type": "object"
       },
       "UpdateAccountStoragePermissionsRequest": {

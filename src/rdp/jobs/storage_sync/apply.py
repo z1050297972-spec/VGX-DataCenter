@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import stat
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -25,7 +26,12 @@ from typing import cast
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import ConflictError
 from rdp.jobs.datasets import fingerprint as dataset_fingerprint
-from rdp.jobs.datasets.catalog import FORMAT_DIRECTORIES, PROVENANCE_DOCUMENT, REQUIRED_DOCUMENTS
+from rdp.jobs.datasets.catalog import (
+    FORMAT_DIRECTORIES,
+    NON_DATASET_DIRECTORIES,
+    PROVENANCE_DOCUMENT,
+    REQUIRED_DOCUMENTS,
+)
 from rdp.jobs.datasets.reading import discover_entries, read_entry
 from rdp.jobs.datasets.types import EntryLocation, EntrySnapshot, JsonObject, JsonValue, View
 from rdp.jobs.execution import ExecutionContext
@@ -71,6 +77,7 @@ from rdp.jobs.storage_sync.models import (
     StorageSyncApplyParams,
     StorageSyncPreviewReport,
     SuspectedRemovalCandidate,
+    UnregisteredNavCandidate,
 )
 from rdp.jobs.storage_sync.scanner import fit_dataset_name_utf8, removed_target_dirname
 from rdp.jobs.storage_sync.store import read_scan_report
@@ -103,6 +110,7 @@ class _ReportIndex:
     updates: dict[str, ExistingUpdateCandidate]
     removals: dict[str, SuspectedRemovalCandidate]
     migrations: dict[str, PathMigrationCandidate]
+    unregistered_nav_entries: dict[str, UnregisteredNavCandidate]
 
     @classmethod
     def from_report(cls, report: StorageSyncPreviewReport) -> _ReportIndex:
@@ -112,6 +120,9 @@ class _ReportIndex:
             updates={item.item_id: item for item in report.existing_updates},
             removals={item.item_id: item for item in report.suspected_removals},
             migrations={item.item_id: item for item in report.path_migrations},
+            unregistered_nav_entries={
+                item.item_id: item for item in (report.unregistered_nav_entries or ())
+            },
         )
 
 
@@ -205,6 +216,7 @@ def _lookup_candidate(
     | ExistingUpdateCandidate
     | SuspectedRemovalCandidate
     | PathMigrationCandidate
+    | UnregisteredNavCandidate
     | None
 ):
     """按 kind 从对应分组查找候选对象。"""
@@ -219,6 +231,8 @@ def _lookup_candidate(
             return index.removals.get(selection.item_id)
         case "path_migration":
             return index.migrations.get(selection.item_id)
+        case "unregistered_nav_entry":
+            return index.unregistered_nav_entries.get(selection.item_id)
 
 
 def _empty_sync_preview(
@@ -995,6 +1009,55 @@ class _BatchPlanBuilder:
             candidate.dataset_id, expected_link_targets=candidate.expected_link_targets
         )
 
+    def apply_unregistered_nav_removal(self, candidate: UnregisteredNavCandidate) -> None:
+        """在导航写锁下核对顶层未登记条目类型未漂移，并安全归档至 已移除/ 目录。"""
+        name = candidate.entry_name
+        if (
+            not name
+            or "/" in name
+            or "\\" in name
+            or name in {".", ".."}
+            or name in ({"按任务", "按格式"} | NON_DATASET_DIRECTORIES)
+        ):
+            raise nav_input_error(_RULE, f"非法的导航顶层未登记条目名：{name}")
+        if name in self.vacated_nav_paths:
+            return
+        disk_path = self.nav_root / name
+        try:
+            mode = disk_path.lstat().st_mode
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            raise nav_conflict_error(
+                _RULE, f"无法检查待归档的顶层条目：{name}", objects=(("path", name),)
+            ) from error
+        actual_kind = (
+            "symlink"
+            if stat.S_ISLNK(mode)
+            else "directory"
+            if stat.S_ISDIR(mode)
+            else "file"
+            if stat.S_ISREG(mode)
+            else None
+        )
+        if actual_kind != candidate.entry_kind:
+            raise nav_conflict_error(
+                _RULE,
+                f"导航顶层条目 {name} 类型已变更，请重新扫描后再应用",
+                objects=(("path", name),),
+            )
+        self.ensure_dir(PurePosixPath(REMOVED_DIRNAME))
+        target_rel = self._unique_removed_path(f"{REMOVED_DIRNAME}/unregistered_{name}")
+        self.steps.append(
+            MovePathStep(
+                path=name,
+                to_path=target_rel,
+                entry_kind=candidate.entry_kind,
+            )
+        )
+        self.vacated_nav_paths.add(name)
+        self.initially_vacated_paths.add(name)
+
     def emit_remove_dataset(
         self, dataset_id: str, *, expected_link_targets: tuple[str, ...]
     ) -> None:
@@ -1298,7 +1361,9 @@ def _prepare_locked_preview(
     catalog = discover_entries(nav_root)
     all_locations = {str(loc.path): loc for loc in catalog.entries}
 
-    needs_existing = any(item.kind != "new_dataset" for item in params.items)
+    needs_existing = any(
+        item.kind not in ("new_dataset", "unregistered_nav_entry") for item in params.items
+    )
     observed: (
         dict[str, tuple[dataset_fingerprint.EntryFingerprint, frozenset[str], bool]] | None
     ) = None
@@ -1327,7 +1392,8 @@ def _prepare_locked_preview(
             | RenameCandidate
             | ExistingUpdateCandidate
             | SuspectedRemovalCandidate
-            | PathMigrationCandidate,
+            | PathMigrationCandidate
+            | UnregisteredNavCandidate,
         ]
     ] = []
     for selection in params.items:
@@ -1411,12 +1477,13 @@ def _execute_ordered_selections(
             | RenameCandidate
             | ExistingUpdateCandidate
             | SuspectedRemovalCandidate
-            | PathMigrationCandidate,
+            | PathMigrationCandidate
+            | UnregisteredNavCandidate,
         ]
     ],
 ) -> None:
     """按「先移除腾空 → 再原地迁移/改名/更新（跳过已移除编号）→ 最后新建」固定顺序执行批内装配。"""
-    # 1. 先执行 suspected_removal 与 split_new_and_remove 的移除半程，腾空占用的按任务/按格式路径。
+    # 1. 先执行 suspected_removal、unregistered_nav_entry 与 split_new_and_remove 的移除半程。
     split_creations: list[tuple[ApplyItemSelection, RenameCandidate]] = []
     migrations: list[tuple[ApplyItemSelection, PathMigrationCandidate]] = []
     inplace_renames: list[tuple[ApplyItemSelection, RenameCandidate]] = []
@@ -1426,6 +1493,8 @@ def _execute_ordered_selections(
     for selection, candidate in resolved_items:
         if isinstance(candidate, SuspectedRemovalCandidate):
             builder.apply_removal(candidate, selection)
+        elif isinstance(candidate, UnregisteredNavCandidate):
+            builder.apply_unregistered_nav_removal(candidate)
         elif isinstance(candidate, RenameCandidate):
             mode = selection.rename_mode or candidate.default_rename_mode
             if mode == "split_new_and_remove":

@@ -54,6 +54,8 @@ export interface SyncSelectionCounts {
   readonly pathMigrationsTotal: number;
   readonly suspectedRemovals: number;
   readonly suspectedRemovalsTotal: number;
+  readonly unregisteredNavEntries: number;
+  readonly unregisteredNavEntriesTotal: number;
   readonly totalSelected: number;
 }
 
@@ -175,6 +177,10 @@ export function computeSelectionCounts(
   const suspectedRemovals = report.suspected_removals.filter((item) =>
     draft.selectedIds.has(item.item_id),
   ).length;
+  const unregisteredList = report.unregistered_nav_entries ?? [];
+  const unregisteredNavEntries = unregisteredList.filter((item) =>
+    draft.selectedIds.has(item.item_id),
+  ).length;
   return {
     newDatasets,
     newDatasetsTotal: report.new_datasets.length,
@@ -186,7 +192,15 @@ export function computeSelectionCounts(
     pathMigrationsTotal: report.path_migrations.length,
     suspectedRemovals,
     suspectedRemovalsTotal: report.suspected_removals.length,
-    totalSelected: newDatasets + renames + existingUpdates + pathMigrations + suspectedRemovals,
+    unregisteredNavEntries,
+    unregisteredNavEntriesTotal: unregisteredList.length,
+    totalSelected:
+      newDatasets +
+      renames +
+      existingUpdates +
+      pathMigrations +
+      suspectedRemovals +
+      unregisteredNavEntries,
   };
 }
 
@@ -206,17 +220,11 @@ export function findSelectedNameError(
   return null;
 }
 
-/**
- * 将审阅草稿确定性地转换为 POST /api/storage-sync/apply 请求体。
- * 按 5 组固定顺序输出，仅包含已勾选项，单条来源覆盖优先于顶部批量来源。
- */
-export function buildStorageSyncApplyPayload(
-  scanJobId: string,
+function buildNewDatasetSelections(
   report: StorageSyncPreviewReport,
   draft: SyncReviewDraft,
-): StorageSyncApplyInput {
+): ApplyItemSelection[] {
   const items: ApplyItemSelection[] = [];
-
   for (const candidate of report.new_datasets) {
     if (!draft.selectedIds.has(candidate.item_id)) continue;
     const containerMode =
@@ -241,6 +249,19 @@ export function buildStorageSyncApplyPayload(
     }
     items.push(entry);
   }
+  return items;
+}
+
+/**
+ * 将审阅草稿确定性地转换为 POST /api/storage-sync/apply 请求体。
+ * 按固定顺序输出，仅包含已勾选项，单条来源覆盖优先于顶部批量来源。
+ */
+export function buildStorageSyncApplyPayload(
+  scanJobId: string,
+  report: StorageSyncPreviewReport,
+  draft: SyncReviewDraft,
+): StorageSyncApplyInput {
+  const items: ApplyItemSelection[] = buildNewDatasetSelections(report, draft);
 
   for (const candidate of report.renames_or_replacements) {
     if (!draft.selectedIds.has(candidate.item_id)) continue;
@@ -273,6 +294,14 @@ export function buildStorageSyncApplyPayload(
     items.push({
       item_id: candidate.item_id,
       kind: "suspected_removal",
+    });
+  }
+
+  for (const candidate of report.unregistered_nav_entries ?? []) {
+    if (!draft.selectedIds.has(candidate.item_id)) continue;
+    items.push({
+      item_id: candidate.item_id,
+      kind: "unregistered_nav_entry",
     });
   }
 

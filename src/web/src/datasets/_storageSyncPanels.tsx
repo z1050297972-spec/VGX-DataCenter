@@ -26,6 +26,7 @@ import {
   type ScanDiagnosticItem,
   type SuspectedRemovalCandidate,
   type SyncDataOrigin,
+  type UnregisteredNavCandidate,
 } from "../api/storageSync";
 import { DiagnosticCard } from "../DiagnosticCard";
 import {
@@ -722,6 +723,72 @@ export function SuspectedRemovalsPanel(props: {
 interface DiagnosticRow {
   readonly key: string;
   readonly item: ScanDiagnosticItem;
+}
+
+const UNREGISTERED_ENTRY_KIND_LABELS: Record<UnregisteredNavCandidate["entry_kind"], string> = {
+  directory: "目录",
+  symlink: "软链接",
+  file: "普通文件",
+};
+
+/** 导航层顶层未登记条目清理面板（默认不勾选，确认后经受控写入移入 已移除/）。 */
+export function UnregisteredNavEntriesPanel(props: {
+  readonly items: readonly UnregisteredNavCandidate[];
+  readonly draft: SyncReviewDraft;
+  readonly disabled: boolean;
+  readonly onToggle: (itemId: string, checked: boolean) => void;
+}): ReactElement {
+  return (
+    <div className="storage-sync-group-wrap">
+      <Alert
+        type="warning"
+        showIcon
+        title="导航层顶层未登记条目归档说明"
+        description="勾选确认后将把导航层根目录下未登记的杂项目录或文件安全移入 已移除/，消除 TOP_LEVEL_UNREGISTERED 告警且不丢弃原内容。"
+      />
+      <Table<UnregisteredNavCandidate>
+        size="small"
+        scroll={{ x: "max-content" }}
+        rowKey="item_id"
+        pagination={SYNC_TABLE_PAGINATION}
+        dataSource={props.items}
+        locale={{ emptyText: "导航层顶层无未登记条目" }}
+        columns={[
+          {
+            title: "手动勾选",
+            width: 84,
+            render: (_, row) => (
+              <Checkbox
+                aria-label={`确认归档未登记条目 ${row.entry_name}`}
+                checked={props.draft.selectedIds.has(row.item_id)}
+                disabled={props.disabled}
+                onChange={(event) => {
+                  props.onToggle(row.item_id, event.target.checked);
+                }}
+              />
+            ),
+          },
+          {
+            title: "顶层条目名与类型",
+            render: (_, row) => (
+              <Space size="small" wrap>
+                <Typography.Text strong className="storage-sync-path">
+                  {row.entry_name}
+                </Typography.Text>
+                <Tag>{UNREGISTERED_ENTRY_KIND_LABELS[row.entry_kind]}</Tag>
+              </Space>
+            ),
+          },
+          {
+            title: "安全移入目标",
+            render: (_, row) => (
+              <span className="storage-sync-path">{row.removed_target_path}</span>
+            ),
+          },
+        ]}
+      />
+    </div>
+  );
 }
 
 /** 组 6：诊断与跳过项（只读展示全部跳过原因；已忽略命中支持一键取消忽略）。 */

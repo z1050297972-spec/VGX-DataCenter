@@ -38,6 +38,7 @@ from rdp.infra.storage import STORAGE_CHECKPOINT_INTERVAL_S, StorageAccessChecke
 from rdp.infra.timeutil import ensure_utc
 from rdp.jobs._download_receipt import read_download_receipt
 from rdp.jobs._lerobot_inspect import LeRobotShallowInfo, inspect_lerobot_shallow
+from rdp.jobs.datasets.catalog import NON_DATASET_DIRECTORIES
 from rdp.jobs.datasets.models import SourceRow
 from rdp.jobs.datasets.reading import discover_entries, read_entry
 from rdp.jobs.datasets.rescan import RescanDependencies
@@ -57,6 +58,7 @@ from rdp.jobs.storage_sync.models import (
     StorageSyncPreviewReport,
     StorageSyncScanParams,
     SuspectedRemovalCandidate,
+    UnregisteredNavCandidate,
     build_report_summary,
 )
 from rdp.models.models import ModelArchitectureRow, ModelWeightRow
@@ -503,6 +505,7 @@ def scan_storage_roots(
     migration_tuple = tuple(
         sorted(path_migrations, key=lambda item: (item.storage_root_name, item.dataset_id))
     )
+    unregistered_nav_tuple = _scan_unregistered_nav_entries(dependencies.nav_root)
     diag_tuple = tuple(
         sorted(
             diagnostics,
@@ -529,9 +532,47 @@ def scan_storage_roots(
         existing_updates=update_tuple,
         suspected_removals=removal_tuple,
         path_migrations=migration_tuple,
+        unregistered_nav_entries=unregistered_nav_tuple or None,
         diagnostics=diag_tuple,
         summary=summary,
     )
+
+
+def _scan_unregistered_nav_entries(nav_root: Path) -> tuple[UnregisteredNavCandidate, ...]:
+    """只读枚举导航层顶层未登记条目（TOP_LEVEL_UNREGISTERED），供管理员显式勾选归档至 已移除/。"""
+    registered = {"按任务", "按格式"} | NON_DATASET_DIRECTORIES
+    candidates: list[UnregisteredNavCandidate] = []
+    try:
+        entries = sorted(child.name for child in nav_root.iterdir())
+    except OSError:
+        return ()
+    for name in entries:
+        if name in registered or (
+            name.startswith(".") and ".rdp-" in name and name.endswith(".tmp")
+        ):
+            continue
+        try:
+            mode = (nav_root / name).lstat().st_mode
+        except OSError:
+            continue
+        if stat.S_ISLNK(mode):
+            kind: Literal["directory", "symlink", "file"] = "symlink"
+        elif stat.S_ISDIR(mode):
+            kind = "directory"
+        elif stat.S_ISREG(mode):
+            kind = "file"
+        else:
+            continue
+        candidates.append(
+            UnregisteredNavCandidate(
+                item_id=_make_id("unreg_nav", name),
+                entry_name=name,
+                entry_kind=kind,
+                removed_target_path=f"{REMOVED_DIRNAME}/unregistered_{name}",
+                default_selected=False,
+            )
+        )
+    return tuple(candidates)
 
 
 def _load_db_context(

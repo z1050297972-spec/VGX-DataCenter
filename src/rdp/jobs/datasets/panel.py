@@ -194,13 +194,21 @@ def compare_source_info(
     robot_model: object,
     fps: object,
 ) -> tuple[Finding, ...]:
-    """比较规范入口顶层标注与已读取的 LeRobot 元信息，返回提示级发现。"""
+    """比较规范入口顶层标注与已读取的 LeRobot 元信息，返回提示级发现。
+
+    当顶层 robot_model 以 `/` 声明多机型或别名组合（如 `r1lite / r1pro`、`Franka / robocasa`）时，
+    只要数据块实际 robot_type 命中其中任一去空白忽略大小写项即视为一致，避免多机型合集产生误报。
+    """
     findings: list[Finding] = []
+    declared_models = (
+        {part.strip().casefold() for part in robot_model.split("/") if part.strip()}
+        if isinstance(robot_model, str)
+        else set[str]()
+    )
     if (
-        isinstance(robot_model, str)
-        and robot_model.strip()
+        declared_models
         and source.robot_type is not None
-        and robot_model.strip().casefold() != source.robot_type.strip().casefold()
+        and source.robot_type.strip().casefold() not in declared_models
     ):
         findings.append(
             difference(

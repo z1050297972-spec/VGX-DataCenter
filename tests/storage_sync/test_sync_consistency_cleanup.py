@@ -378,3 +378,151 @@ def test_rename_and_legacy_repoint_propagate_to_info_markdown_and_subtasks(
         rules = _active_finding_rules(env)
         assert "MARKDOWN_REFERENCE_MISSING" not in rules
         assert "TASK_REFERENCE_MISSING" not in rules
+
+
+def test_unregistered_top_nav_archive_excluded_paths_and_multimodel_info(tmp_path: Path) -> None:
+    """契约：顶层未登记目录可经存储同步归档至已移除；排除路径、元数据来源说明及多机型斜杠组合受控编辑后清零对应一致性提示。"""
+    with sync_api_env(tmp_path) as env:
+        assert env.api.login().status_code == 200
+        root_a = env.make_root("disk_a", usage_kind=StorageUsageKind.DATASET)
+
+        # 1. 在导航层顶层放入未登记杂项目录（模拟 .claude 与 .inspection-output）。
+        stray_empty = env.nav_root / ".claude"
+        stray_empty.mkdir()
+        stray_files = env.nav_root / ".inspection-output"
+        stray_files.mkdir()
+        (stray_files / "note.html").write_text("<p>ok</p>", encoding="utf-8")
+
+        # 2. 构造含 2 个不同 robot_type 子块、未建链辅助文件以及失效包内元数据路径的数据集。
+        ds_dir = root_a / "multi_robot_ds"
+        sub_lite = make_lerobot_dir(
+            ds_dir / "sub_lite", codebase_version="v2.1", robot_type="r1lite"
+        )
+        sub_pro = make_lerobot_dir(ds_dir / "sub_pro", codebase_version="v2.1", robot_type="r1pro")
+        extra_readme = ds_dir / "README.md"
+        extra_readme.write_text("# readme\n", encoding="utf-8")
+        extra_scripts = ds_dir / "scripts"
+        extra_scripts.mkdir()
+
+        sources: list[JsonValue] = [
+            {
+                "source_id": "src_lite00000001",
+                "original_path": str(sub_lite),
+                "direct_path": str(sub_lite),
+                "format": "lerobot",
+                "version": "2.1",
+                "validation_status": "path_exists_only",
+                "source_role": "data",
+            },
+            {
+                "source_id": "src_pro000000002",
+                "original_path": str(sub_pro),
+                "direct_path": str(sub_pro),
+                "format": "lerobot",
+                "version": "2.1",
+                "validation_status": "path_exists_only",
+                "source_role": "data",
+            },
+        ]
+        create_nav_dataset(
+            env.nav_root,
+            dataset_id="dataset-34",
+            name="multi_robot_ds",
+            links={"sub_lite": sub_lite, "sub_pro": sub_pro},
+            sources=sources,
+            format_entry_rel="按格式/lerobot/2.1/multi_robot_ds",
+        )
+        canonical_dir = env.nav_root / "按任务" / "multi_robot_ds"
+        manifest = _read_json(canonical_dir / REQUIRED_DOCUMENTS[0])
+        manifest["dataset_roots"] = [str(ds_dir)]
+        manifest["excluded_from_navigation"] = []
+        _write_json(canonical_dir / REQUIRED_DOCUMENTS[0], manifest)
+
+        info_doc = _read_json(canonical_dir / REQUIRED_DOCUMENTS[1])
+        info_doc["robot_model"] = "Galaxea R1 Lite / R1 Pro"
+        _write_json(canonical_dir / REQUIRED_DOCUMENTS[1], info_doc)
+        _write_json(
+            env.nav_root / "按格式" / "lerobot" / "2.1" / "multi_robot_ds" / REQUIRED_DOCUMENTS[1],
+            info_doc,
+        )
+
+        missing_meta_ref = str(env.nav_root / "索引" / "missing_meta.json")
+        subtasks_doc = _read_json(canonical_dir / REQUIRED_DOCUMENTS[2])
+        subtasks_doc["archive_instruction_details"] = {"metadata_source": missing_meta_ref}
+        _write_json(canonical_dir / REQUIRED_DOCUMENTS[2], subtasks_doc)
+        fmt_subtasks = dict(subtasks_doc)
+        fmt_subtasks["view"] = "format"
+        fmt_subtasks["format"] = "lerobot"
+        fmt_subtasks["version"] = "2.1"
+        _write_json(
+            env.nav_root / "按格式" / "lerobot" / "2.1" / "multi_robot_ds" / REQUIRED_DOCUMENTS[2],
+            fmt_subtasks,
+        )
+
+        before_rules = _active_finding_rules(env)
+        assert {
+            "TOP_LEVEL_UNREGISTERED",
+            "ROOT_CONTENT_UNLINKED",
+            "TASK_REFERENCE_MISSING",
+            "INFO_ROBOT_MODEL_DIFFERS",
+        } <= before_rules
+
+        # 3. 存储根同步扫描识别顶层未登记条目并勾选安全移入 已移除/。
+        scan_id, report = _run_scan(env)
+        unreg = report.unregistered_nav_entries or ()
+        assert [item.entry_name for item in unreg] == [".claude", ".inspection-output"]
+        assert all(item.default_selected is False for item in unreg)
+        _apply_items(
+            env,
+            scan_id,
+            [{"item_id": item.item_id, "kind": "unregistered_nav_entry"} for item in unreg],
+        )
+        assert not stray_empty.exists()
+        assert not stray_files.exists()
+        assert (env.nav_root / "已移除" / "unregistered_.inspection-output" / "note.html").exists()
+
+        # 4. 通过受控字段编辑登记排除路径、修正元数据来源说明并设置多机型斜杠组合。
+        preview_resp = env.api.client.post(
+            "/api/navigation/fields/preview",
+            json={
+                "dataset_id": "dataset-34",
+                "auto_apply": True,
+                "changes": [
+                    {
+                        "document": "原始路径.json",
+                        "path": ["excluded_from_navigation"],
+                        "value": [str(extra_readme), str(extra_scripts)],
+                    },
+                    {
+                        "document": "子任务.json",
+                        "path": ["archive_instruction_details", "metadata_source"],
+                        "value": "历史提取快照（任务原文已内嵌于本文件）",
+                    },
+                    {
+                        "document": "数据集信息.json",
+                        "path": ["robot_model"],
+                        "value": "r1lite / r1pro",
+                    },
+                ],
+            },
+        )
+        assert preview_resp.status_code == 201, preview_resp.text
+        prev_res = env.run_queued_job(int(preview_resp.json()["job_id"]))
+        assert prev_res.summary is not None and not prev_res.summary.aborted
+        # 执行 auto_apply 自动入队的 nav_write_apply 作业。
+        with session_scope(env.api.engine, read_only=True) as session:
+            from rdp.jobs.models import JobRow
+
+            apply_ids = list(
+                session.scalars(
+                    select(JobRow.job_id).where(JobRow.state == "queued").order_by(JobRow.job_id)
+                )
+            )
+        for jid in apply_ids:
+            env.run_queued_job(jid)
+
+        after_rules = _active_finding_rules(env)
+        assert "TOP_LEVEL_UNREGISTERED" not in after_rules
+        assert "ROOT_CONTENT_UNLINKED" not in after_rules
+        assert "TASK_REFERENCE_MISSING" not in after_rules
+        assert "INFO_ROBOT_MODEL_DIFFERS" not in after_rules
