@@ -1,10 +1,12 @@
 # 0006 环境事实更新：Codex 沙箱
 
-> 类别：输入（只追加，不改写）。记录日期：2026-10-21。
-> 本文补充 0002 F10 里关于 Codex 的事实，来自走「技术栈与工程规范」时负责人的告知。
+> - **类别**：输入（只追加，不改写）
+> - **记录日期**：2026-10-21
+> - **背景**：本文补充 `0002-环境事实.md` F10 中关于 Codex 的运行事实，来自推进「技术栈与工程规范」决策票时负责人的现场确认。
 
-## 补充 F10：`workspace-write` 沙箱里的两项限制
+## 补充 F10：`workspace-write` 沙箱的两项限制
 
-- **Codex 不能提交。** 在 `workspace-write` 沙箱里，Codex 写不了 `.git`，所以 `git commit` 会失败。Codex 只能把改动留在工作区，由 Claude 审核后提交。
-- **pyright 跑不起来。** 沙箱不能联网，PyPI 上的 `pyright` 包是一层包装，它要联网下载 npm 上的 pyright，所以在沙箱里无法运行。平台改用 basedpyright：它自带 Node，装进 uv 的开发依赖以后不需要联网。basedpyright 能不能在沙箱里正常运行，要在 M0 的第一张工单里实测。
-- 来源：负责人在 Codex 沙箱里确认（2026-10-21）。
+- **Codex 无法执行 `git commit`**：在 `workspace-write` 沙箱内，Codex 对 `.git` 无写权限，运行 `git commit` 会直接失败。因此 Codex 只能将改动留在工作区，由 Claude 审核后统一提交。
+- **`pyright` 无法在沙箱内运行**：沙箱默认断网，而 PyPI 上的 `pyright` 包只是一层封装，首次运行需联网拉取 npm 上的 `pyright` 本体，因此在沙箱中必然失败。平台改为选用 `basedpyright`——它自带 Node 运行时，装入 `uv` 开发依赖后即可离线运行。`basedpyright` 能否在沙箱中正常通过，将在 M0 的第一张工单里实测验证。
+
+> 来源：负责人在 Codex 沙箱中确认（2026-10-21）。

@@ -1,23 +1,50 @@
-# 样式方案：antd 加 CSS 变量，不引入 Tailwind
+# ADR 0010：样式方案——antd 加 CSS 变量，不引入 Tailwind
 
-Status: accepted（2026-11-01，负责人："可以使用工程框架，比如tailwind，但是我不太懂这个东西，需要你来把控"，委托 Claude 决定）
+> **状态**：`accepted`（2026-11-01，负责人：「可以使用工程框架，比如 tailwind，但是我不太懂这个东西，需要你来把控」，委托 Claude 决定）
+> **后续同步**：2026-11-02（确认坚持单一组件库 antd 与 V3 布局）、2026-12-05（ui-style 01–09 落地、「暖色有机」视觉层与 `stylelint` 机检，见文末修订记录）
 
-前端的组件继续用 antd（ADR 0002），外观统一由 `src/web/src/shell.css` 里的 `--rdp-*` 设计变量控制，再由这些变量覆盖 antd 自己的 `--ant-*` CSS 变量。每个模块的样式放在自己目录下的 CSS 文件里。写法规则见 `CODING_STANDARDS.md` 10.1 节，机检以后接 stylelint（依赖待批）。不引入 Tailwind。
+## 背景与问题
 
-## 考虑过的方案
+前端已选定 Ant Design（[ADR 0002](0002-技术栈.md)）作为基础组件库。本次样式重构的核心约束是「只改样式、不动功能代码」，而且此时其他开发线正在并行修改同一批 `.tsx` 文件。
 
-- **Tailwind CSS**：放弃，原因有四条。
-  1. Tailwind 的写法是在每个 JSX 元素的 `className` 上堆工具类，用上它就要改遍所有 tsx。负责人要求这次只改样式、不碰功能代码，而且其他线正在改同一批 tsx。
-  2. 平台的界面大部分是 antd 组件（表格、表单、弹窗），这些组件内部的 DOM 不归我们写，工具类贴不上去，最后还是要写 CSS 覆盖 antd，等于维护两套样式体系。
-  3. Tailwind 的全局重置（preflight）会和 antd 的基础样式互相打架，需要额外配置来隔离。
-  4. 需要新的构建依赖和 `vite.config.ts` 插件，两者都是受保护文件。
-- **CSS Modules / CSS-in-JS**：同样要改 tsx 的 import 和 className，收益是类名不冲突。现在的类名有模块前缀（10.10），冲突的风险很小，不值得为此改代码。
-- **ConfigProvider 主题 token**：这是 antd 官方的换肤方式，派生色由 antd 自动算。缺点是要改 `mountWeb.tsx`。这次先用 CSS 变量覆盖；如果派生色覆盖得不齐，再开票改用 ConfigProvider，`--rdp-*` 变量保留不变。
+我们需要一套既能统一控色、换肤和支持深色模式，又不会引发大面积代码改写和工具链冲突的样式方案。
 
-## 后果
+## 最终决定
 
-- 换肤、深色模式、降级开关都集中在 `shell.css` 一个文件里，开发者在浏览器开发者工具里改变量就能实时看效果，不需要重新构建。
-- antd 升级可能改 `--ant-*` 变量名。升级 antd 时，要检查 `shell.css` 里覆盖的变量是否还存在。
-- 内联 style 还有存量 24 处，等其他线合并后由 ui-style 第 02 张清理（`.scratch/ui-style/followups.md`）。
-- 2026-11-02 补充：负责人确认"使用开源的组件库，不要自己写组件了"，并选定布局 V3，质感参考 shadcn/ui。结论仍然是只用 antd，不引入新组件库，页面结构用 antd 布局组件搭（CODING_STANDARDS 10.14、10.15）。也比较过 shadcn/ui、Radix Themes、HeroUI、Mantine、Carbon、Semi、Arco：观感上 shadcn 和 Radix 最好，但换库要重写全部 tsx、大面积改测试，和"功能代码不动"冲突。等哪天前端大改版再评估。
-- 2026-12-05 同步：ui-style 01–09 已全部落地并接入 stylelint 机检；当前浅色采用「暖色有机」视觉层（顶部毛玻璃 `VGX / DATA` + 底部珊瑚红悬浮胶囊主菜单），深浅色继续统一通过 `shell.css` 重定义 `--rdp-*` 实时跟随系统外观；简单一次性尺寸/对齐允许轻量内联 `style`（见 `CODING_STANDARDS.md` 10.9）。
+继续沿用 **Ant Design**，外观统一由 `src/web/src/shell.css` 内的 `--rdp-*` 设计变量控制，并由这组变量覆盖 antd 自身的 `--ant-*` CSS 变量，**不引入 Tailwind CSS**。
+
+各业务模块的局部样式放在各自目录下的 CSS 文件中；书写规范遵循 `CODING_STANDARDS.md` 10.1 节，后续接入 `stylelint` 自动机检（依赖待批）。
+
+## 备选方案（未采纳）
+
+- **Tailwind CSS**：放弃，原因有四条：
+  1. Tailwind 需要往每个 JSX 元素的 `className` 堆砌工具类，势必改遍所有 `.tsx` 文件，既违背「不动功能代码」要求，又会和并行开发线剧烈冲突。
+  2. 平台界面主体是 antd 组件（表格、表单、弹窗），内部 DOM 不受业务代码控制，工具类贴不上去，最终仍得手写 CSS 覆盖 antd，反而同时维护两套样式体系。
+  3. Tailwind 的全局样式重置（preflight）会与 antd 基础样式打架，需要额外隔离配置。
+  4. 引入新构建依赖和 `vite.config.ts` 插件，两者都属于受保护文件。
+- **CSS Modules / CSS-in-JS**：放弃。
+  - 同样要大改 `.tsx` 的 `import` 与 `className`；其主要收益是防类名冲突，但当前类名已带模块前缀（10.10），冲突风险极低，收益远不抵改造代价。
+- **antd `ConfigProvider` 主题 token**：暂缓。
+  - 虽然作为官方换肤方式可由 antd 自动计算派生色，但需要改动 `mountWeb.tsx`。
+  - 先用 CSS 变量覆盖落地；若日后派生色覆盖不齐，再单独开票切到 `ConfigProvider`，`--rdp-*` 设计变量保持不变。
+
+## 影响与代价
+
+- **极速调优与换肤**：换肤、深色模式和降级开关全部集中在 `shell.css` 一个文件里，在浏览器开发者工具里改变量即可实时预览效果，无需重新构建。
+- **antd 升级核对成本**：antd 升级可能会调整内部 `--ant-*` 变量名，升级时需核对 `shell.css` 中的覆盖项是否仍然生效。
+- **存量内联样式清理**：当时尚有 24 处存量内联 `style`，安排在其他开发线合并后由 `ui-style` 第 02 张工单清理（跟踪于 `.scratch/ui-style/followups.md`）。
+
+## 修订记录
+
+### 2026-11-02：明确坚持单一开源组件库 antd
+
+负责人确认「使用开源的组件库，不要自己写组件了」，并选定布局 V3、质感参考 shadcn/ui：
+
+- 最终结论保持不变：只用 antd，不引入第二套组件库，页面骨架直接用 antd 布局组件搭建（见 `CODING_STANDARDS` 10.14、10.15）。
+- 期间横向对比了 shadcn/ui、Radix Themes、HeroUI、Mantine、Carbon、Semi、Arco：shadcn 与 Radix 观感最佳，但更换组件库意味着重写全部 `.tsx` 并大面积改测试，与「不动功能代码」直接冲突，留待未来前端大改版时再重新评估。
+
+### 2026-12-05：ui-style 01–09 全部落地并接入 `stylelint`
+
+- `ui-style` 01–09 已全部落地并接入 `stylelint` 自动化机检。
+- 当前浅色模式采用「暖色有机」视觉层（顶部毛玻璃 `VGX / DATA` 栏 + 底部珊瑚红悬浮胶囊主菜单），深浅色继续统一经 `shell.css` 重定义 `--rdp-*` 实时跟随系统外观。
+- 简单一次性的尺寸与对齐允许使用轻量内联 `style`（见 `CODING_STANDARDS.md` 10.9）。

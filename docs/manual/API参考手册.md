@@ -127,10 +127,10 @@ curl -fsS -b cookies.txt -X POST \
 | `POST` | `/api/accounts` | 管理员 | 新建账号并可选初始化存储根权限（`201 AccountResponse`） |
 | `DELETE` | `/api/accounts/{account_id}` | 管理员 | 永久删除账号，历史日志操作人姓名快照保留（`204`） |
 | `POST` | `/api/accounts/{account_id}/password` | 管理员 | 重置指定账号密码并撤销其全部旧会话（`200 AccountResponse`） |
-| `PATCH` | `/api/accounts/{account_id}/role` | 管理员 | 修改角色，禁止降级最后一名启用管理员（`200 AccountResponse`） |
+| `PATCH` | `/api/accounts/{account_id}/role` | 管理员 | 修改角色，禁止将最后一名启用中的管理员降级为普通成员（`200 AccountResponse`） |
 | `PATCH` | `/api/accounts/{account_id}/status` | 管理员 | 启用或停用账号，停用时立即撤销全部会话（`200 AccountResponse`） |
 | `GET` | `/api/accounts/{account_id}/storage-permissions` | 管理员 | 按账号视角查询对全部存储根的访问权限（`200 AccountStoragePermissionsResponse`） |
-| `PUT` | `/api/accounts/{account_id}/storage-permissions` | 管理员 | 按账号视角批量修改普通成员的存储根权限，拒绝修改管理员（`200 AccountStoragePermissionsResponse`） |
+| `PUT` | `/api/accounts/{account_id}/storage-permissions` | 管理员 | 按账号视角批量修改普通成员的存储根权限，不允许修改管理员权限（`200 AccountStoragePermissionsResponse`） |
 
 - **共用路径参数**：`account_id`（必填，正整数字符串，最多 19 位）。
 - **`GET /api/accounts`** 查询参数：`after_id`（游标，默认 `"0"`）。
@@ -172,7 +172,7 @@ curl -fsS -b cookies.txt -X POST \
 | `POST` | `/api/storage-roots/probe` | 管理员 | 对候选路径执行 5 项只读检测（5 秒超时，绝不写盘，`200 StorageProbeResponse`） |
 | `POST` | `/api/storage-roots` | 管理员 | 免重启热登记动态存储根、初始化权限并触发重扫（`201 StorageRootMutationResponse`） |
 | `GET` | `/api/storage-roots/{name}/impact` | 管理员 | 评估编辑或解绑指定存储根前的影响范围与挂载指纹（`200 StorageRootImpactResponse`） |
-| `PATCH` | `/api/storage-roots/{name}` | 管理员 | 更新存储根配置（高危变更强验根名、只读自动降权、记迁移并重扫，`200 StorageRootMutationResponse`） |
+| `PATCH` | `/api/storage-roots/{name}` | 管理员 | 更新存储根配置（高危变更需二次核验根名、切只读自动降权、记录路径迁移并触发重扫，`200 StorageRootMutationResponse`） |
 | `DELETE` | `/api/storage-roots/{name}` | 管理员 | 解绑存储根配置（绝不删除磁盘真实文件）并触发重扫（`200 DeleteStorageRootResponse`） |
 
 - **`POST /api/storage-roots/probe`** 请求体（JSON）：
@@ -188,7 +188,7 @@ curl -fsS -b cookies.txt -X POST \
   - `acknowledge_local_dir`（布尔，确认将非独立挂载的普通本地目录作为存储根）
 - **`PATCH /api/storage-roots/{name}`**
   - 路径参数：`name`（必填，存储根名）。
-  - 请求体：上述配置字段均可选；若涉及路径或写许可等高危修改，需携带 `confirm_root_name` 与路径名一致。
+  - 请求体：上述配置字段均可选；若涉及路径或写许可等高危修改，需携带 `confirm_root_name` 且与该存储根名称 `name` 一致。
 - **`DELETE /api/storage-roots/{name}`**
   - 路径参数：`name`（必填）；查询参数：`confirm_name`（高危二次确认根名）。
 
@@ -311,7 +311,7 @@ curl -fsS -b cookies.txt -X POST \
   - `format_entries`（`FormatEntrySelection[]`，默认空）、`link`（`FirstLink` 首个软链接）、`information`（`DatasetInformation`）、`collection`（`CollectionInformation`）、`auto_apply`（布尔，预览通过后自动提交写入）
 - **`POST /api/datasets/link-previews`** 请求体（JSON）：
   - `dataset_id`（必填）、`link`（必填，`FirstLink`）
-  - `format_entries`（`FormatEntrySelection[]`）、`complete_planned_collection`（布尔，建链同时将计划中采集标记为完成）、`auto_apply`（布尔）
+  - `format_entries`（`FormatEntrySelection[]`）、`complete_planned_collection`（布尔，建链同时将「计划中」的采集任务标记为已完成）、`auto_apply`（布尔）
 - **`POST /api/datasets/creation-writes`** 请求体（JSON）：
   - `preview_job_id`（必填，预览作业 ID）、`acknowledged_queue_job_ids`（字符串数组，上限 10000，确认已知的并发排队写作业）
 
@@ -344,7 +344,7 @@ curl -fsS -b cookies.txt -X POST \
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
 | `GET` | `/api/navigation/recovery-block` | 登录 | 读取「导航层恢复失败」全局写阻断标记（`200 RecoveryBlockResponse`） |
-| `POST` | `/api/navigation/recovery-block/acknowledge` | 管理员 | 人工核查修复后确认解除阻断、归档日志并记录审计（`200 AcknowledgeResponse`） |
+| `POST` | `/api/navigation/recovery-block/acknowledge` | 管理员 | 人工核查修复后确认解除阻断、归档预写日志并写入审计日志（`200 AcknowledgeResponse`） |
 
 ---
 
@@ -398,9 +398,9 @@ curl -fsS -b cookies.txt -X POST \
 |---|---|---|---|
 | `GET` | `/api/tools` | 登录 | 零重启实时扫描 `<nav_root>/工具/` 清单并返回表单定义（`200 ToolListResponse`） |
 | `POST` | `/api/tools/{tool_id}/preflight` | 登录 | 提交只读工具预检作业，实时流式查看输出（`201 JobResponse`） |
-| `POST` | `/api/tools/{tool_id}/run` | 登录 | 提交工具运行作业，按模式 `requires_gpu` 自动选队列（`201 JobResponse`） |
+| `POST` | `/api/tools/{tool_id}/run` | 登录 | 提交工具运行作业，按所选模式的 `requires_gpu` 自动分配普通队列或 GPU 队列（`201 JobResponse`） |
 | `GET` | `/api/tools/runs/{job_id}` | 登录 | 读取运行命令、工具溯源快照及暂存/已入库产物清单（`200 ToolRunDetailResponse`） |
-| `POST` | `/api/tools/runs/{job_id}/ingest` | 登录 | 将暂存产物同根 O(1) 改名入库并登记导航层（`201 JobResponse`） |
+| `POST` | `/api/tools/runs/{job_id}/ingest` | 登录 | 将暂存产物在同一存储根下 O(1) 改名入库，并登记到导航层（`201 JobResponse`） |
 | `POST` | `/api/tools/runs/{job_id}/resume` | 登录 | 基于失败或取消的作业原地续跑，复用原暂存与临时目录（`201 JobResponse`） |
 | `POST` | `/api/tools/runs/{job_id}/cleanup` | 登录 | 清理某次工具运行残留的暂存区与本机 `tool-scratch`（`201 JobResponse`） |
 
@@ -462,7 +462,7 @@ curl -fsS -b cookies.txt -X POST \
 | `POST` | `/api/models/architectures/{arch_id}/checks` | 登录 | 批量提交零 `lerobot` 依赖的 L1/L2/L3 准入检测作业（`202 JobResponse`） |
 | `GET` | `/api/models/architectures/{arch_id}/checks/{dataset_id}` | 登录 | 查看单数据集在指定架构下的完整检测报告与复核态（`200 DatasetArchCheckView`） |
 | `PUT` | `/api/models/architectures/{arch_id}/checks/{dataset_id}/review` | 登录 | 保存 L3 人工复核清单与放行结论（`200 DatasetArchCheckView`） |
-| `GET` | `/api/models/architectures/{arch_id}/manifest` | 登录 | 导出经 ACL 严格过滤与子集裁剪的通过清单 JSON（`200 PassedManifestExport`） |
+| `GET` | `/api/models/architectures/{arch_id}/manifest` | 登录 | 导出已按账号存储权限过滤并按通过子集裁剪的清单 JSON（`200 PassedManifestExport`） |
 | `POST` | `/api/models/architectures/{arch_id}/manifest/save` | 登录 | 将同口径通过清单原子保存至状态目录供训练脚本读取（`200 SavedManifestResponse`） |
 | `GET` | `/api/models/datasets/{dataset_id}/summary` | 登录 | 数据集详情嵌入卡专用：返回各架构准入状态与关联权重（`200 DatasetModelSummary`） |
 
@@ -482,7 +482,7 @@ curl -fsS -b cookies.txt -X POST \
 | `POST` | `/api/models/architectures/{arch_id}/weights/scan` | 登录* | 提交一级权重目录扫描（扫描需 `read`，`auto_register` 需 `read_write`，`202 JobResponse`） |
 | `GET` | `/api/models/architectures/{arch_id}/weights/scan/latest` | 登录 | 获取最近一次权重扫描状态与未登记一级候选目录快照（`200 LatestWeightsScanResponse`） |
 | `GET` | `/api/models/weights` | 登录 | 列出当前账号有权读取的权重台账及总大小统计（`200 ModelWeightListResult`） |
-| `POST` | `/api/models/weights` | 登录 | 手动登记或占位权重，命中最近扫描快照自动补齐体积与文件数（`201 ModelWeightView`） |
+| `POST` | `/api/models/weights` | 登录 | 手动登记或占位权重；若命中最近一次扫描快照，会自动补齐体积与文件数（`201 ModelWeightView`） |
 | `GET` | `/api/models/weights/{weight_id}` | 登录 | 读取单条权重详情，无存储根读权限返回 `403`（`200 ModelWeightView`） |
 | `PATCH` | `/api/models/weights/{weight_id}` | 登录 | 编辑权重名称、说明、类型、关联数据集或状态，不触碰磁盘（`200 ModelWeightView`） |
 | `POST` | `/api/models/weights/{weight_id}/status` | 登录 | 切换权重归档、停用或恢复状态，绝不物理删盘（`200 ModelWeightView`） |
@@ -547,7 +547,7 @@ curl -fsS -b cookies.txt -X POST \
 | `GET` | `/api/robot-profiles` | 登录 | 返回各机型说明档摘要与未确认事实数量（`200 RobotProfileList`） |
 | `GET` | `/api/robot-profiles/{profile}` | 登录 | 返回指定机型说明档的结构化全文，如 `r1lite`（`200 RobotProfile`） |
 | `GET` | `/api/robots/{robot_id}/preview-layout` | 登录 | 生成指定机器人的三路相机与关节曲线 Lichtblick 布局 JSON（`200 object`） |
-| `GET` | `/lichtblick/{path:path}` *(非 OpenAPI)* | 登录 | 同源托管本地离线 Lichtblick 静态文件（严格 CSP，HTML `no-cache`、静态资源缓存 24 小时；未安装返回带安装命令的 `404` 诊断） |
+| `GET` | `/lichtblick/{path:path}` *(非 OpenAPI)* | 登录 | 同源托管本地离线 Lichtblick 静态文件（严格 CSP，HTML `no-cache`、静态资源缓存 24 小时；未安装时返回附带安装命令的 `404` 诊断） |
 
 > 提示：机器人连接检查（`robot_connection_check`）以及实时预览启停（`robot_preview_start` / `robot_preview_stop`）统一通过 `POST /api/jobs` 提交，请求参数为 `{"robot_id": <正整数>}`。
 
