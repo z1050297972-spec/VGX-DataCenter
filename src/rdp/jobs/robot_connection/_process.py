@@ -120,11 +120,16 @@ def _register_pipes(process: subprocess.Popen[bytes], selector: selectors.BaseSe
 def _write_stdin(
     stream: IO[bytes], selector: selectors.BaseSelector, pending: memoryview
 ) -> memoryview:
-    """每次最多写入 PIPE_BUF 字节，发送完关闭输入，使 bash -s 能收到 EOF。"""
+    """每次最多写入 PIPE_BUF 字节，发送完关闭输入；若子进程提前鉴权失败退出导致断管，安全关闭输入继续排空 stderr。"""
     if pending:
-        written = os.write(stream.fileno(), pending[: select.PIPE_BUF])
-        pending = pending[written:]
+        try:
+            written = os.write(stream.fileno(), pending[: select.PIPE_BUF])
+        except BrokenPipeError:
+            pending = memoryview(b"")
+        else:
+            pending = pending[written:]
     if not pending:
         selector.unregister(stream)
-        stream.close()
+        with suppress(BrokenPipeError):
+            stream.close()
     return pending

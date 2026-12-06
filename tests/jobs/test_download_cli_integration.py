@@ -504,3 +504,76 @@ def test_storage_sync_scanner_recognizes_download_receipt_origin(
         assert "lerobot/svla_cli_ds@12345678" in matched[0].reason
     finally:
         engine.dispose()
+
+
+def test_large_receipt_over_2mib_and_dataset_meta_and_rdp_dl_incomplete_markers(
+    tmp_path: Path,
+) -> None:
+    """契约：>2 MiB 含大 files 列表的回执流式解析顶层头部并读取 dataset_meta.codebase_version；半截文件拒绝；.part/.rdp-dl-verified.json 被 L2 与保留标记识别。"""
+    from rdp.jobs._lerobot_inspect import SubsetInspectSpec, inspect_lerobot_subset
+    from rdp.storage_access.reserved import is_in_progress_marker
+
+    assert is_in_progress_marker(".rdp-dl-verified.json") is True
+    assert is_in_progress_marker("episode_000001.parquet.part") is True
+
+    ds_dir = tmp_path / "dexora_assemble"
+    (ds_dir / "meta").mkdir(parents=True)
+    (ds_dir / "meta" / "info.json").write_text(
+        json.dumps({"codebase_version": "v2.1", "robot_type": "airbot_play", "fps": 20}),
+        encoding="utf-8",
+    )
+    large_files = [
+        {
+            "path": f"data/chunk-000/episode_{idx:06d}.parquet",
+            "remote_path": f"airbot_assemble/data/chunk-000/episode_{idx:06d}.parquet",
+            "size": 123456,
+            "sha1": "0c89115067ef4899bfc442ace73cdddc9bd35086",
+            "sha256": "a" * 64,
+        }
+        for idx in range(8500)
+    ]
+    payload = {
+        "schema_version": 1,
+        "tool": "rdp-dl",
+        "tool_version": "0.1.0",
+        "repo_type": "dataset",
+        "repo_id": "Dexora/Dexora_Real-World_Dataset",
+        "revision": "main",
+        "commit": "0269f69559b1f2f9c4ce85737a5dce6c76dacbf0",
+        "endpoint": "https://hf-mirror.com",
+        "source_url": "https://hf-mirror.com/datasets/Dexora/Dexora_Real-World_Dataset/tree/0269f69559b1f2f9c4ce85737a5dce6c76dacbf0",
+        "filters": {"subdirs": ["airbot_assemble"], "strip_subdir": True},
+        "file_count": 8500,
+        "total_bytes": 16053204865,
+        "started_at": "2026-12-06T14:23:36Z",
+        "finished_at": "2026-12-06T14:24:14Z",
+        "dataset_meta": {"codebase_version": "v2.1", "robot_type": "airbot_play"},
+        "files": large_files,
+    }
+    receipt_file = ds_dir / DOWNLOAD_RECEIPT_FILENAME
+    raw_text = json.dumps(payload, indent=2)
+    assert len(raw_text.encode("utf-8")) > 2 * 1024 * 1024
+    receipt_file.write_text(raw_text, encoding="utf-8")
+
+    parsed = read_download_receipt(ds_dir)
+    assert parsed is not None
+    assert parsed.repo_id == "Dexora/Dexora_Real-World_Dataset"
+    assert parsed.commit == "0269f69559b1f2f9c4ce85737a5dce6c76dacbf0"
+    assert parsed.subdirs == ("airbot_assemble",)
+    assert parsed.strip_subdir is True
+    assert parsed.file_count == 8500
+    assert parsed.lerobot_version == "v2.1"
+
+    # 半截未闭合的大文件必须安全拒绝并返回 None。
+    broken_dir = tmp_path / "broken_receipt"
+    broken_dir.mkdir()
+    (broken_dir / DOWNLOAD_RECEIPT_FILENAME).write_text(raw_text[:-500], encoding="utf-8")
+    assert read_download_receipt(broken_dir) is None
+
+    # 验证 L2 incomplete_artifacts 同时捕获 .part 与 .rdp-dl-verified.json。
+    (ds_dir / ".rdp-dl-verified.json").write_text("{}", encoding="utf-8")
+    (ds_dir / "ep0.mp4.part").write_bytes(b"part")
+    report = inspect_lerobot_subset(ds_dir, SubsetInspectSpec())
+    l2_by_code = {item.code: item for item in report.l2_checks}
+    assert l2_by_code["incomplete_artifacts"].status == "warn"
+    assert l2_by_code["incomplete_artifacts"].evidence["count"] == 2

@@ -18,6 +18,7 @@ HIDDEN_OR_TRASH_PREFIXES: tuple[str, ...] = (".", "#")
 IN_PROGRESS_MARKERS: frozenset[str] = frozenset(
     {
         ".download_control",
+        ".rdp-dl-verified.json",
         ".repack_state",
         ".v30_stage",
         ".aria2",

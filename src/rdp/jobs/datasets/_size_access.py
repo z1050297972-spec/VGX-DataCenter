@@ -227,12 +227,14 @@ def walk(
                 size_bytes += info.st_size
             if stat.S_ISREG(info.st_mode):
                 scanned_files += 1
-                aria2 += current.name.endswith(".aria2")
-                incomplete += current.name.endswith(".incomplete")
-                if (
-                    current.name.endswith((".aria2", ".incomplete"))
-                    and len(samples) < DIAGNOSTIC_SAMPLE_LIMIT
-                ):
+                is_aria2 = current.name.endswith(".aria2")
+                is_other_incomplete = (
+                    current.name.endswith((".incomplete", ".part"))
+                    or current.name == ".rdp-dl-verified.json"
+                )
+                aria2 += is_aria2
+                incomplete += is_other_incomplete
+                if (is_aria2 or is_other_incomplete) and len(samples) < DIAGNOSTIC_SAMPLE_LIMIT:
                     samples.append(current)
             if live_counters is not None:
                 live_counters[0] = max(live_counters[0], scanned_files)
@@ -291,7 +293,10 @@ def _entries(
                         continue
                 elif entry.is_file(follow_symlinks=False):
                     name = entry.name
-                    is_residual = name.endswith((".aria2", ".incomplete"))
+                    is_residual = (
+                        name.endswith((".aria2", ".incomplete", ".part"))
+                        or name == ".rdp-dl-verified.json"
+                    )
                     suffix = Path(name).suffix
                     is_counted_file = (not dir_in_hidden) and (
                         dir_in_meta

@@ -1839,7 +1839,7 @@ def _check_incomplete_artifacts(
     deep: bool = True,
     checkpoint: Callable[[], None] = lambda: None,
 ) -> InspectCheckItem:
-    """L2：扫描 .aria2 与 .incomplete 残留文件；快速模式按单目录有界抽检以避开万帧图像目录。"""
+    """L2：扫描 .aria2、.incomplete、.part 与 .rdp-dl-verified.json 残留文件；快速模式按单目录有界抽检。"""
     residuals: list[str] = []
     visited = 0
     stack: list[tuple[Path, int]] = [(directory, 0)]
@@ -1861,7 +1861,9 @@ def _check_incomplete_artifacts(
                         continue
                     child = current / entry.name
                     lower = entry.name.lower()
-                    if lower.endswith((".aria2", ".incomplete")):
+                    if lower == ".rdp-dl-verified.json" or lower.endswith(
+                        (".aria2", ".incomplete", ".part")
+                    ):
                         residuals.append(_sanitize_utf8(str(child.relative_to(directory))))
                     elif depth < _MAX_SCAN_DEPTH:
                         try:

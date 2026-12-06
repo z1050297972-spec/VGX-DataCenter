@@ -5,7 +5,9 @@
 """
 
 import errno
+import io
 import json
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -19,8 +21,10 @@ from rdp.jobs.navwrite.provenance import ActorStamp, LineageRecord
 
 # rdp-dl 完成后原子写入目标目录的规范回执文件名。
 DOWNLOAD_RECEIPT_FILENAME = ".download_receipt.json"
-# 回执文件读取上限 2 MiB，防超大或畸形文件阻塞入库或扫描。
+# 完整回执回退读取上限 2 MiB；超过 64 KiB 的大回执优先流式截取顶层 "files" 前的元信息头部。
 MAX_RECEIPT_BYTES = 2 * 1024 * 1024
+_HEADER_READ_BYTES = 64 * 1024
+_TAIL_CHECK_BYTES = 256
 _HF_URL_RE = re.compile(
     r"^(?:https?://)?(?:www\.)?(?:huggingface\.co|hf-mirror\.com)/([^?#]+)(?:[?#].*)?$",
     re.IGNORECASE,
@@ -86,29 +90,7 @@ def read_download_receipt(directory: Path) -> DownloadReceipt | None:
         同步本地/NFS 只读读取。
     """
     receipt_path = directory / DOWNLOAD_RECEIPT_FILENAME
-    try:
-        with receipt_path.open("rb") as stream:
-            raw = stream.read(MAX_RECEIPT_BYTES + 1)
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        if error.errno != errno.ESTALE:
-            return None
-        refresh_directory_cache(directory)
-        try:
-            with receipt_path.open("rb") as stream:
-                raw = stream.read(MAX_RECEIPT_BYTES + 1)
-        except OSError:
-            return None
-    if len(raw) > MAX_RECEIPT_BYTES:
-        return None
-    try:
-        loaded = cast(
-            object,
-            json.loads(raw.decode("utf-8-sig"), parse_constant=_reject_json_constant),
-        )
-    except (UnicodeDecodeError, ValueError):
-        return None
+    loaded = _load_receipt_header_json(receipt_path, directory)
     if not isinstance(loaded, dict):
         return None
     data = cast(JsonObject, loaded)
@@ -130,8 +112,11 @@ def read_download_receipt(directory: Path) -> DownloadReceipt | None:
         if isinstance(raw_subdirs, list)
         else ()
     )
-    raw_lerobot = data.get("lerobot")
-    lerobot = cast(JsonObject, raw_lerobot) if isinstance(raw_lerobot, dict) else {}
+    # 兼容 rdp-dl 实际落盘的 dataset_meta 键与早期契约中的 lerobot 键。
+    raw_meta = data.get("dataset_meta")
+    if not isinstance(raw_meta, dict):
+        raw_meta = data.get("lerobot")
+    meta = cast(JsonObject, raw_meta) if isinstance(raw_meta, dict) else {}
     return DownloadReceipt(
         tool=_str_field(data, "tool") or "rdp-dl",
         tool_version=_str_field(data, "tool_version") or "unknown",
@@ -147,8 +132,130 @@ def read_download_receipt(directory: Path) -> DownloadReceipt | None:
         total_bytes=_int_field(data, "total_bytes"),
         started_at=_optional_iso(data.get("started_at")),
         finished_at=_optional_iso(data.get("finished_at")),
-        lerobot_version=_str_field(lerobot, "codebase_version") or None,
+        lerobot_version=_str_field(meta, "codebase_version") or None,
     )
+
+
+def _load_receipt_header_json(receipt_path: Path, directory: Path) -> object | None:
+    """有界读取并解析回执顶层元信息；对含数万至数十万条 files 清单的 >2 MiB 大回执流式截取头部。"""
+    for attempt in range(2):
+        try:
+            with receipt_path.open("rb") as stream:
+                return _read_and_parse_stream(stream)
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            if attempt == 0 and error.errno == errno.ESTALE:
+                refresh_directory_cache(directory)
+                continue
+            return None
+    return None
+
+
+def _read_and_parse_stream(stream: io.BufferedReader) -> object | None:
+    """先读前 64 KiB：若完整容纳则直接解析，否则核验文件尾闭合大括号后截取顶层 files 之前的头部。"""
+    head = stream.read(_HEADER_READ_BYTES)
+    if not head:
+        return None
+    if len(head) < _HEADER_READ_BYTES:
+        try:
+            return cast(
+                object,
+                json.loads(head.decode("utf-8-sig"), parse_constant=_reject_json_constant),
+            )
+        except (UnicodeDecodeError, ValueError):
+            return None
+
+    if not _stream_ends_with_closing_brace(stream):
+        return None
+
+    head_text = head.decode("utf-8-sig", errors="ignore")
+    truncated = _extract_header_before_files_key(head_text)
+    if truncated is not None:
+        try:
+            return cast(object, json.loads(truncated, parse_constant=_reject_json_constant))
+        except ValueError:
+            pass
+
+    # 若前 64 KiB 尚未出现顶层 files 键，仅在总大小不超过 2 MiB 时回退完整读取。
+    stream.seek(len(head))
+    rest = stream.read(MAX_RECEIPT_BYTES - len(head) + 1)
+    if len(head) + len(rest) > MAX_RECEIPT_BYTES:
+        return None
+    try:
+        return cast(
+            object,
+            json.loads((head + rest).decode("utf-8-sig"), parse_constant=_reject_json_constant),
+        )
+    except (UnicodeDecodeError, ValueError):
+        return None
+
+
+def _stream_ends_with_closing_brace(stream: io.BufferedReader) -> bool:
+    """只读文件末尾至多 256 字节确认 JSON 顶层对象已完整闭合，拒绝半截损坏文件。"""
+    end_pos = stream.seek(0, os.SEEK_END)
+    if end_pos <= 0:
+        return False
+    stream.seek(max(0, end_pos - _TAIL_CHECK_BYTES))
+    tail = stream.read(_TAIL_CHECK_BYTES).rstrip()
+    return tail.endswith(b"}")
+
+
+def _extract_header_before_files_key(text: str) -> str | None:
+    """在字符串感知的顶层（depth == 1）扫描 `"files":` 键，截取其前序逗号并补齐 `}` 闭合。"""
+    length = len(text)
+    idx = 0
+    while idx < length and text[idx].isspace():
+        idx += 1
+    if idx >= length or text[idx] != "{":
+        return None
+
+    depth = 0
+    last_top_comma = -1
+    while idx < length:
+        ch = text[idx]
+        if ch == '"':
+            end_quote = _scan_json_string_end(text, idx + 1)
+            if end_quote < 0:
+                return None
+            if depth == 1:
+                after = end_quote + 1
+                while after < length and text[after].isspace():
+                    after += 1
+                if after < length and text[after] == ":":
+                    try:
+                        key_name = json.loads(text[idx : end_quote + 1])
+                    except ValueError:
+                        return None
+                    if key_name == "files" and last_top_comma > 0:
+                        return text[:last_top_comma] + "\n}"
+            idx = end_quote + 1
+            continue
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+            if depth <= 0:
+                return None
+        elif ch == "," and depth == 1:
+            last_top_comma = idx
+        idx += 1
+    return None
+
+
+def _scan_json_string_end(text: str, start_after_quote: int) -> int:
+    """返回 JSON 字符串闭合双引号下标；遇到转义符跳过下一字符，未闭合返回 -1。"""
+    idx = start_after_quote
+    length = len(text)
+    while idx < length:
+        ch = text[idx]
+        if ch == "\\":
+            idx += 2
+            continue
+        if ch == '"':
+            return idx
+        idx += 1
+    return -1
 
 
 # 数据集内部标准结构子目录集合：当用户仅拉取单结构目录（如 /tree/main/meta）时，
