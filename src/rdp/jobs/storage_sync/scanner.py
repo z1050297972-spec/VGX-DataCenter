@@ -16,7 +16,9 @@ import os
 import posixpath
 import re
 import stat
+from collections import deque
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -71,6 +73,14 @@ _RULE = "STORAGE_SYNC_SCAN"
 # 扫描遍历有界预算，防止海量深层子目录耗尽时间或内存。
 _MAX_DISCOVERY_DEPTH = 6
 _MAX_DISCOVERY_DIRS = 20_000
+# 单个顶层目录的独立扫描目录预算：隔离巨型目录树，确保任一目录都无法饿死其余顶层目录。
+_MAX_DIRS_PER_TOP_DIR = 200
+# 未覆盖容器单个分支直接子目录数超过此阈值时启用抽样识别并整库折叠，避免对上万个 UUID/episode 子目录逐一刷 NFS。
+_LARGE_CONTAINER_BRANCH_THRESHOLD = 32
+# 大容器均匀抽样探测的分支上限：足以确认内部同构格式（如 LeRobot v3.0），同时将单容器探测压在数秒内。
+_LARGE_CONTAINER_SAMPLE_COUNT = 6
+# 同层子目录与既有源元信息只读检查并发上限：平滑 NFS 网络 RTT，同时控制对 NAS 并发压力。
+_SCAN_IO_WORKERS = 6
 _MAX_CONTAINER_SUBSET_DEPTH = 3
 # 同根改名/替换匹配的综合相似度门槛（0.0-1.0）。
 _RENAME_MIN_SCORE = 0.45
@@ -155,6 +165,33 @@ class _DbScanContext:
     indexed_source_meta: dict[tuple[str, str], tuple[float | None, str | None]]
 
 
+@dataclass(frozen=True)
+class _RootDiscoveryCtx:
+    """单个在线存储根在目录发现阶段的共享上下文，避免在递归与并发辅助间重复透传参数。"""
+
+    root: DynamicStorageRoot
+    covered: CoveredPathIndex
+    weight_exclusions: frozenset[str]
+    admin_ignores: frozenset[str]
+    diagnostics: list[ScanDiagnosticItem]
+    retry_delays: tuple[float, ...] | None
+    checkpoint: Callable[[], None]
+
+
+@dataclass(frozen=True)
+class _SampledBranch:
+    """大容器分支经浅层抽样识别得到的同构格式摘要，用于在顶层或分支级折叠为单条候选。"""
+
+    rel_path: str
+    abs_path: str
+    detected_format: DetectedFormatInfo
+    child_count: int
+
+
+# 进度回调签名：(stage_index, done, total, unit, stage_name)。
+ScanProgressCallback = Callable[[int, int, int, str, str], None]
+
+
 def scan_storage_roots(
     dependencies: RescanDependencies,
     params: StorageSyncScanParams,
@@ -163,6 +200,7 @@ def scan_storage_roots(
     now: datetime,
     checkpoint: Callable[[], None],
     retry_delays: tuple[float, ...] | None = None,
+    on_progress: ScanProgressCallback | None = None,
 ) -> StorageSyncPreviewReport:
     """执行只读存储根扫描并与导航层比对，产出 6 组结构化预览报告。
 
@@ -173,6 +211,7 @@ def scan_storage_roots(
         now: 注入的 aware UTC 时刻。
         checkpoint: 取消与停止检查点，在根/目录遍历边界触发。
         retry_delays: 可选 NFSv3 退避重试序列覆盖；None 时沿用 fs_readonly 默认 5 档重试。
+        on_progress: 可选实时进度回调，在核对既有数据集及每完成一个顶层目录时触发。
 
     Returns:
         冻结的 StorageSyncPreviewReport，绝不修改任何磁盘或数据库状态。
@@ -181,6 +220,9 @@ def scan_storage_roots(
     utc_now = ensure_utc(now)
     db_ctx = _load_db_context(dependencies, params)
     diagnostics: list[ScanDiagnosticItem] = []
+
+    if on_progress is not None:
+        on_progress(1, 0, 1, "阶段", "核对存储根在线状态与既有导航层数据集")
 
     scanned_roots, online_roots, offline_root_names = _probe_target_roots(
         dependencies, db_ctx, diagnostics, checkpoint=checkpoint
@@ -212,13 +254,36 @@ def scan_storage_roots(
     disappeared_by_root = inspection.disappeared_by_root
     multi_root_removals = inspection.multi_root_removals
 
-    # 第三步：逐个在线存储根发现未覆盖数据集，绝不跨根归并。
+    # 第三步：先枚举全部在线根的顶层目录总数，再逐根按顶层隔离扫描并实时回报进度，绝不跨根归并。
     existing_names = {ds.dataset_name for ds in existing_datasets}
+    top_dirs_by_root: dict[str, list[str]] = {}
+    for root in online_roots.values():
+        checkpoint()
+        listed = _list_child_dirs(
+            root.path,
+            root=root,
+            rel_path="",
+            diagnostics=diagnostics,
+            retry_delays=retry_delays,
+        )
+        top_dirs_by_root[root.name] = listed if listed is not None else []
+    total_top_dirs = sum(len(names) for names in top_dirs_by_root.values())
+    done_top_dirs = 0
+    if on_progress is not None:
+        on_progress(
+            2,
+            0,
+            max(1, total_top_dirs),
+            "顶层目录",
+            f"开始扫描 {len(online_roots)} 个在线存储根（共 {total_top_dirs} 个顶层目录）",
+        )
+
     raw_new_by_root: dict[str, list[NewDatasetCandidate]] = {}
     for root in online_roots.values():
         checkpoint()
-        leaves = _discover_uncovered_leaves(
-            root,
+        top_names = top_dirs_by_root[root.name]
+        root_ctx = _RootDiscoveryCtx(
+            root=root,
             covered=effective_covered,
             weight_exclusions=db_ctx.weight_exclusions.get(root.name, frozenset()),
             admin_ignores=db_ctx.admin_ignores.get(root.name, frozenset()),
@@ -226,12 +291,19 @@ def scan_storage_roots(
             retry_delays=retry_delays,
             checkpoint=checkpoint,
         )
+        leaves, folded_candidates, done_top_dirs = _discover_uncovered_leaves(
+            root_ctx,
+            top_names=top_names,
+            progress_done=done_top_dirs,
+            progress_total=max(1, total_top_dirs),
+            on_progress=on_progress,
+        )
         remaining = _attribute_sibling_subsets(
             root, leaves, existing_datasets, updates_by_id=updates_by_id
         )
-        raw_new_by_root[root.name] = _group_root_candidates(
-            root, remaining, covered=effective_covered
-        )
+        grouped = _group_root_candidates(root, remaining, covered=effective_covered)
+        grouped.extend(folded_candidates)
+        raw_new_by_root[root.name] = grouped
 
     # 第四步：同存储根内将确认消失的数据集与未覆盖新候选做改名/替换匹配。
     renames: list[RenameCandidate] = []
@@ -811,7 +883,7 @@ def _check_existing_subsets_and_meta(
         target_path = Path(target)
         if not target_path.is_dir() or target_path.is_symlink():
             continue
-        direct_kind, _direct_fmt = _classify_directory(
+        direct_kind, _direct_fmt, direct_child_dirs = _classify_directory(
             target_path,
             root=root,
             diagnostics=diagnostics,
@@ -819,14 +891,19 @@ def _check_existing_subsets_and_meta(
             emit_diagnostics=False,
         )
         if direct_kind == "container_candidate":
-            sub_leaves = _scan_container_children(
-                target_path,
+            container_ctx = _RootDiscoveryCtx(
                 root=root,
+                covered=covered_sources,
                 weight_exclusions=db_ctx.weight_exclusions.get(root.name, frozenset()),
                 admin_ignores=db_ctx.admin_ignores.get(root.name, frozenset()),
                 diagnostics=diagnostics,
                 retry_delays=retry_delays,
                 checkpoint=checkpoint,
+            )
+            sub_leaves = _scan_container_children(
+                target_path,
+                container_ctx,
+                initial_children=direct_child_dirs,
             )
             new_subs = [
                 leaf
@@ -840,27 +917,69 @@ def _check_existing_subsets_and_meta(
                 for leaf in new_subs:
                     acc.added_subsets.append(_leaf_to_split_option(leaf))
 
-    # 检查既有 sources[] 的 LeRobot 元信息是否相对导航/索引基线变化。
+    _check_existing_sources_meta(
+        dataset,
+        present_root_names={r.name for _, r in present_targets},
+        db_ctx=db_ctx,
+        updates_by_id=updates_by_id,
+        checkpoint=checkpoint,
+    )
+
+
+def _check_existing_sources_meta(
+    dataset: _ExistingDataset,
+    *,
+    present_root_names: set[str],
+    db_ctx: _DbScanContext,
+    updates_by_id: dict[str, _ExistingUpdateAccumulator],
+    checkpoint: Callable[[], None],
+) -> None:
+    """并发去重比对既有数据集 sources[] 的 LeRobot 元信息是否相对索引基线发生变化。"""
+    pending_sources: list[tuple[str, str | None, str | None, DynamicStorageRoot]] = []
+    seen_direct: set[str] = set()
     for source in dataset.canonical.sources:
-        checkpoint()
         norm_direct = normalize_storage_path(source.direct_path)
-        if not norm_direct:
+        if not norm_direct or norm_direct in seen_direct:
             continue
         matched_root = db_ctx.all_roots.match_path(norm_direct)
-        if matched_root is None or matched_root.name not in {r.name for _, r in present_targets}:
+        if matched_root is None or matched_root.name not in present_root_names:
             continue
+        seen_direct.add(norm_direct)
+        pending_sources.append((norm_direct, source.format, source.version, matched_root))
+    if not pending_sources:
+        return
+
+    def _probe_existing_source(
+        item: tuple[str, str | None, str | None, DynamicStorageRoot],
+    ) -> tuple[str, str | None, DynamicStorageRoot, LeRobotShallowInfo | None]:
+        norm_direct, fmt, recorded_ver, matched_root = item
         src_path = Path(norm_direct)
         if not src_path.is_dir() or src_path.is_symlink():
-            continue
-        if source.format != "lerobot" and not (src_path / "meta" / "info.json").is_file():
-            continue
+            return norm_direct, recorded_ver, matched_root, None
+        if fmt != "lerobot" and not (src_path / "meta" / "info.json").is_file():
+            return norm_direct, recorded_ver, matched_root, None
         shallow = inspect_lerobot_shallow(src_path)
         if shallow.permission_error is not None or not shallow.is_complete:
+            return norm_direct, recorded_ver, matched_root, None
+        return norm_direct, recorded_ver, matched_root, shallow
+
+    probed: list[tuple[str, str | None, DynamicStorageRoot, LeRobotShallowInfo | None]]
+    if len(pending_sources) == 1:
+        checkpoint()
+        probed = [_probe_existing_source(pending_sources[0])]
+    else:
+        probed = []
+        with ThreadPoolExecutor(max_workers=min(_SCAN_IO_WORKERS, len(pending_sources))) as pool:
+            for res in pool.map(_probe_existing_source, pending_sources):
+                checkpoint()
+                probed.append(res)
+    for norm_direct, recorded_ver, matched_root, shallow in probed:
+        if shallow is None:
             continue
         changes = _compare_source_meta(
             dataset.canonical_entry_path,
             norm_direct,
-            source.version,
+            recorded_ver,
             shallow,
             db_ctx.indexed_source_meta,
         )
@@ -906,153 +1025,557 @@ def _compare_source_meta(
 
 
 def _discover_uncovered_leaves(
-    root: DynamicStorageRoot,
+    ctx: _RootDiscoveryCtx,
     *,
-    covered: CoveredPathIndex,
-    weight_exclusions: frozenset[str],
-    admin_ignores: frozenset[str],
-    diagnostics: list[ScanDiagnosticItem],
-    retry_delays: tuple[float, ...] | None,
-    checkpoint: Callable[[], None],
-) -> list[_DiscoveredLeaf]:
-    """在单个在线存储根内有界 DFS 发现所有未被导航覆盖的叶级数据集目录。"""
+    top_names: Sequence[str],
+    progress_done: int,
+    progress_total: int,
+    on_progress: ScanProgressCallback | None,
+) -> tuple[list[_DiscoveredLeaf], list[NewDatasetCandidate], int]:
+    """按顶层目录独立预算扫描单个在线根，隔离巨型目录并实时回报进度。"""
     found: list[_DiscoveredLeaf] = []
-    visited = 0
-    # 栈元素为 (当前目录路径, 相对存储根的 POSIX 路径, 深度)
-    stack: list[tuple[Path, str, int]] = [(root.path, "", 0)]
+    folded_candidates: list[NewDatasetCandidate] = []
+    root_visited = 0
 
-    while stack:
-        checkpoint()
-        current, rel_path, depth = stack.pop()
-        if visited >= _MAX_DISCOVERY_DIRS:
+    for top_name in top_names:
+        ctx.checkpoint()
+        if on_progress is not None:
+            on_progress(
+                2,
+                progress_done,
+                progress_total,
+                "顶层目录",
+                f"扫描 {ctx.root.name}（{progress_done}/{progress_total}）：{top_name}",
+            )
+        if root_visited < _MAX_DISCOVERY_DIRS:
+            top_leaves, top_folded, visited_delta = _scan_top_level_dir(ctx, top_name=top_name)
+            root_visited += visited_delta
+            found.extend(top_leaves)
+            folded_candidates.extend(top_folded)
+        progress_done += 1
+        if on_progress is not None:
+            on_progress(
+                2,
+                progress_done,
+                progress_total,
+                "顶层目录",
+                f"扫描 {ctx.root.name}（{progress_done}/{progress_total}）：已完成 {top_name}",
+            )
+
+    return found, folded_candidates, progress_done
+
+
+def _scan_top_level_dir(
+    ctx: _RootDiscoveryCtx, *, top_name: str
+) -> tuple[list[_DiscoveredLeaf], list[NewDatasetCandidate], int]:
+    """在独立目录预算内扫描单个顶层目录；超大分支启用抽样识别并整库折叠。"""
+    root = ctx.root
+    top_path = root.path / top_name
+    top_abs = normalize_storage_path(top_path)
+    if _check_path_exclusions(
+        root,
+        top_name,
+        top_abs,
+        depth=1,
+        weight_exclusions=ctx.weight_exclusions,
+        admin_ignores=ctx.admin_ignores,
+        diagnostics=ctx.diagnostics,
+    ):
+        return [], [], 1
+    if ctx.covered.is_covered(top_abs):
+        return [], [], 1
+
+    top_has_covered = ctx.covered.has_covered_descendant(top_abs)
+    top_children: tuple[str, ...]
+    if not top_has_covered:
+        kind, fmt, top_children = _classify_directory(
+            top_path,
+            root=root,
+            diagnostics=ctx.diagnostics,
+            retry_delays=ctx.retry_delays,
+            emit_diagnostics=True,
+        )
+        if kind == "leaf" and fmt is not None:
+            return (
+                [
+                    _DiscoveredLeaf(
+                        root_name=root.name,
+                        root_path=root.path,
+                        rel_path=top_name,
+                        abs_path=top_abs,
+                        dir_name=top_name,
+                        detected_format=fmt,
+                    )
+                ],
+                [],
+                1,
+            )
+        if kind in {"in_progress", "incomplete", "permission_denied"}:
+            return [], [], 1
+        if len(top_children) > _LARGE_CONTAINER_BRANCH_THRESHOLD:
+            sampled = _sample_large_branch(
+                ctx, branch_path=top_path, branch_rel=top_name, child_dirs=top_children
+            )
+            if sampled is not None:
+                return (
+                    [],
+                    [
+                        _build_folded_large_candidate(
+                            root, top_name, top_abs, sampled.detected_format, sampled.child_count
+                        )
+                    ],
+                    1 + min(len(top_children), _LARGE_CONTAINER_SAMPLE_COUNT * 2),
+                )
+            fallback = _custom_receipt_fallback_leaf(root, top_name, top_abs, top_path)
+            if fallback is not None:
+                return [fallback], [], 1
+            ctx.diagnostics.append(
+                ScanDiagnosticItem(
+                    category="unrecognized",
+                    storage_root_name=root.name,
+                    rel_path=top_name,
+                    abs_path=top_abs,
+                    layer="format_inspect",
+                    reason=f"目录含 {len(top_children)} 个子目录且抽样未识别到已登记格式，已跳过深层递归",
+                )
+            )
+            return [], [], 1
+    else:
+        listed = _list_child_dirs(
+            top_path,
+            root=root,
+            rel_path=top_name,
+            diagnostics=ctx.diagnostics,
+            retry_delays=ctx.retry_delays,
+        )
+        if listed is None:
+            return [], [], 1
+        top_children = tuple(listed)
+
+    leaves, sampled_branches, visited, budget_exceeded = _traverse_top_subtree(
+        ctx,
+        top_name=top_name,
+        top_children=top_children,
+        top_has_covered=top_has_covered,
+    )
+
+    # 若顶层本身未被部分覆盖且命中大容器分支抽样（如 robomind_v1.2 多机器人百级子任务）或触及预算，
+    # 且已识别到的全部格式同构，则直接折叠为 1 条整库候选，避免拆碎或拖垮后续扫描。
+    if not top_has_covered and (sampled_branches or budget_exceeded):
+        all_formats = [leaf.detected_format for leaf in leaves] + [
+            branch.detected_format for branch in sampled_branches
+        ]
+        format_kinds = {fmt.format_kind for fmt in all_formats}
+        if all_formats and len(format_kinds) == 1:
+            agg = _aggregate_sampled_format(all_formats)
+            approx_count = len(leaves) + sum(branch.child_count for branch in sampled_branches)
+            return (
+                [],
+                [_build_folded_large_candidate(root, top_name, top_abs, agg, approx_count)],
+                visited,
+            )
+        if sampled_branches:
+            folded = [
+                _build_folded_large_candidate(
+                    root,
+                    branch.rel_path,
+                    branch.abs_path,
+                    branch.detected_format,
+                    branch.child_count,
+                )
+                for branch in sampled_branches
+            ]
+            return leaves, folded, visited
+        if budget_exceeded and not leaves:
+            fallback = _custom_receipt_fallback_leaf(root, top_name, top_abs, top_path)
+            if fallback is not None:
+                return [fallback], [], visited
+            ctx.diagnostics.append(
+                ScanDiagnosticItem(
+                    category="unrecognized",
+                    storage_root_name=root.name,
+                    rel_path=top_name,
+                    abs_path=top_abs,
+                    layer="format_inspect",
+                    reason=f"单顶层目录扫描达到预算上限（{_MAX_DIRS_PER_TOP_DIR} 目录），已截断保护并继续其余目录",
+                )
+            )
+            return [], [], visited
+
+    if not leaves and not top_has_covered:
+        fallback = _custom_receipt_fallback_leaf(root, top_name, top_abs, top_path)
+        if fallback is not None:
+            return [fallback], [], visited
+    return leaves, [], visited
+
+
+def _traverse_top_subtree(
+    ctx: _RootDiscoveryCtx,
+    *,
+    top_name: str,
+    top_children: tuple[str, ...],
+    top_has_covered: bool,
+) -> tuple[list[_DiscoveredLeaf], list[_SampledBranch], int, bool]:
+    """在单个顶层目录内按层（BFS）小并发探索子目录，单顶层预算独立且可触发大分支抽样。"""
+    root = ctx.root
+    leaves: list[_DiscoveredLeaf] = []
+    sampled_branches: list[_SampledBranch] = []
+    visited = 1
+    budget_exceeded = False
+    queue: deque[tuple[Path, str, int]] = deque(
+        (root.path / top_name / name, f"{top_name}/{name}", 2) for name in top_children
+    )
+
+    while queue:
+        ctx.checkpoint()
+        if visited >= _MAX_DIRS_PER_TOP_DIR:
+            budget_exceeded = True
             break
-        visited += 1
-
-        if depth > 0:
+        batch: list[tuple[Path, str, int]] = []
+        while (
+            queue and len(batch) < _SCAN_IO_WORKERS and visited + len(batch) < _MAX_DIRS_PER_TOP_DIR
+        ):
+            item = queue.popleft()
+            current, rel_path, depth = item
             abs_str = normalize_storage_path(current)
-            # 先执行三层动态排除（第 1 层系统/在途 → 第 2 层权重目录 → 第 3 层管理员忽略）。
             if _check_path_exclusions(
                 root,
                 rel_path,
                 abs_str,
                 depth=depth,
-                weight_exclusions=weight_exclusions,
-                admin_ignores=admin_ignores,
-                diagnostics=diagnostics,
+                weight_exclusions=ctx.weight_exclusions,
+                admin_ignores=ctx.admin_ignores,
+                diagnostics=ctx.diagnostics,
             ):
+                visited += 1
                 continue
-            # 已被既有导航入口覆盖：不再当作新数据集发现（其内部变化由既有数据集巡检负责）。
-            if covered.is_covered(abs_str):
+            if ctx.covered.is_covered(abs_str):
+                visited += 1
                 continue
-            # 若此目录严格之下有已覆盖子路径，则它本身不能整体当作叶数据集，必须下钻找未覆盖兄弟。
-            if not covered.has_covered_descendant(abs_str):
-                kind, fmt = _classify_directory(
-                    current,
+            batch.append(item)
+        if not batch:
+            continue
+        visited += len(batch)
+
+        def _inspect_one(
+            entry: tuple[Path, str, int],
+        ) -> tuple[
+            Path,
+            str,
+            int,
+            str,
+            bool,
+            Literal[
+                "leaf", "container_candidate", "in_progress", "incomplete", "permission_denied"
+            ],
+            DetectedFormatInfo | None,
+            tuple[str, ...],
+            list[ScanDiagnosticItem],
+        ]:
+            cur_path, cur_rel, cur_depth = entry
+            cur_abs = normalize_storage_path(cur_path)
+            local_diags: list[ScanDiagnosticItem] = []
+            has_cov = ctx.covered.has_covered_descendant(cur_abs)
+            if has_cov:
+                listed = _list_child_dirs(
+                    cur_path,
                     root=root,
-                    diagnostics=diagnostics,
-                    retry_delays=retry_delays,
-                    emit_diagnostics=True,
+                    rel_path=cur_rel,
+                    diagnostics=local_diags,
+                    retry_delays=ctx.retry_delays,
                 )
-                if kind == "leaf" and fmt is not None:
-                    found.append(
-                        _DiscoveredLeaf(
-                            root_name=root.name,
-                            root_path=root.path,
-                            rel_path=rel_path,
-                            abs_path=abs_str,
-                            dir_name=current.name,
-                            detected_format=fmt,
-                        )
-                    )
-                    continue
-                if kind in {"in_progress", "incomplete", "permission_denied"}:
-                    continue
-
-        if depth >= _MAX_DISCOVERY_DEPTH:
-            continue
-
-        children = _list_child_dirs(
-            current,
-            root=root,
-            rel_path=rel_path,
-            diagnostics=diagnostics,
-            retry_delays=retry_delays,
-        )
-        if children is None:
-            continue
-        # 逆序入栈以保持名称升序遍历。
-        for child_name in reversed(children):
-            child_rel = child_name if not rel_path else f"{rel_path}/{child_name}"
-            stack.append((current / child_name, child_rel, depth + 1))
-
-    return found
-
-
-def _scan_container_children(
-    container_dir: Path,
-    *,
-    root: DynamicStorageRoot,
-    weight_exclusions: frozenset[str],
-    admin_ignores: frozenset[str],
-    diagnostics: list[ScanDiagnosticItem],
-    retry_delays: tuple[float, ...] | None,
-    checkpoint: Callable[[], None],
-) -> list[_DiscoveredLeaf]:
-    """在既有容器目录内有界下钻，发现新增的完整子数据集。"""
-    found: list[_DiscoveredLeaf] = []
-    stack: list[tuple[Path, int]] = [(container_dir, 0)]
-    while stack:
-        checkpoint()
-        current, depth = stack.pop()
-        if depth > 0:
-            rel_path = _relative_posix(root.path, current) or current.name
-            abs_str = normalize_storage_path(current)
-            if _check_path_exclusions(
-                root,
-                rel_path,
-                abs_str,
-                depth=len(PurePosixPath(rel_path).parts),
-                weight_exclusions=weight_exclusions,
-                admin_ignores=admin_ignores,
-                diagnostics=diagnostics,
-            ):
-                continue
-            kind, fmt = _classify_directory(
-                current,
+                return (
+                    cur_path,
+                    cur_rel,
+                    cur_depth,
+                    cur_abs,
+                    True,
+                    "container_candidate",
+                    None,
+                    tuple(listed) if listed is not None else (),
+                    local_diags,
+                )
+            kind, fmt, children = _classify_directory(
+                cur_path,
                 root=root,
-                diagnostics=diagnostics,
-                retry_delays=retry_delays,
-                emit_diagnostics=False,
+                diagnostics=local_diags,
+                retry_delays=ctx.retry_delays,
+                emit_diagnostics=True,
             )
+            return cur_path, cur_rel, cur_depth, cur_abs, False, kind, fmt, children, local_diags
+
+        if len(batch) == 1:
+            batch_results = [_inspect_one(batch[0])]
+        else:
+            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                batch_results = list(pool.map(_inspect_one, batch))
+
+        for (
+            cur_path,
+            cur_rel,
+            cur_depth,
+            cur_abs,
+            has_cov,
+            kind,
+            fmt,
+            children,
+            local_diags,
+        ) in batch_results:
+            ctx.diagnostics.extend(local_diags)
             if kind == "leaf" and fmt is not None:
-                found.append(
+                leaves.append(
                     _DiscoveredLeaf(
                         root_name=root.name,
                         root_path=root.path,
-                        rel_path=rel_path,
-                        abs_path=abs_str,
-                        dir_name=current.name,
+                        rel_path=cur_rel,
+                        abs_path=cur_abs,
+                        dir_name=cur_path.name,
                         detected_format=fmt,
                     )
                 )
                 continue
             if kind in {"in_progress", "incomplete", "permission_denied"}:
                 continue
-        if depth >= _MAX_CONTAINER_SUBSET_DEPTH:
+            if cur_depth >= _MAX_DISCOVERY_DEPTH or not children:
+                continue
+            if (
+                not has_cov
+                and not top_has_covered
+                and len(children) > _LARGE_CONTAINER_BRANCH_THRESHOLD
+            ):
+                sampled = _sample_large_branch(
+                    ctx, branch_path=cur_path, branch_rel=cur_rel, child_dirs=children
+                )
+                if sampled is not None:
+                    sampled_branches.append(sampled)
+                    continue
+            for child_name in children:
+                queue.append((cur_path / child_name, f"{cur_rel}/{child_name}", cur_depth + 1))
+
+    return leaves, sampled_branches, visited, budget_exceeded
+
+
+def _pick_sample_names(names: Sequence[str], limit: int) -> tuple[str, ...]:
+    """从已排序子目录名中均匀抽取至多 limit 个代表样本，覆盖首尾与中间位置。"""
+    if len(names) <= limit:
+        return tuple(names)
+    step = (len(names) - 1) / max(1, limit - 1)
+    indices = sorted({round(i * step) for i in range(limit)})
+    return tuple(names[idx] for idx in indices)
+
+
+def _sample_large_branch(
+    ctx: _RootDiscoveryCtx,
+    *,
+    branch_path: Path,
+    branch_rel: str,
+    child_dirs: Sequence[str],
+) -> _SampledBranch | None:
+    """对子目录数量超过阈值的大容器均匀抽样至多 6 路，快速识别是否同构多级数据集。"""
+    sample_names = _pick_sample_names(child_dirs, _LARGE_CONTAINER_SAMPLE_COUNT)
+    base_depth = len(PurePosixPath(branch_rel).parts)
+
+    def _probe_branch(child_name: str) -> DetectedFormatInfo | None:
+        cur_path = branch_path / child_name
+        cur_rel = f"{branch_rel}/{child_name}"
+        cur_depth = base_depth + 1
+        local_diags: list[ScanDiagnosticItem] = []
+        while cur_depth <= _MAX_DISCOVERY_DEPTH:
+            cur_abs = normalize_storage_path(cur_path)
+            if _check_path_exclusions(
+                ctx.root,
+                cur_rel,
+                cur_abs,
+                depth=cur_depth,
+                weight_exclusions=ctx.weight_exclusions,
+                admin_ignores=ctx.admin_ignores,
+                diagnostics=local_diags,
+            ):
+                return None
+            kind, fmt, sub_children = _classify_directory(
+                cur_path,
+                root=ctx.root,
+                diagnostics=local_diags,
+                retry_delays=ctx.retry_delays,
+                emit_diagnostics=False,
+            )
+            if kind == "leaf" and fmt is not None:
+                return fmt
+            if kind in {"in_progress", "incomplete", "permission_denied"} or not sub_children:
+                return None
+            cur_path = cur_path / sub_children[0]
+            cur_rel = f"{cur_rel}/{sub_children[0]}"
+            cur_depth += 1
+        return None
+
+    ctx.checkpoint()
+    if len(sample_names) == 1:
+        formats = [_probe_branch(sample_names[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(_SCAN_IO_WORKERS, len(sample_names))) as pool:
+            formats = list(pool.map(_probe_branch, sample_names))
+    ctx.checkpoint()
+
+    valid = [fmt for fmt in formats if fmt is not None]
+    if not valid:
+        return None
+    if len({fmt.format_kind for fmt in valid}) != 1:
+        return None
+    return _SampledBranch(
+        rel_path=branch_rel,
+        abs_path=normalize_storage_path(branch_path),
+        detected_format=_aggregate_sampled_format(valid),
+        child_count=len(child_dirs),
+    )
+
+
+def _aggregate_sampled_format(formats: Sequence[DetectedFormatInfo]) -> DetectedFormatInfo:
+    """聚合大容器抽样得到的格式摘要；集数/帧数置空以免用抽样和误导全库规模。"""
+    base = _aggregate_format_info(formats)
+    return base.model_copy(update={"total_episodes": None, "total_frames": None})
+
+
+def _build_folded_large_candidate(
+    root: DynamicStorageRoot,
+    rel_path: str,
+    abs_path: str,
+    detected_format: DetectedFormatInfo,
+    child_count: int,
+) -> NewDatasetCandidate:
+    """将经抽样确认的超大规模同构容器折叠为单条整库候选（is_container=False，避免海量拆分与 sources 膨胀）。"""
+    receipt = read_download_receipt(Path(abs_path))
+    origin = "开源下载" if receipt is not None else "未知"
+    reason = (
+        f"在存储根「{root.name}」发现超大规模多级 {detected_format.format_kind} 开源下载目录"
+        f"（{receipt.repo_id}@{receipt.commit[:8]}，抽样识别，含 {child_count}+ 子目录，已按整库收纳）"
+        if receipt is not None
+        else f"在存储根「{root.name}」发现超大规模多级 {detected_format.format_kind} 容器目录"
+        f"（抽样识别，含 {child_count}+ 子目录，已按整库收纳）"
+    )
+    return NewDatasetCandidate(
+        item_id=_make_id("new", f"{root.name}:{rel_path}"),
+        storage_root_name=root.name,
+        storage_root_path=normalize_storage_path(root.path),
+        rel_path=rel_path,
+        abs_path=abs_path,
+        suggested_name=PurePosixPath(rel_path).name,
+        default_data_origin=origin,
+        detected_format=detected_format,
+        is_container=False,
+        default_container_mode="merged",
+        sub_entries=(),
+        default_selected=True,
+        reason=reason,
+    )
+
+
+def _custom_receipt_fallback_leaf(
+    root: DynamicStorageRoot, top_name: str, top_abs: str, top_path: Path
+) -> _DiscoveredLeaf | None:
+    """若已完成下载的目录携带 .download_receipt.json 但非标准格式，则兜底收纳为 custom 开源下载数据集。"""
+    if read_download_receipt(top_path) is None:
+        return None
+    return _DiscoveredLeaf(
+        root_name=root.name,
+        root_path=root.path,
+        rel_path=top_name,
+        abs_path=top_abs,
+        dir_name=top_name,
+        detected_format=DetectedFormatInfo(format_kind="custom", is_complete=True),
+    )
+
+
+def _scan_container_children(
+    container_dir: Path,
+    ctx: _RootDiscoveryCtx,
+    *,
+    initial_children: Sequence[str],
+) -> list[_DiscoveredLeaf]:
+    """在既有容器目录内有界下钻，跳过已覆盖子路径并复用已枚举的子目录，发现新增完整子数据集。"""
+    root = ctx.root
+    found: list[_DiscoveredLeaf] = []
+    visited = 0
+    queue: deque[tuple[Path, int]] = deque((container_dir / name, 1) for name in initial_children)
+    while queue:
+        ctx.checkpoint()
+        if visited >= _MAX_DIRS_PER_TOP_DIR:
+            break
+        batch: list[tuple[Path, int]] = []
+        while (
+            queue and len(batch) < _SCAN_IO_WORKERS and visited + len(batch) < _MAX_DIRS_PER_TOP_DIR
+        ):
+            current, depth = queue.popleft()
+            rel_path = _relative_posix(root.path, current) or current.name
+            abs_str = normalize_storage_path(current)
+            if ctx.covered.is_covered(abs_str):
+                visited += 1
+                continue
+            if _check_path_exclusions(
+                root,
+                rel_path,
+                abs_str,
+                depth=len(PurePosixPath(rel_path).parts),
+                weight_exclusions=ctx.weight_exclusions,
+                admin_ignores=ctx.admin_ignores,
+                diagnostics=ctx.diagnostics,
+            ):
+                visited += 1
+                continue
+            batch.append((current, depth))
+        if not batch:
             continue
-        rel_cur = _relative_posix(root.path, current) or ""
-        children = _list_child_dirs(
-            current,
-            root=root,
-            rel_path=rel_cur,
-            diagnostics=diagnostics,
-            retry_delays=retry_delays,
-            emit_error=False,
-        )
-        if children is None:
-            continue
-        for child_name in reversed(children):
-            stack.append((current / child_name, depth + 1))
+        visited += len(batch)
+
+        def _check_child(
+            item: tuple[Path, int],
+        ) -> tuple[
+            Path,
+            int,
+            str,
+            str,
+            Literal[
+                "leaf", "container_candidate", "in_progress", "incomplete", "permission_denied"
+            ],
+            DetectedFormatInfo | None,
+            tuple[str, ...],
+        ]:
+            cur_path, cur_depth = item
+            cur_rel = _relative_posix(root.path, cur_path) or cur_path.name
+            cur_abs = normalize_storage_path(cur_path)
+            kind, fmt, sub_children = _classify_directory(
+                cur_path,
+                root=root,
+                diagnostics=ctx.diagnostics,
+                retry_delays=ctx.retry_delays,
+                emit_diagnostics=False,
+            )
+            return cur_path, cur_depth, cur_rel, cur_abs, kind, fmt, sub_children
+
+        if len(batch) == 1:
+            results = [_check_child(batch[0])]
+        else:
+            with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                results = list(pool.map(_check_child, batch))
+
+        for cur_path, cur_depth, cur_rel, cur_abs, kind, fmt, sub_children in results:
+            if kind == "leaf" and fmt is not None:
+                found.append(
+                    _DiscoveredLeaf(
+                        root_name=root.name,
+                        root_path=root.path,
+                        rel_path=cur_rel,
+                        abs_path=cur_abs,
+                        dir_name=cur_path.name,
+                        detected_format=fmt,
+                    )
+                )
+                continue
+            if kind in {"in_progress", "incomplete", "permission_denied"}:
+                continue
+            if cur_depth >= _MAX_CONTAINER_SUBSET_DEPTH:
+                continue
+            for child_name in sub_children:
+                queue.append((cur_path / child_name, cur_depth + 1))
     return found
 
 
@@ -1221,8 +1744,9 @@ def _classify_directory(
 ) -> tuple[
     Literal["leaf", "container_candidate", "in_progress", "incomplete", "permission_denied"],
     DetectedFormatInfo | None,
+    tuple[str, ...],
 ]:
-    """只读判定单个目录是完整叶数据集、在途目录、不完整目录、无权限目录，还是待下钻容器。"""
+    """只读判定单个目录类别并顺带返回已枚举的直接子目录名，避免下钻时二次 scandir。"""
     rel_path = _relative_posix(root.path, directory)
     abs_str = normalize_storage_path(directory)
     read_status, child_dirs, child_files = _read_dir_children_for_classify(
@@ -1235,11 +1759,11 @@ def _classify_directory(
         emit_diagnostics=emit_diagnostics,
     )
     if read_status == "in_progress":
-        return "in_progress", None
+        return "in_progress", None, ()
     if read_status == "permission_denied":
-        return "permission_denied", None
+        return "permission_denied", None, ()
     if read_status == "os_error":
-        return "container_candidate", None
+        return "container_candidate", None, ()
 
     # 1. 多版本 LeRobot 识别（meta/ 目录或 data/ 下直接存在 parquet/chunk-* 时触发浅层检查）。
     if "meta" in child_dirs or (
@@ -1259,9 +1783,9 @@ def _classify_directory(
                         detail=shallow.permission_error,
                     )
                 )
-            return "permission_denied", None
+            return "permission_denied", None, ()
         if shallow.is_complete:
-            return "leaf", _lerobot_format_info(shallow)
+            return "leaf", _lerobot_format_info(shallow), ()
         if emit_diagnostics:
             detail = shallow.parse_error or (
                 "缺失项：" + "、".join(shallow.missing_items) if shallow.missing_items else None
@@ -1278,14 +1802,14 @@ def _classify_directory(
                     missing_items=shallow.missing_items,
                 )
             )
-        return "incomplete", None
+        return "incomplete", None, ()
 
     # 2. 非 LeRobot 白名单格式轻量只读嗅探（不导入 mcap/h5py/pillow/lerobot）。
     sniffed = _sniff_non_lerobot_format(directory.name, child_dirs, child_files)
     if sniffed is not None:
-        return "leaf", sniffed
+        return "leaf", sniffed, ()
 
-    return "container_candidate", None
+    return "container_candidate", None, tuple(sorted(child_dirs))
 
 
 def _looks_like_lerobot_data_dir(data_dir: Path, retry_delays: tuple[float, ...] | None) -> bool:
@@ -1435,6 +1959,37 @@ def _attribute_sibling_subsets(
     return remaining
 
 
+def _group_receipt_top_containers(
+    root: DynamicStorageRoot,
+    leaves: Sequence[_DiscoveredLeaf],
+    *,
+    covered: CoveredPathIndex,
+    consumed_paths: set[str],
+) -> list[NewDatasetCandidate]:
+    """若顶层目录带 .download_receipt.json 且其下叶目录同构，直接按顶层归并保留数据集名与开源下载血缘。"""
+    by_top_all: dict[str, list[_DiscoveredLeaf]] = {}
+    for leaf in leaves:
+        parts = PurePosixPath(leaf.rel_path).parts
+        if len(parts) >= 2:
+            by_top_all.setdefault(parts[0], []).append(leaf)
+    grouped: list[NewDatasetCandidate] = []
+    for top_rel, group in sorted(by_top_all.items()):
+        if len(group) < 2:
+            continue
+        top_abs = normalize_storage_path(root.path / top_rel)
+        if covered.has_covered_descendant(top_abs):
+            continue
+        if read_download_receipt(Path(top_abs)) is None:
+            continue
+        if len({item.detected_format.format_kind for item in group}) != 1:
+            continue
+        sorted_group = sorted(group, key=lambda item: item.rel_path)
+        grouped.append(_build_container_candidate(root, top_rel, top_abs, sorted_group))
+        for item in sorted_group:
+            consumed_paths.add(item.abs_path)
+    return grouped
+
+
 def _group_root_candidates(
     root: DynamicStorageRoot,
     leaves: list[_DiscoveredLeaf],
@@ -1450,20 +2005,23 @@ def _group_root_candidates(
         key = "" if parent_rel == "." else parent_rel
         by_parent.setdefault(key, []).append(leaf)
 
-    candidates: list[NewDatasetCandidate] = []
     consumed_paths: set[str] = set()
+    candidates = _group_receipt_top_containers(
+        root, leaves, covered=covered, consumed_paths=consumed_paths
+    )
 
     # 1. 同直接父目录包含 >=2 个同构子集且父目录无已覆盖子路径 → 归并为多子集容器候选。
     for parent_rel, group in sorted(by_parent.items()):
-        if not parent_rel or len(group) < 2:
+        remaining_group = [item for item in group if item.abs_path not in consumed_paths]
+        if not parent_rel or len(remaining_group) < 2:
             continue
         parent_abs = normalize_storage_path(root.path / parent_rel)
         if covered.has_covered_descendant(parent_abs):
             continue
-        format_kinds = {item.detected_format.format_kind for item in group}
+        format_kinds = {item.detected_format.format_kind for item in remaining_group}
         if len(format_kinds) != 1:
             continue
-        sorted_group = sorted(group, key=lambda item: item.rel_path)
+        sorted_group = sorted(remaining_group, key=lambda item: item.rel_path)
         candidates.append(_build_container_candidate(root, parent_rel, parent_abs, sorted_group))
         for item in sorted_group:
             consumed_paths.add(item.abs_path)

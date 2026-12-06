@@ -860,3 +860,104 @@ def test_path_migration_folding_and_existing_updates(tmp_path: Path) -> None:
         assert "partial_missing" in updates["dataset-0013"].update_kinds
         assert updates["dataset-0013"].missing_links == (str(gone_part),)
         assert updates["dataset-0013"].surviving_links == (str(alive_part),)
+
+
+def test_large_multilevel_container_samples_folds_and_reports_progress(tmp_path: Path) -> None:
+    """契约：超大嵌套容器抽样折叠为单条整库候选、绝不饿死后续顶层目录，并按顶层目录实时回报进度。"""
+    with scan_env(tmp_path) as env:
+        root = env.make_root("nas_large")
+
+        # 1. 模拟 EgoSuite-LightWheel：一级下 40 个任务目录，二级下为 UUID LeRobot v3.0 目录。
+        for task_idx in range(40):
+            task_dir = root / "a_huge_egosuite" / f"task_{task_idx:03d}"
+            make_lerobot_dir(task_dir / "uuid_001", codebase_version="v3.0", fps=30)
+
+        # 2. 模拟 robomind_v1.2：一级下 2 个机器人目录，其中 1 个含 35 个 LeRobot v2.1 子任务目录。
+        make_lerobot_dir(root / "y_robomind" / "franka_1rgb" / "sub_a", codebase_version="v2.1")
+        for sub_idx in range(35):
+            make_lerobot_dir(
+                root / "y_robomind" / "franka_3rgb" / f"sub_{sub_idx:03d}",
+                codebase_version="v2.1",
+            )
+
+        # 3. 字母序排在后面的普通叶级数据集：绝不能被前面大目录的配额截断饿死。
+        make_lerobot_dir(root / "z_galbot_leaf", codebase_version="v3.0", fps=30)
+
+        progress_events: list[tuple[int, int, int, str, str]] = []
+        report = scan_storage_roots(
+            env.dependencies(),
+            StorageSyncScanParams(),
+            scan_job_id=107,
+            now=NOW,
+            checkpoint=_noop,
+            retry_delays=(),
+            on_progress=lambda stage, done, total, unit, name: progress_events.append(
+                (stage, done, total, unit, name)
+            ),
+        )
+
+        by_rel = {item.rel_path: item for item in report.new_datasets}
+        assert set(by_rel) == {"a_huge_egosuite", "y_robomind", "z_galbot_leaf"}
+
+        ego = by_rel["a_huge_egosuite"]
+        assert ego.is_container is False
+        assert ego.sub_entries == ()
+        assert ego.detected_format.format_kind == "lerobot"
+        assert ego.detected_format.normalized_version == "3.0"
+        assert ego.detected_format.total_episodes is None
+
+        rm = by_rel["y_robomind"]
+        assert rm.is_container is False
+        assert rm.sub_entries == ()
+        assert rm.detected_format.format_kind == "lerobot"
+        assert rm.detected_format.normalized_version == "2.1"
+
+        assert by_rel["z_galbot_leaf"].detected_format.normalized_version == "3.0"
+
+        # 验证阶段 2 按顶层目录实时推进进度（0 -> 3 / 3 顶层目录）。
+        stage2 = [ev for ev in progress_events if ev[0] == 2]
+        assert any(ev[1] == 0 and ev[2] == 3 and ev[3] == "顶层目录" for ev in stage2)
+        assert stage2[-1][1] == 3 and stage2[-1][2] == 3
+
+
+def test_custom_receipt_fallback_and_large_unrecognized_dir_isolation(tmp_path: Path) -> None:
+    """契约：已完成下载的非标准目录凭回执兜底收纳为 custom；大杂项目录独立截断不影响兄弟目录。"""
+    with scan_env(tmp_path) as env:
+        root = env.make_root("nas_mixed_custom")
+
+        # 1. 大杂项目录（40 个空子目录）：应抽样未命中并记入 unrecognized，绝不阻塞后面目录。
+        for idx in range(40):
+            (root / "a_noise_dir" / f"empty_{idx:03d}").mkdir(parents=True)
+
+        # 2. 携带 .download_receipt.json 的自定义格式开源下载目录。
+        custom_dir = root / "exylos_custom_sample"
+        (custom_dir / "assets").mkdir(parents=True)
+        (custom_dir / "annotations.json").write_text("{}", encoding="utf-8")
+        (custom_dir / ".download_receipt.json").write_text(
+            '{"schema_version":1,"repo_id":"exylos/sample","commit":"1234567890abcdef","finished_at":"2026-12-05T00:00:00Z"}',
+            encoding="utf-8",
+        )
+
+        # 3. 无回执的普通杂项目录：不得误收录。
+        (root / "plain_notes").mkdir()
+        (root / "plain_notes" / "readme.txt").write_text("notes", encoding="utf-8")
+
+        # 4. 正常 LeRobot 兄弟目录。
+        make_lerobot_dir(root / "z_valid_lerobot", codebase_version="v3.0")
+
+        report = scan_storage_roots(
+            env.dependencies(),
+            StorageSyncScanParams(),
+            scan_job_id=108,
+            now=NOW,
+            checkpoint=_noop,
+            retry_delays=(),
+        )
+
+        by_rel = {item.rel_path: item for item in report.new_datasets}
+        assert set(by_rel) == {"exylos_custom_sample", "z_valid_lerobot"}
+        assert by_rel["exylos_custom_sample"].detected_format.format_kind == "custom"
+        assert by_rel["exylos_custom_sample"].default_data_origin == "开源下载"
+        assert any(
+            d.category == "unrecognized" and d.rel_path == "a_noise_dir" for d in report.diagnostics
+        )

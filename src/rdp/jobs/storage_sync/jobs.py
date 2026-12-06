@@ -71,8 +71,8 @@ def _execute_scan(dependencies: NavWriteDependencies | None, context: ExecutionC
     context.reporter.report(
         JobProgress(
             stage_index=1,
-            stage_count=2,
-            stage_name="只读扫描存储根并与导航层比对",
+            stage_count=3,
+            stage_name="核对存储根在线状态与既有导航层数据集",
             done=0,
             total=1,
             unit="阶段",
@@ -81,12 +81,36 @@ def _execute_scan(dependencies: NavWriteDependencies | None, context: ExecutionC
             warning_count=0,
         )
     )
+
+    max_total_items = 0
+
+    def _report_progress(
+        stage_index: int, done: int, total: int, unit: str, stage_name: str
+    ) -> None:
+        nonlocal max_total_items
+        # progress._validate_advance 要求跨阶段 total_items 单调不减。
+        max_total_items = max(max_total_items, total)
+        context.reporter.report(
+            JobProgress(
+                stage_index=stage_index,
+                stage_count=3,
+                stage_name=stage_name,
+                done=done,
+                total=max(1, total),
+                unit=unit,
+                total_items=max_total_items,
+                failed_items=0,
+                warning_count=0,
+            )
+        )
+
     report = scan_storage_roots(
         dependencies.rescan,
         context.parameters,
         scan_job_id=context.job_id,
         now=context.clock.now(),
         checkpoint=context.reporter.check_cancelled,
+        on_progress=_report_progress,
     )
     context.reporter.check_cancelled()
     write_scan_report(dependencies.paths, report)
@@ -103,8 +127,8 @@ def _execute_scan(dependencies: NavWriteDependencies | None, context: ExecutionC
     )
     context.reporter.report(
         JobProgress(
-            stage_index=2,
-            stage_count=2,
+            stage_index=3,
+            stage_count=3,
             stage_name=(
                 f"扫描完成：{summary.new_dataset_count} 新增、"
                 f"{summary.rename_count} 改名、{summary.existing_update_count} 更新、"
@@ -113,7 +137,7 @@ def _execute_scan(dependencies: NavWriteDependencies | None, context: ExecutionC
             done=1,
             total=1,
             unit="阶段",
-            total_items=max(1, total_findings),
+            total_items=max(1, max_total_items, total_findings),
             failed_items=0,
             warning_count=warning_count,
         )
