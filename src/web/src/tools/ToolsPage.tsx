@@ -183,6 +183,7 @@ function ToolListCard(props: {
   const { tool, active, onSelect } = props;
   const className = active ? "tools-item-btn tools-item-active" : "tools-item-btn";
   const modeCount = tool.modes.length;
+  const scopeText = formatToolScopeBrief(tool);
   return (
     <button type="button" className={className} onClick={onSelect}>
       <Flex justify="space-between" align="center" gap="small" wrap>
@@ -195,7 +196,53 @@ function ToolListCard(props: {
         {modeCount > 1 ? ` · ${String(modeCount)} 种模式` : ""}
       </Typography.Text>
       {tool.description && <Typography.Text type="secondary">{tool.description}</Typography.Text>}
+      {scopeText && <Typography.Text className="tools-item-scope">{scopeText}</Typography.Text>}
     </button>
+  );
+}
+
+function formatToolScopeBrief(tool: ToolSummary): string {
+  const targetDatasets = tool.target_datasets;
+  if (targetDatasets.length > 0) {
+    return `适用数据集：${targetDatasets.join(" / ")}`;
+  }
+  const parts: string[] = [];
+  if (tool.robot_models.length > 0) parts.push(tool.robot_models.join(" / "));
+  if (tool.formats.length > 0) parts.push(tool.formats.join(" / "));
+  if (parts.length > 0) {
+    return `适用范围：${parts.join(" · ")}`;
+  }
+  return "适用范围：通用（不限特定数据集）";
+}
+
+function ToolScopeSummary(props: { tool: ToolSummary }): ReactElement {
+  const { tool } = props;
+  const targetDatasets = tool.target_datasets;
+  const fallbackParts: string[] = [];
+  if (tool.formats.length > 0) fallbackParts.push(`格式 ${tool.formats.join(" / ")}`);
+  if (tool.robot_models.length > 0) fallbackParts.push(`机型 ${tool.robot_models.join(" / ")}`);
+  return (
+    <div className="tools-scope-box" aria-label="工具适用说明">
+      {tool.description && (
+        <Typography.Paragraph className="tools-scope-desc">{tool.description}</Typography.Paragraph>
+      )}
+      <Flex align="center" gap="small" wrap className="tools-scope-row">
+        <Typography.Text strong>适用数据集：</Typography.Text>
+        {targetDatasets.length > 0 ? (
+          targetDatasets.map((name) => (
+            <Tag key={name} color="blue">
+              {name}
+            </Tag>
+          ))
+        ) : (
+          <Typography.Text type="secondary">
+            {fallbackParts.length > 0
+              ? `不限特定名称（适用 ${fallbackParts.join("；")}）`
+              : "通用工具（不限特定数据集）"}
+          </Typography.Text>
+        )}
+      </Flex>
+    </div>
   );
 }
 
@@ -284,6 +331,7 @@ function ToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch }): Rea
     return (
       <Card title={`${tool.name}（${tool.tool_id}）`}>
         <div className="tools-unready-stack">
+          <ToolScopeSummary tool={tool} />
           {tool.status !== "invalid" && <ToolMetaTags tool={tool} activeMode={previewMode} />}
           <Alert
             type="error"
@@ -584,6 +632,7 @@ function ReadyToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch })
           runMutation.mutate(values);
         }}
       >
+        <ToolScopeSummary tool={tool} />
         <ToolMetaTags tool={tool} activeMode={activeMode} />
         <ToolModeSelector
           modes={tool.modes}

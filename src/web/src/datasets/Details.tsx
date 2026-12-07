@@ -1,6 +1,6 @@
 // 数据集详情共享部件（11、16、M1-04）；索引时间和现场 JSON 时间不混为一份快照。
 import { lazy, Suspense, useState, type ReactElement } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { Alert, Button, Col, Flex, Row, Typography } from "antd";
 import {
   enrichDatasetMetadata,
@@ -117,11 +117,6 @@ function DetailSession(props: {
             </Button>
             <CreateLinkEntry datasetId={datasetId} />
             <RepointEditor detail={props.detail} />
-            {datasetId && (
-              <Link to="/tools" search={{ datasetId }}>
-                <Button>使用工具处理</Button>
-              </Link>
-            )}
             <Button
               aria-label="关联作业"
               onClick={() => {

@@ -95,6 +95,7 @@ name = "测试工具 {tool_id}"
 version = "0.5.0"
 executable = "run.sh"
 requires_gpu = {"true" if gpu else "false"}
+target_datasets = ["demo_dataset_{tool_id}"]
 
 [preflight]
 args = ["check", "{{input_path}}"]
@@ -181,6 +182,8 @@ def test_tools_api_dynamic_scan_submit_and_run_controls(tmp_path: Path) -> None:
             _write_tool(nav_root, "gpu_tool", gpu=True)
             listed = cast(list[dict[str, Any]], _body(client.get("/api/tools"))["items"])
             assert [item["tool_id"] for item in listed] == ["cpu_tool", "gpu_tool"]
+            assert listed[0]["target_datasets"] == ["demo_dataset_cpu_tool"]
+            assert listed[1]["target_datasets"] == ["demo_dataset_gpu_tool"]
 
             pre = client.post(
                 "/api/tools/cpu_tool/preflight",

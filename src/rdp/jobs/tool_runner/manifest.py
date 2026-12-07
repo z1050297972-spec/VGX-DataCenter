@@ -187,6 +187,7 @@ class ToolManifest(BaseModel):
         timeout_s: 运行超时秒数，默认 DEFAULT_TOOL_TIMEOUT_S。
         formats: 适用输入格式提示元组（空表示不限）。
         robot_models: 适用机器人型号提示元组（空表示不限）。
+        target_datasets: 适用数据集名称提示元组（空表示通用或不限特定数据集）。
         output_format: 产出数据集入库时使用的已登记格式键，默认 lerobot。
         output_version: 可选产物格式版本或模板（如 `2.1` 或 `{param.format}`），用于无顶层 info.json 时准确归类按格式视图。
         output_layout: 兼容历史清单的布局提示（平台统一按整包登记为 1 个数据集，不再拆平级子集）。
@@ -212,6 +213,7 @@ class ToolManifest(BaseModel):
     timeout_s: int = Field(default=DEFAULT_TOOL_TIMEOUT_S, ge=1, le=MAX_TOOL_TIMEOUT_S)
     formats: tuple[str, ...] = ()
     robot_models: tuple[str, ...] = ()
+    target_datasets: tuple[str, ...] = ()
     output_format: str = "lerobot"
     output_version: str | None = Field(default=None, min_length=1, max_length=64)
     default_target_dir: str = Field(default="转换", min_length=1, max_length=512)

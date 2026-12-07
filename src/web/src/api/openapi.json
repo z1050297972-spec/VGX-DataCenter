@@ -12423,7 +12423,7 @@
       },
       "ToolSummaryResponse": {
         "additionalProperties": false,
-        "description": "动态扫描得到的一条工具清单摘要。\n\nAttributes:\n    tool_id: 稳定工具标识。\n    name: 展示名。\n    version: 说明性版本（只记录不阻断）。\n    description: 简短说明。\n    status: ready / missing_executable / invalid。\n    error: 非 ready 时的中文原因。\n    manifest_path: 清单文件路径。\n    tool_dir: 解析后的工具目录绝对路径（无效清单为 None）。\n    executable_path: 可执行文件路径（无效清单为 None）。\n    requires_gpu: 是否需要分配 GPU。\n    allow_network: 是否允许联网。\n    timeout_s: 超时秒数。\n    formats: 适用输入格式提示。\n    robot_models: 适用机器人型号提示。\n    output_format: 产物登记格式。\n    output_version: 可选产物格式版本或模板。\n    output_layout: 兼容历史清单的布局字段。\n    default_ingest_mode: 默认登记方式（new_dataset 或 none）。\n    has_preflight: 默认模式是否声明了只读预检命令。\n    uses_output_dir: 默认模式命令模板是否写入 `{output_dir}`。\n    run_args: 默认模式执行命令参数模板元组（供前端命令行预览）。\n    preflight_args: 默认模式预检命令参数模板元组；无预检时为 None。\n    preflight_append_flags: 默认模式预检是否自动追加 flag 参数。\n    modes: 多模式工具的模式摘要元组；单模式工具为空元组。\n    params: 参数表单定义元组。",
+        "description": "动态扫描得到的一条工具清单摘要。\n\nAttributes:\n    tool_id: 稳定工具标识。\n    name: 展示名。\n    version: 说明性版本（只记录不阻断）。\n    description: 简短说明。\n    status: ready / missing_executable / invalid。\n    error: 非 ready 时的中文原因。\n    manifest_path: 清单文件路径。\n    tool_dir: 解析后的工具目录绝对路径（无效清单为 None）。\n    executable_path: 可执行文件路径（无效清单为 None）。\n    requires_gpu: 是否需要分配 GPU。\n    allow_network: 是否允许联网。\n    timeout_s: 超时秒数。\n    formats: 适用输入格式提示。\n    robot_models: 适用机器人型号提示。\n    target_datasets: 适用数据集名称提示。\n    output_format: 产物登记格式。\n    output_version: 可选产物格式版本或模板。\n    output_layout: 兼容历史清单的布局字段。\n    default_ingest_mode: 默认登记方式（new_dataset 或 none）。\n    has_preflight: 默认模式是否声明了只读预检命令。\n    uses_output_dir: 默认模式命令模板是否写入 `{output_dir}`。\n    run_args: 默认模式执行命令参数模板元组（供前端命令行预览）。\n    preflight_args: 默认模式预检命令参数模板元组；无预检时为 None。\n    preflight_append_flags: 默认模式预检是否自动追加 flag 参数。\n    modes: 多模式工具的模式摘要元组；单模式工具为空元组。\n    params: 参数表单定义元组。",
         "properties": {
           "allow_network": {
             "default": false,
@@ -12585,6 +12585,14 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "target_datasets": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Target Datasets",
+            "type": "array"
           },
           "timeout_s": {
             "default": 86400,

@@ -526,6 +526,7 @@ def _to_summary(item: DiscoveredTool, *, is_admin: bool = True) -> ToolSummaryRe
         timeout_s=default_mode.timeout_s,
         formats=manifest.formats,
         robot_models=manifest.robot_models,
+        target_datasets=manifest.target_datasets,
         output_format=default_mode.output_format,
         output_version=default_mode.output_version,
         default_target_dir=default_mode.default_target_dir,

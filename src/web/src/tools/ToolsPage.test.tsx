@@ -26,6 +26,7 @@ const SAMPLE_TOOL = {
   timeout_s: 86400,
   formats: ["mcap"],
   robot_models: ["R1 Lite"],
+  target_datasets: ["R1_lite_table_withdrawing_mcap"],
   output_format: "lerobot",
   output_version: "{param.format}",
   output_layout: "single" as const,
@@ -972,4 +973,53 @@ it("验证契约：/tools 支持远端关键词搜索与超百位初始 datasetI
   await waitFor(() => {
     expect(cleanupCalls).toBe(1);
   });
+});
+
+it("验证契约：工具列表卡片与右侧启动卡片均清晰展示适用数据集说明", async () => {
+  const genericTool = {
+    ...SAMPLE_TOOL,
+    tool_id: "rdp-dl",
+    name: "开源数据/模型下载 (rdp-dl)",
+    description: "面向 Hugging Face 的独立下载工具",
+    formats: [],
+    robot_models: [],
+    target_datasets: [],
+    requires_input: false,
+    modes: [],
+    params: [],
+  };
+  const fetchImpl: FetchImplementation = (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/tools") {
+      return Promise.resolve(
+        Response.json({ tools_dir: "/mnt/datasets/工具", items: [SAMPLE_TOOL, genericTool] }),
+      );
+    }
+    if (Object.hasOwn(STATIC_JSON_RESPONSES, url.pathname)) {
+      return Promise.resolve(Response.json(STATIC_JSON_RESPONSES[url.pathname]));
+    }
+    return Promise.resolve(Response.json({ detail: "Not Found" }, { status: 404 }));
+  };
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/tools"] }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  // 左侧工具卡片与右侧启动卡片均须醒目展示适用数据集名称。
+  expect(await screen.findByText("适用数据集：R1_lite_table_withdrawing_mcap")).toBeTruthy();
+  const scopeBox = screen.getByLabelText("工具适用说明");
+  expect(scopeBox.textContent).toContain("R1_lite_table_withdrawing_mcap");
+
+  // 切换到未声明 target_datasets 的通用工具时展示通用适用范围兜底文案。
+  fireEvent.click(screen.getByRole("button", { name: /开源数据\/模型下载/ }));
+  expect(await screen.findByText("通用工具（不限特定数据集）")).toBeTruthy();
 });

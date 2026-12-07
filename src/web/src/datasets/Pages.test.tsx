@@ -107,6 +107,7 @@ describe("数据集布局 A", () => {
     try {
       fireEvent.click(await screen.findByRole("button", { name: "打开 libero_10" }));
       expect(await screen.findByRole("heading", { name: "libero_10" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "使用工具处理" })).toBeNull();
       expect(await screen.findByText("dataset-14")).toBeTruthy();
       expect(screen.getByText(/统计大小：2.05 KB/)).toBeTruthy();
       expect(screen.queryByText(/10-12 记录/)).toBeNull();

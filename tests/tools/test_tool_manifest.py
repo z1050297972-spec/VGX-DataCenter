@@ -40,6 +40,7 @@ name = "Alpha 工具"
 version = "0.4.0"
 executable = "bin/run.sh"
 output_layout = "multi_subdir"
+target_datasets = ["agibot_world_2026", "agibot_world_alpha"]
 
 [run]
 args = ["stream", "--in", "{input_path}", "--out", "{output_dir}"]
@@ -83,7 +84,14 @@ args = ["{input_path}"]
     discovered = {item.tool_id: item for item in discover_tools(tmp_path)}
     assert set(discovered) == {"alpha", "broken", "missing", "third_party"}
     assert discovered["alpha"].status == "ready"
+    assert discovered["alpha"].manifest is not None
+    assert discovered["alpha"].manifest.target_datasets == (
+        "agibot_world_2026",
+        "agibot_world_alpha",
+    )
     assert discovered["third_party"].status == "ready"
+    assert discovered["third_party"].manifest is not None
+    assert discovered["third_party"].manifest.target_datasets == ()
     assert discovered["third_party"].tool_dir == (tools_root / "third_party").resolve()
     assert discovered["missing"].status == "missing_executable"
     assert discovered["broken"].status == "invalid"

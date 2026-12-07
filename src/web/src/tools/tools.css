@@ -64,6 +64,31 @@
   color: var(--rdp-muted);
 }
 
+.tools-item-scope {
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-accent);
+  overflow-wrap: anywhere;
+}
+
+.tools-scope-box {
+  display: grid;
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
+  margin-bottom: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-subtle);
+}
+
+.tools-scope-desc.ant-typography {
+  margin-bottom: 0;
+  color: var(--rdp-text);
+}
+
+.tools-scope-row {
+  min-width: 0;
+}
+
 .tools-command-box {
   font-family: var(--rdp-mono);
   font-size: var(--rdp-font-code);

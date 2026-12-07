@@ -112,6 +112,7 @@ class ToolSummaryResponse(_ToolApiModel):
         timeout_s: 超时秒数。
         formats: 适用输入格式提示。
         robot_models: 适用机器人型号提示。
+        target_datasets: 适用数据集名称提示。
         output_format: 产物登记格式。
         output_version: 可选产物格式版本或模板。
         output_layout: 兼容历史清单的布局字段。
@@ -140,6 +141,7 @@ class ToolSummaryResponse(_ToolApiModel):
     timeout_s: int = 86_400
     formats: tuple[str, ...] = ()
     robot_models: tuple[str, ...] = ()
+    target_datasets: tuple[str, ...] = ()
     output_format: str = "lerobot"
     output_version: str | None = None
     default_target_dir: str = "转换"
