@@ -53,6 +53,7 @@ _GLOBAL_ROOT_JOB_TYPES: frozenset[str] = frozenset(
     {
         "dataset_rescan",
         "dataset_sizing",
+        "dataset_enrich_metadata",
         "storage_sync",
         "storage_sync_scan",
         "storage_sync_apply",
@@ -329,8 +330,8 @@ def _params_reference_datasets(
 
 def _is_unscoped_global_job(job_type: str, params: Mapping[str, object]) -> bool:
     """判断全量扫描或全根同步作业是否未限定特定数据集/特定根。"""
-    if job_type in {"dataset_rescan", "dataset_sizing"}:
-        return params.get("dataset_id") is None
+    if job_type in {"dataset_rescan", "dataset_sizing", "dataset_enrich_metadata"}:
+        return params.get("dataset_id") is None and params.get("dataset_ids") is None
     if job_type in {"storage_sync", "storage_sync_scan"}:
         has_scope = any(
             params.get(key) is not None for key in (*_SCALAR_ROOT_KEYS, *_LIST_ROOT_KEYS)

@@ -58,6 +58,7 @@ class CreationFacts:
     codebase_version: str
     check_detail: str
     source_output: bool = True
+    subtask_notes: str = ""
 
 
 def build_creation(
@@ -81,6 +82,8 @@ def build_creation(
     fields = observation.fields
     information = plans.payload(canonical, 1)
     information["data_origin"] = parameters.data_origin
+    if observation.subtask_notes:
+        information["subtask_notes"] = observation.subtask_notes
     for field in cast(list[JsonObject], information["fields"]):
         field["value_markdown"] = fields[str(field["name"])]
     link = parameters.link

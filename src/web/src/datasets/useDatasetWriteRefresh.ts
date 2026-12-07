@@ -12,6 +12,7 @@ const DATASET_WRITE_JOB_TYPES = new Set([
   "nav_write_apply",
   "dataset_rescan",
   "dataset_sizing",
+  "dataset_enrich_metadata",
   "download_ingest_apply",
   "tool_ingest",
   "storage_sync_apply",

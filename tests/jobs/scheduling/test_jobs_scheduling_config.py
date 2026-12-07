@@ -149,6 +149,7 @@ def test_production_types() -> None:
         for item in definitions
     ] == [
         ("dataset_arch_check", "检测数据集模型架构准入", "restart", 1, False),
+        ("dataset_enrich_metadata", "自动补全数据集信息", "interrupt", 1, False),
         ("dataset_rescan", "重新扫描数据集", "restart", 1, False),
         ("dataset_sizing", "统计数据集大小", "restart", 1, False),
         ("example_count", "示例：数数", "interrupt", 1, False),
@@ -180,6 +181,7 @@ def test_production_types() -> None:
     ]
     assert all(callable(item.execute) for item in definitions)
     assert {item.type_name for item in definitions if item.writes_navigation} == {
+        "dataset_enrich_metadata",
         "nav_write_apply",
         "nav_size_sync",
         "tool_ingest",

@@ -156,6 +156,24 @@ export function sizeDataset(
 }
 
 /**
+ * 提交当前数据集的元信息自动提取与无损补全作业。
+ * 副作用：POST /api/jobs（type_name="dataset_enrich_metadata"），由 worker 只读提取存储根元数据并补齐空白项。
+ */
+export function enrichDatasetMetadata(
+  input: AccountCall<string>,
+): Promise<components["schemas"]["JobResponse"]> {
+  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/jobs", {
+      body: {
+        type_name: "dataset_enrich_metadata",
+        parameters: { dataset_id: input.payload, overwrite: false },
+      },
+      signal,
+    }),
+  );
+}
+
+/**
  * 读取当前账号上次选的数据集布局。
  * @param input - 账号客户端与取消信号，payload 为 undefined；账号由会话决定，不能指定。
  * @returns A、B 或 C；没有保存过时服务端给 A。

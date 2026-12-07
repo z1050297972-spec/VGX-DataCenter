@@ -39,10 +39,11 @@ def test_removed_backfill_cannot_be_submitted(tmp_path: Path) -> None:
 
 
 def test_production_submission_roles_and_member_write_rejection(tmp_path: Path) -> None:
-    """验证29个生产类型的角色及集合精确匹配，成员不能经通用接口提交写入作业或留下记录。"""
+    """验证30个生产类型的角色及集合精确匹配，成员不能经通用接口提交管理员写入作业或留下记录。"""
     # 期望来自工单D2及已交付的归类表，不能从类型属性推导，否则降权变异会一起改变期望。
     expected_roles = {
         "dataset_arch_check": Role.MEMBER,
+        "dataset_enrich_metadata": Role.MEMBER,
         "dataset_rescan": Role.MEMBER,
         "dataset_sizing": Role.MEMBER,
         "example_count": Role.MEMBER,

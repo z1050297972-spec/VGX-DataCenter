@@ -270,6 +270,7 @@ def production_registry(
         build_classification_rename_definition,
     )
     from rdp.jobs.navwrite.create_jobs import build_creation_definitions
+    from rdp.jobs.navwrite.enrich_metadata import build_enrich_metadata_definition
     from rdp.jobs.navwrite.field_jobs import build_field_edit_definition
     from rdp.jobs.navwrite.jobs import build_navwrite_definitions
     from rdp.jobs.navwrite.lineage_jobs import build_lineage_definition
@@ -345,6 +346,7 @@ def production_registry(
         registry.register(definition)
     registry.register(build_repoint_definition(nav_write_dependencies))
     registry.register(build_field_edit_definition(nav_write_dependencies))
+    registry.register(build_enrich_metadata_definition(nav_write_dependencies))
     registry.register(build_classification_remove_definition(nav_write_dependencies))
     registry.register(build_classification_rename_definition(nav_write_dependencies))
     registry.register(build_lineage_definition(nav_write_dependencies))

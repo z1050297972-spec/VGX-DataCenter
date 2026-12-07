@@ -25,6 +25,8 @@ from typing import cast
 
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import ConflictError
+from rdp.jobs._dataset_profile import DatasetProfile, ProfileOptions, extract_dataset_profile
+from rdp.jobs._download_receipt import build_download_lineage
 from rdp.jobs.datasets import fingerprint as dataset_fingerprint
 from rdp.jobs.datasets.catalog import (
     FORMAT_DIRECTORIES,
@@ -37,7 +39,11 @@ from rdp.jobs.datasets.types import EntryLocation, EntrySnapshot, JsonObject, Js
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite import _create_plan as create_plan
 from rdp.jobs.navwrite.allocation import scan_max_dataset_number
-from rdp.jobs.navwrite.create_models import DatasetInformation, validate_entry_name
+from rdp.jobs.navwrite.create_models import (
+    DatasetInformation,
+    DatasetInformationField,
+    validate_entry_name,
+)
 from rdp.jobs.navwrite.errors import nav_conflict_error, nav_input_error
 from rdp.jobs.navwrite.jsonio import dump_navigation_json, regenerate_derived_fields
 from rdp.jobs.navwrite.models import (
@@ -59,7 +65,7 @@ from rdp.jobs.navwrite.models import (
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies, run_write_plan
 from rdp.jobs.navwrite.policy import DATASET_ID_PREFIX, DATASET_NUMBER_MIN_DIGITS, REMOVED_DIRNAME
 from rdp.jobs.navwrite.preview_state import capture_preview_state
-from rdp.jobs.navwrite.provenance import dump_provenance, new_provenance
+from rdp.jobs.navwrite.provenance import dump_provenance, new_provenance, with_lineage_record
 from rdp.jobs.navwrite.replica import filter_subtasks, generate_format_entry
 from rdp.jobs.navwrite.repoint import Replacements
 from rdp.jobs.outcome import JobOutcome
@@ -133,9 +139,13 @@ def execute_storage_sync_apply(
 ) -> ApplyResult:
     """校验扫描报告与勾选项，在跨进程写锁内增量构建计划并落盘，随后提交迁移状态收口。"""
     now = context.clock.now()
+    now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     report = _load_and_validate_report(dependencies, params, now=now)
     index = _ReportIndex.from_report(report)
     _validate_selections_against_report(params, index)
+    profiles_by_target = _precompute_creation_profiles(
+        context, dependencies, report, index, params, now_iso=now_iso
+    )
 
     initial_preview = _empty_sync_preview(dependencies.rescan.nav_root, report, params)
     result = run_write_plan(
@@ -148,6 +158,8 @@ def execute_storage_sync_apply(
             report,
             index,
             params,
+            profiles_by_target,
+            now_iso,
         ),
     )
 
@@ -286,6 +298,8 @@ class _BatchPlanBuilder:
     all_locations: dict[str, EntryLocation]
     entries_by_dataset_id: dict[str, tuple[EntryLocation, ...]]
     next_number: int
+    profiles_by_target: dict[str, DatasetProfile] = field(default_factory=dict)
+    now_iso: str = "2026-01-01T00:00:00Z"
     steps: list[Step] = field(default_factory=list)
     created_dirs: set[str] = field(default_factory=set)
     vacated_nav_paths: set[str] = field(default_factory=set)
@@ -512,16 +526,17 @@ class _BatchPlanBuilder:
         self, candidate: NewDatasetCandidate, selection: ApplyItemSelection
     ) -> None:
         """为新发现数据集（支持同构容器整合或拆分）生成完整按任务/按格式入口步骤。"""
-        origin = (
-            selection.data_origin
-            or self.params.batch_data_origin
-            or candidate.default_data_origin
-            or DEFAULT_NEW_DATA_ORIGIN
-        )
         mode = selection.container_mode or candidate.default_container_mode
         if candidate.is_container and mode == "split" and candidate.sub_entries:
             for sub in candidate.sub_entries:
                 ds_name = self._unique_new_task_name(sub.name, candidate.storage_root_name)
+                sub_profile = self.profiles_by_target.get(normalize_storage_path(sub.abs_path))
+                origin = _resolve_creation_origin(
+                    selection,
+                    self.params.batch_data_origin,
+                    candidate.default_data_origin,
+                    sub_profile,
+                )
                 self._emit_create_dataset(
                     ds_name=ds_name,
                     data_origin=origin,
@@ -533,6 +548,10 @@ class _BatchPlanBuilder:
             return
 
         ds_name = fit_dataset_name_utf8(selection.dataset_name or candidate.suggested_name)
+        profile = self.profiles_by_target.get(normalize_storage_path(candidate.abs_path))
+        origin = _resolve_creation_origin(
+            selection, self.params.batch_data_origin, candidate.default_data_origin, profile
+        )
         sources = (
             tuple((sub.abs_path, sub.detected_format) for sub in candidate.sub_entries)
             if candidate.sub_entries
@@ -581,7 +600,10 @@ class _BatchPlanBuilder:
         link_rel = str(location.path / link_name)
         self.steps.append(SetLinkStep(path=link_rel, before_target=None, after_target=link_target))
 
-        supplied_info = _build_new_dataset_info(selection, detected_format)
+        profile = self.profiles_by_target.get(normalize_storage_path(link_target))
+        supplied_info = _build_new_dataset_info(
+            selection, detected_format, profile=profile, ds_name=ds_name
+        )
         canonical = create_plan.new_snapshot(location, dataset_id, supplied_info)
         manifest = create_plan.payload(canonical, 0)
         manifest["dataset_roots"] = [link_target]
@@ -598,6 +620,8 @@ class _BatchPlanBuilder:
 
         information = create_plan.payload(canonical, 1)
         information["data_origin"] = data_origin
+        if profile is not None and profile.subtask_notes:
+            information["subtask_notes"] = profile.subtask_notes
         info_bytes = dump_navigation_json(information)
 
         subtasks = create_plan.payload(canonical, 2)
@@ -611,7 +635,25 @@ class _BatchPlanBuilder:
         ):
             self.write_file(str(location.path / name), None, content)
 
-        prov_bytes = dump_navigation_json(dump_provenance(new_provenance(dataset_id, ds_name)))
+        base_prov = new_provenance(dataset_id, ds_name)
+        if profile is not None and profile.receipt is not None:
+            dl_record = build_download_lineage(
+                profile.receipt,
+                codebase_version=profile.codebase_version,
+                now_iso=self.now_iso,
+                job_id=None,
+            ).model_copy(
+                update={
+                    "outputs": (
+                        {
+                            "dataset_id": dataset_id,
+                            "codebase_version": profile.codebase_version,
+                        },
+                    )
+                }
+            )
+            base_prov = with_lineage_record(base_prov, dl_record)
+        prov_bytes = dump_navigation_json(dump_provenance(base_prov))
         self.write_file(str(location.path / PROVENANCE_DOCUMENT), None, prov_bytes)
 
         # 若识别到的格式已登记且满足 dataset_entries 表约束，则同步生成对应按格式入口。
@@ -981,7 +1023,10 @@ class _BatchPlanBuilder:
         self, candidate: RenameCandidate, selection: ApplyItemSelection
     ) -> None:
         """在旧目录已先行腾空后，执行同根改名拆分模式的新数据集创建半程。"""
-        origin = selection.data_origin or self.params.batch_data_origin or DEFAULT_NEW_DATA_ORIGIN
+        profile = self.profiles_by_target.get(normalize_storage_path(candidate.new_abs_path))
+        origin = _resolve_creation_origin(
+            selection, self.params.batch_data_origin, DEFAULT_NEW_DATA_ORIGIN, profile
+        )
         ds_name = selection.dataset_name or self._unique_new_task_name(
             candidate.new_dir_name, candidate.storage_root_name
         )
@@ -1354,6 +1399,8 @@ def _prepare_locked_preview(
     report: StorageSyncPreviewReport,
     index: _ReportIndex,
     params: StorageSyncApplyParams,
+    profiles_by_target: dict[str, DatasetProfile],
+    now_iso: str,
     preview: NavPreview,
 ) -> NavPreview:
     """在跨进程导航写锁内按最新磁盘态增量装配 NavWritePlan，复用单次发现与观察消除重复全树扫描。"""
@@ -1421,6 +1468,8 @@ def _prepare_locked_preview(
         all_locations=all_locations,
         entries_by_dataset_id=entries_by_id,
         next_number=next_num,
+        profiles_by_target=profiles_by_target,
+        now_iso=now_iso,
     )
 
     _execute_ordered_selections(builder, resolved_items)
@@ -1696,20 +1745,151 @@ def _resolve_applied_migrations(
                 continue
 
 
+def _resolve_creation_origin(
+    selection: ApplyItemSelection,
+    batch_data_origin: str | None,
+    candidate_default_origin: str,
+    profile: DatasetProfile | None,
+) -> str:
+    """解析新数据集来源：单条覆盖 > 显式非默认批量来源 > 候选扫描来源/回执 > 未知。"""
+    if selection.data_origin is not None:
+        return selection.data_origin
+    if batch_data_origin is not None and batch_data_origin != DEFAULT_NEW_DATA_ORIGIN:
+        return batch_data_origin
+    if candidate_default_origin and candidate_default_origin != DEFAULT_NEW_DATA_ORIGIN:
+        return candidate_default_origin
+    if profile is not None and profile.receipt is not None:
+        return "开源下载"
+    return batch_data_origin or candidate_default_origin or DEFAULT_NEW_DATA_ORIGIN
+
+
+def _precompute_creation_profiles(
+    context: ExecutionContext,
+    dependencies: NavWriteDependencies,
+    report: StorageSyncPreviewReport,
+    index: _ReportIndex,
+    params: StorageSyncApplyParams,
+    *,
+    now_iso: str,
+) -> dict[str, DatasetProfile]:
+    """在进入导航写锁之前，为本次勾选新建的数据集有界提取磁盘元信息画像。"""
+    del dependencies
+    stop_roots = tuple(Path(r.path) for r in report.scanned_roots if r.path)
+    targets: list[
+        tuple[str, str, tuple[tuple[str, str | None, str | None], ...], DetectedFormatInfo]
+    ] = []
+    for selection in params.items:
+        candidate = _lookup_candidate(index, selection)
+        if isinstance(candidate, NewDatasetCandidate):
+            mode = selection.container_mode or candidate.default_container_mode
+            if candidate.is_container and mode == "split" and candidate.sub_entries:
+                for sub in candidate.sub_entries:
+                    targets.append(
+                        (
+                            sub.abs_path,
+                            sub.name,
+                            (
+                                (
+                                    sub.abs_path,
+                                    sub.detected_format.format_kind,
+                                    sub.detected_format.normalized_version,
+                                ),
+                            ),
+                            sub.detected_format,
+                        )
+                    )
+            else:
+                ds_name = fit_dataset_name_utf8(selection.dataset_name or candidate.suggested_name)
+                srcs = (
+                    tuple(
+                        (
+                            s.abs_path,
+                            s.detected_format.format_kind,
+                            s.detected_format.normalized_version,
+                        )
+                        for s in candidate.sub_entries
+                    )
+                    if candidate.sub_entries
+                    else (
+                        (
+                            candidate.abs_path,
+                            candidate.detected_format.format_kind,
+                            candidate.detected_format.normalized_version,
+                        ),
+                    )
+                )
+                targets.append((candidate.abs_path, ds_name, srcs, candidate.detected_format))
+        elif isinstance(candidate, RenameCandidate):
+            mode = selection.rename_mode or candidate.default_rename_mode
+            if mode == "split_new_and_remove":
+                ds_name = selection.dataset_name or candidate.new_dir_name
+                srcs = (
+                    tuple(
+                        (
+                            s.abs_path,
+                            s.detected_format.format_kind,
+                            s.detected_format.normalized_version,
+                        )
+                        for s in candidate.sub_entries
+                    )
+                    if candidate.sub_entries
+                    else (
+                        (
+                            candidate.new_abs_path,
+                            candidate.detected_format.format_kind,
+                            candidate.detected_format.normalized_version,
+                        ),
+                    )
+                )
+                targets.append((candidate.new_abs_path, ds_name, srcs, candidate.detected_format))
+
+    profiles: dict[str, DatasetProfile] = {}
+    for abs_path, ds_name, srcs, fmt in targets:
+        context.reporter.check_cancelled()
+        norm = normalize_storage_path(abs_path)
+        if not norm or norm in profiles:
+            continue
+        profiles[norm] = extract_dataset_profile(
+            (Path(abs_path),),
+            dataset_name=ds_name,
+            now_iso=now_iso,
+            options=ProfileOptions(
+                display_paths=(abs_path,),
+                source_paths=srcs,
+                detected_format_kind=fmt.format_kind,
+                detected_version=fmt.codebase_version or fmt.normalized_version,
+                allow_heuristic_origin=False,
+                stop_roots=stop_roots,
+                checkpoint=context.reporter.check_cancelled,
+            ),
+        )
+    return profiles
+
+
 def _build_new_dataset_info(
     selection: ApplyItemSelection,
     detected_format: DetectedFormatInfo | None = None,
+    *,
+    profile: DatasetProfile | None = None,
+    ds_name: str = "",
 ) -> DatasetInformation | None:
-    """将管理员对新数据集的可选标签覆盖及扫描识别到的客观机型/FPS 封装为 DatasetInformation。"""
+    """将管理员对新数据集的可选标签覆盖及扫描识别到的完整元数据封装为 DatasetInformation。"""
+    from rdp.jobs.navwrite.create_models import INFORMATION_FIELD_NAMES
+
     inferred_robot = (
-        detected_format.robot_type.strip()
-        if detected_format is not None and detected_format.robot_type
-        else ""
+        profile.robot_model
+        if profile is not None and profile.robot_model
+        else (
+            detected_format.robot_type.strip()
+            if detected_format is not None and detected_format.robot_type
+            else ""
+        )
     )
     robot_model = selection.robot_model if selection.robot_model is not None else inferred_robot
-    inferred_fps: int | None = None
+    inferred_fps: int | None = profile.fps if profile is not None else None
     if (
-        detected_format is not None
+        inferred_fps is None
+        and detected_format is not None
         and detected_format.fps is not None
         and math.isfinite(detected_format.fps)
         and 0 < detected_format.fps < 2**63 - 1
@@ -1717,17 +1897,30 @@ def _build_new_dataset_info(
         rounded = int(detected_format.fps + 0.5)
         if rounded > 0:
             inferred_fps = rounded
-    if (
-        selection.tasks is None
-        and not robot_model
-        and selection.scene is None
-        and inferred_fps is None
-    ):
+
+    scenes = selection.scene if selection.scene is not None else (profile.scene if profile else ())
+    tasks = selection.tasks if selection.tasks is not None else (profile.tasks if profile else ())
+
+    md_fields: list[DatasetInformationField] = []
+    if profile is not None:
+        for num, fname in enumerate(INFORMATION_FIELD_NAMES, start=1):
+            if num == 4:
+                continue
+            val = profile.fields.get(fname, "")
+            if num == 1 and ds_name and f"`{ds_name}`" not in val:
+                val = f"`{ds_name}`；{val}" if val else f"`{ds_name}`"
+            if num == 5 and selection.robot_model:
+                val = f"`{selection.robot_model}`"
+            if val:
+                md_fields.append(DatasetInformationField(number=num, value_markdown=val))
+
+    if not tasks and not robot_model and not scenes and inferred_fps is None and not md_fields:
         return None
     return DatasetInformation(
+        fields=tuple(md_fields),
         robot_model=robot_model,
-        scene=selection.scene or (),
-        tasks=selection.tasks or (),
+        scene=scenes,
+        tasks=tasks,
         fps=inferred_fps,
     )
 

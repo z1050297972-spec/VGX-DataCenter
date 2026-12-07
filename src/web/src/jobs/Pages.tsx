@@ -51,6 +51,7 @@ const DATASET_APPLY_TYPES = new Set([
   "tool_ingest",
   "nav_write_apply",
   "storage_sync_apply",
+  "dataset_enrich_metadata",
 ]);
 const SYSTEM_SUBJOB_TYPES = new Set([
   "dataset_sizing",

@@ -36,6 +36,7 @@ from rdp.infra.diagnostics import ExternalError
 from rdp.infra.fs_readonly import scan_directory
 from rdp.infra.storage import STORAGE_CHECKPOINT_INTERVAL_S, StorageAccessChecker, StorageRootStatus
 from rdp.infra.timeutil import ensure_utc
+from rdp.jobs._dataset_profile import find_associated_receipt
 from rdp.jobs._download_receipt import read_download_receipt
 from rdp.jobs._lerobot_inspect import LeRobotShallowInfo, inspect_lerobot_shallow
 from rdp.jobs.datasets.catalog import NON_DATASET_DIRECTORIES
@@ -2092,7 +2093,7 @@ def _build_folded_large_candidate(
     child_count: int,
 ) -> NewDatasetCandidate:
     """将经抽样确认的超大规模同构容器折叠为单条整库候选（is_container=False，避免海量拆分与 sources 膨胀）。"""
-    receipt = read_download_receipt(Path(abs_path))
+    receipt = find_associated_receipt((Path(abs_path),), stop_roots=(root.path,))
     origin = "开源下载" if receipt is not None else "未知"
     reason = (
         f"在存储根「{root.name}」发现超大规模多级 {detected_format.format_kind} 开源下载目录"
@@ -2836,7 +2837,7 @@ def _build_standalone_leaf_candidate(
     root: DynamicStorageRoot, leaf: _DiscoveredLeaf
 ) -> NewDatasetCandidate:
     """将单个未归并的叶级目录构造为独立的新数据集候选。"""
-    receipt = read_download_receipt(Path(leaf.abs_path))
+    receipt = find_associated_receipt((Path(leaf.abs_path),), stop_roots=(root.path,))
     origin = "开源下载" if receipt is not None else "未知"
     reason = (
         f"在存储根「{root.name}」发现开源下载数据集"
@@ -2870,7 +2871,10 @@ def _build_container_candidate(
     """将多个同构叶目录打包为默认整合的多子集容器候选，保留完整可拆分 sub_entries。"""
     agg_format = _aggregate_format_info([leaf.detected_format for leaf in leaves])
     sub_entries = tuple(_leaf_to_split_option(leaf) for leaf in leaves)
-    receipt = read_download_receipt(Path(abs_path))
+    receipt = find_associated_receipt(
+        (Path(abs_path), *(Path(leaf.abs_path) for leaf in leaves[:8])),
+        stop_roots=(root.path,),
+    )
     origin = "开源下载" if receipt is not None else "未知"
     reason = (
         f"在存储根「{root.name}」发现包含 {len(leaves)} 个同构"
@@ -2905,6 +2909,14 @@ def _aggregate_format_info(formats: Sequence[DetectedFormatInfo]) -> DetectedFor
     fps_values = {item.fps for item in formats if item.fps is not None}
     episodes = [item.total_episodes for item in formats if item.total_episodes is not None]
     frames = [item.total_frames for item in formats if item.total_frames is not None]
+    sorted_robots = sorted(robots)
+    robot_summary = (
+        sorted_robots[0]
+        if len(sorted_robots) == 1
+        else (" / ".join(sorted_robots) if 1 < len(sorted_robots) <= 4 else None)
+    )
+    sorted_fps = sorted(fps_values)
+    rep_fps = sorted_fps[len(sorted_fps) // 2] if sorted_fps else None
     norm_ver = next(iter(norm_versions)) if len(norm_versions) == 1 else None
     nav_keys = {item.nav_format_key for item in formats if item.nav_format_key}
     nav_key = next(iter(nav_keys)) if len(nav_keys) == 1 else None
@@ -2912,8 +2924,8 @@ def _aggregate_format_info(formats: Sequence[DetectedFormatInfo]) -> DetectedFor
         format_kind=first.format_kind,
         codebase_version=next(iter(codebase_versions)) if len(codebase_versions) == 1 else None,
         normalized_version=norm_ver,
-        robot_type=next(iter(robots)) if len(robots) == 1 else None,
-        fps=next(iter(fps_values)) if len(fps_values) == 1 else None,
+        robot_type=robot_summary,
+        fps=rep_fps,
         total_episodes=sum(episodes) if episodes else None,
         total_frames=sum(frames) if frames else None,
         is_complete=all(item.is_complete for item in formats),

@@ -2,7 +2,12 @@
 import { lazy, Suspense, useState, type ReactElement } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Alert, Button, Col, Flex, Row, Typography } from "antd";
-import { rescanDataset, sizeDataset, type DatasetDetail } from "../api/datasets";
+import {
+  enrichDatasetMetadata,
+  rescanDataset,
+  sizeDataset,
+  type DatasetDetail,
+} from "../api/datasets";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { useJobAction } from "../jobs/_actions";
 import { DiagnosticCard, DiagnosticEntries } from "../DiagnosticCard";
@@ -188,6 +193,10 @@ function DetailContent({
     (datasetId: string, signal) => sizeDataset({ client, payload: datasetId, signal }),
     { cardTitle: "统计大小" },
   );
+  const enrich = useJobAction(
+    (datasetId: string, signal) => enrichDatasetMetadata({ client, payload: datasetId, signal }),
+    { cardTitle: "自动补全信息" },
+  );
   const otherEntries = detail.entries.filter(
     (entry) => entry.entry_path !== detail.entry.entry_path,
   );
@@ -294,11 +303,21 @@ function DetailContent({
               >
                 统计大小
               </Button>
+              <Button
+                disabled={!detail.entry.dataset_id || enrich.isPending}
+                loading={enrich.isPending}
+                onClick={() => {
+                  if (detail.entry.dataset_id) enrich.mutate(detail.entry.dataset_id);
+                }}
+              >
+                自动补全信息
+              </Button>
             </>
           }
         />
         {sizing.error && <DiagnosticCard failure={toFailureView(sizing.error)} />}
         {rescan.error && <DiagnosticCard failure={toFailureView(rescan.error)} />}
+        {enrich.error && <DiagnosticCard failure={toFailureView(enrich.error)} />}
       </div>
       <div className="browser-detail-section">
         <DatasetLinks links={detail.links} />

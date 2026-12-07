@@ -15,6 +15,7 @@ from rdp.infra.actors import ActorRef
 from rdp.infra.config import StorageRootConfig
 from rdp.infra.diagnostics import ConflictError, InputError
 from rdp.infra.fs_readonly import read_bytes_limited
+from rdp.jobs._dataset_profile import ProfileOptions, extract_dataset_profile
 from rdp.jobs._download_receipt import (
     DownloadReceipt,
     build_download_lineage,
@@ -30,6 +31,7 @@ from rdp.jobs.navwrite import _ingest_creation as shared
 from rdp.jobs.navwrite._create_read import Target
 from rdp.jobs.navwrite.create_models import (
     INFORMATION_FIELD_NAMES,
+    DatasetInformation,
     DatasetPreviewParameters,
     FirstLink,
     FormatEntrySelection,
@@ -99,6 +101,7 @@ class _NavBuildInput:
     """
 
     state: ToolRunState
+    source_path: Path
     final_path: Path
     dataset_name: str
     metadata: JsonObject
@@ -146,6 +149,7 @@ def ingest_single_staged_item(
         context,
         _NavBuildInput(
             state=state,
+            source_path=source_path,
             final_path=final_path,
             dataset_name=safe_name,
             metadata=metadata,
@@ -282,13 +286,28 @@ def _build_nav_creation(
     codebase_version, format_version = _resolve_versions(
         metadata, format_def.has_versions, fallback_version
     )
+    profile = extract_dataset_profile(
+        (spec.source_path,),
+        dataset_name=dataset_name,
+        now_iso=now_iso,
+        options=ProfileOptions(
+            display_paths=(str(final_path),),
+            detected_format_kind=format_key,
+            detected_version=codebase_version,
+            receipt_override=receipt,
+            checkpoint=context.reporter.check_cancelled,
+        ),
+    )
     fields: dict[str, str] = (
         metadata_fields(metadata, receipt.total_bytes if receipt is not None else 0)
         if metadata
         else dict.fromkeys(INFORMATION_FIELD_NAMES, "")
     )
-    fields["数据集标识"] = dataset_name
-    fields["地址"] = str(final_path)
+    for fname, fval in profile.fields.items():
+        if fname != "数据大小" and fval:
+            fields[fname] = fval
+    fields["数据集标识"] = profile.fields.get("数据集标识") or dataset_name
+    fields["地址"] = profile.fields.get("地址") or str(final_path)
     tool_trace: dict[str, str | None] = {
         "name": state.tool.tool_id,
         "version": state.tool.version,
@@ -355,10 +374,21 @@ def _build_nav_creation(
         )
         link_name = "转换产物"
         format_entries = (FormatEntrySelection(format=format_key, version=format_version),)
+    structured_info = (
+        DatasetInformation(
+            robot_model=profile.robot_model,
+            scene=profile.scene,
+            tasks=profile.tasks,
+            fps=profile.fps,
+        )
+        if (profile.robot_model or profile.scene or profile.tasks or profile.fps is not None)
+        else None
+    )
     creation = DatasetPreviewParameters(
         dataset_name=dataset_name,
         data_origin=data_origin,
         link=FirstLink(name=link_name, target_path=str(final_path)),
+        information=structured_info,
         format_entries=format_entries,
     )
     return shared.build_creation(
@@ -377,6 +407,7 @@ def _build_nav_creation(
             codebase_version=codebase_version,
             check_detail="信任工具退出码 0、输出非空且目标不冲突（ADR 0013）",
             source_output=True,
+            subtask_notes=profile.subtask_notes,
         ),
         context.reporter.check_cancelled,
     )
