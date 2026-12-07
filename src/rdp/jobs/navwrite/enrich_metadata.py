@@ -147,7 +147,7 @@ def _execute(dependencies: NavWriteDependencies | None, context: ExecutionContex
             options=ProfileOptions(
                 display_paths=tuple(str(p) for p in link_paths),
                 source_paths=src_tuples,
-                existing_info=info_payload,
+                existing_info=None if params.overwrite else info_payload,
                 existing_subtasks=sub_payload,
                 allow_heuristic_origin=True,
                 stop_roots=stop_roots,

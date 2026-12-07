@@ -233,6 +233,13 @@ def test_storage_sync_apply_preserves_receipt_origin_under_default_batch_unknown
         apply_rec = env.run_queued_job(int(apply_resp.json()["job_id"]))
         assert apply_rec.summary is not None and apply_rec.summary.outcome is JobOutcome.SUCCEEDED
 
+        robodojo_info = json.loads(
+            (env.nav_root / "按任务" / "robodojo_v3" / "数据集信息.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert "unified_robot" in {p.strip() for p in str(robodojo_info["robot_model"]).split("/")}
+
         for ds_name in ("robodojo_v3", "dexora_real_world"):
             info = json.loads(
                 (env.nav_root / "按任务" / ds_name / "数据集信息.json").read_text(encoding="utf-8")

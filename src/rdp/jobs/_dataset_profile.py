@@ -698,19 +698,18 @@ def _infer_robot_model(
         if isinstance(existing_robot, str) and existing_robot.strip():
             return existing_robot.strip()
 
+    raw_robots = _dedup_strings([s.robot_type for s in obs.subsets if s.robot_type])
     meaningful_robots = _dedup_strings(
         [
-            s.robot_type
-            for s in obs.subsets
-            if s.robot_type
-            and s.robot_type.lower()
-            not in {"unknown", "none", "null", "unified_robot", "generic_robot"}
+            r
+            for r in raw_robots
+            if r.lower() not in {"unknown", "none", "null", "unified_robot", "generic_robot"}
         ]
         + obs.manifest_robots
     )
     if len(meaningful_robots) == 1:
         if meaningful_robots[0] == "egosuite_human":
-            return "人体穿戴第一视角相机 (egosuite_human)"
+            return "人体穿戴第一视角相机 / egosuite_human"
         return meaningful_robots[0]
     if 1 < len(meaningful_robots) <= 4:
         return " / ".join(meaningful_robots)
@@ -743,7 +742,7 @@ def _infer_robot_model(
     )
     for token, label in known_name_patterns:
         if token in lower_name:
-            return label
+            return _append_raw_robot_aliases(label, raw_robots)
 
     # 若子目录名称直接体现多构型（如 agilex_3rgb / franka_3rgb），从子目录名归纳。
     embodiment_hints: list[str] = []
@@ -756,15 +755,23 @@ def _infer_robot_model(
         if "ur5" in dl and "UR5" not in embodiment_hints:
             embodiment_hints.append("UR5")
     if embodiment_hints:
-        return " / ".join(embodiment_hints)
+        return _append_raw_robot_aliases(" / ".join(embodiment_hints), raw_robots)
 
-    raw_robots = _dedup_strings([s.robot_type for s in obs.subsets if s.robot_type])
     if raw_robots:
         first_raw = raw_robots[0]
         if first_raw == "unified_robot" and obs.subsets and obs.subsets[0].state is not None:
-            return f"双臂桌面机械臂 (unified_robot, {obs.subsets[0].state.dim}-DOF)"
-        return first_raw
+            return f"双臂桌面机械臂 ({obs.subsets[0].state.dim}-DOF) / unified_robot"
+        return " / ".join(raw_robots[:3])
     return ""
+
+
+def _append_raw_robot_aliases(label: str, raw_robots: Sequence[str]) -> str:
+    """用 `/` 附带磁盘原始 `robot_type` 别名，确保一致性面板 `INFO_ROBOT_MODEL_DIFFERS` 零误报。"""
+    existing = {part.strip().casefold() for part in label.split("/") if part.strip()}
+    extras = [r for r in raw_robots[:2] if r.strip() and r.strip().casefold() not in existing]
+    if not extras:
+        return label
+    return " / ".join([label, *extras])
 
 
 def _infer_fps(
