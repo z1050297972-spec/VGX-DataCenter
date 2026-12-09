@@ -1,0 +1,11 @@
+# 极简可选 recipe 示例：仅当个别特殊数据集需要额外裁剪相机/字段或覆盖指令时使用
+# 用法：lerobot_lingbot_adapters normalize <input> --output <out> --recipe configs/recipe_example.toml
+
+keep_cameras = []                  # 留空保留磁盘上全部非 depth/mask RGB 相机；填写则仅保留所列相机
+drop_cameras = []                  # 额外剔除的相机名（depth/mask 已自动剔除）
+drop_columns = []                  # 额外剔除的 Parquet 列名（struct/string/binary 已自动剔除）
+default_task = ""                  # 原任务为空白或 "valid" 时的兜底指令（留空自动按目录名推导）
+override_task = ""                 # 非空时强制将全集任务统一覆盖为该指令
+robot_type = ""                    # 非空时覆盖 meta/info.json 中的 robot_type
+drop_orphans = false               # true 时允许丢弃缺失视频/parquet 的孤儿集
+max_orphan_ratio = 0.05            # 孤儿集占比硬上限（默认 5%），超限直接中止

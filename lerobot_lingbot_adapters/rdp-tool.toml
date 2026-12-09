@@ -1,24 +1,83 @@
 schema_version = 1
 id = "lerobot_lingbot_adapters"
-name = "[原位清洗] 开源 LeRobot 适配器（含通用标量拍平）"
-version = "0.1.0"
-description = "面向 HABIT (v2.0→v3.0)、MolmoAct2-BimanualYAM、MINT-SJTU RW-RL 及通用 shape:[1] 标量列的零冗余原位清洗适配工具集"
+name = "[格式适配] 通用 LeRobot v2/v3 → LingBot v3.0 适配器"
+version = "0.2.0"
+description = "面向任意 LeRobot v2.0/v2.1/v3.0 的通用 LingBot v3.0 标准化适配器（默认新目录输出、安全原位模式、仅修元数据与只读预检），并保留 habit / molmoact2 / rw-rl / fix-scalar 专项模式"
 tool_dir = "."
 executable = "bin/lerobot_lingbot_adapters"
 requires_gpu = false
 allow_network = false
 timeout_s = 172800
 formats = ["lerobot"]
-robot_models = ["Franka FR3 Dual", "Bimanual YAM", "R1 Lite", "Bi-SO101"]
+robot_models = []
 output_format = "lerobot"
 output_version = "3.0"
+default_ingest_mode = "new_dataset"
+
+[[modes]]
+id = "normalize"
+label = "通用标准化到新目录（normalize）"
+description = "非破坏将 LeRobot v2/v3 转为 LingBot v3.0 并输出到新目录（自动保留 .download_receipt.json，NVENC/CPU 混合转码与长分片切分）"
+requires_gpu = true
+default_ingest_mode = "new_dataset"
+modifies_input = false
+
+[modes.preflight]
+args = ["inspect", "{input_path}"]
+timeout_s = 1800
+
+[modes.run]
+args = ["normalize", "{input_path}", "--output", "{output_dir}", "--work-tmp", "{scratch_dir}"]
+
+[[modes]]
+id = "normalize_inplace"
+label = "通用原位标准化（normalize --in-place）"
+description = "零副本原位升级 LeRobot v2/v3 至 LingBot v3.0；删源前强制跑完只读 preflight，孤儿缺漏超限或未允许时自动中止保现场"
+requires_gpu = true
 default_ingest_mode = "none"
+modifies_input = true
+
+[modes.preflight]
+args = ["inspect", "{input_path}", "--strict"]
+timeout_s = 1800
+
+[modes.run]
+args = ["normalize", "{input_path}", "--in-place", "--work-tmp", "{scratch_dir}"]
+
+[[modes]]
+id = "normalize_meta"
+label = "仅原位修复元数据与 Parquet（--meta-only）"
+description = "无 GPU、零视频改动：仅原位修复 v3.0 空白/valid 指令、tasks.parquet 索引、shape:[1] 标量拍平与 struct 列清理"
+requires_gpu = false
+default_ingest_mode = "none"
+modifies_input = true
+
+[modes.preflight]
+args = ["inspect", "{input_path}", "--strict"]
+timeout_s = 1800
+
+[modes.run]
+args = ["normalize", "{input_path}", "--in-place", "--meta-only"]
+
+[[modes]]
+id = "inspect"
+label = "只读预检数据集（inspect）"
+description = "无 GPU、不写磁盘：探测 LeRobot 版本、相机、FPS、parquet/mp4 配对完整度、空白指令、shape:[1]/struct 列与 B 帧概况并推荐模式"
+requires_gpu = false
+default_ingest_mode = "none"
+modifies_input = false
+
+[modes.run]
+args = ["inspect", "{input_path}"]
+timeout_s = 1800
 
 [[modes]]
 id = "habit"
 label = "HABIT v2.0 → v3.0 原位流式转换（habit）"
 description = "纯 CPU libx264 零 B 帧转换 HABIT 预过滤数据集，逐分片清理旧文件控制额外占用 < 2 GiB"
+requires_gpu = false
 default_ingest_mode = "none"
+modifies_input = true
 
 [modes.run]
 args = ["habit", "{input_path}", "--work-tmp", "{scratch_dir}"]
@@ -27,7 +86,9 @@ args = ["habit", "{input_path}", "--work-tmp", "{scratch_dir}"]
 id = "molmoact2"
 label = "MolmoAct2-YAM 零视频拷贝原位适配（molmoact2）"
 description = "融合 tasks_annotated.parquet 精细语言指令、连续重排 Parquet 索引并精确重建元信息与统计"
+requires_gpu = false
 default_ingest_mode = "none"
+modifies_input = true
 
 [modes.run]
 args = ["molmoact2", "{input_path}"]
@@ -36,7 +97,9 @@ args = ["molmoact2", "{input_path}"]
 id = "rw_rl"
 label = "RW-RL 元数据原位修复与验收（rw-rl）"
 description = "修复 tasks.parquet 索引 Bug、移除未下载的第 4 相机元数据并执行全量 Parquet + torchcodec 校验"
+requires_gpu = false
 default_ingest_mode = "none"
+modifies_input = true
 
 [modes.run]
 args = ["rw-rl", "{input_path}"]
@@ -45,10 +108,56 @@ args = ["rw-rl", "{input_path}"]
 id = "fix_scalar"
 label = "通用 shape:[1] 列表列原位拍平（fix-scalar）"
 description = "修复 lerobot==0.4.2 中 shape:[1] 列表列加载报 TypeError 问题，零视频改动"
+requires_gpu = false
 default_ingest_mode = "none"
+modifies_input = true
 
 [modes.run]
 args = ["fix-scalar", "{input_path}"]
+
+# ---------- 常用参数 ----------
+
+[[params]]
+key = "workers"
+label = "并发工作线程/进程数"
+kind = "int"
+default = 6
+flag = "--workers"
+modes = ["normalize", "normalize_inplace", "normalize_meta", "habit", "fix_scalar"]
+
+[[params]]
+key = "gpus"
+label = "NVENC GPU 分配策略"
+kind = "string"
+default = "auto"
+flag = "--gpus"
+modes = ["normalize", "normalize_inplace"]
+help = "auto 自动沿用平台分配的 CUDA_VISIBLE_DEVICES；填 none 强制纯 CPU；独立 CLI 双卡可填 0,1"
+
+[[params]]
+key = "drop_cameras"
+label = "额外剔除相机列表（可选）"
+kind = "tokens"
+flag = "--drop-cameras"
+modes = ["normalize", "normalize_inplace", "normalize_meta", "inspect"]
+help = "空格分隔需剔除的相机特征名（depth/mask 相机已自动剔除）"
+
+[[params]]
+key = "recipe"
+label = "轻量自定义 Recipe TOML 路径（可选）"
+kind = "string"
+flag = "--recipe"
+modes = ["normalize", "normalize_inplace", "normalize_meta", "inspect"]
+help = "仅极少数特殊数据集需要字段/相机裁剪或指令覆盖时填写（参考 configs/recipe_example.toml）"
+
+[[params]]
+key = "drop_orphans"
+label = "允许丢弃缺视频/Parquet 的孤儿集"
+kind = "bool"
+default = false
+flag = "--drop-orphans"
+modes = ["normalize", "normalize_inplace", "normalize_meta"]
+help = "默认关闭（发现孤儿即报错保现场）；开启后仍受孤儿比例上限约束"
 
 [[params]]
 key = "manifest"
@@ -58,13 +167,27 @@ flag = "--manifest"
 modes = ["habit"]
 help = "留空默认读取 /mnt/nas_platform/internw0_delta_datasets/.download_control/expected_files.json"
 
+# ---------- 高级选项 ----------
+
 [[params]]
-key = "workers"
-label = "并发工作线程/进程数"
+key = "max_orphan_ratio"
+label = "允许丢弃孤儿集的最大比例"
+kind = "float"
+default = 0.05
+flag = "--max-orphan-ratio"
+group = "高级"
+modes = ["normalize", "normalize_inplace", "normalize_meta", "inspect"]
+help = "默认 0.05（5%），超过该比例无论是否开启 --drop-orphans 均报错中止"
+
+[[params]]
+key = "shard_episodes"
+label = "v2 → v3 单分片最大集数"
 kind = "int"
-default = 8
-flag = "--workers"
-modes = ["habit", "fix_scalar"]
+default = 40
+flag = "--shard-episodes"
+group = "高级"
+modes = ["normalize", "normalize_inplace"]
+help = "单分片同时受 600s 时长上限约束，避免 float32 时间戳 ULP 精度悬崖"
 
 [[params]]
 key = "ffmpeg_threads"
@@ -73,4 +196,14 @@ kind = "int"
 default = 2
 flag = "--ffmpeg-threads"
 group = "高级"
-modes = ["habit"]
+modes = ["normalize", "normalize_inplace", "habit"]
+
+[[params]]
+key = "force"
+label = "忽略已适配标记强制重跑（--force）"
+kind = "bool"
+default = false
+flag = "--force"
+group = "高级"
+modes = ["normalize", "normalize_inplace", "normalize_meta"]
+help = "忽略目录内 .lingbot_adapted.json 标记重新执行"

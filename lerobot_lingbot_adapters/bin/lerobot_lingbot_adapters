@@ -12,6 +12,9 @@ PYTHON_BIN="${LINGBOT_ADAPTER_PYTHON:-/home/shawn/miniconda3/envs/lingbotvla/bin
 
 unset PYTHONPATH
 case "${1:-}" in
+  inspect|normalize)
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/normalize_lerobot_v3.py" "$@"
+    ;;
   habit)
     shift
     exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/adapt_habit_v20_to_v30_inplace.py" "$@"
@@ -30,9 +33,13 @@ case "${1:-}" in
     ;;
   -h|--help|"")
     cat <<'EOF'
-Usage: lerobot_lingbot_adapters <habit|molmoact2|rw-rl|fix-scalar> [args...]
+Usage: lerobot_lingbot_adapters <inspect|normalize|habit|molmoact2|rw-rl|fix-scalar> [args...]
 
-Subcommands:
+Universal LeRobot v2/v3 -> LingBot v3.0 subcommands:
+  inspect     Read-only preflight: version, cameras, FPS, pairing, blank tasks, shape:[1]/struct, B-frames
+  normalize   Normalize LeRobot v2/v3 -> LingBot v3.0 (--output <dir> default, or --in-place / --meta-only)
+
+Legacy dataset-specific subcommands (backward compatible):
   habit       In-place streaming LeRobot v2.0 -> v3.0 converter for configinc/HABIT (CPU libx264)
   molmoact2   Zero-video-copy in-place adapter for allenai/MolmoAct2-BimanualYAM-Dataset
   rw-rl       In-place metadata fixer & validator for MINT-SJTU/RW-RL-Dataset
@@ -41,7 +48,7 @@ EOF
     exit 0
     ;;
   *)
-    echo "Unknown subcommand: $1 (expected: habit, molmoact2, rw-rl, fix-scalar)" >&2
+    echo "Unknown subcommand: $1 (expected: inspect, normalize, habit, molmoact2, rw-rl, fix-scalar)" >&2
     exit 2
     ;;
 esac

@@ -1,0 +1,68 @@
+schema_version = 1
+id = "droid_pika_cleaner"
+name = "[专项清洗] DROID 100 与 Pika Grab Tube 清洗"
+version = "0.1.0"
+description = "纯 CPU、低内存清洗 DROID 100（空指令过滤 + AV1→H.264 零 B 帧裁剪）与 Pika Grab Tube v3.0（去 16-bit TIFF 深度列 + 6D→16D 规范四元数）"
+tool_dir = "."
+executable = "bin/droid_pika_cleaner"
+requires_gpu = false
+allow_network = false
+timeout_s = 86400
+formats = ["lerobot"]
+robot_models = ["Franka Panda", "Pika Bimanual"]
+target_datasets = ["droid_100", "pika_grab_tube_v30"]
+output_format = "lerobot"
+output_version = "3.0"
+default_ingest_mode = "new_dataset"
+modifies_input = false
+
+[[modes]]
+id = "droid"
+label = "清洗 DROID 100（--task droid）"
+description = "过滤空指令轨迹并将 3 路 AV1 裁剪重编为 15fps 零 B 帧 H.264 CFR，输出标准 LeRobot v3.0 到新目录"
+requires_gpu = false
+default_ingest_mode = "new_dataset"
+modifies_input = false
+
+[modes.run]
+args = ["--task", "droid", "--droid-src", "{input_path}", "--droid-dst", "{output_dir}"]
+
+[[modes]]
+id = "pika"
+label = "清洗 Pika Grab Tube v3.0（--task pika）"
+description = "剔除内嵌 16-bit TIFF 深度列并将双臂 6D 旋转转为 16D 规范四元数 xyzw，同盘零拷贝硬链 RGB 视频输出到新目录"
+requires_gpu = false
+default_ingest_mode = "new_dataset"
+modifies_input = false
+
+[modes.run]
+args = ["--task", "pika", "--pika-src", "{input_path}", "--pika-dst", "{output_dir}"]
+
+[[modes]]
+id = "verify"
+label = "LingBot-VLA 2.0 端到端验收（--task verify）"
+description = "只读通过 VLADataset + FeatureTransform + Normalizer 抽检已清洗的 DROID 与 Pika 数据集，不写磁盘"
+requires_gpu = false
+default_ingest_mode = "none"
+modifies_input = false
+
+[modes.run]
+args = ["--task", "verify", "--pretrain-root", "{input_path}"]
+
+[[params]]
+key = "ffmpeg_threads"
+label = "FFmpeg CPU 编码线程数"
+kind = "int"
+default = 4
+flag = "--ffmpeg-threads"
+modes = ["droid"]
+
+[[params]]
+key = "repo_root"
+label = "lingbot-vla-v2 仓库路径"
+kind = "string"
+default = "/home/shawn/桌面/lingbot-vla-v2"
+flag = "--repo-root"
+group = "高级"
+modes = ["verify"]
+help = "端到端验收时加载 lingbot-vla-v2 源码的绝对路径"

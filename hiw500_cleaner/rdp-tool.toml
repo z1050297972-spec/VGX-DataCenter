@@ -1,0 +1,75 @@
+schema_version = 1
+id = "hiw500_cleaner"
+name = "[专项清洗] HIW-500 子任务重构与双目左目裁切"
+version = "0.1.0"
+description = "面向 BitRobot HIW-500-LeRobot (Unitree G1, v3.0) 的原位子任务重构（234 类细粒度标签）与头部双目 1280×480 AV1 → 640×480 H.264 NVENC 裁切重编"
+tool_dir = "."
+executable = "bin/hiw500_cleaner"
+requires_gpu = true
+allow_network = false
+timeout_s = 259200
+formats = ["lerobot"]
+robot_models = ["Unitree G1"]
+target_datasets = ["HIW-500-LeRobot"]
+output_format = "lerobot"
+output_version = "3.0"
+default_ingest_mode = "none"
+modifies_input = true
+
+[[modes]]
+id = "all"
+label = "全流程原位清洗（Parquet + 双目视频裁切）"
+description = "依次执行 Phase 1 Parquet 子任务重构与 Phase 2 头部双目左目裁切 NVENC 重编，全程原子幂等支持续跑"
+requires_gpu = true
+default_ingest_mode = "none"
+modifies_input = true
+
+[modes.run]
+args = ["--root", "{input_path}", "--phase", "all", "--tmp-dir", "{scratch_dir}"]
+
+[[modes]]
+id = "parquet"
+label = "仅 Phase 1 Parquet 子任务重构（无 GPU）"
+description = "融合 language_persistent 时间戳子任务为 234 类标签并剔除自定义语言列，原子替换 Parquet 与 tasks/info 元数据"
+requires_gpu = false
+default_ingest_mode = "none"
+modifies_input = true
+
+[modes.run]
+args = ["--root", "{input_path}", "--phase", "parquet", "--tmp-dir", "{scratch_dir}"]
+
+[[modes]]
+id = "videos"
+label = "仅 Phase 2 头部双目左目裁切重编（GPU）"
+description = "将 videos/observation.images.head 从 1280×480 AV1 原位裁切为 640×480 零 B 帧 H.264 NVENC"
+requires_gpu = true
+default_ingest_mode = "none"
+modifies_input = true
+
+[modes.run]
+args = ["--root", "{input_path}", "--phase", "videos", "--tmp-dir", "{scratch_dir}"]
+
+[[params]]
+key = "parquet_workers"
+label = "Parquet 并发线程数"
+kind = "int"
+default = 4
+flag = "--parquet-workers"
+modes = ["all", "parquet"]
+
+[[params]]
+key = "video_workers"
+label = "视频转码并发线程数"
+kind = "int"
+default = 6
+flag = "--video-workers"
+modes = ["all", "videos"]
+
+[[params]]
+key = "gpus"
+label = "GPU 编号列表"
+kind = "string"
+default = "0"
+flag = "--gpus"
+modes = ["all", "videos"]
+help = "单卡填 0；独立 CLI 双卡可填 0,1"
