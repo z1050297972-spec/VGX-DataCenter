@@ -42,7 +42,7 @@ from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import ExecutionMode, JobProgress, RecoveryMode
 from rdp.models.models import DatasetArchitectureCheckRow, ModelArchitectureRow
 from rdp.models.schemas import AutoVerdict, CheckSpec
-from rdp.storage_access.reserved import HIDDEN_OR_TRASH_PREFIXES
+from rdp.storage_access.reserved import HIDDEN_OR_TRASH_PREFIXES, is_staging_dir
 
 # 在多子集容器目录下广度优先探测 meta/info.json 的最大子层深度与目录条目预算，避免穿透巨型非 LeRobot 目录树。
 _MAX_SUBSET_DISCOVER_DEPTH = 2
@@ -644,7 +644,9 @@ def _scan_bounded_child_dirs(
                 if idx > _MAX_RAW_DIR_NAMES_SCAN:
                     capped = True
                     break
-                if not entry.name.startswith(HIDDEN_OR_TRASH_PREFIXES):
+                if not is_staging_dir(entry.name) and not entry.name.startswith(
+                    HIDDEN_OR_TRASH_PREFIXES
+                ):
                     raw_names.append(entry.name)
     except OSError:
         return [], 0, False
@@ -679,6 +681,8 @@ def discover_lerobot_subsets(
     checkpoint: Callable[[], None],
 ) -> SubsetDiscovery:
     """广度优先有界发现容器内的 LeRobot 子集目录，快速模式确认同构超阈值后立即均匀抽样返回。"""
+    if is_staging_dir(candidate.name):
+        return SubsetDiscovery((), discovered_total=0)
     if candidate.is_symlink() or not candidate.is_dir() or _is_lerobot_dir(candidate):
         return SubsetDiscovery((candidate,), discovered_total=1)
 

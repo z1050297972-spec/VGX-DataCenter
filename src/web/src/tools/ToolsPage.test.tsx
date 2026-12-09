@@ -1,7 +1,7 @@
 // 极简工具库页面与作业实时流式日志面板契约测试（ADR 0013）。
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { account } from "../accounts/testSupport";
 import type { FetchImplementation } from "../api/client";
@@ -282,6 +282,8 @@ it("验证契约：/tools 动态加载清单表单，提交运行后跳转到 /j
     </QueryClientProvider>,
   );
   expect(await screen.findByRole("heading", { name: "工具库" })).toBeTruthy();
+  // 在 9 宫格卡片列表点击工具卡片，自动带入 URL 中的 datasetId 进入独立详情/运行视图。
+  fireEvent.click(await screen.findByRole("button", { name: /mcap2lerobot/ }));
   const runButton = await screen.findByRole("button", { name: "运行工具" });
   // 等待可写存储根异步加载并自动填入表单后，实时命令行预览应包含 nas_platform 与默认参数。
   const previewBox = await screen.findByLabelText("命令行预览");
@@ -330,7 +332,9 @@ it("验证契约：切换只读模式自动切为不登记并实时更新命令�
   const router = createAppRouter({
     queryClient,
     fetchImpl,
-    history: createMemoryHistory({ initialEntries: ["/tools?datasetId=dataset-1"] }),
+    history: createMemoryHistory({
+      initialEntries: ["/tools?toolId=mcap2lerobot&datasetId=dataset-1"],
+    }),
   });
   await router.load();
   render(
@@ -403,7 +407,9 @@ it("验证契约：输出存储根下拉仅开放可写且拥有 read_write 有�
   const router = createAppRouter({
     queryClient,
     fetchImpl,
-    history: createMemoryHistory({ initialEntries: ["/tools?datasetId=dataset-1"] }),
+    history: createMemoryHistory({
+      initialEntries: ["/tools?toolId=mcap2lerobot&datasetId=dataset-1"],
+    }),
   });
   await router.load();
   render(
@@ -932,7 +938,7 @@ it("验证契约：/tools 支持远端关键词搜索与超百位初始 datasetI
   const router = createAppRouter({
     queryClient,
     fetchImpl,
-    history: createMemoryHistory({ initialEntries: ["/tools"] }),
+    history: createMemoryHistory({ initialEntries: ["/tools?toolId=mcap2lerobot"] }),
   });
   await router.load();
   render(
@@ -946,8 +952,11 @@ it("验证契约：/tools 支持远端关键词搜索与超百位初始 datasetI
   expect(await screen.findByText("请选择源数据集")).toBeTruthy();
   expect(preflightCalls).toBe(0);
 
-  // 导航到初始 ?datasetId=dataset-150（不在首屏 50 条内），自动按 q=dataset-150 补齐可读标签。
-  await router.navigate({ to: "/tools", search: { datasetId: "dataset-150" } });
+  // 导航到初始 ?toolId=mcap2lerobot&datasetId=dataset-150（不在首屏 50 条内），自动按 q=dataset-150 补齐可读标签。
+  await router.navigate({
+    to: "/tools",
+    search: { toolId: "mcap2lerobot", datasetId: "dataset-150" },
+  });
   expect(await screen.findByText("agibot_150（dataset-150）")).toBeTruthy();
 
   // 输入数据集名称远端搜索第 100 条之后的 kitchen_205 并选中后发起预检。
@@ -975,12 +984,67 @@ it("验证契约：/tools 支持远端关键词搜索与超百位初始 datasetI
   });
 });
 
-it("验证契约：工具列表卡片与右侧启动卡片均清晰展示适用数据集说明", async () => {
-  const genericTool = {
+it("验证契约：/tools 9 宫格卡片网格支持四层信息展示、搜索、分类胶囊、归档后置排序、<=9 隐藏分页、进出详情与一键复制命令", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+
+  const archiveTool = {
+    ...SAMPLE_TOOL,
+    tool_id: "aa_archive_only",
+    name: "[专项归档] 老项目历史转换",
+    description: "仅用于历史批次归档复现",
+    category: "archive" as const,
+    requires_gpu: false,
+    gpu_count: null,
+    target_datasets: ["legacy_ds"],
+    robot_models: [],
+    formats: ["lerobot"],
+    modes: [],
+    params: [],
+  };
+  const firstSampleMode = SAMPLE_TOOL.modes[0];
+  if (!firstSampleMode) throw new Error("SAMPLE_TOOL 缺少默认模式");
+  const inplaceTool = {
+    ...SAMPLE_TOOL,
+    tool_id: "lerobot_lingbot_adapters",
+    name: "[原位清洗] LeRobot 适配器",
+    description: "原位修复 shape:[1] 标量列与 tasks.parquet 索引",
+    category: null,
+    requires_gpu: true,
+    gpu_count: 2,
+    modifies_input: true,
+    uses_output_dir: false,
+    default_ingest_mode: "none" as const,
+    target_datasets: ["ds_alpha", "ds_beta", "ds_gamma", "ds_delta"],
+    robot_models: ["franka"],
+    formats: ["lerobot"],
+    modes: [
+      {
+        ...firstSampleMode,
+        id: "fix_scalar",
+        label: "修复标量列",
+        requires_gpu: true,
+        gpu_count: 2,
+        modifies_input: true,
+        uses_output_dir: false,
+        default_ingest_mode: "none" as const,
+      },
+    ],
+    params: [],
+  };
+  const genericDownloadTool = {
     ...SAMPLE_TOOL,
     tool_id: "rdp-dl",
     name: "开源数据/模型下载 (rdp-dl)",
     description: "面向 Hugging Face 的独立下载工具",
+    category: null,
+    requires_gpu: false,
+    gpu_count: null,
+    allow_network: true,
+    default_target_dir: "开源下载",
     formats: [],
     robot_models: [],
     target_datasets: [],
@@ -992,7 +1056,10 @@ it("验证契约：工具列表卡片与右侧启动卡片均清晰展示适用�
     const url = new URL(request.url);
     if (url.pathname === "/api/tools") {
       return Promise.resolve(
-        Response.json({ tools_dir: "/mnt/datasets/工具", items: [SAMPLE_TOOL, genericTool] }),
+        Response.json({
+          tools_dir: "/mnt/datasets/工具",
+          items: [archiveTool, SAMPLE_TOOL, inplaceTool, genericDownloadTool],
+        }),
       );
     }
     if (Object.hasOwn(STATIC_JSON_RESPONSES, url.pathname)) {
@@ -1014,12 +1081,109 @@ it("验证契约：工具列表卡片与右侧启动卡片均清晰展示适用�
     </QueryClientProvider>,
   );
 
-  // 左侧工具卡片与右侧启动卡片均须醒目展示适用数据集名称。
-  expect(await screen.findByText("适用数据集：R1_lite_table_withdrawing_mcap")).toBeTruthy();
-  const scopeBox = screen.getByLabelText("工具适用说明");
-  expect(scopeBox.textContent).toContain("R1_lite_table_withdrawing_mcap");
+  // 1. 默认排序：通用高频工具排在前，archive 排在最后；总数 <= 9 自动隐藏分页条。
+  const grid = await screen.findByRole("list", { name: "工具清单列表" });
+  await waitFor(() => {
+    expect(within(grid).getAllByRole("button")).toHaveLength(4);
+  });
+  const cards = within(grid).getAllByRole("button");
+  expect(cards[0]?.textContent).toContain("rdp-dl");
+  expect(cards[cards.length - 1]?.textContent).toContain("aa_archive_only");
+  expect(document.querySelector(".tools-pagination")).toBeNull();
 
-  // 切换到未声明 target_datasets 的通用工具时展示通用适用范围兜底文案。
-  fireEvent.click(screen.getByRole("button", { name: /开源数据\/模型下载/ }));
-  expect(await screen.findByText("通用工具（不限特定数据集）")).toBeTruthy();
+  // 2. 四层卡片内容：顶行含 2×GPU 与 原位徽标，第 3 层最多 3 个标签 + +N，底行 tool_id · v版本 · N 种模式。
+  const adapterCard = within(grid).getByRole("button", { name: /\[原位清洗\] LeRobot 适配器/ });
+  expect(adapterCard.textContent).toContain("2×GPU");
+  expect(adapterCard.textContent).toContain("原位");
+  expect(adapterCard.textContent).toContain("ds_alpha");
+  expect(adapterCard.textContent).toContain("+3");
+  expect(adapterCard.textContent).toContain("lerobot_lingbot_adapters · v0.1.0 · 1 种模式");
+
+  // 3. 分类胶囊筛选（含未填 category 时的自动推导）。
+  fireEvent.click(screen.getByRole("tab", { name: "清洗与适配" }));
+  expect(within(grid).getAllByRole("button")).toHaveLength(1);
+  expect(within(grid).getByRole("button").textContent).toContain("lerobot_lingbot_adapters");
+
+  fireEvent.click(screen.getByRole("tab", { name: "L4 与下载" }));
+  expect(within(grid).getAllByRole("button")).toHaveLength(1);
+  expect(within(grid).getByRole("button").textContent).toContain("rdp-dl");
+
+  fireEvent.click(screen.getByRole("tab", { name: "专项归档" }));
+  expect(within(grid).getAllByRole("button")).toHaveLength(1);
+  expect(within(grid).getByRole("button").textContent).toContain("aa_archive_only");
+
+  // 4. 搜索框实时匹配 robot_models / formats / target_datasets / tool_id。
+  fireEvent.click(screen.getByRole("tab", { name: "全部" }));
+  const searchInput = screen.getByLabelText("搜索工具");
+  fireEvent.change(searchInput, { target: { value: "R1_lite_table" } });
+  expect(within(grid).getAllByRole("button")).toHaveLength(1);
+  expect(within(grid).getByRole("button").textContent).toContain("mcap2lerobot");
+  fireEvent.change(searchInput, { target: { value: "" } });
+
+  // 5. 点击卡片进入独立详情/运行视图（URL 带 ?toolId=），支持一键复制命令，面包屑一键返回 9 宫格。
+  fireEvent.click(within(grid).getByRole("button", { name: /mcap2lerobot/ }));
+  expect(await screen.findByLabelText("工具适用说明")).toBeTruthy();
+  expect(router.state.location.search).toMatchObject({ toolId: "mcap2lerobot" });
+
+  const copyBtn = await screen.findByRole("button", { name: "复制命令" });
+  fireEvent.click(copyBtn);
+  await waitFor(() => {
+    expect(writeText).toHaveBeenCalledTimes(1);
+  });
+  expect(await screen.findByRole("button", { name: "已复制" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "工具库" }));
+  const gridAfterBack = await screen.findByRole("list", { name: "工具清单列表" });
+  expect(within(gridAfterBack).getAllByRole("button")).toHaveLength(4);
+  expect(router.state.location.search).toEqual({});
+});
+
+it("验证契约：工具总数超过 9 个时展示分页条，每页严格 9 张卡片", async () => {
+  const twelveTools = Array.from({ length: 12 }, (_, idx) => ({
+    ...SAMPLE_TOOL,
+    tool_id: `demo_tool_${String(idx + 1).padStart(2, "0")}`,
+    name: `演示工具 ${String(idx + 1).padStart(2, "0")}`,
+    category: "format_convert" as const,
+    target_datasets: [],
+    modes: [],
+    params: [],
+  }));
+  const fetchImpl: FetchImplementation = (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/tools") {
+      return Promise.resolve(
+        Response.json({ tools_dir: "/mnt/datasets/工具", items: twelveTools }),
+      );
+    }
+    if (Object.hasOwn(STATIC_JSON_RESPONSES, url.pathname)) {
+      return Promise.resolve(Response.json(STATIC_JSON_RESPONSES[url.pathname]));
+    }
+    return Promise.resolve(Response.json({ detail: "Not Found" }, { status: 404 }));
+  };
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/tools"] }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  // 第 1 页固定 9 张，分页条可见。
+  const grid = await screen.findByRole("list", { name: "工具清单列表" });
+  await waitFor(() => {
+    expect(within(grid).getAllByRole("button")).toHaveLength(9);
+  });
+  expect(document.querySelector(".tools-pagination")).not.toBeNull();
+
+  // 翻至第 2 页展示剩余 3 张。
+  fireEvent.click(screen.getByTitle("2"));
+  await waitFor(() => {
+    expect(within(grid).getAllByRole("button")).toHaveLength(3);
+  });
 });

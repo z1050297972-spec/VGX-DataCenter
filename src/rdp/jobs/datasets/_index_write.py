@@ -42,23 +42,28 @@ from rdp.jobs.datasets.types import EntrySnapshot, Finding, FindingGroup, View
 def compute_data_signature(
     sources: Iterable[tuple[str, str, str | None, str | None, float | None, str | None, str]],
     links: Iterable[tuple[str, str]],
+    *,
+    data_revision: int | None = None,
 ) -> str:
-    """基于按任务入口的客观数据块与链接快照计算确定性 SHA-256 签名。
+    """基于按任务入口的客观数据块、链接快照及原位工具修订代次计算确定性 SHA-256 签名。
 
-    仅纳入客观数据结构与已测元信息，不纳入主观描述或标签字段，避免编辑文本误触发模型重检。
+    仅纳入客观数据结构、已测元信息与原位修改工具推进的 data_revision，
+    不纳入主观描述或标签字段，避免编辑文本误触发模型重检。
     """
     ordered_sources = sorted(
         sources,
         key=lambda item: (item[0], item[1], item[2] or "", item[3] or "", item[6]),
     )
     ordered_links = sorted(links, key=lambda item: (item[0], item[1]))
-    payload = {
+    payload: dict[str, object] = {
         "sources": [
             [source_id, direct_path, fmt, version, meta_fps, meta_robot_type, status]
             for source_id, direct_path, fmt, version, meta_fps, meta_robot_type, status in ordered_sources
         ],
         "links": [[name, source_path] for name, source_path in ordered_links],
     }
+    if data_revision is not None:
+        payload["data_revision"] = data_revision
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -367,7 +372,10 @@ def _dataset_data_signature(
         return old.data_signature if old is not None else None
 
     link_items = [(link.name, link.source_path) for link in selected.links]
-    return compute_data_signature(source_items, link_items)
+    info_payload = selected.documents[1].payload if len(selected.documents) > 1 else None
+    raw_revision = info_payload.get("data_revision") if isinstance(info_payload, dict) else None
+    data_revision = raw_revision if type(raw_revision) is int and raw_revision > 0 else None
+    return compute_data_signature(source_items, link_items, data_revision=data_revision)
 
 
 def _replace_collection_index(

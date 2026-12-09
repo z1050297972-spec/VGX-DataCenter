@@ -468,3 +468,76 @@ def test_example_manifests_validate_and_render_cli_flags(tmp_path: Path) -> None
         mode="run",
     )
     assert "--limit-rate" in dl_argv_limited and "12.5" in dl_argv_limited
+
+
+def test_contract_c1_category_and_gpu_count_optional_and_override() -> None:
+    """契约（Contract C1）：category 与 gpu_count 严格可选向后兼容；requires_gpu 未填 gpu_count 默认 1，模式级可覆盖。"""
+    # 1. 旧清单缺省 category/gpu_count：requires_gpu=False -> gpu_count=None；requires_gpu=True -> 默认 1。
+    legacy_cpu = ToolManifest.model_validate(
+        {"id": "legacy_cpu", "name": "旧 CPU 工具", "executable": "run.sh", "run": {"args": ["ok"]}}
+    )
+    assert legacy_cpu.category is None
+    assert legacy_cpu.gpu_count is None
+    assert resolve_tool_mode(legacy_cpu).gpu_count is None
+
+    legacy_gpu = ToolManifest.model_validate(
+        {
+            "id": "legacy_gpu",
+            "name": "旧 GPU 工具",
+            "executable": "run.sh",
+            "requires_gpu": True,
+            "run": {"args": ["ok"]},
+        }
+    )
+    assert resolve_tool_mode(legacy_gpu).gpu_count == 1
+
+    # 2. 新清单带 category 与工具/模式级 gpu_count 覆盖。
+    multi = ToolManifest.model_validate(
+        {
+            "id": "multi_gpu_tool",
+            "name": "多卡清洗工具",
+            "executable": "run.sh",
+            "category": "cleaning_adapt",
+            "requires_gpu": True,
+            "gpu_count": 2,
+            "modes": [
+                {"id": "default_2gpu", "label": "默认双卡", "run": {"args": ["a"]}},
+                {"id": "heavy_4gpu", "label": "四卡重算", "gpu_count": 4, "run": {"args": ["b"]}},
+                {
+                    "id": "cpu_check",
+                    "label": "CPU 预检",
+                    "requires_gpu": False,
+                    "run": {"args": ["c"]},
+                },
+            ],
+        }
+    )
+    assert multi.category == "cleaning_adapt"
+    assert resolve_tool_mode(multi, "default_2gpu").gpu_count == 2
+    assert resolve_tool_mode(multi, "heavy_4gpu").gpu_count == 4
+    assert resolve_tool_mode(multi, "cpu_check").gpu_count is None
+
+    # 3. 越界 gpu_count 与未知 category 被 Pydantic 拒绝。
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ToolManifest.model_validate(
+            {
+                "id": "bad_cat",
+                "name": "非法分类",
+                "executable": "run.sh",
+                "category": "unknown_cat",
+                "run": {"args": ["a"]},
+            }
+        )
+    with pytest.raises(ValidationError):
+        ToolManifest.model_validate(
+            {
+                "id": "bad_gpu",
+                "name": "越界卡数",
+                "executable": "run.sh",
+                "requires_gpu": True,
+                "gpu_count": 9,
+                "run": {"args": ["a"]},
+            }
+        )

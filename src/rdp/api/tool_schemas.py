@@ -13,6 +13,7 @@ from rdp.jobs.tool_runner.manifest import (
     IngestMode,
     ParamKind,
     ParamValue,
+    ToolCategory,
 )
 from rdp.jobs.tool_runner.parameters import ToolIngestItem
 from rdp.jobs.tool_runner.state import ToolRunState
@@ -80,6 +81,7 @@ class ToolModeResponse(_ToolApiModel):
     label: str
     description: str = ""
     requires_gpu: bool = False
+    gpu_count: int | None = Field(default=None, ge=1, le=8)
     requires_input: bool = True
     timeout_s: int = 86_400
     output_format: str = "lerobot"
@@ -135,7 +137,9 @@ class ToolSummaryResponse(_ToolApiModel):
     manifest_path: str
     tool_dir: str | None = None
     executable_path: str | None = None
+    category: ToolCategory | None = None
     requires_gpu: bool = False
+    gpu_count: int | None = Field(default=None, ge=1, le=8)
     requires_input: bool = True
     allow_network: bool = False
     timeout_s: int = 86_400

@@ -71,6 +71,7 @@ def run_external_process(
     clock: JobClock,
     *,
     gpu_index: int | None = None,
+    gpu_indices: tuple[int, ...] = (),
 ) -> int:
     """完整捕获工具输出，并在取消时终止整个进程组。
 
@@ -118,7 +119,7 @@ def run_external_process(
         KILL 后 wait 最多 PROCESS_REAP_TIMEOUT_S、读线程回收最多 OUTPUT_JOIN_TIMEOUT_S。
         直接子进程退出但后代仍持管道时也终止组，不能无限等 EOF；所有期限用 monotonic。
     """
-    return _prepare_run(command, reporter, log, clock, gpu_index).run()
+    return _prepare_run(command, reporter, log, clock, gpu_index, gpu_indices).run()
 
 
 def _prepare_run(
@@ -127,23 +128,38 @@ def _prepare_run(
     log: JobLog,
     clock: JobClock,
     gpu_index: int | None,
+    gpu_indices: tuple[int, ...] = (),
 ) -> "_ProcessRun":
-    """两个执行入口共用命令校验与GPU环境设置，不修改进程全局环境。"""
+    """两个执行入口共用命令校验与单/多卡 GPU 环境设置，不修改进程全局环境。"""
     _validate_command(command)
+    effective_gpus: tuple[int, ...]
+    if gpu_indices:
+        if any(type(item) is not int or item < 0 for item in gpu_indices) or len(
+            set(gpu_indices)
+        ) != len(gpu_indices):
+            raise DefectError()
+        effective_gpus = gpu_indices
+    elif gpu_index is not None:
+        if type(gpu_index) is not int or gpu_index < 0:
+            raise DefectError()
+        effective_gpus = (gpu_index,)
+    else:
+        effective_gpus = ()
+
     environment: dict[str, str] | None = None
-    if command.env_overrides or gpu_index is not None:
+    if command.env_overrides or effective_gpus:
         environment = dict(os.environ)
         for key, value in command.env_overrides:
             environment[key] = value
-    if gpu_index is not None:
-        if type(gpu_index) is not int or gpu_index < 0 or environment is None:
+    if effective_gpus:
+        if environment is None:
             raise DefectError()
-        environment["CUDA_VISIBLE_DEVICES"] = str(gpu_index)
+        environment["CUDA_VISIBLE_DEVICES"] = ",".join(str(item) for item in effective_gpus)
         environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
     reader = ClockReader(clock)
     reader.read()
     run = _ProcessRun(command, reporter, log, reader, environment)
-    run.log_gpu_env = gpu_index is not None
+    run.log_gpu_env = bool(effective_gpus)
     return run
 
 

@@ -1,4 +1,4 @@
-/* 极简工具库与流式输出面板样式（ADR 0013），严格复用 --rdp-* 主题变量。 */
+/* 极简工具库 3×3 卡片页、详情运行页与流式输出面板样式（ADR 0013），严格复用 --rdp-* 主题变量。 */
 .tools-page {
   /* 表单或产物表格宽度只决定自身滚动范围，不能反向撑宽页面轨道。 */
   display: grid;
@@ -18,56 +18,191 @@
   margin: 0;
 }
 
-.tools-layout {
-  display: grid;
-  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
-  gap: var(--rdp-space-5);
-  align-items: start;
-  min-width: 0;
+.tools-crumb-back {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--rdp-accent);
+  font: inherit;
+  cursor: pointer;
+  transition: color var(--rdp-transition);
 }
 
-.tools-list {
+.tools-crumb-back:hover {
+  color: var(--rdp-accent-hover);
+  text-decoration: underline;
+}
+
+.tools-crumb-back:focus-visible {
+  outline: var(--rdp-focus-width) solid var(--rdp-accent);
+  outline-offset: var(--rdp-space-1);
+  border-radius: var(--rdp-radius-small);
+}
+
+.tools-toolbar {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-3);
   min-width: 0;
 }
 
-.tools-item-btn {
-  display: grid;
+.tools-search-input {
+  max-width: var(--rdp-login-width);
+}
+
+.tools-category-pills {
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--rdp-space-2);
-  width: 100%;
-  text-align: left;
-  padding: var(--rdp-space-3) var(--rdp-space-4);
+  align-items: center;
+}
+
+.tools-pill-btn {
+  padding: var(--rdp-space-1) var(--rdp-space-3);
   border: var(--rdp-line) solid var(--rdp-border);
-  border-radius: var(--rdp-radius-control);
+  border-radius: var(--rdp-radius-pill);
+  background: var(--rdp-surface);
+  color: var(--rdp-muted);
+  font-size: var(--rdp-font-caption);
+  cursor: pointer;
+  transition:
+    border-color var(--rdp-transition),
+    background var(--rdp-transition),
+    color var(--rdp-transition);
+}
+
+.tools-pill-btn:hover {
+  border-color: var(--rdp-accent-border-hover);
+  background: var(--rdp-hover);
+  color: var(--rdp-text);
+}
+
+.tools-pill-btn:focus-visible {
+  outline: var(--rdp-focus-width) solid var(--rdp-accent);
+  outline-offset: var(--rdp-space-1);
+}
+
+.tools-pill-active {
+  border-color: var(--rdp-accent-border);
+  background: var(--rdp-accent-soft);
+  color: var(--rdp-accent-on-soft);
+  font-weight: 600;
+}
+
+.tools-pill-active:hover {
+  border-color: var(--rdp-accent-border-hover);
+  background: var(--rdp-accent-soft-hover);
+  color: var(--rdp-accent-on-soft);
+}
+
+.tools-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--rdp-space-4);
+  align-items: stretch;
+  min-width: 0;
+}
+
+.tools-grid-cell {
+  min-width: 0;
+  display: flex;
+}
+
+.tools-card {
+  display: grid;
+  grid-template-rows: auto minmax(calc(var(--rdp-space-5) * 1.8), 1fr) auto auto;
+  gap: var(--rdp-space-3);
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  text-align: left;
+  padding: var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-card);
   background: var(--rdp-surface);
   color: var(--rdp-text);
   cursor: pointer;
   transition:
     border-color var(--rdp-transition),
-    background var(--rdp-transition);
+    background var(--rdp-transition),
+    transform var(--rdp-transition);
 }
 
-.tools-item-btn:hover {
+.tools-card:hover {
   border-color: var(--rdp-accent-border-hover);
   background: var(--rdp-hover);
 }
 
-.tools-item-active {
-  border-color: var(--rdp-accent);
-  background: var(--rdp-accent-soft);
+.tools-card:focus-visible {
+  outline: var(--rdp-focus-width) solid var(--rdp-accent);
+  outline-offset: var(--rdp-space-1);
 }
 
-.tools-item-meta {
+.tools-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.tools-card-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tools-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--rdp-space-1);
+  flex-shrink: 0;
+}
+
+.tools-card-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 0;
+  color: var(--rdp-muted);
+  font-size: var(--rdp-font-brand);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.tools-card-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--rdp-space-1);
+  align-items: center;
+  min-width: 0;
+}
+
+.tools-card-footer {
+  padding-top: var(--rdp-space-2);
+  border-top: var(--rdp-line) solid var(--rdp-border);
+  font-family: var(--rdp-mono);
   font-size: var(--rdp-font-caption);
   color: var(--rdp-muted);
+  overflow-wrap: anywhere;
 }
 
-.tools-item-scope {
-  font-size: var(--rdp-font-caption);
-  color: var(--rdp-accent);
-  overflow-wrap: anywhere;
+.tools-pagination {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.tools-detail-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  min-width: 0;
+}
+
+.tools-unready-stack {
+  display: grid;
+  gap: var(--rdp-space-3);
 }
 
 .tools-scope-box {
@@ -129,6 +264,33 @@
   color: var(--rdp-accent);
 }
 
+.tools-outcome-banner {
+  min-width: 0;
+}
+
+.tools-failure-banner-body {
+  display: grid;
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.tools-failure-summary.ant-typography {
+  margin-bottom: 0;
+}
+
+.tools-error-tail {
+  margin: 0;
+  padding: var(--rdp-space-2) var(--rdp-space-3);
+  border-radius: var(--rdp-radius-small);
+  border: var(--rdp-line) solid var(--rdp-border);
+  background: var(--rdp-surface);
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-caption);
+  line-height: var(--rdp-code-line-height);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .tools-run-section {
   /* 内嵌产物表格与长命令行只决定自身滚动范围，避免撑宽父级卡片轨道。 */
   display: grid;
@@ -164,8 +326,14 @@
   font-size: var(--rdp-font-caption);
 }
 
-@media (max-width: 860px) {
-  .tools-layout {
+@media (max-width: 1080px) {
+  .tools-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .tools-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

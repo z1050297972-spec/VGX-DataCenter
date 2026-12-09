@@ -1,7 +1,7 @@
 import "./tools.css";
 // 增量流式日志面板（ADR 0013）：按字节偏移追加输出行，支持超长初始日志跳尾、隐藏标签页暂停轮询与暂停滚底有界缓冲。
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import { Button, Flex, Switch, Tag, Typography } from "antd";
+import { Alert, Button, Flex, Switch, Tag, Typography } from "antd";
 import { useAccountClient } from "../accounts/runtime";
 import {
   getJobLogChunk,
@@ -276,6 +276,7 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
 
   const visibleStatus: StreamState["status"] = state.status;
   const visibleLines: readonly LogLineEntry[] = state.status === "cleared" ? [] : state.lines;
+  const outcomeSummary = terminal ? buildStreamOutcomeSummary(job, visibleLines) : null;
 
   function handleToggleAutoScroll(checked: boolean): void {
     autoScrollRef.current = checked;
@@ -336,6 +337,28 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
         </Flex>
       </Flex>
       {state.error !== undefined && <DiagnosticCard failure={toFailureView(state.error)} />}
+      {outcomeSummary && (
+        <Alert
+          type={outcomeSummary.alertType}
+          showIcon
+          className="tools-outcome-banner"
+          title={outcomeSummary.title}
+          description={
+            <div className="tools-failure-banner-body">
+              {outcomeSummary.diagnosticReason && (
+                <Typography.Paragraph className="tools-failure-summary">
+                  {outcomeSummary.diagnosticReason}
+                </Typography.Paragraph>
+              )}
+              {outcomeSummary.tailLines.length > 0 && (
+                <pre aria-label="末尾关键输出摘要" className="tools-error-tail">
+                  {outcomeSummary.tailLines.join("\n")}
+                </pre>
+              )}
+            </div>
+          }
+        />
+      )}
       <StreamBody status={visibleStatus} lines={visibleLines} logRef={logRef} />
     </section>
   );
@@ -409,6 +432,75 @@ function mergeChunk(
 
 function isStderrLine(line: string): boolean {
   return /\bstderr\s+[^│]*│/u.test(line);
+}
+
+const KEY_ERROR_LINE_RE =
+  /(error|exception|traceback|failed|fatal|assert|errno|panic|permission denied|not found|报错|失败|异常)/iu;
+
+interface StreamOutcomeSummary {
+  readonly alertType: "error" | "warning" | "success";
+  readonly title: string;
+  readonly diagnosticReason: string | null;
+  readonly tailLines: readonly string[];
+}
+
+function isFailedStreamJob(job: Job): boolean {
+  const exitCode = job.summary?.tool_exit_code ?? null;
+  return (
+    job.summary?.outcome === "failed" ||
+    job.summary?.aborted === true ||
+    (exitCode !== null && exitCode !== 0)
+  );
+}
+
+function resolveStreamStage(
+  job: Job,
+  firstStage: string | undefined,
+  isPreflight: boolean,
+): string {
+  if (firstStage) return firstStage;
+  const summaryStage = job.summary?.progress?.stage_name;
+  if (summaryStage) return summaryStage;
+  if (job.progress?.stage_name) return job.progress.stage_name;
+  return isPreflight ? "执行只读预检" : "运行独立工具";
+}
+
+function selectFailureTailLines(nonEmpty: readonly string[]): readonly string[] {
+  const keyLines = nonEmpty.filter((line) => isStderrLine(line) || KEY_ERROR_LINE_RE.test(line));
+  return (keyLines.length > 0 ? keyLines : nonEmpty).slice(-6);
+}
+
+function buildStreamOutcomeSummary(
+  job: Job,
+  visibleLines: readonly LogLineEntry[],
+): StreamOutcomeSummary | null {
+  const isFailed = isFailedStreamJob(job);
+  const isPreflight = job.type_name === "tool_preflight";
+  if (!isFailed && !isPreflight) return null;
+
+  const firstDiag = job.diagnostics.flatMap((group) => group.samples)[0];
+  const stage = resolveStreamStage(job, firstDiag?.stage, isPreflight);
+  const exitCode = job.summary?.tool_exit_code ?? null;
+  const exitText = exitCode !== null ? ` · 退出码 ${String(exitCode)}` : "";
+  const nonEmpty = visibleLines.map((item) => item.text.trim()).filter((line) => line.length > 0);
+
+  if (isFailed) {
+    return {
+      alertType: "error",
+      title: `执行失败 · 阶段：${stage}${exitText}`,
+      diagnosticReason: firstDiag?.actual ?? null,
+      tailLines: selectFailureTailLines(nonEmpty),
+    };
+  }
+
+  const hasWarnings =
+    job.summary?.outcome === "succeeded_with_warnings" || (job.summary?.warning_count ?? 0) > 0;
+  return {
+    alertType: hasWarnings ? "warning" : "success",
+    title: `只读预检已完成 · 阶段：${stage}${exitText}`,
+    diagnosticReason: firstDiag?.actual ?? null,
+    tailLines: nonEmpty.slice(-5),
+  };
 }
 
 async function copyText(text: string, setCopied: (value: boolean) => void): Promise<void> {

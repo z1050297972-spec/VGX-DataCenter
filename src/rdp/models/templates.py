@@ -92,11 +92,13 @@ BUILTIN_TEMPLATES: tuple[ModelTemplate, ...] = (
         template_id="lingbot_vla_v2",
         slug="lingbot_vla_v2",
         name="LingBot-VLA v2",
-        summary="完整 VLA 准入规则（LeRobot 2.1/3.0、禁路径空格、0 B-frames、3+ 相机、5 项人工复核）",
+        summary="完整 VLA 准入规则（LeRobot 2.1/3.0、禁路径空格、0 B-frames、标量列解包、单/双目 L2 提醒、5 项人工复核）",
         description=(
             "面向 LingBot-VLA v2 多视角机器人策略训练的完整准入模板："
-            "要求 LeRobot v2.1 或 v3.0、路径不含空格、视频零 B 帧、数值无 NaN/Inf，"
-            "并在 L2 提示 action==state 同帧拷贝、少于 3 路相机与超宽画幅比，附带 5 项经典 VLA L3 人工复核清单。"
+            "L1 严格校验 LeRobot v2.1/v3.0、路径不含空格、视频零 B 帧、数值无 NaN/Inf、"
+            "shape:[1] 标量列非列表存储、v3 tasks.parquet 字符串索引、无空白/占位假任务指令及 Parquet/视频文件对称性；"
+            "少于 3 路相机（合法单/双目）在 L2 标为 warning 而非 L1 硬阻断，并提示 action==state 同帧拷贝与超宽画幅比，"
+            "附带 5 项经典 VLA L3 人工复核清单。"
         ),
         lerobot_profile="lerobot_0_4",
         check_spec=lingbot_vla_v2_spec(),

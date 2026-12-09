@@ -366,3 +366,82 @@ def test_job_log_chunk_streams_incrementally(tmp_path: Path) -> None:
             assert chunk2["has_more"] is False
     finally:
         engine.dispose()
+
+
+def test_tools_api_exposes_c1_category_and_gpu_count(tmp_path: Path) -> None:
+    """契约（Contract C1）：GET /api/tools 返回 category 与各模式解析后的 gpu_count，提交运行透传 gpu_count。"""
+    nav_root = tmp_path / "nav"
+    nav_root.mkdir()
+    tool_dir = nav_root / "工具" / "dual_gpu_conv"
+    tool_dir.mkdir(parents=True, exist_ok=True)
+    exe = tool_dir / "run.sh"
+    exe.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    (tool_dir / "rdp-tool.toml").write_text(
+        """
+schema_version = 1
+id = "dual_gpu_conv"
+name = "双卡格式转换"
+executable = "run.sh"
+category = "format_convert"
+requires_gpu = true
+gpu_count = 2
+
+[[modes]]
+id = "fast"
+label = "双卡快转"
+
+[modes.run]
+args = ["fast", "{input_path}", "{output_dir}"]
+
+[[modes]]
+id = "single"
+label = "单卡模式"
+gpu_count = 1
+
+[modes.run]
+args = ["single", "{input_path}", "{output_dir}"]
+
+[[modes]]
+id = "inspect"
+label = "只读检查"
+requires_gpu = false
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["inspect", "{input_path}"]
+""",
+        encoding="utf-8",
+    )
+    client, _paths, engine = _build_client(tmp_path, nav_root)
+    try:
+        with client:
+            _login(client)
+            listed = cast(list[dict[str, Any]], _body(client.get("/api/tools"))["items"])
+            assert len(listed) == 1
+            item = listed[0]
+            assert item["category"] == "format_convert"
+            assert item["gpu_count"] == 2
+            modes_by_id = {m["id"]: m for m in item["modes"]}
+            assert modes_by_id["fast"]["gpu_count"] == 2
+            assert modes_by_id["single"]["gpu_count"] == 1
+            assert modes_by_id["inspect"]["gpu_count"] is None
+
+            sample_input = str(tmp_path / "sample")
+            fast_resp = client.post(
+                "/api/tools/dual_gpu_conv/run",
+                json={"mode": "fast", "input_path": sample_input, "output_root": "nas"},
+            )
+            assert fast_resp.status_code == 201
+            assert _body(fast_resp)["type_name"] == TOOL_RUN_GPU_TYPE
+            assert _body(fast_resp)["parameters"]["gpu_count"] == 2
+
+            inspect_resp = client.post(
+                "/api/tools/dual_gpu_conv/run",
+                json={"mode": "inspect", "input_path": sample_input, "output_root": "nas"},
+            )
+            assert inspect_resp.status_code == 201
+            assert _body(inspect_resp)["type_name"] == TOOL_RUN_TYPE
+            assert _body(inspect_resp)["parameters"]["gpu_count"] is None
+    finally:
+        engine.dispose()

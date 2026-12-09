@@ -64,6 +64,7 @@ from rdp.jobs.datasets.types import (
     PanelSeverity,
     View,
 )
+from rdp.storage_access.reserved import is_staging_dir
 
 # 元信息只提取三个标量；1MiB预算足够常见特征表，防止异常文件占满worker内存。
 MAX_META_BYTES = 1024 * 1024
@@ -919,6 +920,8 @@ def unlinked_findings(
                 return
             if idx % _UNLINKED_PULSE_STRIDE == 0:
                 pulse()
+            if is_staging_dir(child.name):
+                continue
             path = root / child.name
             if path in exact_covered or path in ancestors_of_covered:
                 continue

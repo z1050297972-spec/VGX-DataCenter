@@ -830,3 +830,190 @@ def test_l1_v3_tasks_parquet_index_cases_and_v21_skip(tmp_path: Path) -> None:
     res_v21 = inspect_lerobot_subset(ds_v21, strict_spec, ffprobe_bin=ffprobe)
     assert {c.code: c for c in res_v21.l1_checks}["l1_v3_tasks_parquet_index"].status == "skipped"
     assert res_v21.verdict == "pass"
+
+
+def test_lerobot_inspect_ignores_hidden_staging_dirs(tmp_path: Path) -> None:
+    """契约（Contract C2）：LeRobot 探测拒绝直接检核 .incoming*/.rdp-staging，且忽略目录内同级隐藏暂存子目录。"""
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0)
+
+    # 1. 直接指向 .incoming-tmp 或 .rdp-staging -> 浅层判定不完整，不认作正式数据集。
+    staged = _build_v30_dataset(tmp_path / ".incoming-tmp")
+    shallow_staged = inspect_lerobot_shallow(staged)
+    assert shallow_staged.is_complete is False
+    assert shallow_staged.parse_error is not None and "隐藏归档暂存" in shallow_staged.parse_error
+
+    # 原子改名为正式目录后正常通过。
+    formal = staged.rename(tmp_path / "formal_after_mv")
+    assert inspect_lerobot_shallow(formal).is_complete is True
+
+    # 2. 正式数据集内部存在 .incoming/.rdp-staging 子目录（含 .parquet 与 .aria2）时统一忽略，不污染计数与残留检查。
+    (formal / "data" / ".incoming_partial").mkdir(parents=True)
+    (formal / "data" / ".incoming_partial" / "orphan.parquet").write_bytes(b"not-a-parquet")
+    (formal / ".rdp-staging").mkdir(parents=True)
+    (formal / ".rdp-staging" / "download.aria2").write_text("tmp", encoding="utf-8")
+
+    result = inspect_lerobot_subset(formal, SubsetInspectSpec(), deep=True, ffprobe_bin=ffprobe)
+    assert result.verdict == "pass"
+    l2_by_code = {c.code: c for c in result.l2_checks}
+    assert l2_by_code["incomplete_artifacts"].status == "pass"
+
+
+@pytest.mark.parametrize(
+    "fake_text",
+    ["", "   ", '""', "''", "valid", "VALID", "none", "None", "null", "NULL", "n/a", "N/A"],
+)
+def test_tasks_valid_rejects_empty_and_placeholder_instructions(
+    tmp_path: Path, fake_text: str
+) -> None:
+    """契约：tasks_valid 拦截空白、空引号与 valid/none/null/n/a 等大小写不敏感占位假任务（v2.1 与 v3.0 均生效）。"""
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0)
+
+    # 1. v2.1 tasks.jsonl 含假指令 -> L1 fail。
+    ds_v21 = _build_v21_dataset(tmp_path / "v21_fake_task")
+    (ds_v21 / "meta/tasks.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"task_index": 0, "task": fake_text}),
+                json.dumps({"task_index": 1, "task": "place block into basket"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    res_v21 = inspect_lerobot_subset(ds_v21, SubsetInspectSpec(), ffprobe_bin=ffprobe)
+    assert res_v21.verdict == "fail"
+    t_v21 = {c.code: c for c in res_v21.l1_checks}["tasks_valid"]
+    assert t_v21.status == "fail"
+    assert "假任务" in t_v21.detail
+
+    # 2. v3.0 tasks.parquet 含假指令 -> L1 fail。
+    ds_v30 = _build_v30_dataset(tmp_path / "v30_fake_task", pandas_index_tasks=True)
+    _write_parquet(
+        ds_v30 / "meta/tasks.parquet",
+        {"__index_level_0__": [fake_text, "pour tea"], "task_index": [0, 1]},
+    )
+    res_v30 = inspect_lerobot_subset(ds_v30, SubsetInspectSpec(), ffprobe_bin=ffprobe)
+    assert res_v30.verdict == "fail"
+    assert {c.code: c for c in res_v30.l1_checks}["tasks_valid"].status == "fail"
+
+
+def test_tasks_valid_allows_real_instruction_containing_placeholder_substring(
+    tmp_path: Path,
+) -> None:
+    """契约：仅整条文本命中占位词才拦，包含 valid/none 等子串的真实指令正常放行。"""
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0)
+    ds = _build_v21_dataset(tmp_path / "v21_real_task")
+    (ds / "meta/tasks.jsonl").write_text(
+        "\n".join(
+            [
+                json.dumps({"task_index": 0, "task": "place red cup into valid target zone"}),
+                json.dumps({"task_index": 1, "task": "pick up cup when none are stacked"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    res = inspect_lerobot_subset(ds, SubsetInspectSpec(), ffprobe_bin=ffprobe)
+    assert res.verdict == "pass"
+    assert {c.code: c for c in res.l1_checks}["tasks_valid"].status == "pass"
+
+
+def test_parquet_video_symmetry_catches_missing_and_orphan_videos_in_fast_mode(
+    tmp_path: Path,
+) -> None:
+    """契约：Parquet 与视频集数/文件对称性在快速模式亦全量检出非抽样集缺失（类似 10,040 parquet vs 10,039 mp4）及孤儿视频。"""
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0)
+
+    # 1. v2.1 共 5 集：快速模式仅抽 [0, 2, 4]，删除未抽样的第 1 集 mp4 -> L1 parquet_video_symmetry 必须拦截。
+    ds_missing = _build_v21_dataset(tmp_path / "v21_missing_mid_mp4", _V21Options(num_episodes=5))
+    (ds_missing / "videos/chunk-000/observation.images.cam_0/episode_000001.mp4").unlink()
+    res_missing = inspect_lerobot_subset(
+        ds_missing, SubsetInspectSpec(sample_episodes=3), deep=False, ffprobe_bin=ffprobe
+    )
+    assert res_missing.verdict == "fail"
+    l1_missing = {c.code: c for c in res_missing.l1_checks}
+    assert l1_missing["video_probe"].status == "pass"  # 抽样集 0/2/4 完好
+    assert l1_missing["parquet_video_symmetry"].status == "fail"
+    assert "episode_000001.mp4" in l1_missing["parquet_video_symmetry"].detail
+
+    # 2. v2.1 多出 1 个孤儿 mp4 -> L1 parquet_video_symmetry 拦截。
+    ds_orphan = _build_v21_dataset(tmp_path / "v21_orphan_mp4", _V21Options(num_episodes=5))
+    (ds_orphan / "videos/chunk-000/observation.images.cam_1/episode_000099.mp4").write_bytes(
+        b"orphan"
+    )
+    res_orphan = inspect_lerobot_subset(
+        ds_orphan, SubsetInspectSpec(), deep=False, ffprobe_bin=ffprobe
+    )
+    assert res_orphan.verdict == "fail"
+    assert {c.code: c for c in res_orphan.l1_checks}["parquet_video_symmetry"].status == "fail"
+    assert "孤儿" in {c.code: c for c in res_orphan.l1_checks}["parquet_video_symmetry"].detail
+
+    # 3. v3.0 缺失单个相机分片视频 -> L1 parquet_video_symmetry 拦截。
+    ds_v3_missing = _build_v30_dataset(tmp_path / "v30_missing_mp4")
+    (ds_v3_missing / "videos/observation.images.cam_2/chunk-000/file-000.mp4").unlink()
+    res_v3 = inspect_lerobot_subset(
+        ds_v3_missing, SubsetInspectSpec(), deep=False, ffprobe_bin=ffprobe
+    )
+    assert res_v3.verdict == "fail"
+    assert {c.code: c for c in res_v3.l1_checks}["parquet_video_symmetry"].status == "fail"
+
+
+def test_lingbot_vla_v2_template_warns_sub3_cameras_and_diagnoses_scalar_lists(
+    tmp_path: Path,
+) -> None:
+    """契约：LingBot-VLA v2 模板对合法单/双目（<3 相机）仅产 L2 warning 而非 L1 硬阻断，并清晰诊断 shape:[1] 标量列表列。"""
+    from rdp.jobs.model_registry.arch_check import to_subset_inspect_spec
+    from rdp.models.templates import BUILTIN_TEMPLATES, lingbot_vla_v2_spec
+
+    lingbot_tpl = next(t for t in BUILTIN_TEMPLATES if t.template_id == "lingbot_vla_v2")
+    assert lingbot_tpl.check_spec.min_cameras_warn == 3
+    assert lingbot_tpl.check_spec.require_scalar_columns_unwrapped is True
+    inspect_spec = to_subset_inspect_spec(lingbot_vla_v2_spec())
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0)
+
+    # 1. 合法单目与双目数据集：L1 零失败，整体 verdict 为 warn，L2 camera_count_low 为 warn。
+    for cam_count in (1, 2):
+        ds_cam = _build_v21_dataset(
+            tmp_path / f"lingbot_{cam_count}cam", _V21Options(num_rgb_cameras=cam_count)
+        )
+        res = inspect_lerobot_subset(ds_cam, inspect_spec, deep=False, ffprobe_bin=ffprobe)
+        assert res.l1_fail_count == 0, res.l1_checks
+        assert res.verdict == "warn"
+        l2_cam = {c.code: c for c in res.l2_checks}["camera_count_low"]
+        assert l2_cam.status == "warn"
+        assert "不阻断 L1" in l2_cam.detail
+
+    # 2. shape=[1] 标量列存为 Arrow list<float> -> L1 l1_scalar_column_list_type 清晰诊断并推荐修复工具。
+    pa = import_module("pyarrow")
+    ds_scalar = _build_v21_dataset(
+        tmp_path / "lingbot_scalar_list",
+        _V21Options(
+            num_episodes=2,
+            frames_per_ep=60,
+            extra_features={"timestamp": {"dtype": "float32", "shape": [1]}},
+        ),
+    )
+    for ep in range(2):
+        states = [[math.sin((ep * 60 + f) * 0.15) + 0.1 * d for d in range(4)] for f in range(60)]
+        actions = [
+            [math.sin((ep * 60 + f) * 0.15) + 0.35 + 0.1 * d for d in range(4)] for f in range(60)
+        ]
+        _write_typed_parquet(
+            ds_scalar / f"data/chunk-000/episode_{ep:06d}.parquet",
+            {
+                "timestamp": pa.array(
+                    [[float(f) / 30.0] for f in range(60)], type=pa.list_(pa.float32())
+                ),
+                "episode_index": pa.array([ep] * 60, type=pa.int64()),
+                "task_index": pa.array([ep % 2] * 60, type=pa.int64()),
+                "observation.state": states,
+                "action": actions,
+            },
+        )
+    res_scalar = inspect_lerobot_subset(ds_scalar, inspect_spec, deep=False, ffprobe_bin=ffprobe)
+    assert res_scalar.verdict == "fail"
+    scalar_item = {c.code: c for c in res_scalar.l1_checks}["l1_scalar_column_list_type"]
+    assert scalar_item.status == "fail"
+    assert "timestamp" in scalar_item.detail
+    assert scalar_item.evidence["recommended_tool_id"] == "lerobot_lingbot_adapters"
+    assert scalar_item.evidence["recommended_mode"] == "fix_scalar"

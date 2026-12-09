@@ -117,6 +117,7 @@ class ToolRunParameters(_ToolParamModel):
     ingest_mode: IngestMode | None = None
     auto_ingest: bool = True
     modifies_input: bool = False
+    gpu_count: int | None = Field(default=None, strict=True, ge=1, le=8)
     resume_from_job_id: int | None = Field(default=None, strict=True, ge=1)
 
     @model_validator(mode="after")

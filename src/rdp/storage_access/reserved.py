@@ -14,6 +14,11 @@ PLATFORM_RESERVED_TOP_DIRS: frozenset[str] = frozenset({"暂存", "备份", "_mo
 # 隐藏目录及常见文件系统回收站/元数据前缀（如 .Trash-1000、#recycle）。
 HIDDEN_OR_TRASH_PREFIXES: tuple[str, ...] = (".", "#")
 
+# 归档、下载或工具原子切换前的隐藏暂存目录名与前缀（Contract C2）：
+# 扫描发现与 LeRobot 探测一律跳过此类目录，仅认原子 mv 正名后的正式目录。
+STAGING_DIR_NAMES: frozenset[str] = frozenset({".incoming", ".rdp-staging"})
+STAGING_DIR_PREFIXES: tuple[str, ...] = (".incoming",)
+
 # 下载、重打包、传输等进行中标记文件名或后缀；命中时视为写入未完成，禁止纳入稳定同步。
 IN_PROGRESS_MARKERS: frozenset[str] = frozenset(
     {
@@ -40,9 +45,18 @@ _MAX_DIR_NAME_BYTES = 240
 _FORBIDDEN_UNICODE_CATEGORIES = frozenset({"Cc", "Cf", "Cs"})
 
 
+def is_staging_dir(name: str) -> bool:
+    """判断目录名是否属于归档/落盘隐藏暂存目录（.incoming / .incoming* / .rdp-staging）。"""
+    return name in STAGING_DIR_NAMES or name.startswith(STAGING_DIR_PREFIXES)
+
+
 def is_reserved_top_dir(name: str) -> bool:
-    """判断存储根顶层目录名是否属于平台保留目录、隐藏目录或回收站目录。"""
-    return name in PLATFORM_RESERVED_TOP_DIRS or name.startswith(HIDDEN_OR_TRASH_PREFIXES)
+    """判断存储根顶层目录名是否属于平台保留目录、隐藏暂存目录、隐藏目录或回收站目录。"""
+    return (
+        is_staging_dir(name)
+        or name in PLATFORM_RESERVED_TOP_DIRS
+        or name.startswith(HIDDEN_OR_TRASH_PREFIXES)
+    )
 
 
 def is_in_progress_marker(name: str) -> bool:

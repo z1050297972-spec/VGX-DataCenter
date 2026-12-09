@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
@@ -101,6 +101,7 @@ class ExecutionContext:
     clock: JobClock
     _navigation: NavigationWriter | None = field(kw_only=True)
     gpu_index: int | None = field(kw_only=True)
+    gpu_indices: tuple[int, ...] = field(default=(), kw_only=True)
     maintenance: MaintenanceActions | None = field(kw_only=True)
     gpu_example_command: ToolCommand | None = field(kw_only=True)
     navigation_example_path: Path | None = field(kw_only=True)
@@ -177,8 +178,14 @@ class ExecutionContext:
         Time Semantics:
             执行有 command.timeout_s 上限，取消 TERM 宽限 10 秒后升级 KILL，随后有界回收。
         """
+        effective_gpus = self.gpu_indices or (() if self.gpu_index is None else (self.gpu_index,))
         return run_external_process(
-            command, self.reporter, self.log, self.clock, gpu_index=self.gpu_index
+            command,
+            self.reporter,
+            self.log,
+            self.clock,
+            gpu_index=self.gpu_index,
+            gpu_indices=effective_gpus,
         )
 
 
@@ -430,13 +437,35 @@ class _ExecutionRun:
             parameters=record.parameters,
         )
         gpu_example_command = None
+        claim_gpus = (
+            self.work.claim.allocated_gpus
+            if self.work.claim is not None
+            else (() if record.gpu_index is None else (record.gpu_index,))
+        )
         if definition.requires_gpu:
-            if record.gpu_index is None:
+            if not claim_gpus:
+                requested_gpus = (
+                    self.work.claim.requested_gpu_count
+                    if self.work.claim is not None and self.work.claim.requested_gpu_count > 0
+                    else _requested_gpu_count_from_params(record.parameters)
+                )
+                avail_count = (
+                    len(dependencies.resources.pool.available_gpus)
+                    if dependencies.resources is not None
+                    else 0
+                )
+                if avail_count > 0 and requested_gpus > avail_count:
+                    actual_msg = (
+                        f"请求 {requested_gpus} 张 GPU，但本机仅可用 {avail_count} 张："
+                        "可用卡数不足以运行该多卡作业"
+                    )
+                else:
+                    actual_msg = "平台没有可用的卡：GPU配置为空或配置卡在启动核对时全部被移出"
                 raise ExternalError(
                     (
                         _execution_diagnostic(
                             record,
-                            "平台没有可用的卡：GPU配置为空或配置卡在启动核对时全部被移出",
+                            actual_msg,
                             DiagnosticCategory.EXTERNAL,
                         ),
                     )
@@ -446,11 +475,16 @@ class _ExecutionRun:
             command = dependencies.resources.configuration.nvidia_smi
             if command is None:
                 raise DefectError()
-            self.log.write_line(f"领到GPU卡号：{record.gpu_index}", now=dependencies.clock.now())
+            gpu_label = (
+                str(claim_gpus[0])
+                if len(claim_gpus) == 1
+                else ",".join(str(index) for index in claim_gpus)
+            )
+            self.log.write_line(f"领到GPU卡号：{gpu_label}", now=dependencies.clock.now())
             if record.type_name == EXAMPLE_GPU_TYPE:
                 gpu_example_command = ToolCommand(
                     "nvidia-smi",
-                    (str(command), "-i", str(record.gpu_index)),
+                    (str(command), "-i", str(claim_gpus[0])),
                     dependencies.paths.root,
                     policy.GPU_PROBE_TIMEOUT_S,
                 )
@@ -466,7 +500,8 @@ class _ExecutionRun:
             _navigation=None
             if dependencies.resources is None
             else dependencies.resources.navigation,
-            gpu_index=record.gpu_index,
+            gpu_index=claim_gpus[0] if claim_gpus else record.gpu_index,
+            gpu_indices=claim_gpus,
             maintenance=self._maintenance_actions(),
             gpu_example_command=gpu_example_command,
             navigation_example_path=dependencies.paths.navigation_example
@@ -700,3 +735,11 @@ def _with_job_identity(job_id: int, diagnostic: Diagnostic) -> Diagnostic:
         return diagnostic
     objects = (DiagnosticObject(key="job_id", value=str(job_id)),) + diagnostic.objects
     return Diagnostic.model_validate(diagnostic.model_dump() | {"objects": objects})
+
+
+def _requested_gpu_count_from_params(parameters: Mapping[str, object]) -> int:
+    """从持久化作业参数读取可选多卡请求数量（1-8），未声明时默认 1。"""
+    raw = parameters.get("gpu_count")
+    if type(raw) is int and 1 <= raw <= 8:
+        return raw
+    return 1

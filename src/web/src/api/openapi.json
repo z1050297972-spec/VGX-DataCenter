@@ -11970,6 +11970,16 @@
         "title": "TokenState",
         "type": "object"
       },
+      "ToolCategory": {
+        "enum": [
+          "native_ingest",
+          "format_convert",
+          "cleaning_adapt",
+          "l4_download",
+          "archive"
+        ],
+        "type": "string"
+      },
       "ToolIngestItem": {
         "additionalProperties": false,
         "description": "手动/部分入库时选中并可选改名的一项暂存产物。\n\nAttributes:\n    relative_name: 暂存输出目录中的条目名（单数据集固定 `.`，多子目录为子目录名）。\n    dataset_name: 可选目标数据集名覆盖（用于解决重名冲突）；None 使用建议名。",
@@ -12039,6 +12049,19 @@
             "default": "",
             "title": "Description",
             "type": "string"
+          },
+          "gpu_count": {
+            "anyOf": [
+              {
+                "maximum": 8.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu Count"
           },
           "has_preflight": {
             "default": false,
@@ -12430,6 +12453,16 @@
             "title": "Allow Network",
             "type": "boolean"
           },
+          "category": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "default_ingest_mode": {
             "$ref": "#/components/schemas/IngestMode",
             "default": "new_dataset"
@@ -12472,6 +12505,19 @@
             },
             "title": "Formats",
             "type": "array"
+          },
+          "gpu_count": {
+            "anyOf": [
+              {
+                "maximum": 8.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gpu Count"
           },
           "has_preflight": {
             "default": false,

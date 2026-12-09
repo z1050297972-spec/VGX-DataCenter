@@ -12,6 +12,7 @@ import {
   Form,
   Input,
   InputNumber,
+  Pagination,
   Radio,
   Select,
   Switch,
@@ -34,6 +35,17 @@ import {
 import { DiagnosticCard } from "../DiagnosticCard";
 import { canWriteToStorageRoot, type StorageRoot } from "../api/storage";
 import { useStorageRoots } from "../storage/queries";
+import {
+  extractToolScopeTags,
+  getToolGpuBadge,
+  isToolInPlace,
+  matchesToolSearch,
+  resolveToolCategory,
+  sortToolsForCatalog,
+  TOOL_CATEGORY_PILLS,
+  TOOLS_PAGE_SIZE,
+  type ToolCategoryFilter,
+} from "./catalog";
 import { buildCommandPreview } from "./commandPreview";
 import { validateToolsSearch, type ToolsSearch } from "./search";
 
@@ -50,16 +62,14 @@ const toolsRoute = getRouteApi("/tools");
  */
 export function ToolsPage(): ReactElement {
   const search = toolsRoute.useSearch();
+  const navigate = useNavigate();
   const client = useAccountClient();
   const account = useCurrentAccount();
   const accountId = account.data?.account_id;
-  // URL 的 toolId 变化时优先切到新路由指定工具；同一路由参数下保留用户在左侧列表手动点选的工具。
-  const [selection, setSelection] = useState<{
-    readonly searchToolId: string | undefined;
-    readonly pickedToolId: string | undefined;
-  }>({ searchToolId: search.toolId, pickedToolId: search.toolId });
-  const selectedId =
-    selection.searchToolId === search.toolId ? selection.pickedToolId : search.toolId;
+  const [keyword, setKeyword] = useState("");
+  const [category, setCategory] = useState<ToolCategoryFilter>("all");
+  const [page, setPage] = useState(1);
+
   const toolsQuery = useQuery({
     queryKey: ["tools", accountId, "list"],
     enabled: !!account.data,
@@ -69,28 +79,60 @@ export function ToolsPage(): ReactElement {
     gcTime: 0,
   });
   const items = toolsQuery.data?.items ?? [];
-  const activeTool = pickActiveTool(items, selectedId);
-  // 仅当未限定 toolId 或当前激活工具与 URL toolId 一致时应用预填，防止串污染手动切换后的其他工具。
-  const effectiveSearch: ToolsSearch =
-    !search.toolId || activeTool?.tool_id === search.toolId ? search : {};
+  const requestedToolId = search.toolId;
+  const activeTool = requestedToolId
+    ? items.find((item) => item.tool_id === requestedToolId)
+    : undefined;
+  const isDetailView = Boolean(requestedToolId);
+
+  const handleOpenTool = (toolId: string): void => {
+    // 保留从数据集页携带的 datasetId，点击任意卡片后进入独立详情/运行视图。
+    const nextSearch: ToolsSearch = search.datasetId
+      ? { toolId, datasetId: search.datasetId }
+      : { toolId };
+    void navigate({ to: "/tools", search: nextSearch });
+  };
+
+  const handleBackToGrid = (): void => {
+    void navigate({ to: "/tools", search: {} });
+  };
+
   return (
     <section className="tools-page">
       <header className="tools-header">
-        <Breadcrumb items={[{ title: "工具库" }]} />
+        <Breadcrumb
+          items={
+            isDetailView
+              ? [
+                  {
+                    title: (
+                      <button type="button" className="tools-crumb-back" onClick={handleBackToGrid}>
+                        工具库
+                      </button>
+                    ),
+                  },
+                  { title: activeTool?.name ?? requestedToolId },
+                ]
+              : [{ title: "工具库" }]
+          }
+        />
         <Flex align="center" justify="space-between" wrap gap="middle">
           <Typography.Title level={2} className="tools-title">
-            工具库
+            {isDetailView ? (activeTool?.name ?? requestedToolId) : "工具库"}
           </Typography.Title>
-          <Button
-            loading={toolsQuery.isFetching}
-            onClick={() => {
-              void toolsQuery.refetch();
-            }}
-          >
-            重新扫描工具清单
-          </Button>
+          <Flex align="center" gap="small" wrap>
+            {isDetailView && <Button onClick={handleBackToGrid}>返回工具库</Button>}
+            <Button
+              loading={toolsQuery.isFetching}
+              onClick={() => {
+                void toolsQuery.refetch();
+              }}
+            >
+              重新扫描工具清单
+            </Button>
+          </Flex>
         </Flex>
-        {toolsQuery.data && (
+        {!isDetailView && toolsQuery.data && (
           <Typography.Text type="secondary">
             扫描目录：{toolsQuery.data.tools_dir}（支持 &lt;工具名&gt;/rdp-tool.toml 与
             _manifests/*.toml，无需重启服务）
@@ -98,25 +140,37 @@ export function ToolsPage(): ReactElement {
         )}
       </header>
       {toolsQuery.isError && <DiagnosticCard failure={toFailureView(toolsQuery.error)} />}
-      <ToolsContent
-        pending={toolsQuery.isPending}
-        hasError={toolsQuery.isError}
-        items={items}
-        activeTool={activeTool}
-        prefill={effectiveSearch}
-        onSelect={(id) => {
-          setSelection({ searchToolId: search.toolId, pickedToolId: id });
-        }}
-      />
+      {isDetailView ? (
+        <ToolDetailView
+          pending={toolsQuery.isPending}
+          hasError={toolsQuery.isError}
+          requestedToolId={requestedToolId ?? ""}
+          tool={activeTool}
+          prefill={search}
+          onBack={handleBackToGrid}
+        />
+      ) : (
+        <ToolsCatalogGrid
+          pending={toolsQuery.isPending}
+          hasError={toolsQuery.isError}
+          items={items}
+          datasetIdHint={search.datasetId}
+          keyword={keyword}
+          category={category}
+          page={page}
+          onKeywordChange={(next) => {
+            setKeyword(next);
+            setPage(1);
+          }}
+          onCategoryChange={(next) => {
+            setCategory(next);
+            setPage(1);
+          }}
+          onPageChange={setPage}
+          onSelect={handleOpenTool}
+        />
+      )}
     </section>
-  );
-}
-
-function pickActiveTool(items: ToolSummary[], selectedId?: string): ToolSummary | undefined {
-  return (
-    items.find((item) => item.tool_id === selectedId) ??
-    items.find((item) => item.status === "ready") ??
-    items[0]
   );
 }
 
@@ -135,12 +189,61 @@ function buildLaunchCardKey(toolId: string, search: ToolsSearch): string {
   ]);
 }
 
-function ToolsContent(props: {
+function ToolDetailView(props: {
   pending: boolean;
   hasError: boolean;
-  items: ToolSummary[];
-  activeTool: ToolSummary | undefined;
+  requestedToolId: string;
+  tool: ToolSummary | undefined;
   prefill: ToolsSearch;
+  onBack: () => void;
+}): ReactElement {
+  if (props.pending) {
+    return (
+      <Card>
+        <Typography.Text type="secondary">正在加载工具清单…</Typography.Text>
+      </Card>
+    );
+  }
+  if (!props.tool) {
+    if (props.hasError) return <></>;
+    return (
+      <Card>
+        <div className="tools-detail-wrap">
+          <Alert
+            type="warning"
+            showIcon
+            title={`未找到工具「${props.requestedToolId}」`}
+            description="请确认该工具清单是否仍在工具库目录中，或返回工具库列表重新选择。"
+          />
+          <div>
+            <Button onClick={props.onBack}>返回工具库列表</Button>
+          </div>
+        </div>
+      </Card>
+    );
+  }
+  return (
+    <div className="tools-detail-wrap">
+      <ToolLaunchCard
+        key={buildLaunchCardKey(props.tool.tool_id, props.prefill)}
+        tool={props.tool}
+        prefill={props.prefill}
+      />
+    </div>
+  );
+}
+
+function ToolsCatalogGrid(props: {
+  pending: boolean;
+  hasError: boolean;
+  items: readonly ToolSummary[];
+  datasetIdHint: string | undefined;
+  keyword: string;
+  category: ToolCategoryFilter;
+  page: number;
+  onKeywordChange: (value: string) => void;
+  onCategoryChange: (value: ToolCategoryFilter) => void;
+  onPageChange: (page: number) => void;
   onSelect: (id: string) => void;
 }): ReactElement {
   if (!props.pending && props.items.length === 0 && !props.hasError) {
@@ -150,69 +253,149 @@ function ToolsContent(props: {
       </Card>
     );
   }
+
+  const ordered = sortToolsForCatalog(props.items);
+  const filtered = ordered.filter((tool) => {
+    if (props.category !== "all" && resolveToolCategory(tool) !== props.category) {
+      return false;
+    }
+    return matchesToolSearch(tool, props.keyword);
+  });
+  const totalPages = Math.max(1, Math.ceil(filtered.length / TOOLS_PAGE_SIZE));
+  const safePage = Math.min(props.page, totalPages);
+  const pageStart = (safePage - 1) * TOOLS_PAGE_SIZE;
+  const pageItems = filtered.slice(pageStart, pageStart + TOOLS_PAGE_SIZE);
+  const hasFilters = props.keyword.trim().length > 0 || props.category !== "all";
+
   return (
-    <div className="tools-layout">
-      <div className="tools-list" role="list" aria-label="工具清单列表">
-        {props.items.map((tool) => (
-          <ToolListCard
-            key={tool.tool_id}
-            tool={tool}
-            active={props.activeTool?.tool_id === tool.tool_id}
-            onSelect={() => {
-              props.onSelect(tool.tool_id);
-            }}
-          />
-        ))}
-      </div>
-      {props.activeTool && (
-        <ToolLaunchCard
-          key={buildLaunchCardKey(props.activeTool.tool_id, props.prefill)}
-          tool={props.activeTool}
-          prefill={props.prefill}
+    <div className="tools-detail-wrap">
+      {props.datasetIdHint && (
+        <Alert
+          type="info"
+          showIcon
+          title={`已预选源数据集：${props.datasetIdHint}（点击任意工具卡片将自动带入该数据集）`}
         />
+      )}
+      <div className="tools-toolbar">
+        <Input
+          allowClear
+          className="tools-search-input"
+          aria-label="搜索工具"
+          placeholder="搜索工具名、tool_id、适用数据集、机型或格式…"
+          value={props.keyword}
+          onChange={(event) => {
+            props.onKeywordChange(event.target.value);
+          }}
+        />
+        <div className="tools-category-pills" role="tablist" aria-label="工具分类筛选">
+          {TOOL_CATEGORY_PILLS.map((pill) => {
+            const active = props.category === pill.key;
+            return (
+              <button
+                key={pill.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={active ? "tools-pill-btn tools-pill-active" : "tools-pill-btn"}
+                onClick={() => {
+                  props.onCategoryChange(pill.key);
+                }}
+              >
+                {pill.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      {!props.pending && filtered.length === 0 ? (
+        <Card>
+          <Empty
+            description={
+              hasFilters ? "未找到匹配的工具，请调整关键词或切换分类" : "当前分类下暂无可用工具"
+            }
+          >
+            {hasFilters && (
+              <Button
+                onClick={() => {
+                  props.onKeywordChange("");
+                  props.onCategoryChange("all");
+                }}
+              >
+                清空筛选
+              </Button>
+            )}
+          </Empty>
+        </Card>
+      ) : (
+        <>
+          <div className="tools-grid" role="list" aria-label="工具清单列表">
+            {pageItems.map((tool) => (
+              <ToolGridCard
+                key={tool.tool_id}
+                tool={tool}
+                onSelect={() => {
+                  props.onSelect(tool.tool_id);
+                }}
+              />
+            ))}
+          </div>
+          {filtered.length > TOOLS_PAGE_SIZE && (
+            <div className="tools-pagination">
+              <Pagination
+                current={safePage}
+                pageSize={TOOLS_PAGE_SIZE}
+                total={filtered.length}
+                showSizeChanger={false}
+                onChange={props.onPageChange}
+              />
+            </div>
+          )}
+        </>
       )}
     </div>
   );
 }
 
-function ToolListCard(props: {
-  tool: ToolSummary;
-  active: boolean;
-  onSelect: () => void;
-}): ReactElement {
-  const { tool, active, onSelect } = props;
-  const className = active ? "tools-item-btn tools-item-active" : "tools-item-btn";
-  const modeCount = tool.modes.length;
-  const scopeText = formatToolScopeBrief(tool);
-  return (
-    <button type="button" className={className} onClick={onSelect}>
-      <Flex justify="space-between" align="center" gap="small" wrap>
-        <Typography.Text strong>{tool.name}</Typography.Text>
-        <ToolStatusTag status={tool.status} />
-      </Flex>
-      <Typography.Text className="tools-item-meta">
-        {tool.tool_id} · v{tool.version}
-        {tool.requires_gpu ? " · GPU" : ""}
-        {modeCount > 1 ? ` · ${String(modeCount)} 种模式` : ""}
-      </Typography.Text>
-      {tool.description && <Typography.Text type="secondary">{tool.description}</Typography.Text>}
-      {scopeText && <Typography.Text className="tools-item-scope">{scopeText}</Typography.Text>}
-    </button>
-  );
-}
+function ToolGridCard(props: { tool: ToolSummary; onSelect: () => void }): ReactElement {
+  const { tool, onSelect } = props;
+  const gpuBadge = getToolGpuBadge(tool);
+  const inPlace = isToolInPlace(tool);
+  const { visible: scopeTags, overflow } = extractToolScopeTags(tool, 3);
+  const modeCount = Math.max(1, tool.modes.length);
 
-function formatToolScopeBrief(tool: ToolSummary): string {
-  const targetDatasets = tool.target_datasets;
-  if (targetDatasets.length > 0) {
-    return `适用数据集：${targetDatasets.join(" / ")}`;
-  }
-  const parts: string[] = [];
-  if (tool.robot_models.length > 0) parts.push(tool.robot_models.join(" / "));
-  if (tool.formats.length > 0) parts.push(tool.formats.join(" / "));
-  if (parts.length > 0) {
-    return `适用范围：${parts.join(" · ")}`;
-  }
-  return "适用范围：通用（不限特定数据集）";
+  return (
+    <div role="listitem" className="tools-grid-cell">
+      <button type="button" className="tools-card" onClick={onSelect}>
+        {/* 第 1 层：顶行（工具名 + 状态标签 + 轻量 GPU/原位 徽标） */}
+        <div className="tools-card-top">
+          <Typography.Text strong className="tools-card-name">
+            {tool.name}
+          </Typography.Text>
+          <div className="tools-card-badges">
+            <ToolStatusTag status={tool.status} />
+            {gpuBadge && <Tag color="processing">{gpuBadge}</Tag>}
+            {inPlace && <Tag color="warning">原位</Tag>}
+          </div>
+        </div>
+
+        {/* 第 2 层：正文（description 最多 2 行截断） */}
+        <p className="tools-card-desc">{tool.description || "暂无工具说明"}</p>
+
+        {/* 第 3 层：适用范围标签（最多 3 个 + +N） */}
+        <div className="tools-card-scopes">
+          {scopeTags.map((tag) => (
+            <Tag key={tag}>{tag}</Tag>
+          ))}
+          {overflow > 0 && <Tag>+{String(overflow)}</Tag>}
+        </div>
+
+        {/* 第 4 层：底行淡字（tool_id · v版本 · N 种模式） */}
+        <div className="tools-card-footer">
+          {tool.tool_id} · v{tool.version} · {String(modeCount)} 种模式
+        </div>
+      </button>
+    </div>
+  );
 }
 
 function ToolScopeSummary(props: { tool: ToolSummary }): ReactElement {
@@ -271,6 +454,7 @@ interface EffectiveModeView {
   label: string;
   description: string;
   requiresGpu: boolean;
+  gpuCount: number | null;
   requiresInput: boolean;
   defaultTargetDir: string;
   outputFormat: string;
@@ -289,6 +473,7 @@ function resolveActiveMode(tool: ToolSummary, selectedModeId?: string): Effectiv
     label: tool.name,
     description: tool.description,
     requiresGpu: tool.requires_gpu,
+    gpuCount: tool.requires_gpu ? (tool.gpu_count ?? 1) : null,
     requiresInput: tool.requires_input,
     defaultTargetDir: tool.default_target_dir,
     outputFormat: tool.output_format,
@@ -306,6 +491,7 @@ function fromModeSummary(tool: ToolSummary, mode: ToolMode): EffectiveModeView {
     label: mode.label,
     description: mode.description || tool.description,
     requiresGpu: mode.requires_gpu,
+    gpuCount: mode.requires_gpu ? (mode.gpu_count ?? tool.gpu_count ?? 1) : null,
     requiresInput: mode.requires_input,
     defaultTargetDir: mode.default_target_dir,
     outputFormat: mode.output_format,
@@ -826,7 +1012,13 @@ function ToolMetaTags(props: { tool: ToolSummary; activeMode: EffectiveModeView 
       {tool.robot_models.map((model) => (
         <Tag key={model}>型号：{model}</Tag>
       ))}
-      {activeMode.requiresGpu && <Tag color="processing">使用 GPU</Tag>}
+      {activeMode.requiresGpu && (
+        <Tag color="processing">
+          {activeMode.gpuCount && activeMode.gpuCount > 1
+            ? `使用 ${String(activeMode.gpuCount)}×GPU`
+            : "使用 GPU"}
+        </Tag>
+      )}
       {tool.allow_network && <Tag color="cyan">支持联网</Tag>}
       {!activeMode.requiresInput && <Tag color="geekblue">无需本地输入</Tag>}
       {activeMode.usesOutputDir ? (
@@ -1017,15 +1209,42 @@ function ToolOutputFields(props: {
 }
 
 function ToolCommandPreview(props: { preview: string | null }): ReactElement | null {
+  const [copied, setCopied] = useState(false);
   if (!props.preview) return null;
+  const commandText = props.preview;
   return (
     <div className="tools-preview-section">
-      <Typography.Text strong>命令行预览</Typography.Text>
+      <Flex justify="space-between" align="center" gap="small" wrap>
+        <Typography.Text strong>命令行预览</Typography.Text>
+        <Button
+          size="small"
+          onClick={() => {
+            void copyPreviewCommand(commandText, setCopied);
+          }}
+        >
+          {copied ? "已复制" : "复制命令"}
+        </Button>
+      </Flex>
       <pre className="tools-command-box" aria-label="命令行预览">
-        {props.preview}
+        {commandText}
       </pre>
     </div>
   );
+}
+
+async function copyPreviewCommand(
+  text: string,
+  setCopied: (value: boolean) => void,
+): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    setCopied(true);
+    window.setTimeout(() => {
+      setCopied(false);
+    }, 1500);
+  } catch {
+    setCopied(false);
+  }
 }
 
 function ToolLaunchActions(props: {

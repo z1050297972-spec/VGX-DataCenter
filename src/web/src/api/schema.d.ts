@@ -9576,6 +9576,8 @@ export interface components {
             /** Configured */
             configured: boolean;
         };
+        /** @enum {string} */
+        ToolCategory: "native_ingest" | "format_convert" | "cleaning_adapt" | "l4_download" | "archive";
         /**
          * ToolIngestItem
          * @description 手动/部分入库时选中并可选改名的一项暂存产物。
@@ -9636,6 +9638,8 @@ export interface components {
              * @default
              */
             description: string;
+            /** Gpu Count */
+            gpu_count?: number | null;
             /**
              * Has Preflight
              * @default false
@@ -9873,6 +9877,7 @@ export interface components {
              * @default false
              */
             allow_network: boolean;
+            category?: components["schemas"]["ToolCategory"] | null;
             /** @default new_dataset */
             default_ingest_mode: components["schemas"]["IngestMode"];
             /**
@@ -9891,6 +9896,8 @@ export interface components {
              * @default []
              */
             formats: string[];
+            /** Gpu Count */
+            gpu_count?: number | null;
             /**
              * Has Preflight
              * @default false

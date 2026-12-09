@@ -177,7 +177,16 @@ class Scheduler:
                     candidate, None if running >= capacity.concurrency else WaitReason.GPU
                 )
                 continue
-            admission = self.resources.pool.reserve(candidate.job_id, candidate.type_name)
+            requested_gpus = _requested_gpu_count(candidate)
+            admission = (
+                self.resources.pool.reserve(
+                    candidate.job_id,
+                    candidate.type_name,
+                    gpu_count=requested_gpus,
+                )
+                if requested_gpus > 1
+                else self.resources.pool.reserve(candidate.job_id, candidate.type_name)
+            )
             if admission.claim is not None:
                 return self._claim(candidate, admission.claim)
             self._display(candidate, admission.wait_reason)
@@ -426,3 +435,11 @@ def _validate_recovered(recovered: tuple[ExecutionWork, ...]) -> None:
         numbers.append(work.record.job_id)
     if numbers != sorted(set(numbers)):
         raise DefectError()
+
+
+def _requested_gpu_count(candidate: JobRecord) -> int:
+    """从作业参数读取可选多卡请求数量（1-8），未声明或非整数时默认 1。"""
+    raw = candidate.parameters.get("gpu_count")
+    if type(raw) is int and 1 <= raw <= 8:
+        return raw
+    return 1

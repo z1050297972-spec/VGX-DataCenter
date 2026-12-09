@@ -1275,3 +1275,14 @@ def test_data_signature_computation_and_offline_protection(
             ds = session.get(DatasetRow, "dataset-14")
             assert ds is not None and ds.data_signature is not None
             assert ds.data_signature != original_sig
+
+
+def test_is_staging_dir_matches_contract_c2() -> None:
+    """契约（Contract C2）：统一识别 .incoming / .incoming* / .rdp-staging 隐藏暂存目录，放行正式目录名。"""
+    from rdp.storage_access.reserved import is_reserved_top_dir, is_staging_dir
+
+    for staging in (".incoming", ".incoming_job42", ".incoming-20261209", ".rdp-staging"):
+        assert is_staging_dir(staging) is True
+        assert is_reserved_top_dir(staging) is True
+    for formal in ("incoming", "rdp-staging", "pick_and_place", ".Trash-1000"):
+        assert is_staging_dir(formal) is False

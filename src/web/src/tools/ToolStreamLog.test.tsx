@@ -380,3 +380,118 @@ it("验证契约：关闭自动滚底期间新输出缓冲区上限为 MAX_RENDE
   const logBox = screen.getByRole("log", { name: "工具流式日志" });
   expect(logBox.children).toHaveLength(MAX_RENDERED_LINES);
 });
+
+it("验证契约：工具运行失败或 preflight 结束后醒目展示阶段、退出码与末尾关键报错摘要", async () => {
+  const fetchImpl: FetchImplementation = () =>
+    Promise.resolve(
+      Response.json({
+        chunk: {
+          status: "available",
+          offset: 0,
+          next_offset: 160,
+          total_bytes: 160,
+          lines: [
+            "2026-12-09T00:00:01Z stdout tool│loading dataset...",
+            "2026-12-09T00:00:02Z stderr tool│ValueError: missing video episode_000001.mp4",
+            "2026-12-09T00:00:03Z stderr tool│FATAL: conversion aborted",
+          ],
+          has_more: false,
+        },
+      }),
+    );
+
+  const client = createAccountClient({ fetchImpl, onUnauthorized: () => undefined });
+  const baseSummary = completedJob.summary;
+  if (!baseSummary) throw new Error("completedJob 缺少 summary");
+  const failedJob: Job = {
+    ...completedJob,
+    job_id: "94",
+    type_name: "tool_run_gpu",
+    progress: {
+      stage_index: 1,
+      stage_count: 2,
+      stage_name: "运行独立工具",
+      done: 0,
+      total: null,
+      unit: "阶段",
+      total_items: 0,
+      failed_items: 1,
+      warning_count: 0,
+    },
+    summary: {
+      ...baseSummary,
+      outcome: "failed",
+      aborted: true,
+      tool_exit_code: 2,
+    },
+    diagnostics: [
+      {
+        error_count: 1,
+        warning_count: 0,
+        source: "tool",
+        rule: "PROCESS_NONZERO_EXIT",
+        total: 1,
+        samples: [
+          {
+            level: "error",
+            category: "external",
+            stage: "运行独立工具",
+            source: "tool",
+            objects: [],
+            rule: "PROCESS_NONZERO_EXIT",
+            actual: "工具以退出码 2 结束",
+            expected: "退出码 0",
+            consequence: "本次转换失败",
+            next_step: "检查缺失视频文件后重试",
+            error_chain: [],
+          },
+        ],
+      },
+    ],
+  };
+
+  render(
+    <AccountClientProvider client={client}>
+      <ToolStreamLog job={failedJob} />
+    </AccountClientProvider>,
+  );
+
+  expect(await screen.findByText("执行失败 · 阶段：运行独立工具 · 退出码 2")).toBeTruthy();
+  expect(screen.getByText("工具以退出码 2 结束")).toBeTruthy();
+  const tailBox = screen.getByLabelText("末尾关键输出摘要");
+  expect(tailBox.textContent).toContain("ValueError: missing video episode_000001.mp4");
+  expect(tailBox.textContent).toContain("FATAL: conversion aborted");
+
+  cleanup();
+
+  // preflight 结束同样展示阶段与末尾输出摘要。
+  const preflightJob: Job = {
+    ...completedJob,
+    job_id: "95",
+    type_name: "tool_preflight",
+    summary: {
+      ...baseSummary,
+      outcome: "succeeded",
+      aborted: false,
+      tool_exit_code: 0,
+      progress: {
+        stage_index: 1,
+        stage_count: 1,
+        stage_name: "执行只读预检",
+        done: 1,
+        total: 1,
+        unit: "命令",
+        total_items: 1,
+        failed_items: 0,
+        warning_count: 0,
+      },
+    },
+  };
+  render(
+    <AccountClientProvider client={client}>
+      <ToolStreamLog job={preflightJob} />
+    </AccountClientProvider>,
+  );
+  expect(await screen.findByText("只读预检已完成 · 阶段：执行只读预检 · 退出码 0")).toBeTruthy();
+  expect(screen.getByLabelText("末尾关键输出摘要").textContent).toContain("loading dataset...");
+});

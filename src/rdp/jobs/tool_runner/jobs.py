@@ -18,6 +18,7 @@ from rdp.infra.actors import ActorRef
 from rdp.infra.config import StorageRootConfig
 from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import (
+    ConflictError,
     DefectError,
     Diagnostic,
     DiagnosticCategory,
@@ -33,6 +34,7 @@ from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.processes import ToolCommand
 from rdp.jobs.records import find_job
 from rdp.jobs.registry import JobDefinition
+from rdp.jobs.tool_runner._in_place_refresh import refresh_in_place_dataset_signature
 from rdp.jobs.tool_runner._ingest import IngestTarget, ingest_single_staged_item, map_ingest_error
 from rdp.jobs.tool_runner._runtime import (
     ResolvedInput,
@@ -390,7 +392,14 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
             if active_exception is None:
                 raise
             active_exception.add_note(f"收尾写工具运行状态失败：{state_error}")
-    _finalize_run_output(nav_write, root, context, state, resolved_mode)
+    _finalize_run_output(
+        nav_write,
+        root,
+        context,
+        state,
+        resolved_mode,
+        modifies_input=resolved_mode.modifies_input or params.modifies_input,
+    )
 
 
 def _execute_ingest(dependencies: ToolRunnerDependencies | None, context: ExecutionContext) -> None:
@@ -753,13 +762,15 @@ def _finalize_run_output(
     context: ExecutionContext,
     state: ToolRunState,
     resolved_mode: ResolvedToolMode,
+    *,
+    modifies_input: bool = False,
 ) -> None:
-    """工具退出码为 0 后，按登记方式自动整包提交入库或清理只读空暂存。"""
+    """工具退出码为 0 后，按登记方式自动整包提交入库、原位刷新签名或清理只读空暂存。"""
     pending = tuple(item for item in state.items if item.status == "pending")
     warning_count = 0
     if not pending:
-        # 只读检查/信息类模式本身不写 {output_dir}，输出目录为空属正常情况，直接清理空暂存且不报警告。
-        if not resolved_mode.uses_output_dir and state.ingest_mode == "none":
+        # 只读检查/信息类或原位修改模式本身不写 {output_dir}，输出目录为空属正常情况，直接清理空暂存且不报警告。
+        if (not resolved_mode.uses_output_dir or modifies_input) and state.ingest_mode == "none":
             if remove_if_empty(
                 root,
                 nav_write.paths,
@@ -793,6 +804,25 @@ def _finalize_run_output(
             )
     elif state.ingest_mode == "new_dataset":
         _submit_auto_ingest_jobs(nav_write, context, state, pending)
+    if modifies_input and state.ingest_mode == "none" and state.input_dataset_id is not None:
+        try:
+            refresh_in_place_dataset_signature(context, nav_write, state)
+        except (ConflictError, ExternalError) as refresh_error:
+            warning_count += 1
+            context.reporter.diagnostic(
+                Diagnostic(
+                    level=DiagnosticLevel.WARNING,
+                    category=DiagnosticCategory.EXTERNAL,
+                    stage="原位刷新签名",
+                    source=state.tool.tool_id,
+                    objects=(DiagnosticObject(key="dataset_id", value=state.input_dataset_id),),
+                    rule="TOOL_IN_PLACE_REFRESH_FAILED",
+                    actual=f"原位工具已成功，但自动刷新数据集信息版本/签名失败：{refresh_error}",
+                    expected="成功更新数据集信息.json 版本并刷新单数据集索引签名",
+                    consequence="模型准入矩阵暂未自动翻为 stale_data",
+                    next_step="稍后对该数据集执行一次重新扫描以刷新 data_signature",
+                )
+            )
     context.reporter.report(
         JobProgress(
             stage_index=2,

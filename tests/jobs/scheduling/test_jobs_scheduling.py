@@ -1231,9 +1231,9 @@ def test_released_gpu_does_not_bypass_earlier_head_in_same_scan(tmp_path: Path) 
 
         occupied: ResourceClaim | None = None
 
-        def reserve(self, job_id: int, type_name: str) -> Admission:
+        def reserve(self, job_id: int, type_name: str, *, gpu_count: int = 1) -> Admission:
             """归还发生在返回等卡结果之前，后续队首看到的卡已空闲，不依赖线程时序。"""
-            admission = super().reserve(job_id, type_name)
+            admission = super().reserve(job_id, type_name, gpu_count=gpu_count)
             if job_id == 5 and admission.wait_reason is WaitReason.GPU:
                 assert self.occupied is not None
                 self.release(self.occupied)

@@ -116,9 +116,32 @@ export function ToolRunPanel(props: ToolRunPanelProps): ReactElement {
     );
   }
   const canOperate = terminal && !state.staging_cleaned;
+  const failureInfo = terminal ? extractToolFailureInfo(job) : null;
   return (
     <Card title="工具运行信息与产物">
       <div className="tools-run-section">
+        {failureInfo && (
+          <Alert
+            type="error"
+            showIcon
+            title={failureInfo.title}
+            description={
+              <div className="tools-failure-banner-body">
+                {failureInfo.summary && (
+                  <Typography.Paragraph className="tools-failure-summary">
+                    {failureInfo.summary}
+                  </Typography.Paragraph>
+                )}
+                {failureInfo.nextStep && (
+                  <Typography.Text type="secondary">建议：{failureInfo.nextStep}</Typography.Text>
+                )}
+                <Typography.Text type="secondary">
+                  可复制下方完整执行命令在终端复现定位，或排查后点击「原地续跑」。
+                </Typography.Text>
+              </div>
+            }
+          />
+        )}
         <ToolTraceSummary state={state} />
         <ToolCommandBox commandLine={state.command_line} copied={copied} setCopied={setCopied} />
         {state.staging_cleaned && <Alert type="info" title="暂存目录与本机临时目录已清理" />}
@@ -368,6 +391,38 @@ function renderStatusTag(status: ToolStagedItem["status"]): ReactElement {
   if (status === "conflict") return <Tag color="warning">名称冲突</Tag>;
   if (status === "failed") return <Tag color="error">入库失败</Tag>;
   return <Tag color="default">待入库</Tag>;
+}
+
+interface ToolFailureInfo {
+  readonly title: string;
+  readonly summary: string | null;
+  readonly nextStep: string | null;
+}
+
+function isFailedToolJob(job: Job): boolean {
+  const exitCode = job.summary?.tool_exit_code ?? null;
+  return (
+    job.summary?.outcome === "failed" ||
+    job.summary?.aborted === true ||
+    (exitCode !== null && exitCode !== 0)
+  );
+}
+
+function extractToolFailureInfo(job: Job): ToolFailureInfo | null {
+  if (!isFailedToolJob(job)) return null;
+  const firstDiag = job.diagnostics.flatMap((group) => group.samples)[0];
+  const stage =
+    firstDiag?.stage ??
+    job.summary?.progress?.stage_name ??
+    job.progress?.stage_name ??
+    "运行独立工具";
+  const exitCode = job.summary?.tool_exit_code ?? null;
+  const exitSuffix = exitCode !== null ? ` · 退出码 ${String(exitCode)}` : "";
+  return {
+    title: `工具运行失败（阶段：${stage}${exitSuffix}）`,
+    summary: firstDiag?.actual ?? null,
+    nextStep: firstDiag?.next_step ?? null,
+  };
 }
 
 async function copyCommand(text: string, setCopied: (value: boolean) => void): Promise<void> {

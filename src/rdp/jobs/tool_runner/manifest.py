@@ -45,6 +45,13 @@ _FROZEN = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 type ParamValue = str | int | float | bool
 type ParamKind = Literal["string", "text", "select", "int", "float", "bool", "tokens"]
 type IngestMode = Literal["new_dataset", "none"]
+type ToolCategory = Literal[
+    "native_ingest",
+    "format_convert",
+    "cleaning_adapt",
+    "l4_download",
+    "archive",
+]
 
 
 class ToolParamSpec(BaseModel):
@@ -153,6 +160,7 @@ class ToolModeSpec(BaseModel):
     resume: ToolCommandSpec | None = None
     preflight: ToolCommandSpec | None = None
     requires_gpu: bool | None = None
+    gpu_count: int | None = Field(default=None, ge=1, le=8)
     requires_input: bool | None = None
     timeout_s: int | None = Field(default=None, ge=1, le=MAX_TOOL_TIMEOUT_S)
     output_format: str | None = None
@@ -207,7 +215,9 @@ class ToolManifest(BaseModel):
     description: str = Field(default="", max_length=256)
     tool_dir: str = Field(default=".", min_length=1, max_length=512)
     executable: str = Field(min_length=1, max_length=512)
+    category: ToolCategory | None = None
     requires_gpu: bool = False
+    gpu_count: int | None = Field(default=None, ge=1, le=8)
     requires_input: bool = True
     allow_network: bool = False
     timeout_s: int = Field(default=DEFAULT_TOOL_TIMEOUT_S, ge=1, le=MAX_TOOL_TIMEOUT_S)
@@ -323,6 +333,7 @@ class ResolvedToolMode:
     params: tuple[ToolParamSpec, ...]
     uses_output_dir: bool
     modifies_input: bool = False
+    gpu_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -496,10 +507,17 @@ def resolve_tool_mode(manifest: ToolManifest, mode_id: str | None = None) -> Res
                 description=manifest.description,
                 run_args=manifest.run.args,
             ),
+            gpu_count=(manifest.gpu_count or 1) if manifest.requires_gpu else None,
         )
     chosen = _find_mode_spec(manifest, mode_id)
     scoped_params = tuple(
         spec for spec in manifest.params if not spec.modes or chosen.id in spec.modes
+    )
+    eff_requires_gpu = manifest.requires_gpu if chosen.requires_gpu is None else chosen.requires_gpu
+    eff_gpu_count = (
+        (chosen.gpu_count if chosen.gpu_count is not None else (manifest.gpu_count or 1))
+        if eff_requires_gpu
+        else None
     )
     eff_requires_input = (
         manifest.requires_input if chosen.requires_input is None else chosen.requires_input
@@ -513,9 +531,7 @@ def resolve_tool_mode(manifest: ToolManifest, mode_id: str | None = None) -> Res
         run=chosen.run,
         resume=chosen.resume,
         preflight=chosen.preflight,
-        requires_gpu=(
-            manifest.requires_gpu if chosen.requires_gpu is None else chosen.requires_gpu
-        ),
+        requires_gpu=eff_requires_gpu,
         requires_input=eff_requires_input,
         timeout_s=manifest.timeout_s if chosen.timeout_s is None else chosen.timeout_s,
         output_format=chosen.output_format or manifest.output_format,
@@ -537,6 +553,7 @@ def resolve_tool_mode(manifest: ToolManifest, mode_id: str | None = None) -> Res
             description=eff_desc,
             run_args=chosen.run.args,
         ),
+        gpu_count=eff_gpu_count,
     )
 
 

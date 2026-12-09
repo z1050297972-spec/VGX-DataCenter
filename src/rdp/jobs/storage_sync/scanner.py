@@ -75,6 +75,7 @@ from rdp.storage_access.reserved import (
     HIDDEN_OR_TRASH_PREFIXES,
     is_in_progress_marker,
     is_reserved_top_dir,
+    is_staging_dir,
 )
 
 logger = logging.getLogger(__name__)
@@ -2244,6 +2245,20 @@ def _check_path_exclusions(
     """按 1 -> 2 -> 3 三层短路规则判断目录是否应排除；命中即记诊断并返回 True。"""
     name = PurePosixPath(rel_path).name
 
+    # 第 1 层（隐藏归档暂存目录优先跳过，仅认原子 mv 正名后的正式目录；Contract C2）。
+    if is_staging_dir(name):
+        diagnostics.append(
+            ScanDiagnosticItem(
+                category="in_progress",
+                storage_root_name=root.name,
+                rel_path=rel_path,
+                abs_path=abs_str,
+                layer="system_builtin",
+                reason=f"命中隐藏归档暂存目录（{name}），仅识别原子改名后的正式目录",
+            )
+        )
+        return True
+
     # 第 1 层（在途目录名优先识别，便于在诊断面板清晰归入 in_progress）。
     if _is_in_progress_name(name):
         diagnostics.append(
@@ -2321,6 +2336,60 @@ def _needs_explicit_kind_check(name: str) -> bool:
     return lower.endswith((".mcap", ".hdf5", ".h5", *_ARCHIVE_SUFFIXES))
 
 
+def _record_invalid_utf8_entry_diag(
+    diagnostics: list[ScanDiagnosticItem],
+    *,
+    root_name: str,
+    rel_path: str | None,
+    abs_str: str,
+    entry_name: str,
+    kind_label: str,
+) -> None:
+    """记录含非法 UTF-8 字节的子项诊断，保持枚举主循环分支简洁。"""
+    safe_entry = _sanitize_utf8(entry_name)
+    safe_rel = f"{_sanitize_utf8(rel_path)}/{safe_entry}" if rel_path else safe_entry
+    diagnostics.append(
+        ScanDiagnosticItem(
+            category="unrecognized",
+            storage_root_name=root_name,
+            rel_path=safe_rel,
+            abs_path=_sanitize_utf8(f"{abs_str}/{entry_name}"),
+            layer="format_inspect",
+            reason=f"{kind_label}名称含非法 UTF-8 字节（{safe_entry}），已跳过识别",
+            detail=safe_entry,
+        )
+    )
+
+
+def _collect_large_container_child(
+    entry_name: str,
+    child_dirs: set[str],
+    diagnostics: list[ScanDiagnosticItem],
+    *,
+    root_name: str,
+    rel_path: str | None,
+    abs_str: str,
+    emit_diagnostics: bool,
+) -> None:
+    """超阈值大容器快路径：仅校验 UTF-8 与保留前缀后记录候选子目录名。"""
+    if not _is_valid_utf8(entry_name):
+        if emit_diagnostics:
+            _record_invalid_utf8_entry_diag(
+                diagnostics,
+                root_name=root_name,
+                rel_path=rel_path,
+                abs_str=abs_str,
+                entry_name=entry_name,
+                kind_label="子项",
+            )
+        return
+    if (
+        not entry_name.startswith(HIDDEN_OR_TRASH_PREFIXES)
+        and entry_name not in _ANY_DEPTH_RESERVED_DIRS
+    ):
+        child_dirs.add(entry_name)
+
+
 def _read_dir_children_for_classify(
     directory: Path,
     *,
@@ -2346,6 +2415,9 @@ def _read_dir_children_for_classify(
                 if checkpoint is not None and idx % _SCANDIR_CHECKPOINT_STEP == 0:
                     checkpoint()
                 entry_name = entry.name
+                if is_staging_dir(entry_name):
+                    # 同级隐藏归档暂存目录仅跳过自身，不阻断同容器内已完成原子改名的正式目录（Contract C2）。
+                    continue
                 if _is_in_progress_name(entry_name):
                     if emit_diagnostics:
                         safe_entry = _sanitize_utf8(entry_name)
@@ -2365,31 +2437,15 @@ def _read_dir_children_for_classify(
                     confirmed_dirs > _LARGE_CONTAINER_BRANCH_THRESHOLD
                     and not _needs_explicit_kind_check(entry_name)
                 ):
-                    if not _is_valid_utf8(entry_name):
-                        if emit_diagnostics:
-                            safe_entry = _sanitize_utf8(entry_name)
-                            safe_rel = (
-                                f"{_sanitize_utf8(rel_path)}/{safe_entry}"
-                                if rel_path
-                                else safe_entry
-                            )
-                            diagnostics.append(
-                                ScanDiagnosticItem(
-                                    category="unrecognized",
-                                    storage_root_name=root.name,
-                                    rel_path=safe_rel,
-                                    abs_path=_sanitize_utf8(f"{abs_str}/{entry_name}"),
-                                    layer="format_inspect",
-                                    reason=f"子项名称含非法 UTF-8 字节（{safe_entry}），已跳过识别",
-                                    detail=safe_entry,
-                                )
-                            )
-                        continue
-                    if (
-                        not entry_name.startswith(HIDDEN_OR_TRASH_PREFIXES)
-                        and entry_name not in _ANY_DEPTH_RESERVED_DIRS
-                    ):
-                        child_dirs.add(entry_name)
+                    _collect_large_container_child(
+                        entry_name,
+                        child_dirs,
+                        diagnostics,
+                        root_name=root.name,
+                        rel_path=rel_path,
+                        abs_str=abs_str,
+                        emit_diagnostics=emit_diagnostics,
+                    )
                     continue
                 is_dir, is_file, perm_err = _classify_dir_entry_kind(entry)
                 if perm_err is not None:
@@ -2410,22 +2466,13 @@ def _read_dir_children_for_classify(
                 if is_dir:
                     if not _is_valid_utf8(entry_name):
                         if emit_diagnostics:
-                            safe_entry = _sanitize_utf8(entry_name)
-                            safe_rel = (
-                                f"{_sanitize_utf8(rel_path)}/{safe_entry}"
-                                if rel_path
-                                else safe_entry
-                            )
-                            diagnostics.append(
-                                ScanDiagnosticItem(
-                                    category="unrecognized",
-                                    storage_root_name=root.name,
-                                    rel_path=safe_rel,
-                                    abs_path=_sanitize_utf8(f"{abs_str}/{entry_name}"),
-                                    layer="format_inspect",
-                                    reason=f"子目录名称含非法 UTF-8 字节（{safe_entry}），已跳过识别",
-                                    detail=safe_entry,
-                                )
+                            _record_invalid_utf8_entry_diag(
+                                diagnostics,
+                                root_name=root.name,
+                                rel_path=rel_path,
+                                abs_str=abs_str,
+                                entry_name=entry_name,
+                                kind_label="子目录",
                             )
                         continue
                     child_dirs.add(entry_name)

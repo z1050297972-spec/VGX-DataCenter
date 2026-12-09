@@ -961,3 +961,50 @@ def test_custom_receipt_fallback_and_large_unrecognized_dir_isolation(tmp_path: 
         assert any(
             d.category == "unrecognized" and d.rel_path == "a_noise_dir" for d in report.diagnostics
         )
+
+
+def test_scanner_ignores_hidden_staging_dirs_until_atomic_rename(tmp_path: Path) -> None:
+    """契约（Contract C2）：扫描器统一跳过 .incoming / .incoming* / .rdp-staging，不阻断同级正式目录；原子 mv 正名后立即识别。"""
+    with scan_env(tmp_path) as env:
+        root = env.make_root("nas_staging_c2")
+
+        # 顶层与嵌套容器内的隐藏暂存目录一律忽略，且不得把同级容器整包误标为 in_progress。
+        make_lerobot_dir(root / ".incoming", codebase_version="v3.0")
+        make_lerobot_dir(root / ".incoming_wave2", codebase_version="v3.0")
+        make_lerobot_dir(root / ".rdp-staging" / "staged_child", codebase_version="v3.0")
+        make_lerobot_dir(root / "suite_box" / ".incoming-tmp", codebase_version="v3.0")
+        make_lerobot_dir(root / "suite_box" / ".rdp-staging", codebase_version="v3.0")
+        make_lerobot_dir(root / "suite_box" / "formal_task_a", codebase_version="v3.0")
+        make_lerobot_dir(root / "formal_top", codebase_version="v3.0")
+
+        report_before = scan_storage_roots(
+            env.dependencies(),
+            StorageSyncScanParams(),
+            scan_job_id=109,
+            now=NOW,
+            checkpoint=_noop,
+            retry_delays=(),
+        )
+        rel_before = {item.rel_path for item in report_before.new_datasets}
+        assert rel_before == {"formal_top", "suite_box/formal_task_a"}
+        assert any(
+            d.category == "in_progress" and d.rel_path == ".incoming_wave2"
+            for d in report_before.diagnostics
+        )
+        assert any(
+            d.category == "in_progress" and d.rel_path == ".rdp-staging"
+            for d in report_before.diagnostics
+        )
+
+        # 原子 mv 正名后立即被扫描发现。
+        (root / ".incoming_wave2").rename(root / "promoted_wave2")
+        report_after = scan_storage_roots(
+            env.dependencies(),
+            StorageSyncScanParams(),
+            scan_job_id=110,
+            now=NOW,
+            checkpoint=_noop,
+            retry_delays=(),
+        )
+        rel_after = {item.rel_path for item in report_after.new_datasets}
+        assert rel_after == {"formal_top", "promoted_wave2", "suite_box/formal_task_a"}

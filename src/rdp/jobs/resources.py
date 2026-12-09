@@ -67,31 +67,28 @@ class ResourcePool:
         self._claims: dict[int, ResourceClaim] = {}
         self._lock = Lock()
 
-    def reserve(self, job_id: int, type_name: str) -> Admission:
-        """同时预留类型名额和最小编号空闲卡。
+    @property
+    def available_gpus(self) -> tuple[int, ...]:
+        """启动核对通过的本机可用物理卡号升序元组（只读快照）。"""
+        return self._available
+
+    def reserve(self, job_id: int, type_name: str, *, gpu_count: int = 1) -> Admission:
+        """同时预留类型名额和最小编号空闲卡（支持按 gpu_count 分配多卡）。
 
         Args:
             job_id: 1 至 2^63-1 正编号，不得已持有凭据。
             type_name: 队列头的类型键；调用方已保证同类 FIFO 和恢复优先。
+            gpu_count: 需卡作业请求的连续空闲卡数（默认 1，正整数）；非需卡类型忽略此值。
 
         Returns:
-            类型满返回空 claim、空原因；需卡且所有通过启动核对的卡忙返回空 claim、GPU 原因。
-            成功返回唯一凭据；本实例可用卡列表为空仍成功、gpu_index=None，执行器以外部失败结束。
+            类型满返回空 claim、空原因；需卡且本机总卡数满足请求但当前空闲卡数不足时返回空 claim、GPU 原因。
+            成功返回唯一凭据；本实例可用卡为空或本机总卡数小于请求卡数时仍放行并置 gpu_index=None，
+            交由执行器立即以清晰外部诊断失败收尾，避免队列永久死等。
             已删除类型使用全实例唯一的诊断名额、不领卡，交执行器失败收尾，不堵死队列。
-
-        Raises:
-            DefectError: 非法编号/键、同一作业重复申请或内存锁超过 RESOURCE_POOL_LOCK_TIMEOUT_S。
-
-        Side Effects:
-            成功原子增加本类型计数并标记卡主；失败不占任何资源。
-            启动核对失败的卡本实例绝不分配，不提供运行期重新启用入口，修复后须重启再核对。
-            领取事务失败、线程启动失败或停止前未启动时，调用方必须 release，不能等下次重启。
-            已提交但未启动的领取须先由主循环处理数据库退回，不能只归还内存名额而遗留伪运行状态。
-
-        Time Semantics:
-            只在主循环调用，不等待其他作业结束；内存短锁内不做 I/O。
         """
         _storage.identifier(job_id, internal=True)
+        if type(gpu_count) is not int or gpu_count < 1:
+            raise DefectError()
         # 空登记表的公共查询只做同一套键校验，无匹配不会执行类型函数。
         JobRegistry().lookup(type_name)
         with self._guard():
@@ -107,15 +104,27 @@ class ResourcePool:
                 raise DefectError()
             if count >= capacity:
                 return Admission(None, None)
-            gpu_index = None
-            if definition is not None and definition.requires_gpu and self._available:
-                occupied = {item.gpu_index for item in self._claims.values()}
-                gpu_index = next(
-                    (index for index in self._available if index not in occupied), None
-                )
-                if gpu_index is None:
-                    return Admission(None, WaitReason.GPU)
-            claim = ResourceClaim(job_id, type_name, gpu_index)
+            gpu_index: int | None = None
+            gpu_indices: tuple[int, ...] = ()
+            requested = 0
+            if definition is not None and definition.requires_gpu:
+                requested = gpu_count
+                if self._available and gpu_count <= len(self._available):
+                    occupied = {
+                        index for item in self._claims.values() for index in item.allocated_gpus
+                    }
+                    free = tuple(index for index in self._available if index not in occupied)
+                    if len(free) < gpu_count:
+                        return Admission(None, WaitReason.GPU)
+                    gpu_indices = free[:gpu_count]
+                    gpu_index = gpu_indices[0]
+            claim = ResourceClaim(
+                job_id,
+                type_name,
+                gpu_index,
+                gpu_indices=gpu_indices,
+                requested_gpu_count=requested,
+            )
             self._claims[job_id] = claim
             return Admission(claim, None)
 

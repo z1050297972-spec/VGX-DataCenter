@@ -59,12 +59,23 @@ class ResourceClaim:
     Attributes:
         job_id: 永久正编号，同一时刻只允许一个凭据。
         type_name: 类型容量的稳定键。
-        gpu_index: 非负物理卡号；无需 GPU 或本实例没有可用卡时 None，需卡作业由执行器按外部失败结束。
+        gpu_index: 领到的主物理卡号（多卡时为最小卡号）；无需 GPU 或无足够可用卡时 None。
+        gpu_indices: 多卡分配时的物理卡号升序元组；单卡兼容调用可省略为空，经 allocated_gpus 统一读取。
+        requested_gpu_count: 本次申请的卡数（非 GPU 作业为 0），供执行器区分“无卡配置”与“请求卡数大于本机总卡数”。
     """
 
     job_id: int
     type_name: str
     gpu_index: int | None
+    gpu_indices: tuple[int, ...] = ()
+    requested_gpu_count: int = 0
+
+    @property
+    def allocated_gpus(self) -> tuple[int, ...]:
+        """返回本次实际占用的全部物理卡号升序元组，兼容仅传单卡 gpu_index 的构造。"""
+        if self.gpu_indices:
+            return self.gpu_indices
+        return () if self.gpu_index is None else (self.gpu_index,)
 
 
 @dataclass(frozen=True)

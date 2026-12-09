@@ -33,6 +33,7 @@ from rdp.infra.fs_readonly import (
     scan_directory,
 )
 from rdp.jobs._process_io import run_bounded_command
+from rdp.storage_access.reserved import is_staging_dir
 
 # 逐批读取 Arrow 行数上限，避免百万帧高维向量整表物化撑爆内存（规范 2.7）。
 _PARQUET_BATCH_ROWS = 2048
@@ -44,7 +45,34 @@ _MAX_SAFE_INT = 2**63 - 1
 _P50_SAMPLE_CAP = 2048
 # 扫描残留文件与目录探测的条目硬上限，防止海量小文件目录拖垮扫描。
 _MAX_SCAN_ENTRIES = 50_000
+# 视频文件对称性扫描条目上限：支持 10k+ episode * 多相机（如 10,040 * 4 = 40k+）目录完整核验。
+_MAX_VIDEO_SYMMETRY_SCAN_ENTRIES = 250_000
 _MAX_SCAN_DEPTH = 6
+_VIDEO_FILE_SUFFIXES: tuple[str, ...] = (".mp4", ".mkv", ".avi", ".webm", ".mov")
+# 明显非任务指令的占位词集合（大小写不敏感，整条文本精确匹配，避免误杀合法英文/中文长指令）。
+_PLACEHOLDER_TASK_TEXTS: frozenset[str] = frozenset(
+    {
+        "valid",
+        "none",
+        "null",
+        "n/a",
+        "na",
+        "nan",
+        "nil",
+        "undefined",
+        "unknown",
+        "placeholder",
+        "todo",
+        "tbd",
+        "empty",
+        "dummy",
+        "test",
+        "default",
+        "-",
+        "--",
+        "...",
+    }
+)
 # 每 16 项触发检查点，保证慢速 NFS 单目录缺少 READDIRPLUS 时脉冲间隔严格低于 JOB_CHECKPOINT_MAX_S(1s)。
 _CHECKPOINT_STRIDE = 16
 # 快速模式残留扫描单目录条目上限，防止相机 PNG 目录消耗数万次 NFS 调用。
@@ -560,21 +588,22 @@ def _parse_cameras(features: dict[str, object]) -> tuple[CameraInfo, ...]:
     return tuple(cameras)
 
 
-def _find_files_by_suffix(
+def _find_files_by_suffixes(
     root: Path,
-    suffix: str,
+    suffixes: tuple[str, ...],
     *,
     max_depth: int = _MAX_SCAN_DEPTH,
     max_entries: int = _MAX_SCAN_ENTRIES,
     stop_after: int | None = None,
     checkpoint: Callable[[], None] = lambda: None,
-) -> tuple[list[Path], str | None]:
-    """使用只读 scandir 有界流式遍历目录查找指定后缀的普通文件，不跟随软链接。"""
+) -> tuple[list[Path], str | None, bool]:
+    """使用只读 scandir 有界流式遍历目录查找指定后缀集合的普通文件，不跟随软链接；同时返回是否触发条目截断。"""
     found: list[Path] = []
     visited = 0
     perm_error: str | None = None
+    truncated = False
     stack: list[tuple[Path, int]] = [(root, 0)]
-    lower_suffix = suffix.lower()
+    lower_suffixes = tuple(item.lower() for item in suffixes)
     while stack:
         current, depth = stack.pop()
         subdirs: list[Path] = []
@@ -585,9 +614,10 @@ def _find_files_by_suffix(
                     if visited % _CHECKPOINT_STRIDE == 0:
                         checkpoint()
                     if visited > max_entries:
+                        truncated = True
                         found.sort()
-                        return found, perm_error
-                    if entry.is_symlink():
+                        return found, perm_error, truncated
+                    if entry.is_symlink() or is_staging_dir(entry.name):
                         continue
                     child = current / entry.name
                     try:
@@ -595,12 +625,12 @@ def _find_files_by_suffix(
                             if depth < max_depth:
                                 subdirs.append(child)
                         elif entry.is_file(follow_symlinks=False) and entry.name.lower().endswith(
-                            lower_suffix
+                            lower_suffixes
                         ):
                             found.append(child)
                             if stop_after is not None and len(found) >= stop_after:
                                 found.sort()
-                                return found, perm_error
+                                return found, perm_error, truncated
                     except PermissionError as error:
                         perm_error = perm_error or _sanitize_utf8(f"遍历 {child} 权限不足：{error}")
                     except OSError:
@@ -614,6 +644,27 @@ def _find_files_by_suffix(
         for sub in sorted(subdirs, key=lambda item: item.name, reverse=True):
             stack.append((sub, depth + 1))
     found.sort()
+    return found, perm_error, truncated
+
+
+def _find_files_by_suffix(
+    root: Path,
+    suffix: str,
+    *,
+    max_depth: int = _MAX_SCAN_DEPTH,
+    max_entries: int = _MAX_SCAN_ENTRIES,
+    stop_after: int | None = None,
+    checkpoint: Callable[[], None] = lambda: None,
+) -> tuple[list[Path], str | None]:
+    """使用只读 scandir 有界流式遍历目录查找指定后缀的普通文件，不跟随软链接。"""
+    found, perm_error, _truncated = _find_files_by_suffixes(
+        root,
+        (suffix,),
+        max_depth=max_depth,
+        max_entries=max_entries,
+        stop_after=stop_after,
+        checkpoint=checkpoint,
+    )
     return found, perm_error
 
 
@@ -730,6 +781,20 @@ def _inspect_shallow_with_payload(
     """内部共用：返回浅层结构化结果以及已解析的 info.json 字典。"""
     checkpoint()
     whitespace = _has_whitespace(directory)
+    if is_staging_dir(directory.name):
+        return (
+            LeRobotShallowInfo(
+                directory=_sanitize_utf8(str(directory)),
+                has_path_whitespace=whitespace,
+                is_complete=False,
+                missing_items=(),
+                permission_error=None,
+                parse_error=(
+                    f"目录 {directory.name} 为隐藏归档暂存目录，仅识别原子改名后的正式目录"
+                ),
+            ),
+            None,
+        )
     payload, perm_error, parse_error, info_missing = _load_info_payload(directory, max_meta_bytes)
     if payload is None:
         return (
@@ -1044,6 +1109,25 @@ def _inspect_v3_tasks_parquet_index(schema: Any) -> _V3TasksIndexInfo:
     )
 
 
+def _is_invalid_task_instruction(text: str) -> bool:
+    """判断任务文本是否为空白、空引号或明显非指令占位标记（如 valid/none/null/n/a，大小写不敏感）。"""
+    cleaned = text.strip()
+    if not cleaned:
+        return True
+    # 兼容上游脚本写入字面空引号（如 "" / '' / “”）或带外层引号的占位词。
+    unquoted = cleaned
+    while len(unquoted) >= 2 and (
+        (unquoted[0] == '"' and unquoted[-1] == '"')
+        or (unquoted[0] == "'" and unquoted[-1] == "'")
+        or (unquoted[0] == "“" and unquoted[-1] == "”")
+        or (unquoted[0] == "‘" and unquoted[-1] == "’")
+    ):
+        unquoted = unquoted[1:-1].strip()
+    if not unquoted:
+        return True
+    return unquoted.lower() in _PLACEHOLDER_TASK_TEXTS
+
+
 def _load_tasks_metadata(
     directory: Path,
     normalized_version: str | None,
@@ -1051,9 +1135,9 @@ def _load_tasks_metadata(
     *,
     checkpoint: Callable[[], None] = lambda: None,
 ) -> tuple[dict[int, str], list[str], str | None, _V3TasksIndexInfo | None]:
-    """按版本加载任务列表；返回 (task_index->task, 空文本警告列表, 读取错误, v3 索引信息)。"""
+    """按版本加载任务列表；返回 (task_index->task, 空白/假指令条目描述列表, 读取错误, v3 索引信息)。"""
     tasks: dict[int, str] = {}
-    empty_keys: list[str] = []
+    invalid_entries: list[str] = []
     v3_index_info: _V3TasksIndexInfo | None = None
     checkpoint()
     try:
@@ -1098,8 +1182,8 @@ def _load_tasks_metadata(
                         )
                         idx = _coerce_strict_int(raw_idx)
                         text = _sanitize_utf8(str(raw_text).strip()) if raw_text is not None else ""
-                        if not text:
-                            empty_keys.append(str(idx))
+                        if _is_invalid_task_instruction(text):
+                            invalid_entries.append(f"{idx}({text!r})")
                         tasks[idx] = text
                         ordinal += 1
         else:
@@ -1130,13 +1214,13 @@ def _load_tasks_metadata(
                     idx = _coerce_strict_int(ordinal if raw_tidx is None else raw_tidx)
                     raw_text = rec.get("task")
                     text = _sanitize_utf8(str(raw_text).strip()) if raw_text is not None else ""
-                    if not text:
-                        empty_keys.append(str(idx))
+                    if _is_invalid_task_instruction(text):
+                        invalid_entries.append(f"{idx}({text!r})")
                     tasks[idx] = text
                     ordinal += 1
     except (OSError, ValueError, TypeError, OverflowError, json.JSONDecodeError) as error:
         return {}, [], _sanitize_utf8(f"读取任务元数据失败：{error}"), v3_index_info
-    return tasks, empty_keys, None, v3_index_info
+    return tasks, invalid_entries, None, v3_index_info
 
 
 def _select_episode_indices(
@@ -1857,7 +1941,7 @@ def _check_incomplete_artifacts(
                         break
                     if not deep and dir_visited > _MAX_INCOMPLETE_PER_DIR_FAST:
                         break
-                    if entry.is_symlink():
+                    if entry.is_symlink() or is_staging_dir(entry.name):
                         continue
                     child = current / entry.name
                     lower = entry.name.lower()
@@ -2197,7 +2281,7 @@ def _build_topology_l2_checks(
                 title="相机视角数量检查",
                 detail=(
                     f"非深度相机数 {len(rgb_cameras)} < {spec.min_cameras_warn}"
-                    f"（总相机数 {len(shallow.cameras)}）"
+                    f"（合法单/双目仅作 L2 warning 提示，不阻断 L1；总相机数 {len(shallow.cameras)}）"
                 ),
                 evidence={
                     "rgb_camera_count": len(rgb_cameras),
@@ -2712,6 +2796,243 @@ def _build_counts_l1_check(
     )
 
 
+def _partition_videos_by_camera(
+    videos_dir: Path,
+    all_video_files: Sequence[Path],
+    video_cameras: Sequence[CameraInfo],
+) -> dict[str, set[Path]]:
+    """按路径分量将磁盘视频归属到各相机键，兼容 v2 (chunk-*/<video_key>/) 与 v3 (<video_key>/chunk-*/)。"""
+    cam_keys = {cam.key for cam in video_cameras}
+    actual_by_cam: dict[str, set[Path]] = {cam.key: set() for cam in video_cameras}
+    for vpath in all_video_files:
+        try:
+            rel_parts = vpath.relative_to(videos_dir).parts
+        except ValueError:
+            continue
+        for part in rel_parts:
+            if part in cam_keys:
+                actual_by_cam[part].add(vpath)
+                break
+    return actual_by_cam
+
+
+def _collect_data_parquet_symmetry_issues(
+    directory: Path,
+    payload: dict[str, object],
+    normalized_version: str | None,
+    episodes: Sequence[dict[str, Any]],
+    all_data_files: Sequence[Path],
+) -> list[str]:
+    """核对 episodes 期望引用的 data parquet 与磁盘实际分片集合是否一致。"""
+    expected_data_paths: set[Path] = set()
+    for ep in episodes:
+        resolved_data = _resolve_episode_data_path(directory, payload, normalized_version, ep)
+        if resolved_data is None:
+            return []
+        expected_data_paths.add(resolved_data)
+    actual_data_set = set(all_data_files)
+    issues: list[str] = []
+    missing_pq = sorted(expected_data_paths - actual_data_set)
+    orphan_pq = sorted(actual_data_set - expected_data_paths)
+    if missing_pq:
+        issues.append(
+            f"data 缺少 {len(missing_pq)} 个 parquet 分片"
+            f"（首个：{_relative_posix_label(directory, missing_pq[0])}）"
+        )
+    if orphan_pq:
+        issues.append(
+            f"data 多出 {len(orphan_pq)} 个孤儿 parquet 分片"
+            f"（首个：{_relative_posix_label(directory, orphan_pq[0])}）"
+        )
+    return issues
+
+
+@dataclass(frozen=True)
+class _VideoSymmetryContext:
+    """单数据集 Parquet 与视频对称性核验共享上下文。"""
+
+    directory: Path
+    payload: dict[str, object]
+    normalized_version: str | None
+    episodes: Sequence[dict[str, Any]]
+    parquet_count: int
+    truncated: bool
+
+
+def _check_single_camera_video_symmetry(
+    cam: CameraInfo,
+    ctx: _VideoSymmetryContext,
+    actual_vids: set[Path],
+    *,
+    checkpoint: Callable[[], None],
+) -> tuple[dict[str, JsonValue], list[str]]:
+    """核对单路相机的期望视频集合与磁盘实际视频文件，返回证据字典与不对称问题列表。"""
+    expected_vids: set[Path] = set()
+    vid_resolvable = True
+    for ep in ctx.episodes:
+        resolved_vid = _resolve_episode_video_path(
+            ctx.directory, ctx.payload, ctx.normalized_version, cam.key, ep
+        )
+        if resolved_vid is None:
+            vid_resolvable = False
+            break
+        expected_vids.add(resolved_vid)
+
+    missing_vids: list[Path] = []
+    orphan_vids: list[Path] = []
+    if vid_resolvable:
+        if ctx.truncated:
+            # 仅在超出超大枚举上限时，对期望视频路径退化做 O(1) 存在性检查，不误报截断缺失。
+            for idx_v, expected_path in enumerate(sorted(expected_vids), start=1):
+                if idx_v % _CHECKPOINT_STRIDE == 0:
+                    checkpoint()
+                if not expected_path.is_file():
+                    missing_vids.append(expected_path)
+                    if len(missing_vids) >= 10:
+                        break
+        else:
+            missing_vids = sorted(expected_vids - actual_vids)
+            orphan_vids = sorted(actual_vids - expected_vids)
+
+    cam_stat: dict[str, JsonValue] = {
+        "expected_videos": len(expected_vids) if vid_resolvable else None,
+        "actual_videos": len(actual_vids),
+        "parquet_files": ctx.parquet_count,
+        "missing_count": len(missing_vids),
+        "orphan_count": len(orphan_vids),
+    }
+    issues: list[str] = []
+    if missing_vids:
+        cam_stat["missing_samples"] = cast(
+            JsonValue, [_relative_posix_label(ctx.directory, p) for p in missing_vids[:5]]
+        )
+        issues.append(
+            f"{cam.key} 缺少 {len(missing_vids)} 个视频文件"
+            f"（期望 {len(expected_vids)}，实有 {len(actual_vids)}，"
+            f"parquet={ctx.parquet_count}，首个缺失：{_relative_posix_label(ctx.directory, missing_vids[0])}）"
+        )
+    if orphan_vids:
+        cam_stat["orphan_samples"] = cast(
+            JsonValue, [_relative_posix_label(ctx.directory, p) for p in orphan_vids[:5]]
+        )
+        issues.append(
+            f"{cam.key} 多出 {len(orphan_vids)} 个孤儿视频文件"
+            f"（期望 {len(expected_vids)}，实有 {len(actual_vids)}，"
+            f"首个孤儿：{_relative_posix_label(ctx.directory, orphan_vids[0])}）"
+        )
+    is_v3 = ctx.normalized_version is not None and ctx.normalized_version.startswith("3.")
+    if not is_v3 and not ctx.truncated and len(actual_vids) != ctx.parquet_count and not issues:
+        issues.append(
+            f"{cam.key} 视频文件数（{len(actual_vids)}）与 data parquet 文件数（{ctx.parquet_count}）不对称"
+        )
+    return cam_stat, issues
+
+
+def _build_parquet_video_symmetry_l1_check(
+    directory: Path,
+    payload: dict[str, object],
+    shallow: LeRobotShallowInfo,
+    episodes: Sequence[dict[str, Any]],
+    all_data_files: Sequence[Path],
+    *,
+    checkpoint: Callable[[], None] = lambda: None,
+) -> InspectCheckItem:
+    """L1：核验 Parquet 分片与各相机视频文件集合/集数对称性，快速抓出孤儿缺失（如 10,040 parquet vs 10,039 mp4）。"""
+    title = "Parquet 与视频集数/文件对称性"
+    video_cameras = [cam for cam in shallow.cameras if cam.dtype == "video"]
+    if not video_cameras:
+        return InspectCheckItem(
+            layer="L1",
+            code="parquet_video_symmetry",
+            status="skipped",
+            title=title,
+            detail="数据集不含外部 video 特征，跳过 Parquet 与视频对称性核验",
+        )
+    if not episodes or not all_data_files:
+        return InspectCheckItem(
+            layer="L1",
+            code="parquet_video_symmetry",
+            status="skipped",
+            title=title,
+            detail="缺少 episode 元数据或 data parquet，跳过 Parquet 与视频对称性核验",
+        )
+    try:
+        videos_dir = _safe_subpath(directory, "videos")
+    except ValueError as error:
+        return InspectCheckItem(
+            layer="L1",
+            code="parquet_video_symmetry",
+            status="fail",
+            title=title,
+            detail=_sanitize_utf8(str(error)),
+        )
+    all_video_files, video_perm, truncated = _find_files_by_suffixes(
+        videos_dir,
+        _VIDEO_FILE_SUFFIXES,
+        max_entries=_MAX_VIDEO_SYMMETRY_SCAN_ENTRIES,
+        checkpoint=checkpoint,
+    )
+    if video_perm is not None:
+        return InspectCheckItem(
+            layer="L1",
+            code="parquet_video_symmetry",
+            status="fail",
+            title=title,
+            detail=video_perm,
+        )
+
+    actual_by_cam = _partition_videos_by_camera(videos_dir, all_video_files, video_cameras)
+    issues = _collect_data_parquet_symmetry_issues(
+        directory, payload, shallow.normalized_version, episodes, all_data_files
+    )
+    evidence_cameras: dict[str, JsonValue] = {}
+    symmetry_ctx = _VideoSymmetryContext(
+        directory=directory,
+        payload=payload,
+        normalized_version=shallow.normalized_version,
+        episodes=episodes,
+        parquet_count=len(all_data_files),
+        truncated=truncated,
+    )
+    for cam in video_cameras:
+        checkpoint()
+        cam_stat, cam_issues = _check_single_camera_video_symmetry(
+            cam,
+            symmetry_ctx,
+            actual_by_cam[cam.key],
+            checkpoint=checkpoint,
+        )
+        evidence_cameras[cam.key] = cam_stat
+        issues.extend(cam_issues)
+
+    if issues:
+        return InspectCheckItem(
+            layer="L1",
+            code="parquet_video_symmetry",
+            status="fail",
+            title=title,
+            detail=f"检测到 {len(issues)} 处 Parquet/视频不对称；首个：{issues[0]}",
+            evidence={
+                "parquet_files": len(all_data_files),
+                "cameras": evidence_cameras,
+                "issues": cast(JsonValue, issues[:10]),
+            },
+        )
+    return InspectCheckItem(
+        layer="L1",
+        code="parquet_video_symmetry",
+        status="pass",
+        title=title,
+        detail=(
+            f"data 共 {len(all_data_files)} 个 parquet 分片，{len(video_cameras)} 路相机视频文件与元数据完全对称"
+        ),
+        evidence={
+            "parquet_files": len(all_data_files),
+            "cameras": evidence_cameras,
+        },
+    )
+
+
 def _relative_posix_label(directory: Path, path: Path) -> str:
     """将子集内文件路径格式化为相对 POSIX 路径，绝不泄露宿主机绝对前缀并转义孤立代理。"""
     try:
@@ -2955,6 +3276,13 @@ def inspect_lerobot_subset(
                 ),
                 InspectCheckItem(
                     layer="L1",
+                    code="parquet_video_symmetry",
+                    status="skipped",
+                    title="Parquet 与视频集数/文件对称性",
+                    detail="核心元数据不完整或不可读，跳过对称性核验",
+                ),
+                InspectCheckItem(
+                    layer="L1",
                     code="video_probe",
                     status="skipped",
                     title="视频流可解性与零 B 帧检查",
@@ -3065,7 +3393,12 @@ def inspect_lerobot_subset(
                 detail=(
                     "任务表为空"
                     if not tasks_map
-                    else f"存在空白任务指令，task_index={empty_task_keys[:10]}"
+                    else f"存在空白或非指令占位假任务文本（共 {len(empty_task_keys)} 条）：{', '.join(empty_task_keys[:10])}"
+                ),
+                evidence=(
+                    {"invalid_task_entries": cast(JsonValue, empty_task_keys[:10])}
+                    if empty_task_keys
+                    else {}
                 ),
             )
         )
@@ -3154,6 +3487,18 @@ def inspect_lerobot_subset(
 
     # L1：标量列非列表类型规范
     l1_checks.append(_build_scalar_list_l1_check(directory, spec, scalar_feature_cols, data_stats))
+
+    # L1：Parquet 与视频集数/文件对称性（快速模式亦全量检出孤儿/缺失，如 10,040 parquet vs 10,039 mp4）
+    l1_checks.append(
+        _build_parquet_video_symmetry_l1_check(
+            directory,
+            payload,
+            shallow,
+            episodes,
+            all_data_files,
+            checkpoint=checkpoint,
+        )
+    )
 
     # L1：视频探测 + L3 视频详情
     video_check, video_evidence = _probe_videos(

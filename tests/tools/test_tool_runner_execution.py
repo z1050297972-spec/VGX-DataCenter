@@ -604,3 +604,420 @@ args = ["{output_dir}"]
         assert (outside_keep / "important.txt").read_text(encoding="utf-8") == "keep"
     finally:
         harness.close()
+
+
+def test_in_place_tool_auto_refreshes_dataset_signature_and_marks_model_stale(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """契约：原位工具（modifies_input=True + ingest_mode=none + dataset_id + 退出码 0）完工自动刷新单数据集版本与 data_signature，驱动 /models 翻为 stale_data；非零退出或只读模式不触发刷新。"""
+    import json
+    from dataclasses import replace
+
+    from rdp.infra.config import StorageConfig
+    from rdp.infra.storage import (
+        DeviceNumber,
+        MountInspector,
+        StorageAccessChecker,
+        read_storage_root,
+    )
+    from rdp.jobs.datasets.models import DatasetRow
+    from rdp.models.models import DatasetArchitectureCheckRow
+    from rdp.models.service import compute_freshness
+
+    # 1. 先安装“先产出一个位于可写根的新数据集，再对其执行原位清洗/失败/只读模式”的测试工具。
+    seed_script = """
+import json, sys
+from pathlib import Path
+out_dir = Path(sys.argv[1])
+(out_dir / "meta").mkdir(parents=True, exist_ok=True)
+(out_dir / "meta" / "info.json").write_text(json.dumps({
+    "codebase_version": "v2.1",
+    "robot_type": "aloha",
+    "fps": 30,
+    "total_episodes": 2,
+    "total_frames": 60,
+}), encoding="utf-8")
+(out_dir / "data.bin").write_bytes(b"v21")
+"""
+    seed_manifest = """
+schema_version = 1
+id = "seed_writable_ds"
+name = "可写根种子数据集工具"
+version = "0.1.0"
+executable = "run.py"
+requires_input = false
+output_format = "lerobot"
+output_version = "2.1"
+
+[run]
+args = ["{output_dir}"]
+"""
+    inplace_script = """
+import json, sys
+from pathlib import Path
+mode = sys.argv[1]
+target = Path(sys.argv[2])
+if mode == "fail_clean":
+    print("simulated error", file=sys.stderr, flush=True)
+    raise SystemExit(2)
+if mode == "clean":
+    info_path = target / "meta" / "info.json"
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    info["codebase_version"] = "v3.0"
+    info_path.write_text(json.dumps(info), encoding="utf-8")
+    print("in-place upgrade done", flush=True)
+elif mode == "audit":
+    print("readonly audit ok", flush=True)
+"""
+    inplace_manifest = """
+schema_version = 1
+id = "inplace_cleaner"
+name = "原位清洗测试工具"
+version = "0.3.0"
+executable = "run.py"
+default_ingest_mode = "none"
+
+[[modes]]
+id = "clean"
+label = "原位升级"
+modifies_input = true
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["clean", "{input_path}"]
+
+[[modes]]
+id = "fail_clean"
+label = "原位失败"
+modifies_input = true
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["fail_clean", "{input_path}"]
+
+[[modes]]
+id = "audit"
+label = "只读检查"
+modifies_input = false
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["audit", "{input_path}"]
+"""
+    _install_fake_tool(fake_nav.nav_root, "seed_writable_ds", seed_script, seed_manifest)
+    _install_fake_tool(fake_nav.nav_root, "inplace_cleaner", inplace_script, inplace_manifest)
+
+    harness = _RunnerHarness(tmp_path, fake_nav)
+    try:
+        # 挂载合成 mountinfo，让单数据集 reindex 执行真实第二段存储检查并产出 data_signature。
+        roots = harness.rescan.roots
+        devices = {
+            root.uuid: DeviceNumber(8, idx + 1)
+            for idx, root in enumerate(roots)
+            if root.uuid is not None
+        }
+        mount_lines: list[str] = []
+        for idx, root in enumerate(roots):
+            if root.nfs_export is not None:
+                mount_lines.append(
+                    f"{idx + 1} 0 0:{idx + 20} / {root.path} rw - nfs4 {root.nfs_export} rw"
+                )
+            else:
+                mount_lines.append(f"{idx + 1} 0 8:{idx + 1} / {root.path} rw - ext4 /dev/fake rw")
+        mount_text = "\n".join(mount_lines)
+        checker = StorageAccessChecker(
+            MountInspector(roots, lambda: mount_text, devices.get, lambda: NOW),
+            StorageConfig(access_timeout_s=1),
+            read_storage_root,
+        )
+        harness.rescan = replace(harness.rescan, storage=checker)
+        harness.nav_write = build_nav_write_dependencies(harness.rescan, harness.paths)
+        harness.registry = production_registry(harness.rescan, harness.nav_write)
+        harness.service = JobService(harness.engine, harness.registry)
+
+        # 2. 先在可写存储根入库一个绑定数据集，取得初始 data_signature。
+        seed_run = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "seed_writable_ds",
+                "params": {},
+                "output_root": "platform_nas",
+                "target_dir": "editable",
+                "dataset_name": "editable_ds",
+                "ingest_mode": "new_dataset",
+                "auto_ingest": True,
+            },
+        )
+        assert seed_run.summary is not None and seed_run.summary.outcome is JobOutcome.SUCCEEDED
+        ingest_ids = harness.queued_jobs_of(TOOL_INGEST_TYPE)
+        assert len(ingest_ids) == 1
+        ingest_rec = harness.execute_existing(ingest_ids[0])
+        assert ingest_rec.summary is not None and ingest_rec.summary.outcome is JobOutcome.SUCCEEDED
+        seed_state = read_run_state(harness.paths, seed_run.job_id)
+        assert seed_state is not None and seed_state.items[0].dataset_id is not None
+        dataset_id = seed_state.items[0].dataset_id
+
+        with session_scope(harness.engine, read_only=True) as session:
+            ds_before = session.get(DatasetRow, dataset_id)
+            assert ds_before is not None and ds_before.data_signature is not None
+            initial_sig = ds_before.data_signature
+
+        # 模拟该数据集在 /models 准入矩阵已有 fresh 核验记录。
+        fake_check = DatasetArchitectureCheckRow(
+            dataset_id=dataset_id,
+            arch_id=1,
+            checked_spec_version=1,
+            checked_data_signature=initial_sig,
+            auto_verdict="pass",
+            checked_at=NOW,
+        )
+        assert (
+            compute_freshness(
+                dataset_exists=True,
+                current_data_signature=initial_sig,
+                current_spec_version=1,
+                check=fake_check,
+            )
+            == "fresh"
+        )
+
+        # 3. 只读模式（modifies_input=False）成功退出：绝不误刷 data_revision 或 data_signature。
+        audit_run = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "inplace_cleaner",
+                "mode": "audit",
+                "dataset_id": dataset_id,
+                "params": {},
+                "output_root": "platform_nas",
+                "ingest_mode": "none",
+                "auto_ingest": False,
+            },
+        )
+        assert audit_run.summary is not None and audit_run.summary.outcome is JobOutcome.SUCCEEDED
+        with session_scope(harness.engine, read_only=True) as session:
+            ds_after_audit = session.get(DatasetRow, dataset_id)
+            assert ds_after_audit is not None and ds_after_audit.data_signature == initial_sig
+
+        # 4. 原位模式但退出码非 0：绝不刷新 data_revision 或 data_signature。
+        failed_run = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "inplace_cleaner",
+                "mode": "fail_clean",
+                "dataset_id": dataset_id,
+                "params": {},
+                "output_root": "platform_nas",
+                "ingest_mode": "none",
+                "auto_ingest": False,
+            },
+        )
+        assert failed_run.summary is not None and failed_run.summary.outcome is JobOutcome.FAILED
+        with session_scope(harness.engine, read_only=True) as session:
+            ds_after_fail = session.get(DatasetRow, dataset_id)
+            assert ds_after_fail is not None and ds_after_fail.data_signature == initial_sig
+
+        # 5. 原位模式（modifies_input=True + ingest_mode=none + dataset_id）退出码 0：
+        #    自动推进 数据集信息.json 版本、同步格式副本并刷新 datasets.data_signature -> stale_data！
+        clean_run = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "inplace_cleaner",
+                "mode": "clean",
+                "dataset_id": dataset_id,
+                "params": {},
+                "output_root": "platform_nas",
+                "ingest_mode": "none",
+                "auto_ingest": False,
+            },
+        )
+        assert clean_run.summary is not None and clean_run.summary.outcome is JobOutcome.SUCCEEDED
+        assert clean_run.summary.warning_count == 0
+
+        info_doc = json.loads(
+            (harness.nav_root / "按任务" / "editable_ds" / "数据集信息.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert info_doc["data_revision"] == 1
+        assert info_doc["in_place_last_tool"]["tool_id"] == "inplace_cleaner"
+        assert info_doc["in_place_last_tool"]["codebase_version"] == "v3.0"
+        fmt_field = next(f for f in info_doc["fields"] if f["name"] == "数据格式")
+        assert fmt_field["value_markdown"].startswith("LeRobot v3.0")
+
+        replica_doc = json.loads(
+            (
+                harness.nav_root / "按格式" / "lerobot" / "2.1" / "editable_ds" / "数据集信息.json"
+            ).read_text(encoding="utf-8")
+        )
+        assert replica_doc["data_revision"] == 1
+
+        with session_scope(harness.engine, read_only=True) as session:
+            ds_after_clean = session.get(DatasetRow, dataset_id)
+            assert ds_after_clean is not None and ds_after_clean.data_signature is not None
+            new_sig = ds_after_clean.data_signature
+            assert new_sig != initial_sig
+
+        assert (
+            compute_freshness(
+                dataset_exists=True,
+                current_data_signature=new_sig,
+                current_spec_version=1,
+                check=fake_check,
+            )
+            == "stale_data"
+        )
+    finally:
+        harness.close()
+
+
+def test_multi_gpu_allocation_passes_cuda_visible_devices_and_handles_shortage(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """契约：Worker 按 gpu_count 分配多卡并透传 CUDA_VISIBLE_DEVICES=0,1；并发占卡时安全等待，本机总卡数不足时快速明确失败。"""
+    from zoneinfo import ZoneInfo
+
+    from rdp.jobs.navigation import NavigationWriter
+    from rdp.jobs.resources import ResourcePool
+    from rdp.jobs.schedules import ScheduleRegistry
+    from rdp.jobs.scheduling import WorkerResources, WorkerScheduling
+    from rdp.jobs.scheduling_types import SchedulingCatalog, SchedulingSettings, TypeCapacity
+    from rdp.jobs.tool_runner import TOOL_RUN_GPU_TYPE
+    from rdp.jobs.types import WaitReason
+
+    script_body = """
+import os, sys
+from pathlib import Path
+out_dir = Path(sys.argv[1])
+out_dir.mkdir(parents=True, exist_ok=True)
+(out_dir / "gpus.txt").write_text(os.environ.get("CUDA_VISIBLE_DEVICES", ""), encoding="utf-8")
+print(f"seen_cuda={os.environ.get('CUDA_VISIBLE_DEVICES', '')}", flush=True)
+"""
+    manifest = """
+schema_version = 1
+id = "multi_gpu_runner"
+name = "多卡透传测试工具"
+version = "0.1.0"
+executable = "run.py"
+requires_input = false
+requires_gpu = true
+gpu_count = 2
+default_ingest_mode = "none"
+
+[run]
+args = ["{output_dir}"]
+"""
+    _install_fake_tool(fake_nav.nav_root, "multi_gpu_runner", script_body, manifest)
+    harness = _RunnerHarness(tmp_path, fake_nav)
+    try:
+        types = tuple(
+            TypeCapacity(
+                item.type_name,
+                item.display_name,
+                max(2, item.concurrency)
+                if item.type_name == TOOL_RUN_GPU_TYPE
+                else item.concurrency,
+                item.requires_gpu,
+            )
+            for item in harness.registry.definitions()
+        )
+        settings = SchedulingSettings((0, 1), types)
+        pool = ResourcePool(settings, available_gpus=(0, 1))
+        catalog = SchedulingCatalog(
+            settings, ScheduleRegistry((), harness.registry), ZoneInfo("UTC")
+        )
+        worker_resources = WorkerResources(
+            WorkerScheduling(catalog, Path("/usr/bin/true"), 30),
+            pool,
+            NavigationWriter(),
+        )
+
+        # 1. 占用 1 张卡后，请求 2 卡返回 WaitReason.GPU（不抢占、不超分配）。
+        single_adm = pool.reserve(101, TOOL_RUN_GPU_TYPE, gpu_count=1)
+        assert single_adm.claim is not None and single_adm.claim.allocated_gpus == (0,)
+        busy_adm = pool.reserve(102, TOOL_RUN_GPU_TYPE, gpu_count=2)
+        assert busy_adm.claim is None and busy_adm.wait_reason is WaitReason.GPU
+        pool.release(single_adm.claim)
+
+        # 2. 两卡均空闲时，分配 (0, 1) 并向子进程透传 CUDA_VISIBLE_DEVICES=0,1。
+        submitted = harness.service.submit_system(
+            TOOL_RUN_GPU_TYPE,
+            {
+                "tool_id": "multi_gpu_runner",
+                "params": {},
+                "output_root": "platform_nas",
+                "ingest_mode": "none",
+                "auto_ingest": False,
+                "gpu_count": 2,
+            },
+            now=NOW,
+        )
+        dual_adm = pool.reserve(submitted.job_id, TOOL_RUN_GPU_TYPE, gpu_count=2)
+        assert dual_adm.claim is not None and dual_adm.claim.allocated_gpus == (0, 1)
+        with session_scope(harness.engine) as session:
+            record = claim_job(
+                session,
+                submitted.job_id,
+                now=NOW,
+                paths=harness.paths,
+                gpu_index=dual_adm.claim.gpu_index,
+            )
+        deps = ExecutorDependencies(
+            harness.engine,
+            harness.registry,
+            harness.paths,
+            JobClock(lambda: NOW, time.monotonic),
+            resources=worker_resources,
+            storage=None,
+        )
+        finished = execute_job(
+            ExecutionWork(record, ExecutionMode.FRESH, None, claim=dual_adm.claim),
+            deps,
+            ExecutionSignals(Event(), Event(), ExecutionMonitor([], None, Lock())),
+        )
+        assert finished is not None and finished.summary is not None
+        assert finished.summary.outcome is JobOutcome.SUCCEEDED
+        assert pool.claims() == ()
+        log_text = "\n".join(read_log_chunk(harness.paths, finished.log_path, offset=0).lines)
+        assert "领到GPU卡号：0,1" in log_text
+        assert "CUDA_VISIBLE_DEVICES=0,1" in log_text
+        assert "seen_cuda=0,1" in log_text
+
+        # 3. 请求 4 卡但本机总共仅 2 卡：不永久死等，快速以明确外部错误结束。
+        too_many = harness.service.submit_system(
+            TOOL_RUN_GPU_TYPE,
+            {
+                "tool_id": "multi_gpu_runner",
+                "params": {},
+                "output_root": "platform_nas",
+                "ingest_mode": "none",
+                "auto_ingest": False,
+                "gpu_count": 4,
+            },
+            now=NOW,
+        )
+        shortage_adm = pool.reserve(too_many.job_id, TOOL_RUN_GPU_TYPE, gpu_count=4)
+        assert shortage_adm.claim is not None and shortage_adm.claim.allocated_gpus == ()
+        with session_scope(harness.engine) as session:
+            shortage_rec = claim_job(
+                session,
+                too_many.job_id,
+                now=NOW,
+                paths=harness.paths,
+                gpu_index=shortage_adm.claim.gpu_index,
+            )
+        failed = execute_job(
+            ExecutionWork(shortage_rec, ExecutionMode.FRESH, None, claim=shortage_adm.claim),
+            deps,
+            ExecutionSignals(Event(), Event(), ExecutionMonitor([], None, Lock())),
+        )
+        assert failed is not None and failed.summary is not None
+        assert failed.summary.outcome is JobOutcome.FAILED
+        assert pool.claims() == ()
+        assert any(
+            "请求 4 张 GPU，但本机仅可用 2 张" in sample.actual
+            for group in failed.diagnostics
+            for sample in group.samples
+        )
+    finally:
+        harness.close()
