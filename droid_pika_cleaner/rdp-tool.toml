@@ -2,6 +2,7 @@ schema_version = 1
 id = "droid_pika_cleaner"
 name = "[专项清洗] DROID 100 与 Pika Grab Tube 清洗"
 version = "0.1.0"
+category = "archive"
 description = "纯 CPU、低内存清洗 DROID 100（空指令过滤 + AV1→H.264 零 B 帧裁剪）与 Pika Grab Tube v3.0（去 16-bit TIFF 深度列 + 6D→16D 规范四元数）"
 tool_dir = "."
 executable = "bin/droid_pika_cleaner"

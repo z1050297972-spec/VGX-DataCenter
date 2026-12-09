@@ -2,6 +2,7 @@ schema_version = 1
 id = "aloha_50hz_to_25hz"
 name = "[专项清洗] ALOHA 50Hz → 25Hz 降采样与重编"
 version = "0.1.0"
+category = "archive"
 description = "面向 ALOHA / Mobile ALOHA 8 个 50Hz LeRobot v3.0 子集的 25Hz 精确偶数帧降采样、NVENC 零 B 帧重编、视频边界错位修复与内嵌 PNG 转 MP4"
 tool_dir = "."
 executable = "bin/aloha_50hz_to_25hz"

@@ -547,14 +547,11 @@ def test_all_14_manifests_pass_rdp_8601_schema_and_contract_c1() -> None:
     all_manifests = builtin_manifests + ext_manifests
     assert len(all_manifests) == 14, f"Expected 14 manifests, found {len(all_manifests)}: {all_manifests}"
 
-    # Contract C1: strictly forbid category / gpu_count before F1 upgrade
+    # Contract C1 (post-F1 upgrade): every manifest declares a valid category
+    valid_categories = {"native_ingest", "format_convert", "cleaning_adapt", "l4_download", "archive"}
     for mp in all_manifests:
         raw = tomllib.loads(mp.read_text(encoding="utf-8"))
-        assert "category" not in raw, f"C1 violation: 'category' found in {mp}"
-        assert "gpu_count" not in raw, f"C1 violation: 'gpu_count' found in {mp}"
-        for m in raw.get("modes", []):
-            assert "category" not in m, f"C1 violation: mode 'category' in {mp}"
-            assert "gpu_count" not in m, f"C1 violation: mode 'gpu_count' in {mp}"
+        assert raw.get("category") in valid_categories, f"Missing/invalid category in {mp}: {raw.get('category')!r}"
 
         fallback_id = mp.parent.name if mp.name == "rdp-tool.toml" else mp.stem
         dt = manifest_mod._load_one(mp, fallback_id)

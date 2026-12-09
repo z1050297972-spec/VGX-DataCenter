@@ -2,6 +2,7 @@ schema_version = 1
 id = "lerobot_lingbot_adapters"
 name = "[格式适配] 通用 LeRobot v2/v3 → LingBot v3.0 适配器"
 version = "0.2.0"
+category = "format_convert"
 description = "面向任意 LeRobot v2.0/v2.1/v3.0 的通用 LingBot v3.0 标准化适配器（默认新目录输出、安全原位模式、仅修元数据与只读预检），并保留 habit / molmoact2 / rw-rl / fix-scalar 专项模式"
 tool_dir = "."
 executable = "bin/lerobot_lingbot_adapters"
@@ -19,6 +20,7 @@ id = "normalize"
 label = "通用标准化到新目录（normalize）"
 description = "非破坏将 LeRobot v2/v3 转为 LingBot v3.0 并输出到新目录（自动保留 .download_receipt.json，NVENC/CPU 混合转码与长分片切分）"
 requires_gpu = true
+gpu_count = 2
 default_ingest_mode = "new_dataset"
 modifies_input = false
 
@@ -34,6 +36,7 @@ id = "normalize_inplace"
 label = "通用原位标准化（normalize --in-place）"
 description = "零副本原位升级 LeRobot v2/v3 至 LingBot v3.0；删源前强制跑完只读 preflight，孤儿缺漏超限或未允许时自动中止保现场"
 requires_gpu = true
+gpu_count = 2
 default_ingest_mode = "none"
 modifies_input = true
 

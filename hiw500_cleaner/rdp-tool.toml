@@ -2,6 +2,7 @@ schema_version = 1
 id = "hiw500_cleaner"
 name = "[专项清洗] HIW-500 子任务重构与双目左目裁切"
 version = "0.1.0"
+category = "archive"
 description = "面向 BitRobot HIW-500-LeRobot (Unitree G1, v3.0) 的原位子任务重构（234 类细粒度标签）与头部双目 1280×480 AV1 → 640×480 H.264 NVENC 裁切重编"
 tool_dir = "."
 executable = "bin/hiw500_cleaner"

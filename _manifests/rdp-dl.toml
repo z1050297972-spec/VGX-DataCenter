@@ -2,7 +2,8 @@
 schema_version = 1
 id = "rdp-dl"
 name = "开源数据/模型下载 (rdp-dl)"
-version = "0.1.0"
+version = "0.2.3"
+category = "l4_download"
 description = "面向 Hugging Face / hf-mirror.com 的独立零依赖下载 CLI（支持断点续传、流式 SHA-256 校验、多子目录、相机过滤与 .download_receipt.json 血缘回执）"
 tool_dir = "../rdp-dl"
 executable = "bin/rdp-dl"
