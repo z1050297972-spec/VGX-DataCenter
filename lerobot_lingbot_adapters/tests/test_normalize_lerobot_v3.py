@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tomllib
 from typing import Any
 
@@ -19,6 +20,9 @@ import pytest
 
 TOOL_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = TOOL_DIR.parent
+if str(REPO_ROOT / "lingbot_pretrain_utils") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "lingbot_pretrain_utils"))
+import dataset_seal as ds_seal  # noqa: E402
 BIN_ADAPTER = TOOL_DIR / "bin/lerobot_lingbot_adapters"
 LINGBOT_PY = Path(os.environ.get("LINGBOT_ADAPTER_PYTHON", "/home/shawn/miniconda3/envs/lingbotvla/bin/python"))
 
@@ -586,3 +590,579 @@ def test_all_14_manifests_pass_rdp_8601_schema_and_contract_c1() -> None:
                 if resolved.preflight is not None:
                     pf_argv = manifest_mod.build_command_argv(ctx, mode="preflight")
                     assert pf_argv and pf_argv[0] == str(dt.executable_path)
+
+
+# -------------------- WP1 Regression & Contract C6 Tests -------------------- #
+
+
+def _make_mp4_float_fps(path: Path, *, frames: int, fps: float, bframes: int = 0) -> None:
+    """Create a CFR MP4 with arbitrary float fps (e.g. 15.5 fps) via PyAV in lingbotvla env."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _run_lingbot_py(
+        """
+import sys
+from fractions import Fraction
+import av, numpy as np
+from pathlib import Path
+
+out_p, n_fr, fps_f, bf = Path(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]), int(sys.argv[4])
+rate = Fraction(fps_f).limit_denominator(1000)
+with av.open(str(out_p), mode="w") as container:
+    stream = container.add_stream("libx264", rate=rate)
+    stream.width = 64
+    stream.height = 48
+    stream.pix_fmt = "yuv420p"
+    stream.options = {"preset": "ultrafast", "bf": str(bf)}
+    for i in range(n_fr):
+        img = np.full((48, 64, 3), (i * 17) % 255, dtype=np.uint8)
+        fr = av.VideoFrame.from_ndarray(img, format="rgb24")
+        for pkt in stream.encode(fr):
+            container.mux(pkt)
+    for pkt in stream.encode():
+        container.mux(pkt)
+""",
+        str(path), str(frames), repr(float(fps)), str(bframes),
+    )
+
+
+def _make_mp4_custom_pts(path: Path, *, pts_seconds: list[float], total_duration_s: float) -> None:
+    """Create an MP4 with explicit per-frame PTS (seconds) and exact total stream duration via PyAV."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _run_lingbot_py(
+        """
+import json, sys
+from fractions import Fraction
+import av, numpy as np
+from pathlib import Path
+
+out_p = Path(sys.argv[1])
+pts_list = json.loads(sys.argv[2])
+total_dur = float(sys.argv[3])
+tb = Fraction(1, 1000)
+pts_ticks = [int(round(p * 1000.0)) for p in pts_list]
+end_tick = int(round(total_dur * 1000.0))
+with av.open(str(out_p), mode="w") as container:
+    stream = container.add_stream("libx264", rate=10)
+    stream.width = 64
+    stream.height = 48
+    stream.pix_fmt = "yuv420p"
+    stream.codec_context.time_base = tb
+    stream.time_base = tb
+    stream.options = {"preset": "ultrafast", "bf": "0"}
+    packets = []
+    for i, pt in enumerate(pts_ticks):
+        img = np.full((48, 64, 3), (i * 23) % 255, dtype=np.uint8)
+        fr = av.VideoFrame.from_ndarray(img, format="rgb24")
+        fr.pts = pt
+        fr.time_base = tb
+        packets.extend(stream.encode(fr))
+    packets.extend(stream.encode())
+    for i, pkt in enumerate(packets):
+        pkt.pts = pts_ticks[i]
+        pkt.dts = pts_ticks[i]
+        pkt.time_base = tb
+        if i + 1 < len(pts_ticks):
+            pkt.duration = max(1, pts_ticks[i + 1] - pts_ticks[i])
+        else:
+            pkt.duration = max(1, end_tick - pts_ticks[-1])
+        container.mux(pkt)
+""",
+        str(path), json.dumps(pts_seconds), repr(float(total_duration_s)),
+    )
+
+
+def _compute_independent_fp64_stats(ds_dir: Path, cols: list[str]) -> dict[str, Any]:
+    out = _run_lingbot_py(
+        """
+import json, sys, numpy as np, pyarrow as pa, pyarrow.parquet as pq
+from pathlib import Path
+
+ds = Path(sys.argv[1])
+cols = json.loads(sys.argv[2])
+pqs = sorted((ds / "data").glob("chunk-*/*.parquet"))
+tbl = pa.concat_tables([pq.read_table(p) for p in pqs])
+res = {}
+for c in cols:
+    arr = np.asarray(tbl[c].to_pylist(), dtype=np.float64)
+    if arr.ndim == 1:
+        arr = arr[:, None]
+    vmin = arr.min(axis=0)
+    vmax = arr.max(axis=0)
+    const = vmin == vmax
+    mean = np.where(const, vmin, arr.mean(axis=0))
+    std = np.where(const, 0.0, arr.std(axis=0, ddof=0))
+    qs = np.quantile(arr, [0.01, 0.02, 0.98, 0.99], axis=0)
+    res[c] = {
+        "min": vmin.tolist(),
+        "max": vmax.tolist(),
+        "mean": mean.tolist(),
+        "std": std.tolist(),
+        "q01": np.where(const, vmin, qs[0]).tolist(),
+        "q02": np.where(const, vmin, qs[1]).tolist(),
+        "q98": np.where(const, vmin, qs[2]).tolist(),
+        "q99": np.where(const, vmin, qs[3]).tolist(),
+        "count": [int(arr.shape[0])],
+    }
+print(json.dumps(res))
+""",
+        str(ds_dir), json.dumps(cols),
+    )
+    return json.loads(out)
+
+
+def test_mid_dataset_4x_clock_mismatch_blocks_before_writes(tmp_path: Path) -> None:
+    """Regression #1: mid-dataset 62Hz Parquet vs 15.5fps video (4x clock mismatch) fails before ANY write."""
+    src = tmp_path / "v21_mid_4x_mismatch"
+    (src / "meta").mkdir(parents=True)
+    (src / "data/chunk-000").mkdir(parents=True)
+    cam = "observation.images.top"
+    declared_fps = 15.5
+
+    # Episode 0 & 2: normal 15.5Hz Parquet (16 frames) + 15.5fps video (16 frames)
+    # Episode 1 (middle!): 62Hz Parquet (62 frames over ~0.984s) vs 15.5fps video (16 frames over ~1.032s) -> 4x mismatch!
+    ep_specs = [
+        (0, 16, 15.5, 16, 15.5),
+        (1, 62, 62.0, 16, 15.5),
+        (2, 16, 15.5, 16, 15.5),
+    ]
+    info = {
+        "codebase_version": "v2.1",
+        "robot_type": "clock_test_arm",
+        "total_episodes": len(ep_specs),
+        "total_frames": sum(s[1] for s in ep_specs),
+        "total_tasks": 1,
+        "chunks_size": 1000,
+        "fps": declared_fps,
+        "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
+        "video_path": "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4",
+        "features": {
+            "observation.state": {"dtype": "float32", "shape": [2]},
+            "action": {"dtype": "float32", "shape": [2]},
+            cam: {"dtype": "video", "shape": [48, 64, 3]},
+            "timestamp": {"dtype": "float32", "shape": [1]},
+            "frame_index": {"dtype": "int64", "shape": [1]},
+            "episode_index": {"dtype": "int64", "shape": [1]},
+            "index": {"dtype": "int64", "shape": [1]},
+            "task_index": {"dtype": "int64", "shape": [1]},
+        },
+    }
+    (src / "meta/info.json").write_text(json.dumps(info, indent=2), encoding="utf-8")
+    (src / "meta/tasks.jsonl").write_text(json.dumps({"task_index": 0, "task": "pick cube"}) + "\n", encoding="utf-8")
+    (src / "meta/episodes.jsonl").write_text(
+        "\n".join(json.dumps({"episode_index": ep, "tasks": ["pick cube"], "length": n_pq}) for ep, n_pq, *_ in ep_specs) + "\n",
+        encoding="utf-8",
+    )
+
+    _run_lingbot_py(
+        """
+import json, sys, numpy as np, pyarrow as pa, pyarrow.parquet as pq
+from pathlib import Path
+root = Path(sys.argv[1])
+specs = json.loads(sys.argv[2])
+g = 0
+for ep, n_pq, pq_hz, _, _ in specs:
+    st = np.ones((n_pq, 2), dtype=np.float32) * (ep + 1)
+    ac = np.ones((n_pq, 2), dtype=np.float32) * (ep + 0.5)
+    tbl = pa.table({
+        "observation.state": pa.FixedSizeListArray.from_arrays(pa.array(st.reshape(-1), pa.float32()), 2),
+        "action": pa.FixedSizeListArray.from_arrays(pa.array(ac.reshape(-1), pa.float32()), 2),
+        "timestamp": pa.array(np.arange(n_pq, dtype=np.float32) / float(pq_hz), pa.float32()),
+        "frame_index": pa.array(np.arange(n_pq, dtype=np.int64), pa.int64()),
+        "episode_index": pa.array(np.full(n_pq, ep, dtype=np.int64), pa.int64()),
+        "index": pa.array(np.arange(g, g + n_pq, dtype=np.int64), pa.int64()),
+        "task_index": pa.array(np.zeros(n_pq, dtype=np.int64), pa.int64()),
+    })
+    g += n_pq
+    pq.write_table(tbl, root / f"data/chunk-000/episode_{ep:06d}.parquet")
+""",
+        str(src), json.dumps(ep_specs),
+    )
+
+    for ep, _, _, n_vid, vid_fps in ep_specs:
+        _make_mp4_float_fps(src / f"videos/chunk-000/{cam}/episode_{ep:06d}.mp4", frames=n_vid, fps=vid_fps, bframes=0)
+
+    # 1. inspect --strict MUST fail non-zero and print exact episode_index/camera/measured clock diagnostics
+    r_ins = subprocess.run([str(BIN_ADAPTER), "inspect", str(src), "--strict"], capture_output=True, text=True)
+    assert r_ins.returncode != 0
+    for token in (
+        "episode_index=1",
+        f"camera={cam}",
+        "parquet_dt_median=",
+        "parquet_span=",
+        "video_duration=",
+        "nb_frames=16",
+        "declared_fps=15.5",
+    ):
+        assert token in r_ins.stdout, f"Missing {token!r} in inspect stdout:\n{r_ins.stdout}"
+
+    # 2. normalize --output MUST fail non-zero BEFORE writing anything (target directory zero pollution)
+    out_dir = tmp_path / "out_4x_blocked"
+    out_dir.mkdir()
+    r_norm = subprocess.run(
+        [str(BIN_ADAPTER), "normalize", str(src), "--output", str(out_dir), "--gpus", "none", "--workers", "2"],
+        capture_output=True, text=True,
+    )
+    assert r_norm.returncode != 0
+    assert list(out_dir.iterdir()) == [], f"Output dir polluted after Tier-2 block: {list(out_dir.iterdir())}"
+    for token in ("episode_index=1", f"camera={cam}", "parquet_dt_median=", "nb_frames=16", "declared_fps=15.5"):
+        assert token in r_norm.stderr, f"Missing {token!r} in normalize stderr:\n{r_norm.stderr}"
+
+
+def test_two_tier_tail_delta_boundaries_and_count_frames_fallback(tmp_path: Path) -> None:
+    """Regression #2: Tier 1 (+1/-2 clean prefix PTS) passes & records adjustments; bad PTS/+3/single-frame fail."""
+    cam = "observation.images.top"
+
+    # Case A: ep 0 has Δ=+1 (N=10, M=11) and ep 1 has Δ=-2 (N=10, M=8), clean prefix PTS -> PASS!
+    src_t1 = _create_v21_fixture(tmp_path / "v21_tier1_ok", num_episodes=2, frames_per_ep=10, fps=10, bframes=0, eight_digit=False)
+    _make_mp4(src_t1 / f"videos/chunk-000/{cam}/episode_000000.mp4", frames=11, fps=10, bframes=0)
+    _make_mp4(src_t1 / f"videos/chunk-000/{cam}/episode_000001.mp4", frames=8, fps=10, bframes=0)
+
+    ins_t1 = subprocess.run([str(BIN_ADAPTER), "inspect", str(src_t1), "--strict", "--json"], capture_output=True, text=True)
+    assert ins_t1.returncode == 0, f"Tier-1 inspect unexpectedly failed: {ins_t1.stdout}\n{ins_t1.stderr}"
+    rep_t1 = json.loads(ins_t1.stdout)
+    assert rep_t1["preflight_ok"] is True
+    assert rep_t1["max_frame_delta"] == 2
+    assert len(rep_t1["tier1_adjustments"]) == 2
+
+    out_t1 = tmp_path / "out_tier1_ok"
+    r_t1 = subprocess.run(
+        [str(BIN_ADAPTER), "normalize", str(src_t1), "--output", str(out_t1), "--gpus", "none", "--workers", "2"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "[WARN][Tier-1 clock adjust]" in r_t1.stdout
+    marker = json.loads((out_t1 / ".lingbot_adapted.json").read_text(encoding="utf-8"))
+    assert marker["max_frame_delta"] == 2
+    assert marker["adjusted_episodes"] == [
+        {"episode_index": 0, "camera": cam, "N": 10, "M": 11, "delta": 1, "operation": "trim_tail"},
+        {"episode_index": 1, "camera": cam, "N": 10, "M": 8, "delta": -2, "operation": "clone_last_frame"},
+    ]
+    st_out = _ffprobe_bframes_and_tb(out_t1 / f"videos/{cam}/chunk-000/file-000.mp4")
+    assert int(st_out["nb_frames"]) == 20  # 10 + 10 exact!
+    # Seal automatically written & passes verification
+    ver_t1 = ds_seal.verify_dataset_seal(out_t1)
+    assert ver_t1["F"] == marker["output_F"]
+
+    # Case B: Δ=+1 (N=10, M=11) BUT prefix frame 5 PTS drifts by +0.7 frames (> 0.5) -> HARD FAIL!
+    src_pts = _create_v21_fixture(tmp_path / "v21_tier1_bad_pts", num_episodes=1, frames_per_ep=10, fps=10, bframes=0, eight_digit=False)
+    drifted_pts = [0.0, 0.1, 0.2, 0.3, 0.4, 0.57, 0.62, 0.71, 0.8, 0.9, 1.0]
+    _make_mp4_custom_pts(src_pts / f"videos/chunk-000/{cam}/episode_000000.mp4", pts_seconds=drifted_pts, total_duration_s=1.1)
+    r_bad_pts_ins = subprocess.run([str(BIN_ADAPTER), "inspect", str(src_pts), "--strict"], capture_output=True, text=True)
+    assert r_bad_pts_ins.returncode != 0
+    assert "tier1_prefix_pts_failed" in r_bad_pts_ins.stdout
+    out_pts = tmp_path / "out_bad_pts"
+    out_pts.mkdir()
+    r_bad_pts_norm = subprocess.run(
+        [str(BIN_ADAPTER), "normalize", str(src_pts), "--output", str(out_pts), "--gpus", "none"],
+        capture_output=True, text=True,
+    )
+    assert r_bad_pts_norm.returncode != 0
+    assert list(out_pts.iterdir()) == []
+
+    # Case C: Δ=+3 (N=10, M=13) -> HARD FAIL!
+    src_d3 = _create_v21_fixture(tmp_path / "v21_delta3", num_episodes=1, frames_per_ep=10, fps=10, bframes=0, eight_digit=False)
+    _make_mp4(src_d3 / f"videos/chunk-000/{cam}/episode_000000.mp4", frames=13, fps=10, bframes=0)
+    r_d3 = subprocess.run([str(BIN_ADAPTER), "inspect", str(src_d3), "--strict"], capture_output=True, text=True)
+    assert r_d3.returncode != 0
+    assert "frame_delta_out_of_tier1" in r_d3.stdout
+
+    # Case D: Single-frame episode N=1, M=2 (Δ=+1) -> HARD FAIL!
+    src_n1 = _create_v21_fixture(tmp_path / "v21_n1_m2", num_episodes=1, frames_per_ep=1, fps=10, bframes=0, eight_digit=False)
+    _make_mp4(src_n1 / f"videos/chunk-000/{cam}/episode_000000.mp4", frames=2, fps=10, bframes=0)
+    r_n1 = subprocess.run([str(BIN_ADAPTER), "inspect", str(src_n1), "--strict"], capture_output=True, text=True)
+    assert r_n1.returncode != 0
+    assert "single_frame_episode_mismatch" in r_n1.stdout
+
+    # Case E: Missing nb_frames triggers single-file ffprobe -count_frames fallback
+    probe_out = _run_lingbot_py(
+        """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import normalize_lerobot_v3 as nlv
+
+mp4 = Path(sys.argv[2])
+orig_probe = nlv.probe_video_stream
+called_cf = []
+orig_ffprobe = nlv.ffprobe_stream
+
+def _fake_probe(p):
+    d = orig_probe(p)
+    d["nb_frames"] = "N/A"
+    return d
+
+def _spy_ffprobe(p, *, count_frames=False):
+    if count_frames:
+        called_cf.append(str(p))
+    return orig_ffprobe(p, count_frames=count_frames)
+
+nlv.probe_video_stream = _fake_probe
+nlv.ffprobe_stream = _spy_ffprobe
+st = nlv.probe_video_clock(mp4)
+print(json.dumps({"nb": st["_nb_frames_int"], "cf_calls": len(called_cf)}))
+""",
+        str(TOOL_DIR), str(src_t1 / f"videos/chunk-000/{cam}/episode_000000.mp4"),
+    )
+    cf_res = json.loads(probe_out)
+    assert cf_res["nb"] == 11
+    assert cf_res["cf_calls"] == 1
+
+
+def test_drop_episodes_fp64_stats_rebuild_and_reuse_invalidation(tmp_path: Path) -> None:
+    """Regression #3: drop_episodes (fingerprint/ID validation), drop_orphans, --meta-only FP64 stats & reuse invalidation."""
+    src = _create_v30_fixture(tmp_path / "v30_drop_fp64", num_episodes=3, frames_per_ep=10, fps=10, bframes=0)
+
+    # Inject varied numeric values + a strictly constant dim (dim 3 == 0.3) + per-episode video stats in meta/episodes
+    _run_lingbot_py(
+        """
+import json, sys, numpy as np, pandas as pd, pyarrow as pa, pyarrow.parquet as pq
+from pathlib import Path
+root = Path(sys.argv[1])
+for ep in range(3):
+    p = root / f"data/chunk-000/file-{ep:03d}.parquet"
+    tbl = pq.read_table(p)
+    rng = np.random.default_rng(100 + ep)
+    st = rng.normal(loc=(ep + 1) * 5.0, scale=1.5 + ep, size=(10, 4)).astype(np.float32)
+    st[:, 3] = np.float32(0.3)  # strictly constant dimension -> std MUST be 0.0
+    ac = rng.normal(loc=-(ep + 1) * 2.0, scale=0.5, size=(10, 4)).astype(np.float32)
+    idx_s = tbl.schema.get_field_index("observation.state")
+    idx_a = tbl.schema.get_field_index("action")
+    tbl = tbl.set_column(idx_s, "observation.state", pa.FixedSizeListArray.from_arrays(pa.array(st.reshape(-1), pa.float32()), 4))
+    tbl = tbl.set_column(idx_a, "action", pa.FixedSizeListArray.from_arrays(pa.array(ac.reshape(-1), pa.float32()), 4))
+    pq.write_table(tbl, p)
+
+# Put intentionally stale global stats in meta/stats.json
+stale = {
+    "observation.state": {"min": [-999.0]*4, "max": [999.0]*4, "mean": [0.0]*4, "std": [123.0]*4, "count": [30]},
+    "observation.images.top": {"min": [[[0.0]]]*3, "max": [[[1.0]]]*3, "mean": [[[0.5]]]*3, "std": [[[0.2]]]*3, "count": [30]},
+    "observation.images.wrist": {"min": [[[0.0]]]*3, "max": [[[1.0]]]*3, "mean": [[[0.5]]]*3, "std": [[[0.2]]]*3, "count": [30]},
+}
+(root / "meta/stats.json").write_text(json.dumps(stale, indent=2), encoding="utf-8")
+
+# Add mergeable per-episode video stats ONLY for observation.images.top (NOT wrist) to test both branches!
+ep_p = root / "meta/episodes/chunk-000/file-000.parquet"
+ep_df = pd.read_parquet(ep_p)
+ep_df["stats/observation.images.top/min"] = [[[[0.1]], [[0.2]], [[0.3]]], [[[0.0]], [[0.1]], [[0.2]]], [[[0.2]], [[0.3]], [[0.4]]]]
+ep_df["stats/observation.images.top/max"] = [[[[0.8]], [[0.9]], [[1.0]]], [[[0.9]], [[0.9]], [[0.9]]], [[[0.7]], [[0.8]], [[0.9]]]]
+ep_df["stats/observation.images.top/mean"] = [[[[0.4]], [[0.5]], [[0.6]]], [[[0.9]], [[0.9]], [[0.9]]], [[[0.6]], [[0.7]], [[0.8]]]]
+ep_df["stats/observation.images.top/std"] = [[[[0.1]], [[0.1]], [[0.1]]], [[[0.0]], [[0.0]], [[0.0]]], [[[0.1]], [[0.1]], [[0.1]]]]
+ep_df["stats/observation.images.top/count"] = [[10], [10], [10]]
+ep_df.to_parquet(ep_p)
+""",
+        str(src),
+    )
+
+    # 1. Forbidden recipe key resample_fps MUST fail
+    bad_resample = tmp_path / "bad_resample.toml"
+    bad_resample.write_text("resample_fps = 30\n", encoding="utf-8")
+    r_bad_key = subprocess.run([str(BIN_ADAPTER), "inspect", str(src), "--recipe", str(bad_resample), "--strict"], capture_output=True, text=True)
+    assert r_bad_key.returncode != 0
+    assert "resample_fps" in r_bad_key.stderr
+
+    # Obtain canonical source_fingerprint from inspect --json
+    ins_src = json.loads(subprocess.check_output([str(BIN_ADAPTER), "inspect", str(src), "--json"], text=True))
+    src_fp = ins_src["source_fingerprint"]
+    assert len(src_fp) == 64
+
+    # 2. Wrong source_fingerprint in [drop_episodes] MUST fail
+    bad_fp_recipe = tmp_path / "bad_fp.toml"
+    bad_fp_recipe.write_text(
+        '[drop_episodes]\n'
+        f'source_fingerprint = "{"0" * 64}"\n'
+        'episode_indices = [1]\n'
+        'reason = "corrupted episode 1"\n',
+        encoding="utf-8",
+    )
+    r_bad_fp = subprocess.run([str(BIN_ADAPTER), "inspect", str(src), "--recipe", str(bad_fp_recipe), "--strict"], capture_output=True, text=True)
+    assert r_bad_fp.returncode != 0
+    assert "source_fingerprint mismatch" in r_bad_fp.stdout
+
+    # 3. Missing episode_index in [drop_episodes] MUST fail
+    bad_id_recipe = tmp_path / "bad_id.toml"
+    bad_id_recipe.write_text(
+        '[drop_episodes]\n'
+        f'source_fingerprint = "{src_fp}"\n'
+        'episode_indices = [99]\n'
+        'reason = "non-existent episode"\n',
+        encoding="utf-8",
+    )
+    r_bad_id = subprocess.run([str(BIN_ADAPTER), "inspect", str(src), "--recipe", str(bad_id_recipe), "--strict"], capture_output=True, text=True)
+    assert r_bad_id.returncode != 0
+    assert "not found" in r_bad_id.stdout
+
+    # 4. Valid [drop_episodes] dropping episode 1 under --meta-only -> exact FP64 stats rebuild + seal + mapping
+    good_recipe = tmp_path / "drop_ep1.toml"
+    good_recipe.write_text(
+        '[drop_episodes]\n'
+        f'source_fingerprint = "{src_fp}"\n'
+        'episode_indices = [1]\n'
+        'reason = "bad sensor spike in ep 1"\n',
+        encoding="utf-8",
+    )
+    out_meta = tmp_path / "out_v3_drop_meta"
+    subprocess.run(
+        [str(BIN_ADAPTER), "normalize", str(src), "--output", str(out_meta), "--meta-only", "--recipe", str(good_recipe)],
+        check=True,
+    )
+
+    info_m = json.loads((out_meta / "meta/info.json").read_text(encoding="utf-8"))
+    assert info_m["total_episodes"] == 2
+    assert info_m["total_frames"] == 20
+    # Dropped episode's video shard must NOT be copied to output
+    assert not (out_meta / "videos/observation.images.top/chunk-000/file-001.mp4").exists()
+
+    # Check kept/dropped episode mapping & seal
+    marker_m = json.loads((out_meta / ".lingbot_adapted.json").read_text(encoding="utf-8"))
+    assert marker_m["dropped_episodes"] == 1
+    assert marker_m["episode_mapping"]["kept"] == [
+        {"old_episode_index": 0, "new_episode_index": 0},
+        {"old_episode_index": 2, "new_episode_index": 1},
+    ]
+    assert marker_m["episode_mapping"]["dropped"] == [
+        {"old_episode_index": 1, "reason": "recipe.drop_episodes: bad sensor spike in ep 1"}
+    ]
+    ver_m = ds_seal.verify_dataset_seal(out_meta)
+    assert ver_m["F"] == marker_m["output_F"]
+
+    # Assert rebuilt meta/stats.json matches independent FP64 computation on kept Parquets!
+    rebuilt_stats = json.loads((out_meta / "meta/stats.json").read_text(encoding="utf-8"))
+    expected_stats = _compute_independent_fp64_stats(
+        out_meta,
+        ["observation.state", "observation.state.gripper", "action", "timestamp", "frame_index", "episode_index", "index", "task_index"],
+    )
+    for col, exp in expected_stats.items():
+        assert col in rebuilt_stats, f"Missing rebuilt stats column {col}"
+        got = rebuilt_stats[col]
+        assert got["count"] == exp["count"] == [20]
+        for metric in ("min", "max", "mean", "std", "q01", "q02", "q98", "q99"):
+            assert len(got[metric]) == len(exp[metric])
+            for g_v, e_v in zip(got[metric], exp[metric]):
+                assert abs(g_v - e_v) < 1e-12, f"{col}.{metric}: got={g_v} expected={e_v}"
+    # Constant dim 3 MUST have strict 0.0 std!
+    assert rebuilt_stats["observation.state"]["std"][3] == 0.0
+
+    # Video pixel stats: top (had mergeable per-episode stats & untouched video) merged over kept eps 0 & 2 ONLY!
+    assert "observation.images.top" in rebuilt_stats
+    top_vs = rebuilt_stats["observation.images.top"]
+    assert top_vs["count"] == [20]
+    assert abs(top_vs["mean"][0][0][0] - 0.5) < 1e-12  # mean of 0.4 and 0.6 (ep 1 had 0.9 and was dropped!)
+    # wrist had NO per-episode stats -> stale global video stats MUST NOT be reused!
+    assert "observation.images.wrist" not in rebuilt_stats
+
+    # 5. Reuse works when unchanged, and INVALIDATES immediately when recipe changes!
+    r_skip = subprocess.run(
+        [str(BIN_ADAPTER), "normalize", str(src), "--output", str(out_meta), "--meta-only", "--recipe", str(good_recipe)],
+        capture_output=True, text=True, check=True,
+    )
+    assert "[SKIP]" in r_skip.stdout
+
+    changed_recipe = tmp_path / "drop_ep1_changed.toml"
+    changed_recipe.write_text(
+        'override_task = "pick up the blue cube"\n'
+        '[drop_episodes]\n'
+        f'source_fingerprint = "{src_fp}"\n'
+        'episode_indices = [1]\n'
+        'reason = "bad sensor spike in ep 1"\n',
+        encoding="utf-8",
+    )
+    r_rerun = subprocess.run(
+        [str(BIN_ADAPTER), "normalize", str(src), "--output", str(out_meta), "--meta-only", "--recipe", str(changed_recipe)],
+        capture_output=True, text=True, check=True,
+    )
+    assert "[SKIP]" not in r_rerun.stdout
+    assert "[DONE]" in r_rerun.stdout
+    pq_changed = _inspect_parquet_and_tasks(out_meta)
+    assert pq_changed["tasks_index"] == ["pick up the blue cube"]
+    marker_m2 = json.loads((out_meta / ".lingbot_adapted.json").read_text(encoding="utf-8"))
+    assert marker_m2["effective_options_digest"] != marker_m["effective_options_digest"]
+    assert marker_m2["output_F"] != marker_m["output_F"]
+    assert ds_seal.verify_dataset_seal(out_meta)["F"] == marker_m2["output_F"]
+
+    # 6. drop_orphans under --in-place --meta-only ALSO rebuilds FP64 meta/stats.json (never reuses stale stats)
+    v3_orph = _create_v30_fixture(tmp_path / "v30_orph_meta_fp64", num_episodes=2, frames_per_ep=10, fps=10, bframes=0, missing_second_shard_video=True)
+    subprocess.run(
+        [str(BIN_ADAPTER), "normalize", str(v3_orph), "--in-place", "--meta-only", "--drop-orphans", "--max-orphan-ratio", "0.6"],
+        check=True,
+    )
+    orph_stats = json.loads((v3_orph / "meta/stats.json").read_text(encoding="utf-8"))
+    orph_expected = _compute_independent_fp64_stats(v3_orph, ["observation.state", "action", "timestamp"])
+    for col, exp in orph_expected.items():
+        assert orph_stats[col]["count"] == [10]
+        for metric in ("min", "max", "mean", "std", "q01", "q02", "q98", "q99"):
+            for g_v, e_v in zip(orph_stats[col][metric], exp[metric]):
+                assert abs(g_v - e_v) < 1e-12
+    assert "observation.images.wrist" not in orph_stats  # stale global video stats dropped
+    assert ds_seal.verify_dataset_seal(v3_orph)["ok"] is True
+
+
+def test_v30_tier1_adjust_renames_and_inplace_reuse_invalidation(tmp_path: Path) -> None:
+    """Verify v3.0 Tier-1 video tail repair, --meta-only guard, 1-to-1 renames, and in-place reuse invalidation."""
+    src = _create_v30_fixture(tmp_path / "v30_tier1", num_episodes=2, frames_per_ep=10, fps=10, bframes=0)
+    # Ep 0 top video: Δ=+1 (11 frames); Ep 1 top video: Δ=-2 (8 frames)
+    _make_mp4(src / "videos/observation.images.top/chunk-000/file-000.mp4", frames=11, fps=10, bframes=0)
+    _make_mp4(src / "videos/observation.images.top/chunk-000/file-001.mp4", frames=8, fps=10, bframes=0)
+
+    # --meta-only MUST reject Tier-1 adjustments cleanly without mutating source
+    r_mo = subprocess.run(
+        [str(BIN_ADAPTER), "normalize", str(src), "--in-place", "--meta-only"],
+        capture_output=True, text=True,
+    )
+    assert r_mo.returncode != 0
+    assert "Tier-1" in r_mo.stderr
+
+    # Full normalize --output with explicit 1-to-1 camera & column renames succeeds
+    ren_recipe = tmp_path / "rename.toml"
+    ren_recipe.write_text(
+        '[rename_cameras]\n'
+        '"observation.images.top" = "observation.images.head"\n'
+        '[rename_columns]\n'
+        '"observation.state.gripper" = "observation.gripper"\n',
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "v30_tier1_out"
+    r_ok = subprocess.run(
+        [str(BIN_ADAPTER), "normalize", str(src), "--output", str(out_dir), "--gpus", "none", "--recipe", str(ren_recipe)],
+        capture_output=True, text=True, check=True,
+    )
+    assert "[WARN][Tier-1 clock adjust]" in r_ok.stdout
+    assert (out_dir / "videos/observation.images.head/chunk-000/file-000.mp4").is_file()
+    assert int(_ffprobe_bframes_and_tb(out_dir / "videos/observation.images.head/chunk-000/file-000.mp4")["nb_frames"]) == 10
+    assert int(_ffprobe_bframes_and_tb(out_dir / "videos/observation.images.head/chunk-000/file-001.mp4")["nb_frames"]) == 10
+    pq_info = _inspect_parquet_and_tasks(out_dir)
+    assert "observation.gripper" in pq_info["pq_cols"]
+    assert "observation.state.gripper" not in pq_info["pq_cols"]
+    marker = json.loads((out_dir / ".lingbot_adapted.json").read_text(encoding="utf-8"))
+    assert marker["max_frame_delta"] == 2
+    assert len(marker["adjusted_episodes"]) == 2
+    assert ds_seal.verify_dataset_seal(out_dir)["F"] == marker["output_F"]
+
+    # In-place re-run on already normalized v3.0 dataset:
+    # 1) Same recipe -> [SKIP]
+    inpl = tmp_path / "v30_inplace_reuse"
+    shutil.copytree(out_dir, inpl)
+    r_plain = subprocess.run(
+        [str(BIN_ADAPTER), "normalize", str(inpl), "--in-place", "--meta-only"],
+        capture_output=True, text=True, check=True,
+    )
+    # Different options (no rename recipe + meta_only=True) -> MUST NOT skip!
+    assert "[SKIP]" not in r_plain.stdout
+    assert "[DONE]" in r_plain.stdout
+
+    # Repeat exact same --in-place --meta-only -> MUST [SKIP]
+    r_skip = subprocess.run(
+        [str(BIN_ADAPTER), "normalize", str(inpl), "--in-place", "--meta-only"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "[SKIP]" in r_skip.stdout
+
+    # Mutate task recipe -> MUST NOT skip
+    r2_file = tmp_path / "inplace_r2.toml"
+    r2_file.write_text('override_task = "updated inplace task"\n', encoding="utf-8")
+    r_inv = subprocess.run(
+        [str(BIN_ADAPTER), "normalize", str(inpl), "--in-place", "--meta-only", "--recipe", str(r2_file)],
+        capture_output=True, text=True, check=True,
+    )
+    assert "[SKIP]" not in r_inv.stdout
+    assert _inspect_parquet_and_tasks(inpl)["tasks_index"] == ["updated inplace task"]
+    assert ds_seal.verify_dataset_seal(inpl)["ok"] is True
+
+

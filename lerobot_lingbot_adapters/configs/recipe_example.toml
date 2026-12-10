@@ -1,5 +1,6 @@
-# 极简可选 recipe 示例：仅当个别特殊数据集需要额外裁剪相机/字段或覆盖指令时使用
+# 极简可选 recipe 示例：仅当个别特殊数据集需要裁剪/一对一重命名相机或字段、覆盖指令或剔除已知坏集时使用
 # 用法：lerobot_lingbot_adapters normalize <input> --output <out> --recipe configs/recipe_example.toml
+# 注意：本文件采用严格白名单，严禁加入 resample_fps 或单帧毛刺插值等破坏源时钟的参数（未知字段直接报错中止）
 
 keep_cameras = []                  # 留空保留磁盘上全部非 depth/mask RGB 相机；填写则仅保留所列相机
 drop_cameras = []                  # 额外剔除的相机名（depth/mask 已自动剔除）
@@ -9,3 +10,18 @@ override_task = ""                 # 非空时强制将全集任务统一覆盖�
 robot_type = ""                    # 非空时覆盖 meta/info.json 中的 robot_type
 drop_orphans = false               # true 时允许丢弃缺失视频/parquet 的孤儿集
 max_orphan_ratio = 0.05            # 孤儿集占比硬上限（默认 5%），超限直接中止
+
+# 可选：显式一对一重命名相机（源名 -> 目标名，禁止冲突或未命中）
+# [rename_cameras]
+# "observation.images.cam_high" = "observation.images.top"
+
+# 可选：显式一对一重命名数值列（禁止重命名 timestamp/frame_index/episode_index/index/task_index）
+# [rename_columns]
+# "observation.qpos" = "observation.state"
+
+# 可选：版本绑定的单集剔除（必须绑定源数据集 64 位十六进制指纹 F、原始 episode_index 列表与非空原因；
+# 指纹不符或任意 ID 未命中将直接失败；实际删集后自动以 FP64 Welford/Chan 重建 meta/stats.json）
+# [drop_episodes]
+# source_fingerprint = "0000000000000000000000000000000000000000000000000000000000000000"
+# episode_indices = [3, 17]
+# reason = "verified corrupted telemetry in episodes 3 and 17"
