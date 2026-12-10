@@ -8,12 +8,15 @@ NaN/Inf 拦截、同帧拷贝探测、量程跳变、死维/离群/短集/拓扑
 import ast
 import json
 import math
+import os
+import shutil
 import stat
 import sys
 from dataclasses import dataclass
+from fractions import Fraction
 from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -66,20 +69,28 @@ def _make_fake_ffprobe(
     codec: str = "h264",
     has_b_frames: int = 0,
     exit_code: int = 0,
+    duration_s: float = 2.0,
+    nb_frames: int | None = None,
 ) -> str:
     """生成可执行的模拟 ffprobe 脚本，返回固定视频流 JSON，不依赖系统 ffmpeg。"""
-    script = tmp_path / f"fake_ffprobe_{width}x{height}_b{has_b_frames}_rc{exit_code}.py"
+    dur_tag = f"{duration_s:.3f}".replace(".", "_")
+    nf_tag = "none" if nb_frames is None else str(nb_frames)
+    script = (
+        tmp_path
+        / f"fake_ffprobe_{width}x{height}_b{has_b_frames}_rc{exit_code}_d{dur_tag}_n{nf_tag}.py"
+    )
+    stream_info: dict[str, Any] = {
+        "codec_name": codec,
+        "width": width,
+        "height": height,
+        "has_b_frames": has_b_frames,
+        "duration": f"{duration_s:.6f}",
+    }
+    if nb_frames is not None:
+        stream_info["nb_frames"] = str(nb_frames)
     payload = {
-        "streams": [
-            {
-                "codec_name": codec,
-                "width": width,
-                "height": height,
-                "has_b_frames": has_b_frames,
-                "duration": "2.0",
-            }
-        ],
-        "format": {"duration": "2.0"},
+        "streams": [stream_info],
+        "format": {"duration": f"{duration_s:.6f}"},
     }
     script.write_text(
         f"#!{sys.executable}\n"
@@ -209,6 +220,8 @@ def _build_v21_dataset(root: Path, options: _V21Options | None = None) -> Path:
             root / f"data/chunk-000/episode_{ep:06d}.parquet",
             {
                 "episode_index": ep_col,
+                "frame_index": list(range(opts.frames_per_ep)),
+                "timestamp": [frame / opts.fps for frame in range(opts.frames_per_ep)],
                 "task_index": task_col,
                 "observation.state": states,
                 "action": actions,
@@ -285,6 +298,7 @@ def _build_v30_dataset(root: Path, *, pandas_index_tasks: bool = False) -> Path:
             {"task": ["fold towel", "pour tea"], "task_index": [0, 1]},
         )
 
+    ep_dur = frames_per_ep / fps
     _write_parquet(
         root / "meta/episodes/chunk-000/file-000.parquet",
         {
@@ -292,16 +306,38 @@ def _build_v30_dataset(root: Path, *, pandas_index_tasks: bool = False) -> Path:
             "length": [frames_per_ep] * num_episodes,
             "data/chunk_index": [0] * num_episodes,
             "data/file_index": [0] * num_episodes,
+            "dataset_from_index": [ep * frames_per_ep for ep in range(num_episodes)],
+            "dataset_to_index": [(ep + 1) * frames_per_ep for ep in range(num_episodes)],
             "videos/observation.images.cam_0/chunk_index": [0] * num_episodes,
             "videos/observation.images.cam_0/file_index": [0] * num_episodes,
+            "videos/observation.images.cam_0/from_timestamp": [
+                ep * ep_dur for ep in range(num_episodes)
+            ],
+            "videos/observation.images.cam_0/to_timestamp": [
+                (ep + 1) * ep_dur for ep in range(num_episodes)
+            ],
             "videos/observation.images.cam_1/chunk_index": [0] * num_episodes,
             "videos/observation.images.cam_1/file_index": [0] * num_episodes,
+            "videos/observation.images.cam_1/from_timestamp": [
+                ep * ep_dur for ep in range(num_episodes)
+            ],
+            "videos/observation.images.cam_1/to_timestamp": [
+                (ep + 1) * ep_dur for ep in range(num_episodes)
+            ],
             "videos/observation.images.cam_2/chunk_index": [0] * num_episodes,
             "videos/observation.images.cam_2/file_index": [0] * num_episodes,
+            "videos/observation.images.cam_2/from_timestamp": [
+                ep * ep_dur for ep in range(num_episodes)
+            ],
+            "videos/observation.images.cam_2/to_timestamp": [
+                (ep + 1) * ep_dur for ep in range(num_episodes)
+            ],
         },
     )
 
     ep_col: list[int] = []
+    frame_col: list[int] = []
+    ts_col: list[float] = []
     task_col: list[int] = []
     states: list[list[float]] = []
     actions: list[list[float]] = []
@@ -309,6 +345,8 @@ def _build_v30_dataset(root: Path, *, pandas_index_tasks: bool = False) -> Path:
         for frame in range(frames_per_ep):
             val = math.sin((ep * frames_per_ep + frame) * 0.2)
             ep_col.append(ep)
+            frame_col.append(frame)
+            ts_col.append(frame / fps)
             task_col.append(ep % 2)
             states.append([val, val + 0.1])
             actions.append([val + 0.4, val + 0.5])
@@ -316,6 +354,8 @@ def _build_v30_dataset(root: Path, *, pandas_index_tasks: bool = False) -> Path:
         root / "data/chunk-000/file-000.parquet",
         {
             "episode_index": ep_col,
+            "frame_index": frame_col,
+            "timestamp": ts_col,
             "task_index": task_col,
             "observation.state": states,
             "action": actions,
@@ -347,7 +387,16 @@ def test_module_has_no_forbidden_imports() -> None:
             and isinstance(node.args[0].value, str)
         ):
             imported.add(node.args[0].value)
-    for forbidden in ("pandas", "torch", "lerobot", "rdp.jobs.conversion", "PIL", "pillow", "mcap"):
+    for forbidden in (
+        "pandas",
+        "torch",
+        "torchcodec",
+        "lerobot",
+        "rdp.jobs.conversion",
+        "PIL",
+        "pillow",
+        "mcap",
+    ):
         assert not any(mod == forbidden or mod.startswith(f"{forbidden}.") for mod in imported), (
             f"禁止导入 {forbidden}，实际导入：{sorted(imported)}"
         )
@@ -398,7 +447,7 @@ def test_v30_parquet_dataset_inspection(tmp_path: Path, pandas_index_tasks: bool
     ds = _build_v30_dataset(
         tmp_path / f"v30_{pandas_index_tasks}", pandas_index_tasks=pandas_index_tasks
     )
-    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0)
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0, duration_s=8.0)
 
     shallow = inspect_lerobot_shallow(ds)
     assert shallow.normalized_version == "3.0"
@@ -528,7 +577,8 @@ def test_l2_soft_probes_detect_copy_range_jump_dead_outlier_and_topology(tmp_pat
         "import json, sys\n"
         "path = sys.argv[-1]\n"
         "w = 1280 if 'cam_0' in path else 640\n"
-        "print(json.dumps({'streams': [{'codec_name': 'h264', 'width': w, 'height': 480, 'has_b_frames': 0}]}))\n",
+        f"dur = '{20 / 90.0:.6f}'\n"
+        "print(json.dumps({'streams': [{'codec_name': 'h264', 'width': w, 'height': 480, 'has_b_frames': 0, 'duration': dur}], 'format': {'duration': dur}}))\n",
         encoding="utf-8",
     )
     ffprobe.chmod(ffprobe.stat().st_mode | stat.S_IXUSR)
@@ -661,6 +711,7 @@ def test_l1_scalar_check_allows_1dof_state_action_and_detects_deep_drift(tmp_pat
             ds / f"data/chunk-000/episode_{ep:06d}.parquet",
             {
                 "timestamp": pa.array([float(f) / 30.0 for f in range(60)], type=pa.float32()),
+                "frame_index": pa.array(list(range(60)), type=pa.int64()),
                 "episode_index": pa.array([ep] * 60, type=pa.int64()),
                 "task_index": pa.array([ep % 2] * 60, type=pa.int64()),
                 "observation.state": pa.array(s_vals, type=vec1_type),
@@ -682,6 +733,7 @@ def test_l1_scalar_check_allows_1dof_state_action_and_detects_deep_drift(tmp_pat
         ds / "data/chunk-000/episode_000001.parquet",
         {
             "timestamp": pa.array([[float(f) / 30.0] for f in range(60)], type=vec1_type),
+            "frame_index": pa.array(list(range(60)), type=pa.int64()),
             "episode_index": pa.array([1] * 60, type=pa.int64()),
             "task_index": pa.array([1] * 60, type=pa.int64()),
             "observation.state": pa.array(s1, type=vec1_type),
@@ -704,7 +756,10 @@ def test_l1_scalar_check_allows_1dof_state_action_and_detects_deep_drift(tmp_pat
 def test_l1_v3_tasks_parquet_index_cases_and_v21_skip(tmp_path: Path) -> None:
     """契约：v3.0 tasks.parquet 严格区分 RangeIndex/普通列(fail)与字符串索引(pass)，无 metadata 按 __index_level_0__ 回退，v2.1 skipped。"""
     pa = import_module("pyarrow")
-    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0)
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0, duration_s=8.0)
+    ffprobe_v21 = _make_fake_ffprobe(
+        tmp_path, width=640, height=480, has_b_frames=0, duration_s=2.0
+    )
     strict_spec = SubsetInspectSpec(require_v3_tasks_string_index=True)
 
     # 1. RangeIndex + 普通 task 列 -> fail，提示 lerobot_lingbot_adapters rw-rl。
@@ -827,14 +882,14 @@ def test_l1_v3_tasks_parquet_index_cases_and_v21_skip(tmp_path: Path) -> None:
 
     # 5. v2.1 使用 tasks.jsonl -> 不适用，稳定返回 skipped。
     ds_v21 = _build_v21_dataset(tmp_path / "v21_tasks_skip")
-    res_v21 = inspect_lerobot_subset(ds_v21, strict_spec, ffprobe_bin=ffprobe)
+    res_v21 = inspect_lerobot_subset(ds_v21, strict_spec, ffprobe_bin=ffprobe_v21)
     assert {c.code: c for c in res_v21.l1_checks}["l1_v3_tasks_parquet_index"].status == "skipped"
     assert res_v21.verdict == "pass"
 
 
 def test_lerobot_inspect_ignores_hidden_staging_dirs(tmp_path: Path) -> None:
     """契约（Contract C2）：LeRobot 探测拒绝直接检核 .incoming*/.rdp-staging，且忽略目录内同级隐藏暂存子目录。"""
-    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0)
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0, duration_s=8.0)
 
     # 1. 直接指向 .incoming-tmp 或 .rdp-staging -> 浅层判定不完整，不认作正式数据集。
     staged = _build_v30_dataset(tmp_path / ".incoming-tmp")
@@ -1004,6 +1059,7 @@ def test_lingbot_vla_v2_template_warns_sub3_cameras_and_diagnoses_scalar_lists(
                 "timestamp": pa.array(
                     [[float(f) / 30.0] for f in range(60)], type=pa.list_(pa.float32())
                 ),
+                "frame_index": pa.array(list(range(60)), type=pa.int64()),
                 "episode_index": pa.array([ep] * 60, type=pa.int64()),
                 "task_index": pa.array([ep % 2] * 60, type=pa.int64()),
                 "observation.state": states,
@@ -1017,3 +1073,640 @@ def test_lingbot_vla_v2_template_warns_sub3_cameras_and_diagnoses_scalar_lists(
     assert "timestamp" in scalar_item.detail
     assert scalar_item.evidence["recommended_tool_id"] == "lerobot_lingbot_adapters"
     assert scalar_item.evidence["recommended_mode"] == "fix_scalar"
+
+
+def _write_real_mp4(
+    path: Path,
+    *,
+    num_frames: int,
+    fps: Fraction,
+    width: int = 64,
+    height: int = 48,
+    bframes: int = 0,
+    fragmented: bool = False,
+) -> None:
+    """使用 PyAV 在纯 CPU 上生成真实 H.264 MP4 夹具（支持零 B 帧、含 B 帧与 fragmented MP4）。"""
+    av_mod = import_module("av")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    container_opts = {"movflags": "frag_keyframe+empty_moov"} if fragmented else {}
+    with av_mod.open(str(path), mode="w", options=container_opts) as out:
+        stream = out.add_stream("libx264", rate=fps)
+        stream.width = width
+        stream.height = height
+        stream.pix_fmt = "yuv420p"
+        stream.options = {"bf": str(bframes), "preset": "ultrafast"}
+        for idx in range(num_frames):
+            frame = av_mod.VideoFrame(width, height, "yuv420p")
+            frame.planes[0].update(bytes([(idx * 17) % 256]) * (width * height))
+            for pkt in stream.encode(frame):
+                out.mux(pkt)
+        for pkt in stream.encode():
+            out.mux(pkt)
+
+
+@dataclass(frozen=True)
+class RealV3Options:
+    """构造含真实 H.264 MP4 的 LeRobot v3.0 回归夹具配置。"""
+
+    num_episodes: int = 7
+    frames_per_ep: int = 31
+    fps: Fraction = Fraction(31, 2)
+    bad_clock_episode: int | None = None
+    bad_clock_hz: float = 62.0
+    ep_override_segments: dict[int, tuple[float, float]] | None = None
+    bframes: int = 0
+    fragmented: bool = False
+    num_cameras: int = 3
+
+
+def build_real_v3_dataset(root: Path, options: RealV3Options | None = None) -> Path:
+    """构造含真实 H.264 MP4、v3 共享视频段与窄列投影冗余 stats 列的合成 LeRobot v3.0 数据集。"""
+    opts = options or RealV3Options()
+    fps_float = float(opts.fps)
+    ep_dur = opts.frames_per_ep / fps_float
+    (root / "meta").mkdir(parents=True, exist_ok=True)
+    features: dict[str, Any] = {
+        "observation.state": {"dtype": "float32", "shape": [2], "names": ["x", "y"]},
+        "action": {"dtype": "float32", "shape": [2], "names": ["dx", "dy"]},
+    }
+    cam_keys: list[str] = []
+    for idx in range(opts.num_cameras):
+        key = f"observation.images.cam_{idx}"
+        features[key] = {
+            "dtype": "video",
+            "shape": [48, 64, 3],
+            "names": ["height", "width", "channels"],
+            "info": {"video.codec": "h264", "video.fps": fps_float, "video.is_depth_map": False},
+        }
+        cam_keys.append(key)
+
+    info = {
+        "codebase_version": "v3.0",
+        "robot_type": "autolife",
+        "fps": fps_float,
+        "total_episodes": opts.num_episodes,
+        "total_frames": opts.num_episodes * opts.frames_per_ep,
+        "total_tasks": 1,
+        "chunks_size": 1000,
+        "data_path": "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet",
+        "video_path": "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4",
+        "features": features,
+    }
+    (root / "meta/info.json").write_text(json.dumps(info), encoding="utf-8")
+    (root / "meta/stats.json").write_text(
+        json.dumps(
+            {
+                "observation.state": {
+                    "min": [-1.0, -1.0],
+                    "max": [1.0, 1.0],
+                    "mean": [0.0, 0.0],
+                    "std": [0.5, 0.5],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    _write_parquet(
+        root / "meta/tasks.parquet",
+        {"__index_level_0__": ["pick red mug"], "task_index": [0]},
+    )
+
+    overrides = opts.ep_override_segments or {}
+    ep_cols: dict[str, list[Any]] = {
+        "episode_index": list(range(opts.num_episodes)),
+        "length": [opts.frames_per_ep] * opts.num_episodes,
+        "data/chunk_index": [0] * opts.num_episodes,
+        "data/file_index": [0] * opts.num_episodes,
+        "dataset_from_index": [ep * opts.frames_per_ep for ep in range(opts.num_episodes)],
+        "dataset_to_index": [(ep + 1) * opts.frames_per_ep for ep in range(opts.num_episodes)],
+        # 故意写入额外巨型 stats 冗余列，验证窄列投影只读必需列。
+        "stats/observation.state/mean": [[0.0, 0.0] for _ in range(opts.num_episodes)],
+    }
+    for key in cam_keys:
+        froms: list[float] = []
+        tos: list[float] = []
+        for ep in range(opts.num_episodes):
+            start_s, end_s = overrides.get(ep, (ep * ep_dur, (ep + 1) * ep_dur))
+            froms.append(start_s)
+            tos.append(end_s)
+        ep_cols[f"videos/{key}/chunk_index"] = [0] * opts.num_episodes
+        ep_cols[f"videos/{key}/file_index"] = [0] * opts.num_episodes
+        ep_cols[f"videos/{key}/from_timestamp"] = froms
+        ep_cols[f"videos/{key}/to_timestamp"] = tos
+    _write_parquet(root / "meta/episodes/chunk-000/file-000.parquet", ep_cols)
+
+    ep_col: list[int] = []
+    frame_col: list[int] = []
+    ts_col: list[float] = []
+    task_col: list[int] = []
+    states: list[list[float]] = []
+    actions: list[list[float]] = []
+    for ep in range(opts.num_episodes):
+        ep_hz = opts.bad_clock_hz if opts.bad_clock_episode == ep else fps_float
+        for frame in range(opts.frames_per_ep):
+            val = math.sin((ep * opts.frames_per_ep + frame) * 0.2)
+            ep_col.append(ep)
+            frame_col.append(frame)
+            ts_col.append(frame / ep_hz)
+            task_col.append(0)
+            states.append([val, val + 0.1])
+            actions.append([val + 0.4, val + 0.5])
+    _write_parquet(
+        root / "data/chunk-000/file-000.parquet",
+        {
+            "episode_index": ep_col,
+            "frame_index": frame_col,
+            "timestamp": ts_col,
+            "task_index": task_col,
+            "observation.state": states,
+            "action": actions,
+        },
+    )
+
+    total_frames = opts.num_episodes * opts.frames_per_ep
+    for idx, key in enumerate(cam_keys):
+        vpath = root / f"videos/{key}/chunk-000/file-000.mp4"
+        if idx == 0:
+            _write_real_mp4(
+                vpath,
+                num_frames=total_frames,
+                fps=opts.fps,
+                width=64,
+                height=48,
+                bframes=opts.bframes,
+                fragmented=opts.fragmented,
+            )
+        else:
+            vpath.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(
+                root / f"videos/{cam_keys[0]}/chunk-000/file-000.mp4",
+                vpath,
+            )
+    return root
+
+
+def test_v3_mid_episode_4x_clock_mismatch_shared_mp4_dedup_and_bounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """契约（C5 回归 1）：中段 4x 错钟在 quick 标 sampled（允许漏检），deep 全量定位并阻断；共享 MP4 仅探一次、越界区间与 v2 时长错位必失败。"""
+    av_mod = import_module("av")
+    pq_mod = import_module("pyarrow.parquet")
+
+    # 1. 7 集 15.5fps v3 数据集，第 2 集（非首/中/末抽样集 [0, 3, 6]）为 62Hz 错钟；同时验证窄列投影跳过 stats 冗余列。
+    ds_clock = build_real_v3_dataset(
+        tmp_path / "v3_4x_clock",
+        RealV3Options(
+            num_episodes=7,
+            frames_per_ep=31,
+            fps=Fraction(31, 2),
+            bad_clock_episode=2,
+            bad_clock_hz=62.0,
+        ),
+    )
+    projected_ep_cols: list[list[str] | None] = []
+    orig_iter_batches = pq_mod.ParquetFile.iter_batches
+
+    def track_iter_batches(self: Any, *args: Any, **kwargs: Any) -> Any:
+        cols = kwargs.get("columns")
+        if cols is not None and "episode_index" in cols and "length" in cols:
+            projected_ep_cols.append(list(cols))
+        return orig_iter_batches(self, *args, **kwargs)
+
+    monkeypatch.setattr(pq_mod.ParquetFile, "iter_batches", track_iter_batches)
+    quick_res = inspect_lerobot_subset(
+        ds_clock, SubsetInspectSpec(sample_episodes=3, min_episode_frames_warn=1), deep=False
+    )
+    monkeypatch.undo()
+    assert projected_ep_cols
+    assert all(
+        cols is not None and "stats/observation.state/mean" not in cols
+        for cols in projected_ep_cols
+    )
+    quick_tl = {c.code: c for c in quick_res.l1_checks}["episode_timeline"]
+    assert quick_res.coverage == "sampled"
+    assert quick_tl.coverage == "sampled"
+    assert quick_tl.checked == 3 and quick_tl.expected == 7
+    assert quick_res.verdict == "pass"
+
+    deep_res = inspect_lerobot_subset(
+        ds_clock, SubsetInspectSpec(sample_episodes=3, min_episode_frames_warn=1), deep=True
+    )
+    deep_tl = {c.code: c for c in deep_res.l1_checks}["episode_timeline"]
+    assert deep_res.verdict == "fail"
+    assert deep_tl.status == "fail"
+    assert deep_tl.coverage == "full"
+    assert deep_tl.checked == 7 and deep_tl.expected == 7
+    failed_eps = deep_tl.evidence.get("failed_episodes")
+    assert isinstance(failed_eps, list) and 2 in failed_eps
+
+    # 2. 两集共用一个物理 MP4（每路相机仅 1 个文件）：验证每个物理文件仅调用 av.open 1 次且深检全绿。
+    ds_shared = build_real_v3_dataset(
+        tmp_path / "v3_shared_mp4",
+        RealV3Options(num_episodes=2, frames_per_ep=31, fps=Fraction(31, 2), num_cameras=1),
+    )
+    av_open_calls = 0
+    orig_av_open = av_mod.open
+
+    def counted_av_open(*args: Any, **kwargs: Any) -> Any:
+        nonlocal av_open_calls
+        av_open_calls += 1
+        return orig_av_open(*args, **kwargs)
+
+    monkeypatch.setattr(av_mod, "open", counted_av_open)
+    res_shared = inspect_lerobot_subset(
+        ds_shared, SubsetInspectSpec(min_cameras_warn=0, min_episode_frames_warn=1), deep=True
+    )
+    monkeypatch.undo()
+    assert res_shared.verdict == "pass"
+    assert res_shared.coverage == "full"
+    assert av_open_calls == 1
+    vp_item = {c.code: c for c in res_shared.l1_checks}["video_probe"]
+    assert vp_item.evidence["pyav_files"] == 1
+    assert vp_item.evidence["ffprobe_fallback_files"] == 0
+
+    # 3. 保持段长恰好等于 N/f（2.0s），但 [3.0, 5.0) 越出物理 MP4 实际时长（4.0s）-> 必失败。
+    ds_oob = build_real_v3_dataset(
+        tmp_path / "v3_oob_segment",
+        RealV3Options(
+            num_episodes=2,
+            frames_per_ep=31,
+            fps=Fraction(31, 2),
+            ep_override_segments={1: (3.0, 5.0)},
+            num_cameras=1,
+        ),
+    )
+    res_oob = inspect_lerobot_subset(
+        ds_oob, SubsetInspectSpec(min_cameras_warn=0, min_episode_frames_warn=1), deep=True
+    )
+    oob_tl = {c.code: c for c in res_oob.l1_checks}["episode_timeline"]
+    assert res_oob.verdict == "fail"
+    assert oob_tl.status == "fail"
+    assert "超出物理 MP4 实际时长" in oob_tl.detail
+
+    # 4. v2 独立 MP4 时长与 N/f 或 M/f 不匹配（60 帧 @ 30fps 期望 2.0s，视频实测 4.0s 或 M=120）-> 必失败。
+    ds_v2 = _build_v21_dataset(
+        tmp_path / "v2_bad_dur", _V21Options(num_episodes=1, frames_per_ep=60)
+    )
+    ff_wrong_dur = _make_fake_ffprobe(tmp_path, duration_s=4.0, nb_frames=120)
+    res_v2_dur = inspect_lerobot_subset(
+        ds_v2, SubsetInspectSpec(), deep=True, ffprobe_bin=ff_wrong_dur
+    )
+    assert res_v2_dur.verdict == "fail"
+    assert {c.code: c for c in res_v2_dur.l1_checks}["episode_timeline"].status == "fail"
+    ff_wrong_m = _make_fake_ffprobe(tmp_path, duration_s=2.0, nb_frames=120)
+    res_v2_m = inspect_lerobot_subset(ds_v2, SubsetInspectSpec(), deep=True, ffprobe_bin=ff_wrong_m)
+    assert res_v2_m.verdict == "fail"
+    assert "M/f=" in {c.code: c for c in res_v2_m.l1_checks}["episode_timeline"].detail
+
+
+def test_pyav_normal_fragmented_unknown_frames_corrupt_and_missing_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """契约（C5 回归 2）：普通 MP4 走 PyAV、fragmented/缺帧数单文件回退 ffprobe、损坏 MP4 必报 fail、缺证据报 incomplete。"""
+    av_mod = import_module("av")
+    ffprobe_real = shutil.which("ffprobe") or "ffprobe"
+    spec = SubsetInspectSpec(min_cameras_warn=0, min_episode_frames_warn=1)
+
+    # 1. 普通零 B 帧 MP4 -> 纯 PyAV 通过，ffprobe 回退数为 0。
+    ds_normal = build_real_v3_dataset(
+        tmp_path / "pyav_normal",
+        RealV3Options(
+            num_episodes=2, frames_per_ep=30, fps=Fraction(30, 1), bframes=0, num_cameras=3
+        ),
+    )
+    res_norm = inspect_lerobot_subset(ds_normal, spec, deep=True, ffprobe_bin=ffprobe_real)
+    assert res_norm.verdict == "pass"
+    assert res_norm.coverage == "full"
+    vp_norm = {c.code: c for c in res_norm.l1_checks}["video_probe"]
+    assert vp_norm.evidence["pyav_files"] == 3
+    assert vp_norm.evidence["ffprobe_fallback_files"] == 0
+    assert all(v.probe_source == "pyav" for v in res_norm.evidence.video_keys)
+
+    # 2. 含 B 帧真实 MP4 -> PyAV 直接拦截。
+    ds_bframes = build_real_v3_dataset(
+        tmp_path / "pyav_bframes",
+        RealV3Options(
+            num_episodes=1, frames_per_ep=30, fps=Fraction(30, 1), bframes=2, num_cameras=1
+        ),
+    )
+    res_bf = inspect_lerobot_subset(ds_bframes, spec, deep=True, ffprobe_bin=ffprobe_real)
+    assert res_bf.verdict == "fail"
+    assert "B 帧" in {c.code: c for c in res_bf.l1_checks}["video_probe"].detail
+
+    # 3. Fragmented MP4（PyAV frames==0）-> 自动单文件回退有界 ffprobe -count_packets 并完整通过。
+    ds_frag = build_real_v3_dataset(
+        tmp_path / "pyav_fragmented",
+        RealV3Options(
+            num_episodes=2, frames_per_ep=30, fps=Fraction(30, 1), fragmented=True, num_cameras=1
+        ),
+    )
+    res_frag = inspect_lerobot_subset(ds_frag, spec, deep=True, ffprobe_bin=ffprobe_real)
+    assert res_frag.verdict == "pass"
+    assert res_frag.coverage == "full"
+    vp_frag = {c.code: c for c in res_frag.l1_checks}["video_probe"]
+    assert vp_frag.evidence["ffprobe_fallback_files"] == 1
+    assert res_frag.evidence.video_keys[0].probe_source == "pyav+ffprobe"
+
+    # 4. 仅 1 路相机替换为 fragmented MP4（nb_frames==0）-> 仅对该单文件回退 ffprobe，其余 2 路保持 PyAV。
+    ds_mixed = build_real_v3_dataset(
+        tmp_path / "pyav_mixed_fallback",
+        RealV3Options(
+            num_episodes=2, frames_per_ep=30, fps=Fraction(30, 1), bframes=0, num_cameras=3
+        ),
+    )
+    _write_real_mp4(
+        ds_mixed / "videos/observation.images.cam_1/chunk-000/file-000.mp4",
+        num_frames=60,
+        fps=Fraction(30, 1),
+        width=64,
+        height=48,
+        bframes=0,
+        fragmented=True,
+    )
+    res_partial = inspect_lerobot_subset(ds_mixed, spec, deep=True, ffprobe_bin=ffprobe_real)
+    assert res_partial.verdict == "pass"
+    vp_part = {c.code: c for c in res_partial.l1_checks}["video_probe"]
+    assert vp_part.evidence["pyav_files"] == 2
+    assert vp_part.evidence["ffprobe_fallback_files"] == 1
+
+    # 5. 损坏 MP4 字节（走真实 ffprobe）-> 绝不静默 pass，明确报 fail。
+    ds_corrupt = build_real_v3_dataset(
+        tmp_path / "pyav_corrupt",
+        RealV3Options(num_episodes=1, frames_per_ep=30, fps=Fraction(30, 1), num_cameras=1),
+    )
+    (ds_corrupt / "videos/observation.images.cam_0/chunk-000/file-000.mp4").write_bytes(
+        b"corrupted-not-a-valid-mp4-container"
+    )
+    res_corrupt = inspect_lerobot_subset(ds_corrupt, spec, deep=True, ffprobe_bin=ffprobe_real)
+    assert res_corrupt.verdict == "fail"
+    vp_corrupt = {c.code: c for c in res_corrupt.l1_checks}["video_probe"]
+    assert vp_corrupt.status == "fail"
+    assert "探测失败" in vp_corrupt.detail
+
+    # 6. 探头返回缺 has_b_frames 与 duration 证据 -> 标 incomplete 并阻断放行。
+    incomplete_ffprobe = tmp_path / "ffprobe_missing_evidence.py"
+    incomplete_ffprobe.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        "print(json.dumps({'streams': [{'codec_name': 'h264', 'width': 64, 'height': 48}]}))\n",
+        encoding="utf-8",
+    )
+    incomplete_ffprobe.chmod(0o755)
+    # 屏蔽 av.open 对损坏文件的解析无影响；直接用损坏文件触发回退到缺证据的 ffprobe。
+    _ = av_mod
+    res_missing_ev = inspect_lerobot_subset(
+        ds_corrupt, spec, deep=True, ffprobe_bin=str(incomplete_ffprobe)
+    )
+    assert res_missing_ev.verdict == "incomplete"
+    assert res_missing_ev.coverage == "incomplete"
+    assert {c.code: c for c in res_missing_ev.l1_checks}["video_probe"].status == "incomplete"
+
+
+def test_stats_math_inconsistency_zscore_drop_to_zero_and_split_key_copy(tmp_path: Path) -> None:
+    """契约（C5 回归 3）：stats_validity 抓 std>(max-min)/2 与常数维非零方差；流式抓 <1 单帧掉零 z-score 精确坐标；same_frame_copy 抓拆分键复制。"""
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0, duration_s=2.0)
+
+    # 1. stats_validity 数学自洽：std > (max-min)/2 与常数维 min==max 但 std!=0。
+    ds_stats = _build_v21_dataset(
+        tmp_path / "bad_stats_math",
+        _V21Options(
+            num_episodes=2,
+            frames_per_ep=60,
+            stats_content=json.dumps(
+                {
+                    "observation.state": {
+                        "min": [0.0, 0.33, 0.0, 0.0],
+                        "max": [1.0, 0.33, 1.0, 0.33],
+                        "mean": [0.5, 0.33, 1.5, 0.329999],
+                        "std": [0.65, 0.01, 0.1, 0.0005],
+                    }
+                }
+            ),
+        ),
+    )
+    res_stats = inspect_lerobot_subset(
+        ds_stats, SubsetInspectSpec(), deep=True, ffprobe_bin=ffprobe
+    )
+    stats_item = {c.code: c for c in res_stats.l2_checks}["stats_validity"]
+    assert stats_item.status == "warn"
+    math_issues = cast(list[str], stats_item.evidence["math_issues"])
+    assert any("总体上界" in msg for msg in math_issues)
+    assert any("常数维" in msg for msg in math_issues)
+    assert any("越出" in msg for msg in math_issues)
+    stats_z = cast(list[dict[str, Any]], stats_item.evidence["zscore_anomalies"])
+    assert any(item["dim"] == 3 and item["zscore"] > 500.0 for item in stats_z)
+
+    # 2. 流式单帧掉零（0.33 -> 0.0，绝对值 < 1 远小于 outlier_abs_warn=1e4，但相对 z-score 爆炸）精确到 episode/frame/dim。
+    ds_spike = tmp_path / "zscore_drop_zero"
+    (ds_spike / "meta").mkdir(parents=True)
+    num_eps = 10
+    frames_ep = 26_000  # 共 260,000 帧：单帧 0.33 -> 0.0 理论 z ≈ sqrt(259999) ≈ 509.9 > 500
+    fps = 30.0
+    info_spike = {
+        "codebase_version": "v3.0",
+        "robot_type": "agibot_alpha",
+        "fps": fps,
+        "total_episodes": num_eps,
+        "total_frames": num_eps * frames_ep,
+        "total_tasks": 1,
+        "chunks_size": 1000,
+        "data_path": "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet",
+        "features": {
+            "observation.state": {"dtype": "float32", "shape": [2], "names": ["j0", "gripper"]},
+            "action": {"dtype": "float32", "shape": [2], "names": ["aj0", "agripper"]},
+        },
+    }
+    (ds_spike / "meta/info.json").write_text(json.dumps(info_spike), encoding="utf-8")
+    (ds_spike / "meta/stats.json").write_text(
+        json.dumps({"observation.state": {"mean": [0.0, 0.33]}}), encoding="utf-8"
+    )
+    _write_parquet(
+        ds_spike / "meta/tasks.parquet",
+        {"__index_level_0__": ["grasp bottle"], "task_index": [0]},
+    )
+    _write_parquet(
+        ds_spike / "meta/episodes/chunk-000/file-000.parquet",
+        {
+            "episode_index": list(range(num_eps)),
+            "length": [frames_ep] * num_eps,
+            "data/chunk_index": [0] * num_eps,
+            "data/file_index": [0] * num_eps,
+            "dataset_from_index": [ep * frames_ep for ep in range(num_eps)],
+            "dataset_to_index": [(ep + 1) * frames_ep for ep in range(num_eps)],
+        },
+    )
+    pa = import_module("pyarrow")
+    pq = import_module("pyarrow.parquet")
+    ep_col: list[int] = []
+    frame_col: list[int] = []
+    ts_col: list[float] = []
+    task_col: list[int] = []
+    states_col: list[list[float]] = []
+    actions_col: list[list[float]] = []
+    for ep in range(num_eps):
+        ep_col.extend([ep] * frames_ep)
+        frame_col.extend(range(frames_ep))
+        ts_col.extend(f / fps for f in range(frames_ep))
+        task_col.extend([0] * frames_ep)
+        for f in range(frames_ep):
+            s0 = 0.5 if (f % 2 == 0) else -0.5
+            s1 = 0.0 if (ep == 4 and f == 1234) else 0.33
+            states_col.append([s0, s1])
+            actions_col.append([s0 + 0.25, 0.6 if (f % 2 == 0) else 0.1])
+    pq_path = ds_spike / "data/chunk-000/file-000.parquet"
+    pq_path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(
+        pa.table(
+            {
+                "episode_index": pa.array(ep_col, type=pa.int64()),
+                "frame_index": pa.array(frame_col, type=pa.int64()),
+                "timestamp": pa.array(ts_col, type=pa.float64()),
+                "task_index": pa.array(task_col, type=pa.int64()),
+                "observation.state": states_col,
+                "action": actions_col,
+            }
+        ),
+        pq_path,
+    )
+    res_spike = inspect_lerobot_subset(ds_spike, SubsetInspectSpec(min_cameras_warn=0), deep=True)
+    assert res_spike.l1_fail_count == 0
+    out_item = {c.code: c for c in res_spike.l2_checks}["extreme_outliers"]
+    assert out_item.status == "warn"
+    assert cast(float, out_item.evidence["max_abs"]) < 2.0
+    z_hits = cast(list[dict[str, Any]], out_item.evidence["zscore_outliers"])
+    assert len(z_hits) == 1
+    hit = z_hits[0]
+    assert hit["feature"] == "observation.state"
+    assert hit["dim"] == 1
+    assert hit["dim_name"] == "gripper"
+    assert hit["episode_index"] == 4
+    assert hit["frame_index"] == 1234
+    assert hit["value"] == 0.0
+    assert hit["zscore"] > 500.0
+
+    # 3. 拆分键同名子组同帧复制：主 state!=action，但 observation.state.base ≈ action.base 被检出。
+    ds_split = _build_v21_dataset(
+        tmp_path / "split_key_copy",
+        _V21Options(
+            num_episodes=2,
+            frames_per_ep=60,
+            extra_features={
+                "observation.state.base": {"dtype": "float32", "shape": [2]},
+                "action.base": {"dtype": "float32", "shape": [2]},
+                "observation.state.arm": {"dtype": "float32", "shape": [2]},
+                "action.arm": {"dtype": "float32", "shape": [2]},
+            },
+        ),
+    )
+    for ep in range(2):
+        states = [[math.sin((ep * 60 + f) * 0.15) + 0.1 * d for d in range(4)] for f in range(60)]
+        actions = [
+            [math.sin((ep * 60 + f) * 0.15) + 0.4 + 0.1 * d for d in range(4)] for f in range(60)
+        ]
+        base_vals = [[math.sin(f * 0.1), math.cos(f * 0.1)] for f in range(60)]
+        arm_s = [[0.1 * f, -0.1 * f] for f in range(60)]
+        arm_a = [[0.1 * f + 0.5, -0.1 * f - 0.5] for f in range(60)]
+        _write_parquet(
+            ds_split / f"data/chunk-000/episode_{ep:06d}.parquet",
+            {
+                "episode_index": [ep] * 60,
+                "frame_index": list(range(60)),
+                "timestamp": [f / 30.0 for f in range(60)],
+                "task_index": [ep % 2] * 60,
+                "observation.state": states,
+                "action": actions,
+                "observation.state.base": base_vals,
+                "action.base": base_vals,
+                "observation.state.arm": arm_s,
+                "action.arm": arm_a,
+            },
+        )
+    res_split = inspect_lerobot_subset(
+        ds_split, SubsetInspectSpec(), deep=True, ffprobe_bin=ffprobe
+    )
+    copy_item = {c.code: c for c in res_split.l2_checks}["same_frame_copy"]
+    assert copy_item.status == "warn"
+    copied_subs = cast(list[dict[str, Any]], copy_item.evidence["copied_subgroups"])
+    assert [sub["subgroup"] for sub in copied_subs] == ["base"]
+    assert copied_subs[0]["state_key"] == "observation.state.base"
+    assert copied_subs[0]["action_key"] == "action.base"
+    assert "arm" in cast(list[str], copy_item.evidence["checked_subgroups"])
+
+
+def test_truncation_eacces_incomplete_blocks_pass_and_residual_whitelist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """契约（C5 回归 4）：扫描截断或 EACCES 返回 incomplete 阻断放行；.swp/.rsync-partial//.file-*.* 被抓，合法隐藏元数据白名单放行。"""
+    import rdp.jobs._lerobot_inspect as mod
+
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0, duration_s=2.0)
+
+    # 1. 白名单合法隐藏文件放行，不误报为残留。
+    ds_clean = _build_v21_dataset(tmp_path / "whitelist_ok", _V21Options(num_episodes=2))
+    (ds_clean / ".dataset_seal.json").write_text('{"schema_version": 1}', encoding="utf-8")
+    (ds_clean / ".lingbot_adapted.json").write_text('{"version": 1}', encoding="utf-8")
+    (ds_clean / ".download_receipt.json").write_text('{"schema_version": 1}', encoding="utf-8")
+    res_ok = inspect_lerobot_subset(ds_clean, SubsetInspectSpec(), deep=True, ffprobe_bin=ffprobe)
+    assert res_ok.verdict == "pass"
+    assert res_ok.coverage == "full"
+    assert {c.code: c for c in res_ok.l2_checks}["incomplete_artifacts"].status == "pass"
+
+    # 2. 扩充残留后缀/目录：.swp、.rsync-partial/、.file-001.mp4.abc123 全部被检出。
+    (ds_clean / "meta/.info.json.swp").write_bytes(b"swap")
+    (ds_clean / ".rsync-partial").mkdir()
+    (ds_clean / ".rsync-partial/tmp.bin").write_bytes(b"partial")
+    (ds_clean / "videos/chunk-000/observation.images.cam_0/.file-001.mp4.abc123").write_bytes(
+        b"rsync-tmp"
+    )
+    res_res = inspect_lerobot_subset(ds_clean, SubsetInspectSpec(), deep=True, ffprobe_bin=ffprobe)
+    res_art = {c.code: c for c in res_res.l2_checks}["incomplete_artifacts"]
+    assert res_art.status == "warn"
+    assert res_art.evidence["count"] == 3
+    samples = cast(list[str], res_art.evidence["samples"])
+    assert any(item.endswith(".swp") for item in samples)
+    assert ".rsync-partial/" in samples
+    assert any(".file-001.mp4.abc123" in item for item in samples)
+    assert not any(
+        name in item
+        for item in samples
+        for name in (".dataset_seal.json", ".lingbot_adapted.json", ".download_receipt.json")
+    )
+
+    # 3. 扫描触及 _MAX_SCAN_ENTRIES 上限 -> incomplete 阻断通过（绝不返回 pass）。
+    ds_trunc = _build_v21_dataset(tmp_path / "trunc_block", _V21Options(num_episodes=5))
+    monkeypatch.setattr(mod, "_MAX_SCAN_ENTRIES", 3)
+    res_trunc = inspect_lerobot_subset(
+        ds_trunc, SubsetInspectSpec(), deep=True, ffprobe_bin=ffprobe
+    )
+    assert res_trunc.verdict == "incomplete"
+    assert res_trunc.coverage == "incomplete"
+    assert res_trunc.incomplete_count >= 1
+    assert {c.code: c for c in res_trunc.l2_checks}["incomplete_artifacts"].status == "incomplete"
+    assert {c.code: c for c in res_trunc.l1_checks}["counts_consistency"].status == "incomplete"
+    monkeypatch.undo()
+
+    # 4. 目录 EACCES 不可读 -> incomplete 阻断通过（绝不返回 pass）。
+    ds_eacces = _build_v21_dataset(tmp_path / "eacces_block", _V21Options(num_episodes=2))
+    locked_dir = ds_eacces / "extra_locked"
+    locked_dir.mkdir()
+    locked_dir.chmod(0o000)
+    try:
+        if os.geteuid() == 0:
+            orig_scan = mod.scan_directory
+
+            def deny_locked(path: Path, **kwargs: Any) -> Any:
+                if path == locked_dir:
+                    raise PermissionError("simulated EACCES")
+                return orig_scan(path, **kwargs)
+
+            monkeypatch.setattr(mod, "scan_directory", deny_locked)
+        res_eacces = inspect_lerobot_subset(
+            ds_eacces, SubsetInspectSpec(), deep=True, ffprobe_bin=ffprobe
+        )
+        assert res_eacces.verdict == "incomplete"
+        assert res_eacces.coverage == "incomplete"
+        assert {c.code: c for c in res_eacces.l2_checks}[
+            "incomplete_artifacts"
+        ].status == "incomplete"
+    finally:
+        locked_dir.chmod(0o755)

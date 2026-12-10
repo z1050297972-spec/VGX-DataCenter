@@ -85,7 +85,7 @@ def test_fast_inspect_samples_parquet_footers_and_caps_incomplete_scan(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """验证契约：快速模式在 >64 个 parquet 分片时仅抽检 32 个 footer + 抽样内容，并按单目录 256 项封顶残留扫描。"""
-    subset = build_lerobot_v2(tmp_path / "large_ep_subset", num_episodes=70, frames_per_ep=55)
+    subset = build_lerobot_v2(tmp_path / "large_ep_subset", num_episodes=70, frames_per_ep=60)
     images_dir = subset / "images/cam_0"
     images_dir.mkdir(parents=True)
     for idx in range(400):

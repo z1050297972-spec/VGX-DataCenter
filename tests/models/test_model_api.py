@@ -197,6 +197,8 @@ def _write_lerobot_subset(root: Path, *, codebase_version: str = "v2.1") -> Path
             pa.table(
                 {
                     "episode_index": [ep] * 60,
+                    "frame_index": list(range(60)),
+                    "timestamp": [f / 30.0 for f in range(60)],
                     "task_index": [0] * 60,
                     "observation.state": states,
                     "action": actions,

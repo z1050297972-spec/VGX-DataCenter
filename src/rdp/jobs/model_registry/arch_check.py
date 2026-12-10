@@ -456,6 +456,7 @@ def _check_single_dataset(
                         "source_label": cand.source_label,
                         "status": result.verdict,
                         "verdict": result.verdict,
+                        "coverage": result.coverage,
                         "offline_reason": None,
                         "shallow": result.shallow.model_dump(mode="json"),
                         "l1_checks": [item.model_dump(mode="json") for item in result.l1_checks],
@@ -463,6 +464,7 @@ def _check_single_dataset(
                         "evidence": result.evidence.model_dump(mode="json"),
                         "l1_fail_count": result.l1_fail_count,
                         "l2_warn_count": result.l2_warn_count,
+                        "incomplete_count": result.incomplete_count,
                     }
                 )
             except Exception as error:
@@ -489,6 +491,7 @@ def _check_single_dataset(
     subset_passed = sum(1 for item in subset_reports if item["verdict"] == "pass")
     subset_warned = sum(1 for item in subset_reports if item["verdict"] == "warn")
     subset_failed = sum(1 for item in subset_reports if item["verdict"] == "fail")
+    subset_incomplete = sum(1 for item in subset_reports if item["verdict"] == "incomplete")
     subset_skipped_offline = sum(
         1 for item in subset_reports if item["verdict"] == "skipped_offline"
     )
@@ -501,7 +504,8 @@ def _check_single_dataset(
         subset_warned=subset_warned,
         subset_failed=subset_failed,
         subset_skipped_offline=subset_skipped_offline,
-        subset_errored=subset_errored,
+        subset_errored=subset_errored + subset_incomplete,
+        discovery_capped=discovery_capped_any and deep,
     )
     report_payload: dict[str, object] = {
         "version": 1,
@@ -510,12 +514,16 @@ def _check_single_dataset(
         "checked_at": checked_at.isoformat(),
         "subsets": subset_reports,
     }
+    if subset_incomplete > 0:
+        report_payload["subset_incomplete"] = subset_incomplete
     if sampled_subsets_any:
         report_payload["sampled_subsets"] = True
         report_payload["discovered_total"] = discovered_total_sum
     if discovery_capped_any and deep:
         report_payload["discovery_capped"] = True
-        report_payload["warning"] = "深度模式下多子集目录发现触及条目上限，深层目录已截断"
+        report_payload["warning"] = (
+            "深度模式下多子集目录发现触及条目上限，深层目录已截断（阻断放行）"
+        )
     return _DatasetCheckOutcome(
         dataset_id=dataset_id,
         current_data_signature=current_sig,
@@ -537,8 +545,9 @@ def _aggregate_verdict(
     subset_failed: int,
     subset_skipped_offline: int,
     subset_errored: int,
+    discovery_capped: bool = False,
 ) -> AutoVerdict:
-    """按逐子集统计推导数据集级自动准入结论。"""
+    """按逐子集统计推导数据集级自动准入结论；存在不完整或深度截断时严禁归为 pass/warning。"""
     if subset_total == 0:
         return "fail"
     if subset_errored > 0 and (subset_passed + subset_warned) == 0:
@@ -550,8 +559,10 @@ def _aggregate_verdict(
         return "partial_pass"
     if subset_failed > 0 and usable == 0:
         return "fail"
-    if subset_skipped_offline > 0 and usable > 0:
+    if (subset_skipped_offline > 0 or discovery_capped) and usable > 0:
         return "partial_pass"
+    if discovery_capped:
+        return "error"
     if subset_warned > 0:
         return "warning"
     return "pass"
@@ -782,10 +793,13 @@ def build_arch_check_definition(
 
 
 # 仅为明确类型标注保留 Literal 导入引用，确保无未使用导入。
-_SUBSET_VERDICTS: tuple[Literal["pass", "warn", "fail", "skipped_offline", "error"], ...] = (
+_SUBSET_VERDICTS: tuple[
+    Literal["pass", "warn", "fail", "incomplete", "skipped_offline", "error"], ...
+] = (
     "pass",
     "warn",
     "fail",
+    "incomplete",
     "skipped_offline",
     "error",
 )

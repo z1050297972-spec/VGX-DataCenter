@@ -253,10 +253,10 @@ def _make_fake_ffprobe(tmp_path: Path) -> str:
                 "width": 640,
                 "height": 480,
                 "has_b_frames": 0,
-                "duration": "2.0",
+                "duration": "6.0",
             }
         ],
-        "format": {"duration": "2.0"},
+        "format": {"duration": "6.0"},
     }
     script.write_text(
         f"#!{sys.executable}\nimport json\nprint(json.dumps({payload!r}))\n",
@@ -316,6 +316,7 @@ def _build_lerobot_v3_subset(
         target_dir / "meta/tasks.parquet",
         {"__index_level_0__": [task_text], "task_index": [0]},
     )
+    ep_dur = frames_per_ep / 30.0
     _write_parquet(
         target_dir / "meta/episodes/chunk-000/file-000.parquet",
         {
@@ -323,15 +324,37 @@ def _build_lerobot_v3_subset(
             "length": [frames_per_ep] * num_episodes,
             "data/chunk_index": [0] * num_episodes,
             "data/file_index": [0] * num_episodes,
+            "dataset_from_index": [ep * frames_per_ep for ep in range(num_episodes)],
+            "dataset_to_index": [(ep + 1) * frames_per_ep for ep in range(num_episodes)],
             "videos/observation.images.cam_0/chunk_index": [0] * num_episodes,
             "videos/observation.images.cam_0/file_index": [0] * num_episodes,
+            "videos/observation.images.cam_0/from_timestamp": [
+                ep * ep_dur for ep in range(num_episodes)
+            ],
+            "videos/observation.images.cam_0/to_timestamp": [
+                (ep + 1) * ep_dur for ep in range(num_episodes)
+            ],
             "videos/observation.images.cam_1/chunk_index": [0] * num_episodes,
             "videos/observation.images.cam_1/file_index": [0] * num_episodes,
+            "videos/observation.images.cam_1/from_timestamp": [
+                ep * ep_dur for ep in range(num_episodes)
+            ],
+            "videos/observation.images.cam_1/to_timestamp": [
+                (ep + 1) * ep_dur for ep in range(num_episodes)
+            ],
             "videos/observation.images.cam_2/chunk_index": [0] * num_episodes,
             "videos/observation.images.cam_2/file_index": [0] * num_episodes,
+            "videos/observation.images.cam_2/from_timestamp": [
+                ep * ep_dur for ep in range(num_episodes)
+            ],
+            "videos/observation.images.cam_2/to_timestamp": [
+                (ep + 1) * ep_dur for ep in range(num_episodes)
+            ],
         },
     )
     ep_col: list[int] = []
+    frame_col: list[int] = []
+    ts_col: list[float] = []
     task_col: list[int] = []
     states: list[list[float]] = []
     actions: list[list[float]] = []
@@ -339,6 +362,8 @@ def _build_lerobot_v3_subset(
         for frame in range(frames_per_ep):
             phase = (ep * frames_per_ep + frame) * 0.12
             ep_col.append(ep)
+            frame_col.append(frame)
+            ts_col.append(frame / 30.0)
             task_col.append(0)
             states.append([math.sin(phase) + 0.1 * d for d in range(4)])
             actions.append([math.sin(phase) + 0.5 + 0.1 * d for d in range(4)])
@@ -346,6 +371,8 @@ def _build_lerobot_v3_subset(
         target_dir / "data/chunk-000/file-000.parquet",
         {
             "episode_index": ep_col,
+            "frame_index": frame_col,
+            "timestamp": ts_col,
             "task_index": task_col,
             "observation.state": states,
             "action": actions,

@@ -681,6 +681,8 @@ def test_dirty_data_surrogates_bom_and_nan_resilience(tmp_path: Path) -> None:
             "observation.state": [[0.1, 0.2], [0.2, 0.3]],
             "action": [[0.5, 0.6], [0.8, 0.9]],
             "episode_index": [0, 0],
+            "frame_index": [0, 1],
+            "timestamp": [0.0, 1.0 / 30.0],
             "task_index": [0, 0],
         }
     )

@@ -115,22 +115,18 @@ def _write_parquet(path: Path, columns: dict[str, list[Any]]) -> None:
 
 
 def _make_fake_ffprobe(tmp_path: Path) -> str:
-    """构造无外部依赖的模拟 ffprobe 可执行脚本，返回 0 B-frames 640x480 h264 流信息。"""
+    """构造无外部依赖的模拟 ffprobe 可执行脚本，按 v2 单集/v3 合片路径返回匹配时长。"""
     script = tmp_path / "fake_ffprobe.py"
-    payload = {
-        "streams": [
-            {
-                "codec_name": "h264",
-                "width": 640,
-                "height": 480,
-                "has_b_frames": 0,
-                "duration": "2.0",
-            }
-        ],
-        "format": {"duration": "2.0"},
-    }
     script.write_text(
-        f"#!{sys.executable}\nimport json\nprint(json.dumps({payload!r}))\n",
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "path = sys.argv[-1]\n"
+        "dur = '6.0' if 'file-000.mp4' in path else '2.0'\n"
+        "payload = {\n"
+        "    'streams': [{'codec_name': 'h264', 'width': 640, 'height': 480, 'has_b_frames': 0, 'duration': dur}],\n"
+        "    'format': {'duration': dur},\n"
+        "}\n"
+        "print(json.dumps(payload))\n",
         encoding="utf-8",
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -193,6 +189,8 @@ def _build_lerobot_v2(
             root / f"data/chunk-000/episode_{ep:06d}.parquet",
             {
                 "episode_index": [ep] * frames_per_ep,
+                "frame_index": list(range(frames_per_ep)),
+                "timestamp": [frame / 30.0 for frame in range(frames_per_ep)],
                 "task_index": [0] * frames_per_ep,
                 "observation.state": states,
                 "action": actions,
@@ -244,6 +242,7 @@ def _build_lerobot_v3(root: Path, *, with_06_language: bool = False) -> Path:
         json.dumps({"action": {"mean": [0.0, 0.0]}}), encoding="utf-8"
     )
     _write_parquet(root / "meta/tasks.parquet", {"task": ["fold cloth"], "task_index": [0]})
+    ep_dur = frames_per_ep / 30.0
     _write_parquet(
         root / "meta/episodes/chunk-000/file-000.parquet",
         {
@@ -251,15 +250,37 @@ def _build_lerobot_v3(root: Path, *, with_06_language: bool = False) -> Path:
             "length": [frames_per_ep] * num_episodes,
             "data/chunk_index": [0] * num_episodes,
             "data/file_index": [0] * num_episodes,
+            "dataset_from_index": [ep * frames_per_ep for ep in range(num_episodes)],
+            "dataset_to_index": [(ep + 1) * frames_per_ep for ep in range(num_episodes)],
             "videos/observation.images.cam_0/chunk_index": [0] * num_episodes,
             "videos/observation.images.cam_0/file_index": [0] * num_episodes,
+            "videos/observation.images.cam_0/from_timestamp": [
+                ep * ep_dur for ep in range(num_episodes)
+            ],
+            "videos/observation.images.cam_0/to_timestamp": [
+                (ep + 1) * ep_dur for ep in range(num_episodes)
+            ],
             "videos/observation.images.cam_1/chunk_index": [0] * num_episodes,
             "videos/observation.images.cam_1/file_index": [0] * num_episodes,
+            "videos/observation.images.cam_1/from_timestamp": [
+                ep * ep_dur for ep in range(num_episodes)
+            ],
+            "videos/observation.images.cam_1/to_timestamp": [
+                (ep + 1) * ep_dur for ep in range(num_episodes)
+            ],
             "videos/observation.images.cam_2/chunk_index": [0] * num_episodes,
             "videos/observation.images.cam_2/file_index": [0] * num_episodes,
+            "videos/observation.images.cam_2/from_timestamp": [
+                ep * ep_dur for ep in range(num_episodes)
+            ],
+            "videos/observation.images.cam_2/to_timestamp": [
+                (ep + 1) * ep_dur for ep in range(num_episodes)
+            ],
         },
     )
     ep_col: list[int] = []
+    frame_col: list[int] = []
+    ts_col: list[float] = []
     task_col: list[int] = []
     states: list[list[float]] = []
     actions: list[list[float]] = []
@@ -267,6 +288,8 @@ def _build_lerobot_v3(root: Path, *, with_06_language: bool = False) -> Path:
         for frame in range(frames_per_ep):
             v = math.sin((ep * frames_per_ep + frame) * 0.2)
             ep_col.append(ep)
+            frame_col.append(frame)
+            ts_col.append(frame / 30.0)
             task_col.append(0)
             states.append([v, v + 0.1])
             actions.append([v + 0.4, v + 0.5])
@@ -274,6 +297,8 @@ def _build_lerobot_v3(root: Path, *, with_06_language: bool = False) -> Path:
         root / "data/chunk-000/file-000.parquet",
         {
             "episode_index": ep_col,
+            "frame_index": frame_col,
+            "timestamp": ts_col,
             "task_index": task_col,
             "observation.state": states,
             "action": actions,

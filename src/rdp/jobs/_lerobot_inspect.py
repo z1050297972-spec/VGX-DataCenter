@@ -1,23 +1,26 @@
-"""分支中性多版本 LeRobot 只读检查内核（领域层，M0-B）。
+"""分支中性多版本 LeRobot 只读检查内核（领域层，M0-B / WP2）。
 
 提供两层只读检测能力：
 1. inspect_lerobot_shallow：供 F1 一键扫描提取元信息与完整性判定，容忍权限错误。
-2. inspect_lerobot_subset：供 F2 架构准入检测输出 L1 硬门槛、L2 软探测与 L3 证据摘要包。
+2. inspect_lerobot_subset：供 F2 架构准入检测与本地 rdp inspect-lerobot CLI 输出
+   L1 硬门槛、L2 软探测、L3 证据摘要包与显式覆盖度（full / sampled / incomplete）。
 
 边界约束：
-- 严禁导入 rdp.jobs.conversion、pillow、mcap；仅依赖标准库、pyarrow、pydantic、
-  subprocess(ffprobe) 与基础层 rdp.infra.fs_readonly，确保跨分支零冲突。
+- 严禁导入 rdp.jobs.conversion、pillow、mcap、pandas、torch、lerobot、torchcodec；
+  仅依赖标准库、pyarrow、pydantic、轻量 PyAV（av，仅做进程内视频流元数据只读探测）、
+  有界回退 subprocess(ffprobe) 与基础层 rdp.infra.fs_readonly，确保跨分支零冲突。
 - 全部文件与目录访问均走只读不跟链接口，绝不修改待检数据集内容。
 """
 
 import errno
+import fnmatch
 import json
 import math
 import shutil
 import statistics
 import subprocess
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path, PurePosixPath
@@ -92,6 +95,49 @@ _MAX_SAMPLE_TASKS = 10
 _SAME_FRAME_EPS = 1e-7
 # L2 量程跳变比较时过滤近零跨度维，防止静止噪声触发除零或虚高倍率。
 _ACTIVE_SPAN_EPS = 1e-6
+# L2 相对离群 z-score 预警阈值：max(|min-mean|, |max-mean|) / (std + 1e-6) > 500，捕获绝对值 < 1 的单帧掉零毛刺。
+_EXTREME_ZSCORE_WARN = 500.0
+# L1 时间线帧间步长相对偏差容差（|f * median(dt) - 1| <= 0.05，契约 C5/C6）。
+_TIMELINE_MEDIAN_DT_REL_TOL = 0.05
+# L1 时间线逐帧相对首帧网格偏离容差（单位：帧，|f * (t[i] - t[0]) - i| <= 0.5，契约 C5/C6）。
+_TIMELINE_FRAME_GRID_TOL = 0.5
+# 单集时间间隔 dt 中位数有界蓄水池采样上限，防止超长单集撑爆内存（规范 2.7）。
+_TIMELINE_DT_SAMPLE_CAP = 8192
+# 视频段长与物理 MP4 时长核对时在半帧容差外叠加的容器时间基舍入余量（秒）。
+_VIDEO_SEGMENT_TIMEBASE_MARGIN_S = 0.005
+# meta/stats.json 数学自洽校验的浮点容差系数与常数维零方差上限。
+_STATS_MATH_REL_TOL = 1e-5
+_STATS_CONST_STD_EPS = 1e-7
+# 报告 evidence 中同类异常样例上限，避免大规模违规导致报告 JSON 失控膨胀（规范 2.7 / 6.6）。
+_MAX_ANOMALY_SAMPLES = 20
+# 明确放行的合法数据集隐藏元数据文件名（契约 C4/C5），绝不误报为传输残留。
+_ALLOWED_HIDDEN_META_FILES: frozenset[str] = frozenset(
+    {
+        ".download_receipt.json",
+        ".lingbot_adapted.json",
+        ".dataset_seal.json",
+    }
+)
+# 传输/编辑未完成残留精准名与后缀集合（契约 C5）。
+_RESIDUAL_EXACT_NAMES: frozenset[str] = frozenset({".rdp-dl-verified.json", ".rsync-partial"})
+_RESIDUAL_SUFFIXES: tuple[str, ...] = (".aria2", ".incomplete", ".part", ".swp")
+# v3 meta/episodes/*.parquet 窄列投影基础列名与视频元信息后缀（避免读入巨型每集 stats 列）。
+_V3_EPISODE_BASE_COLUMNS: frozenset[str] = frozenset(
+    {
+        "episode_index",
+        "length",
+        "data/chunk_index",
+        "data/file_index",
+        "dataset_from_index",
+        "dataset_to_index",
+    }
+)
+_V3_EPISODE_VIDEO_SUFFIXES: tuple[str, ...] = (
+    "/chunk_index",
+    "/file_index",
+    "/from_timestamp",
+    "/to_timestamp",
+)
 # ffprobe 遇绿联 NAS NFSv3 冷 LOOKUP 瞬时权限/句柄错误时的退避序列（秒）。
 _FFPROBE_NFS_RETRY_DELAYS = (0.05, 0.2, 0.5)
 # 默认数据与视频路径模板（当 meta/info.json 省略模板字段时按版本回退）。
@@ -99,6 +145,10 @@ _V2_DATA_PATH = "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parq
 _V3_DATA_PATH = "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet"
 _V2_VIDEO_PATH = "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
 _V3_VIDEO_PATH = "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"
+
+CoverageStatus = Literal["full", "sampled", "incomplete"]
+CheckStatus = Literal["pass", "warn", "fail", "skipped", "incomplete"]
+SubsetVerdict = Literal["pass", "warn", "fail", "incomplete"]
 
 _FROZEN = ConfigDict(frozen=True, extra="forbid")
 
@@ -165,20 +215,24 @@ class SubsetInspectSpec(BaseModel):
     same_frame_dim_threshold: float = Field(default=0.70, ge=0.0, le=1.0)
     range_jump_ratio_warn: float = Field(default=10.0, gt=1.0)
     outlier_abs_warn: float = Field(default=1e4, gt=0)
+    outlier_zscore_warn: float = Field(default=_EXTREME_ZSCORE_WARN, gt=0)
     max_meta_bytes: int = Field(default=4 * 1024 * 1024, ge=1024)
     ffprobe_timeout_s: float = Field(default=15.0, gt=0)
 
 
 class InspectCheckItem(BaseModel):
-    """单条 L1 硬门槛或 L2 软探测结论。"""
+    """单条 L1 硬门槛或 L2 软探测结论，附显式覆盖度元数据（checked/expected/coverage）。"""
 
     model_config = _FROZEN
     layer: Literal["L1", "L2"]
     code: str
-    status: Literal["pass", "warn", "fail", "skipped"]
+    status: CheckStatus
     title: str
     detail: str
     evidence: dict[str, JsonValue] = Field(default_factory=dict)
+    checked: int | None = Field(default=None, ge=0)
+    expected: int | None = Field(default=None, ge=0)
+    coverage: CoverageStatus = "full"
 
 
 class DimRangeSummary(BaseModel):
@@ -194,7 +248,7 @@ class DimRangeSummary(BaseModel):
 
 
 class VideoKeyEvidence(BaseModel):
-    """单个视频/相机特征的声明与 ffprobe 实测摘要。"""
+    """单个视频/相机特征的声明与进程内 PyAV / ffprobe 实测摘要。"""
 
     model_config = _FROZEN
     key: str
@@ -210,6 +264,7 @@ class VideoKeyEvidence(BaseModel):
     probed_height: int | None = None
     probed_width: int | None = None
     has_b_frames: bool | None = None
+    probe_source: str | None = None
     probe_errors: tuple[str, ...] = ()
 
 
@@ -228,40 +283,53 @@ class SubsetEvidencePackage(BaseModel):
 
 
 class SubsetInspectResult(BaseModel):
-    """子集准入检测汇总结果（L1 + L2 + L3）。"""
+    """子集准入检测汇总结果（L1 + L2 + L3 + 显式覆盖度）。"""
 
     model_config = _FROZEN
     directory: str
     deep: bool
-    verdict: Literal["pass", "warn", "fail"]
+    verdict: SubsetVerdict
+    coverage: CoverageStatus = "full"
     shallow: LeRobotShallowInfo
     l1_checks: tuple[InspectCheckItem, ...]
     l2_checks: tuple[InspectCheckItem, ...]
     evidence: SubsetEvidencePackage
     l1_fail_count: int = Field(ge=0)
     l2_warn_count: int = Field(ge=0)
+    incomplete_count: int = Field(default=0, ge=0)
 
 
 @dataclass
 class _DimAccumulator:
-    """单维在线统计累加器（Welford 方差 + 确定性有界蓄水池采样）。"""
+    """单维在线统计累加器（Welford 方差 + 确定性有界蓄水池采样 + 极值精确坐标追踪）。"""
 
     count: int = 0
     min_val: float = math.inf
     max_val: float = -math.inf
+    min_loc: tuple[int, int] | None = None
+    max_loc: tuple[int, int] | None = None
     mean: float = 0.0
     m2: float = 0.0
     samples: list[float] = field(default_factory=list)
     outlier_count: int = 0
     max_abs: float = 0.0
 
-    def add(self, value: float, outlier_limit: float) -> None:
-        """流式吸收一个有限浮点值。"""
+    def add(
+        self,
+        value: float,
+        outlier_limit: float,
+        *,
+        episode_index: int = 0,
+        frame_index: int = 0,
+    ) -> None:
+        """流式吸收一个有限浮点值并记录极值首次出现的 (episode_index, frame_index)。"""
         self.count += 1
         if value < self.min_val:
             self.min_val = value
+            self.min_loc = (episode_index, frame_index)
         if value > self.max_val:
             self.max_val = value
+            self.max_loc = (episode_index, frame_index)
         abs_val = abs(value)
         if abs_val > self.max_abs:
             self.max_abs = abs_val
@@ -291,6 +359,19 @@ class _DimAccumulator:
             return 0.0
         return self.max_val - self.min_val
 
+    def relative_zscore_peak(self) -> tuple[float, float, tuple[int, int] | None]:
+        """计算相对离群峰值 z-score = max(|min-mean|, |max-mean|) / (std + 1e-6) 及其坐标。"""
+        if self.count < 2:
+            return 0.0, 0.0, None
+        min_dev = abs(self.min_val - self.mean)
+        max_dev = abs(self.max_val - self.mean)
+        if min_dev >= max_dev:
+            peak_dev, peak_val, peak_loc = min_dev, self.min_val, self.min_loc
+        else:
+            peak_dev, peak_val, peak_loc = max_dev, self.max_val, self.max_loc
+        zscore = peak_dev / (self.std() + 1e-6)
+        return zscore, peak_val, peak_loc
+
     def to_summary(self, index: int, name: str | None) -> DimRangeSummary:
         """转换为不可变 L3 维度摘要。"""
         p50 = float(statistics.median(self.samples)) if self.samples else 0.0
@@ -316,6 +397,64 @@ class _V3TasksIndexInfo:
 
 
 @dataclass
+class _EpisodeTimelineState:
+    """单个 episode 跨 RecordBatch 延续的帧号连续性与时间戳网格校验状态。"""
+
+    count: int = 0
+    first_ts: float | None = None
+    prev_ts: float | None = None
+    last_ts: float | None = None
+    dts: list[float] = field(default_factory=list)
+    dt_total: int = 0
+    median_dt: float | None = None
+    frame_index_errors: int = 0
+    first_frame_index_error: str | None = None
+    ts_non_finite: int = 0
+    first_ts_non_finite: str | None = None
+    ts_non_increasing: int = 0
+    first_ts_non_increasing: str | None = None
+    grid_drift_errors: int = 0
+    max_grid_err_frames: float = 0.0
+    first_grid_drift_error: str | None = None
+
+    def finalize_median_dt(self) -> float | None:
+        """收口计算帧间中位步长并释放有界 dt 缓冲。"""
+        if self.median_dt is None and self.dts:
+            self.median_dt = float(statistics.median(self.dts))
+            self.dts.clear()
+        return self.median_dt
+
+
+@dataclass
+class _SameFramePairStats:
+    """拆分键同名子组（如 observation.state.base ↔ action.base）的同帧复制统计。"""
+
+    subgroup: str
+    state_key: str
+    action_key: str
+    comparable_frames: int = 0
+    same_overall_frames: int = 0
+    same_dim_counts: list[int] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _VideoFileProbe:
+    """单个物理视频文件的去重只读探测结果（优先 PyAV，缺字段或异常回退有界 ffprobe）。"""
+
+    path: Path
+    source: Literal["pyav", "pyav+ffprobe", "ffprobe", "error"]
+    codec: str | None = None
+    width: int | None = None
+    height: int | None = None
+    has_b_frames: bool | None = None
+    nb_frames: int | None = None
+    duration_s: float | None = None
+    fps: float | None = None
+    error: str | None = None
+    permission_error: str | None = None
+
+
+@dataclass
 class _DataScanStats:
     """流式扫描 parquet 期间累计的 L1/L2/L3 观测指标。"""
 
@@ -329,11 +468,16 @@ class _DataScanStats:
     comparable_frames: int = 0
     same_overall_frames: int = 0
     same_dim_counts: list[int] = field(default_factory=list)
+    split_same_frame_pairs: dict[str, _SameFramePairStats] = field(default_factory=dict)
     state_dims: list[_DimAccumulator] = field(default_factory=list)
     action_dims: list[_DimAccumulator] = field(default_factory=list)
+    ep_timelines: dict[int, _EpisodeTimelineState] = field(default_factory=dict)
+    missing_frame_index_files: list[str] = field(default_factory=list)
+    missing_timestamp_files: list[str] = field(default_factory=list)
     scalar_files_checked: int = 0
     scalar_list_violations: list[tuple[Path, str, str]] = field(default_factory=list)
     scalar_list_violation_total: int = 0
+    permission_error: str | None = None
     read_error: str | None = None
 
 
@@ -593,14 +737,15 @@ def _find_files_by_suffixes(
     suffixes: tuple[str, ...],
     *,
     max_depth: int = _MAX_SCAN_DEPTH,
-    max_entries: int = _MAX_SCAN_ENTRIES,
+    max_entries: int | None = None,
     stop_after: int | None = None,
     checkpoint: Callable[[], None] = lambda: None,
 ) -> tuple[list[Path], str | None, bool]:
-    """使用只读 scandir 有界流式遍历目录查找指定后缀集合的普通文件，不跟随软链接；同时返回是否触发条目截断。"""
+    """使用只读 scandir 有界流式遍历目录查找指定后缀集合的普通文件，不跟随软链接；保留截断与 I/O 错误信号。"""
+    entry_limit = _MAX_SCAN_ENTRIES if max_entries is None else max_entries
     found: list[Path] = []
     visited = 0
-    perm_error: str | None = None
+    scan_error: str | None = None
     truncated = False
     stack: list[tuple[Path, int]] = [(root, 0)]
     lower_suffixes = tuple(item.lower() for item in suffixes)
@@ -613,10 +758,10 @@ def _find_files_by_suffixes(
                     visited += 1
                     if visited % _CHECKPOINT_STRIDE == 0:
                         checkpoint()
-                    if visited > max_entries:
+                    if visited > entry_limit:
                         truncated = True
                         found.sort()
-                        return found, perm_error, truncated
+                        return found, scan_error, truncated
                     if entry.is_symlink() or is_staging_dir(entry.name):
                         continue
                     child = current / entry.name
@@ -630,21 +775,21 @@ def _find_files_by_suffixes(
                             found.append(child)
                             if stop_after is not None and len(found) >= stop_after:
                                 found.sort()
-                                return found, perm_error, truncated
+                                return found, scan_error, truncated
                     except PermissionError as error:
-                        perm_error = perm_error or _sanitize_utf8(f"遍历 {child} 权限不足：{error}")
-                    except OSError:
-                        continue
+                        scan_error = scan_error or _sanitize_utf8(f"遍历 {child} 权限不足：{error}")
+                    except OSError as error:
+                        scan_error = scan_error or _sanitize_utf8(f"遍历 {child} 失败：{error}")
         except PermissionError as error:
-            perm_error = perm_error or _sanitize_utf8(f"读取目录 {current} 权限不足：{error}")
+            scan_error = scan_error or _sanitize_utf8(f"读取目录 {current} 权限不足：{error}")
         except FileNotFoundError:
             continue
-        except OSError:
-            continue
+        except OSError as error:
+            scan_error = scan_error or _sanitize_utf8(f"读取目录 {current} 失败：{error}")
         for sub in sorted(subdirs, key=lambda item: item.name, reverse=True):
             stack.append((sub, depth + 1))
     found.sort()
-    return found, perm_error, truncated
+    return found, scan_error, truncated
 
 
 def _find_files_by_suffix(
@@ -652,12 +797,12 @@ def _find_files_by_suffix(
     suffix: str,
     *,
     max_depth: int = _MAX_SCAN_DEPTH,
-    max_entries: int = _MAX_SCAN_ENTRIES,
+    max_entries: int | None = None,
     stop_after: int | None = None,
     checkpoint: Callable[[], None] = lambda: None,
-) -> tuple[list[Path], str | None]:
-    """使用只读 scandir 有界流式遍历目录查找指定后缀的普通文件，不跟随软链接。"""
-    found, perm_error, _truncated = _find_files_by_suffixes(
+) -> tuple[list[Path], str | None, bool]:
+    """使用只读 scandir 有界流式遍历目录查找指定后缀的普通文件，不丢弃截断与读取错误信号。"""
+    return _find_files_by_suffixes(
         root,
         (suffix,),
         max_depth=max_depth,
@@ -665,7 +810,6 @@ def _find_files_by_suffix(
         stop_after=stop_after,
         checkpoint=checkpoint,
     )
-    return found, perm_error
 
 
 def _load_info_payload(
@@ -732,13 +876,15 @@ def _check_shallow_completeness(
             if not target.is_dir():
                 missing.append(f"{relative}/")
                 return
-            files, dir_perm = _find_files_by_suffix(
+            files, dir_perm, dir_truncated = _find_files_by_suffix(
                 target, ".parquet", stop_after=1, checkpoint=checkpoint
             )
             if dir_perm is not None:
                 perm_error = perm_error or dir_perm
             if not files:
-                missing.append(f"{relative}/*.parquet")
+                missing.append(
+                    f"{relative}/*.parquet(扫描截断)" if dir_truncated else f"{relative}/*.parquet"
+                )
         except PermissionError as error:
             perm_error = perm_error or _sanitize_utf8(f"访问 {relative}/ 权限不足：{error}")
             missing.append(f"{relative}/")
@@ -888,20 +1034,15 @@ def inspect_lerobot_shallow(
     return info
 
 
-def _iter_parquet_rows(
-    path: Path,
-    columns: list[str] | None = None,
-    *,
-    checkpoint: Callable[[], None] = lambda: None,
-) -> Iterator[dict[str, Any]]:
-    """使用 pyarrow 分批流式读取 parquet 行，底层走只读 NFS 容错打开。"""
-    parquet = import_module("pyarrow.parquet")
-    checkpoint()
-    with open_file(path) as stream:
-        pf = parquet.ParquetFile(stream)
-        for batch in pf.iter_batches(batch_size=_PARQUET_BATCH_ROWS, columns=columns):
-            checkpoint()
-            yield from batch.to_pylist()
+def _select_v3_episode_columns(schema_names: Sequence[str]) -> list[str]:
+    """对 v3 meta/episodes/*.parquet 做窄列投影，仅读取索引、长度、数据与视频区间必需列。"""
+    selected: list[str] = []
+    for name in schema_names:
+        if name in _V3_EPISODE_BASE_COLUMNS or (
+            name.startswith("videos/") and name.endswith(_V3_EPISODE_VIDEO_SUFFIXES)
+        ):
+            selected.append(name)
+    return selected
 
 
 def _load_episodes_metadata(
@@ -910,18 +1051,35 @@ def _load_episodes_metadata(
     max_meta_bytes: int,
     *,
     checkpoint: Callable[[], None] = lambda: None,
-) -> tuple[list[dict[str, Any]], str | None]:
-    """按版本流式读取全部 episode 元数据记录；异常转成可读错误信息。"""
+) -> tuple[list[dict[str, Any]], str | None, bool]:
+    """按版本流式读取全部 episode 元数据记录（v3 窄列投影）；返回 (episodes, error, incomplete)。"""
     episodes: list[dict[str, Any]] = []
     try:
         if normalized_version is not None and normalized_version.startswith("3."):
             ep_dir = _safe_subpath(directory, "meta/episodes")
-            files, perm_err = _find_files_by_suffix(ep_dir, ".parquet", checkpoint=checkpoint)
+            files, perm_err, truncated = _find_files_by_suffix(
+                ep_dir, ".parquet", checkpoint=checkpoint
+            )
             if perm_err is not None:
-                return [], perm_err
+                return [], perm_err, True
+            if truncated:
+                return (
+                    [],
+                    f"meta/episodes/ 扫描触及条目上限（{_MAX_SCAN_ENTRIES}），未完成全量读取",
+                    True,
+                )
+            parquet = import_module("pyarrow.parquet")
             for path in files:
-                for row in _iter_parquet_rows(path, checkpoint=checkpoint):
-                    episodes.append(row)
+                checkpoint()
+                with open_file(path) as stream:
+                    pf = parquet.ParquetFile(stream)
+                    projected = _select_v3_episode_columns(list(pf.schema_arrow.names))
+                    for batch in pf.iter_batches(
+                        batch_size=_PARQUET_BATCH_ROWS,
+                        columns=projected if projected else None,
+                    ):
+                        checkpoint()
+                        episodes.extend(batch.to_pylist())
         else:
             ep_file = _safe_subpath(directory, "meta/episodes.jsonl")
             line_idx = 0
@@ -931,7 +1089,7 @@ def _load_episodes_metadata(
                     if line_idx % _CHECKPOINT_STRIDE == 0:
                         checkpoint()
                     if len(raw_line) > max_meta_bytes:
-                        return [], f"meta/episodes.jsonl 单行超过 {max_meta_bytes} 字节"
+                        return [], f"meta/episodes.jsonl 单行超过 {max_meta_bytes} 字节", False
                     if line_idx == 1:
                         raw_line = raw_line.removeprefix(b"\xef\xbb\xbf")
                     stripped = raw_line.strip()
@@ -943,11 +1101,13 @@ def _load_episodes_metadata(
                         parse_constant=_reject_json_constant,
                     )
                     if not isinstance(record, dict):
-                        return [], "meta/episodes.jsonl 存在非对象行"
+                        return [], "meta/episodes.jsonl 存在非对象行", False
                     episodes.append(cast(dict[str, Any], record))
+    except PermissionError as error:
+        return [], _sanitize_utf8(f"读取 episode 元数据权限不足：{error}"), True
     except (OSError, ValueError, TypeError, OverflowError, json.JSONDecodeError) as error:
-        return [], _sanitize_utf8(f"读取 episode 元数据失败：{error}")
-    return episodes, None
+        return [], _sanitize_utf8(f"读取 episode 元数据失败：{error}"), False
+    return episodes, None, False
 
 
 def _is_arrow_string_type(pa: Any, arrow_type: Any) -> bool:
@@ -1330,8 +1490,10 @@ def _consume_vector(
     accumulators: list[_DimAccumulator],
     stats: _DataScanStats,
     outlier_limit: float,
+    *,
+    frame_index: int = 0,
 ) -> list[float] | None:
-    """校验单行向量长度与有限性，并流式更新各维度在线统计。"""
+    """校验单行向量长度与有限性，并流式更新各维度在线统计与极值坐标。"""
     if not isinstance(vector, list):
         stats.shape_mismatch_count += 1
         if stats.first_shape_mismatch is None:
@@ -1367,7 +1529,9 @@ def _consume_vector(
             all_finite = False
             continue
         floats.append(val)
-        accumulators[dim_idx].add(val, outlier_limit)
+        accumulators[dim_idx].add(
+            val, outlier_limit, episode_index=ep_index, frame_index=frame_index
+        )
     return floats if all_finite else None
 
 
@@ -1406,20 +1570,242 @@ def _unwrap_scalar_int(raw: object) -> int:
     return _coerce_strict_int(raw)
 
 
+def _unwrap_scalar_float(raw: object) -> float | None:
+    """将标量或单元素列表包装的时间戳解析为有限浮点值，非法或非有限时返回 None。"""
+    val_obj: object = raw
+    if isinstance(raw, list):
+        items = cast(list[object], raw)
+        if len(items) != 1:
+            return None
+        val_obj = items[0]
+    return _parse_optional_float(val_obj)
+
+
+def _as_finite_vector(raw: object) -> list[float] | None:
+    """将拆分特征列的标量或 1D 数值列表转为有限浮点列表；含非数值或非有限值时返回 None。"""
+    if type(raw) in (int, float):
+        val = _parse_optional_float(raw)
+        return [val] if val is not None else None
+    if not isinstance(raw, list):
+        return None
+    out: list[float] = []
+    for item in cast(list[object], raw):
+        val = _parse_optional_float(item)
+        if val is None:
+            return None
+        out.append(val)
+    return out if out else None
+
+
+def _discover_split_same_frame_pairs(
+    available: set[str],
+    features: dict[str, object],
+) -> list[tuple[str, str, str]]:
+    """发现拆分状态/动作键的同名子组配对（如 observation.state.base ↔ action.base）。"""
+    excluded_keys: set[str] = set()
+    for col, raw_meta in features.items():
+        if isinstance(raw_meta, dict):
+            dtype = cast(dict[str, object], raw_meta).get("dtype")
+            if isinstance(dtype, str) and dtype.strip().lower() in _SCALAR_CHECK_EXCLUDED_DTYPES:
+                excluded_keys.add(col)
+
+    state_prefix = "observation.state."
+    action_prefix = "action."
+    state_by_suffix: dict[str, str] = {}
+    action_by_suffix: dict[str, str] = {}
+    for col in sorted(available):
+        if col in excluded_keys:
+            continue
+        if col.startswith(state_prefix) and len(col) > len(state_prefix):
+            state_by_suffix[col[len(state_prefix) :]] = col
+        elif col.startswith(action_prefix) and len(col) > len(action_prefix):
+            action_by_suffix[col[len(action_prefix) :]] = col
+
+    pairs: list[tuple[str, str, str]] = []
+    matched_state: set[str] = set()
+    matched_action: set[str] = set()
+
+    # 1. 优先精确同名子组配对（如 base ↔ base、base.position ↔ base.position）。
+    for suffix, state_col in state_by_suffix.items():
+        action_col = action_by_suffix.get(suffix)
+        if action_col is not None:
+            pairs.append((suffix, state_col, action_col))
+            matched_state.add(suffix)
+            matched_action.add(suffix)
+
+    # 2. 其次兼容 observation.state.<part>.position ↔ action.<part>（反之亦然），不跨物理量误配 velocity。
+    for suffix, state_col in state_by_suffix.items():
+        if suffix in matched_state or not suffix.endswith(".position"):
+            continue
+        bare = suffix[: -len(".position")]
+        if bare and bare in action_by_suffix and bare not in matched_action:
+            pairs.append((bare, state_col, action_by_suffix[bare]))
+            matched_state.add(suffix)
+            matched_action.add(bare)
+    for suffix, action_col in action_by_suffix.items():
+        if suffix in matched_action or not suffix.endswith(".position"):
+            continue
+        bare = suffix[: -len(".position")]
+        if bare and bare in state_by_suffix and bare not in matched_state:
+            pairs.append((bare, state_by_suffix[bare], action_col))
+            matched_state.add(bare)
+            matched_action.add(suffix)
+    return pairs
+
+
+def _record_episode_frame_index(
+    ep_state: _EpisodeTimelineState, ep_idx: int, row_ord: int, raw_frame: object
+) -> int:
+    """校验单行 frame_index 等于 0..N-1 期望序号，返回用于极值定位的帧号。"""
+    try:
+        fidx = _unwrap_scalar_int(raw_frame)
+    except (TypeError, ValueError, OverflowError):
+        ep_state.frame_index_errors += 1
+        if ep_state.first_frame_index_error is None:
+            ep_state.first_frame_index_error = (
+                f"episode={ep_idx} 第 {row_ord} 行 frame_index 非法：{raw_frame!r}"
+            )
+        return row_ord
+    if fidx != row_ord:
+        ep_state.frame_index_errors += 1
+        if ep_state.first_frame_index_error is None:
+            ep_state.first_frame_index_error = (
+                f"episode={ep_idx} 第 {row_ord} 行 frame_index={fidx} != 期望 {row_ord}"
+            )
+    return fidx
+
+
+def _record_episode_timestamp(
+    ep_state: _EpisodeTimelineState,
+    ep_idx: int,
+    row_ord: int,
+    raw_ts: object,
+    fps: float | None,
+) -> None:
+    """校验单行 timestamp 有限、严格递增，并按蓄水池累计 dt 与逐帧网格偏离。"""
+    ts = _unwrap_scalar_float(raw_ts)
+    if ts is None:
+        ep_state.ts_non_finite += 1
+        if ep_state.first_ts_non_finite is None:
+            ep_state.first_ts_non_finite = (
+                f"episode={ep_idx} frame={row_ord} timestamp 非有限数值：{raw_ts!r}"
+            )
+        return
+    if ep_state.first_ts is None:
+        ep_state.first_ts = ts
+    first_ts = ep_state.first_ts
+    if ep_state.prev_ts is not None:
+        dt = ts - ep_state.prev_ts
+        if dt <= 0.0:
+            ep_state.ts_non_increasing += 1
+            if ep_state.first_ts_non_increasing is None:
+                ep_state.first_ts_non_increasing = (
+                    f"episode={ep_idx} frame={row_ord} timestamp={ts:.6f} "
+                    f"未严格递增（前帧 {ep_state.prev_ts:.6f}）"
+                )
+        else:
+            ep_state.dt_total += 1
+            if len(ep_state.dts) < _TIMELINE_DT_SAMPLE_CAP:
+                ep_state.dts.append(dt)
+            else:
+                slot = ((ep_state.dt_total * 2654435761) & 0xFFFFFFFF) % ep_state.dt_total
+                if slot < _TIMELINE_DT_SAMPLE_CAP:
+                    ep_state.dts[slot] = dt
+    ep_state.prev_ts = ts
+    ep_state.last_ts = ts
+    if fps is not None and fps > 0.0:
+        grid_err = abs(fps * (ts - first_ts) - row_ord)
+        if grid_err > ep_state.max_grid_err_frames:
+            ep_state.max_grid_err_frames = grid_err
+        if grid_err > _TIMELINE_FRAME_GRID_TOL + 1e-6:
+            ep_state.grid_drift_errors += 1
+            if ep_state.first_grid_drift_error is None:
+                ep_state.first_grid_drift_error = (
+                    f"episode={ep_idx} frame={row_ord} t={ts:.6f}s "
+                    f"相对首帧偏离 {grid_err:.3f} 帧（上限 {_TIMELINE_FRAME_GRID_TOL} 帧）"
+                )
+
+
+def _update_episode_timeline(
+    ep_idx: int,
+    *,
+    raw_frame: object,
+    has_frame_col: bool,
+    raw_ts: object,
+    has_ts_col: bool,
+    fps: float | None,
+    expected_length: int | None,
+    stats: _DataScanStats,
+) -> int:
+    """跨 batch 推进单 episode 的帧号连续性与时间戳网格校验，返回用于极值定位的帧号。"""
+    ep_state = stats.ep_timelines.get(ep_idx)
+    if ep_state is None:
+        ep_state = _EpisodeTimelineState()
+        stats.ep_timelines[ep_idx] = ep_state
+    row_ord = ep_state.count
+    ep_state.count += 1
+    loc_frame = (
+        _record_episode_frame_index(ep_state, ep_idx, row_ord, raw_frame)
+        if has_frame_col
+        else row_ord
+    )
+    if has_ts_col:
+        _record_episode_timestamp(ep_state, ep_idx, row_ord, raw_ts, fps)
+    if expected_length is not None and ep_state.count == expected_length:
+        ep_state.finalize_median_dt()
+    return loc_frame
+
+
+def _accumulate_same_frame_pair(
+    pair: _SameFramePairStats,
+    raw_state: object,
+    raw_action: object,
+) -> None:
+    """在单行上对拆分状态/动作子组执行近相等同帧拷贝累计。"""
+    s_vec = _as_finite_vector(raw_state)
+    a_vec = _as_finite_vector(raw_action)
+    if s_vec is None or a_vec is None or len(s_vec) != len(a_vec):
+        return
+    dim_count = len(s_vec)
+    if not pair.same_dim_counts:
+        pair.same_dim_counts = [0] * dim_count
+    if len(pair.same_dim_counts) != dim_count:
+        return
+    pair.comparable_frames += 1
+    all_same = True
+    for dim_idx, (s_val, a_val) in enumerate(zip(s_vec, a_vec, strict=True)):
+        if abs(a_val - s_val) <= _SAME_FRAME_EPS:
+            pair.same_dim_counts[dim_idx] += 1
+        else:
+            all_same = False
+    if all_same:
+        pair.same_overall_frames += 1
+
+
+@dataclass(frozen=True)
+class _BatchScanContext:
+    """单批 RecordBatch 扫描共享不可变上下文，避免过多位置参数。"""
+
+    selected_episodes: set[int]
+    deep: bool
+    dims: tuple[int, int]
+    valid_task_indices: set[int]
+    outlier_limit: float
+    fps: float | None
+    expected_lengths: dict[int, int]
+    split_pairs: tuple[tuple[str, str, str], ...]
+
+
 def _scan_parquet_batch(
     batch: Any,
     *,
-    selected_episodes: set[int],
-    deep: bool,
-    flags: tuple[bool, bool],
-    dims: tuple[int, int],
-    valid_task_indices: set[int],
-    outlier_limit: float,
+    ctx: _BatchScanContext,
+    flags: tuple[bool, bool, bool, bool],
     stats: _DataScanStats,
 ) -> None:
-    """在单个有界 Arrow RecordBatch 上按列数组流式累加数值、维度与 task_index 指标。"""
-    has_ep, has_task = flags
-    state_dim, action_dim = dims
+    """在单个有界 Arrow RecordBatch 上按列数组流式累加数值、时间线、拆分键拷贝与 task_index 指标。"""
+    has_ep, has_task, has_frame, has_ts = flags
+    state_dim, action_dim = ctx.dims
     row_count = int(batch.num_rows)
     if row_count <= 0:
         return
@@ -1428,20 +1814,48 @@ def _scan_parquet_batch(
         ep_values = [
             _unwrap_scalar_int(raw_ep) for raw_ep in batch.column("episode_index").to_pylist()
         ]
-        if not deep and not any(ep in selected_episodes for ep in ep_values):
+        if not ctx.deep and not any(ep in ctx.selected_episodes for ep in ep_values):
             return
     state_col = batch.column("observation.state").to_pylist()
     action_col = batch.column("action").to_pylist()
     task_col = batch.column("task_index").to_pylist() if has_task else None
+    frame_col = batch.column("frame_index").to_pylist() if has_frame else None
+    ts_col = batch.column("timestamp").to_pylist() if has_ts else None
+    split_cols: list[tuple[_SameFramePairStats, list[object], list[object]]] = []
+    for subgroup, state_key, action_key in ctx.split_pairs:
+        pair_stats = stats.split_same_frame_pairs.get(subgroup)
+        if pair_stats is None:
+            pair_stats = _SameFramePairStats(
+                subgroup=subgroup, state_key=state_key, action_key=action_key
+            )
+            stats.split_same_frame_pairs[subgroup] = pair_stats
+        split_cols.append(
+            (
+                pair_stats,
+                batch.column(state_key).to_pylist(),
+                batch.column(action_key).to_pylist(),
+            )
+        )
+
     for row_idx in range(row_count):
         ep_idx = ep_values[row_idx] if ep_values is not None else 0
-        if not deep and has_ep and ep_idx not in selected_episodes:
+        if not ctx.deep and has_ep and ep_idx not in ctx.selected_episodes:
             continue
         stats.sampled_frames += 1
+        loc_frame = _update_episode_timeline(
+            ep_idx,
+            raw_frame=frame_col[row_idx] if frame_col is not None else None,
+            has_frame_col=has_frame,
+            raw_ts=ts_col[row_idx] if ts_col is not None else None,
+            has_ts_col=has_ts,
+            fps=ctx.fps,
+            expected_length=ctx.expected_lengths.get(ep_idx),
+            stats=stats,
+        )
         if task_col is not None:
             try:
                 tidx = _unwrap_scalar_int(task_col[row_idx])
-                if tidx not in valid_task_indices:
+                if tidx not in ctx.valid_task_indices:
                     stats.invalid_task_indices.add(tidx)
             except (TypeError, ValueError, OverflowError):
                 stats.invalid_task_indices.add(-1)
@@ -1452,7 +1866,8 @@ def _scan_parquet_batch(
             ep_idx,
             stats.state_dims,
             stats,
-            outlier_limit,
+            ctx.outlier_limit,
+            frame_index=loc_frame,
         )
         action_vals = _consume_vector(
             action_col[row_idx],
@@ -1461,7 +1876,8 @@ def _scan_parquet_batch(
             ep_idx,
             stats.action_dims,
             stats,
-            outlier_limit,
+            ctx.outlier_limit,
+            frame_index=loc_frame,
         )
         if state_vals is not None and action_vals is not None and state_dim == action_dim:
             stats.comparable_frames += 1
@@ -1473,21 +1889,34 @@ def _scan_parquet_batch(
                     all_same = False
             if all_same:
                 stats.same_overall_frames += 1
+        for pair_stats, s_split_col, a_split_col in split_cols:
+            _accumulate_same_frame_pair(pair_stats, s_split_col[row_idx], a_split_col[row_idx])
+
+
+@dataclass(frozen=True)
+class _ParquetScanOptions:
+    """_scan_parquet_content 的结构化配置参数。"""
+
+    directory: Path
+    selected_episodes: set[int]
+    deep: bool
+    dims: tuple[int, int]
+    valid_task_indices: set[int]
+    outlier_limit: float
+    fps: float | None
+    expected_lengths: dict[int, int]
+    features: dict[str, object]
+    scalar_columns: tuple[str, ...] = ()
 
 
 def _scan_parquet_content(
     target_files: Sequence[Path],
     *,
-    selected_episodes: set[int],
-    deep: bool,
-    dims: tuple[int, int],
-    valid_task_indices: set[int],
-    outlier_limit: float,
-    scalar_columns: Sequence[str] = (),
+    options: _ParquetScanOptions,
     checkpoint: Callable[[], None] = lambda: None,
 ) -> _DataScanStats:
-    """单趟流式读取目标 parquet 文件，一次产出 L1 数值/任务/标量类型校验与 L2/L3 统计指标。"""
-    state_dim, action_dim = dims
+    """单趟流式读取目标 parquet 文件，一次产出 L1 数值/时间线/任务/标量类型校验与 L2/L3 统计指标。"""
+    state_dim, action_dim = options.dims
     parquet = import_module("pyarrow.parquet")
     stats = _DataScanStats(
         state_dims=[_DimAccumulator() for _ in range(state_dim)],
@@ -1496,12 +1925,15 @@ def _scan_parquet_content(
     )
     for path in target_files:
         checkpoint()
+        rel_label = _relative_posix_label(options.directory, path)
         try:
             with open_file(path) as stream:
                 pf = parquet.ParquetFile(stream)
                 # 快速模式仅检查首个打开的 data parquet；深度模式覆盖全部打开分片以捕获 schema 漂移。
-                if deep or stats.scalar_files_checked == 0:
-                    _collect_scalar_list_violations(pf.schema_arrow, path, scalar_columns, stats)
+                if options.deep or stats.scalar_files_checked == 0:
+                    _collect_scalar_list_violations(
+                        pf.schema_arrow, path, options.scalar_columns, stats
+                    )
                     stats.scalar_files_checked += 1
                 available = set(pf.schema_arrow.names)
                 required = ["observation.state", "action"]
@@ -1514,27 +1946,111 @@ def _scan_parquet_content(
                 cols = list(required)
                 has_ep = "episode_index" in available
                 has_task = "task_index" in available
+                has_frame = "frame_index" in available
+                has_ts = "timestamp" in available
                 if has_ep:
                     cols.append("episode_index")
                 if has_task:
                     cols.append("task_index")
                     stats.observed_task_index_column = True
+                if has_frame:
+                    cols.append("frame_index")
+                elif len(stats.missing_frame_index_files) < _MAX_ANOMALY_SAMPLES:
+                    stats.missing_frame_index_files.append(rel_label)
+                if has_ts:
+                    cols.append("timestamp")
+                elif len(stats.missing_timestamp_files) < _MAX_ANOMALY_SAMPLES:
+                    stats.missing_timestamp_files.append(rel_label)
+                split_pairs = tuple(_discover_split_same_frame_pairs(available, options.features))
+                for _subgroup, s_key, a_key in split_pairs:
+                    if s_key not in cols:
+                        cols.append(s_key)
+                    if a_key not in cols:
+                        cols.append(a_key)
+                batch_ctx = _BatchScanContext(
+                    selected_episodes=options.selected_episodes,
+                    deep=options.deep,
+                    dims=options.dims,
+                    valid_task_indices=options.valid_task_indices,
+                    outlier_limit=options.outlier_limit,
+                    fps=options.fps,
+                    expected_lengths=options.expected_lengths,
+                    split_pairs=split_pairs,
+                )
                 for batch in pf.iter_batches(batch_size=_PARQUET_BATCH_ROWS, columns=cols):
                     checkpoint()
                     _scan_parquet_batch(
                         batch,
-                        selected_episodes=selected_episodes,
-                        deep=deep,
-                        flags=(has_ep, has_task),
-                        dims=dims,
-                        valid_task_indices=valid_task_indices,
-                        outlier_limit=outlier_limit,
+                        ctx=batch_ctx,
+                        flags=(has_ep, has_task, has_frame, has_ts),
                         stats=stats,
                     )
+        except PermissionError as error:
+            stats.permission_error = _sanitize_utf8(f"流式读取 {rel_label} 权限不足：{error}")
+            return stats
         except Exception as error:
             stats.read_error = _sanitize_utf8(f"流式读取 {path.name} 失败：{error}")
             return stats
+    for ep_state in stats.ep_timelines.values():
+        ep_state.finalize_median_dt()
     return stats
+
+
+def _parse_positive_int(raw: object) -> int | None:
+    """将正整数或十进制正整数字符串解析为有界 int，0/负数/N/A/bool 返回 None。"""
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if type(raw) is int:
+        return raw if 0 < raw <= _MAX_SAFE_INT else None
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped.isdecimal():
+            val = int(stripped)
+            return val if 0 < val <= _MAX_SAFE_INT else None
+    return None
+
+
+def _parse_positive_float(raw: object) -> float | None:
+    """将正有限浮点/整数或数值字符串解析为 float，非正或 N/A 返回 None。"""
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if type(raw) in (int, float):
+        val = _parse_optional_float(raw)
+        return val if val is not None and val > 0.0 else None
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped or stripped.upper() == "N/A":
+            return None
+        try:
+            val = float(stripped)
+        except ValueError:
+            return None
+        return val if math.isfinite(val) and val > 0.0 else None
+    return None
+
+
+def _parse_has_b_frames(raw: object) -> bool | None:
+    """统一解析 PyAV(bool) 或 ffprobe(int) 的 has_b_frames 标志，未知时返回 None。"""
+    if isinstance(raw, bool):
+        return raw
+    if type(raw) is int and raw >= 0:
+        return raw > 0
+    return None
+
+
+def _parse_frame_rate(raw: object) -> float | None:
+    """解析 ffprobe 的分数或数值帧率（如 '31/2'），非法或零分母返回 None。"""
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if "/" in stripped:
+            num_s, den_s = stripped.split("/", 1)
+            num = _parse_positive_float(num_s)
+            den = _parse_positive_float(den_s)
+            if num is not None and den is not None:
+                val = num / den
+                return val if math.isfinite(val) and val > 0.0 else None
+            return None
+    return _parse_positive_float(raw)
 
 
 def _run_ffprobe_json(
@@ -1542,26 +2058,24 @@ def _run_ffprobe_json(
     *,
     ffprobe_bin: str,
     timeout_s: float,
+    count_packets: bool = False,
     checkpoint: Callable[[], None] = lambda: None,
 ) -> dict[str, Any]:
-    """执行只读 ffprobe 获取视频流元信息，遇 NFSv3 冷 LOOKUP 刷新父目录并有限重试。"""
+    """执行有界只读 ffprobe 获取视频流元信息，遇 NFSv3 冷 LOOKUP 刷新父目录并有限重试。"""
     executable = (
         ffprobe_bin
         if Path(ffprobe_bin).is_absolute()
         else (shutil.which(ffprobe_bin) or ffprobe_bin)
     )
-    command = (
-        executable,
-        "-v",
-        "error",
-        "-select_streams",
-        "v:0",
-        "-show_entries",
-        "stream=codec_name,width,height,has_b_frames,duration:format=duration",
-        "-of",
-        "json",
-        str(path),
+    entries = (
+        "stream=codec_name,width,height,has_b_frames,nb_frames,nb_read_packets,"
+        "duration,avg_frame_rate:format=duration"
     )
+    cmd_parts: list[str] = [executable, "-v", "error", "-select_streams", "v:0"]
+    if count_packets:
+        cmd_parts.append("-count_packets")
+    cmd_parts.extend(["-show_entries", entries, "-of", "json", str(path)])
+    command = tuple(cmd_parts)
     for attempt in range(len(_FFPROBE_NFS_RETRY_DELAYS) + 1):
         checkpoint()
         try:
@@ -1610,23 +2124,281 @@ def _run_ffprobe_json(
     raise AssertionError("unreachable")  # pragma: no cover
 
 
-def _probe_single_camera(
-    cam: CameraInfo,
-    directory: Path,
-    payload: dict[str, object],
-    normalized_version: str | None,
-    selected_eps: Sequence[dict[str, Any]],
+def _extract_pyav_duration_s(container: Any, vstream: Any, av_mod: Any) -> float | None:
+    """从 PyAV 视频流或容器头提取有效正时长（秒）。"""
+    stream_dur = getattr(vstream, "duration", None)
+    time_base = getattr(vstream, "time_base", None)
+    if stream_dur is not None and time_base is not None:
+        try:
+            dur_s = float(stream_dur * time_base)
+            if math.isfinite(dur_s) and dur_s > 0.0:
+                return dur_s
+        except (TypeError, ValueError, ZeroDivisionError):
+            pass
+    container_dur = getattr(container, "duration", None)
+    av_tb = getattr(av_mod, "time_base", 1_000_000)
+    if container_dur is not None and av_tb:
+        try:
+            dur_s = float(container_dur) / float(av_tb)
+            if math.isfinite(dur_s) and dur_s > 0.0:
+                return dur_s
+        except (TypeError, ValueError, ZeroDivisionError):
+            pass
+    return None
+
+
+def _probe_via_pyav(video_path: Path) -> tuple[_VideoFileProbe | None, str | None]:
+    """经只读文件描述符使用进程内 PyAV 探测视频流元数据，不写 atime、不跟链。"""
+    safe_vname = _sanitize_utf8(video_path.name)
+    try:
+        av_mod = import_module("av")
+    except Exception as error:
+        return None, _sanitize_utf8(f"无法加载 PyAV：{error}")
+    try:
+        with open_file(video_path) as stream, av_mod.open(stream, mode="r") as container:
+            video_streams = list(container.streams.video)
+            if not video_streams:
+                return None, f"{safe_vname} 无有效视频流"
+            vstream = video_streams[0]
+            cc = vstream.codec_context
+            raw_codec = getattr(cc, "name", None)
+            codec = _sanitize_utf8(raw_codec) if isinstance(raw_codec, str) and raw_codec else None
+            width = _parse_positive_int(
+                getattr(vstream, "width", None) or getattr(cc, "width", None)
+            )
+            height = _parse_positive_int(
+                getattr(vstream, "height", None) or getattr(cc, "height", None)
+            )
+            has_b = _parse_has_b_frames(getattr(cc, "has_b_frames", None))
+            nb_frames = _parse_positive_int(getattr(vstream, "frames", None))
+            duration_s = _extract_pyav_duration_s(container, vstream, av_mod)
+            raw_rate = getattr(vstream, "average_rate", None)
+            fps = _parse_positive_float(float(raw_rate)) if raw_rate else None
+            return (
+                _VideoFileProbe(
+                    path=video_path,
+                    source="pyav",
+                    codec=codec,
+                    width=width,
+                    height=height,
+                    has_b_frames=has_b,
+                    nb_frames=nb_frames,
+                    duration_s=duration_s,
+                    fps=fps,
+                ),
+                None,
+            )
+    except PermissionError as error:
+        return (
+            _VideoFileProbe(
+                path=video_path,
+                source="error",
+                permission_error=_sanitize_utf8(f"读取视频 {safe_vname} 权限不足：{error}"),
+            ),
+            None,
+        )
+    except Exception as error:
+        return None, _sanitize_utf8(f"PyAV 打开 {safe_vname} 失败：{error}")
+
+
+def _extract_ffprobe_fields(probe_json: dict[str, Any]) -> _VideoFileProbe | None:
+    """将 ffprobe JSON 解析为结构化 _VideoFileProbe；缺少视频流时返回 None。"""
+    streams = probe_json.get("streams")
+    if not isinstance(streams, list) or not streams or not isinstance(streams[0], dict):
+        return None
+    stream = cast(dict[str, Any], streams[0])
+    fmt = probe_json.get("format")
+    fmt_dict = cast(dict[str, Any], fmt) if isinstance(fmt, dict) else {}
+    raw_codec = stream.get("codec_name")
+    codec = _sanitize_utf8(raw_codec) if isinstance(raw_codec, str) and raw_codec else None
+    width = _parse_positive_int(stream.get("width"))
+    height = _parse_positive_int(stream.get("height"))
+    has_b = _parse_has_b_frames(stream.get("has_b_frames"))
+    nb_frames = _parse_positive_int(stream.get("nb_frames")) or _parse_positive_int(
+        stream.get("nb_read_packets")
+    )
+    duration_s = _parse_positive_float(stream.get("duration")) or _parse_positive_float(
+        fmt_dict.get("duration")
+    )
+    fps = _parse_frame_rate(stream.get("avg_frame_rate"))
+    return _VideoFileProbe(
+        path=Path(),
+        source="ffprobe",
+        codec=codec,
+        width=width,
+        height=height,
+        has_b_frames=has_b,
+        nb_frames=nb_frames,
+        duration_s=duration_s,
+        fps=fps,
+    )
+
+
+def _probe_video_file_once(
+    video_path: Path,
     *,
+    probe_cache: dict[Path, _VideoFileProbe],
     spec: SubsetInspectSpec,
     ffprobe_bin: str,
-    checkpoint: Callable[[], None] = lambda: None,
-) -> tuple[VideoKeyEvidence, list[str]]:
-    """探测单个视频相机键对应的抽样/全量视频文件，返回 L3 详情与错误列表。"""
+    checkpoint: Callable[[], None],
+) -> _VideoFileProbe:
+    """按物理路径去重探测单个视频文件：优先 PyAV，缺关键字段或报错时单文件回退有界 ffprobe。"""
+    cached = probe_cache.get(video_path)
+    if cached is not None:
+        return cached
+    checkpoint()
+    safe_vname = _sanitize_utf8(video_path.name)
+    try:
+        if not video_path.is_file():
+            result = _VideoFileProbe(
+                path=video_path, source="error", error=f"缺少视频文件：{safe_vname}"
+            )
+            probe_cache[video_path] = result
+            return result
+    except PermissionError as error:
+        result = _VideoFileProbe(
+            path=video_path,
+            source="error",
+            permission_error=_sanitize_utf8(f"访问视频 {safe_vname} 权限不足：{error}"),
+        )
+        probe_cache[video_path] = result
+        return result
+    except OSError as error:
+        result = _VideoFileProbe(
+            path=video_path,
+            source="error",
+            error=_sanitize_utf8(f"访问视频 {safe_vname} 失败：{error}"),
+        )
+        probe_cache[video_path] = result
+        return result
+
+    pyav_probe, pyav_err = _probe_via_pyav(video_path)
+    if pyav_probe is not None and pyav_probe.permission_error is not None:
+        probe_cache[video_path] = pyav_probe
+        return pyav_probe
+
+    needs_fallback = (
+        pyav_probe is None
+        or pyav_probe.codec is None
+        or pyav_probe.width is None
+        or pyav_probe.height is None
+        or pyav_probe.has_b_frames is None
+        or pyav_probe.nb_frames is None
+        or pyav_probe.duration_s is None
+    )
+    if not needs_fallback and pyav_probe is not None:
+        probe_cache[video_path] = pyav_probe
+        return pyav_probe
+
+    need_count_packets = pyav_probe is None or pyav_probe.nb_frames is None
+    try:
+        ff_json = _run_ffprobe_json(
+            video_path,
+            ffprobe_bin=ffprobe_bin,
+            timeout_s=spec.ffprobe_timeout_s,
+            count_packets=need_count_packets,
+            checkpoint=checkpoint,
+        )
+        ff_probe = _extract_ffprobe_fields(ff_json)
+        if ff_probe is None:
+            result = _VideoFileProbe(
+                path=video_path, source="error", error=f"{safe_vname} 无有效视频流"
+            )
+        elif pyav_probe is None:
+            result = _VideoFileProbe(
+                path=video_path,
+                source="ffprobe",
+                codec=ff_probe.codec,
+                width=ff_probe.width,
+                height=ff_probe.height,
+                has_b_frames=ff_probe.has_b_frames,
+                nb_frames=ff_probe.nb_frames,
+                duration_s=ff_probe.duration_s,
+                fps=ff_probe.fps,
+            )
+        else:
+            result = _VideoFileProbe(
+                path=video_path,
+                source="pyav+ffprobe",
+                codec=pyav_probe.codec or ff_probe.codec,
+                width=pyav_probe.width or ff_probe.width,
+                height=pyav_probe.height or ff_probe.height,
+                has_b_frames=(
+                    pyav_probe.has_b_frames
+                    if pyav_probe.has_b_frames is not None
+                    else ff_probe.has_b_frames
+                ),
+                nb_frames=pyav_probe.nb_frames or ff_probe.nb_frames,
+                duration_s=pyav_probe.duration_s or ff_probe.duration_s,
+                fps=pyav_probe.fps or ff_probe.fps,
+            )
+    except (
+        ValueError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+        subprocess.TimeoutExpired,
+    ) as error:
+        err_msg = _sanitize_utf8(f"{safe_vname} 探测失败：{error}")
+        if pyav_err is not None:
+            err_msg = _sanitize_utf8(f"{safe_vname} 探测失败（PyAV/ffprobe 均失败）：{error}")
+        result = _VideoFileProbe(path=video_path, source="error", error=err_msg)
+
+    probe_cache[video_path] = result
+    return result
+
+
+@dataclass(frozen=True)
+class _VideoProbeContext:
+    """视频探测阶段共享的只读数据集上下文与物理文件去重缓存。"""
+
+    directory: Path
+    payload: dict[str, object]
+    normalized_version: str | None
+    spec: SubsetInspectSpec
+    ffprobe_bin: str
+    probe_cache: dict[Path, _VideoFileProbe]
+    checkpoint: Callable[[], None] = lambda: None
+
+
+def _check_probed_video_against_camera(
+    cam: CameraInfo,
+    probe: _VideoFileProbe,
+    *,
+    require_zero_b_frames: bool,
+    key_errors: list[str],
+    incomplete_reasons: list[str],
+) -> None:
+    """对照单个相机声明校验探头实测的分辨率与零 B 帧门槛。"""
+    safe_vname = _sanitize_utf8(probe.path.name)
+    if cam.width is not None and cam.height is not None:
+        if probe.width is None or probe.height is None:
+            incomplete_reasons.append(f"{safe_vname} 缺少实测分辨率证据，无法核验声明尺寸")
+        elif probe.width != cam.width or probe.height != cam.height:
+            key_errors.append(
+                f"{safe_vname} 分辨率不匹配：实测 {probe.width}x{probe.height}，"
+                f"声明 {cam.width}x{cam.height}"
+            )
+    if probe.has_b_frames is None:
+        if require_zero_b_frames:
+            incomplete_reasons.append(f"{safe_vname} 缺少 has_b_frames 证据，无法验证零 B 帧门槛")
+    elif require_zero_b_frames and probe.has_b_frames:
+        key_errors.append(f"{safe_vname} 检测到 B 帧，违反零 B 帧门槛")
+
+
+def _probe_single_camera(
+    cam: CameraInfo,
+    selected_eps: Sequence[dict[str, Any]],
+    ctx: _VideoProbeContext,
+) -> tuple[VideoKeyEvidence, list[str], list[str], int, int]:
+    """探测单个视频相机键对应的抽样/全量去重物理视频文件，返回 (L3 证据, 硬错误, 不完整原因, pyav数, ffprobe回退数)。"""
     unique_paths: list[Path] = []
     seen: set[Path] = set()
     key_errors: list[str] = []
+    incomplete_reasons: list[str] = []
     for ep in selected_eps:
-        resolved = _resolve_episode_video_path(directory, payload, normalized_version, cam.key, ep)
+        resolved = _resolve_episode_video_path(
+            ctx.directory, ctx.payload, ctx.normalized_version, cam.key, ep
+        )
         if resolved is None:
             key_errors.append(f"无法解析视频路径：episode={ep.get('episode_index')}")
             continue
@@ -1639,61 +2411,52 @@ def _probe_single_camera(
     probed_width: int | None = None
     observed_b_frames: bool | None = None
     probed_count = 0
+    pyav_count = 0
+    fallback_count = 0
+    sources_seen: set[str] = set()
 
     for video_path in unique_paths:
-        checkpoint()
-        safe_vname = _sanitize_utf8(video_path.name)
-        if not video_path.is_file():
-            key_errors.append(f"缺少视频文件：{safe_vname}")
+        probe = _probe_video_file_once(
+            video_path,
+            probe_cache=ctx.probe_cache,
+            spec=ctx.spec,
+            ffprobe_bin=ctx.ffprobe_bin,
+            checkpoint=ctx.checkpoint,
+        )
+        if probe.permission_error is not None:
+            incomplete_reasons.append(probe.permission_error)
             continue
-        try:
-            probe = _run_ffprobe_json(
-                video_path,
-                ffprobe_bin=ffprobe_bin,
-                timeout_s=spec.ffprobe_timeout_s,
-                checkpoint=checkpoint,
-            )
-        except (
-            ValueError,
-            UnicodeDecodeError,
-            json.JSONDecodeError,
-            subprocess.TimeoutExpired,
-        ) as error:
-            key_errors.append(_sanitize_utf8(f"{safe_vname} 探测失败：{error}"))
+        if probe.error is not None:
+            key_errors.append(probe.error)
             continue
-        streams = probe.get("streams")
-        if not isinstance(streams, list) or not streams or not isinstance(streams[0], dict):
-            key_errors.append(f"{safe_vname} 无有效视频流")
-            continue
-        stream = cast(dict[str, Any], streams[0])
         probed_count += 1
-        codec = stream.get("codec_name")
-        if isinstance(codec, str) and probed_codec is None:
-            probed_codec = _sanitize_utf8(codec)
-        actual_w = _parse_optional_int(stream.get("width"))
-        actual_h = _parse_optional_int(stream.get("height"))
-        if probed_width is None and actual_w is not None:
-            probed_width = actual_w
-        if probed_height is None and actual_h is not None:
-            probed_height = actual_h
-        if (
-            cam.width is not None
-            and cam.height is not None
-            and (actual_w != cam.width or actual_h != cam.height)
-        ):
-            key_errors.append(
-                f"{safe_vname} 分辨率不匹配：实测 {actual_w}x{actual_h}，"
-                f"声明 {cam.width}x{cam.height}"
+        sources_seen.add(probe.source)
+        if probe.source == "pyav":
+            pyav_count += 1
+        elif probe.source in ("ffprobe", "pyav+ffprobe"):
+            fallback_count += 1
+        probed_codec = probed_codec or probe.codec
+        probed_width = probed_width if probed_width is not None else probe.width
+        probed_height = probed_height if probed_height is not None else probe.height
+        if probe.has_b_frames is not None:
+            observed_b_frames = (
+                probe.has_b_frames
+                if observed_b_frames is None
+                else (observed_b_frames or probe.has_b_frames)
             )
-        raw_b = stream.get("has_b_frames")
-        if type(raw_b) is int:
-            has_b = raw_b > 0
-            observed_b_frames = has_b if observed_b_frames is None else (observed_b_frames or has_b)
-            if spec.require_zero_b_frames and has_b:
-                key_errors.append(
-                    f"{safe_vname} 检测到 B 帧（has_b_frames={raw_b}），违反零 B 帧门槛"
-                )
+        _check_probed_video_against_camera(
+            cam,
+            probe,
+            require_zero_b_frames=ctx.spec.require_zero_b_frames,
+            key_errors=key_errors,
+            incomplete_reasons=incomplete_reasons,
+        )
 
+    source_label: str | None = (
+        next(iter(sources_seen))
+        if len(sources_seen) == 1
+        else ("pyav+ffprobe" if sources_seen else None)
+    )
     evidence = VideoKeyEvidence(
         key=cam.key,
         declared_shape=cam.shape,
@@ -1708,23 +2471,41 @@ def _probe_single_camera(
         probed_height=probed_height,
         probed_width=probed_width,
         has_b_frames=observed_b_frames,
-        probe_errors=tuple(key_errors[:5]),
+        probe_source=source_label,
+        probe_errors=(*key_errors, *incomplete_reasons)[:5],
     )
-    return evidence, key_errors
+    return evidence, key_errors, incomplete_reasons, pyav_count, fallback_count
+
+
+def _count_expected_unique_videos(
+    directory: Path,
+    payload: dict[str, object],
+    normalized_version: str | None,
+    video_cameras: Sequence[CameraInfo],
+    episodes: Sequence[dict[str, Any]],
+) -> int | None:
+    """统计全部 episode 与视频相机键引用的去重物理视频文件总数，用于计算显式覆盖度。"""
+    unique: set[Path] = set()
+    for cam in video_cameras:
+        for ep in episodes:
+            resolved = _resolve_episode_video_path(
+                directory, payload, normalized_version, cam.key, ep
+            )
+            if resolved is None:
+                return None
+            unique.add(resolved)
+    return len(unique)
 
 
 def _probe_videos(
-    directory: Path,
-    payload: dict[str, object],
     shallow: LeRobotShallowInfo,
     episodes: Sequence[dict[str, Any]],
     selected_indices: set[int],
+    ctx: _VideoProbeContext,
     *,
-    spec: SubsetInspectSpec,
-    ffprobe_bin: str,
-    checkpoint: Callable[[], None] = lambda: None,
+    episodes_incomplete: bool = False,
 ) -> tuple[InspectCheckItem, tuple[VideoKeyEvidence, ...]]:
-    """按抽样或全量 episode 探测全部视频特征键的可解性、分辨率与零 B 帧要求。"""
+    """按抽样或全量 episode 去重探测全部物理视频文件，返回 L1 结论与 L3 详情（探头结果写入 ctx.probe_cache）。"""
     video_cameras = [cam for cam in shallow.cameras if cam.dtype == "video"]
     image_cameras = [cam for cam in shallow.cameras if cam.dtype != "video"]
     evidence_list: list[VideoKeyEvidence] = [
@@ -1747,37 +2528,62 @@ def _probe_videos(
                 code="video_probe",
                 status="skipped",
                 title="视频流可解性与零 B 帧检查",
-                detail="数据集不含外部 video 特征，跳过 ffprobe 探测",
+                detail="数据集不含外部 video 特征，跳过视频探头检查",
+                checked=0,
+                expected=0,
+                coverage="full",
             ),
             tuple(evidence_list),
         )
 
-    selected_eps: list[dict[str, Any]] = []
-    for ep in episodes:
-        ep_idx = _try_ep_index(ep)
-        if ep_idx is not None and ep_idx in selected_indices:
-            selected_eps.append(ep)
+    selected_eps: list[dict[str, Any]] = [
+        ep
+        for ep in episodes
+        if (ep_idx := _try_ep_index(ep)) is not None and ep_idx in selected_indices
+    ]
+    expected_unique = _count_expected_unique_videos(
+        ctx.directory, ctx.payload, shallow.normalized_version, video_cameras, episodes
+    )
     failures: list[str] = []
+    incomplete_reasons: list[str] = []
     total_probed = 0
+    total_pyav = 0
+    total_fallback = 0
 
     for cam in video_cameras:
-        cam_evidence, key_errors = _probe_single_camera(
-            cam,
-            directory,
-            payload,
-            shallow.normalized_version,
-            selected_eps,
-            spec=spec,
-            ffprobe_bin=ffprobe_bin,
-            checkpoint=checkpoint,
+        cam_evidence, key_errors, cam_incomplete, cam_pyav, cam_fb = _probe_single_camera(
+            cam, selected_eps, ctx
         )
         total_probed += cam_evidence.probed_files
+        total_pyav += cam_pyav
+        total_fallback += cam_fb
         if key_errors:
-            failures.extend(f"{cam.key}: {msg}" for msg in key_errors[:3])
+            failures.extend(f"{cam.key}: {msg}" for msg in key_errors[:5])
+        if cam_incomplete:
+            incomplete_reasons.extend(f"{cam.key}: {msg}" for msg in cam_incomplete[:5])
         evidence_list.append(cam_evidence)
 
     evidence_list.sort(key=lambda item: item.key)
+    if episodes_incomplete:
+        incomplete_reasons.append("episode 元数据不完整，无法确认全部视频文件已覆盖")
+
+    if incomplete_reasons or expected_unique is None:
+        coverage: CoverageStatus = "incomplete"
+    elif total_probed < expected_unique:
+        coverage = "sampled"
+    else:
+        coverage = "full"
+
+    base_evidence: dict[str, JsonValue] = {
+        "probed_files": total_probed,
+        "expected_files": expected_unique,
+        "pyav_files": total_pyav,
+        "ffprobe_fallback_files": total_fallback,
+    }
     if failures:
+        base_evidence["sample_errors"] = cast(JsonValue, failures[:10])
+        if incomplete_reasons:
+            base_evidence["incomplete_reasons"] = cast(JsonValue, incomplete_reasons[:10])
         return (
             InspectCheckItem(
                 layer="L1",
@@ -1785,10 +2591,27 @@ def _probe_videos(
                 status="fail",
                 title="视频流可解性与零 B 帧检查",
                 detail=f"共 {len(failures)} 处视频探测失败；首个问题：{failures[0]}",
-                evidence={
-                    "probed_files": total_probed,
-                    "sample_errors": cast(JsonValue, failures[:10]),
-                },
+                evidence=base_evidence,
+                checked=total_probed,
+                expected=expected_unique,
+                coverage=coverage,
+            ),
+            tuple(evidence_list),
+        )
+    if incomplete_reasons or coverage == "incomplete":
+        first_inc = incomplete_reasons[0] if incomplete_reasons else "无法确定期望视频文件总数"
+        base_evidence["incomplete_reasons"] = cast(JsonValue, incomplete_reasons[:10])
+        return (
+            InspectCheckItem(
+                layer="L1",
+                code="video_probe",
+                status="incomplete",
+                title="视频流可解性与零 B 帧检查",
+                detail=f"视频探测证据不完整（阻断放行）：{first_inc}",
+                evidence=base_evidence,
+                checked=total_probed,
+                expected=expected_unique,
+                coverage="incomplete",
             ),
             tuple(evidence_list),
         )
@@ -1798,8 +2621,14 @@ def _probe_videos(
             code="video_probe",
             status="pass",
             title="视频流可解性与零 B 帧检查",
-            detail=f"已探测 {total_probed} 个视频文件，全部可解且满足分辨率与零 B 帧要求",
-            evidence={"probed_files": total_probed},
+            detail=(
+                f"已探测 {total_probed}/{expected_unique} 个去重视频文件"
+                f"（PyAV={total_pyav}，ffprobe 回退={total_fallback}），全部可解且满足分辨率与零 B 帧要求"
+            ),
+            evidence=base_evidence,
+            checked=total_probed,
+            expected=expected_unique,
+            coverage=coverage,
         ),
         tuple(evidence_list),
     )
@@ -1810,8 +2639,375 @@ def _reject_json_constant(token: str) -> object:
     raise ValueError(f"包含非法浮点常量 {token}")
 
 
-def _check_stats_validity(directory: Path, max_meta_bytes: int) -> InspectCheckItem:
-    """L2：有界（至多 32 MiB）校验 meta/stats.json（或 v2.1 meta/episodes_stats.jsonl）存在且不含 NaN/Inf。"""
+def _flatten_numeric_tree(raw: object) -> tuple[list[float], bool]:
+    """将统计 JSON 中的标量或任意嵌套数值列表展平为有限浮点序列；含非数值或非有限值时返回 False。"""
+    if isinstance(raw, bool) or raw is None:
+        return [], False
+    if type(raw) in (int, float):
+        val = _parse_optional_float(raw)
+        return ([val], True) if val is not None else ([], False)
+    if isinstance(raw, list):
+        out: list[float] = []
+        for item in cast(list[object], raw):
+            sub_vals, ok = _flatten_numeric_tree(item)
+            if not ok:
+                return [], False
+            out.extend(sub_vals)
+        return out, True
+    return [], False
+
+
+def _append_bounded(items: list[str], message: str) -> None:
+    """在异常上限内追加一条诊断文案，防止超大数据导致报告失控膨胀。"""
+    if len(items) < _MAX_ANOMALY_SAMPLES:
+        items.append(message)
+
+
+def _check_stats_bounds_and_std(
+    feat_key: str,
+    parsed_arrays: dict[str, list[float]],
+    math_issues: list[str],
+) -> None:
+    """校验 min<=max、mean∈[min,max]、std>=0、常数维 std==0 与总体 std<=(max-min)/2。"""
+    mins = parsed_arrays.get("min")
+    maxs = parsed_arrays.get("max")
+    means = parsed_arrays.get("mean")
+    stds = parsed_arrays.get("std")
+
+    if stds is not None:
+        for dim_idx, sd in enumerate(stds):
+            if sd < -_STATS_CONST_STD_EPS:
+                _append_bounded(math_issues, f"{feat_key}[{dim_idx}] std={sd:g} 为负数")
+
+    if mins is None or maxs is None:
+        return
+    if len(mins) != len(maxs):
+        _append_bounded(math_issues, f"{feat_key} min/max 维度不一致（{len(mins)} vs {len(maxs)}）")
+        return
+    for dim_idx, (lo, hi) in enumerate(zip(mins, maxs, strict=True)):
+        tol = _STATS_MATH_REL_TOL * max(1.0, abs(lo), abs(hi))
+        if lo > hi + tol:
+            _append_bounded(math_issues, f"{feat_key}[{dim_idx}] min={lo:g} > max={hi:g}")
+    if means is not None and len(means) == len(mins):
+        for dim_idx, (lo, hi, mu) in enumerate(zip(mins, maxs, means, strict=True)):
+            tol = _STATS_MATH_REL_TOL * max(1.0, abs(lo), abs(hi))
+            if mu < lo - tol or mu > hi + tol:
+                _append_bounded(
+                    math_issues, f"{feat_key}[{dim_idx}] mean={mu:g} 越出 [{lo:g}, {hi:g}]"
+                )
+    if stds is not None and len(stds) == len(mins):
+        for dim_idx, (lo, hi, sd) in enumerate(zip(mins, maxs, stds, strict=True)):
+            if lo == hi and sd > _STATS_CONST_STD_EPS:
+                _append_bounded(
+                    math_issues,
+                    f"{feat_key}[{dim_idx}] 常数维 min==max=={lo:g} 但 std={sd:g} != 0",
+                )
+                continue
+            span = max(0.0, hi - lo)
+            max_pop_std = span / 2.0
+            tol = _STATS_MATH_REL_TOL * max(1.0, span)
+            if sd > max_pop_std + tol:
+                _append_bounded(
+                    math_issues,
+                    f"{feat_key}[{dim_idx}] std={sd:g} 超出总体上界 (max-min)/2={max_pop_std:g}",
+                )
+
+
+def _check_stats_zscores(
+    feat_key: str,
+    parsed_arrays: dict[str, list[float]],
+    *,
+    zscore_limit: float,
+    zscore_anomalies: list[dict[str, JsonValue]],
+) -> None:
+    """在 stats 块内检查极端相对离群 z-score（max(|min-mean|, |max-mean|) / (std + 1e-6)）。"""
+    mins = parsed_arrays.get("min")
+    maxs = parsed_arrays.get("max")
+    means = parsed_arrays.get("mean")
+    stds = parsed_arrays.get("std")
+    if (
+        mins is None
+        or maxs is None
+        or means is None
+        or stds is None
+        or not (len(mins) == len(maxs) == len(means) == len(stds))
+    ):
+        return
+    for dim_idx, (lo, hi, mu, sd) in enumerate(zip(mins, maxs, means, stds, strict=True)):
+        zscore = max(abs(lo - mu), abs(hi - mu)) / (max(0.0, sd) + 1e-6)
+        if zscore > zscore_limit and len(zscore_anomalies) < _MAX_ANOMALY_SAMPLES:
+            zscore_anomalies.append(
+                {
+                    "feature": _sanitize_utf8(feat_key),
+                    "dim": dim_idx,
+                    "min": lo,
+                    "max": hi,
+                    "mean": mu,
+                    "std": sd,
+                    "zscore": round(zscore, 2),
+                }
+            )
+
+
+def _validate_feature_stats_block(
+    feat_key: str,
+    block: dict[str, object],
+    *,
+    zscore_limit: float,
+    math_issues: list[str],
+    zscore_anomalies: list[dict[str, JsonValue]],
+) -> None:
+    """核验单个特征统计块的有限性、数学自洽与极端 z-score。"""
+    parsed_arrays: dict[str, list[float]] = {}
+    for stat_name in ("min", "max", "mean", "std", "q01", "q99"):
+        if stat_name not in block:
+            continue
+        vals, ok = _flatten_numeric_tree(block[stat_name])
+        if not ok:
+            _append_bounded(math_issues, f"{feat_key}.{stat_name} 包含非有限或非数值条目")
+            return
+        parsed_arrays[stat_name] = vals
+    _check_stats_bounds_and_std(feat_key, parsed_arrays, math_issues)
+    _check_stats_zscores(
+        feat_key, parsed_arrays, zscore_limit=zscore_limit, zscore_anomalies=zscore_anomalies
+    )
+
+
+def _validate_stats_mapping(
+    mapping: dict[str, object],
+    *,
+    zscore_limit: float,
+    math_issues: list[str],
+    zscore_anomalies: list[dict[str, JsonValue]],
+) -> int:
+    """对 stats 字典（或 episodes_stats 行内 stats 字段）逐特征执行数学自洽校验，返回校验特征数。"""
+    target = mapping
+    if isinstance(mapping.get("stats"), dict):
+        target = cast(dict[str, object], mapping["stats"])
+    checked = 0
+    for feat_key, raw_block in target.items():
+        if isinstance(raw_block, dict):
+            checked += 1
+            _validate_feature_stats_block(
+                feat_key,
+                cast(dict[str, object], raw_block),
+                zscore_limit=zscore_limit,
+                math_issues=math_issues,
+                zscore_anomalies=zscore_anomalies,
+            )
+    return checked
+
+
+def _check_stats_json_file(
+    stats_path: Path, *, stats_budget: int, outlier_zscore_warn: float
+) -> InspectCheckItem:
+    """有界校验 meta/stats.json 文件的有限性、数学自洽与相对离群 z-score。"""
+    try:
+        raw = read_bytes_limited(stats_path, max_bytes=stats_budget)
+        parsed = cast(
+            object,
+            json.loads(
+                raw.decode("utf-8-sig"),
+                parse_float=_parse_finite_json_float,
+                parse_constant=_reject_json_constant,
+            ),
+        )
+    except PermissionError as error:
+        return InspectCheckItem(
+            layer="L2",
+            code="stats_validity",
+            status="incomplete",
+            title="统计文件有效性",
+            detail=_sanitize_utf8(f"读取 meta/stats.json 权限不足（阻断放行）：{error}"),
+            checked=0,
+            expected=1,
+            coverage="incomplete",
+        )
+    except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        return InspectCheckItem(
+            layer="L2",
+            code="stats_validity",
+            status="warn",
+            title="统计文件有效性",
+            detail=_sanitize_utf8(f"meta/stats.json 不可用或含非法值：{error}"),
+            checked=0,
+            expected=1,
+            coverage="full",
+        )
+    if not isinstance(parsed, dict) or not parsed:
+        return InspectCheckItem(
+            layer="L2",
+            code="stats_validity",
+            status="warn",
+            title="统计文件有效性",
+            detail="meta/stats.json 为空或不是 JSON 对象",
+            checked=0,
+            expected=1,
+            coverage="full",
+        )
+    math_issues: list[str] = []
+    zscore_anomalies: list[dict[str, JsonValue]] = []
+    feat_count = _validate_stats_mapping(
+        cast(dict[str, object], parsed),
+        zscore_limit=outlier_zscore_warn,
+        math_issues=math_issues,
+        zscore_anomalies=zscore_anomalies,
+    )
+    if math_issues or zscore_anomalies:
+        parts: list[str] = []
+        if math_issues:
+            parts.append(f"数学自洽异常 {len(math_issues)} 处（首个：{math_issues[0]}）")
+        if zscore_anomalies:
+            first_z = zscore_anomalies[0]
+            parts.append(
+                f"极端相对离群 z-score 异常 {len(zscore_anomalies)} 处"
+                f"（首个：{first_z['feature']}[{first_z['dim']}] z={first_z['zscore']}）"
+            )
+        return InspectCheckItem(
+            layer="L2",
+            code="stats_validity",
+            status="warn",
+            title="统计文件有效性",
+            detail="；".join(parts),
+            evidence={
+                "feature_count": feat_count,
+                "math_issues": cast(JsonValue, math_issues),
+                "zscore_anomalies": cast(JsonValue, zscore_anomalies),
+            },
+            checked=feat_count,
+            expected=feat_count,
+            coverage="full",
+        )
+    return InspectCheckItem(
+        layer="L2",
+        code="stats_validity",
+        status="pass",
+        title="统计文件有效性",
+        detail=f"meta/stats.json 有效且通过数学自洽校验，含 {feat_count} 个特征键",
+        evidence={"feature_count": feat_count},
+        checked=feat_count,
+        expected=feat_count,
+        coverage="full",
+    )
+
+
+def _check_episodes_stats_jsonl(
+    ep_stats_path: Path,
+    *,
+    stats_budget: int,
+    deep: bool,
+    outlier_zscore_warn: float,
+    checkpoint: Callable[[], None],
+) -> InspectCheckItem:
+    """有界校验 v2.1 meta/episodes_stats.jsonl；快速模式抽检前 20 行并显式标 sampled，深度模式全量流式校验。"""
+    try:
+        checked_lines = 0
+        total_read = 0
+        first_read = True
+        sampled_more = False
+        math_issues: list[str] = []
+        zscore_anomalies: list[dict[str, JsonValue]] = []
+        with open_file(ep_stats_path) as stream:
+            while raw_line := stream.readline(stats_budget + 1):
+                if checked_lines % _CHECKPOINT_STRIDE == 0:
+                    checkpoint()
+                if not deep and checked_lines >= 20:
+                    if raw_line.strip():
+                        sampled_more = True
+                        break
+                    continue
+                total_read += len(raw_line)
+                if len(raw_line) > stats_budget or (not deep and total_read > stats_budget):
+                    raise ValueError("统计文件超出有界读取上限")
+                if first_read:
+                    raw_line = raw_line.removeprefix(b"\xef\xbb\xbf")
+                    first_read = False
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
+                line_obj = cast(
+                    object,
+                    json.loads(
+                        stripped.decode("utf-8"),
+                        parse_float=_parse_finite_json_float,
+                        parse_constant=_reject_json_constant,
+                    ),
+                )
+                if not isinstance(line_obj, dict):
+                    raise ValueError("存在非对象统计行")
+                _validate_stats_mapping(
+                    cast(dict[str, object], line_obj),
+                    zscore_limit=outlier_zscore_warn,
+                    math_issues=math_issues,
+                    zscore_anomalies=zscore_anomalies,
+                )
+                checked_lines += 1
+        if checked_lines == 0:
+            raise ValueError("meta/episodes_stats.jsonl 为空")
+    except PermissionError as error:
+        return InspectCheckItem(
+            layer="L2",
+            code="stats_validity",
+            status="incomplete",
+            title="统计文件有效性",
+            detail=_sanitize_utf8(f"读取 meta/episodes_stats.jsonl 权限不足（阻断放行）：{error}"),
+            checked=0,
+            expected=None,
+            coverage="incomplete",
+        )
+    except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        return InspectCheckItem(
+            layer="L2",
+            code="stats_validity",
+            status="warn",
+            title="统计文件有效性",
+            detail=_sanitize_utf8(f"meta/episodes_stats.jsonl 无效：{error}"),
+            checked=0,
+            expected=None,
+            coverage="full",
+        )
+    ep_cov: CoverageStatus = "sampled" if sampled_more else "full"
+    expected_lines = None if sampled_more else checked_lines
+    if math_issues or zscore_anomalies:
+        return InspectCheckItem(
+            layer="L2",
+            code="stats_validity",
+            status="warn",
+            title="统计文件有效性",
+            detail=(
+                f"meta/episodes_stats.jsonl 检出 {len(math_issues)} 处数学自洽异常与 "
+                f"{len(zscore_anomalies)} 处极端 z-score 异常"
+            ),
+            evidence={
+                "checked_lines": checked_lines,
+                "math_issues": cast(JsonValue, math_issues),
+                "zscore_anomalies": cast(JsonValue, zscore_anomalies),
+            },
+            checked=checked_lines,
+            expected=expected_lines,
+            coverage=ep_cov,
+        )
+    return InspectCheckItem(
+        layer="L2",
+        code="stats_validity",
+        status="pass",
+        title="统计文件有效性",
+        detail=f"未见全局 stats.json，但 meta/episodes_stats.jsonl 已校验 {checked_lines} 行有效",
+        checked=checked_lines,
+        expected=expected_lines,
+        coverage=ep_cov,
+    )
+
+
+def _check_stats_validity(
+    directory: Path,
+    max_meta_bytes: int,
+    *,
+    deep: bool = True,
+    outlier_zscore_warn: float = _EXTREME_ZSCORE_WARN,
+    checkpoint: Callable[[], None] = lambda: None,
+) -> InspectCheckItem:
+    """L2：有界校验 meta/stats.json（或 v2.1 episodes_stats.jsonl）的有限性、数学自洽与相对离群 z-score。"""
     stats_budget = max(max_meta_bytes, _MIN_STATS_BUDGET_BYTES)
     try:
         stats_path = _safe_subpath(directory, "meta/stats.json")
@@ -1822,99 +3018,106 @@ def _check_stats_validity(directory: Path, max_meta_bytes: int) -> InspectCheckI
             status="warn",
             title="统计文件有效性",
             detail=_sanitize_utf8(str(error)),
+            checked=0,
+            expected=1,
+            coverage="full",
         )
     if stats_path.is_file():
-        try:
-            raw = read_bytes_limited(stats_path, max_bytes=stats_budget)
-            parsed = cast(
-                object,
-                json.loads(
-                    raw.decode("utf-8-sig"),
-                    parse_float=_parse_finite_json_float,
-                    parse_constant=_reject_json_constant,
-                ),
-            )
-        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
-            return InspectCheckItem(
-                layer="L2",
-                code="stats_validity",
-                status="warn",
-                title="统计文件有效性",
-                detail=_sanitize_utf8(f"meta/stats.json 不可用或含非法值：{error}"),
-            )
-        if not isinstance(parsed, dict) or not parsed:
-            return InspectCheckItem(
-                layer="L2",
-                code="stats_validity",
-                status="warn",
-                title="统计文件有效性",
-                detail="meta/stats.json 为空或不是 JSON 对象",
-            )
-        return InspectCheckItem(
-            layer="L2",
-            code="stats_validity",
-            status="pass",
-            title="统计文件有效性",
-            detail=f"meta/stats.json 有效，含 {len(cast(dict[str, object], parsed))} 个特征键",
+        return _check_stats_json_file(
+            stats_path, stats_budget=stats_budget, outlier_zscore_warn=outlier_zscore_warn
         )
-
-    # 兼容 v2.1 按集统计文件 meta/episodes_stats.jsonl（有界读取前 20 条非空行且总字节不超 stats_budget）。
     try:
         ep_stats_path = _safe_subpath(directory, "meta/episodes_stats.jsonl")
     except ValueError:
         ep_stats_path = None
     if ep_stats_path is not None and ep_stats_path.is_file():
-        try:
-            checked_lines = 0
-            total_read = 0
-            first_read = True
-            with open_file(ep_stats_path) as stream:
-                while checked_lines < 20 and (raw_line := stream.readline(stats_budget + 1)):
-                    total_read += len(raw_line)
-                    if len(raw_line) > stats_budget or total_read > stats_budget:
-                        raise ValueError("统计文件超出有界读取上限")
-                    if first_read:
-                        raw_line = raw_line.removeprefix(b"\xef\xbb\xbf")
-                        first_read = False
-                    stripped = raw_line.strip()
-                    if not stripped:
-                        continue
-                    line_obj = cast(
-                        object,
-                        json.loads(
-                            stripped.decode("utf-8"),
-                            parse_float=_parse_finite_json_float,
-                            parse_constant=_reject_json_constant,
-                        ),
-                    )
-                    if not isinstance(line_obj, dict):
-                        raise ValueError("存在非对象统计行")
-                    checked_lines += 1
-            if checked_lines == 0:
-                raise ValueError("meta/episodes_stats.jsonl 为空")
-        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
-            return InspectCheckItem(
-                layer="L2",
-                code="stats_validity",
-                status="warn",
-                title="统计文件有效性",
-                detail=_sanitize_utf8(f"meta/episodes_stats.jsonl 无效：{error}"),
-            )
-        return InspectCheckItem(
-            layer="L2",
-            code="stats_validity",
-            status="pass",
-            title="统计文件有效性",
-            detail=f"未见全局 stats.json，但 meta/episodes_stats.jsonl 抽检 {checked_lines} 行有效",
+        return _check_episodes_stats_jsonl(
+            ep_stats_path,
+            stats_budget=stats_budget,
+            deep=deep,
+            outlier_zscore_warn=outlier_zscore_warn,
+            checkpoint=checkpoint,
         )
-
     return InspectCheckItem(
         layer="L2",
         code="stats_validity",
         status="warn",
         title="统计文件有效性",
         detail="缺少 meta/stats.json（且无 meta/episodes_stats.jsonl）",
+        checked=0,
+        expected=1,
+        coverage="full",
     )
+
+
+def _is_residual_artifact(name: str) -> bool:
+    """判断文件名/目录名是否命中未完成传输或编辑残留，同时严格放行合法隐藏元数据文件。"""
+    lower = name.lower()
+    if lower in _ALLOWED_HIDDEN_META_FILES:
+        return False
+    if lower in _RESIDUAL_EXACT_NAMES or lower.endswith(_RESIDUAL_SUFFIXES):
+        return True
+    return fnmatch.fnmatchcase(lower, ".file-*.*")
+
+
+@dataclass
+class _ArtifactScanState:
+    """残留扫描遍历期间共享的可变状态，拆分单目录处理以降低复杂度。"""
+
+    residuals: list[str] = field(default_factory=list)
+    io_errors: list[str] = field(default_factory=list)
+    visited: int = 0
+    truncated: bool = False
+    fast_dir_capped: bool = False
+
+
+def _scan_incomplete_dir_entries(
+    directory: Path,
+    current: Path,
+    depth: int,
+    *,
+    deep: bool,
+    state: _ArtifactScanState,
+    stack: list[tuple[Path, int]],
+    checkpoint: Callable[[], None],
+) -> None:
+    """扫描单个目录内的残留文件与子目录，遇到上限或 I/O 错误均写入 state 不静默吞掉。"""
+    try:
+        with scan_directory(current) as entries:
+            dir_visited = 0
+            for entry in entries:
+                state.visited += 1
+                dir_visited += 1
+                if state.visited % _CHECKPOINT_STRIDE == 0:
+                    checkpoint()
+                if state.visited > _MAX_SCAN_ENTRIES:
+                    state.truncated = True
+                    return
+                if not deep and dir_visited > _MAX_INCOMPLETE_PER_DIR_FAST:
+                    state.fast_dir_capped = True
+                    return
+                if entry.is_symlink() or is_staging_dir(entry.name):
+                    continue
+                if entry.name.lower() in _ALLOWED_HIDDEN_META_FILES:
+                    continue
+                child = current / entry.name
+                rel = _relative_posix_label(directory, child)
+                if _is_residual_artifact(entry.name):
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            rel = f"{rel}/"
+                    except OSError as error:
+                        state.io_errors.append(_sanitize_utf8(f"访问 {rel} 失败：{error}"))
+                    state.residuals.append(rel)
+                elif depth < _MAX_SCAN_DEPTH:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append((child, depth + 1))
+                    except OSError as error:
+                        state.io_errors.append(_sanitize_utf8(f"遍历 {rel} 失败：{error}"))
+    except OSError as error:
+        rel_cur = _relative_posix_label(directory, current)
+        state.io_errors.append(_sanitize_utf8(f"读取目录 {rel_cur} 失败：{error}"))
 
 
 def _check_incomplete_artifacts(
@@ -1923,59 +3126,73 @@ def _check_incomplete_artifacts(
     deep: bool = True,
     checkpoint: Callable[[], None] = lambda: None,
 ) -> InspectCheckItem:
-    """L2：扫描 .aria2、.incomplete、.part 与 .rdp-dl-verified.json 残留文件；快速模式按单目录有界抽检。"""
-    residuals: list[str] = []
-    visited = 0
+    """L2：扫描 .aria2/.incomplete/.part/.swp/.rsync-partial/.file-*.* 残留；截断或不可读标 incomplete 阻断放行。"""
+    state = _ArtifactScanState()
     stack: list[tuple[Path, int]] = [(directory, 0)]
-    while stack:
+    while stack and not state.truncated:
         current, depth = stack.pop()
-        try:
-            with scan_directory(current) as entries:
-                dir_visited = 0
-                for entry in entries:
-                    visited += 1
-                    dir_visited += 1
-                    if visited % _CHECKPOINT_STRIDE == 0:
-                        checkpoint()
-                    if visited > _MAX_SCAN_ENTRIES:
-                        break
-                    if not deep and dir_visited > _MAX_INCOMPLETE_PER_DIR_FAST:
-                        break
-                    if entry.is_symlink() or is_staging_dir(entry.name):
-                        continue
-                    child = current / entry.name
-                    lower = entry.name.lower()
-                    if lower == ".rdp-dl-verified.json" or lower.endswith(
-                        (".aria2", ".incomplete", ".part")
-                    ):
-                        residuals.append(_sanitize_utf8(str(child.relative_to(directory))))
-                    elif depth < _MAX_SCAN_DEPTH:
-                        try:
-                            if entry.is_dir(follow_symlinks=False):
-                                stack.append((child, depth + 1))
-                        except OSError:
-                            continue
-        except OSError:
-            continue
-    residuals.sort()
-    if residuals:
+        _scan_incomplete_dir_entries(
+            directory, current, depth, deep=deep, state=state, stack=stack, checkpoint=checkpoint
+        )
+    state.residuals.sort()
+    if state.truncated or state.io_errors:
+        reasons: list[str] = []
+        if state.truncated:
+            reasons.append(f"触及扫描条目上限（{_MAX_SCAN_ENTRIES}）")
+        if state.io_errors:
+            reasons.append(
+                f"存在 {len(state.io_errors)} 处目录不可读（首个：{state.io_errors[0]}）"
+            )
+        if state.residuals:
+            reasons.append(
+                f"且已发现 {len(state.residuals)} 个残留项（首个：{state.residuals[0]}）"
+            )
+        return InspectCheckItem(
+            layer="L2",
+            code="incomplete_artifacts",
+            status="incomplete",
+            title="未完成下载残留检查",
+            detail=f"残留扫描不完整（阻断放行）：{'；'.join(reasons)}",
+            evidence={
+                "truncated": state.truncated,
+                "io_errors": cast(JsonValue, state.io_errors[:10]),
+                "count": len(state.residuals),
+                "samples": cast(JsonValue, state.residuals[:10]),
+            },
+            checked=min(state.visited, _MAX_SCAN_ENTRIES),
+            expected=None,
+            coverage="incomplete",
+        )
+    cov: CoverageStatus = "sampled" if state.fast_dir_capped else "full"
+    expected_entries = None if state.fast_dir_capped else state.visited
+    if state.residuals:
         return InspectCheckItem(
             layer="L2",
             code="incomplete_artifacts",
             status="warn",
             title="未完成下载残留检查",
-            detail=f"检测到 {len(residuals)} 个 .aria2/.incomplete 残留文件，首个：{residuals[0]}",
+            detail=f"检测到 {len(state.residuals)} 个传输/编辑残留项，首个：{state.residuals[0]}",
             evidence={
-                "count": len(residuals),
-                "samples": cast(JsonValue, residuals[:10]),
+                "count": len(state.residuals),
+                "samples": cast(JsonValue, state.residuals[:10]),
             },
+            checked=state.visited,
+            expected=expected_entries,
+            coverage=cov,
         )
     return InspectCheckItem(
         layer="L2",
         code="incomplete_artifacts",
         status="pass",
         title="未完成下载残留检查",
-        detail="未发现 .aria2 或 .incomplete 残留文件",
+        detail=(
+            f"已抽检 {state.visited} 项，未发现残留文件"
+            if state.fast_dir_capped
+            else f"已全量扫描 {state.visited} 项，未发现未完成传输或编辑残留"
+        ),
+        checked=state.visited,
+        expected=expected_entries,
+        coverage=cov,
     )
 
 
@@ -2008,65 +3225,255 @@ def _detect_intra_vector_jumps(
     return jumps
 
 
-def _build_numeric_l2_checks(
-    data_stats: _DataScanStats, spec: SubsetInspectSpec
-) -> list[InspectCheckItem]:
-    """根据流式统计构建同帧拷贝、量程跳变、死维与极端离群四项 L2 软探测。"""
-    checks: list[InspectCheckItem] = []
+def _evaluate_same_frame_pair(
+    comparable_frames: int,
+    same_overall_frames: int,
+    same_dim_counts: Sequence[int],
+    spec: SubsetInspectSpec,
+) -> tuple[bool, float, list[int], dict[str, JsonValue]]:
+    """评估单组 state/action 配对的整体与分维同帧复制比例。"""
+    overall_ratio = same_overall_frames / comparable_frames
+    copied_dims: list[int] = []
+    dim_ratios: dict[str, JsonValue] = {}
+    for idx, count in enumerate(same_dim_counts):
+        ratio = count / comparable_frames
+        if ratio > spec.same_frame_dim_threshold:
+            copied_dims.append(idx)
+            dim_ratios[str(idx)] = round(ratio, 4)
+    triggered = overall_ratio > spec.same_frame_overall_threshold or bool(copied_dims)
+    return triggered, overall_ratio, copied_dims, dim_ratios
 
-    # 1. 同帧拷贝（整体 action==state > 95% 或分维 > 70% 标出下标）
-    if data_stats.comparable_frames == 0:
-        checks.append(
-            InspectCheckItem(
-                layer="L2",
-                code="same_frame_copy",
-                status="skipped",
-                title="同帧拷贝探测（action == state）",
-                detail="state 与 action 维度不同或无有效对比帧，跳过同帧拷贝探测",
+
+def _collect_zscore_outliers(
+    directory: Path,
+    feature_name: str,
+    accumulators: Sequence[_DimAccumulator],
+    dim_names: Sequence[str],
+    threshold: float,
+) -> list[dict[str, JsonValue]]:
+    """从单趟在线统计累加器提取超过相对 z-score 阈值的维度与精确 (episode, frame) 坐标。"""
+    subset_label = _sanitize_utf8(str(directory))
+    hits: list[dict[str, JsonValue]] = []
+    for idx, acc in enumerate(accumulators):
+        zscore, peak_val, peak_loc = acc.relative_zscore_peak()
+        if zscore > threshold and peak_loc is not None:
+            hits.append(
+                {
+                    "subset": subset_label,
+                    "feature": feature_name,
+                    "dim": idx,
+                    "dim_name": dim_names[idx] if idx < len(dim_names) else None,
+                    "episode_index": peak_loc[0],
+                    "frame_index": peak_loc[1],
+                    "value": peak_val,
+                    "mean": acc.mean,
+                    "std": acc.std(),
+                    "zscore": round(zscore, 2),
+                }
             )
+    return hits
+
+
+def _build_same_frame_copy_check(
+    data_stats: _DataScanStats,
+    spec: SubsetInspectSpec,
+    *,
+    checked_episodes: int,
+    expected_episodes: int,
+    coverage: CoverageStatus,
+) -> InspectCheckItem:
+    """构建同帧拷贝探测检查项（覆盖整体 observation.state ↔ action 与全部拆分键同名子组）。"""
+    split_active = [
+        pair
+        for _, pair in sorted(data_stats.split_same_frame_pairs.items())
+        if pair.comparable_frames > 0
+    ]
+    if data_stats.comparable_frames == 0 and not split_active:
+        return InspectCheckItem(
+            layer="L2",
+            code="same_frame_copy",
+            status="skipped",
+            title="同帧拷贝探测（action == state）",
+            detail="state 与 action 维度不同且无匹配拆分键子组，跳过同帧拷贝探测",
+            checked=checked_episodes,
+            expected=expected_episodes,
+            coverage=coverage,
         )
-    else:
-        overall_ratio = data_stats.same_overall_frames / data_stats.comparable_frames
-        copied_dims: list[int] = []
-        dim_ratios: dict[str, JsonValue] = {}
-        for idx, count in enumerate(data_stats.same_dim_counts):
-            ratio = count / data_stats.comparable_frames
-            if ratio > spec.same_frame_dim_threshold:
-                copied_dims.append(idx)
-                dim_ratios[str(idx)] = round(ratio, 4)
-        if overall_ratio > spec.same_frame_overall_threshold or copied_dims:
-            checks.append(
-                InspectCheckItem(
-                    layer="L2",
-                    code="same_frame_copy",
-                    status="warn",
-                    title="同帧拷贝探测（action == state）",
-                    detail=(
-                        f"整体同帧占比 {overall_ratio:.1%}，"
-                        f"超阈分维下标：{copied_dims if copied_dims else '无'}"
-                    ),
-                    evidence={
-                        "comparable_frames": data_stats.comparable_frames,
-                        "overall_ratio": round(overall_ratio, 4),
-                        "copied_dims": cast(JsonValue, copied_dims),
-                        "dim_ratios": dim_ratios,
-                    },
-                )
+    primary_triggered = False
+    overall_ratio = 0.0
+    copied_dims: list[int] = []
+    dim_ratios: dict[str, JsonValue] = {}
+    if data_stats.comparable_frames > 0:
+        primary_triggered, overall_ratio, copied_dims, dim_ratios = _evaluate_same_frame_pair(
+            data_stats.comparable_frames,
+            data_stats.same_overall_frames,
+            data_stats.same_dim_counts,
+            spec,
+        )
+    copied_subgroups: list[dict[str, JsonValue]] = []
+    checked_subgroups: list[str] = []
+    for pair in split_active:
+        checked_subgroups.append(pair.subgroup)
+        sub_trig, sub_ratio, sub_dims, sub_dim_ratios = _evaluate_same_frame_pair(
+            pair.comparable_frames,
+            pair.same_overall_frames,
+            pair.same_dim_counts,
+            spec,
+        )
+        if sub_trig:
+            copied_subgroups.append(
+                {
+                    "subgroup": pair.subgroup,
+                    "state_key": pair.state_key,
+                    "action_key": pair.action_key,
+                    "comparable_frames": pair.comparable_frames,
+                    "overall_ratio": round(sub_ratio, 4),
+                    "copied_dims": cast(JsonValue, sub_dims),
+                    "dim_ratios": sub_dim_ratios,
+                }
             )
-        else:
-            checks.append(
-                InspectCheckItem(
-                    layer="L2",
-                    code="same_frame_copy",
-                    status="pass",
-                    title="同帧拷贝探测（action == state）",
-                    detail=f"整体同帧占比 {overall_ratio:.1%}，未发现疑似拷贝维度",
-                    evidence={
-                        "comparable_frames": data_stats.comparable_frames,
-                        "overall_ratio": round(overall_ratio, 4),
-                    },
-                )
+    if primary_triggered or copied_subgroups:
+        detail_parts: list[str] = []
+        if data_stats.comparable_frames > 0:
+            detail_parts.append(
+                f"整体同帧占比 {overall_ratio:.1%}，超阈分维下标：{copied_dims if copied_dims else '无'}"
             )
+        if copied_subgroups:
+            sub_labels = ", ".join(str(item["subgroup"]) for item in copied_subgroups[:5])
+            detail_parts.append(f"拆分键疑似复制子组：{sub_labels}")
+        evidence: dict[str, JsonValue] = {
+            "comparable_frames": data_stats.comparable_frames,
+            "overall_ratio": round(overall_ratio, 4),
+            "copied_dims": cast(JsonValue, copied_dims),
+            "dim_ratios": dim_ratios,
+        }
+        if checked_subgroups:
+            evidence["checked_subgroups"] = cast(JsonValue, checked_subgroups)
+            evidence["copied_subgroups"] = cast(JsonValue, copied_subgroups)
+        return InspectCheckItem(
+            layer="L2",
+            code="same_frame_copy",
+            status="warn",
+            title="同帧拷贝探测（action == state）",
+            detail="；".join(detail_parts),
+            evidence=evidence,
+            checked=checked_episodes,
+            expected=expected_episodes,
+            coverage=coverage,
+        )
+    pass_evidence: dict[str, JsonValue] = {
+        "comparable_frames": data_stats.comparable_frames,
+        "overall_ratio": round(overall_ratio, 4),
+    }
+    if checked_subgroups:
+        pass_evidence["checked_subgroups"] = cast(JsonValue, checked_subgroups)
+    return InspectCheckItem(
+        layer="L2",
+        code="same_frame_copy",
+        status="pass",
+        title="同帧拷贝探测（action == state）",
+        detail=f"整体同帧占比 {overall_ratio:.1%}，未发现疑似拷贝维度或拆分键子组",
+        evidence=pass_evidence,
+        checked=checked_episodes,
+        expected=expected_episodes,
+        coverage=coverage,
+    )
+
+
+def _build_extreme_outliers_check(
+    data_stats: _DataScanStats,
+    spec: SubsetInspectSpec,
+    *,
+    directory: Path,
+    state_names: Sequence[str],
+    action_names: Sequence[str],
+    checked_episodes: int,
+    expected_episodes: int,
+    coverage: CoverageStatus,
+) -> InspectCheckItem:
+    """构建极端离群值探测检查项（同时覆盖绝对值阈值与相对 z-score 精确坐标定位）。"""
+    outlier_state = [idx for idx, acc in enumerate(data_stats.state_dims) if acc.outlier_count > 0]
+    outlier_action = [
+        idx for idx, acc in enumerate(data_stats.action_dims) if acc.outlier_count > 0
+    ]
+    max_abs = max(
+        [acc.max_abs for acc in (*data_stats.state_dims, *data_stats.action_dims)],
+        default=0.0,
+    )
+    zscore_hits = _collect_zscore_outliers(
+        directory, "observation.state", data_stats.state_dims, state_names, spec.outlier_zscore_warn
+    ) + _collect_zscore_outliers(
+        directory, "action", data_stats.action_dims, action_names, spec.outlier_zscore_warn
+    )
+    zscore_hits.sort(key=lambda item: float(cast(float, item["zscore"])), reverse=True)
+    if outlier_state or outlier_action or zscore_hits:
+        parts: list[str] = []
+        if outlier_state or outlier_action:
+            parts.append(
+                f"绝对值 |v| > {spec.outlier_abs_warn:g}（最大 {max_abs:.4g}）："
+                f"state 维={outlier_state}，action 维={outlier_action}"
+            )
+        if zscore_hits:
+            top = zscore_hits[0]
+            parts.append(
+                f"相对 z-score > {spec.outlier_zscore_warn:g} 共 {len(zscore_hits)} 维"
+                f"（首个：{top['feature']}[{top['dim']}] @ episode={top['episode_index']}, "
+                f"frame={top['frame_index']}, val={top['value']}, z={top['zscore']}）"
+            )
+        return InspectCheckItem(
+            layer="L2",
+            code="extreme_outliers",
+            status="warn",
+            title="极端离群值探测",
+            detail="检测到离群异常：" + "；".join(parts),
+            evidence={
+                "threshold": spec.outlier_abs_warn,
+                "zscore_threshold": spec.outlier_zscore_warn,
+                "max_abs": max_abs,
+                "state_dims": cast(JsonValue, outlier_state),
+                "action_dims": cast(JsonValue, outlier_action),
+                "zscore_outliers": cast(JsonValue, zscore_hits[:_MAX_ANOMALY_SAMPLES]),
+            },
+            checked=checked_episodes,
+            expected=expected_episodes,
+            coverage=coverage,
+        )
+    return InspectCheckItem(
+        layer="L2",
+        code="extreme_outliers",
+        status="pass",
+        title="极端离群值探测",
+        detail=(
+            f"全部抽检值绝对值 <= {spec.outlier_abs_warn:g}（最大 {max_abs:.4g}），"
+            f"且相对 z-score <= {spec.outlier_zscore_warn:g}"
+        ),
+        checked=checked_episodes,
+        expected=expected_episodes,
+        coverage=coverage,
+    )
+
+
+def _build_numeric_l2_checks(
+    data_stats: _DataScanStats,
+    spec: SubsetInspectSpec,
+    *,
+    directory: Path,
+    state_names: Sequence[str],
+    action_names: Sequence[str],
+    checked_episodes: int,
+    expected_episodes: int,
+    coverage: CoverageStatus,
+) -> list[InspectCheckItem]:
+    """根据流式统计构建同帧拷贝（含拆分键子组）、量程跳变、死维与极端离群（含相对 z-score 定位）四项 L2 探测。"""
+    checks: list[InspectCheckItem] = [
+        _build_same_frame_copy_check(
+            data_stats,
+            spec,
+            checked_episodes=checked_episodes,
+            expected_episodes=expected_episodes,
+            coverage=coverage,
+        )
+    ]
 
     # 2. state/action 量程 >= 10x 跳变维（同时检查同名配对维量纲差与向量内部跨维跳变）
     paired_jumps: list[dict[str, JsonValue]] = []
@@ -2104,6 +3511,9 @@ def _build_numeric_l2_checks(
                     "state_jump_dims": cast(JsonValue, state_jumps),
                     "action_jump_dims": cast(JsonValue, action_jumps),
                 },
+                checked=checked_episodes,
+                expected=expected_episodes,
+                coverage=coverage,
             )
         )
     else:
@@ -2114,6 +3524,9 @@ def _build_numeric_l2_checks(
                 status="pass",
                 title="量程跳变维探测（>= 10x）",
                 detail="各维度量程跨度一致，未发现 >= 10x 跳变",
+                checked=checked_episodes,
+                expected=expected_episodes,
+                coverage=coverage,
             )
         )
 
@@ -2136,6 +3549,9 @@ def _build_numeric_l2_checks(
                     "dead_state_dims": cast(JsonValue, dead_state),
                     "dead_action_dims": cast(JsonValue, dead_action),
                 },
+                checked=checked_episodes,
+                expected=expected_episodes,
+                coverage=coverage,
             )
         )
     else:
@@ -2146,47 +3562,25 @@ def _build_numeric_l2_checks(
                 status="pass",
                 title="死维探测（std == 0）",
                 detail="未发现零方差死维",
+                checked=checked_episodes,
+                expected=expected_episodes,
+                coverage=coverage,
             )
         )
 
-    # 4. 极端离群值（|v| > 1e4）
-    outlier_state = [idx for idx, acc in enumerate(data_stats.state_dims) if acc.outlier_count > 0]
-    outlier_action = [
-        idx for idx, acc in enumerate(data_stats.action_dims) if acc.outlier_count > 0
-    ]
-    max_abs = max(
-        [acc.max_abs for acc in (*data_stats.state_dims, *data_stats.action_dims)],
-        default=0.0,
+    # 4. 极端离群值
+    checks.append(
+        _build_extreme_outliers_check(
+            data_stats,
+            spec,
+            directory=directory,
+            state_names=state_names,
+            action_names=action_names,
+            checked_episodes=checked_episodes,
+            expected_episodes=expected_episodes,
+            coverage=coverage,
+        )
     )
-    if outlier_state or outlier_action:
-        checks.append(
-            InspectCheckItem(
-                layer="L2",
-                code="extreme_outliers",
-                status="warn",
-                title="极端离群值探测",
-                detail=(
-                    f"检测到 |v| > {spec.outlier_abs_warn:g} 的离群值（最大绝对值 {max_abs:.4g}）："
-                    f"state 维={outlier_state}，action 维={outlier_action}"
-                ),
-                evidence={
-                    "threshold": spec.outlier_abs_warn,
-                    "max_abs": max_abs,
-                    "state_dims": cast(JsonValue, outlier_state),
-                    "action_dims": cast(JsonValue, outlier_action),
-                },
-            )
-        )
-    else:
-        checks.append(
-            InspectCheckItem(
-                layer="L2",
-                code="extreme_outliers",
-                status="pass",
-                title="极端离群值探测",
-                detail=f"全部抽检值绝对值 <= {spec.outlier_abs_warn:g}（最大 {max_abs:.4g}）",
-            )
-        )
     return checks
 
 
@@ -2194,9 +3588,14 @@ def _build_topology_l2_checks(
     shallow: LeRobotShallowInfo,
     episodes: Sequence[dict[str, Any]],
     spec: SubsetInspectSpec,
+    *,
+    episodes_incomplete: bool = False,
 ) -> list[InspectCheckItem]:
     """构建短 episode、高 FPS、相机拓扑、高维待切片与 0.6.x 特征 L2 软探测。"""
     checks: list[InspectCheckItem] = []
+    ep_total = len(episodes)
+    ep_cov: CoverageStatus = "incomplete" if episodes_incomplete else "full"
+    cam_total = len(shallow.cameras)
 
     # 极短 episode（< 50 帧）
     short_eps: list[int] = []
@@ -2224,6 +3623,9 @@ def _build_topology_l2_checks(
                     "threshold": spec.min_episode_frames_warn,
                     "sample_indices": cast(JsonValue, short_eps[:10]),
                 },
+                checked=ep_total,
+                expected=None if episodes_incomplete else ep_total,
+                coverage=ep_cov,
             )
         )
     else:
@@ -2231,9 +3633,16 @@ def _build_topology_l2_checks(
             InspectCheckItem(
                 layer="L2",
                 code="short_episodes",
-                status="pass",
+                status="incomplete" if episodes_incomplete else "pass",
                 title="极短 Episode 探测",
-                detail=f"全部 episode 帧数均 >= {spec.min_episode_frames_warn}",
+                detail=(
+                    "episode 元数据读取不完整，无法确认是否含极短 episode"
+                    if episodes_incomplete
+                    else f"全部 episode 帧数均 >= {spec.min_episode_frames_warn}"
+                ),
+                checked=ep_total,
+                expected=None if episodes_incomplete else ep_total,
+                coverage=ep_cov,
             )
         )
 
@@ -2251,6 +3660,9 @@ def _build_topology_l2_checks(
                 title="高帧率提醒",
                 detail=f"FPS={shallow.fps:g} 超过建议上限 {spec.max_fps_warn:g}，训练需确认是否降采样",
                 evidence={"fps": shallow.fps, "max_fps_warn": spec.max_fps_warn},
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
     else:
@@ -2261,6 +3673,9 @@ def _build_topology_l2_checks(
                 status="pass",
                 title="高帧率提醒",
                 detail=f"FPS={shallow.fps} 在建议范围内",
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
 
@@ -2281,13 +3696,16 @@ def _build_topology_l2_checks(
                 title="相机视角数量检查",
                 detail=(
                     f"非深度相机数 {len(rgb_cameras)} < {spec.min_cameras_warn}"
-                    f"（合法单/双目仅作 L2 warning 提示，不阻断 L1；总相机数 {len(shallow.cameras)}）"
+                    f"（合法单/双目仅作 L2 warning 提示，不阻断 L1；总相机数 {cam_total}）"
                 ),
                 evidence={
                     "rgb_camera_count": len(rgb_cameras),
-                    "total_camera_count": len(shallow.cameras),
+                    "total_camera_count": cam_total,
                     "min_cameras_warn": spec.min_cameras_warn,
                 },
+                checked=cam_total,
+                expected=cam_total,
+                coverage="full",
             )
         )
     else:
@@ -2297,7 +3715,10 @@ def _build_topology_l2_checks(
                 code="camera_count_low",
                 status="pass",
                 title="相机视角数量检查",
-                detail=f"非深度相机数 {len(rgb_cameras)}（总相机数 {len(shallow.cameras)}）",
+                detail=f"非深度相机数 {len(rgb_cameras)}（总相机数 {cam_total}）",
+                checked=cam_total,
+                expected=cam_total,
+                coverage="full",
             )
         )
 
@@ -2310,6 +3731,9 @@ def _build_topology_l2_checks(
                 title="深度通道提醒",
                 detail=f"包含 {len(depth_cameras)} 路深度图通道：{', '.join(depth_cameras)}",
                 evidence={"depth_cameras": cast(JsonValue, depth_cameras)},
+                checked=cam_total,
+                expected=cam_total,
+                coverage="full",
             )
         )
     else:
@@ -2320,6 +3744,9 @@ def _build_topology_l2_checks(
                 status="pass",
                 title="深度通道提醒",
                 detail="未含深度图通道",
+                checked=cam_total,
+                expected=cam_total,
+                coverage="full",
             )
         )
 
@@ -2335,6 +3762,9 @@ def _build_topology_l2_checks(
                     "的疑似双目拼接视频，训练前请确认是否需裁切"
                 ),
                 evidence={"wide_cameras": cast(JsonValue, wide_cameras)},
+                checked=cam_total,
+                expected=cam_total,
+                coverage="full",
             )
         )
     else:
@@ -2345,6 +3775,9 @@ def _build_topology_l2_checks(
                 status="pass",
                 title="宽屏双目视频提醒",
                 detail="各路相机宽高比正常",
+                checked=cam_total,
+                expected=cam_total,
+                coverage="full",
             )
         )
 
@@ -2370,6 +3803,9 @@ def _build_topology_l2_checks(
                     "action_dim": action_dim,
                     "max_state_dim_warn": spec.max_state_dim_warn,
                 },
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
     else:
@@ -2380,6 +3816,9 @@ def _build_topology_l2_checks(
                 status="pass",
                 title="高维向量待切片提醒",
                 detail=f"state 维度={state_dim}、action 维度={action_dim} 未超阈值",
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
 
@@ -2398,6 +3837,9 @@ def _build_topology_l2_checks(
                     "has_language_dtype": shallow.has_language_dtype,
                     "has_tools_field": shallow.has_tools_field,
                 },
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
     return checks
@@ -2418,6 +3860,9 @@ def _build_static_l1_checks(
                 status="fail",
                 title="路径空白字符规范",
                 detail=f"数据集路径包含空白字符：{shallow.directory}",
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
     else:
@@ -2430,6 +3875,9 @@ def _build_static_l1_checks(
                 detail="路径不含非法空白字符"
                 if spec.forbid_path_whitespace
                 else "未启用路径空格限制",
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
 
@@ -2442,6 +3890,9 @@ def _build_static_l1_checks(
                 status="fail",
                 title="核心元数据完整与可读性",
                 detail=shallow.permission_error,
+                checked=0,
+                expected=1,
+                coverage="incomplete",
             )
         )
     elif shallow.parse_error is not None:
@@ -2452,6 +3903,9 @@ def _build_static_l1_checks(
                 status="fail",
                 title="核心元数据完整与可读性",
                 detail=shallow.parse_error,
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
     elif not shallow.is_complete:
@@ -2463,6 +3917,9 @@ def _build_static_l1_checks(
                 title="核心元数据完整与可读性",
                 detail=f"缺少核心文件或目录：{', '.join(shallow.missing_items)}",
                 evidence={"missing_items": cast(JsonValue, list(shallow.missing_items))},
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
     else:
@@ -2473,6 +3930,9 @@ def _build_static_l1_checks(
                 status="pass",
                 title="核心元数据完整与可读性",
                 detail="核心元数据与目录结构完整",
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
 
@@ -2488,6 +3948,9 @@ def _build_static_l1_checks(
                 status="pass",
                 title="LeRobot 格式版本范围",
                 detail=f"版本 {shallow.codebase_version} 在允许范围 {sorted(allowed)} 内",
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
     else:
@@ -2502,6 +3965,9 @@ def _build_static_l1_checks(
                     "actual": shallow.codebase_version,
                     "allowed": cast(JsonValue, sorted(allowed)),
                 },
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
 
@@ -2514,6 +3980,9 @@ def _build_static_l1_checks(
                 status="pass",
                 title="FPS 下限检查",
                 detail=f"FPS={shallow.fps:g} >= {spec.min_fps:g}",
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
     else:
@@ -2524,6 +3993,9 @@ def _build_static_l1_checks(
                 status="fail",
                 title="FPS 下限检查",
                 detail=f"FPS={shallow.fps} 低于门槛 {spec.min_fps:g} 或缺失",
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
 
@@ -2541,6 +4013,9 @@ def _build_static_l1_checks(
                 status="pass",
                 title="必选特征 observation.state / action",
                 detail=f"state={shallow.state_shape}, action={shallow.action_shape}",
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
     else:
@@ -2554,6 +4029,9 @@ def _build_static_l1_checks(
                     f"缺少一维 observation.state 或 action 特征："
                     f"state={shallow.state_shape}, action={shallow.action_shape}"
                 ),
+                checked=1,
+                expected=1,
+                coverage="full",
             )
         )
 
@@ -2687,36 +4165,68 @@ def _sample_parquet_counts_check(
             "total_parquet_files": total_files,
             "sampled_parquet_rows": sampled_rows,
         },
+        checked=len(sample_files),
+        expected=total_files,
+        coverage="sampled",
     )
+
+
+@dataclass(frozen=True)
+class _CountsScanInput:
+    """L1 计数一致性检查的目录扫描与元数据上下文。"""
+
+    episodes: Sequence[dict[str, Any]]
+    episodes_error: str | None
+    episodes_incomplete: bool
+    data_files: Sequence[Path]
+    data_perm: str | None
+    data_truncated: bool
+    fast_sample_ctx: tuple[Path, dict[str, object]] | None = None
 
 
 def _build_counts_l1_check(
     shallow: LeRobotShallowInfo,
-    episodes: Sequence[dict[str, Any]],
-    episodes_error: str | None,
-    data_files: Sequence[Path],
-    data_perm: str | None,
+    scan: _CountsScanInput,
     *,
-    fast_sample_ctx: tuple[Path, dict[str, object]] | None = None,
     deep: bool = True,
     checkpoint: Callable[[], None] = lambda: None,
 ) -> InspectCheckItem:
-    """L1：校验 episode 数量、帧数和与 data parquet 总行数一致（快速模式大分片集抽检）。"""
-    if episodes_error is not None:
+    """L1：校验 episode 数量、帧数和与 data parquet 总行数一致；遇截断或权限不足标 incomplete 阻断放行。"""
+    episodes = scan.episodes
+    data_files = scan.data_files
+    if scan.episodes_error is not None:
         return InspectCheckItem(
             layer="L1",
             code="counts_consistency",
-            status="fail",
+            status="incomplete" if scan.episodes_incomplete else "fail",
             title="元数据与数据行数一致性",
-            detail=episodes_error,
+            detail=scan.episodes_error,
+            checked=len(episodes),
+            expected=shallow.total_episodes,
+            coverage="incomplete" if scan.episodes_incomplete else "full",
         )
-    if data_perm is not None:
+    if scan.data_perm is not None:
         return InspectCheckItem(
             layer="L1",
             code="counts_consistency",
-            status="fail",
+            status="incomplete",
             title="元数据与数据行数一致性",
-            detail=data_perm,
+            detail=scan.data_perm,
+            checked=len(data_files),
+            expected=None,
+            coverage="incomplete",
+        )
+    if scan.data_truncated:
+        return InspectCheckItem(
+            layer="L1",
+            code="counts_consistency",
+            status="incomplete",
+            title="元数据与数据行数一致性",
+            detail=f"data/ 目录扫描触及条目上限（{_MAX_SCAN_ENTRIES}），无法完成全量分片计数核对",
+            evidence={"scanned_parquet_files": len(data_files), "truncated": True},
+            checked=len(data_files),
+            expected=None,
+            coverage="incomplete",
         )
     if not episodes or not data_files:
         return InspectCheckItem(
@@ -2725,6 +4235,9 @@ def _build_counts_l1_check(
             status="fail",
             title="元数据与数据行数一致性",
             detail=f"episode 元数据条数={len(episodes)}，data parquet 文件数={len(data_files)}",
+            checked=len(data_files),
+            expected=shallow.total_episodes,
+            coverage="full",
         )
     ep_count = len(episodes)
     try:
@@ -2741,9 +4254,14 @@ def _build_counts_l1_check(
             status="fail",
             title="元数据与数据行数一致性",
             detail=_sanitize_utf8(f"episode 元数据缺少合法 length 字段：{error}"),
+            checked=ep_count,
+            expected=shallow.total_episodes,
+            coverage="full",
         )
     if not deep and len(data_files) > _FAST_PARQUET_SAMPLE_THRESHOLD:
-        directory, payload = fast_sample_ctx if fast_sample_ctx is not None else (None, None)
+        directory, payload = (
+            scan.fast_sample_ctx if scan.fast_sample_ctx is not None else (None, None)
+        )
         return _sample_parquet_counts_check(
             shallow,
             episodes,
@@ -2761,6 +4279,9 @@ def _build_counts_l1_check(
             status="fail",
             title="元数据与数据行数一致性",
             detail=footer_error,
+            checked=0,
+            expected=len(data_files),
+            coverage="incomplete",
         )
     if (
         shallow.total_episodes is None
@@ -2786,6 +4307,9 @@ def _build_counts_l1_check(
                 "parquet_rows": parquet_rows,
                 "declared_frames": shallow.total_frames,
             },
+            checked=len(data_files),
+            expected=len(data_files),
+            coverage="full",
         )
     return InspectCheckItem(
         layer="L1",
@@ -2793,6 +4317,9 @@ def _build_counts_l1_check(
         status="pass",
         title="元数据与数据行数一致性",
         detail=f"共 {ep_count} 集、{parquet_rows} 帧，info/episodes/parquet 三方一致",
+        checked=len(data_files),
+        expected=len(data_files),
+        coverage="full",
     )
 
 
@@ -2935,9 +4462,11 @@ def _build_parquet_video_symmetry_l1_check(
     episodes: Sequence[dict[str, Any]],
     all_data_files: Sequence[Path],
     *,
+    data_truncated: bool = False,
+    data_perm: str | None = None,
     checkpoint: Callable[[], None] = lambda: None,
 ) -> InspectCheckItem:
-    """L1：核验 Parquet 分片与各相机视频文件集合/集数对称性，快速抓出孤儿缺失（如 10,040 parquet vs 10,039 mp4）。"""
+    """L1：核验 Parquet 分片与各相机视频文件集合/集数对称性；截断或不可读时标 incomplete 阻断放行。"""
     title = "Parquet 与视频集数/文件对称性"
     video_cameras = [cam for cam in shallow.cameras if cam.dtype == "video"]
     if not video_cameras:
@@ -2947,6 +4476,21 @@ def _build_parquet_video_symmetry_l1_check(
             status="skipped",
             title=title,
             detail="数据集不含外部 video 特征，跳过 Parquet 与视频对称性核验",
+            checked=0,
+            expected=0,
+            coverage="full",
+        )
+    if data_perm is not None or data_truncated:
+        return InspectCheckItem(
+            layer="L1",
+            code="parquet_video_symmetry",
+            status="incomplete",
+            title=title,
+            detail=data_perm
+            or f"data/ 目录扫描触及条目上限（{_MAX_SCAN_ENTRIES}），无法核验对称性",
+            checked=len(all_data_files),
+            expected=None,
+            coverage="incomplete",
         )
     if not episodes or not all_data_files:
         return InspectCheckItem(
@@ -2955,6 +4499,9 @@ def _build_parquet_video_symmetry_l1_check(
             status="skipped",
             title=title,
             detail="缺少 episode 元数据或 data parquet，跳过 Parquet 与视频对称性核验",
+            checked=0,
+            expected=0,
+            coverage="full",
         )
     try:
         videos_dir = _safe_subpath(directory, "videos")
@@ -2965,6 +4512,9 @@ def _build_parquet_video_symmetry_l1_check(
             status="fail",
             title=title,
             detail=_sanitize_utf8(str(error)),
+            checked=0,
+            expected=None,
+            coverage="full",
         )
     all_video_files, video_perm, truncated = _find_files_by_suffixes(
         videos_dir,
@@ -2976,9 +4526,12 @@ def _build_parquet_video_symmetry_l1_check(
         return InspectCheckItem(
             layer="L1",
             code="parquet_video_symmetry",
-            status="fail",
+            status="incomplete",
             title=title,
             detail=video_perm,
+            checked=len(all_video_files),
+            expected=None,
+            coverage="incomplete",
         )
 
     actual_by_cam = _partition_videos_by_camera(videos_dir, all_video_files, video_cameras)
@@ -3005,6 +4558,9 @@ def _build_parquet_video_symmetry_l1_check(
         evidence_cameras[cam.key] = cam_stat
         issues.extend(cam_issues)
 
+    expected_videos = _count_expected_unique_videos(
+        directory, payload, shallow.normalized_version, video_cameras, episodes
+    )
     if issues:
         return InspectCheckItem(
             layer="L1",
@@ -3016,7 +4572,30 @@ def _build_parquet_video_symmetry_l1_check(
                 "parquet_files": len(all_data_files),
                 "cameras": evidence_cameras,
                 "issues": cast(JsonValue, issues[:10]),
+                "truncated": truncated,
             },
+            checked=len(all_video_files),
+            expected=expected_videos,
+            coverage="incomplete" if truncated else "full",
+        )
+    if truncated:
+        return InspectCheckItem(
+            layer="L1",
+            code="parquet_video_symmetry",
+            status="incomplete",
+            title=title,
+            detail=(
+                f"videos/ 目录扫描触及条目上限（{_MAX_VIDEO_SYMMETRY_SCAN_ENTRIES}），"
+                "无法确认是否存在孤儿视频文件（阻断放行）"
+            ),
+            evidence={
+                "parquet_files": len(all_data_files),
+                "cameras": evidence_cameras,
+                "truncated": True,
+            },
+            checked=len(all_video_files),
+            expected=expected_videos,
+            coverage="incomplete",
         )
     return InspectCheckItem(
         layer="L1",
@@ -3030,6 +4609,352 @@ def _build_parquet_video_symmetry_l1_check(
             "parquet_files": len(all_data_files),
             "cameras": evidence_cameras,
         },
+        checked=len(all_video_files),
+        expected=expected_videos if expected_videos is not None else len(all_video_files),
+        coverage="full",
+    )
+
+
+@dataclass(frozen=True)
+class _TimelineSyncContext:
+    """时间线与视频段核验阶段共享的只读上下文。"""
+
+    directory: Path
+    payload: dict[str, object]
+    shallow: LeRobotShallowInfo
+    video_cameras: tuple[CameraInfo, ...]
+    probe_cache: dict[Path, _VideoFileProbe]
+
+
+def _check_single_camera_video_alignment(
+    cam: CameraInfo,
+    ep: dict[str, Any],
+    ep_idx: int,
+    ep_frames: int,
+    *,
+    ctx: _TimelineSyncContext,
+    fps: float,
+    issues: list[str],
+    incomplete: list[str],
+) -> bool:
+    """核对单集单相机的视频半开区间（v3）或独立 MP4 时长（v2），返回是否发现硬错误。"""
+    is_v3 = (
+        ctx.shallow.normalized_version is not None
+        and ctx.shallow.normalized_version.startswith("3.")
+    )
+    tol_s = 0.5 / fps + _VIDEO_SEGMENT_TIMEBASE_MARGIN_S
+    expected_n_dur = ep_frames / fps
+    vpath = _resolve_episode_video_path(
+        ctx.directory, ctx.payload, ctx.shallow.normalized_version, cam.key, ep
+    )
+    if vpath is None:
+        _append_bounded(issues, f"episode={ep_idx} {cam.key} 无法解析视频路径")
+        return True
+    probe = ctx.probe_cache.get(vpath)
+    if probe is None:
+        _append_bounded(incomplete, f"episode={ep_idx} {cam.key} 缺少视频探头缓存")
+        return False
+    if probe.permission_error is not None:
+        _append_bounded(incomplete, probe.permission_error)
+        return False
+    if probe.error is not None:
+        _append_bounded(issues, f"episode={ep_idx} {cam.key} 物理视频不可用：{probe.error}")
+        return True
+    if probe.duration_s is None:
+        _append_bounded(
+            incomplete,
+            f"episode={ep_idx} {cam.key} 物理视频 {vpath.name} 缺少时长证据，无法验证区间对齐",
+        )
+        return False
+
+    if is_v3:
+        from_ts = _parse_optional_float(ep.get(f"videos/{cam.key}/from_timestamp"))
+        to_ts = _parse_optional_float(ep.get(f"videos/{cam.key}/to_timestamp"))
+        if from_ts is None or to_ts is None:
+            _append_bounded(
+                issues,
+                f"episode={ep_idx} {cam.key} 缺少合法 videos/{cam.key}/from_timestamp 或 to_timestamp",
+            )
+            return True
+        if from_ts < -1e-6 or to_ts <= from_ts:
+            _append_bounded(
+                issues,
+                f"episode={ep_idx} {cam.key} 视频半开区间 [{from_ts:.4f}, {to_ts:.4f}) 无效",
+            )
+            return True
+        seg_dur = to_ts - from_ts
+        failed = False
+        if abs(seg_dur - expected_n_dur) > tol_s:
+            _append_bounded(
+                issues,
+                f"episode={ep_idx} {cam.key} 视频段长 {seg_dur:.4f}s 与 N/f={expected_n_dur:.4f}s 偏差超限",
+            )
+            failed = True
+        # v3 共享 MP4 仅核对半开区间落在物理 MP4 实际时长内，绝不拿共享总时长直接对比单条 episode。
+        if to_ts > probe.duration_s + tol_s:
+            _append_bounded(
+                issues,
+                f"episode={ep_idx} {cam.key} 视频区间 [{from_ts:.4f}, {to_ts:.4f}) "
+                f"超出物理 MP4 实际时长 {probe.duration_s:.4f}s",
+            )
+            failed = True
+        return failed
+
+    failed = False
+    if abs(probe.duration_s - expected_n_dur) > tol_s:
+        _append_bounded(
+            issues,
+            f"episode={ep_idx} {cam.key} 视频时长 {probe.duration_s:.4f}s "
+            f"与 N/f={expected_n_dur:.4f}s 不匹配",
+        )
+        failed = True
+    if probe.nb_frames is not None and probe.nb_frames > 0:
+        expected_m_dur = probe.nb_frames / fps
+        if abs(probe.duration_s - expected_m_dur) > tol_s:
+            _append_bounded(
+                issues,
+                f"episode={ep_idx} {cam.key} 视频时长 {probe.duration_s:.4f}s "
+                f"与 M/f={expected_m_dur:.4f}s (M={probe.nb_frames}) 不匹配",
+            )
+            failed = True
+    return failed
+
+
+def _check_episode_dataset_span(
+    ep_idx: int, ep: dict[str, Any], actual_n: int, issues: list[str]
+) -> bool:
+    """校验 v3 episode 元数据的 dataset_from_index/dataset_to_index 跨度与实际帧数一致。"""
+    if "dataset_from_index" not in ep or "dataset_to_index" not in ep:
+        return False
+    try:
+        ds_from = _coerce_strict_int(ep["dataset_from_index"])
+        ds_to = _coerce_strict_int(ep["dataset_to_index"])
+        if ds_from < 0 or ds_to - ds_from != actual_n:
+            _append_bounded(
+                issues,
+                f"episode={ep_idx} dataset_from/to_index [{ds_from}, {ds_to}) "
+                f"与实际帧数 {actual_n} 不一致",
+            )
+            return True
+    except (TypeError, ValueError, OverflowError):
+        _append_bounded(issues, f"episode={ep_idx} dataset_from_index/dataset_to_index 非法")
+        return True
+    return False
+
+
+def _check_single_episode_timeline(
+    ep_idx: int,
+    ep: dict[str, Any],
+    data_stats: _DataScanStats,
+    ctx: _TimelineSyncContext,
+    *,
+    issues: list[str],
+    incomplete_reasons: list[str],
+    data_incomplete: bool = False,
+) -> bool:
+    """核验单个 episode 的行数、dataset_from/to、帧号/时间戳网格与各路相机视频段，返回是否失败。"""
+    ep_state = data_stats.ep_timelines.get(ep_idx)
+    try:
+        expected_len = _coerce_strict_int(ep["length"]) if "length" in ep else None
+    except (TypeError, ValueError, OverflowError):
+        expected_len = None
+
+    if ep_state is None or ep_state.count == 0:
+        if data_incomplete:
+            _append_bounded(
+                incomplete_reasons,
+                f"data/ 扫描不完整，未能覆盖 episode={ep_idx} 的数据分片",
+            )
+            return False
+        _append_bounded(issues, f"episode={ep_idx} 在 data parquet 中未见任何帧")
+        return True
+
+    actual_n = ep_state.count
+    ep_bad = _check_episode_dataset_span(ep_idx, ep, actual_n, issues)
+    if expected_len is not None and actual_n != expected_len:
+        ep_bad = True
+        _append_bounded(
+            issues, f"episode={ep_idx} 实际行数 {actual_n} != 元数据 length {expected_len}"
+        )
+
+    for count, first_msg in (
+        (ep_state.frame_index_errors, ep_state.first_frame_index_error),
+        (ep_state.ts_non_finite, ep_state.first_ts_non_finite),
+        (ep_state.ts_non_increasing, ep_state.first_ts_non_increasing),
+    ):
+        if count > 0:
+            ep_bad = True
+            if first_msg is not None:
+                _append_bounded(issues, first_msg)
+
+    fps = ctx.shallow.fps
+    if actual_n >= 2 and fps is not None and fps > 0.0:
+        median_dt = ep_state.finalize_median_dt()
+        if median_dt is not None:
+            rel_err = abs(fps * median_dt - 1.0)
+            if rel_err > _TIMELINE_MEDIAN_DT_REL_TOL:
+                ep_bad = True
+                effective_hz = 1.0 / median_dt if median_dt > 0.0 else 0.0
+                _append_bounded(
+                    issues,
+                    f"episode={ep_idx} 实测步长中位频率 {effective_hz:.2f}Hz 与声明 "
+                    f"{fps:g}Hz 偏差 {rel_err:.1%}（上限 {_TIMELINE_MEDIAN_DT_REL_TOL:.0%}）",
+                )
+        if ep_state.grid_drift_errors > 0:
+            ep_bad = True
+            if ep_state.first_grid_drift_error is not None:
+                _append_bounded(issues, ep_state.first_grid_drift_error)
+
+    if ctx.video_cameras and fps is not None and fps > 0.0:
+        for cam in ctx.video_cameras:
+            if _check_single_camera_video_alignment(
+                cam,
+                ep,
+                ep_idx,
+                actual_n,
+                ctx=ctx,
+                fps=fps,
+                issues=issues,
+                incomplete=incomplete_reasons,
+            ):
+                ep_bad = True
+    return ep_bad
+
+
+def _build_timeline_and_video_sync_l1_check(
+    ctx: _TimelineSyncContext,
+    episodes: Sequence[dict[str, Any]],
+    selected_indices: set[int],
+    *,
+    data_stats: _DataScanStats | None,
+    data_incomplete: bool = False,
+) -> InspectCheckItem:
+    """L1：全量/抽样核验每集 Parquet 帧号连续性、时间戳网格与 v2/v3 视频段对齐（契约 C5）。"""
+    title = "时间线与视频段对齐校验"
+    if data_stats is None or not episodes:
+        return InspectCheckItem(
+            layer="L1",
+            code="episode_timeline",
+            status="incomplete" if data_incomplete else "skipped",
+            title=title,
+            detail="缺少数据流扫描结果或 episode 元数据，无法完成时间线核验",
+            checked=0,
+            expected=len(episodes),
+            coverage="incomplete" if data_incomplete else "full",
+        )
+    if data_stats.permission_error is not None:
+        return InspectCheckItem(
+            layer="L1",
+            code="episode_timeline",
+            status="incomplete",
+            title=title,
+            detail=data_stats.permission_error,
+            checked=0,
+            expected=len(episodes),
+            coverage="incomplete",
+        )
+    if data_stats.read_error is not None:
+        return InspectCheckItem(
+            layer="L1",
+            code="episode_timeline",
+            status="fail",
+            title=title,
+            detail=data_stats.read_error,
+            checked=0,
+            expected=len(episodes),
+            coverage="incomplete",
+        )
+
+    selected_eps: list[tuple[int, dict[str, Any]]] = [
+        (ep_idx, ep)
+        for ep in episodes
+        if (ep_idx := _try_ep_index(ep)) is not None and ep_idx in selected_indices
+    ]
+    issues: list[str] = []
+    incomplete_reasons: list[str] = []
+    failed_episodes: set[int] = set()
+
+    if data_stats.missing_frame_index_files:
+        _append_bounded(
+            issues,
+            f"data parquet 缺少 frame_index 列（首个：{data_stats.missing_frame_index_files[0]}）",
+        )
+    if data_stats.missing_timestamp_files:
+        _append_bounded(
+            issues,
+            f"data parquet 缺少 timestamp 列（首个：{data_stats.missing_timestamp_files[0]}）",
+        )
+
+    for ep_idx, ep in selected_eps:
+        if _check_single_episode_timeline(
+            ep_idx,
+            ep,
+            data_stats,
+            ctx,
+            issues=issues,
+            incomplete_reasons=incomplete_reasons,
+            data_incomplete=data_incomplete,
+        ):
+            failed_episodes.add(ep_idx)
+
+    checked_ep_count = len(selected_eps)
+    expected_ep_count = len(episodes)
+    if data_incomplete or incomplete_reasons:
+        coverage: CoverageStatus = "incomplete"
+    elif checked_ep_count < expected_ep_count:
+        coverage = "sampled"
+    else:
+        coverage = "full"
+
+    evidence: dict[str, JsonValue] = {
+        "checked_episodes": checked_ep_count,
+        "expected_episodes": expected_ep_count,
+    }
+    if issues:
+        evidence["failed_episodes"] = cast(
+            JsonValue, sorted(failed_episodes)[:_MAX_ANOMALY_SAMPLES]
+        )
+        evidence["sample_issues"] = cast(JsonValue, issues[:_MAX_ANOMALY_SAMPLES])
+        if incomplete_reasons:
+            evidence["incomplete_reasons"] = cast(JsonValue, incomplete_reasons[:10])
+        return InspectCheckItem(
+            layer="L1",
+            code="episode_timeline",
+            status="fail",
+            title=title,
+            detail=f"检出 {len(failed_episodes)} 个 episode 时间线或视频段异常；首个：{issues[0]}",
+            evidence=evidence,
+            checked=checked_ep_count,
+            expected=expected_ep_count,
+            coverage=coverage,
+        )
+    if incomplete_reasons or data_incomplete:
+        evidence["incomplete_reasons"] = cast(JsonValue, incomplete_reasons[:10])
+        first_inc = incomplete_reasons[0] if incomplete_reasons else "数据目录或元数据扫描不完整"
+        return InspectCheckItem(
+            layer="L1",
+            code="episode_timeline",
+            status="incomplete",
+            title=title,
+            detail=f"时间线/视频段校验证据不足（阻断放行）：{first_inc}",
+            evidence=evidence,
+            checked=checked_ep_count,
+            expected=expected_ep_count,
+            coverage="incomplete",
+        )
+    return InspectCheckItem(
+        layer="L1",
+        code="episode_timeline",
+        status="pass",
+        title=title,
+        detail=(
+            f"已校验 {checked_ep_count}/{expected_ep_count} 个 episode，帧号连续、"
+            "时间戳网格与视频段时长全部对齐"
+        ),
+        evidence=evidence,
+        checked=checked_ep_count,
+        expected=expected_ep_count,
+        coverage=coverage,
     )
 
 
@@ -3046,6 +4971,9 @@ def _build_scalar_list_l1_check(
     spec: SubsetInspectSpec,
     scalar_columns: Sequence[str],
     data_stats: _DataScanStats | None,
+    *,
+    expected_files: int = 0,
+    data_incomplete: bool = False,
 ) -> InspectCheckItem:
     """构建 L1 标量列非列表类型检查项（复用 _scan_parquet_content 已打开的 Arrow schema）。"""
     title = "标量列非列表类型规范"
@@ -3056,15 +4984,27 @@ def _build_scalar_list_l1_check(
             status="skipped",
             title=title,
             detail="未启用标量列非列表类型检查（require_scalar_columns_unwrapped=False）",
+            checked=0,
+            expected=0,
+            coverage="full",
         )
     if data_stats is None or data_stats.scalar_files_checked == 0:
         return InspectCheckItem(
             layer="L1",
             code="l1_scalar_column_list_type",
-            status="skipped",
+            status="incomplete" if data_incomplete else "skipped",
             title=title,
             detail="缺少已打开的 data parquet 分片，跳过标量列 Arrow 类型检查",
+            checked=0,
+            expected=expected_files,
+            coverage="incomplete" if data_incomplete else "full",
         )
+    checked = data_stats.scalar_files_checked
+    cov: CoverageStatus = (
+        "incomplete"
+        if data_incomplete
+        else ("sampled" if expected_files > 0 and checked < expected_files else "full")
+    )
     if data_stats.scalar_list_violations:
         violations_payload: list[JsonValue] = [
             {
@@ -3089,10 +5029,25 @@ def _build_scalar_list_l1_check(
             evidence={
                 "violations": violations_payload,
                 "violation_count": data_stats.scalar_list_violation_total,
-                "checked_files": data_stats.scalar_files_checked,
+                "checked_files": checked,
                 "recommended_tool_id": "lerobot_lingbot_adapters",
                 "recommended_mode": "fix_scalar",
             },
+            checked=checked,
+            expected=expected_files if expected_files > 0 else checked,
+            coverage=cov,
+        )
+    if data_incomplete:
+        return InspectCheckItem(
+            layer="L1",
+            code="l1_scalar_column_list_type",
+            status="incomplete",
+            title=title,
+            detail="data 目录扫描不完整，未能覆盖全部数据分片的标量列类型检查",
+            evidence={"checked_files": checked},
+            checked=checked,
+            expected=None,
+            coverage="incomplete",
         )
     return InspectCheckItem(
         layer="L1",
@@ -3100,15 +5055,18 @@ def _build_scalar_list_l1_check(
         status="pass",
         title=title,
         detail=(
-            f"已校验 {data_stats.scalar_files_checked} 个数据分片，{len(scalar_columns)} 个 "
+            f"已校验 {checked} 个数据分片，{len(scalar_columns)} 个 "
             "shape=[1] 标量列均未以列表类型存储"
             if scalar_columns
-            else f"已校验 {data_stats.scalar_files_checked} 个数据分片，无待检 shape=[1] 标量列"
+            else f"已校验 {checked} 个数据分片，无待检 shape=[1] 标量列"
         ),
         evidence={
-            "checked_files": data_stats.scalar_files_checked,
+            "checked_files": checked,
             "checked_columns": cast(JsonValue, list(scalar_columns)),
         },
+        checked=checked,
+        expected=expected_files if expected_files > 0 else checked,
+        coverage=cov,
     )
 
 
@@ -3127,6 +5085,9 @@ def _build_v3_tasks_index_l1_check(
             status="skipped",
             title=title,
             detail="未启用 v3.x tasks.parquet 字符串索引检查（require_v3_tasks_string_index=False）",
+            checked=0,
+            expected=0,
+            coverage="full",
         )
     if shallow.normalized_version is None or not shallow.normalized_version.startswith("3."):
         return InspectCheckItem(
@@ -3135,6 +5096,9 @@ def _build_v3_tasks_index_l1_check(
             status="skipped",
             title=title,
             detail=f"当前版本为 {shallow.codebase_version or '未知'}（非 v3.x），不适用 tasks.parquet 索引检查",
+            checked=0,
+            expected=0,
+            coverage="full",
         )
     if v3_index_info is None:
         return InspectCheckItem(
@@ -3153,6 +5117,9 @@ def _build_v3_tasks_index_l1_check(
                 "recommended_tool_id": "lerobot_lingbot_adapters",
                 "recommended_mode": "rw_rl",
             },
+            checked=0,
+            expected=1,
+            coverage="full",
         )
     if v3_index_info.is_string_index:
         return InspectCheckItem(
@@ -3166,6 +5133,9 @@ def _build_v3_tasks_index_l1_check(
                 "column_names": cast(JsonValue, v3_index_info.column_names),
                 "has_pandas_metadata": v3_index_info.has_pandas_metadata,
             },
+            checked=1,
+            expected=1,
+            coverage="full",
         )
     return InspectCheckItem(
         layer="L1",
@@ -3182,6 +5152,9 @@ def _build_v3_tasks_index_l1_check(
             "recommended_tool_id": "lerobot_lingbot_adapters",
             "recommended_mode": "rw_rl",
         },
+        checked=1,
+        expected=1,
+        coverage="full",
     )
 
 
@@ -3221,8 +5194,9 @@ def inspect_lerobot_subset(
 ) -> SubsetInspectResult:
     """对单个 LeRobot 数据集子集执行三层只读准入检测（L1 硬门槛 / L2 软探测 / L3 证据包）。
 
-    快速模式（deep=False）默认抽样首/中/末 sample_episodes 个 episode 进行数值与视频检查，
-    并对大分片集（>64 个 parquet）均匀抽检 32 个分片 footer；深度模式（deep=True）全量扫描。
+    快速模式（deep=False）默认抽样首/中/末 sample_episodes 个 episode 进行数值、时间线与视频检查
+    （显式标 coverage="sampled"），并对大分片集（>64 个 parquet）均匀抽检 32 个分片 footer；
+    深度模式（deep=True）全量扫描。凡发生扫描截断、EACCES 或探头证据不足，均标 incomplete 并阻断放行。
     全程只读且不跟随软链接。
     """
     checkpoint()
@@ -3232,7 +5206,13 @@ def inspect_lerobot_subset(
     l1_checks = _build_static_l1_checks(shallow, spec)
     l2_checks: list[InspectCheckItem] = [
         _check_incomplete_artifacts(directory, deep=deep, checkpoint=checkpoint),
-        _check_stats_validity(directory, spec.max_meta_bytes),
+        _check_stats_validity(
+            directory,
+            spec.max_meta_bytes,
+            deep=deep,
+            outlier_zscore_warn=spec.outlier_zscore_warn,
+            checkpoint=checkpoint,
+        ),
     ]
 
     # 若 meta/info.json 不可读或严重缺失，无法继续流式解析，安全收口返回 L1 不通过结果。
@@ -3245,6 +5225,9 @@ def inspect_lerobot_subset(
                     status="skipped",
                     title="元数据与数据行数一致性",
                     detail="核心元数据不完整或不可读，跳过计数核对",
+                    checked=0,
+                    expected=0,
+                    coverage="full",
                 ),
                 InspectCheckItem(
                     layer="L1",
@@ -3252,6 +5235,9 @@ def inspect_lerobot_subset(
                     status="skipped",
                     title="任务表非空与 task_index 有效性",
                     detail="核心元数据不完整或不可读，跳过任务表核对",
+                    checked=0,
+                    expected=0,
+                    coverage="full",
                 ),
                 InspectCheckItem(
                     layer="L1",
@@ -3259,6 +5245,9 @@ def inspect_lerobot_subset(
                     status="skipped",
                     title="v3.x tasks.parquet 字符串索引规范",
                     detail="核心元数据不完整或不可读，跳过 tasks.parquet 索引核对",
+                    checked=0,
+                    expected=0,
+                    coverage="full",
                 ),
                 InspectCheckItem(
                     layer="L1",
@@ -3266,6 +5255,9 @@ def inspect_lerobot_subset(
                     status="skipped",
                     title="状态与动作数值有限性（无 NaN/Inf）",
                     detail="核心元数据不完整或不可读，跳过数值检查",
+                    checked=0,
+                    expected=0,
+                    coverage="full",
                 ),
                 InspectCheckItem(
                     layer="L1",
@@ -3273,6 +5265,9 @@ def inspect_lerobot_subset(
                     status="skipped",
                     title="标量列非列表类型规范",
                     detail="核心元数据不完整或不可读，跳过标量列类型检查",
+                    checked=0,
+                    expected=0,
+                    coverage="full",
                 ),
                 InspectCheckItem(
                     layer="L1",
@@ -3280,6 +5275,9 @@ def inspect_lerobot_subset(
                     status="skipped",
                     title="Parquet 与视频集数/文件对称性",
                     detail="核心元数据不完整或不可读，跳过对称性核验",
+                    checked=0,
+                    expected=0,
+                    coverage="full",
                 ),
                 InspectCheckItem(
                     layer="L1",
@@ -3287,6 +5285,19 @@ def inspect_lerobot_subset(
                     status="skipped",
                     title="视频流可解性与零 B 帧检查",
                     detail="核心元数据不完整或不可读，跳过视频探测",
+                    checked=0,
+                    expected=0,
+                    coverage="full",
+                ),
+                InspectCheckItem(
+                    layer="L1",
+                    code="episode_timeline",
+                    status="skipped",
+                    title="时间线与视频段对齐校验",
+                    detail="核心元数据不完整或不可读，跳过时间线与视频段核验",
+                    checked=0,
+                    expected=0,
+                    coverage="full",
                 ),
             )
         )
@@ -3312,19 +5323,26 @@ def inspect_lerobot_subset(
         else ()
     )
 
-    episodes, ep_err = _load_episodes_metadata(
+    episodes, ep_err, ep_incomplete = _load_episodes_metadata(
         directory, shallow.normalized_version, spec.max_meta_bytes, checkpoint=checkpoint
     )
     data_dir = _safe_subpath(directory, "data")
-    all_data_files, data_perm = _find_files_by_suffix(data_dir, ".parquet", checkpoint=checkpoint)
+    all_data_files, data_perm, data_truncated = _find_files_by_suffix(
+        data_dir, ".parquet", checkpoint=checkpoint
+    )
+    data_incomplete = ep_incomplete or data_truncated or data_perm is not None
     l1_checks.append(
         _build_counts_l1_check(
             shallow,
-            episodes,
-            ep_err,
-            all_data_files,
-            data_perm,
-            fast_sample_ctx=(directory, payload),
+            _CountsScanInput(
+                episodes=episodes,
+                episodes_error=ep_err,
+                episodes_incomplete=ep_incomplete,
+                data_files=all_data_files,
+                data_perm=data_perm,
+                data_truncated=data_truncated,
+                fast_sample_ctx=(directory, payload),
+            ),
             deep=deep,
             checkpoint=checkpoint,
         )
@@ -3339,10 +5357,24 @@ def inspect_lerobot_subset(
     scalar_feature_cols = _extract_scalar_feature_columns(features)
 
     ep_indices = [ep_idx for ep in episodes if (ep_idx := _try_ep_index(ep)) is not None]
+    expected_lengths: dict[int, int] = {}
+    for ep in episodes:
+        ep_idx = _try_ep_index(ep)
+        if ep_idx is None or "length" not in ep:
+            continue
+        try:
+            expected_lengths[ep_idx] = _coerce_strict_int(ep["length"])
+        except (TypeError, ValueError, OverflowError):
+            continue
     selected_indices = _select_episode_indices(
         ep_indices, sample_count=spec.sample_episodes, deep=deep
     )
     selected_set = set(selected_indices)
+    ep_coverage: CoverageStatus = (
+        "incomplete"
+        if data_incomplete
+        else ("sampled" if len(selected_set) < len(episodes) else "full")
+    )
 
     data_stats: _DataScanStats | None = None
     if (
@@ -3363,14 +5395,23 @@ def inspect_lerobot_subset(
         )
         data_stats = _scan_parquet_content(
             target_files,
-            selected_episodes=selected_set,
-            deep=deep,
-            dims=(shallow.state_shape[0], shallow.action_shape[0]),
-            valid_task_indices=set(tasks_map),
-            outlier_limit=spec.outlier_abs_warn,
-            scalar_columns=scalar_feature_cols,
+            options=_ParquetScanOptions(
+                directory=directory,
+                selected_episodes=selected_set,
+                deep=deep,
+                dims=(shallow.state_shape[0], shallow.action_shape[0]),
+                valid_task_indices=set(tasks_map),
+                outlier_limit=spec.outlier_abs_warn,
+                fps=shallow.fps,
+                expected_lengths=expected_lengths,
+                features=features,
+                scalar_columns=scalar_feature_cols,
+            ),
             checkpoint=checkpoint,
         )
+        if data_stats.permission_error is not None:
+            data_incomplete = True
+            ep_coverage = "incomplete"
 
     # L1：tasks 非空与 task_index 有效
     if tasks_err is not None:
@@ -3381,6 +5422,9 @@ def inspect_lerobot_subset(
                 status="fail",
                 title="任务表非空与 task_index 有效性",
                 detail=tasks_err,
+                checked=0,
+                expected=len(episodes),
+                coverage="incomplete" if data_incomplete else "full",
             )
         )
     elif not tasks_map or empty_task_keys:
@@ -3400,6 +5444,9 @@ def inspect_lerobot_subset(
                     if empty_task_keys
                     else {}
                 ),
+                checked=len(tasks_map),
+                expected=len(tasks_map),
+                coverage="full",
             )
         )
     elif data_stats is not None and data_stats.invalid_task_indices:
@@ -3412,6 +5459,9 @@ def inspect_lerobot_subset(
                 title="任务表非空与 task_index 有效性",
                 detail=f"数据中存在未在任务表登记的 task_index：{invalid_sorted[:10]}",
                 evidence={"invalid_task_indices": cast(JsonValue, invalid_sorted[:10])},
+                checked=len(selected_set),
+                expected=len(episodes),
+                coverage=ep_coverage,
             )
         )
     else:
@@ -3419,9 +5469,16 @@ def inspect_lerobot_subset(
             InspectCheckItem(
                 layer="L1",
                 code="tasks_valid",
-                status="pass",
+                status="incomplete" if data_incomplete else "pass",
                 title="任务表非空与 task_index 有效性",
-                detail=f"共 {len(tasks_map)} 条有效任务指令，抽检 task_index 全部有效",
+                detail=(
+                    "数据扫描不完整，未能验证全部 episode 的 task_index"
+                    if data_incomplete
+                    else f"共 {len(tasks_map)} 条有效任务指令，已校验 {len(selected_set)}/{len(episodes)} 集 task_index 全部有效"
+                ),
+                checked=len(selected_set),
+                expected=len(episodes),
+                coverage=ep_coverage,
             )
         )
 
@@ -3434,9 +5491,25 @@ def inspect_lerobot_subset(
             InspectCheckItem(
                 layer="L1",
                 code="numeric_finite",
-                status="skipped",
+                status="incomplete" if data_incomplete else "skipped",
                 title="状态与动作数值有限性（无 NaN/Inf）",
                 detail="缺少合法一维 observation.state/action 声明或 data parquet，跳过数值检查",
+                checked=0,
+                expected=len(episodes),
+                coverage="incomplete" if data_incomplete else "full",
+            )
+        )
+    elif data_stats.permission_error is not None:
+        l1_checks.append(
+            InspectCheckItem(
+                layer="L1",
+                code="numeric_finite",
+                status="incomplete",
+                title="状态与动作数值有限性（无 NaN/Inf）",
+                detail=data_stats.permission_error,
+                checked=0,
+                expected=len(episodes),
+                coverage="incomplete",
             )
         )
     elif data_stats.read_error is not None:
@@ -3447,6 +5520,9 @@ def inspect_lerobot_subset(
                 status="fail",
                 title="状态与动作数值有限性（无 NaN/Inf）",
                 detail=data_stats.read_error,
+                checked=0,
+                expected=len(episodes),
+                coverage="incomplete",
             )
         )
     elif data_stats.non_finite_count > 0 or data_stats.shape_mismatch_count > 0:
@@ -3471,6 +5547,9 @@ def inspect_lerobot_subset(
                     "non_finite_count": data_stats.non_finite_count,
                     "shape_mismatch_count": data_stats.shape_mismatch_count,
                 },
+                checked=len(selected_set),
+                expected=len(episodes),
+                coverage=ep_coverage,
             )
         )
     else:
@@ -3478,17 +5557,33 @@ def inspect_lerobot_subset(
             InspectCheckItem(
                 layer="L1",
                 code="numeric_finite",
-                status="pass",
+                status="incomplete" if data_incomplete else "pass",
                 title="状态与动作数值有限性（无 NaN/Inf）",
-                detail=f"流式抽检 {data_stats.sampled_frames} 帧，全部维度匹配且无 NaN/Inf",
+                detail=(
+                    "数据目录或元数据扫描不完整，无法确认全量数值无 NaN/Inf"
+                    if data_incomplete
+                    else f"流式校验 {len(selected_set)}/{len(episodes)} 集（共 {data_stats.sampled_frames} 帧），全部维度匹配且无 NaN/Inf"
+                ),
                 evidence={"sampled_frames": data_stats.sampled_frames},
+                checked=len(selected_set),
+                expected=len(episodes),
+                coverage=ep_coverage,
             )
         )
 
     # L1：标量列非列表类型规范
-    l1_checks.append(_build_scalar_list_l1_check(directory, spec, scalar_feature_cols, data_stats))
+    l1_checks.append(
+        _build_scalar_list_l1_check(
+            directory,
+            spec,
+            scalar_feature_cols,
+            data_stats,
+            expected_files=len(all_data_files),
+            data_incomplete=data_incomplete,
+        )
+    )
 
-    # L1：Parquet 与视频集数/文件对称性（快速模式亦全量检出孤儿/缺失，如 10,040 parquet vs 10,039 mp4）
+    # L1：Parquet 与视频集数/文件对称性（快速模式亦全量检出孤儿/缺失，截断必报 incomplete）
     l1_checks.append(
         _build_parquet_video_symmetry_l1_check(
             directory,
@@ -3496,27 +5591,71 @@ def inspect_lerobot_subset(
             shallow,
             episodes,
             all_data_files,
+            data_truncated=data_truncated,
+            data_perm=data_perm,
             checkpoint=checkpoint,
         )
     )
 
-    # L1：视频探测 + L3 视频详情
+    # L1：去重视频探测（优先 PyAV，缺字段/异常单文件回退有界 ffprobe）+ L3 视频详情
+    probe_cache: dict[Path, _VideoFileProbe] = {}
+    probe_ctx = _VideoProbeContext(
+        directory=directory,
+        payload=payload,
+        normalized_version=shallow.normalized_version,
+        spec=spec,
+        ffprobe_bin=ffprobe_bin,
+        probe_cache=probe_cache,
+        checkpoint=checkpoint,
+    )
     video_check, video_evidence = _probe_videos(
-        directory,
-        payload,
         shallow,
         episodes,
         selected_set,
-        spec=spec,
-        ffprobe_bin=ffprobe_bin,
-        checkpoint=checkpoint,
+        probe_ctx,
+        episodes_incomplete=ep_incomplete,
     )
     l1_checks.append(video_check)
 
+    # L1：每集 Parquet 时间线连续性/网格校验与 v2/v3 视频段对齐（复用 probe_cache，零重复探头）
+    timeline_ctx = _TimelineSyncContext(
+        directory=directory,
+        payload=payload,
+        shallow=shallow,
+        video_cameras=tuple(cam for cam in shallow.cameras if cam.dtype == "video"),
+        probe_cache=probe_cache,
+    )
+    l1_checks.append(
+        _build_timeline_and_video_sync_l1_check(
+            timeline_ctx,
+            episodes,
+            selected_set,
+            data_stats=data_stats,
+            data_incomplete=data_incomplete,
+        )
+    )
+
     # L2：数值统计软探测 + 拓扑软探测
-    if data_stats is not None and data_stats.read_error is None:
-        l2_checks.extend(_build_numeric_l2_checks(data_stats, spec))
-    l2_checks.extend(_build_topology_l2_checks(shallow, episodes, spec))
+    if (
+        data_stats is not None
+        and data_stats.read_error is None
+        and data_stats.permission_error is None
+    ):
+        l2_checks.extend(
+            _build_numeric_l2_checks(
+                data_stats,
+                spec,
+                directory=directory,
+                state_names=state_names,
+                action_names=action_names,
+                checked_episodes=len(selected_set),
+                expected_episodes=len(episodes),
+                coverage=ep_coverage,
+            )
+        )
+    l2_checks.extend(
+        _build_topology_l2_checks(shallow, episodes, spec, episodes_incomplete=ep_incomplete)
+    )
 
     state_ranges = (
         tuple(
@@ -3563,20 +5702,42 @@ def _finalize_result(
     l2_checks: Sequence[InspectCheckItem],
     evidence: SubsetEvidencePackage,
 ) -> SubsetInspectResult:
-    """按 L1 失败数与 L2 告警数汇总最终结论。"""
+    """按 L1 失败数、不完整覆盖项与 L2 告警数汇总最终结论与覆盖度；任何 incomplete 阻断放行。"""
+    all_checks = (*l1_checks, *l2_checks)
     l1_fails = sum(1 for item in l1_checks if item.status == "fail")
     l2_warns = sum(1 for item in l2_checks if item.status == "warn")
-    verdict: Literal["pass", "warn", "fail"] = (
-        "fail" if l1_fails > 0 else ("warn" if l2_warns > 0 else "pass")
+    incomplete_items = sum(
+        1 for item in all_checks if item.status == "incomplete" or item.coverage == "incomplete"
     )
+    has_sampled = any(item.coverage == "sampled" for item in all_checks)
+
+    if incomplete_items > 0:
+        coverage: CoverageStatus = "incomplete"
+    elif has_sampled:
+        # 深度全检模式不得将抽样结果误标为全检放行。
+        coverage = "incomplete" if deep else "sampled"
+    else:
+        coverage = "full"
+
+    if l1_fails > 0:
+        verdict: SubsetVerdict = "fail"
+    elif coverage == "incomplete":
+        verdict = "incomplete"
+    elif l2_warns > 0:
+        verdict = "warn"
+    else:
+        verdict = "pass"
+
     return SubsetInspectResult(
         directory=_sanitize_utf8(str(directory)),
         deep=deep,
         verdict=verdict,
+        coverage=coverage,
         shallow=shallow,
         l1_checks=tuple(l1_checks),
         l2_checks=tuple(l2_checks),
         evidence=evidence,
         l1_fail_count=l1_fails,
         l2_warn_count=l2_warns,
+        incomplete_count=incomplete_items,
     )

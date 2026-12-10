@@ -6,6 +6,7 @@
 
 import argparse
 import inspect
+import json
 import logging
 import socket
 import sqlite3
@@ -36,10 +37,13 @@ from rdp.infra.diagnostics import (
 from rdp.infra.state import StatePaths, initialize_state, state_paths
 from rdp.infra.timeutil import ensure_utc
 from rdp.infra.version import read_platform_version
+from rdp.jobs._lerobot_inspect import SubsetInspectSpec, inspect_lerobot_subset
 from rdp.jobs._storage import heartbeat_is_online
+from rdp.jobs.model_registry.arch_check import to_subset_inspect_spec
 from rdp.jobs.navwrite.snapshot import restore_nav_snapshot
 from rdp.jobs.types import WorkerHeartbeat
 from rdp.jobs.worker import worker_lock
+from rdp.models.templates import get_template, lingbot_vla_v2_spec, list_templates
 from rdp.ops.accounts import create_first_admin, reset_account_password
 from rdp.ops.lichtblick import install_lichtblick
 from rdp.ops.lifecycle import start_worker
@@ -82,6 +86,7 @@ class Command:
         "restore-nav",
         "install-lichtblick",
         "install-viz-relay-wheel",
+        "inspect-lerobot",
     ]
     no_stderr: bool = False
     login_name: str | None = None
@@ -93,6 +98,10 @@ class Command:
     drain_timeout: float | None = None
     api_only: bool = False
     snapshot: str | None = None
+    inspect_dir: str | None = None
+    inspect_deep: bool = True
+    inspect_arch: str = "lingbot_vla_v2"
+    ffprobe_bin: str | None = None
 
 
 @dataclass(frozen=True)
@@ -149,6 +158,7 @@ def parse_command(argv: Sequence[str], *, console: Console) -> Command:
             parser.error("--timeout 必须配合 --wait 使用")
         if drain_timeout <= 0:
             parser.error("--timeout 必须大于 0")
+    raw_inspect_deep = getattr(arguments, "inspect_deep", None)
     return Command(
         arguments.command,
         getattr(arguments, "no_stderr", False),
@@ -161,6 +171,10 @@ def parse_command(argv: Sequence[str], *, console: Console) -> Command:
         drain_timeout,
         getattr(arguments, "api_only", False),
         getattr(arguments, "snapshot", None),
+        getattr(arguments, "inspect_dir", None),
+        True if raw_inspect_deep is None else bool(raw_inspect_deep),
+        getattr(arguments, "inspect_arch", "lingbot_vla_v2"),
+        getattr(arguments, "ffprobe_bin", None),
     )
 
 
@@ -212,6 +226,8 @@ def run_cli(
                 read_platform_version(inputs.layout, package_version=inputs.package_version) + "\n"
             )
             return 0
+        if command.name == "inspect-lerobot":
+            return _inspect_lerobot(command, inputs, console=console)
         if command.name in ("web", "worker"):
             runtime = prepare_service(command.name, no_stderr=command.no_stderr, inputs=inputs)
             if command.name == "web":
@@ -341,6 +357,41 @@ class _Parser(argparse.ArgumentParser):
             target.write(message)
 
 
+def _add_inspect_lerobot_arguments(child: _Parser) -> None:
+    """声明 inspect-lerobot 本地路径直检参数（默认深度全检 + lingbot_vla_v2 模板）。"""
+    child.epilog = (
+        "输出结构化 JSON；退出码 0：pass 或 warn；2：fail、incomplete、参数或路径错误。"
+        "直接只读本地目录，无需登记数据集或连接数据库。"
+    )
+    child.add_argument("inspect_dir", metavar="dir", help="本地 LeRobot 数据集目录路径")
+    mode_group = child.add_mutually_exclusive_group(required=False)
+    mode_group.add_argument(
+        "--deep",
+        dest="inspect_deep",
+        action="store_true",
+        default=None,
+        help="执行全量深度静态检查（默认）",
+    )
+    mode_group.add_argument(
+        "--quick",
+        dest="inspect_deep",
+        action="store_false",
+        help="执行首/中/末均匀抽样快速检查",
+    )
+    child.add_argument(
+        "--arch",
+        dest="inspect_arch",
+        default="lingbot_vla_v2",
+        help="内置模型架构模板标识（默认 lingbot_vla_v2）",
+    )
+    child.add_argument(
+        "--ffprobe-bin",
+        dest="ffprobe_bin",
+        default=None,
+        help="可选指定 ffprobe 回退可执行路径（默认自动检索 PATH）",
+    )
+
+
 def _parser(console: Console) -> _Parser:
     """在一处声明运维参数，不允许缩写、不接受密码字段。"""
     parser = _Parser(prog="rdp", description="机器人数据平台运维入口", allow_abbrev=False)
@@ -359,6 +410,7 @@ def _parser(console: Console) -> _Parser:
         "restore-nav": "停止 worker 后从轻量快照恢复导航层",
         "install-lichtblick": "从本地 tar.gz 校验并安装 Lichtblick 网页",
         "install-viz-relay-wheel": "从本地 whl 校验并存放机器人预览依赖",
+        "inspect-lerobot": "只读直检本地 LeRobot 数据集目录（默认深度全检并输出 JSON）",
     }
     for name, description in descriptions.items():
         child = subcommands.add_parser(
@@ -408,6 +460,8 @@ def _parser(console: Console) -> _Parser:
                 default=None,
                 help="配合 --wait 的最长等待秒数；默认不限时长",
             )
+        if name == "inspect-lerobot":
+            _add_inspect_lerobot_arguments(child)
         if name == "status":
             child.epilog = "无选项时输出可读状态摘要并返回 0；退出码 1：检查失败；2：参数错误。检查失败不能当作可安全维护。"
             group = child.add_mutually_exclusive_group(required=False)
@@ -432,6 +486,47 @@ def _parser(console: Console) -> _Parser:
                     option, dest="status_check", action="store_const", const=value, help=help_text
                 )
     return parser
+
+
+def _resolve_inspect_arch(arch_name: str) -> tuple[str, SubsetInspectSpec] | None:
+    """按内置模板 template_id 或 slug 解析架构检查规范；默认 lingbot_vla_v2 复用 lingbot_vla_v2_spec()。"""
+    cleaned = arch_name.strip()
+    if not cleaned:
+        return None
+    if cleaned == "lingbot_vla_v2":
+        return "lingbot_vla_v2", to_subset_inspect_spec(lingbot_vla_v2_spec())
+    tpl = get_template(cleaned)
+    if tpl is None:
+        tpl = next((item for item in list_templates() if item.slug == cleaned), None)
+    if tpl is None:
+        return None
+    return tpl.template_id, to_subset_inspect_spec(tpl.check_spec)
+
+
+def _inspect_lerobot(command: Command, inputs: RuntimeInputs, *, console: Console) -> int:
+    """直读本地 LeRobot 目录并复用与 Web /models 作业完全相同的检查内核输出 JSON，不连接数据库。"""
+    if command.inspect_dir is None:
+        raise DefectError
+    target = Path(command.inspect_dir)
+    if not target.exists() or not target.is_dir():
+        console.stderr.write(f"目标路径不存在或不是目录：{target}\n")
+        return 2
+    resolved = _resolve_inspect_arch(command.inspect_arch)
+    if resolved is None:
+        available = ", ".join(item.template_id for item in list_templates())
+        console.stderr.write(f"未知模型架构模板：{command.inspect_arch}（可选：{available}）\n")
+        return 2
+    arch_id, inspect_spec = resolved
+    ffprobe_bin = command.ffprobe_bin or inputs.which("ffprobe") or "ffprobe"
+    result = inspect_lerobot_subset(
+        target,
+        inspect_spec,
+        deep=command.inspect_deep,
+        ffprobe_bin=ffprobe_bin,
+    )
+    payload: dict[str, object] = {"arch": arch_id, **result.model_dump(mode="json")}
+    console.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    return 0 if result.verdict in ("pass", "warn") else 2
 
 
 def _failure_text(error: Exception) -> str:

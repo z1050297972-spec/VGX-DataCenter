@@ -735,3 +735,243 @@ def test_drain_cli_parse_and_execution(tmp_path: Path) -> None:
         assert "超时" in cast(io.StringIO, err_console.stderr).getvalue()
     finally:
         lock.finish(())
+
+
+def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
+    """验证契约（C5 回归 5）：rdp inspect-lerobot 直读本地目录无需数据库，与平台作业产出一致结论，fail/incomplete 退非零。"""
+    import json
+    from fractions import Fraction
+
+    from sqlalchemy import select
+
+    from rdp.infra.db.connection import session_scope
+    from rdp.jobs._lerobot_inspect import inspect_lerobot_subset
+    from rdp.jobs.model_registry import DATASET_ARCH_CHECK_TYPE
+    from rdp.jobs.model_registry.arch_check import to_subset_inspect_spec
+    from rdp.models import (
+        CreateArchitectureInput,
+        DatasetArchitectureCheckRow,
+        WriteContext,
+        create_architecture,
+    )
+    from rdp.models.templates import lingbot_vla_v2_spec
+    from tests.jobs.test_lerobot_inspect import RealV3Options, build_real_v3_dataset
+    from tests.models.test_model_jobs import (
+        ADMIN,
+        AUDIT,
+        T1,
+        insert_indexed_ds,
+        run_model_job,
+        setup_worker_env,
+    )
+
+    # 1. 参数解析与非法参数返回 2。
+    help_console = _console()
+    with pytest.raises(SystemExit) as caught_help:
+        parse_command(["inspect-lerobot", "--help"], console=help_console)
+    assert caught_help.value.code == 0
+    assert "inspect-lerobot" in cast(io.StringIO, help_console.stdout).getvalue()
+
+    for bad_args in (
+        ["inspect-lerobot"],
+        ["inspect-lerobot", "--deep", "--quick", str(tmp_path)],
+    ):
+        with pytest.raises(SystemExit) as caught_bad:
+            parse_command(bad_args, console=_console())
+        assert caught_bad.value.code == 2
+
+    parsed_default = parse_command(["inspect-lerobot", str(tmp_path)], console=_console())
+    assert parsed_default.name == "inspect-lerobot"
+    assert parsed_default.inspect_deep is True
+    assert parsed_default.inspect_arch == "lingbot_vla_v2"
+    parsed_quick = parse_command(
+        ["inspect-lerobot", "--quick", "--arch", "lerobot_0_5", str(tmp_path)], console=_console()
+    )
+    assert parsed_quick.inspect_deep is False
+    assert parsed_quick.inspect_arch == "lerobot_0_5"
+
+    # 未初始化环境：不建 state 目录、不连数据库；不存在路径或未知架构退出 2。
+    inputs = runtime_inputs(tmp_path / "no_db_env", migrated=False)
+    for bad_cli in (
+        ["inspect-lerobot", str(tmp_path / "does_not_exist")],
+        ["inspect-lerobot", "--arch", "no_such_arch", str(tmp_path)],
+    ):
+        err_c = _console()
+        assert (
+            run_cli(
+                bad_cli, inputs=inputs, console=err_c, web=Mock(), signals=lambda _: nullcontext()
+            )
+            == 2
+        )
+        assert cast(io.StringIO, err_c.stderr).getvalue()
+    assert not (inputs.home / "state").exists()
+
+    # 2. 合法 v3 数据集（符合 lingbot_vla_v2）：CLI 退 0，且与直接内核和平台 dataset_arch_check 作业结论完全一致。
+    ds_ok = build_real_v3_dataset(
+        tmp_path / "cli_v3_ok",
+        RealV3Options(num_episodes=2, frames_per_ep=60, fps=Fraction(30, 1), num_cameras=3),
+    )
+    ok_console = _console()
+    code_ok = run_cli(
+        ["inspect-lerobot", "--deep", str(ds_ok)],
+        inputs=inputs,
+        console=ok_console,
+        web=Mock(),
+        signals=lambda _: nullcontext(),
+    )
+    assert code_ok == 0
+    assert not (inputs.home / "state").exists()
+    cli_report = json.loads(cast(io.StringIO, ok_console.stdout).getvalue())
+    assert cli_report["arch"] == "lingbot_vla_v2"
+    assert cli_report["verdict"] == "pass"
+    assert cli_report["coverage"] == "full"
+
+    direct_result = inspect_lerobot_subset(
+        ds_ok, to_subset_inspect_spec(lingbot_vla_v2_spec()), deep=True
+    )
+    assert cli_report["verdict"] == direct_result.verdict
+    assert cli_report["coverage"] == direct_result.coverage
+    assert [(c["code"], c["status"], c["coverage"]) for c in cli_report["l1_checks"]] == [
+        (c.code, c.status, c.coverage) for c in direct_result.l1_checks
+    ]
+
+    # 与平台 dataset_arch_check 作业对照同一 fixture（并验证 incomplete 子集在平台作业中聚合为 error 阻断放行）。
+    engine, paths, clock, model_deps, root_dirs = setup_worker_env(tmp_path / "platform_job")
+    try:
+        ds_job_dir = build_real_v3_dataset(
+            root_dirs["ds_root_1"] / "cli_job_parity",
+            RealV3Options(num_episodes=2, frames_per_ep=60, fps=Fraction(30, 1), num_cameras=3),
+        )
+        with session_scope(engine) as session:
+            arch = create_architecture(
+                session,
+                CreateArchitectureInput(
+                    slug="lingbot_vla_v2",
+                    name="LingBot-VLA v2",
+                    check_spec=lingbot_vla_v2_spec(),
+                ),
+                ctx=WriteContext(actor=ADMIN, now=T1, audit=AUDIT),
+            )
+        insert_indexed_ds(
+            engine,
+            dataset_id="ds-parity",
+            name="CLI Parity DS",
+            data_signature="sig-parity",
+            sources=(("src-1", "ds_root_1", ds_job_dir),),
+        )
+        run_model_job(
+            engine,
+            paths,
+            clock,
+            model_deps,
+            type_name=DATASET_ARCH_CHECK_TYPE,
+            parameters={"arch_id": arch.arch_id, "dataset_ids": ["ds-parity"], "deep": True},
+        )
+        with session_scope(engine, read_only=True) as session:
+            row = session.scalar(
+                select(DatasetArchitectureCheckRow).where(
+                    DatasetArchitectureCheckRow.dataset_id == "ds-parity"
+                )
+            )
+            assert row is not None and row.auto_report_json is not None
+            job_subset = cast(list[dict[str, object]], row.auto_report_json["subsets"])[0]
+        cli_parity_console = _console()
+        assert (
+            run_cli(
+                ["inspect-lerobot", "--deep", str(ds_job_dir)],
+                inputs=inputs,
+                console=cli_parity_console,
+                web=Mock(),
+                signals=lambda _: nullcontext(),
+            )
+            == 0
+        )
+        cli_parity = json.loads(cast(io.StringIO, cli_parity_console.stdout).getvalue())
+        assert job_subset["verdict"] == cli_parity["verdict"] == "pass"
+        assert job_subset["coverage"] == cli_parity["coverage"] == "full"
+        assert [
+            (c["code"], c["status"], c["coverage"])
+            for c in cast(list[dict[str, object]], job_subset["l1_checks"])
+        ] == [(c["code"], c["status"], c["coverage"]) for c in cli_parity["l1_checks"]]
+
+        # 3. warn（单目 <3 相机）-> 退出 0。
+        ds_warn = build_real_v3_dataset(
+            tmp_path / "cli_v3_warn",
+            RealV3Options(num_episodes=1, frames_per_ep=60, fps=Fraction(30, 1), num_cameras=1),
+        )
+        warn_console = _console()
+        assert (
+            run_cli(
+                ["inspect-lerobot", "--deep", str(ds_warn)],
+                inputs=inputs,
+                console=warn_console,
+                web=Mock(),
+                signals=lambda _: nullcontext(),
+            )
+            == 0
+        )
+        assert json.loads(cast(io.StringIO, warn_console.stdout).getvalue())["verdict"] == "warn"
+
+        # 4. fail（4x 错钟）-> 退出 2（非零）。
+        ds_fail = build_real_v3_dataset(
+            tmp_path / "cli_v3_fail",
+            RealV3Options(
+                num_episodes=2,
+                frames_per_ep=60,
+                fps=Fraction(30, 1),
+                bad_clock_episode=1,
+                bad_clock_hz=120.0,
+                num_cameras=3,
+            ),
+        )
+        fail_console = _console()
+        assert (
+            run_cli(
+                ["inspect-lerobot", "--deep", str(ds_fail)],
+                inputs=inputs,
+                console=fail_console,
+                web=Mock(),
+                signals=lambda _: nullcontext(),
+            )
+            == 2
+        )
+        assert json.loads(cast(io.StringIO, fail_console.stdout).getvalue())["verdict"] == "fail"
+
+        # 5. incomplete（EACCES 不可读子目录）-> CLI 退出 2，平台作业聚合为 error（绝不返回 pass）。
+        locked = ds_job_dir / "locked_subdir"
+        locked.mkdir()
+        locked.chmod(0o000)
+        try:
+            inc_console = _console()
+            code_inc = run_cli(
+                ["inspect-lerobot", "--deep", str(ds_job_dir)],
+                inputs=inputs,
+                console=inc_console,
+                web=Mock(),
+                signals=lambda _: nullcontext(),
+            )
+            assert code_inc == 2
+            inc_report = json.loads(cast(io.StringIO, inc_console.stdout).getvalue())
+            assert inc_report["verdict"] == "incomplete"
+            assert inc_report["coverage"] == "incomplete"
+
+            run_model_job(
+                engine,
+                paths,
+                clock,
+                model_deps,
+                type_name=DATASET_ARCH_CHECK_TYPE,
+                parameters={"arch_id": arch.arch_id, "dataset_ids": ["ds-parity"], "deep": True},
+            )
+            with session_scope(engine, read_only=True) as session:
+                inc_row = session.scalar(
+                    select(DatasetArchitectureCheckRow).where(
+                        DatasetArchitectureCheckRow.dataset_id == "ds-parity"
+                    )
+                )
+                assert inc_row is not None
+                assert inc_row.auto_verdict == "error"
+        finally:
+            locked.chmod(0o755)
+    finally:
+        engine.dispose()
