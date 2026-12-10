@@ -11,7 +11,7 @@
   2. `seal` 直接调用 [dataset_seal.py](dataset_seal.py)，保证封版指纹 `F` 路径/mtime 无关且有界头读取；
   3. `build-release` 从唯一 5 列意图清单 `release-input.tsv` 原子生成 4 类确定性发布产物，由 `rewrite-root --check-only` 做零写入全量漂移校验。
 
-## 包含的 8 个子工具
+## 包含的 11 个子工具
 
 | 子命令 | 脚本 | 核心能力 |
 | --- | --- | --- |
@@ -21,8 +21,11 @@
 | `smoke-test` | `smoke_test.py` | 全仓 L4 真训练链路端到端冒烟验证：默认开启发布防假绿门禁（空清单/空过滤/0 样本/跳过 Collator/缺真实 tokenizer 均非零失败，`--allow-dummy-tokenizer` 仅测试并标 `release_ready=false`），支持 `--cache-dir` 默认落 `TMPDIR` 用完即清 |
 | `build-release` | `build_release.py` | 单源确定性发布构建：从 5 列 `release-input.tsv` + `--root-map` 校验安全路径/无重复嵌套/seal 一致，按 `target_rel` 排序原子生成 `manifests/pretrain_all.txt`、互斥 `manifests/by_source/*.txt`、`scripts/upload_manifest.tsv` 与 `manifests/release_manifest.json`（自动清理上版旧分表） |
 | `rewrite-root` | `rewrite_root.py` | 全量根路径检查（`--check-only` 零写入，逐行核对清单、分表互斥/并集、upload TSV、`release_manifest.json`、`robot_configs/*.yaml` + `norm_stats` provenance `F` 及 `pretrain.yaml` 两节点）与重写（`pretrain.yaml` 仅精确更新 `data.train_path` 与 `data.robot_config_root`，完整保留 7 项自定义权重/输出路径） |
+| `publish-nas` | `publish_nas.py` | 本地冻结源核验封版 + RDP deep 全检后经同盘 `.incoming/` 原子 `rename` 落定 NAS 正式目录并幂等入队；同路径异版本默认冲突，显式 `--maintenance-replace` 需排空持锁执行可恢复两步交换 |
+| `nas-upload` | `nas_cluster_uploader.py` | 纯标准库加固版 NAS→集群并行上传守护：直读 `.dataset_seal.json`（NAS 端 0 次 `os.walk`）、相机/finalize 严格互斥、安全 `rsync` 与 `--ignore-times`、无 `exit 23` 定点权限修复、集群实读后原子写 `verified` 回执，并内置 `check-release-verified` |
+| `cluster-verify` | `verify.py` | 纯标准库集群端实读签收器（由训练账号执行，stdin 流式清单 → 真实 `open/fstat/read` + 强摘要 + 缺失/多余/软链/垃圾全检 JSON 报告） |
 | `export-txt` | `rdp_manifest.py` | 将 8601 `/models` 导出的 `PassedManifestExport` JSON 转为 LingBot `<robot_name> <path>` `.txt` 清单 |
-| `upload` | `upload_to_cluster.py` | 双机并行断点续传 SSH/rsync 上云（`--part local|nas|all`），默认**排除 `train_configs/`**（仅显式 `--include-train-configs` 才同步），内置 NFSv3 预热 |
+| `upload` | `upload_to_cluster.py` | 历史兼容双机并行断点续传 SSH/rsync 上云（`--part local|nas|all`），默认**排除 `train_configs/`**（仅显式 `--include-train-configs` 才同步），内置 NFSv3 预热 |
 
 ## 常用命令
 

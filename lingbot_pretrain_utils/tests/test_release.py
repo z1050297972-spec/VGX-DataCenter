@@ -596,14 +596,13 @@ def test_upload_metadata_excludes_train_configs_by_default(tmp_path: Path) -> No
 
 
 def test_cli_dispatcher_subcommands_and_rdp_tool_toml(tmp_path: Path) -> None:
-    """bin/lingbot_pretrain_utils exposes seal + build-release (and NOT publish-nas/nas-upload),
-    and rdp-tool.toml validates 100% cleanly via rdp-8601 manifest loader with norm_stats ratio=1.0.
+    """bin/lingbot_pretrain_utils exposes WP1+WP3+WP4 subcommands (seal, build-release,
+    publish-nas, nas-upload, cluster-verify) and rdp-tool.toml validates 100% cleanly via
+    rdp-8601 manifest loader with norm_stats ratio=1.0 and WP4 modes wired.
     """
     help_res = subprocess.run([str(BIN_CLI), "--help"], capture_output=True, text=True, check=True)
-    assert "seal" in help_res.stdout
-    assert "build-release" in help_res.stdout
-    assert "publish-nas" not in help_res.stdout
-    assert "nas-upload" not in help_res.stdout
+    for expected_sub in ("seal", "build-release", "publish-nas", "nas-upload", "cluster-verify"):
+        assert expected_sub in help_res.stdout
 
     # seal subcommand dispatches both direct dir and explicit sub-action (verify / read-header)
     ds = _make_sealed_subset(tmp_path / "ds_cli", seal=False)
@@ -628,6 +627,8 @@ assert disc.status == "ready", f"{disc.status}: {disc.error}"
 ns = m.resolve_tool_mode(disc.manifest, "norm_stats")
 ratio_p = next(p for p in ns.params if p.key == "ratio")
 assert ratio_p.default == 1.0, f"expected ratio=1.0, got {ratio_p.default}"
+for mid in ("publish_nas", "check_release_verified", "seal", "build_release"):
+    assert m.resolve_tool_mode(disc.manifest, mid) is not None, f"missing mode {mid}"
 print("OK")
 """.replace("import rdp", "import sys\nimport rdp"),
                 str(TOOL_DIR / "rdp-tool.toml"),

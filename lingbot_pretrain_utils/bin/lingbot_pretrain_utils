@@ -43,6 +43,18 @@ case "${1:-}" in
     shift
     exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/rewrite_root.py" "$@"
     ;;
+  publish-nas)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/publish_nas.py" "$@"
+    ;;
+  nas-upload)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/nas_cluster_uploader.py" "$@"
+    ;;
+  cluster-verify)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/verify.py" "$@"
+    ;;
   upload)
     shift
     exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/upload_to_cluster.py" "$@"
@@ -53,22 +65,25 @@ case "${1:-}" in
     ;;
   -h|--help|"")
     cat <<'EOF'
-Usage: lingbot_pretrain_utils <seal|norm-stats|verify-group|smoke-test|build-release|rewrite-root|export-txt|upload> [args...]
+Usage: lingbot_pretrain_utils <seal|norm-stats|verify-group|smoke-test|build-release|rewrite-root|publish-nas|nas-upload|cluster-verify|export-txt|upload> [args...]
 
 Subcommands:
-  seal           Seal, verify, or read bounded header of LeRobot .dataset_seal.json (Contract C4)
-  norm-stats     Unified CPU/CUDA FP64 Chan/Welford norm_stats calculator with provenance (.txt & RDP .json)
-  verify-group   Strict L4 LingBot-VLA 2.0 real-pipeline verifier for one robot_config group (.txt & RDP .json)
-  smoke-test     End-to-end L4 real-pipeline smoke test with anti-false-green gates and full task audit
-  build-release  Single-source deterministic builder: 5-col release-input.tsv -> 4 release artifacts
-  rewrite-root   Full-check (--check-only) & root-prefix rewriter with 2-node pretrain.yaml management
-  export-txt     Convert RDP 8601 /models PassedManifestExport JSON to LingBot .txt manifest
-  upload         Parallel resumable SSH/rsync cluster uploader (--part local|nas|all; train_configs opt-in)
+  seal            Seal, verify, or read bounded header of LeRobot .dataset_seal.json (Contract C4)
+  norm-stats      Unified CPU/CUDA FP64 Chan/Welford norm_stats calculator with provenance (.txt & RDP .json)
+  verify-group    Strict L4 LingBot-VLA 2.0 real-pipeline verifier for one robot_config group (.txt & RDP .json)
+  smoke-test      End-to-end L4 real-pipeline smoke test with anti-false-green gates and full task audit
+  build-release   Single-source deterministic builder: 5-col release-input.tsv -> 4 release artifacts
+  rewrite-root    Full-check (--check-only) & root-prefix rewriter with 2-node pretrain.yaml management
+  publish-nas     Atomic NAS publisher (.incoming -> rename) with RDP deep gate & controlled maintenance swap
+  nas-upload      Hardened NAS-to-Cluster parallel uploader (reads .dataset_seal.json, zero os.walk, check-release-verified)
+  cluster-verify  Cluster-side training-account read verifier (pure stdlib, stdin manifest -> JSON report)
+  export-txt      Convert RDP 8601 /models PassedManifestExport JSON to LingBot .txt manifest
+  upload          Legacy parallel resumable SSH/rsync uploader (--part local|nas|all; train_configs opt-in)
 EOF
     exit 0
     ;;
   *)
-    echo "Unknown subcommand: $1 (expected: seal, norm-stats, verify-group, smoke-test, build-release, rewrite-root, export-txt, upload)" >&2
+    echo "Unknown subcommand: $1 (expected: seal, norm-stats, verify-group, smoke-test, build-release, rewrite-root, publish-nas, nas-upload, cluster-verify, export-txt, upload)" >&2
     exit 2
     ;;
 esac

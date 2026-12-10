@@ -1,9 +1,9 @@
 schema_version = 1
 id = "lingbot_pretrain_utils"
 name = "[L4管线] LingBot-VLA 2.0 封版、验收、归一化与发布"
-version = "0.4.0"
+version = "0.5.0"
 category = "l4_download"
-description = "紧接 8601 /models L1-L3 静态准入：提供统一封版（seal）、FP64 Chan/Welford 归一化（norm-stats）、真训练链路 L4 验收（verify-group/smoke-test）、单源发布构建（build-release）与全检路径重写（rewrite-root）"
+description = "紧接 8601 /models L1-L3 静态准入：提供统一封版（seal）、FP64 归一化（norm-stats）、真训练链路验收（verify-group/smoke-test）、单源发布构建（build-release）、原子归档 NAS（publish-nas）与集群签收校验"
 tool_dir = "."
 executable = "bin/lingbot_pretrain_utils"
 requires_gpu = false
@@ -107,6 +107,34 @@ args = ["rewrite-root", "--base-dir", "{input_path}", "--check-only", "{param.ne
 
 [modes.run]
 args = ["rewrite-root", "--base-dir", "{input_path}", "{param.new_root}"]
+
+[[modes]]
+id = "publish_nas"
+label = "原子归档 NAS 并入队集群上传（publish-nas）"
+description = "校验本地源封版与 RDP deep 全检后，经同盘 .incoming 暂存原子改名落定 NAS 正式目录，并幂等写入集群上传队列"
+default_ingest_mode = "none"
+
+[modes.run]
+args = [
+  "publish-nas",
+  "--source", "{input_path}",
+  "--nas-root", "{param.nas_root}",
+  "--nas-rel", "{param.nas_rel}",
+]
+
+[[modes]]
+id = "check_release_verified"
+label = "核验发布清单集群签收齐备（check-release-verified）"
+description = "只读校验 release_manifest.json 中全部子集的 (rel_path, F, seal_sha256) 是否已在集群端通过训练账号实读签收"
+default_ingest_mode = "none"
+
+[modes.run]
+args = [
+  "nas-upload",
+  "check-release-verified",
+  "--release-manifest", "{param.release_manifest}",
+  "--state-dir", "{param.uploader_state_dir}",
+]
 
 [[params]]
 key = "robot_name"
@@ -313,3 +341,69 @@ kind = "bool"
 default = false
 flag = "--check-only"
 modes = ["rewrite_root"]
+
+[[params]]
+key = "nas_root"
+label = "NAS 根路径"
+kind = "string"
+required = true
+default = "/mnt/nas_platform"
+modes = ["publish_nas"]
+help = "同一 NAS export 根目录（如 /mnt/nas_platform）"
+
+[[params]]
+key = "nas_rel"
+label = "NAS 目标相对路径"
+kind = "string"
+required = true
+modes = ["publish_nas"]
+help = "如 galaxea_open_world/Boil_The_Water_20250714_006"
+
+[[params]]
+key = "cluster_rel_path"
+label = "集群目标相对路径（入队必填，--no-enqueue 可留空）"
+kind = "string"
+flag = "--rel-path"
+modes = ["publish_nas"]
+help = "如 datasets/galaxea_open_world/Boil_The_Water_20250714_006"
+
+[[params]]
+key = "no_enqueue"
+label = "仅归档 NAS，不写入集群上传队列"
+kind = "bool"
+default = false
+flag = "--no-enqueue"
+modes = ["publish_nas"]
+
+[[params]]
+key = "deep_report"
+label = "已通过的 RDP deep 检查报告 JSON（可选，省略则现场运行）"
+kind = "string"
+flag = "--deep-report"
+group = "高级"
+modes = ["publish_nas"]
+
+[[params]]
+key = "maintenance_replace"
+label = "显式维护窗口替换已有同路径异版本目录（需排空并持上传器锁）"
+kind = "bool"
+default = false
+flag = "--maintenance-replace"
+group = "高级"
+modes = ["publish_nas"]
+
+[[params]]
+key = "release_manifest"
+label = "release_manifest.json 路径"
+kind = "string"
+required = true
+modes = ["check_release_verified"]
+help = "由 build-release 生成的 manifests/release_manifest.json"
+
+[[params]]
+key = "uploader_state_dir"
+label = "上传器 state 目录路径"
+kind = "string"
+required = true
+default = "/mnt/nas_platform/.cluster_uploader/state"
+modes = ["check_release_verified"]
