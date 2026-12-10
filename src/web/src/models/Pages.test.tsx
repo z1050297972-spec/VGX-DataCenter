@@ -8,6 +8,7 @@ import {
   createModelsFetch,
   memberAccount,
   sampleCheckDetail,
+  sampleMatrixItems,
   sampleScanSnapshot,
   sampleWeight,
   type RecordedCall,
@@ -890,7 +891,13 @@ describe("模型与权重页面（/models）", () => {
     const calls: RecordedCall[] = [];
     const baseFetch = createModelsFetch({
       calls,
-      weights: [{ ...sampleWeight, dataset_ids: ["dataset-150"] }],
+      weights: [
+        {
+          ...sampleWeight,
+          dataset_ids: ["dataset-150"],
+          dataset_names: { "dataset-150": "agibot_150" },
+        },
+      ],
     });
     const page = mountPage("/models?tab=weights", (req) => {
       const url = new URL(req.url);
@@ -943,6 +950,126 @@ describe("模型与权重页面（/models）", () => {
           dataset_ids: ["dataset-150", "dataset-200"],
         });
       });
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：/models 准入页支持仅导出已勾选切片、按需导出 5 列 release-input.tsv（robot_config 留空）及超过 200 条按 200 分批提交重检。
+  it("Tab 2 支持勾选子集切片导出、5 列 release-input.tsv 与超过 200 条自动分批重检", async () => {
+    const calls: RecordedCall[] = [];
+    const blobTexts: string[] = [];
+    const createUrlSpy = vi.fn((blob: Blob) => {
+      void blob.text().then((text) => {
+        blobTexts.push(text);
+      });
+      return "blob:mock-tsv";
+    });
+    const revokeUrlSpy = vi.fn();
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, { createObjectURL: createUrlSpy, revokeObjectURL: revokeUrlSpy }),
+    );
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+
+    const baseStale = sampleMatrixItems[1];
+    expect(baseStale).toBeDefined();
+    if (!baseStale) throw new Error("缺少 stale 夹具");
+    const manyStale = Array.from({ length: 205 }, (_, idx) => ({
+      ...baseStale,
+      dataset_id: `dataset-s-${String(idx + 1)}`,
+      dataset_name: `stale_ds_${String(idx + 1)}`,
+      freshness: "stale_data" as const,
+    }));
+
+    const page = mountPage(
+      "/models?tab=admission",
+      createModelsFetch({ calls, matrixItems: manyStale }),
+    );
+    try {
+      expect(await screen.findByText("stale_ds_1")).toBeTruthy();
+
+      // 勾选第一行后，自动启用「仅导出已勾选 (1)」，下载 TSV 与保存 L4 均透传 dataset_ids。
+      const tableBody = document.querySelector("tbody") as HTMLElement;
+      fireEvent.click(firstElement(within(tableBody).getAllByRole("checkbox")));
+      expect(screen.getByRole("checkbox", { name: "仅导出已勾选 (1)" })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "下载 release-input.tsv" }));
+      expect(await screen.findByText(/已导出 5 列 release-input\.tsv/)).toBeTruthy();
+      const tsvManifestCall = calls.find(
+        (c) => c.method === "GET" && c.pathname === "/api/models/architectures/1/manifest",
+      );
+      expect(tsvManifestCall?.search).toContain("dataset_ids=dataset-s-1");
+      await waitFor(() => {
+        expect(blobTexts[0]).toContain(
+          "source_group\trobot_config\tstorage_root\tsource_rel\ttarget_rel\n",
+        );
+        expect(blobTexts[0]).toContain(
+          "libero_10\t\tdataset1\tlerobot/libero_10_sub1\tlerobot/libero_10_sub1",
+        );
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "保存至服务器 / 送往 L4 工具" }));
+      await waitFor(() => {
+        const saveCall = calls.find(
+          (c) => c.method === "POST" && c.pathname === "/api/models/architectures/1/manifest/save",
+        );
+        expect(saveCall?.body).toEqual({
+          include_warn: true,
+          only_ready: false,
+          exclude_stale: false,
+          dataset_ids: ["dataset-s-1"],
+        });
+      });
+
+      // 205 条过期数据集一键重检自动按 200 + 5 顺序提交两次 POST /checks。
+      fireEvent.click(screen.getByRole("button", { name: /一键重检过期数据集 \(205\)/ }));
+      expect(await screen.findByText(/已按每批 200 条分 2 批提交/)).toBeTruthy();
+      const checkCalls = calls.filter(
+        (c) => c.method === "POST" && c.pathname === "/api/models/architectures/1/checks",
+      );
+      expect(checkCalls).toHaveLength(2);
+      expect((checkCalls[0]?.body as { dataset_ids: string[] }).dataset_ids).toHaveLength(200);
+      expect((checkCalls[1]?.body as { dataset_ids: string[] }).dataset_ids).toHaveLength(5);
+    } finally {
+      anchorClickSpy.mockRestore();
+      page.close();
+    }
+  });
+
+  // 契约：WeightsTab 直接使用后端随权重返回的 dataset_names（零 N+1 listDatasets 请求），且超 3 个关联标签自动折叠并支持展开收起。
+  it("Tab 3 权重页零 N+1 请求直接展示数据集名称并折叠超 3 个关联标签", async () => {
+    const calls: RecordedCall[] = [];
+    const manyIds = ["ds-1", "ds-2", "ds-3", "ds-4", "ds-5"];
+    const manyNames: Record<string, string> = {
+      "ds-1": "alpha_1",
+      "ds-2": "alpha_2",
+      "ds-3": "alpha_3",
+      "ds-4": "alpha_4",
+      "ds-5": "alpha_5",
+    };
+    const page = mountPage(
+      "/models?tab=weights",
+      createModelsFetch({
+        calls,
+        weights: [{ ...sampleWeight, dataset_ids: manyIds, dataset_names: manyNames }],
+      }),
+    );
+    try {
+      expect(await screen.findByText("alpha_1 (ds-1)")).toBeTruthy();
+      expect(screen.getByText("alpha_3 (ds-3)")).toBeTruthy();
+      expect(screen.queryByText("alpha_4 (ds-4)")).toBeNull();
+      // 整个权重页加载不发起任何 /api/datasets N+1 请求。
+      expect(calls.filter((c) => c.pathname === "/api/datasets")).toHaveLength(0);
+
+      fireEvent.click(screen.getByRole("button", { name: /展开其余 2 个关联数据集/ }));
+      expect(await screen.findByText("alpha_4 (ds-4)")).toBeTruthy();
+      expect(screen.getByText("alpha_5 (ds-5)")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: /收起关联数据集/ }));
+      expect(screen.queryByText("alpha_4 (ds-4)")).toBeNull();
     } finally {
       page.close();
     }

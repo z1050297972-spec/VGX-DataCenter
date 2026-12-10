@@ -4352,6 +4352,220 @@
         "title": "EntrySummary",
         "type": "object"
       },
+      "EpisodeCameraView": {
+        "additionalProperties": false,
+        "description": "单个相机视角在当前 episode 对应的视频相对路径与片段起止秒数。",
+        "properties": {
+          "from_timestamp": {
+            "title": "From Timestamp",
+            "type": "number"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "to_timestamp": {
+            "title": "To Timestamp",
+            "type": "number"
+          },
+          "video_path": {
+            "title": "Video Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "video_path",
+          "from_timestamp",
+          "to_timestamp"
+        ],
+        "title": "EpisodeCameraView",
+        "type": "object"
+      },
+      "EpisodeCurvePoint": {
+        "additionalProperties": false,
+        "description": "同步轨迹曲线上的单个采样点（时间相对本集起点，单位秒）。",
+        "properties": {
+          "frame_index": {
+            "title": "Frame Index",
+            "type": "integer"
+          },
+          "t_s": {
+            "title": "T S",
+            "type": "number"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "t_s",
+          "frame_index",
+          "value"
+        ],
+        "title": "EpisodeCurvePoint",
+        "type": "object"
+      },
+      "EpisodeFeatureOption": {
+        "additionalProperties": false,
+        "description": "数据分片中可供绘制曲线的一个数值特征列及其维度元数据。",
+        "properties": {
+          "dim_count": {
+            "minimum": 1.0,
+            "title": "Dim Count",
+            "type": "integer"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "names": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Names",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "dim_count"
+        ],
+        "title": "EpisodeFeatureOption",
+        "type": "object"
+      },
+      "EpisodeInspectView": {
+        "additionalProperties": false,
+        "description": "单条 LeRobot v3 episode 的同步相机切片与所选状态/动作维度曲线视图。",
+        "properties": {
+          "cameras": {
+            "items": {
+              "$ref": "#/components/schemas/EpisodeCameraView"
+            },
+            "title": "Cameras",
+            "type": "array"
+          },
+          "codebase_version": {
+            "title": "Codebase Version",
+            "type": "string"
+          },
+          "data_path": {
+            "title": "Data Path",
+            "type": "string"
+          },
+          "duration_s": {
+            "title": "Duration S",
+            "type": "number"
+          },
+          "episode_index": {
+            "title": "Episode Index",
+            "type": "integer"
+          },
+          "features": {
+            "items": {
+              "$ref": "#/components/schemas/EpisodeFeatureOption"
+            },
+            "title": "Features",
+            "type": "array"
+          },
+          "fps": {
+            "title": "Fps",
+            "type": "number"
+          },
+          "length": {
+            "title": "Length",
+            "type": "integer"
+          },
+          "max_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Value"
+          },
+          "min_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Value"
+          },
+          "non_finite_count": {
+            "default": 0,
+            "title": "Non Finite Count",
+            "type": "integer"
+          },
+          "points": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EpisodeCurvePoint"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "selected_dim": {
+            "default": 0,
+            "title": "Selected Dim",
+            "type": "integer"
+          },
+          "selected_feature": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Feature"
+          },
+          "task_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Text"
+          },
+          "total_episodes": {
+            "title": "Total Episodes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "codebase_version",
+          "fps",
+          "total_episodes",
+          "episode_index",
+          "length",
+          "duration_s",
+          "data_path",
+          "cameras",
+          "features"
+        ],
+        "title": "EpisodeInspectView",
+        "type": "object"
+      },
       "ErrorRecord": {
         "additionalProperties": false,
         "description": "脱离 Session 的不可变报错快照，同时作为查询接口响应模型。\n\nAttributes:\n    error_id: 编号，无单位、必填不可空、无默认；request 为小写 uuid4 hex，job 为\n        1-9223372036854775807 的规范十进制字符串；不是 ProblemResponse.error_id 的放宽。\n    occurred_at: 发生时刻，aware datetime、精度微秒，必填不可空、无默认；模型规范化为 UTC，\n        JSON 按 UTC ISO 8601 输出；列存储仍必须用六位微秒的 UTCDateTime。\n    category: DiagnosticCategory 四种之一，无单位、不可空、无默认；请求缺陷固定 defect。\n    summary: 安全摘要，1-512 个 Unicode 字符，至少含非空白字符，不含换行；必填不可空、无默认。\n    report: 安全异常链及 traceback，1-262144 个 Unicode 字符；必填不可空、无默认；\n        直接使用 format_exception_report 输出，保留其截断标记，不再添加诊断或上下文。\n    source_kind: request/job，无单位、必填不可空、无默认；编号直接由 error_id 表示。",
@@ -6515,6 +6729,14 @@
         "additionalProperties": false,
         "description": "通过子集清单导出时实际生效的筛选条件回显。",
         "properties": {
+          "dataset_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Dataset Ids",
+            "type": "array"
+          },
           "exclude_stale": {
             "default": false,
             "title": "Exclude Stale",
@@ -6529,6 +6751,14 @@
             "default": false,
             "title": "Only Ready",
             "type": "boolean"
+          },
+          "subset_paths": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Subset Paths",
+            "type": "array"
           }
         },
         "title": "ManifestExportFilters",
@@ -7272,6 +7502,13 @@
             },
             "title": "Dataset Ids",
             "type": "array"
+          },
+          "dataset_names": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Dataset Names",
+            "type": "object"
           },
           "description": {
             "anyOf": [
@@ -10063,8 +10300,23 @@
       },
       "SaveManifestRequest": {
         "additionalProperties": false,
-        "description": "将当前筛选条件下的通过子集清单原子保存到受控状态目录的请求体。",
+        "description": "将当前筛选条件（含可选勾选切片）下的通过子集清单原子保存到受控状态目录的请求体。",
         "properties": {
+          "dataset_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2000,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Ids"
+          },
           "exclude_stale": {
             "default": false,
             "title": "Exclude Stale",
@@ -10079,6 +10331,21 @@
             "default": false,
             "title": "Only Ready",
             "type": "boolean"
+          },
+          "subset_paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 5000,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subset Paths"
           }
         },
         "title": "SaveManifestRequest",
@@ -11862,9 +12129,16 @@
             "title": "Mode"
           },
           "output_root": {
-            "pattern": "^[a-z][a-z0-9_]{0,63}$",
-            "title": "Output Root",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Root"
           },
           "params": {
             "additionalProperties": {
@@ -11881,9 +12155,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "output_root"
-        ],
         "title": "SubmitToolRunPayload",
         "type": "object"
       },
@@ -12421,8 +12692,15 @@
             "type": "string"
           },
           "output_root": {
-            "title": "Output Root",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Root"
           },
           "output_version": {
             "anyOf": [
@@ -12471,7 +12749,6 @@
           "tool",
           "argv",
           "command_line",
-          "output_root",
           "target_dir",
           "output_format",
           "staging_dir",
@@ -20923,6 +21200,210 @@
         ]
       }
     },
+    "/api/datasets/{dataset_id}/episode": {
+      "get": {
+        "description": "只读解析 LeRobot v3 单条 episode 的相机视频片段与可选状态/动作维度曲线。",
+        "operationId": "inspect_dataset_episode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[^/\\\\\\s\\x00]+$",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "link_name",
+            "required": true,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "title": "Link Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 4096,
+              "title": "Path",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "episode_index",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 10000000,
+              "minimum": 0,
+              "title": "Episode Index",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "feature_key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Feature Key"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dim_index",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 512,
+              "minimum": 0,
+              "title": "Dim Index",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EpisodeInspectView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Inspect Dataset Episode",
+        "tags": [
+          "files"
+        ]
+      }
+    },
     "/api/datasets/{dataset_id}/file": {
       "get": {
         "description": "返回登记链接目标内普通文件的原字节。\n\nArgs:\n    request: 当前请求，读取应用级查看器。\n    account: 任意已登录且完成改密的账号。\n    dataset_id: 永久编号。\n    query: 单分量链接名和目标内相对文件路径。\n\nReturns:\n    200原字节或206单段Range，提供Content-Length、Accept-Ranges和Content-Range；\n    不可满足或不支持的Range返回416及bytes */总长。禁止缓存和MIME嗅探。\n\nRaises:\n    DatasetQueryError: 越界、非文件或太大，422。\n    DatasetNotFoundError: 数据集没有规范入口，404。\n    ExternalError: 离线或超时，502；认证失败沿用全局边界。\n    DefectError: 服务未正确装配，500。\n\nSide Effects:\n    只读文件，独立 8 线程流式池按块读取并在结束时关闭描述符及释放并发槽，不写存储。\n\nTime Semantics:\n    预检和每个1MiB块各受M0预算控制；首块失败仍返回502五段诊断。\n    响应开始后存储失败只能中止流，不能更改已发送状态码；无重试。",
@@ -25370,7 +25851,7 @@
     },
     "/api/models/architectures/{arch_id}/manifest": {
       "get": {
-        "description": "导出经 ACL 严格过滤与跨根子集裁剪后的通过子集清单 JSON。",
+        "description": "导出经 ACL 严格过滤、跨根子集裁剪及可选勾选切片后的通过子集清单 JSON。",
         "operationId": "export_model_passed_manifest",
         "parameters": [
           {
@@ -25430,6 +25911,46 @@
               "default": false,
               "title": "Only Fresh",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dataset_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 2000,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dataset Ids"
+            }
+          },
+          {
+            "in": "query",
+            "name": "subset_paths",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 5000,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Subset Paths"
             }
           }
         ],
@@ -25558,7 +26079,7 @@
     },
     "/api/models/architectures/{arch_id}/manifest/save": {
       "post": {
-        "description": "将与 GET 完全同口径 ACL 过滤后的通过子集清单原子保存到受控状态目录，供训练/工具直接读取。",
+        "description": "将与 GET 完全同口径 ACL 过滤与切片后的通过子集清单原子保存到受控状态目录，供训练/工具直接读取。",
         "operationId": "save_model_passed_manifest",
         "parameters": [
           {

@@ -77,7 +77,8 @@ function DetailSession(props: {
   const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
   const [rawInfoOpen, setRawInfoOpen] = useState(false);
-  const [fileViewerOpen, setFileViewerOpen] = useState(false);
+  const [fileViewerMode, setFileViewerMode] = useState<"closed" | "files" | "episode">("closed");
+  const fileViewerOpen = fileViewerMode !== "closed";
   function finish(): void {
     setEditing(false);
     props.refresh();
@@ -98,13 +99,23 @@ function DetailSession(props: {
           <Flex gap="small" wrap>
             <Button
               aria-label="查看原文件"
-              type={fileViewerOpen ? "primary" : "default"}
+              type={fileViewerMode === "files" ? "primary" : "default"}
               disabled={!datasetId}
               onClick={() => {
-                setFileViewerOpen((value) => !value);
+                setFileViewerMode((prev) => (prev === "files" ? "closed" : "files"));
               }}
             >
-              {fileViewerOpen ? "关闭原文件" : "查看原文件"}
+              {fileViewerMode === "files" ? "关闭原文件" : "查看原文件"}
+            </Button>
+            <Button
+              aria-label="Episode 同步查看"
+              type={fileViewerMode === "episode" ? "primary" : "default"}
+              disabled={!datasetId}
+              onClick={() => {
+                setFileViewerMode((prev) => (prev === "episode" ? "closed" : "episode"));
+              }}
+            >
+              {fileViewerMode === "episode" ? "关闭同步查看" : "Episode 同步查看"}
             </Button>
             <Button
               aria-label="编辑"
@@ -131,9 +142,10 @@ function DetailSession(props: {
           <div className="browser-detail-section">
             <Suspense fallback={<p role="status">正在加载原文件查看器</p>}>
               <LazyFileViewer
-                key={datasetId}
+                key={`${datasetId}:${fileViewerMode}`}
                 datasetId={datasetId}
                 linkNames={props.detail.links.map((link) => link.name)}
+                initialMode={fileViewerMode === "episode" ? "episode" : "files"}
               />
             </Suspense>
           </div>
@@ -145,7 +157,7 @@ function DetailSession(props: {
           rawInfoOpen={rawInfoOpen}
           onRawInfoOpenChange={setRawInfoOpen}
           onOpenFileViewer={() => {
-            setFileViewerOpen(true);
+            setFileViewerMode("files");
           }}
           onRefresh={props.refresh}
         />

@@ -918,6 +918,8 @@ def test_model_api_manifest_enhanced_fields_save_acl_and_prune(tmp_path: Path) -
             "include_warn": True,
             "only_ready": False,
             "exclude_stale": False,
+            "dataset_ids": [],
+            "subset_paths": [],
         }
         full_by_id = {d["dataset_id"]: d for d in full_body["datasets"]}
         assert full_by_id["ds_pub"]["robot_model"] == "r1lite"
@@ -936,6 +938,8 @@ def test_model_api_manifest_enhanced_fields_save_acl_and_prune(tmp_path: Path) -
             "include_warn": True,
             "only_ready": True,
             "exclude_stale": True,
+            "dataset_ids": [],
+            "subset_paths": [],
         }
         ready_legacy = env.case.client.get(
             f"/api/models/architectures/{arch_id}/manifest",
@@ -995,6 +999,77 @@ def test_model_api_manifest_enhanced_fields_save_acl_and_prune(tmp_path: Path) -
         assert Path(pruned_resp.json()["file_path"]).is_file()
         assert not oldest.exists()
         assert len(list(manifests_dir.glob("*.json"))) == 50
+
+        # 5. 支持按勾选 dataset_ids 与 subset_paths 切片导出并重算 dataset_count/subset_count，且严格遵守 ACL。
+        assert env.case.login().status_code == 200
+        sliced_get = env.case.client.get(
+            f"/api/models/architectures/{arch_id}/manifest",
+            params=[
+                ("dataset_ids", "ds_mixed"),
+                ("subset_paths", str(mixed_pub_dir)),
+            ],
+        )
+        assert sliced_get.status_code == 200, sliced_get.text
+        sliced_body = sliced_get.json()
+        assert sliced_body["dataset_count"] == 1
+        assert sliced_body["subset_count"] == 1
+        assert [d["dataset_id"] for d in sliced_body["datasets"]] == ["ds_mixed"]
+        assert [s["subset_path"] for s in sliced_body["datasets"][0]["passed_subsets"]] == [
+            str(mixed_pub_dir)
+        ]
+        assert sliced_body["export_filters"]["dataset_ids"] == ["ds_mixed"]
+        assert sliced_body["export_filters"]["subset_paths"] == [str(mixed_pub_dir)]
+
+        sliced_save = env.case.client.post(
+            f"/api/models/architectures/{arch_id}/manifest/save",
+            json={
+                "include_warn": True,
+                "only_ready": False,
+                "exclude_stale": False,
+                "dataset_ids": ["ds_mixed"],
+                "subset_paths": [str(mixed_pub_dir)],
+            },
+        )
+        assert sliced_save.status_code == 200, sliced_save.text
+        assert sliced_save.json()["manifest"]["dataset_count"] == 1
+        assert sliced_save.json()["manifest"]["subset_count"] == 1
+
+        # 成员即便显式传入禁访数据集或涉密子集路径，也绝不泄露。
+        assert env.case.login("alice", _MEMBER_SECRET).status_code == 200
+        member_sliced = env.case.client.get(
+            f"/api/models/architectures/{arch_id}/manifest",
+            params=[
+                ("dataset_ids", "ds_sec"),
+                ("dataset_ids", "ds_mixed"),
+                ("subset_paths", str(mixed_sec_dir)),
+            ],
+        )
+        assert member_sliced.status_code == 200
+        assert member_sliced.json()["dataset_count"] == 0
+        assert member_sliced.json()["subset_count"] == 0
+
+        # 6. 权重列表直接返回 ACL 过滤后的 dataset_names，避免前端 N+1 查询且绝不泄露禁访数据集名称。
+        assert env.case.login().status_code == 200
+        w_resp = env.case.client.post(
+            "/api/models/weights",
+            json={
+                "arch_id": arch_id,
+                "name": "ckpt_with_names",
+                "storage_rel_path": "ckpt_with_names",
+                "weight_kind": "base",
+                "dataset_ids": ["ds_pub", "ds_sec"],
+            },
+        )
+        assert w_resp.status_code == 201, w_resp.text
+        admin_weights = env.case.client.get("/api/models/weights").json()["items"]
+        assert admin_weights[0]["dataset_names"] == {
+            "ds_pub": "ds_pub",
+            "ds_sec": "ds_sec",
+        }
+        assert env.case.login("alice", _MEMBER_SECRET).status_code == 200
+        member_weights = env.case.client.get("/api/models/weights").json()["items"]
+        assert member_weights[0]["dataset_ids"] == ["ds_pub"]
+        assert member_weights[0]["dataset_names"] == {"ds_pub": "ds_pub"}
 
 
 def test_save_manifest_state_dir_fallback_and_unconfigured_error(tmp_path: Path) -> None:

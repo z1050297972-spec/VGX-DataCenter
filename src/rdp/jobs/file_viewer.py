@@ -39,7 +39,7 @@ from rdp.infra.storage import (
     StorageAccessChecker,
     read_storage_root,
 )
-from rdp.jobs import _audit, _file_parquet, _file_video
+from rdp.jobs import _audit, _file_episode, _file_parquet, _file_video
 from rdp.jobs.dataset_browser.errors import DatasetNotFoundError, DatasetQueryError
 from rdp.jobs.datasets import _io, _json
 from rdp.jobs.datasets._readonly import open_fd
@@ -676,6 +676,61 @@ class FileViewerService:
             query,
             lambda path, root: _video_probe(path, root, query),
         )
+
+    def episode_inspect(
+        self, request: JobRequest, dataset_id: str, query: _file_episode.EpisodeQuery
+    ) -> _file_episode.EpisodeInspectView:
+        """只读解析单条 LeRobot v3 episode 的相机视频切片与所选数值特征曲线。"""
+        location = FileQuery(link_name=query.link_name, path=query.path)
+
+        def read_episode(path: Path, root: Path) -> _file_episode.EpisodeInspectView:
+            def open_rel(rel_path: str) -> int:
+                descriptor = _safe_open(path, root, rel_path)
+                try:
+                    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                        raise _reject("LeRobot 元数据或数据分片必须是普通文件")
+                except BaseException:
+                    os.close(descriptor)
+                    raise
+                return descriptor
+
+            def list_dir_rel(rel_dir: str) -> tuple[tuple[str, bool], ...]:
+                descriptor = _safe_open(path, root, rel_dir)
+                try:
+                    if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
+                        raise _reject("meta/episodes 必须是普通目录")
+                    entries: list[tuple[str, bool]] = []
+                    with os.scandir(descriptor) as it:
+                        for entry in it:
+                            _checkpoint()
+                            if entry.name.startswith("."):
+                                continue
+                            info = entry.stat(follow_symlinks=False)
+                            if stat.S_ISLNK(info.st_mode):
+                                continue
+                            if stat.S_ISDIR(info.st_mode):
+                                entries.append((entry.name, True))
+                            elif stat.S_ISREG(info.st_mode):
+                                entries.append((entry.name, False))
+                    entries.sort(key=lambda item: item[0])
+                    return tuple(entries)
+                finally:
+                    os.close(descriptor)
+
+            try:
+                return _file_episode.inspect_episode(
+                    open_rel,
+                    list_dir_rel,
+                    query.path,
+                    episode_index=query.episode_index,
+                    feature_key=query.feature_key,
+                    dim_index=query.dim_index,
+                    checkpoint=_checkpoint,
+                )
+            except (ValueError, TypeError) as error:
+                raise _reject(str(error)) from error
+
+        return self._access(request, dataset_id, location, read_episode)
 
     def video_stream(
         self, request: JobRequest, dataset_id: str, query: _file_video.VideoQuery

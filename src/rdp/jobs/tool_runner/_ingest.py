@@ -117,6 +117,13 @@ def ingest_single_staged_item(
 ) -> IngestOutcome:
     """将暂存区中的一项产物 O(1) 改名移入正式目录并写入导航层入口与血缘。"""
     state, item = target.state, target.item
+    if state.output_root is None:
+        return IngestOutcome(
+            item.model_copy(
+                update={"status": "failed", "error": "该无输出模式未使用可写存储根，无法入库"}
+            ),
+            None,
+        )
     root = _find_root(deps, state.output_root)
     source_path = _source_path(state, item.relative_name)
     if source_path.is_symlink() or not source_path.is_dir():

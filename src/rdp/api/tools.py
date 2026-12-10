@@ -231,7 +231,14 @@ def submit_tool_run(
         _validate_in_place_input_root_writable(
             request, body.dataset_id, body.link_name, body.input_path
         )
-    if not is_model_download:
+    needs_output_root = resolved_mode.uses_output_dir or ingest_mode == "new_dataset"
+    if needs_output_root and body.output_root is None:
+        raise JobInputError(
+            invalid_field(
+                "output_root", "需要输出目录或入库的工具模式必须选择可写存储根"
+            ).diagnostics
+        )
+    if body.output_root is not None and not is_model_download:
         _validate_dataset_output_root_usage(request, body.output_root)
     job_type = TOOL_RUN_GPU_TYPE if resolved_mode.requires_gpu else TOOL_RUN_TYPE
     record = context.service.submit(
@@ -365,6 +372,9 @@ def ingest_tool_run(
     state = read_run_state(context.paths, record.job_id)
     if state is None or state.staging_cleaned:
         failure = _conflict("暂存目录不存在或已清理，没有可入库产物")
+        raise failure
+    if state.output_root is None:
+        failure = _conflict("该只读/无输出模式未使用可写存储根，没有可入库产物")
         raise failure
     _validate_dataset_output_root_usage(request, state.output_root)
     created = context.service.submit(

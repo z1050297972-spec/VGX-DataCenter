@@ -20,6 +20,8 @@ const MAX_STREAM_LINES = MAX_RENDERED_LINES;
 const TAIL_JUMP_THRESHOLD_BYTES = 256 * 1024;
 /** 存在后续分片时的连续追赶间隔（毫秒）。 */
 const STREAM_CATCHUP_DELAY_MS = 80;
+/** 完整日志下载的分片循环上限（64 KiB/片 × 2048 ≈ 128 MiB），防止异常响应导致死循环。 */
+const MAX_FULL_LOG_CHUNKS = 2048;
 
 interface LogLineEntry {
   readonly seq: number;
@@ -98,8 +100,12 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
   const client = useAccountClient();
   const [state, setState] = useState<StreamState>(INITIAL_STREAM);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [onlyErrors, setOnlyErrors] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<unknown>(undefined);
   const [copied, setCopied] = useState(false);
   const logRef = useRef<HTMLPreElement | null>(null);
+  const downloadAbortRef = useRef<AbortController | null>(null);
   const offsetRef = useRef(0);
   const skipPartialLineRef = useRef(false);
   const bufferedLinesRef = useRef<string[]>([]);
@@ -268,15 +274,47 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
       }
     };
   }, [client, job.job_id, job.state]);
+  useEffect(
+    () => () => {
+      downloadAbortRef.current?.abort();
+      downloadAbortRef.current = null;
+    },
+    [job.job_id],
+  );
   useEffect(() => {
     if (autoScroll && logRef.current) {
       logRef.current.scrollTop = logRef.current.scrollHeight;
     }
-  }, [state.nextSeq, autoScroll]);
+  }, [state.nextSeq, autoScroll, onlyErrors]);
 
   const visibleStatus: StreamState["status"] = state.status;
   const visibleLines: readonly LogLineEntry[] = state.status === "cleared" ? [] : state.lines;
+  const displayedLines: readonly LogLineEntry[] = onlyErrors
+    ? visibleLines.filter((item) => isErrorOrStderrLine(item.text))
+    : visibleLines;
   const outcomeSummary = terminal ? buildStreamOutcomeSummary(job, visibleLines) : null;
+
+  async function handleDownloadFullLog(): Promise<void> {
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    setDownloading(true);
+    setDownloadError(undefined);
+    try {
+      await downloadFullJobLog(client, job.job_id, controller.signal);
+    } catch (error: unknown) {
+      if (!controller.signal.aborted) {
+        setDownloadError(error);
+      }
+    } finally {
+      if (downloadAbortRef.current === controller) {
+        downloadAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) {
+        setDownloading(false);
+      }
+    }
+  }
 
   function handleToggleAutoScroll(checked: boolean): void {
     autoScrollRef.current = checked;
@@ -316,20 +354,37 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
             <Tag color="warning">已暂停滚底（有新输出）</Tag>
           )}
           <Typography.Text type="secondary">
-            共 {state.lines.length} 行（{state.totalBytes} bytes）
+            {onlyErrors
+              ? `筛选后 ${String(displayedLines.length)} / ${String(state.lines.length)} 行`
+              : `共 ${String(state.lines.length)} 行`}
+            （{state.totalBytes} bytes）
             {state.trimmed ? ` · 仅保留最近 ${String(MAX_STREAM_LINES)} 行` : ""}
           </Typography.Text>
         </Flex>
         <Flex align="center" gap="middle" wrap>
+          <Flex align="center" gap="small">
+            <Typography.Text>仅看 stderr / 报错</Typography.Text>
+            <Switch aria-label="仅看 stderr / 报错" checked={onlyErrors} onChange={setOnlyErrors} />
+          </Flex>
           <Flex align="center" gap="small">
             <Typography.Text>自动滚底</Typography.Text>
             <Switch aria-label="自动滚底" checked={autoScroll} onChange={handleToggleAutoScroll} />
           </Flex>
           <Button
             size="small"
-            disabled={visibleLines.length === 0}
+            loading={downloading}
+            disabled={visibleStatus !== "available" || state.totalBytes === 0}
             onClick={() => {
-              void copyText(visibleLines.map((item) => item.text).join("\n"), setCopied);
+              void handleDownloadFullLog();
+            }}
+          >
+            下载完整日志
+          </Button>
+          <Button
+            size="small"
+            disabled={displayedLines.length === 0}
+            onClick={() => {
+              void copyText(displayedLines.map((item) => item.text).join("\n"), setCopied);
             }}
           >
             {copied ? "已复制" : "复制输出"}
@@ -337,6 +392,7 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
         </Flex>
       </Flex>
       {state.error !== undefined && <DiagnosticCard failure={toFailureView(state.error)} />}
+      {downloadError !== undefined && <DiagnosticCard failure={toFailureView(downloadError)} />}
       {outcomeSummary && (
         <Alert
           type={outcomeSummary.alertType}
@@ -359,7 +415,13 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
           }
         />
       )}
-      <StreamBody status={visibleStatus} lines={visibleLines} logRef={logRef} />
+      <StreamBody
+        status={visibleStatus}
+        lines={displayedLines}
+        totalLoadedLines={visibleLines.length}
+        onlyErrors={onlyErrors}
+        logRef={logRef}
+      />
     </section>
   );
 }
@@ -367,12 +429,21 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
 function StreamBody(props: {
   status: StreamState["status"];
   lines: readonly LogLineEntry[];
+  totalLoadedLines: number;
+  onlyErrors: boolean;
   logRef: React.RefObject<HTMLPreElement | null>;
 }): ReactElement {
-  const { status, lines, logRef } = props;
+  const { status, lines, totalLoadedLines, onlyErrors, logRef } = props;
   if (status === "loading") return <Typography.Text>正在连接工具输出…</Typography.Text>;
   if (status === "not_started") return <Typography.Text>作业排队中，尚未产生输出</Typography.Text>;
   if (status === "cleared") return <Typography.Text>作业日志已清除</Typography.Text>;
+  if (onlyErrors && lines.length === 0 && totalLoadedLines > 0) {
+    return (
+      <pre ref={logRef} role="log" aria-label="工具流式日志" className="tools-stream-log">
+        当前缓冲窗口中未匹配到 stderr 或报错行（可关闭筛选或点击“下载完整日志”查看全文）。
+      </pre>
+    );
+  }
   return (
     <pre ref={logRef} role="log" aria-label="工具流式日志" className="tools-stream-log">
       {lines.map((line) => (
@@ -436,6 +507,46 @@ function isStderrLine(line: string): boolean {
 
 const KEY_ERROR_LINE_RE =
   /(error|exception|traceback|failed|fatal|assert|errno|panic|permission denied|not found|报错|失败|异常)/iu;
+
+function isErrorOrStderrLine(line: string): boolean {
+  return isStderrLine(line) || KEY_ERROR_LINE_RE.test(line);
+}
+
+async function downloadFullJobLog(
+  client: ReturnType<typeof useAccountClient>,
+  jobId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  let offset = 0;
+  const allLines: string[] = [];
+  for (let step = 0; step < MAX_FULL_LOG_CHUNKS; step += 1) {
+    const { chunk } = await getJobLogChunk({ client, payload: { jobId, offset }, signal });
+    if (chunk.status !== "available") {
+      break;
+    }
+    if (chunk.lines.length > 0) {
+      allLines.push(...chunk.lines);
+    }
+    if (!chunk.has_more || chunk.next_offset <= offset) {
+      break;
+    }
+    offset = chunk.next_offset;
+  }
+  if (signal.aborted) return;
+  const payload = allLines.length > 0 ? `${allLines.join("\n")}\n` : "";
+  const blob = new Blob([payload], { type: "text/plain;charset=utf-8" });
+  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return;
+  const href = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = href;
+  anchor.download = `job-${jobId}.log`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  if (typeof URL.revokeObjectURL === "function") {
+    URL.revokeObjectURL(href);
+  }
+}
 
 interface StreamOutcomeSummary {
   readonly alertType: "error" | "warning" | "success";

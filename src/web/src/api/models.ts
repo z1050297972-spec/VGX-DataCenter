@@ -376,7 +376,7 @@ export function saveModelPassedManifest(
   return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
     input.client.POST("/api/models/architectures/{arch_id}/manifest/save", {
       params: { path: { arch_id: input.archId } },
-      body: input.payload,
+      body: cleanSaveManifestInput(input.payload),
       signal,
     }),
   );
@@ -464,7 +464,7 @@ export function getLatestModelWeightsScan(input: ArchCall): Promise<LatestWeight
   );
 }
 
-// 仅传递显式指定的清单过滤布尔参数，避免把 undefined 序列化到查询串中。
+// 仅传递显式指定的清单过滤参数与非空勾选切片，避免把空数组或 undefined 序列化到查询串中。
 function cleanExportManifestQuery(query: ExportManifestQuery): ExportManifestQuery {
   const result: ExportManifestQuery = {};
   if (typeof query.include_warn === "boolean") result.include_warn = query.include_warn;
@@ -474,6 +474,28 @@ function cleanExportManifestQuery(query: ExportManifestQuery): ExportManifestQue
     result.only_ready_decision = query.only_ready_decision;
   }
   if (typeof query.only_fresh === "boolean") result.only_fresh = query.only_fresh;
+  if (Array.isArray(query.dataset_ids) && query.dataset_ids.length > 0) {
+    result.dataset_ids = query.dataset_ids;
+  }
+  if (Array.isArray(query.subset_paths) && query.subset_paths.length > 0) {
+    result.subset_paths = query.subset_paths;
+  }
+  return result;
+}
+
+// 仅在存在勾选切片时附带 dataset_ids / subset_paths，保持全量保存请求体简洁兼容。
+function cleanSaveManifestInput(payload: SaveManifestInput): SaveManifestInput {
+  const result: SaveManifestInput = {
+    include_warn: payload.include_warn,
+    only_ready: payload.only_ready,
+    exclude_stale: payload.exclude_stale,
+  };
+  if (Array.isArray(payload.dataset_ids) && payload.dataset_ids.length > 0) {
+    result.dataset_ids = payload.dataset_ids;
+  }
+  if (Array.isArray(payload.subset_paths) && payload.subset_paths.length > 0) {
+    result.subset_paths = payload.subset_paths;
+  }
   return result;
 }
 

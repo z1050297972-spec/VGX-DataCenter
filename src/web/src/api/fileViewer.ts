@@ -95,7 +95,8 @@ export function probeFile(input: AccountCall<FileLocation>): Promise<boolean> {
 
 export type VideoInfo = components["schemas"]["VideoInfo"];
 export interface VideoLocation extends FileLocation {
-  /** 起点秒数，有限且非负；每段固定60秒。 */ startS: number;
+  /** 起点秒数，有限且非负；默认每段60秒。 */ startS: number;
+  /** 可选分段转码时长（秒，1-300），省略时默认 60 秒。 */ durationS?: number;
 }
 
 /**
@@ -128,7 +129,8 @@ export function readVideoInfo(input: AccountCall<FileLocation>): Promise<VideoIn
  * @timeSemantics 起点相对于源视频开始，不缓存流。
  */
 export function videoUrl(location: VideoLocation): string {
-  return `/api/datasets/${encodeURIComponent(location.datasetId)}/video?link_name=${encodeURIComponent(location.linkName)}&path=${encodeURIComponent(location.path)}&start_s=${String(location.startS)}&duration_s=60`;
+  const durationS = location.durationS ?? 60;
+  return `/api/datasets/${encodeURIComponent(location.datasetId)}/video?link_name=${encodeURIComponent(location.linkName)}&path=${encodeURIComponent(location.path)}&start_s=${String(location.startS)}&duration_s=${String(durationS)}`;
 }
 
 /**
@@ -180,6 +182,37 @@ export function readParquet(input: AccountCall<ParquetLocation>): Promise<Parque
       params: {
         path: { dataset_id: value.datasetId },
         query: { link_name: value.linkName, path: value.path, offset: value.offset, limit: 200 },
+      },
+      signal,
+    }),
+  );
+}
+
+export type EpisodeInspectView = components["schemas"]["EpisodeInspectView"];
+export type EpisodeCameraView = components["schemas"]["EpisodeCameraView"];
+export type EpisodeFeatureOption = components["schemas"]["EpisodeFeatureOption"];
+export type EpisodeCurvePoint = components["schemas"]["EpisodeCurvePoint"];
+
+export interface EpisodeLocation extends FileLocation {
+  /** 要查看的 episode 编号（从 0 起）。 */ episodeIndex: number;
+  /** 可选绘制曲线的数值特征列名。 */ featureKey?: string;
+  /** 可选绘制维度索引（从 0 起）。 */ dimIndex?: number;
+}
+
+/** 只读加载 LeRobot v3 单条 episode 的视频片段元信息与所选单维轨迹曲线。 */
+export function inspectEpisode(input: AccountCall<EpisodeLocation>): Promise<EpisodeInspectView> {
+  const value = input.payload;
+  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/datasets/{dataset_id}/episode", {
+      params: {
+        path: { dataset_id: value.datasetId },
+        query: {
+          link_name: value.linkName,
+          path: value.path,
+          episode_index: value.episodeIndex,
+          ...(value.featureKey ? { feature_key: value.featureKey } : {}),
+          dim_index: value.dimIndex ?? 0,
+        },
       },
       signal,
     }),

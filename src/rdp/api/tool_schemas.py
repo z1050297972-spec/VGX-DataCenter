@@ -216,7 +216,7 @@ class SubmitToolRunPayload(_ToolApiModel):
         default=None, min_length=1, max_length=2048, pattern=_PATH_PATTERN
     )
     params: dict[str, ParamValue] = Field(default_factory=dict)
-    output_root: str = Field(pattern=f"^{JOB_TYPE_KEY_PATTERN}$")
+    output_root: str | None = Field(default=None, pattern=f"^{JOB_TYPE_KEY_PATTERN}$")
     target_dir: str = Field(default="转换", min_length=1, max_length=512)
     dataset_name: EntryName | None = None
     ingest_mode: IngestMode | None = None

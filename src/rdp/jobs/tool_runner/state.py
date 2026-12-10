@@ -114,7 +114,7 @@ class ToolRunState(BaseModel):
     input_dataset_id: str | None = None
     input_source_id: str | None = None
     input_path: str | None = None
-    output_root: str
+    output_root: str | None = None
     target_dir: str
     output_format: str
     output_version: str | None = None

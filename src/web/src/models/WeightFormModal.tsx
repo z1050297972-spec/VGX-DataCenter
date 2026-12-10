@@ -123,11 +123,20 @@ interface RemoteDatasetSelectResult {
   readonly recordSelection: (nextIds: readonly string[]) => void;
 }
 
-function useRemoteDatasetSelectOptions(selectedIds: readonly string[]): RemoteDatasetSelectResult {
+function useRemoteDatasetSelectOptions(
+  selectedIds: readonly string[],
+  initialDatasetNames?: Readonly<Record<string, string>>,
+): RemoteDatasetSelectResult {
   const client = useAccountClient();
   const identity = useCurrentAccount();
   const [keyword, setKeyword] = useState("");
-  const [knownLabels, setKnownLabels] = useState<Record<string, string>>({});
+  const [knownLabels, setKnownLabels] = useState<Record<string, string>>(() => {
+    const initial: Record<string, string> = {};
+    for (const [id, name] of Object.entries(initialDatasetNames ?? {})) {
+      if (id && name) initial[id] = `${name} (${id})`;
+    }
+    return initial;
+  });
   const timerRef = useRef<number | undefined>(undefined);
   useEffect(
     () => () => {
@@ -269,7 +278,7 @@ function WeightFormBody({
   const [createdWeight, setCreatedWeight] = useState<ModelWeight | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
 
-  const datasetSelect = useRemoteDatasetSelectOptions(datasetIds);
+  const datasetSelect = useRemoteDatasetSelectOptions(datasetIds, weight?.dataset_names);
 
   const selectedArch = architectures.find((item) => item.arch_id === archId) ?? null;
 

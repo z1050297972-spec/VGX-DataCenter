@@ -199,7 +199,9 @@ function ToolTraceSummary(props: { state: NonNullable<ToolRunDetail["state"]> })
         {state.tool.executable_sha256 ? state.tool.executable_sha256.slice(0, 12) : "未记录"}
       </Descriptions.Item>
       <Descriptions.Item label="输出目标">
-        {state.output_root} / {state.target_dir}
+        {state.output_root
+          ? `${state.output_root} / ${state.target_dir}`
+          : "本机工作区（tool_scratch，无输出根）"}
       </Descriptions.Item>
       {!state.staging_cleaned && (
         <Descriptions.Item label="暂存输出路径">{state.staging_dir}/out</Descriptions.Item>

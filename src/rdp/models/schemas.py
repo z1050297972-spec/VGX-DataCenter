@@ -215,6 +215,7 @@ class ModelWeightView(BaseModel):
     description: str | None
     weight_kind: WeightKind
     dataset_ids: tuple[str, ...]
+    dataset_names: dict[str, str] = Field(default_factory=dict)
     disk_status: WeightDiskStatus
     status: WeightStatus
     created_by_id: int | None
@@ -332,6 +333,8 @@ class ManifestExportFilters(BaseModel):
     include_warn: bool = True
     only_ready: bool = False
     exclude_stale: bool = False
+    dataset_ids: tuple[str, ...] = ()
+    subset_paths: tuple[str, ...] = ()
 
 
 class PassedSubsetManifestEntry(BaseModel):

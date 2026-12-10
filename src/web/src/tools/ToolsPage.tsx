@@ -952,7 +952,7 @@ function buildRunPayload(
     link_name: source.link_name,
     input_path: source.input_path,
     params: cleanParams(values.params, activeParams),
-    output_root: values.output_root ?? "",
+    output_root: activeMode.usesOutputDir ? (values.output_root ?? null) : null,
     target_dir: values.target_dir?.trim() || activeMode.defaultTargetDir,
     dataset_name: ingestMode === "new_dataset" ? targetName : null,
     ingest_mode: ingestMode,
@@ -1001,7 +1001,9 @@ function buildLivePreview(
     params: activeParams,
     values: values?.params ?? defaultParamValues(activeParams),
     inputPlaceholder: resolveInputPlaceholder(values),
-    outputPlaceholder: `${rootPart}/暂存/工具/<作业号>/out`,
+    outputPlaceholder: activeMode.usesOutputDir
+      ? `${rootPart}/暂存/工具/<作业号>/out`
+      : "<本机工作区>/out",
     appendFlags: true,
   });
 }
@@ -1174,12 +1176,19 @@ function ToolOutputFields(props: {
   rootsLoading: boolean;
   writableRoots: { name: string; path: string; online: boolean }[];
 }): ReactElement {
-  const showRegisterFields = props.usesOutputDir && props.ingestMode === "new_dataset";
+  if (!props.usesOutputDir) {
+    return (
+      <Typography.Paragraph type="secondary">
+        当前模式不写入新数据集输出目录，将自动复用本机工作区（tool_scratch），无需选择可写输出存储根。
+      </Typography.Paragraph>
+    );
+  }
+  const showRegisterFields = props.ingestMode === "new_dataset";
   return (
     <>
       <Form.Item
         name="output_root"
-        label={props.usesOutputDir ? "输出可写存储根" : "作业暂存存储根"}
+        label="输出可写存储根"
         rules={[{ required: true, message: "请选择可写存储根" }]}
       >
         <Select
@@ -1191,16 +1200,14 @@ function ToolOutputFields(props: {
           }))}
         />
       </Form.Item>
-      {props.usesOutputDir && (
-        <Form.Item name="ingest_mode" label="完成后结果登记方式">
-          <Radio.Group
-            options={[
-              { value: "new_dataset", label: "自动整包登记为 1 个新数据集" },
-              { value: "none", label: "仅运行输出（暂不动数据集列表）" },
-            ]}
-          />
-        </Form.Item>
-      )}
+      <Form.Item name="ingest_mode" label="完成后结果登记方式">
+        <Radio.Group
+          options={[
+            { value: "new_dataset", label: "自动整包登记为 1 个新数据集" },
+            { value: "none", label: "仅运行输出（暂不动数据集列表）" },
+          ]}
+        />
+      </Form.Item>
       {showRegisterFields && (
         <>
           <Form.Item

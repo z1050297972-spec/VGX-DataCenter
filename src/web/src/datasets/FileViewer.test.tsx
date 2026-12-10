@@ -501,3 +501,86 @@ it("原生 H.264 视频跳转直接定位 currentTime，不降级转码流", asy
     page.close();
   }
 });
+
+// 契约：最小化 LeRobot v3 Episode 同步查看器同屏展示双相机视频、共享时间游标与 1 条可选 state/action 曲线，支持切集与切特征。
+it("LeRobot v3 Episode 同步查看器支持双相机同步、曲线特征切换与上一集/下一集", async () => {
+  const episodeQueries: URLSearchParams[] = [];
+  const fallback = datasetFetch([]);
+  const page = mountPage(
+    `/datasets?selected=${encodeURIComponent(taskEntry.entry_path)}`,
+    async (request) => {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/datasets/detail") return Response.json(viewerDetail);
+      if (url.pathname.endsWith("/files")) {
+        return Response.json({ items: [], offset: 0, limit: 100, has_more: false });
+      }
+      if (url.pathname.endsWith("/video-info")) {
+        return Response.json({ codec: "h264", duration_s: 60 });
+      }
+      if (url.pathname.endsWith("/episode")) {
+        episodeQueries.push(url.searchParams);
+        const epIdx = Number(url.searchParams.get("episode_index") ?? "0");
+        const feature = url.searchParams.get("feature_key") ?? "action";
+        return Response.json({
+          codebase_version: "v3.0",
+          fps: 20,
+          total_episodes: 5,
+          episode_index: epIdx,
+          length: 100,
+          duration_s: 5,
+          task_text: epIdx === 0 ? "pick cup" : "place cup",
+          data_path: "data/chunk-000/file-000.parquet",
+          cameras: [
+            {
+              key: "observation.images.top",
+              video_path: "videos/observation.images.top/chunk-000/file-000.mp4",
+              from_timestamp: epIdx * 5,
+              to_timestamp: (epIdx + 1) * 5,
+            },
+            {
+              key: "observation.images.wrist",
+              video_path: "videos/observation.images.wrist/chunk-000/file-000.mp4",
+              from_timestamp: epIdx * 5,
+              to_timestamp: (epIdx + 1) * 5,
+            },
+          ],
+          features: [
+            { key: "action", dim_count: 2, names: ["act_x", "act_waist"] },
+            { key: "observation.state", dim_count: 2, names: ["st_x", "st_waist"] },
+          ],
+          selected_feature: feature,
+          selected_dim: Number(url.searchParams.get("dim_index") ?? "0"),
+          points: [
+            { t_s: 0, frame_index: 0, value: 0.33 },
+            { t_s: 2.5, frame_index: 50, value: -1.25 },
+            { t_s: 5, frame_index: 99, value: 0.45 },
+          ],
+          min_value: -1.25,
+          max_value: 0.45,
+          non_finite_count: 0,
+        });
+      }
+      return fallback(request);
+    },
+  );
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: "Episode 同步查看" }));
+    const inspector = await screen.findByRole("region", { name: "LeRobot v3 Episode 同步查看器" });
+    expect(await within(inspector).findByText("LeRobot v3.0")).toBeTruthy();
+    expect(within(inspector).getByText("任务指令：pick cup")).toBeTruthy();
+    expect(within(inspector).getByLabelText("相机 A视频 observation.images.top")).toBeTruthy();
+    expect(within(inspector).getByLabelText("相机 B视频 observation.images.wrist")).toBeTruthy();
+    expect(
+      within(inspector).getByRole("img", {
+        name: "Episode 状态动作同步曲线（点击曲线可跳转时间游标）",
+      }),
+    ).toBeTruthy();
+    expect(within(inspector).getByRole("slider", { name: "Episode 同步时间游标" })).toBeTruthy();
+
+    fireEvent.click(within(inspector).getByRole("button", { name: "下一集" }));
+    expect(await within(inspector).findByText("任务指令：place cup")).toBeTruthy();
+    expect(episodeQueries.some((params) => params.get("episode_index") === "1")).toBe(true);
+  } finally {
+    page.close();
+  }
+});

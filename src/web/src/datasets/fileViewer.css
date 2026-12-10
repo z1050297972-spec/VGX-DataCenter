@@ -91,3 +91,128 @@
   padding: 0;
   height: auto;
 }
+
+/* LeRobot v3 单条 Episode 同步查看器样式（沿用 --rdp-* 令牌，不引入第三方图表库）。 */
+.episode-inspector {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.episode-session,
+.episode-error-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.episode-subpath,
+.episode-mono {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-caption);
+}
+
+.episode-task-line {
+  font-size: var(--rdp-font-body);
+  overflow-wrap: anywhere;
+}
+
+.episode-video-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.episode-video-grid-dual {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 800px) {
+  .episode-video-grid-dual {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.episode-camera-card,
+.episode-timeline-bar,
+.episode-curve-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-2) var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-subtle);
+  min-width: 0;
+}
+
+.episode-camera-select {
+  min-width: 200px;
+  max-width: 100%;
+}
+
+.episode-feature-select {
+  min-width: 180px;
+  max-width: 100%;
+}
+
+.episode-dim-select {
+  min-width: 140px;
+  max-width: 100%;
+}
+
+.episode-video-el {
+  width: 100%;
+  max-height: 360px;
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-text);
+}
+
+.episode-curve-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  cursor: crosshair;
+}
+
+.episode-curve-bg {
+  fill: var(--rdp-surface);
+  stroke: var(--rdp-border);
+  stroke-width: 1;
+}
+
+.episode-curve-grid {
+  stroke: var(--rdp-border);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+
+.episode-curve-axis {
+  fill: var(--rdp-muted);
+  font-family: var(--rdp-mono);
+  font-size: 11px;
+}
+
+.episode-curve-line {
+  fill: none;
+  stroke: var(--rdp-accent);
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+}
+
+.episode-curve-cursor {
+  stroke: var(--rdp-danger);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+}
+
+.episode-curve-dot {
+  fill: var(--rdp-danger);
+}

@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Final, Literal, cast
 
 from pydantic import JsonValue, ValidationError
-from sqlalchemy import func, select, text
+from sqlalchemy import bindparam, func, select, text
 from sqlalchemy.orm import Session, defer
 
 from rdp.audit.records import append_operation
@@ -216,6 +216,8 @@ class ManifestExportOptions:
     only_fresh: bool = False
     only_ready: bool = False
     exclude_stale: bool = False
+    dataset_ids: tuple[str, ...] = ()
+    subset_paths: tuple[str, ...] = ()
 
     @property
     def effective_only_ready(self) -> bool:
@@ -1463,18 +1465,24 @@ def export_passed_manifest(
         session, ds_by_id.keys(), account_id=scope.account_id, role=scope.role
     )
 
+    selected_dataset_ids = _normalize_selected_values(opts.dataset_ids)
+    selected_subset_paths = _normalize_selected_paths(opts.subset_paths)
+    selected_dataset_set = frozenset(selected_dataset_ids)
+    selected_subset_set = frozenset(selected_subset_paths)
+
     allowed_verdicts = (
         ("pass", "partial_pass", "warning") if opts.include_warn else ("pass", "partial_pass")
     )
-    check_rows = tuple(
-        session.scalars(
-            select(DatasetArchitectureCheckRow)
-            .where(
-                DatasetArchitectureCheckRow.arch_id == arch_id,
-                DatasetArchitectureCheckRow.auto_verdict.in_(allowed_verdicts),
-            )
-            .order_by(DatasetArchitectureCheckRow.dataset_id)
+    check_query = select(DatasetArchitectureCheckRow).where(
+        DatasetArchitectureCheckRow.arch_id == arch_id,
+        DatasetArchitectureCheckRow.auto_verdict.in_(allowed_verdicts),
+    )
+    if selected_dataset_set:
+        check_query = check_query.where(
+            DatasetArchitectureCheckRow.dataset_id.in_(selected_dataset_set)
         )
+    check_rows = tuple(
+        session.scalars(check_query.order_by(DatasetArchitectureCheckRow.dataset_id))
     )
 
     exported_datasets: list[PassedDatasetManifestEntry] = []
@@ -1504,6 +1512,12 @@ def export_passed_manifest(
             include_warn=opts.include_warn,
             roots_by_name=roots_by_name,
         )
+        if selected_subset_set:
+            subsets = tuple(
+                sub
+                for sub in subsets
+                if _normalize_posix_match(sub.subset_path) in selected_subset_set
+            )
         if not subsets:
             continue
         total_subsets += len(subsets)
@@ -1526,6 +1540,8 @@ def export_passed_manifest(
             include_warn=opts.include_warn,
             only_ready=effective_only_ready,
             exclude_stale=effective_exclude_stale,
+            dataset_ids=selected_dataset_ids,
+            subset_paths=selected_subset_paths,
         ),
         arch_id=arch.arch_id,
         arch_slug=arch.slug,
@@ -1536,6 +1552,22 @@ def export_passed_manifest(
         subset_count=total_subsets,
         datasets=tuple(exported_datasets),
     )
+
+
+def _normalize_selected_values(raw: Sequence[str]) -> tuple[str, ...]:
+    """清洗并去重客户端传入的数据集编号筛选切片，保持原顺序。"""
+    return tuple(dict.fromkeys(item.strip() for item in raw if item.strip()))
+
+
+def _normalize_posix_match(raw: str) -> str:
+    """规范化用于子集路径精确比对的 POSIX 字符串（剥离尾斜杠但保留根 `/`）。"""
+    stripped = raw.strip().rstrip("/")
+    return stripped or "/"
+
+
+def _normalize_selected_paths(raw: Sequence[str]) -> tuple[str, ...]:
+    """清洗并去重客户端传入的子集路径筛选切片。"""
+    return tuple(dict.fromkeys(_normalize_posix_match(item) for item in raw if item.strip()))
 
 
 @dataclass(frozen=True)
@@ -2008,13 +2040,30 @@ def _load_single_indexed_dataset(session: Session, dataset_id: str) -> _DatasetM
     )
 
 
+def _load_dataset_names_by_ids(session: Session, dataset_ids: Sequence[str]) -> dict[str, str]:
+    """按 500 条分片批量查询已索引数据集的名称映射，消除权重页前端 N+1 查询。"""
+    unique = tuple(dict.fromkeys(ds_id for ds_id in dataset_ids if ds_id))
+    if not unique:
+        return {}
+    stmt = text("SELECT dataset_id, name FROM datasets WHERE dataset_id IN :ids").bindparams(
+        bindparam("ids", expanding=True)
+    )
+    names: dict[str, str] = {}
+    for start in range(0, len(unique), 500):
+        chunk = list(unique[start : start + 500])
+        for ds_id, name in session.execute(stmt, {"ids": chunk}).all():
+            if isinstance(ds_id, str) and isinstance(name, str) and name:
+                names[ds_id] = name
+    return names
+
+
 def _build_weight_views(
     session: Session,
     rows: Sequence[ModelWeightRow],
     *,
     scope: ActorScope | None,
 ) -> tuple[ModelWeightView, ...]:
-    """批量将 ModelWeightRow 转为包含架构名称、完整路径与 ACL 过滤数据集列表的视图。"""
+    """批量将 ModelWeightRow 转为包含架构名称、完整路径与 ACL 过滤数据集名称映射的视图。"""
     if not rows:
         return ()
     arch_ids = {row.arch_id for row in rows}
@@ -2029,15 +2078,19 @@ def _build_weight_views(
         session, account_id=scope.account_id, role=scope.role
     )
     visible_ds: set[str] | None = None
+    all_ds = [ds_id for row in rows for ds_id in row.dataset_ids_json]
     if enforced and scope is not None:
-        all_ds = {ds_id for row in rows for ds_id in row.dataset_ids_json}
-        if all_ds:
+        unique_ds = set(all_ds)
+        if unique_ds:
             access = resolve_dataset_access(
-                session, all_ds, account_id=scope.account_id, role=scope.role
+                session, unique_ds, account_id=scope.account_id, role=scope.role
             )
             visible_ds = {ds_id for ds_id, sc in access.items() if sc.visible}
         else:
             visible_ds = set()
+    # 仅对 ACL 可见的数据集编号批量解析名称，绝不向受限成员泄露禁访数据集名称。
+    visible_ds_for_names = [ds_id for ds_id in all_ds if visible_ds is None or ds_id in visible_ds]
+    ds_name_map = _load_dataset_names_by_ids(session, visible_ds_for_names)
 
     views: list[ModelWeightView] = []
     for row in rows:
@@ -2051,6 +2104,7 @@ def _build_weight_views(
         ds_ids = tuple(
             ds_id for ds_id in row.dataset_ids_json if visible_ds is None or ds_id in visible_ds
         )
+        ds_names = {ds_id: ds_name_map[ds_id] for ds_id in ds_ids if ds_id in ds_name_map}
         views.append(
             ModelWeightView(
                 weight_id=row.weight_id,
@@ -2068,6 +2122,7 @@ def _build_weight_views(
                 description=row.description,
                 weight_kind=cast(WeightKind, row.weight_kind),
                 dataset_ids=ds_ids,
+                dataset_names=ds_names,
                 disk_status=cast(WeightDiskStatus, row.disk_status),
                 status=cast(WeightStatus, row.status),
                 created_by_id=row.created_by_id,

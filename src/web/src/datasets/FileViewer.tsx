@@ -22,11 +22,14 @@ import { formatDateTime } from "../time";
 import { formatBytes } from "./formatBytes";
 import { ParquetPreview } from "./ParquetPreview";
 import { JsonViewer } from "./JsonViewer";
+import { EpisodeInspector } from "./EpisodeInspector";
 import "./fileViewer.css";
 
 export interface FileViewerProps {
   /** 已知永久编号。 */ datasetId: string | null;
   /** 当前规范登记链接名，不是文件系统路径。 */ linkNames: string[];
+  /** 可选初始视图模式：默认 files 目录预览，传 episode 直接进入 LeRobot v3 同步查看。 */
+  initialMode?: "files" | "episode";
 }
 
 /** 目录列表保留 15 秒新鲜度与 60 秒内存回收，消除点上一级或面包屑返回时的重复白屏转圈；手动刷新仍立即重取。 */
@@ -62,6 +65,7 @@ export function FileViewer(props: FileViewerProps & { datasetId: string }): Reac
   const activePath = selectedLink === linkName ? path : "";
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<FileItem | null>(null);
+  const [viewMode, setViewMode] = useState<"files" | "episode">(props.initialMode ?? "files");
   const client = useAccountClient();
   const identity = useCurrentAccount();
   const location = { datasetId: props.datasetId, linkName, path: activePath };
@@ -129,39 +133,61 @@ export function FileViewer(props: FileViewerProps & { datasetId: string }): Reac
               >
                 刷新
               </Button>
+              <Button
+                type={viewMode === "episode" ? "primary" : "default"}
+                aria-label="Episode 同步查看"
+                onClick={() => {
+                  setViewMode((prev) => (prev === "episode" ? "files" : "episode"));
+                }}
+              >
+                {viewMode === "episode" ? "返回文件预览" : "Episode 同步查看"}
+              </Button>
             </Flex>
           </Flex>
-          {query.isFetching && !query.data && <p role="status">正在读取目录</p>}
-          {query.error && <DiagnosticCard failure={toFailureView(query.error)} />}
-          <div className="file-viewer-columns">
-            <div className="file-viewer-directory" aria-label="原文件目录">
-              <Directory
-                page={query.data}
-                fetching={query.isFetching}
-                offset={offset}
-                onPage={setOffset}
-                onOpen={(item) => {
-                  if (item.kind === "directory")
-                    go([activePath, item.name].filter(Boolean).join("/"));
-                  else setSelected(item);
-                }}
-              />
-            </div>
-            <div className="file-viewer-preview" aria-label="原文件预览">
-              {selected ? (
-                <Preview
-                  key={`${linkName}/${activePath}/${selected.name}`}
-                  location={{
-                    ...location,
-                    path: [activePath, selected.name].filter(Boolean).join("/"),
-                  }}
-                  name={selected.name}
-                />
-              ) : (
-                <p>选择文件以预览</p>
-              )}
-            </div>
-          </div>
+          {viewMode === "episode" ? (
+            <EpisodeInspector
+              datasetId={props.datasetId}
+              linkName={linkName}
+              subsetPath={activePath}
+              onBrowseFiles={() => {
+                setViewMode("files");
+              }}
+            />
+          ) : (
+            <>
+              {query.isFetching && !query.data && <p role="status">正在读取目录</p>}
+              {query.error && <DiagnosticCard failure={toFailureView(query.error)} />}
+              <div className="file-viewer-columns">
+                <div className="file-viewer-directory" aria-label="原文件目录">
+                  <Directory
+                    page={query.data}
+                    fetching={query.isFetching}
+                    offset={offset}
+                    onPage={setOffset}
+                    onOpen={(item) => {
+                      if (item.kind === "directory")
+                        go([activePath, item.name].filter(Boolean).join("/"));
+                      else setSelected(item);
+                    }}
+                  />
+                </div>
+                <div className="file-viewer-preview" aria-label="原文件预览">
+                  {selected ? (
+                    <Preview
+                      key={`${linkName}/${activePath}/${selected.name}`}
+                      location={{
+                        ...location,
+                        path: [activePath, selected.name].filter(Boolean).join("/"),
+                      }}
+                      name={selected.name}
+                    />
+                  ) : (
+                    <p>选择文件以预览</p>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
         </>
       )}
     </section>

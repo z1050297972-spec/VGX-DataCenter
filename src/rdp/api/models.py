@@ -35,6 +35,7 @@ from rdp.api.job_schemas import JobResponse
 from rdp.api.model_schemas import (
     CreateArchitectureRequest,
     CreateWeightRequest,
+    ExportManifestQuery,
     LatestWeightsScanResponse,
     ModelArchitecturesResponse,
     ModelTemplatesResponse,
@@ -556,18 +557,14 @@ def get_model_passed_manifest(
     arch_id: int,
     request: Request,
     context: AuthenticatedContext,
-    only_ready: Annotated[bool, Query()] = False,
-    include_warn: Annotated[bool, Query()] = True,
-    exclude_stale: Annotated[bool, Query()] = False,
-    only_ready_decision: Annotated[bool, Query()] = False,
-    only_fresh: Annotated[bool, Query()] = False,
+    query: Annotated[ExportManifestQuery, Query()],
 ) -> PassedManifestExport:
-    """导出经 ACL 严格过滤与跨根子集裁剪后的通过子集清单 JSON。"""
+    """导出经 ACL 严格过滤、跨根子集裁剪及可选勾选切片后的通过子集清单 JSON。"""
     _validate_positive_id(arch_id, "arch_id")
     engine = _require_engine(request)
     scope = _actor_scope(context)
-    effective_only_ready = only_ready or only_ready_decision
-    effective_exclude_stale = exclude_stale or only_fresh
+    effective_only_ready = query.only_ready or query.only_ready_decision
+    effective_exclude_stale = query.exclude_stale or query.only_fresh
     with session_scope(engine, read_only=True) as session:
         return export_passed_manifest(
             session,
@@ -576,8 +573,10 @@ def get_model_passed_manifest(
             now=context.now,
             options=ManifestExportOptions(
                 only_ready=effective_only_ready,
-                include_warn=include_warn,
+                include_warn=query.include_warn,
                 exclude_stale=effective_exclude_stale,
+                dataset_ids=tuple(query.dataset_ids or ()),
+                subset_paths=tuple(query.subset_paths or ()),
             ),
         )
 
@@ -593,7 +592,7 @@ def post_save_model_passed_manifest(
     context: AuthenticatedContext,
     body: Annotated[SaveManifestRequest | None, Body()] = None,
 ) -> SavedManifestResponse:
-    """将与 GET 完全同口径 ACL 过滤后的通过子集清单原子保存到受控状态目录，供训练/工具直接读取。"""
+    """将与 GET 完全同口径 ACL 过滤与切片后的通过子集清单原子保存到受控状态目录，供训练/工具直接读取。"""
     _validate_positive_id(arch_id, "arch_id")
     payload = body or SaveManifestRequest()
     engine = _require_engine(request)
@@ -622,6 +621,8 @@ def post_save_model_passed_manifest(
                 only_ready=payload.only_ready,
                 include_warn=payload.include_warn,
                 exclude_stale=payload.exclude_stale,
+                dataset_ids=payload.dataset_ids or (),
+                subset_paths=payload.subset_paths or (),
             ),
         )
     file_path, filename, size_bytes = _write_saved_manifest(state_dir, manifest)

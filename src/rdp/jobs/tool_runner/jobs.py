@@ -17,6 +17,7 @@ from rdp.accounts.types import Role
 from rdp.infra.actors import ActorRef
 from rdp.infra.config import StorageRootConfig
 from rdp.infra.db.connection import session_scope
+from rdp.infra.db.validation import invalid_field
 from rdp.infra.diagnostics import (
     ConflictError,
     DefectError,
@@ -28,6 +29,7 @@ from rdp.infra.diagnostics import (
 )
 from rdp.infra.hf_token import read_hf_token
 from rdp.jobs._download_receipt import derive_repo_dataset_name, read_download_receipt
+from rdp.jobs.errors import JobInputError
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.outcome import JobOutcome
@@ -41,6 +43,7 @@ from rdp.jobs.tool_runner._runtime import (
     cleanup_run_dirs,
     collect_tool_trace,
     prepare_run_dirs,
+    prepare_scratch_only_run_dirs,
     remove_if_empty,
     require_writable_root,
     resolve_input_source,
@@ -300,14 +303,27 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
         and normalized.get("repo_type") == "model"
         and ingest_mode == "none"
     )
-    root = require_writable_root(
-        rescan,
-        params.output_root,
-        context.reporter.check_cancelled,
-        require_dataset_usage=not is_model_download,
-    )
+    needs_output_root = resolved_mode.uses_output_dir or ingest_mode == "new_dataset"
     run_dir_id, previous_items = _resolve_resume_dir(nav_write, params, context.job_id)
-    staging_dir, output_dir, scratch_dir = prepare_run_dirs(root, nav_write.paths, run_dir_id)
+    if params.output_root is not None:
+        root: StorageRootConfig | None = require_writable_root(
+            rescan,
+            params.output_root,
+            context.reporter.check_cancelled,
+            require_dataset_usage=not is_model_download,
+        )
+        staging_dir, output_dir, scratch_dir = prepare_run_dirs(root, nav_write.paths, run_dir_id)
+    elif not needs_output_root:
+        root = None
+        staging_dir, output_dir, scratch_dir = prepare_scratch_only_run_dirs(
+            nav_write.paths, run_dir_id
+        )
+    else:
+        raise JobInputError(
+            invalid_field(
+                "output_root", "需要输出目录或入库的工具模式必须指定可写存储根"
+            ).diagnostics
+        )
     phase = "resume" if params.resume_from_job_id is not None else "run"
     argv = build_command_argv(
         ToolContext(
@@ -331,7 +347,7 @@ def _execute_run(dependencies: ToolRunnerDependencies | None, context: Execution
         input_dataset_id=resolved.dataset_id,
         input_source_id=resolved.source_id,
         input_path=None if resolved.input_path is None else str(resolved.input_path),
-        output_root=root.name,
+        output_root=None if root is None else root.name,
         target_dir=params.target_dir,
         output_format=resolved_mode.output_format,
         output_version=resolve_output_version(resolved_mode, normalized),
@@ -426,6 +442,10 @@ def _execute_ingest(dependencies: ToolRunnerDependencies | None, context: Execut
             warning_count=0,
         )
     )
+    if state.output_root is None:
+        raise JobInputError(
+            invalid_field("run_job_id", "该无输出模式未使用可写存储根，没有可入库产物").diagnostics
+        )
     root = require_writable_root(
         nav_write.rescan,
         state.output_root,
@@ -566,8 +586,10 @@ def _execute_cleanup(
             )
         )
         return
-    root = require_writable_root(
-        nav_write.rescan, state.output_root, context.reporter.check_cancelled
+    root: StorageRootConfig | None = (
+        require_writable_root(nav_write.rescan, state.output_root, context.reporter.check_cancelled)
+        if state.output_root is not None
+        else None
     )
     cleanup_run_dirs(
         root,
@@ -758,7 +780,7 @@ def _log_run_start(
 
 def _finalize_run_output(
     nav_write: NavWriteDependencies,
-    root: StorageRootConfig,
+    root: StorageRootConfig | None,
     context: ExecutionContext,
     state: ToolRunState,
     resolved_mode: ResolvedToolMode,

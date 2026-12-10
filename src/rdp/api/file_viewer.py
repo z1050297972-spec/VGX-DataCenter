@@ -27,6 +27,7 @@ from rdp.infra.diagnostics import (
     ExternalError,
 )
 from rdp.infra.storage import OfflineReason
+from rdp.jobs._file_episode import EpisodeInspectView, EpisodeQuery
 from rdp.jobs._file_parquet import ParquetPage
 from rdp.jobs._file_video import VideoInfo, VideoQuery, VideoStream
 from rdp.jobs.dataset_browser.schemas import DatasetId
@@ -347,6 +348,23 @@ def preview_dataset_parquet(
         同步工作线程中执行，整个读取受配置的存储秒级预算限制。
     """
     return _service(request).parquet_page(
+        JobRequest(identity(account), account.now, account.audit), dataset_id, query
+    )
+
+
+@router.get(
+    "/{dataset_id}/episode",
+    response_model=EpisodeInspectView,
+    operation_id="inspect_dataset_episode",
+)
+def inspect_dataset_episode(
+    request: Request,
+    account: _Account,
+    dataset_id: DatasetId,
+    query: Annotated[EpisodeQuery, Query()],
+) -> EpisodeInspectView:
+    """只读解析 LeRobot v3 单条 episode 的相机视频片段与可选状态/动作维度曲线。"""
+    return _service(request).episode_inspect(
         JobRequest(identity(account), account.now, account.audit), dataset_id, query
     )
 

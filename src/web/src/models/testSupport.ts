@@ -411,6 +411,7 @@ export const sampleWeight: ModelWeight = {
   description: "官方发布基座权重",
   weight_kind: "base",
   dataset_ids: ["dataset-14"],
+  dataset_names: { "dataset-14": "libero_10" },
   disk_status: "present",
   status: "active",
   created_by_id: 1,
@@ -468,6 +469,8 @@ export const sampleManifest: PassedManifestExport = {
     include_warn: true,
     only_ready: false,
     exclude_stale: false,
+    dataset_ids: [],
+    subset_paths: [],
   },
   dataset_count: 1,
   subset_count: 1,
@@ -482,6 +485,7 @@ export const sampleManifest: PassedManifestExport = {
       passed_subsets: [
         {
           subset_path: "/mnt/dataset1/lerobot/libero_10_sub1",
+          subset_rel_path: "lerobot/libero_10_sub1",
           storage_root_name: "dataset1",
           verdict: "pass",
           codebase_version: "v2.1",
@@ -709,31 +713,41 @@ function handleArchSubroute(
   }
   if (suffix === "/manifest") return Response.json(sampleManifest);
   if (suffix === "/manifest/save" && ctx.method === "POST") {
-    const body = (ctx.body ?? {}) as Partial<SaveManifestInput>;
-    const filters = {
-      include_warn: body.include_warn ?? true,
-      only_ready: body.only_ready ?? false,
-      exclude_stale: body.exclude_stale ?? false,
-    };
-    const saved: SavedManifestResult = {
-      file_path: `/var/lib/rdp/state/manifests/${arch.slug}-v${String(arch.spec_version)}-manifest.json`,
-      filename: `${arch.slug}-v${String(arch.spec_version)}-manifest.json`,
-      size_bytes: 1024,
-      exported_at: sampleManifest.exported_at,
-      manifest: {
-        ...sampleManifest,
-        arch_id: archId,
-        arch_slug: arch.slug,
-        arch_name: arch.name,
-        spec_version: arch.spec_version,
-        export_filters: filters,
-      },
-    };
-    return Response.json(saved);
+    return handleManifestSaveRoute(ctx, archId, arch);
   }
   if (suffix === "/admission-matrix") return handleMatrixRoute(ctx, archId, arch);
   if (suffix.startsWith("/checks/")) return handleCheckDetailRoute(ctx, suffix);
   return null;
+}
+
+function handleManifestSaveRoute(
+  ctx: ArchRouteCtx,
+  archId: number,
+  arch: ModelArchitecture,
+): Response {
+  const body = (ctx.body ?? {}) as Partial<SaveManifestInput>;
+  const filters = {
+    include_warn: body.include_warn ?? true,
+    only_ready: body.only_ready ?? false,
+    exclude_stale: body.exclude_stale ?? false,
+    dataset_ids: body.dataset_ids ?? [],
+    subset_paths: body.subset_paths ?? [],
+  };
+  const saved: SavedManifestResult = {
+    file_path: `/var/lib/rdp/state/manifests/${arch.slug}-v${String(arch.spec_version)}-manifest.json`,
+    filename: `${arch.slug}-v${String(arch.spec_version)}-manifest.json`,
+    size_bytes: 1024,
+    exported_at: sampleManifest.exported_at,
+    manifest: {
+      ...sampleManifest,
+      arch_id: archId,
+      arch_slug: arch.slug,
+      arch_name: arch.name,
+      spec_version: arch.spec_version,
+      export_filters: filters,
+    },
+  };
+  return Response.json(saved);
 }
 
 function handleArchDetailOrPatch(

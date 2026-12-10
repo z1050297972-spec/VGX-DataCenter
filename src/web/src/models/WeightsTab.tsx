@@ -1,6 +1,6 @@
 // Tab 3 · 权重仓库：按架构/类型/磁盘状态/生命周期筛选、一级目录扫描入账、手动占位复制路径与非删盘状态流转。
 import { useState, type ReactElement } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   Alert,
@@ -27,8 +27,6 @@ import {
   type WeightStatus,
 } from "../api/models";
 import { toFailureView } from "../api/problems";
-import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
-import { listDatasets } from "../api/datasets";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { formatBytes } from "../datasets/formatBytes";
 import { InlineJobProgressBanner } from "../jobs/InlineJobProgressBanner";
@@ -77,9 +75,13 @@ const INITIAL_MODAL: WeightModalState = {
   prefill: null,
 };
 
+/** 单条权重默认展示的关联数据集标签上限，超出折叠以保持列表紧凑。 */
+const MAX_VISIBLE_DATASET_TAGS = 3;
+
 function buildWeightColumns(handlers: {
   readonly copiedId: number | null;
-  readonly datasetNameById: ReadonlyMap<string, string>;
+  readonly expandedWeightIds: ReadonlySet<number>;
+  readonly onToggleDatasets: (weightId: number) => void;
   readonly onCopyPath: (weight: ModelWeight) => void;
   readonly onEdit: (weight: ModelWeight) => void;
   readonly onStatusChange: (weight: ModelWeight, status: WeightStatus) => void;
@@ -158,11 +160,20 @@ function buildWeightColumns(handlers: {
     {
       title: "关联训练数据集",
       key: "datasets",
-      render: (_, row) =>
-        row.dataset_ids.length > 0 ? (
-          <Flex wrap gap={4}>
-            {row.dataset_ids.map((dsId) => {
-              const dsName = handlers.datasetNameById.get(dsId);
+      render: (_, row) => {
+        if (row.dataset_ids.length === 0) {
+          return <Typography.Text type="secondary">未关联</Typography.Text>;
+        }
+        const expanded = handlers.expandedWeightIds.has(row.weight_id);
+        const hiddenCount = row.dataset_ids.length - MAX_VISIBLE_DATASET_TAGS;
+        const visibleIds =
+          expanded || hiddenCount <= 0
+            ? row.dataset_ids
+            : row.dataset_ids.slice(0, MAX_VISIBLE_DATASET_TAGS);
+        return (
+          <Flex wrap gap={4} align="center">
+            {visibleIds.map((dsId) => {
+              const dsName = row.dataset_names?.[dsId];
               return (
                 <Link key={dsId} aria-label={dsId} to="/datasets" search={{ q: dsId }}>
                   <Tag color="geekblue" className="models-mono">
@@ -171,10 +182,25 @@ function buildWeightColumns(handlers: {
                 </Link>
               );
             })}
+            {hiddenCount > 0 && (
+              <Button
+                type="link"
+                size="small"
+                aria-label={
+                  expanded
+                    ? `收起关联数据集 ${row.name}`
+                    : `展开其余 ${String(hiddenCount)} 个关联数据集 ${row.name}`
+                }
+                onClick={() => {
+                  handlers.onToggleDatasets(row.weight_id);
+                }}
+              >
+                {expanded ? "收起" : `+${String(hiddenCount)} 展开`}
+              </Button>
+            )}
           </Flex>
-        ) : (
-          <Typography.Text type="secondary">未关联</Typography.Text>
-        ),
+        );
+      },
     },
     {
       title: "台账状态",
@@ -293,49 +319,6 @@ export interface WeightsTabProps {
   readonly onArchIdChange?: (archId: number | undefined) => void;
 }
 
-function useDatasetNameMap(referencedIds: readonly string[]): ReadonlyMap<string, string> {
-  const client = useAccountClient();
-  const identity = useCurrentAccount();
-  const datasetsQuery = useQuery({
-    queryKey: ["models", identity.data?.account_id, "dataset-options", ""],
-    enabled: !!identity.data,
-    queryFn: ({ signal }) => listDatasets({ client, payload: { limit: 50, offset: 0 }, signal }),
-    staleTime: 60_000,
-    retry: false,
-    refetchOnWindowFocus: false,
-  });
-  const baseMap = new Map<string, string>();
-  for (const item of datasetsQuery.data?.items ?? []) {
-    if (item.dataset_id) baseMap.set(item.dataset_id, item.name);
-  }
-  const unresolvedIds = [...new Set(referencedIds)].filter((id) => Boolean(id) && !baseMap.has(id));
-  const resolvedQuery = useQuery({
-    queryKey: ["models", identity.data?.account_id, "dataset-names-resolve", unresolvedIds],
-    enabled: !!identity.data && !datasetsQuery.isPending && unresolvedIds.length > 0,
-    queryFn: async ({ signal }) => {
-      const pages = await Promise.all(
-        unresolvedIds
-          .slice(0, 20)
-          .map((id) => listDatasets({ client, payload: { q: id, limit: 50, offset: 0 }, signal })),
-      );
-      const extra: Record<string, string> = {};
-      for (const page of pages) {
-        for (const item of page.items) {
-          if (item.dataset_id) extra[item.dataset_id] = item.name;
-        }
-      }
-      return extra;
-    },
-    staleTime: 60_000,
-    retry: false,
-    refetchOnWindowFocus: false,
-  });
-  for (const [id, name] of Object.entries(resolvedQuery.data ?? {})) {
-    baseMap.set(id, name);
-  }
-  return baseMap;
-}
-
 function useSyncedArchFilter(
   initialArchId: number | undefined,
 ): [number | undefined, (next: number | undefined) => void] {
@@ -398,6 +381,7 @@ export function WeightsTab({ initialArchId, onArchIdChange }: WeightsTabProps): 
   const [scanOpen, setScanOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [expandedWeightIds, setExpandedWeightIds] = useState<ReadonlySet<number>>(() => new Set());
 
   const archQuery = useModelArchitectures(true);
   const architectures = archQuery.data?.items ?? [];
@@ -412,7 +396,6 @@ export function WeightsTab({ initialArchId, onArchIdChange }: WeightsTabProps): 
     }),
   );
   const items = weightsQuery.data?.items ?? [];
-  const datasetNameById = useDatasetNameMap(items.flatMap((row) => row.dataset_ids));
 
   const setStatusMutation = useSetModelWeightStatus();
   const scanMutation = useScanModelWeights();
@@ -490,9 +473,19 @@ export function WeightsTab({ initialArchId, onArchIdChange }: WeightsTabProps): 
     setCopiedId(weight.weight_id);
   }
 
+  function handleToggleDatasets(weightId: number): void {
+    setExpandedWeightIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(weightId)) next.delete(weightId);
+      else next.add(weightId);
+      return next;
+    });
+  }
+
   const columns = buildWeightColumns({
     copiedId,
-    datasetNameById,
+    expandedWeightIds,
+    onToggleDatasets: handleToggleDatasets,
     onCopyPath: (weight) => {
       void handleCopyWeightPath(weight);
     },

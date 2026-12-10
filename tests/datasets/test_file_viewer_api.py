@@ -318,3 +318,147 @@ def test_short_reads_fill_requested_range(
         assert response.status_code == 206, response.text
         assert response.content == b"12345678"
         assert response.headers["content-range"] == "bytes 1-8/10"
+
+
+def _write_lerobot_v3_tree(root: Path) -> None:
+    """构造最小 LeRobot v3 目录：2 个相机、2 集数据，其中 ep1 含 800 帧、单帧毛刺与 NaN。"""
+    import json
+    import math
+    from importlib import import_module
+
+    pa = import_module("pyarrow")
+    pq = import_module("pyarrow.parquet")
+
+    (root / "meta" / "episodes" / "chunk-000").mkdir(parents=True, exist_ok=True)
+    (root / "data" / "chunk-000").mkdir(parents=True, exist_ok=True)
+    for cam in ("observation.images.top", "observation.images.wrist"):
+        vid = root / "videos" / cam / "chunk-000" / "file-000.mp4"
+        vid.parent.mkdir(parents=True, exist_ok=True)
+        vid.write_bytes(b"fake-mp4")
+
+    info = {
+        "codebase_version": "v3.0",
+        "fps": 20,
+        "total_episodes": 2,
+        "chunks_size": 1000,
+        "data_path": "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet",
+        "video_path": "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4",
+        "features": {
+            "observation.images.top": {"dtype": "video", "shape": [480, 640, 3]},
+            "observation.images.wrist": {"dtype": "video", "shape": [480, 640, 3]},
+            "observation.state": {
+                "dtype": "float32",
+                "shape": [2],
+                "names": ["shoulder", "gripper"],
+            },
+            "action": {
+                "dtype": "float32",
+                "shape": [2],
+                "names": ["act_shoulder", "act_waist"],
+            },
+        },
+    }
+    (root / "meta" / "info.json").write_text(json.dumps(info), encoding="utf-8")
+
+    ep_table = pa.table(
+        {
+            "episode_index": [0, 1],
+            "length": [10, 800],
+            "tasks": [["pick cup"], ["pack box"]],
+            "data/chunk_index": [0, 0],
+            "data/file_index": [0, 0],
+            "videos/observation.images.top/chunk_index": [0, 0],
+            "videos/observation.images.top/file_index": [0, 0],
+            "videos/observation.images.top/from_timestamp": [0.0, 0.5],
+            "videos/observation.images.top/to_timestamp": [0.5, 40.5],
+            "videos/observation.images.wrist/chunk_index": [0, 0],
+            "videos/observation.images.wrist/file_index": [0, 0],
+            "videos/observation.images.wrist/from_timestamp": [0.0, 0.5],
+            "videos/observation.images.wrist/to_timestamp": [0.5, 40.5],
+        }
+    )
+    pq.write_table(ep_table, root / "meta" / "episodes" / "chunk-000" / "file-000.parquet")
+
+    ep_ids: list[int] = [0] * 10 + [1] * 800
+    frame_ids: list[int] = list(range(10)) + list(range(800))
+    timestamps: list[float] = [i / 20.0 for i in range(10)] + [0.5 + i / 20.0 for i in range(800)]
+    states: list[list[float]] = [[0.1, 0.2] for _ in range(810)]
+    actions: list[list[float]] = [[0.1, 0.33] for _ in range(810)]
+    # 在 ep1 第 7 帧注入单帧极端跳变毛刺，第 20 帧注入 NaN，验证保极值分桶绝不漏掉毛刺。
+    actions[10 + 7] = [0.1, -999.0]
+    actions[10 + 20] = [0.1, math.nan]
+
+    data_table = pa.table(
+        {
+            "episode_index": ep_ids,
+            "frame_index": frame_ids,
+            "timestamp": timestamps,
+            "observation.state": pa.array(states, type=pa.list_(pa.float32(), 2)),
+            "action": pa.array(actions, type=pa.list_(pa.float32(), 2)),
+        }
+    )
+    pq.write_table(data_table, root / "data" / "chunk-000" / "file-000.parquet")
+
+
+def test_lerobot_v3_episode_inspector_preserves_spikes_and_rejects_non_v3(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """契约：GET /episode 支持 LeRobot v3 子集路径、双相机区间解析与保极值下采样，并拒绝非 v3 与越界集号。"""
+    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    subset_dir = target / "sub_v3_task"
+    _write_lerobot_v3_tree(subset_dir)
+
+    with browser_case(tmp_path / "state", fake_nav) as case:
+        setup_viewer(case, fake_nav)
+
+        # 1. 容器内子集目录 ep1：800 帧经保极值分桶压缩至 <=600 点，单帧 -999.0 毛刺与 NaN 计数均保留。
+        resp = case.client.get(
+            "/api/datasets/dataset-14/episode",
+            params={
+                "link_name": "原始数据",
+                "path": "sub_v3_task",
+                "episode_index": 1,
+                "feature_key": "action",
+                "dim_index": 1,
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["codebase_version"] == "v3.0"
+        assert body["fps"] == 20.0
+        assert body["total_episodes"] == 2
+        assert body["episode_index"] == 1
+        assert body["length"] == 800
+        assert body["task_text"] == "pack box"
+        assert body["selected_feature"] == "action"
+        assert body["selected_dim"] == 1
+        assert body["non_finite_count"] == 1
+        assert body["min_value"] == pytest.approx(-999.0)
+        assert body["max_value"] == pytest.approx(0.33, rel=1e-4)
+        assert len(body["points"]) <= 600
+        assert any(pt["value"] is not None and pt["value"] < -990.0 for pt in body["points"])
+        cam_map = {cam["key"]: cam for cam in body["cameras"]}
+        assert set(cam_map) == {"observation.images.top", "observation.images.wrist"}
+        assert cam_map["observation.images.top"]["video_path"] == (
+            "sub_v3_task/videos/observation.images.top/chunk-000/file-000.mp4"
+        )
+        assert cam_map["observation.images.top"]["from_timestamp"] == pytest.approx(0.5)
+        assert cam_map["observation.images.top"]["to_timestamp"] == pytest.approx(40.5)
+        feat_map = {f["key"]: f for f in body["features"]}
+        assert feat_map["action"]["dim_count"] == 2
+        assert feat_map["action"]["names"] == ["act_shoulder", "act_waist"]
+
+        # 2. 不存在的 episode_index 返回 422。
+        missing = case.client.get(
+            "/api/datasets/dataset-14/episode",
+            params={"link_name": "原始数据", "path": "sub_v3_task", "episode_index": 99},
+        )
+        assert missing.status_code == 422
+
+        # 3. 链接根为 LeRobot v2.1（fake_nav 默认）返回明确 422 不支持提示。
+        non_v3 = case.client.get(
+            "/api/datasets/dataset-14/episode",
+            params={"link_name": "原始数据", "episode_index": 0},
+        )
+        assert non_v3.status_code == 422
+        assert "LeRobot v3" in non_v3.text

@@ -1275,3 +1275,53 @@ args = ["{input_path}"]
         assert run_orphan.summary.warning_count == 0
     finally:
         harness.close()
+
+
+def test_readonly_no_output_tool_runs_on_local_scratch_without_output_root(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """契约：uses_output_dir=False 且 ingest_mode=none 的只读工具省略 output_root 时复用本机 tool_scratch 执行并自动清理。"""
+    script_body = """
+import os, sys
+from pathlib import Path
+print(f"checked={sys.argv[1]}", flush=True)
+scratch = Path(os.environ["RDP_SCRATCH_DIR"])
+assert scratch.is_dir()
+"""
+    manifest = """
+schema_version = 1
+id = "scratch_checker"
+name = "无输出只读检查器"
+version = "0.1.0"
+executable = "run.py"
+requires_input = false
+default_ingest_mode = "none"
+
+[run]
+args = ["ok-no-root"]
+"""
+    _install_fake_tool(fake_nav.nav_root, "scratch_checker", script_body, manifest)
+    harness = _RunnerHarness(tmp_path, fake_nav)
+    try:
+        finished = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "scratch_checker",
+                "params": {},
+                "output_root": None,
+                "ingest_mode": "none",
+                "auto_ingest": False,
+            },
+        )
+        assert finished.summary is not None
+        assert finished.summary.outcome is JobOutcome.SUCCEEDED
+        assert finished.summary.warning_count == 0
+        state = read_run_state(harness.paths, finished.job_id)
+        assert state is not None
+        assert state.output_root is None
+        assert state.staging_cleaned is True
+        assert not (harness.paths.tool_scratch / state.run_dir_id).exists()
+        log_text = "\n".join(read_log_chunk(harness.paths, finished.log_path, offset=0).lines)
+        assert "checked=ok-no-root" in log_text
+    finally:
+        harness.close()

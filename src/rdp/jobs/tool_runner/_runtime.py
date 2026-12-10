@@ -193,6 +193,23 @@ def prepare_run_dirs(
     return staging_dir, output_dir, scratch_dir
 
 
+def prepare_scratch_only_run_dirs(paths: StatePaths, run_dir_id: str) -> tuple[Path, Path, Path]:
+    """为不写输出目录且不入库的只读/原位工具准备本机 tool_scratch 运行目录，无需可写存储根。"""
+    staging_dir = paths.tool_scratch / run_dir_id
+    output_dir = staging_dir / "out"
+    scratch_dir = staging_dir / "tmp"
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise _runner_external_error(
+            "TOOL_WORKDIR_PREPARE",
+            f"创建本机工具工作区目录失败：{error}",
+            str(staging_dir),
+        ) from error
+    return staging_dir, output_dir, scratch_dir
+
+
 def scan_staged_items(
     output_dir: Path,
     *,
@@ -270,23 +287,29 @@ def _rmtree_with_checkpoint(target: Path, checkpoint: Callable[[], None]) -> Non
 
 
 def cleanup_run_dirs(
-    root: StorageRootConfig,
+    root: StorageRootConfig | None,
     paths: StatePaths,
     run_dir_id: str,
     *,
     checkpoint: Callable[[], None] = lambda: None,
 ) -> None:
     """仅删除受控范围内的暂存目录与本机临时目录，周期响应取消且绝不碰正式数据。"""
-    staging_root = root.path.joinpath(*TOOL_STAGING_SUBDIR).resolve()
-    staging_dir = (staging_root / run_dir_id).resolve()
     scratch_root = paths.tool_scratch.resolve()
     scratch_dir = (scratch_root / run_dir_id).resolve()
-    if staging_dir.parent != staging_root or scratch_dir.parent != scratch_root:
+    if scratch_dir.parent != scratch_root:
         raise _runner_input_error(
             "TOOL_CLEANUP_SCOPE", "清理路径越出受控暂存范围", "使用合法作业编号"
         )
+    staging_dir: Path | None = None
+    if root is not None:
+        staging_root = root.path.joinpath(*TOOL_STAGING_SUBDIR).resolve()
+        staging_dir = (staging_root / run_dir_id).resolve()
+        if staging_dir.parent != staging_root:
+            raise _runner_input_error(
+                "TOOL_CLEANUP_SCOPE", "清理路径越出受控暂存范围", "使用合法作业编号"
+            )
     try:
-        if os.path.lexists(staging_dir):
+        if staging_dir is not None and os.path.lexists(staging_dir):
             _rmtree_with_checkpoint(staging_dir, checkpoint)
         if os.path.lexists(scratch_dir):
             _rmtree_with_checkpoint(scratch_dir, checkpoint)
@@ -294,19 +317,23 @@ def cleanup_run_dirs(
         raise _runner_external_error(
             "TOOL_CLEANUP_IO",
             f"删除工具暂存目录失败：{error}",
-            str(staging_dir),
+            str(staging_dir or scratch_dir),
         ) from error
 
 
 def remove_if_empty(
-    root: StorageRootConfig,
+    root: StorageRootConfig | None,
     paths: StatePaths,
     run_dir_id: str,
     *,
     checkpoint: Callable[[], None] = lambda: None,
 ) -> bool:
     """当暂存输出目录已无可见待入库产物时自动清理暂存与本机临时目录。"""
-    staging_dir = root.path.joinpath(*TOOL_STAGING_SUBDIR, run_dir_id)
+    staging_dir = (
+        paths.tool_scratch / run_dir_id
+        if root is None
+        else root.path.joinpath(*TOOL_STAGING_SUBDIR, run_dir_id)
+    )
     output_dir = staging_dir / "out"
     if not output_dir.is_symlink() and output_dir.is_dir() and _has_visible_content(output_dir):
         return False

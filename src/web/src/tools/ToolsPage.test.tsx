@@ -1409,3 +1409,75 @@ it("验证契约：前端严格以清单 modifies_input 布尔值渲染原位徽
   );
   expect(await screen.findByText("原位修改输入（无新目录产物）")).toBeTruthy();
 });
+
+it("验证契约：uses_output_dir=false 的无输出工具免选可写存储根且无任何可写根时仍可提交 output_root=null", async () => {
+  const firstSampleMode = SAMPLE_TOOL.modes[0];
+  if (!firstSampleMode) throw new Error("SAMPLE_TOOL 缺少默认模式");
+  const verifyOnlyTool = {
+    ...SAMPLE_TOOL,
+    tool_id: "verify_only_tool",
+    name: "只读核验工具",
+    requires_input: false,
+    uses_output_dir: false,
+    modifies_input: false,
+    default_ingest_mode: "none" as const,
+    modes: [
+      {
+        ...firstSampleMode,
+        id: "verify",
+        label: "只读核验",
+        requires_input: false,
+        uses_output_dir: false,
+        modifies_input: false,
+        default_ingest_mode: "none" as const,
+        run_args: ["verify"],
+      },
+    ],
+    params: [],
+  };
+  let submittedBody: Record<string, unknown> | null = null;
+  const fetchImpl: FetchImplementation = async (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/tools") {
+      return Response.json({ tools_dir: "/mnt/datasets/工具", items: [verifyOnlyTool] });
+    }
+    if (url.pathname === "/api/storage-roots") {
+      // 刻意返回 0 个可写存储根，验证无输出工具完全不依赖可写输出根。
+      return Response.json({ items: [] });
+    }
+    if (url.pathname === "/api/tools/verify_only_tool/run" && request.method === "POST") {
+      submittedBody = (await request.json()) as Record<string, unknown>;
+      return Response.json(TOOL_JOB, { status: 201 });
+    }
+    if (Object.hasOwn(STATIC_JSON_RESPONSES, url.pathname)) {
+      return Response.json(STATIC_JSON_RESPONSES[url.pathname]);
+    }
+    return Response.json({ detail: "Not Found" }, { status: 404 });
+  };
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({
+      initialEntries: ["/tools?toolId=verify_only_tool&mode=verify"],
+    }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText(/无需选择可写输出存储根/)).toBeTruthy();
+  expect(screen.queryByLabelText("输出可写存储根")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "运行工具" }));
+  await waitFor(() => {
+    expect(submittedBody).not.toBeNull();
+  });
+  expect(submittedBody).toMatchObject({
+    mode: "verify",
+    output_root: null,
+    ingest_mode: "none",
+    auto_ingest: false,
+  });
+});

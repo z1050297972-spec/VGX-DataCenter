@@ -443,5 +443,19 @@ args = ["inspect", "{input_path}"]
             assert inspect_resp.status_code == 201
             assert _body(inspect_resp)["type_name"] == TOOL_RUN_TYPE
             assert _body(inspect_resp)["parameters"]["gpu_count"] is None
+
+            # 无输出只读模式允许完全省略 output_root（复用本机 tool_scratch）；需要输出目录的模式省略则 422 拒绝。
+            inspect_no_root = client.post(
+                "/api/tools/dual_gpu_conv/run",
+                json={"mode": "inspect", "input_path": sample_input},
+            )
+            assert inspect_no_root.status_code == 201
+            assert _body(inspect_no_root)["parameters"]["output_root"] is None
+
+            fast_missing_root = client.post(
+                "/api/tools/dual_gpu_conv/run",
+                json={"mode": "fast", "input_path": sample_input},
+            )
+            assert fast_missing_root.status_code == 422
     finally:
         engine.dispose()

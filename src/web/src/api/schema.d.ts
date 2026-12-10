@@ -1752,6 +1752,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/datasets/{dataset_id}/episode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect Dataset Episode
+         * @description 只读解析 LeRobot v3 单条 episode 的相机视频片段与可选状态/动作维度曲线。
+         */
+        get: operations["inspect_dataset_episode"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/datasets/{dataset_id}/file": {
         parameters: {
             query?: never;
@@ -2687,7 +2707,7 @@ export interface paths {
         };
         /**
          * Get Model Passed Manifest
-         * @description 导出经 ACL 严格过滤与跨根子集裁剪后的通过子集清单 JSON。
+         * @description 导出经 ACL 严格过滤、跨根子集裁剪及可选勾选切片后的通过子集清单 JSON。
          */
         get: operations["export_model_passed_manifest"];
         put?: never;
@@ -2709,7 +2729,7 @@ export interface paths {
         put?: never;
         /**
          * Post Save Model Passed Manifest
-         * @description 将与 GET 完全同口径 ACL 过滤后的通过子集清单原子保存到受控状态目录，供训练/工具直接读取。
+         * @description 将与 GET 完全同口径 ACL 过滤与切片后的通过子集清单原子保存到受控状态目录，供训练/工具直接读取。
          */
         post: operations["save_model_passed_manifest"];
         delete?: never;
@@ -6239,6 +6259,94 @@ export interface components {
             view: components["schemas"]["View"];
         };
         /**
+         * EpisodeCameraView
+         * @description 单个相机视角在当前 episode 对应的视频相对路径与片段起止秒数。
+         */
+        EpisodeCameraView: {
+            /** From Timestamp */
+            from_timestamp: number;
+            /** Key */
+            key: string;
+            /** To Timestamp */
+            to_timestamp: number;
+            /** Video Path */
+            video_path: string;
+        };
+        /**
+         * EpisodeCurvePoint
+         * @description 同步轨迹曲线上的单个采样点（时间相对本集起点，单位秒）。
+         */
+        EpisodeCurvePoint: {
+            /** Frame Index */
+            frame_index: number;
+            /** T S */
+            t_s: number;
+            /** Value */
+            value: number | null;
+        };
+        /**
+         * EpisodeFeatureOption
+         * @description 数据分片中可供绘制曲线的一个数值特征列及其维度元数据。
+         */
+        EpisodeFeatureOption: {
+            /** Dim Count */
+            dim_count: number;
+            /** Key */
+            key: string;
+            /**
+             * Names
+             * @default []
+             */
+            names: string[];
+        };
+        /**
+         * EpisodeInspectView
+         * @description 单条 LeRobot v3 episode 的同步相机切片与所选状态/动作维度曲线视图。
+         */
+        EpisodeInspectView: {
+            /** Cameras */
+            cameras: components["schemas"]["EpisodeCameraView"][];
+            /** Codebase Version */
+            codebase_version: string;
+            /** Data Path */
+            data_path: string;
+            /** Duration S */
+            duration_s: number;
+            /** Episode Index */
+            episode_index: number;
+            /** Features */
+            features: components["schemas"]["EpisodeFeatureOption"][];
+            /** Fps */
+            fps: number;
+            /** Length */
+            length: number;
+            /** Max Value */
+            max_value?: number | null;
+            /** Min Value */
+            min_value?: number | null;
+            /**
+             * Non Finite Count
+             * @default 0
+             */
+            non_finite_count: number;
+            /**
+             * Points
+             * @default []
+             */
+            points: components["schemas"]["EpisodeCurvePoint"][];
+            /**
+             * Selected Dim
+             * @default 0
+             */
+            selected_dim: number;
+            /** Selected Feature */
+            selected_feature?: string | null;
+            /** Task Text */
+            task_text?: string | null;
+            /** Total Episodes */
+            total_episodes: number;
+        };
+        /**
          * ErrorRecord
          * @description 脱离 Session 的不可变报错快照，同时作为查询接口响应模型。
          *
@@ -7185,6 +7293,11 @@ export interface components {
          */
         ManifestExportFilters: {
             /**
+             * Dataset Ids
+             * @default []
+             */
+            dataset_ids: string[];
+            /**
              * Exclude Stale
              * @default false
              */
@@ -7199,6 +7312,11 @@ export interface components {
              * @default false
              */
             only_ready: boolean;
+            /**
+             * Subset Paths
+             * @default []
+             */
+            subset_paths: string[];
         };
         /**
          * ManualChecklistAnswer
@@ -7516,6 +7634,10 @@ export interface components {
             created_by_name: string;
             /** Dataset Ids */
             dataset_ids: string[];
+            /** Dataset Names */
+            dataset_names?: {
+                [key: string]: string;
+            };
             /** Description */
             description: string | null;
             /**
@@ -8731,9 +8853,11 @@ export interface components {
         };
         /**
          * SaveManifestRequest
-         * @description 将当前筛选条件下的通过子集清单原子保存到受控状态目录的请求体。
+         * @description 将当前筛选条件（含可选勾选切片）下的通过子集清单原子保存到受控状态目录的请求体。
          */
         SaveManifestRequest: {
+            /** Dataset Ids */
+            dataset_ids?: string[] | null;
             /**
              * Exclude Stale
              * @default false
@@ -8749,6 +8873,8 @@ export interface components {
              * @default false
              */
             only_ready: boolean;
+            /** Subset Paths */
+            subset_paths?: string[] | null;
         };
         /**
          * SaveManualReviewRequest
@@ -9527,7 +9653,7 @@ export interface components {
             /** Mode */
             mode?: string | null;
             /** Output Root */
-            output_root: string;
+            output_root?: string | null;
             /** Params */
             params?: {
                 [key: string]: components["schemas"]["ParamValue"];
@@ -9840,7 +9966,7 @@ export interface components {
              */
             output_layout: "single" | "multi_subdir";
             /** Output Root */
-            output_root: string;
+            output_root?: string | null;
             /** Output Version */
             output_version?: string | null;
             /** Run Dir Id */
@@ -15577,6 +15703,124 @@ export interface operations {
             };
         };
     };
+    inspect_dataset_episode: {
+        parameters: {
+            query: {
+                link_name: string;
+                path?: string;
+                episode_index?: number;
+                feature_key?: string | null;
+                dim_index?: number;
+            };
+            header?: never;
+            path: {
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EpisodeInspectView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
     read_dataset_file: {
         parameters: {
             query: {
@@ -18906,6 +19150,8 @@ export interface operations {
                 exclude_stale?: boolean;
                 only_ready_decision?: boolean;
                 only_fresh?: boolean;
+                dataset_ids?: string[] | null;
+                subset_paths?: string[] | null;
             };
             header?: never;
             path: {

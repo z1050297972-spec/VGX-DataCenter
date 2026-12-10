@@ -49,12 +49,15 @@ import {
 } from "./reportParser";
 import {
   useDatasetArchCheck,
+  useExportModelPassedManifest,
   useModelArchitecture,
   useModelJobFeedback,
   useSaveDatasetArchReview,
+  useSaveModelPassedManifest,
   useSubmitDatasetArchChecks,
 } from "./queries";
 import { AutoVerdictTag, FreshnessTag, PipelineDecisionTag } from "./badges";
+import { downloadManifestJson, downloadReleaseInputTsv } from "./manifestExport";
 
 const DECISION_OPTIONS = (Object.keys(PIPELINE_DECISION_LABELS) as PipelineDecision[]).map(
   (value) => ({
@@ -213,6 +216,10 @@ function ReviewDrawerContent({
 
   const saveReview = useSaveDatasetArchReview();
   const submitCheck = useSubmitDatasetArchChecks();
+  const exportSubsetManifest = useExportModelPassedManifest();
+  const saveSubsetManifest = useSaveModelPassedManifest();
+  const [selectedSubsetPaths, setSelectedSubsetPaths] = useState<string[]>([]);
+  const [savedSubsetPath, setSavedSubsetPath] = useState<string | null>(null);
 
   const subsetsWithEvidence = (report?.subsets ?? []).filter((item) => item.evidence !== null);
   const [selectedEvidenceIdx, setSelectedEvidenceIdx] = useState<number>(0);
@@ -294,7 +301,68 @@ function ReviewDrawerContent({
     );
   }
 
-  const actionError = saveReview.error ?? submitCheck.error;
+  function handleToggleSubsetPath(subsetPath: string, checked: boolean): void {
+    setSelectedSubsetPaths((prev) => {
+      if (checked) return prev.includes(subsetPath) ? prev : [...prev, subsetPath];
+      return prev.filter((item) => item !== subsetPath);
+    });
+  }
+
+  function handleExportSelectedSubsets(format: "json" | "tsv"): void {
+    if (selectedSubsetPaths.length === 0) return;
+    setNotice(null);
+    exportSubsetManifest.mutate(
+      {
+        archId: check.arch_id,
+        query: {
+          include_warn: true,
+          dataset_ids: [check.dataset_id],
+          subset_paths: selectedSubsetPaths,
+        },
+      },
+      {
+        onSuccess: (manifest) => {
+          if (format === "json") {
+            downloadManifestJson(manifest);
+            setNotice(`已导出所选 ${String(manifest.subset_count)} 个通过子集 JSON 清单。`);
+          } else {
+            const result = downloadReleaseInputTsv(manifest);
+            setNotice(
+              `已导出所选 ${String(result.rowCount)} 个通过子集的 5 列 release-input.tsv（robot_config 列留空待补填）。`,
+            );
+          }
+        },
+      },
+    );
+  }
+
+  function handleSaveSelectedSubsets(): void {
+    if (selectedSubsetPaths.length === 0) return;
+    setNotice(null);
+    saveSubsetManifest.mutate(
+      {
+        archId: check.arch_id,
+        payload: {
+          include_warn: true,
+          only_ready: false,
+          exclude_stale: false,
+          dataset_ids: [check.dataset_id],
+          subset_paths: selectedSubsetPaths,
+        },
+      },
+      {
+        onSuccess: (saved) => {
+          setSavedSubsetPath(saved.file_path);
+          setNotice(
+            `已保存所选 ${String(saved.manifest.subset_count)} 个子集清单至服务器：${saved.file_path}`,
+          );
+        },
+      },
+    );
+  }
+
+  const actionError =
+    saveReview.error ?? submitCheck.error ?? exportSubsetManifest.error ?? saveSubsetManifest.error;
 
   return (
     <div className="models-stack">
@@ -320,6 +388,20 @@ function ReviewDrawerContent({
               datasetLinks={check.dataset_links}
               subsets={report?.subsets ?? []}
               reportError={report?.error ?? null}
+              selectedSubsetPaths={selectedSubsetPaths}
+              exportBusy={exportSubsetManifest.isPending || saveSubsetManifest.isPending}
+              savedSubsetPath={savedSubsetPath}
+              onToggleSubset={handleToggleSubsetPath}
+              onClearSelection={() => {
+                setSelectedSubsetPaths([]);
+              }}
+              onExportJson={() => {
+                handleExportSelectedSubsets("json");
+              }}
+              onExportTsv={() => {
+                handleExportSelectedSubsets("tsv");
+              }}
+              onSaveL4={handleSaveSelectedSubsets}
               onClose={onClose}
             />
           </Card>
@@ -603,12 +685,28 @@ function SubsetDiagnosticsPanel({
   datasetLinks,
   subsets,
   reportError,
+  selectedSubsetPaths,
+  exportBusy,
+  savedSubsetPath,
+  onToggleSubset,
+  onClearSelection,
+  onExportJson,
+  onExportTsv,
+  onSaveL4,
   onClose,
 }: {
   readonly datasetId: string;
   readonly datasetLinks: DatasetArchCheck["dataset_links"];
   readonly subsets: readonly ParsedSubsetReport[];
   readonly reportError: string | null;
+  readonly selectedSubsetPaths: readonly string[];
+  readonly exportBusy: boolean;
+  readonly savedSubsetPath: string | null;
+  readonly onToggleSubset: (subsetPath: string, checked: boolean) => void;
+  readonly onClearSelection: () => void;
+  readonly onExportJson: () => void;
+  readonly onExportTsv: () => void;
+  readonly onSaveL4: () => void;
   readonly onClose: () => void;
 }): ReactElement {
   const [page, setPage] = useState(1);
@@ -618,6 +716,7 @@ function SubsetDiagnosticsPanel({
   if (subsets.length === 0) {
     return <Empty description="暂无子集自动检测结果，请先点击“快速抽样检查”或“深度全检”。" />;
   }
+  const selectedSet = new Set(selectedSubsetPaths);
   const totalPages = Math.max(1, Math.ceil(subsets.length / SUBSET_PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
   const startIdx = (safePage - 1) * SUBSET_PAGE_SIZE;
@@ -627,11 +726,30 @@ function SubsetDiagnosticsPanel({
       : subsets;
   const items = visibleSubsets.map((subset, offset) => {
     const idx = startIdx + offset;
+    const selectable =
+      Boolean(subset.subsetPath) && (subset.verdict === "pass" || subset.verdict === "warn");
     return {
       key: String(idx),
       label: (
         <Flex justify="space-between" align="center" gap="small" wrap>
-          <span className="models-mono">{subset.subsetPath || `子集 ${String(idx + 1)}`}</span>
+          <Space size="small">
+            {selectable && (
+              <span
+                onClick={(event) => {
+                  event.stopPropagation();
+                }}
+              >
+                <Checkbox
+                  aria-label={`选择导出子集 ${subset.subsetPath}`}
+                  checked={selectedSet.has(subset.subsetPath)}
+                  onChange={(event) => {
+                    onToggleSubset(subset.subsetPath, event.target.checked);
+                  }}
+                />
+              </span>
+            )}
+            <span className="models-mono">{subset.subsetPath || `子集 ${String(idx + 1)}`}</span>
+          </Space>
           <Space size="small" wrap>
             {subset.storageRootName && <Tag>{subset.storageRootName}</Tag>}
             <SubsetVerdictBadge verdict={subset.verdict} />
@@ -650,6 +768,30 @@ function SubsetDiagnosticsPanel({
   });
   return (
     <div className="models-stack">
+      {selectedSubsetPaths.length > 0 && (
+        <div className="models-path-callout">
+          <Flex justify="space-between" align="center" gap="small" wrap>
+            <Typography.Text strong>
+              已勾选 {String(selectedSubsetPaths.length)} 个通过子集
+            </Typography.Text>
+            <Space wrap size="small">
+              <Button size="small" loading={exportBusy} onClick={onExportJson}>
+                导出子集 JSON
+              </Button>
+              <Button size="small" loading={exportBusy} onClick={onExportTsv}>
+                导出子集 TSV
+              </Button>
+              <Button size="small" type="primary" ghost loading={exportBusy} onClick={onSaveL4}>
+                保存子集至 L4
+              </Button>
+              <Button size="small" type="text" onClick={onClearSelection}>
+                清空勾选
+              </Button>
+            </Space>
+          </Flex>
+          {savedSubsetPath && <pre className="models-path-code">{savedSubsetPath}</pre>}
+        </div>
+      )}
       <Collapse key={String(safePage)} defaultActiveKey={[String(startIdx)]} items={items} />
       {subsets.length > SUBSET_PAGE_SIZE && (
         <Flex justify="end">

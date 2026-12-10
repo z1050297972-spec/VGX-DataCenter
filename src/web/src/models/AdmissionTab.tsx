@@ -48,6 +48,12 @@ import {
   isStaleFreshness,
 } from "./badges";
 import { ReviewDrawer } from "./ReviewDrawer";
+import {
+  ARCH_CHECK_BATCH_LIMIT,
+  chunkDatasetIds,
+  downloadManifestJson,
+  downloadReleaseInputTsv,
+} from "./manifestExport";
 
 const VERDICT_OPTIONS = (Object.keys(AUTO_VERDICT_LABELS) as AutoVerdict[]).map((value) => ({
   value,
@@ -73,24 +79,6 @@ interface SavedManifestView {
   readonly passOnly: boolean;
   readonly onlyReady: boolean;
   readonly excludeStale: boolean;
-}
-
-function downloadManifestJson(manifest: PassedManifestExport): void {
-  const safeTimestamp = manifest.exported_at.replace(/[:.]/gu, "-");
-  const filename = `${manifest.arch_slug}-v${String(manifest.spec_version)}-manifest-${safeTimestamp}.json`;
-  const payload = JSON.stringify(manifest, null, 2);
-  const blob = new Blob([payload], { type: "application/json;charset=utf-8" });
-  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return;
-  const href = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = href;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  if (typeof URL.revokeObjectURL === "function") {
-    URL.revokeObjectURL(href);
-  }
 }
 
 function buildMatrixColumns(handlers: {
@@ -207,6 +195,16 @@ function collectStaleDatasetIds(items: readonly AdmissionMatrixItem[]): string[]
     .map((item) => item.dataset_id);
 }
 
+function collectUncheckedDatasetIds(items: readonly AdmissionMatrixItem[]): string[] {
+  return items
+    .filter(
+      (item) =>
+        !item.dataset_removed &&
+        (item.freshness === "unchecked" || item.auto_verdict === "unchecked"),
+    )
+    .map((item) => item.dataset_id);
+}
+
 function buildMatrixFilterPayload(state: {
   readonly onlyStale: boolean;
   readonly autoVerdict: AutoVerdict | undefined;
@@ -284,6 +282,8 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
   const [manifestOnlyReady, setManifestOnlyReady] = useState(false);
   const [manifestExcludeStale, setManifestExcludeStale] = useState(false);
   const [manifestPassOnly, setManifestPassOnly] = useState(false);
+  const [manifestOnlySelected, setManifestOnlySelected] = useState(true);
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
   const [savedManifest, setSavedManifest] = useState<SavedManifestView | null>(null);
   const [copiedManifestPath, setCopiedManifestPath] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -317,23 +317,54 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
 
   const items = matrixQuery.data?.items ?? [];
   const staleDatasetIds = collectStaleDatasetIds(items);
+  const uncheckedDatasetIds = collectUncheckedDatasetIds(items);
   const selectedDatasetIds = selectedRowKeys.map(String);
+  const exportDatasetIds =
+    selectedDatasetIds.length > 0 && manifestOnlySelected ? selectedDatasetIds : undefined;
+  const submittingChecks = batchSubmitting || submitChecks.isPending;
 
-  function triggerChecks(datasetIds: readonly string[], deep: boolean, label: string): void {
+  async function triggerChecks(
+    datasetIds: readonly string[],
+    deep: boolean,
+    label: string,
+  ): Promise<void> {
     if (effectiveArchId === null || datasetIds.length === 0) return;
+    const chunks = chunkDatasetIds(datasetIds, ARCH_CHECK_BATCH_LIMIT);
+    if (chunks.length === 0) return;
     setNotice(null);
-    submitChecks.mutate(
-      { archId: effectiveArchId, payload: { dataset_ids: [...datasetIds], deep } },
-      {
-        onSuccess: (job) => {
-          jobFeedback.trackSubmittedJob(job);
-          setSelectedRowKeys([]);
-          setNotice(
-            `已提交「${label}」作业（#${job.job_id}，共 ${String(datasetIds.length)} 个数据集），结果将自动刷新。`,
-          );
-        },
-      },
-    );
+    setBatchSubmitting(true);
+    const submittedIds: string[] = [];
+    let lastJob = null;
+    try {
+      for (const batch of chunks) {
+        const job = await submitChecks.mutateAsync({
+          archId: effectiveArchId,
+          payload: { dataset_ids: batch, deep },
+        });
+        submittedIds.push(`#${job.job_id}`);
+        lastJob = job;
+      }
+      if (lastJob) {
+        jobFeedback.trackSubmittedJob(lastJob);
+      }
+      setSelectedRowKeys([]);
+      const totalCount = chunks.reduce((sum, batch) => sum + batch.length, 0);
+      if (chunks.length === 1) {
+        setNotice(
+          `已提交「${label}」作业（${submittedIds[0] ?? ""}，共 ${String(totalCount)} 个数据集），结果将自动刷新。`,
+        );
+      } else {
+        setNotice(
+          `已按每批 ${String(ARCH_CHECK_BATCH_LIMIT)} 条分 ${String(chunks.length)} 批提交「${label}」作业（${submittedIds.join("、")}，共 ${String(totalCount)} 个数据集），结果将自动刷新。`,
+        );
+      }
+    } catch {
+      if (lastJob) {
+        jobFeedback.trackSubmittedJob(lastJob);
+      }
+    } finally {
+      setBatchSubmitting(false);
+    }
   }
 
   function handleExportManifest(): void {
@@ -346,12 +377,41 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
           include_warn: !manifestPassOnly,
           only_ready: manifestOnlyReady,
           exclude_stale: manifestExcludeStale,
+          ...(exportDatasetIds ? { dataset_ids: exportDatasetIds } : {}),
         },
       },
       {
         onSuccess: (manifest) => {
           downloadManifestJson(manifest);
           setNotice(formatManifestExportNotice(manifest));
+        },
+      },
+    );
+  }
+
+  function handleExportReleaseTsv(): void {
+    if (effectiveArchId === null) return;
+    setNotice(null);
+    exportManifest.mutate(
+      {
+        archId: effectiveArchId,
+        query: {
+          include_warn: !manifestPassOnly,
+          only_ready: manifestOnlyReady,
+          exclude_stale: manifestExcludeStale,
+          ...(exportDatasetIds ? { dataset_ids: exportDatasetIds } : {}),
+        },
+      },
+      {
+        onSuccess: (manifest) => {
+          const result = downloadReleaseInputTsv(manifest);
+          const missingHint =
+            result.missingRelPathCount > 0
+              ? `；其中 ${String(result.missingRelPathCount)} 条缺少相对路径请核对`
+              : "";
+          setNotice(
+            `已导出 5 列 release-input.tsv（共 ${String(result.rowCount)} 条通过子集；robot_config 列保持留空不猜测，提交 build-release 前请按实际 YAML 补填${missingHint}）。`,
+          );
         },
       },
     );
@@ -365,6 +425,7 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
     const passOnlySnapshot = manifestPassOnly;
     const onlyReadySnapshot = manifestOnlyReady;
     const excludeStaleSnapshot = manifestExcludeStale;
+    const selectedSnapshot = exportDatasetIds;
     saveManifest.mutate(
       {
         archId: effectiveArchId,
@@ -372,6 +433,7 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
           include_warn: !passOnlySnapshot,
           only_ready: onlyReadySnapshot,
           exclude_stale: excludeStaleSnapshot,
+          ...(selectedSnapshot ? { dataset_ids: selectedSnapshot } : {}),
         },
       },
       {
@@ -398,10 +460,10 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
   }
 
   const columns = buildMatrixColumns({
-    busy: submitChecks.isPending,
+    busy: submittingChecks,
     onReview: setReviewDatasetId,
     onQuickCheck: (row) => {
-      triggerChecks([row.dataset_id], false, `快速检查 ${row.dataset_name}`);
+      void triggerChecks([row.dataset_id], false, `快速检查 ${row.dataset_name}`);
     },
   });
 
@@ -451,28 +513,35 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
           <AdmissionBatchCard
             selectedCount={selectedDatasetIds.length}
             staleCount={staleDatasetIds.length}
-            submitting={submitChecks.isPending}
+            uncheckedCount={uncheckedDatasetIds.length}
+            submitting={submittingChecks}
             exporting={exportManifest.isPending}
             savingManifest={saveManifest.isPending}
             hasArch={effectiveArchId !== null}
             manifestOnlyReady={manifestOnlyReady}
             manifestExcludeStale={manifestExcludeStale}
             manifestPassOnly={manifestPassOnly}
+            manifestOnlySelected={manifestOnlySelected}
             savedManifest={savedManifest}
             copiedManifestPath={copiedManifestPath}
             onQuickBatch={() => {
-              triggerChecks(selectedDatasetIds, false, "批量快速抽样检查");
+              void triggerChecks(selectedDatasetIds, false, "批量快速抽样检查");
             }}
             onDeepBatch={() => {
-              triggerChecks(selectedDatasetIds, true, "批量深度全检");
+              void triggerChecks(selectedDatasetIds, true, "批量深度全检");
             }}
             onRecheckStale={() => {
-              triggerChecks(staleDatasetIds, false, "一键重检过期数据集");
+              void triggerChecks(staleDatasetIds, false, "一键重检过期数据集");
+            }}
+            onCheckUnchecked={() => {
+              void triggerChecks(uncheckedDatasetIds, false, "批量检查未检数据集");
             }}
             onManifestOnlyReadyChange={setManifestOnlyReady}
             onManifestExcludeStaleChange={setManifestExcludeStale}
             onManifestPassOnlyChange={setManifestPassOnly}
+            onManifestOnlySelectedChange={setManifestOnlySelected}
             onExportManifest={handleExportManifest}
+            onExportReleaseTsv={handleExportReleaseTsv}
             onSaveManifest={handleSaveManifest}
             onCopySavedPath={handleCopySavedPath}
           />
@@ -656,6 +725,7 @@ function AdmissionFiltersCard({
 function AdmissionBatchCard({
   selectedCount,
   staleCount,
+  uncheckedCount,
   submitting,
   exporting,
   savingManifest,
@@ -663,20 +733,25 @@ function AdmissionBatchCard({
   manifestOnlyReady,
   manifestExcludeStale,
   manifestPassOnly,
+  manifestOnlySelected,
   savedManifest,
   copiedManifestPath,
   onQuickBatch,
   onDeepBatch,
   onRecheckStale,
+  onCheckUnchecked,
   onManifestOnlyReadyChange,
   onManifestExcludeStaleChange,
   onManifestPassOnlyChange,
+  onManifestOnlySelectedChange,
   onExportManifest,
+  onExportReleaseTsv,
   onSaveManifest,
   onCopySavedPath,
 }: {
   readonly selectedCount: number;
   readonly staleCount: number;
+  readonly uncheckedCount: number;
   readonly submitting: boolean;
   readonly exporting: boolean;
   readonly savingManifest: boolean;
@@ -684,15 +759,19 @@ function AdmissionBatchCard({
   readonly manifestOnlyReady: boolean;
   readonly manifestExcludeStale: boolean;
   readonly manifestPassOnly: boolean;
+  readonly manifestOnlySelected: boolean;
   readonly savedManifest: SavedManifestView | null;
   readonly copiedManifestPath: boolean;
   readonly onQuickBatch: () => void;
   readonly onDeepBatch: () => void;
   readonly onRecheckStale: () => void;
+  readonly onCheckUnchecked: () => void;
   readonly onManifestOnlyReadyChange: (val: boolean) => void;
   readonly onManifestExcludeStaleChange: (val: boolean) => void;
   readonly onManifestPassOnlyChange: (val: boolean) => void;
+  readonly onManifestOnlySelectedChange: (val: boolean) => void;
   readonly onExportManifest: () => void;
+  readonly onExportReleaseTsv: () => void;
   readonly onSaveManifest: () => void;
   readonly onCopySavedPath: (filePath: string) => void;
 }): ReactElement {
@@ -721,9 +800,24 @@ function AdmissionBatchCard({
               一键重检过期数据集
               {staleCount > 0 ? ` (${String(staleCount)})` : ""}
             </Button>
+            {uncheckedCount > 0 && (
+              <Button disabled={submitting} onClick={onCheckUnchecked}>
+                批量检查未检数据集 ({String(uncheckedCount)})
+              </Button>
+            )}
           </Space>
 
           <Space wrap size="small">
+            {selectedCount > 0 && (
+              <Checkbox
+                checked={manifestOnlySelected}
+                onChange={(event) => {
+                  onManifestOnlySelectedChange(event.target.checked);
+                }}
+              >
+                仅导出已勾选 ({String(selectedCount)})
+              </Checkbox>
+            )}
             <Checkbox
               checked={manifestOnlyReady}
               onChange={(event) => {
@@ -750,6 +844,9 @@ function AdmissionBatchCard({
             </Checkbox>
             <Button loading={exporting} disabled={!hasArch} onClick={onExportManifest}>
               下载 JSON 清单
+            </Button>
+            <Button loading={exporting} disabled={!hasArch} onClick={onExportReleaseTsv}>
+              下载 release-input.tsv
             </Button>
             <Button
               type="primary"

@@ -495,3 +495,94 @@ it("验证契约：工具运行失败或 preflight 结束后醒目展示阶段�
   expect(await screen.findByText("只读预检已完成 · 阶段：执行只读预检 · 退出码 0")).toBeTruthy();
   expect(screen.getByLabelText("末尾关键输出摘要").textContent).toContain("loading dataset...");
 });
+
+it("验证契约：流式日志支持仅看 stderr/报错筛选与从 offset=0 顺序拉片下载完整日志", async () => {
+  const requestedOffsets: number[] = [];
+  const fetchImpl: FetchImplementation = (request) => {
+    const url = new URL(request.url);
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    requestedOffsets.push(offset);
+    if (offset === 0) {
+      return Promise.resolve(
+        Response.json({
+          chunk: {
+            status: "available",
+            offset: 0,
+            next_offset: 120,
+            total_bytes: 240,
+            lines: [
+              "2026-12-10T00:00:01Z stdout tool│step 1 ok",
+              "2026-12-10T00:00:02Z stderr tool│Traceback: bad frame 7",
+            ],
+            has_more: true,
+          },
+        }),
+      );
+    }
+    return Promise.resolve(
+      Response.json({
+        chunk: {
+          status: "available",
+          offset: 120,
+          next_offset: 240,
+          total_bytes: 240,
+          lines: [
+            "2026-12-10T00:00:03Z stdout tool│step 2 ok",
+            "2026-12-10T00:00:04Z stdout tool│ERROR: checksum mismatch",
+          ],
+          has_more: false,
+        },
+      }),
+    );
+  };
+
+  let downloadedText = "";
+  const createUrlSpy = vi.fn((blob: Blob) => {
+    void blob.text().then((text) => {
+      downloadedText = text;
+    });
+    return "blob:mock-job-log";
+  });
+  const revokeUrlSpy = vi.fn();
+  vi.stubGlobal(
+    "URL",
+    Object.assign(URL, { createObjectURL: createUrlSpy, revokeObjectURL: revokeUrlSpy }),
+  );
+  const anchorClickSpy = vi
+    .spyOn(HTMLAnchorElement.prototype, "click")
+    .mockImplementation(() => undefined);
+
+  const client = createAccountClient({ fetchImpl, onUnauthorized: () => undefined });
+  render(
+    <AccountClientProvider client={client}>
+      <ToolStreamLog job={{ ...completedJob, job_id: "96" }} />
+    </AccountClientProvider>,
+  );
+
+  try {
+    expect(await screen.findByText(/ERROR: checksum mismatch/)).toBeTruthy();
+    const logBox = screen.getByRole("log", { name: "工具流式日志" });
+    expect(logBox.textContent).toContain("step 1 ok");
+    expect(logBox.textContent).toContain("step 2 ok");
+
+    // 开启「仅看 stderr / 报错」后隐藏普通 stdout，仅保留 stderr 与报错关键词行。
+    fireEvent.click(screen.getByRole("switch", { name: "仅看 stderr / 报错" }));
+    expect(logBox.textContent).not.toContain("step 1 ok");
+    expect(logBox.textContent).not.toContain("step 2 ok");
+    expect(logBox.textContent).toContain("Traceback: bad frame 7");
+    expect(logBox.textContent).toContain("ERROR: checksum mismatch");
+    expect(screen.getByText(/筛选后 2 \/ 4 行/)).toBeTruthy();
+
+    // 点击「下载完整日志」从 offset=0 顺序拉取全部分片并导出完整全文。
+    requestedOffsets.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: "下载完整日志" }));
+    await waitFor(() => {
+      expect(createUrlSpy).toHaveBeenCalledTimes(1);
+      expect(downloadedText).toContain("step 1 ok");
+      expect(downloadedText).toContain("ERROR: checksum mismatch");
+    });
+    expect(requestedOffsets).toEqual([0, 120]);
+  } finally {
+    anchorClickSpy.mockRestore();
+  }
+});

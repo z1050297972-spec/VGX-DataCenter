@@ -150,14 +150,30 @@ class LatestWeightsScanResponse(BaseModel):
     snapshot: WeightsScanSnapshot | None = None
 
 
+class ExportManifestQuery(BaseModel):
+    """通过子集清单 GET 导出查询参数（支持按已勾选数据集或子集路径精确切片）。"""
+
+    model_config = _REQUEST_CONFIG
+
+    only_ready: bool = False
+    include_warn: bool = True
+    exclude_stale: bool = False
+    only_ready_decision: bool = False
+    only_fresh: bool = False
+    dataset_ids: list[str] | None = Field(default=None, max_length=2000)
+    subset_paths: list[str] | None = Field(default=None, max_length=5000)
+
+
 class SaveManifestRequest(BaseModel):
-    """将当前筛选条件下的通过子集清单原子保存到受控状态目录的请求体。"""
+    """将当前筛选条件（含可选勾选切片）下的通过子集清单原子保存到受控状态目录的请求体。"""
 
     model_config = _REQUEST_CONFIG
 
     include_warn: bool = True
     only_ready: bool = False
     exclude_stale: bool = False
+    dataset_ids: tuple[str, ...] | None = Field(default=None, max_length=2000)
+    subset_paths: tuple[str, ...] | None = Field(default=None, max_length=5000)
 
 
 class SavedManifestResponse(BaseModel):
