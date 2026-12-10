@@ -127,6 +127,25 @@
   min-width: 0;
 }
 
+.models-scope-summary {
+  padding: var(--rdp-space-2) var(--rdp-space-3);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-subtle);
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-text);
+  overflow-wrap: anywhere;
+}
+
+.models-guide-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-1);
+  margin: var(--rdp-space-2) 0 0;
+  padding-left: var(--rdp-space-5);
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-text);
+}
+
 .models-checklist-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

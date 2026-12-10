@@ -15,6 +15,7 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -47,6 +48,7 @@ import {
   copyTextToClipboard,
   isStaleFreshness,
 } from "./badges";
+import { AdmissionGuide } from "./AdmissionGuide";
 import { ReviewDrawer } from "./ReviewDrawer";
 import {
   ARCH_CHECK_BATCH_LIMIT,
@@ -722,6 +724,27 @@ function AdmissionFiltersCard({
   );
 }
 
+function formatExportScopeSummary(params: {
+  readonly selectedCount: number;
+  readonly manifestOnlySelected: boolean;
+  readonly manifestPassOnly: boolean;
+  readonly manifestOnlyReady: boolean;
+  readonly manifestExcludeStale: boolean;
+}): string {
+  const targetPart =
+    params.selectedCount > 0 && params.manifestOnlySelected
+      ? `仅已勾选 ${String(params.selectedCount)} 个数据集`
+      : "当前架构全部可见且已检通过的数据集";
+  const verdictPart = params.manifestPassOnly
+    ? "仅严格「通过」子集（不含告警）"
+    : "包含「通过」与「告警」子集";
+  const decisionPart = params.manifestOnlyReady ? "仅人工审核「可进管线」" : "不限人工审核状态";
+  const freshnessPart = params.manifestExcludeStale
+    ? "仅新鲜度「最新」（排除已过期）"
+    : "包含未重检的已过期记录";
+  return `${targetPart} · ${verdictPart} · ${decisionPart} · ${freshnessPart}`;
+}
+
 function AdmissionBatchCard({
   selectedCount,
   staleCount,
@@ -775,6 +798,14 @@ function AdmissionBatchCard({
   readonly onSaveManifest: () => void;
   readonly onCopySavedPath: (filePath: string) => void;
 }): ReactElement {
+  const exportScopeSummary = formatExportScopeSummary({
+    selectedCount,
+    manifestOnlySelected,
+    manifestPassOnly,
+    manifestOnlyReady,
+    manifestExcludeStale,
+  });
+
   return (
     <Card
       size="small"
@@ -782,83 +813,127 @@ function AdmissionBatchCard({
       extra={<Tag color="blue">清单已按当前账号存储根权限自动过滤</Tag>}
     >
       <div className="models-stack">
-        <Flex justify="space-between" align="center" gap="middle" wrap>
+        <div className="models-section-box">
+          <div className="models-field">
+            <Typography.Text strong>步骤 1 · 批量自动检查</Typography.Text>
+            <span className="models-sub-caption">
+              只读校验数据集是否符合当前架构规则，不改动原文件且保留已有人工审核结论；勾选下方表格后点左侧按钮，或直接一键检查当前列表中的过期/未检项。
+            </span>
+          </div>
           <Space wrap size="small">
-            <Button
-              type="primary"
-              disabled={selectedCount === 0 || submitting}
-              loading={submitting}
-              onClick={onQuickBatch}
-            >
-              快速抽样检查（默认）
-              {selectedCount > 0 ? ` (${String(selectedCount)})` : ""}
-            </Button>
-            <Button disabled={selectedCount === 0 || submitting} onClick={onDeepBatch}>
-              深度全检
-            </Button>
-            <Button disabled={staleCount === 0 || submitting} onClick={onRecheckStale}>
-              一键重检过期数据集
-              {staleCount > 0 ? ` (${String(staleCount)})` : ""}
-            </Button>
-            {uncheckedCount > 0 && (
-              <Button disabled={submitting} onClick={onCheckUnchecked}>
-                批量检查未检数据集 ({String(uncheckedCount)})
+            <Tooltip title="对表格已勾选数据集做快速检测（>32 个子集时均匀抽样 12 个，每子集抽检首/中/末少量 episode），适合日常初筛">
+              <Button
+                type="primary"
+                disabled={selectedCount === 0 || submitting}
+                loading={submitting}
+                onClick={onQuickBatch}
+              >
+                快速抽样检查（默认）
+                {selectedCount > 0 ? ` (${String(selectedCount)})` : ""}
               </Button>
+            </Tooltip>
+            <Tooltip title="对表格已勾选数据集全量扫描全部子集与全部 episode，耗时较长但最完整，适合正式放行前终审">
+              <Button disabled={selectedCount === 0 || submitting} onClick={onDeepBatch}>
+                深度全检
+              </Button>
+            </Tooltip>
+            <Tooltip title="针对当前列表中「数据已变更 / 规则已升级 / 均变更」的数据集，按快速抽样模式一键重检（超 200 条自动分批）">
+              <Button disabled={staleCount === 0 || submitting} onClick={onRecheckStale}>
+                一键重检过期数据集
+                {staleCount > 0 ? ` (${String(staleCount)})` : ""}
+              </Button>
+            </Tooltip>
+            {uncheckedCount > 0 && (
+              <Tooltip title="针对当前列表中尚未检测过的数据集，按快速抽样模式一键开检（超 200 条自动分批）">
+                <Button disabled={submitting} onClick={onCheckUnchecked}>
+                  批量检查未检数据集 ({String(uncheckedCount)})
+                </Button>
+              </Tooltip>
             )}
           </Space>
+        </div>
 
-          <Space wrap size="small">
+        <div className="models-section-box">
+          <div className="models-field">
+            <Typography.Text strong>步骤 2 · 筛选并导出通过清单</Typography.Text>
+            <span className="models-sub-caption">
+              默认仅汇总自动检测通过的子集（自动排除不通过/异常/未检及无权访问的存储根），勾选下列条件可进一步收紧导出范围：
+            </span>
+          </div>
+          <Space wrap size="middle">
             {selectedCount > 0 && (
+              <Tooltip title="勾选后仅从表格已勾选数据集筛选；取消勾选则面向当前架构下全部可见且已检通过的数据集">
+                <Checkbox
+                  checked={manifestOnlySelected}
+                  onChange={(event) => {
+                    onManifestOnlySelectedChange(event.target.checked);
+                  }}
+                >
+                  仅导出已勾选 ({String(selectedCount)})
+                </Checkbox>
+              </Tooltip>
+            )}
+            <Tooltip title="叠加要求在审核抽屉中人工标记为「可进管线」；不勾则未人工审核的也会按自动通过结果导出">
               <Checkbox
-                checked={manifestOnlySelected}
+                checked={manifestOnlyReady}
                 onChange={(event) => {
-                  onManifestOnlySelectedChange(event.target.checked);
+                  onManifestOnlyReadyChange(event.target.checked);
                 }}
               >
-                仅导出已勾选 ({String(selectedCount)})
+                仅已审核「可进管线」
               </Checkbox>
-            )}
-            <Checkbox
-              checked={manifestOnlyReady}
-              onChange={(event) => {
-                onManifestOnlyReadyChange(event.target.checked);
-              }}
-            >
-              仅已审核「可进管线」
-            </Checkbox>
-            <Checkbox
-              checked={manifestExcludeStale}
-              onChange={(event) => {
-                onManifestExcludeStaleChange(event.target.checked);
-              }}
-            >
-              排除已过期数据/规则
-            </Checkbox>
-            <Checkbox
-              checked={manifestPassOnly}
-              onChange={(event) => {
-                onManifestPassOnlyChange(event.target.checked);
-              }}
-            >
-              仅严格通过（不含告警）
-            </Checkbox>
-            <Button loading={exporting} disabled={!hasArch} onClick={onExportManifest}>
-              下载 JSON 清单
-            </Button>
-            <Button loading={exporting} disabled={!hasArch} onClick={onExportReleaseTsv}>
-              下载 release-input.tsv
-            </Button>
-            <Button
-              type="primary"
-              ghost
-              loading={savingManifest}
-              disabled={!hasArch}
-              onClick={onSaveManifest}
-            >
-              保存至服务器 / 送往 L4 工具
-            </Button>
+            </Tooltip>
+            <Tooltip title="仅保留新鲜度为「最新」的结果，剔除数据变动或规则升级后尚未重检的旧记录">
+              <Checkbox
+                checked={manifestExcludeStale}
+                onChange={(event) => {
+                  onManifestExcludeStaleChange(event.target.checked);
+                }}
+              >
+                排除已过期数据/规则
+              </Checkbox>
+            </Tooltip>
+            <Tooltip title="勾选后只保留纯「通过」子集；不勾则将「通过」与带「告警」的子集一起纳入清单">
+              <Checkbox
+                checked={manifestPassOnly}
+                onChange={(event) => {
+                  onManifestPassOnlyChange(event.target.checked);
+                }}
+              >
+                仅严格通过（不含告警）
+              </Checkbox>
+            </Tooltip>
           </Space>
-        </Flex>
+
+          <div className="models-scope-summary">
+            <Typography.Text type="secondary">当前导出范围：</Typography.Text>
+            <span>{exportScopeSummary}</span>
+          </div>
+
+          <Space wrap size="small">
+            <Tooltip title="下载完整结构化 JSON 清单到本机（含筛选条件、data_signature 与通过子集路径），适合存档或自写脚本读取">
+              <Button loading={exporting} disabled={!hasArch} onClick={onExportManifest}>
+                下载 JSON 清单
+              </Button>
+            </Tooltip>
+            <Tooltip title="下载 5 列制表符表到本机（robot_config 列留空待按实际 YAML 补填），用于发布打包（build-release）">
+              <Button loading={exporting} disabled={!hasArch} onClick={onExportReleaseTsv}>
+                下载 release-input.tsv
+              </Button>
+            </Tooltip>
+            <Tooltip title="将同口径 JSON 写入服务器受控目录，获取绝对路径并一键送往 L4 工具（verify_group / norm_stats / export_txt）">
+              <Button
+                type="primary"
+                ghost
+                loading={savingManifest}
+                disabled={!hasArch}
+                onClick={onSaveManifest}
+              >
+                保存至服务器 / 送往 L4 工具
+              </Button>
+            </Tooltip>
+          </Space>
+        </div>
 
         {savedManifest && (
           <SavedManifestCallout
@@ -867,6 +942,8 @@ function AdmissionBatchCard({
             onCopy={onCopySavedPath}
           />
         )}
+
+        <AdmissionGuide />
       </div>
     </Card>
   );

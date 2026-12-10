@@ -1127,6 +1127,41 @@ describe("模型与权重页面（/models）", () => {
     }
   });
 
+  // 契约：Tab 2 批量检查与清单导出分步展示、实时回显当前导出范围口径，并提供可展开的操作指南说明。
+  it("Tab 2 批量检查与导出面板展示分步引导、动态口径摘要与折叠操作指南", async () => {
+    const page = mountPage("/models?tab=admission", createModelsFetch());
+    try {
+      expect(await screen.findByText("libero_10")).toBeTruthy();
+      expect(screen.getByText("步骤 1 · 批量自动检查")).toBeTruthy();
+      expect(screen.getByText("步骤 2 · 筛选并导出通过清单")).toBeTruthy();
+      expect(
+        screen.getByText(
+          "当前架构全部可见且已检通过的数据集 · 包含「通过」与「告警」子集 · 不限人工审核状态 · 包含未重检的已过期记录",
+        ),
+      ).toBeTruthy();
+
+      // 勾选表格行与过滤项后，实时口径摘要同步更新。
+      const tableBody = document.querySelector("tbody") as HTMLElement;
+      fireEvent.click(firstElement(within(tableBody).getAllByRole("checkbox")));
+      fireEvent.click(screen.getByRole("checkbox", { name: "仅已审核「可进管线」" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "排除已过期数据/规则" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "仅严格通过（不含告警）" }));
+      expect(
+        screen.getByText(
+          "仅已勾选 1 个数据集 · 仅严格「通过」子集（不含告警） · 仅人工审核「可进管线」 · 仅新鲜度「最新」（排除已过期）",
+        ),
+      ).toBeTruthy();
+
+      // 展开折叠操作指南，验证推荐顺序与按钮/导出说明可见。
+      fireEvent.click(screen.getByText("操作指南：各按钮含义、筛选标准与推荐顺序"));
+      expect(await screen.findByText("推荐操作顺序")).toBeTruthy();
+      expect(screen.getByText(/单数据集超过 32 个子集时均匀抽样 12 个/)).toBeTruthy();
+      expect(screen.getByText(/刻意留空不猜测/)).toBeTruthy();
+    } finally {
+      page.close();
+    }
+  });
+
   // 契约：WeightsTab 直接使用后端随权重返回的 dataset_names（零 N+1 listDatasets 请求），且超 3 个关联标签自动折叠并支持展开收起。
   it("Tab 3 权重页零 N+1 请求直接展示数据集名称并折叠超 3 个关联标签", async () => {
     const calls: RecordedCall[] = [];
