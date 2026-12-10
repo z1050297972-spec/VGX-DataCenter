@@ -1,7 +1,7 @@
 # VGX-DataCenter API 参考手册
 
 > **适用读者**：前端开发、脚本联调与二次开发工程师。  
-> **核对基线**：2026-12-06 `main` 主线，共收录 **140 个 OpenAPI 接口** 与 **1 个同源静态托管边界**（`/lichtblick/{path:path}`）。  
+> **核对基线**：2026-12-10 `main` 主线，共收录 **140 个 OpenAPI 接口** 与 **1 个同源静态托管边界**（`/lichtblick/{path:path}`）。  
 > **契约说明**：机器强校验的接口唯一事实来源为 [`src/web/src/api/openapi.json`](../../src/web/src/api/openapi.json) 与 [`src/web/src/api/schema.d.ts`](../../src/web/src/api/schema.d.ts)（提交门禁通过 `make check-api-types` 自动核验）；本手册是按业务域重新编排的中文阅读版。  
 > **配套阅读**：[系统架构、模块与数据流手册](架构与数据流手册.md) · [使用手册](使用手册.md) · [运维手册](运维手册.md)
 
@@ -396,9 +396,9 @@ curl -fsS -b cookies.txt -X POST \
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
-| `GET` | `/api/tools` | 登录 | 零重启实时扫描 `<nav_root>/工具/` 清单并返回表单定义（`200 ToolListResponse`） |
+| `GET` | `/api/tools` | 登录 | 零重启实时扫描 `<nav_root>/工具/` 清单并返回表单定义（含可选 `category` 分类与工具/模式级 `gpu_count`，`200 ToolListResponse`） |
 | `POST` | `/api/tools/{tool_id}/preflight` | 登录 | 提交只读工具预检作业，实时流式查看输出（`201 JobResponse`） |
-| `POST` | `/api/tools/{tool_id}/run` | 登录 | 提交工具运行作业，按所选模式的 `requires_gpu` 自动分配普通队列或 GPU 队列（`201 JobResponse`） |
+| `POST` | `/api/tools/{tool_id}/run` | 登录 | 提交工具运行作业，按所选模式的 `requires_gpu` / `gpu_count` 分配普通队列或单/多卡 GPU；原位模式（`modifies_input=true` 且 `ingest_mode=none`）成功后自动刷新单数据集 `data_revision` 与 `data_signature`（`201 JobResponse`） |
 | `GET` | `/api/tools/runs/{job_id}` | 登录 | 读取运行命令、工具溯源快照及暂存/已入库产物清单（`200 ToolRunDetailResponse`） |
 | `POST` | `/api/tools/runs/{job_id}/ingest` | 登录 | 将暂存产物在同一存储根下 O(1) 改名入库，并登记到导航层（`201 JobResponse`） |
 | `POST` | `/api/tools/runs/{job_id}/resume` | 登录 | 基于失败或取消的作业原地续跑，复用原暂存与临时目录（`201 JobResponse`） |
@@ -459,7 +459,7 @@ curl -fsS -b cookies.txt -X POST \
 |---|---|---|---|
 | `POST` | `/api/models/architectures/{arch_id}/ensure-dir` | 登录* | 创建架构物理目录，需权重根 `read_write` 或管理员（`202 JobResponse`） |
 | `GET` | `/api/models/architectures/{arch_id}/admission-matrix` | 登录 | 获取架构下全部可见数据集的准入矩阵与实时新鲜度（`200 AdmissionMatrixResult`） |
-| `POST` | `/api/models/architectures/{arch_id}/checks` | 登录 | 批量提交零 `lerobot` 依赖的 L1/L2/L3 准入检测作业（`202 JobResponse`） |
+| `POST` | `/api/models/architectures/{arch_id}/checks` | 登录 | 批量提交零 `torch`/`lerobot` 依赖的 L1/L2/L3 准入检测作业（`pyarrow` + `PyAV`/`ffprobe`，返回结果含每子集 `coverage`/`incomplete_count` 及深度模式 `discovery_capped`，截断/不可读阻断放行，`202 JobResponse`） |
 | `GET` | `/api/models/architectures/{arch_id}/checks/{dataset_id}` | 登录 | 查看单数据集在指定架构下的完整检测报告与复核态（`200 DatasetArchCheckView`） |
 | `PUT` | `/api/models/architectures/{arch_id}/checks/{dataset_id}/review` | 登录 | 保存 L3 人工复核清单与放行结论（`200 DatasetArchCheckView`） |
 | `GET` | `/api/models/architectures/{arch_id}/manifest` | 登录 | 导出已按账号存储权限过滤并按通过子集裁剪的清单 JSON（`200 PassedManifestExport`） |

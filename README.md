@@ -19,16 +19,16 @@
   - `/datasets` 顶栏与 `/consistency` 面板提供仅管理员可见的「一键扫描存储根」宽审阅抽屉（分 6 组展示差异，新增默认来源「未知」并支持顶部批量设置）；
   - 支持同构拆合不跨根、路径迁移折叠、三层动态排除，以及疑似整库移除默认不勾选（确认后安全移入 `已移除/<dataset_id>_<name>/`，绝不删真实数据）；
   - 配套跨进程 `fcntl.flock` 导航写锁、锁内 `prepare_locked` 100% 保留人工标注、批前轻量导航快照与 `rdp restore-nav` 停服恢复。
-- **多版本模型架构准入检测与 NAS 权重仓库**（[ADR 0016](docs/adr/0016-多版本模型架构准入检测与权重仓库.md)，2026-12-05 交付）：
+- **多版本模型架构准入检测与 NAS 权重仓库**（[ADR 0016](docs/adr/0016-多版本模型架构准入检测与权重仓库.md)，2026-12-05 交付，2026-12-10 底座升级）：
   - 底部主菜单新增 `/models`（含「架构与规则」「数据准入矩阵」「权重仓库」三页签），并在 `/datasets/$id` 详情页嵌入「模型架构准入与关联权重」卡片；
-  - 内置 6 套预置模板（含 `LingBot-VLA v2` 与 LeRobot `0.3.x`–`0.6.x+`），零 `lerobot` 依赖输出 L1/L2/L3 报告；
-  - 支持 `partial_pass` 部分通过、经 ACL 过滤的通过子集清单导出、`data_signature` 失效联动，以及放法 1 一级子目录权重扫描（带 `transferring` 防呆）。详见 [Platform v2 交付基线](docs/brief/0022-环境事实更新-Platform-v2三功能交付.md)。
+  - 内置 6 套预置模板（含 `LingBot-VLA v2` 与 LeRobot `0.3.x`–`0.6.x+`），零 `torch` / `lerobot` 依赖，采用 `pyarrow` + 进程内 `av`（PyAV，未知字段回退有界 `ffprobe`）输出 L1/L2/L3 报告，支持全量时间线与视频段核验、`stats_validity` 数学边界与异常 z-score 定位、拆分键同帧拷贝探测及 `incomplete` 截断阻断；
+  - 新增 `rdp inspect-lerobot --deep <dir>` 本地路径直检 CLI（与 `/models` 共用同一内核，无需登记数据库即可检验本机暂存目录）；支持 `partial_pass`、ACL 过滤清单导出、`data_signature` 失效联动与一级权重目录扫描（带 `transferring` 防呆）。详见 [Platform v2 交付基线](docs/brief/0022-环境事实更新-Platform-v2三功能交付.md)。
 - **开源下载（方案 A：`rdp-dl` 终端工作台）**：零依赖 `rdp-dl` CLI + 平台一键纯 CLI 后台执行，校验通过后自动写入 `.download_receipt.json` 实现下载血缘溯源。
-- **极简通用工具库与实时流式运行**（[ADR 0012](docs/adr/0012-去掉工具与离线包的硬编码指纹准入锁.md) / [ADR 0013](docs/adr/0013-极简工具接口与纯CLI流式接入.md)）：通过声明式 TOML 动态清单统一接入 `mcap2lerobot`、`agibot2lerobot`、`agibot2026`、`egopro2lerobot`、`rdp-dl` 及 `tool-ensemble` 孤儿分支中的自研工具。
+- **极简通用工具库与实时流式运行**（[ADR 0012](docs/adr/0012-去掉工具与离线包的硬编码指纹准入锁.md) / [ADR 0013](docs/adr/0013-极简工具接口与纯CLI流式接入.md)）：`/tools` 提供 3×3 九宫格卡片视图、多字段即搜、分类胶囊与独立详情页（带一键复制终端命令与失败摘要），支持 `gpu_count` 多卡透传、原位工具 `modifies_input` 完工自动刷 `data_revision` 签名，以及存储/准入扫描统一跳过 `.incoming*` / `.rdp-staging` 暂存目录；通过声明式 TOML 动态接入全部 14 个工具（含 `mcap2lerobot`、`agibot2lerobot`、`egopro2lerobot`、`rdp-dl`、`lerobot_lingbot_adapters`、`lingbot_pretrain_utils` 等）。
 - **机器人登记、人工血缘与 R1 Lite 实时预览**：支持设备登记、采集词表、连接检查与自托管 Lichtblick 真机预览。采集录制（M6）规划中。
 
-> **分支与部署现状（2026-12-05 收口）**
-> - 本地与双远端（`origin` / `personal`）仅保留两条长期分支：唯一平台主线 **`main`**（由原 `rdp-tools-optimization` 更名，数据库迁移头 `0023_platform_v2_foundation`）与独立工具源码孤儿分支 **`tool-ensemble`**（两者互不合并）。
+> **分支与部署现状（2026-12-10 底座升级同步）**
+> - 本地与双远端（`origin` / `personal`）仅保留两条长期分支：唯一平台主线 **`main`**（数据库迁移头 `0023_platform_v2_foundation`，已含 `/tools` 九宫格重构与 WP2 全量静态检查/PyAV/`rdp inspect-lerobot` CLI）与独立工具源码孤儿分支 **`tool-ensemble`**（已含 WP1/WP3/WP4 通用适配器、统一 `.dataset_seal.json` 封版、FP64 `norm-stats`、单源 `build-release`、原子 `publish-nas` 与集群实读签收，两者互不合并）。
 > - 本机当前单实例部署运行在 **`8601`** 端口（`~/.local/opt/rdp-8601`）；全新执行 `scripts/setup.sh` 的默认路径与端口仍为 `~/.local/opt/rdp` 与 `8600`。
 > - 详见 [主分支收口与方案 A 开源下载基线](docs/brief/0023-环境事实更新-主分支收口与方案A开源下载.md)。
 
