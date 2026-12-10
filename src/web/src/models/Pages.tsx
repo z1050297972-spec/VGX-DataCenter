@@ -36,13 +36,21 @@ export function ModelsPage(): ReactElement {
     <section className="models-page">
       <header className="app-page-header">
         <Breadcrumb items={[{ title: "模型与权重" }]} />
-        <Typography.Title level={2} className="app-page-title">
-          模型与权重
-        </Typography.Title>
+        <div className="models-page-head">
+          <div>
+            <Typography.Title level={2} className="app-page-title">
+              模型与权重
+            </Typography.Title>
+            <div className="models-page-subtitle">
+              统一管理模型架构规则、数据集准入核验与权重目录台账
+            </div>
+          </div>
+        </div>
       </header>
 
-      <Card size="small">
+      <Card size="small" className="models-tabs-card">
         <Tabs
+          className="models-tabs"
           activeKey={activeTab}
           onChange={handleTabChange}
           items={[

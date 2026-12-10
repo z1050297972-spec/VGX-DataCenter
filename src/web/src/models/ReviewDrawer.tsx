@@ -471,7 +471,7 @@ function ReviewHeaderCard({
   readonly onRunCheck: (deep: boolean) => void;
 }): ReactElement {
   return (
-    <Card size="small">
+    <div className="models-drawer-banner">
       <Flex justify="space-between" align="center" gap="middle" wrap>
         <Space wrap size="small">
           <Typography.Text strong>{check.dataset_name ?? check.dataset_id}</Typography.Text>
@@ -485,6 +485,7 @@ function ReviewHeaderCard({
         </Space>
         <Space wrap size="small">
           <Link
+            className="models-action-link"
             to="/datasets"
             search={
               entryPath ? { selected: entryPath, tree_view: "task" } : { q: check.dataset_id }
@@ -506,6 +507,7 @@ function ReviewHeaderCard({
           )}
           <Button
             size="small"
+            type="primary"
             loading={submitting}
             onClick={() => {
               onRunCheck(false);
@@ -527,18 +529,24 @@ function ReviewHeaderCard({
           </Button>
         </Space>
       </Flex>
-      <div className="models-sub-caption">
-        子集统计：共 {String(check.subset_total)} 个（通过 {String(check.subset_passed)} · 告警{" "}
-        {String(check.subset_warned)} · 不通过 {String(check.subset_failed)} · 离线跳过{" "}
-        {String(check.subset_skipped_offline)}）
-        {check.checked_at
-          ? ` · 检测时间：${formatDateTime(check.checked_at)}`
-          : " · 尚未执行自动检测"}
-        {check.reviewed_by_name && check.reviewed_at
-          ? ` · 最近审核：${check.reviewed_by_name}（${formatDateTime(check.reviewed_at)}）`
-          : ""}
+      <div className="models-drawer-metrics">
+        <span className="models-scope-pill">子集共 {String(check.subset_total)}</span>
+        <span className="models-scope-pill">通过 {String(check.subset_passed)}</span>
+        <span className="models-scope-pill">告警 {String(check.subset_warned)}</span>
+        <span className="models-scope-pill">不通过 {String(check.subset_failed)}</span>
+        {check.subset_skipped_offline > 0 && (
+          <span className="models-scope-pill">离线跳过 {String(check.subset_skipped_offline)}</span>
+        )}
+        <span>
+          {check.checked_at ? `检测时间：${formatDateTime(check.checked_at)}` : "尚未执行自动检测"}
+        </span>
+        {check.reviewed_by_name && check.reviewed_at && (
+          <span>
+            最近审核：{check.reviewed_by_name}（{formatDateTime(check.reviewed_at)}）
+          </span>
+        )}
       </div>
-    </Card>
+    </div>
   );
 }
 
@@ -582,99 +590,105 @@ function ManualChecklistCard({
     >
       <div className="models-stack">
         {displayChecklist.length === 0 ? (
-          <Typography.Text type="secondary">
-            当前架构未配置 L3 人工清单项，可直接给出放行结论。
-          </Typography.Text>
+          <div className="models-soft-panel">
+            <Typography.Text type="secondary">
+              当前架构未配置 L3 人工清单项，可直接给出放行结论。
+            </Typography.Text>
+          </div>
         ) : (
-          displayChecklist.map((item) => {
-            const ans = answers[item.key] ?? {
-              key: item.key,
-              status: "pending" as const,
-              note: "",
-            };
-            return (
-              <div key={item.key} className="models-checklist-item">
-                <Flex justify="space-between" align="center" gap="small" wrap>
-                  <Checkbox
-                    checked={ans.status === "pass"}
-                    onChange={(event) => {
-                      onUpdateAnswer(item.key, {
-                        status: event.target.checked ? "pass" : "pending",
-                      });
-                    }}
-                  >
-                    <Typography.Text strong>{item.title}</Typography.Text>
-                    {item.required && <Tag color="orange">必核</Tag>}
-                  </Checkbox>
-                  <Select<ManualCheckStatus>
+          <div className="models-soft-panel">
+            {displayChecklist.map((item) => {
+              const ans = answers[item.key] ?? {
+                key: item.key,
+                status: "pending" as const,
+                note: "",
+              };
+              return (
+                <div key={item.key} className="models-checklist-item">
+                  <Flex justify="space-between" align="center" gap="small" wrap>
+                    <Checkbox
+                      checked={ans.status === "pass"}
+                      onChange={(event) => {
+                        onUpdateAnswer(item.key, {
+                          status: event.target.checked ? "pass" : "pending",
+                        });
+                      }}
+                    >
+                      <Typography.Text strong>{item.title}</Typography.Text>
+                      {item.required && <Tag color="orange">必核</Tag>}
+                    </Checkbox>
+                    <Select<ManualCheckStatus>
+                      size="small"
+                      aria-label={`${item.title} 复核状态`}
+                      value={ans.status}
+                      options={CHECK_STATUS_OPTIONS}
+                      onChange={(next) => {
+                        onUpdateAnswer(item.key, { status: next });
+                      }}
+                    />
+                  </Flex>
+                  {item.description && <div className="models-sub-caption">{item.description}</div>}
+                  <Input
                     size="small"
-                    aria-label={`${item.title} 复核状态`}
-                    value={ans.status}
-                    options={CHECK_STATUS_OPTIONS}
-                    onChange={(next) => {
-                      onUpdateAnswer(item.key, { status: next });
+                    aria-label={`${item.title} 备注`}
+                    placeholder="填写逐项核对备注（可选）"
+                    value={ans.note}
+                    maxLength={1000}
+                    onChange={(event) => {
+                      onUpdateAnswer(item.key, { note: event.target.value });
                     }}
                   />
-                </Flex>
-                {item.description && <div className="models-sub-caption">{item.description}</div>}
-                <Input
-                  size="small"
-                  aria-label={`${item.title} 备注`}
-                  placeholder="填写逐项核对备注（可选）"
-                  value={ans.note}
-                  maxLength={1000}
-                  onChange={(event) => {
-                    onUpdateAnswer(item.key, { note: event.target.value });
-                  }}
-                />
-              </div>
-            );
-          })
+                </div>
+              );
+            })}
+          </div>
         )}
 
-        <div className="models-field">
-          <label htmlFor="review-pipeline-decision" className="models-field-label">
-            人工准入放行结论
-          </label>
-          <Select<PipelineDecision>
-            id="review-pipeline-decision"
-            aria-label="人工准入放行结论"
-            value={decision}
-            options={DECISION_OPTIONS}
-            onChange={onDecisionChange}
-          />
+        <div className="models-decision-zone">
+          <div className="models-field">
+            <label htmlFor="review-pipeline-decision" className="models-field-label">
+              人工准入放行结论
+            </label>
+            <Select<PipelineDecision>
+              id="review-pipeline-decision"
+              aria-label="人工准入放行结论"
+              value={decision}
+              options={DECISION_OPTIONS}
+              onChange={onDecisionChange}
+            />
+          </div>
+
+          <div className="models-field">
+            <label htmlFor="review-decision-note" className="models-field-label">
+              审核总备注
+            </label>
+            <Input.TextArea
+              id="review-decision-note"
+              aria-label="审核总备注"
+              rows={3}
+              value={decisionNote}
+              maxLength={4000}
+              placeholder="记录需要适配的字段、维度映射说明或拒收原因…"
+              onChange={(event) => {
+                onNoteChange(event.target.value);
+              }}
+            />
+          </div>
+
+          {decision === "ready" && hasPendingRequired && (
+            <Alert
+              type="warning"
+              showIcon
+              title="仍有「必核」清单项处于待核对状态，建议逐项确认后再放行进管线。"
+            />
+          )}
+
+          <div className="models-modal-footer">
+            <Button type="primary" loading={saving} onClick={onSave}>
+              保存人工审核
+            </Button>
+          </div>
         </div>
-
-        <div className="models-field">
-          <label htmlFor="review-decision-note" className="models-field-label">
-            审核总备注
-          </label>
-          <Input.TextArea
-            id="review-decision-note"
-            aria-label="审核总备注"
-            rows={3}
-            value={decisionNote}
-            maxLength={4000}
-            placeholder="记录需要适配的字段、维度映射说明或拒收原因…"
-            onChange={(event) => {
-              onNoteChange(event.target.value);
-            }}
-          />
-        </div>
-
-        {decision === "ready" && hasPendingRequired && (
-          <Alert
-            type="warning"
-            showIcon
-            title="仍有「必核」清单项处于待核对状态，建议逐项确认后再放行进管线。"
-          />
-        )}
-
-        <Flex justify="end">
-          <Button type="primary" loading={saving} onClick={onSave}>
-            保存人工审核
-          </Button>
-        </Flex>
       </div>
     </Card>
   );
@@ -979,7 +993,12 @@ function CheckListBlock({
                 <CheckItemStatusTag status={item.status} />
                 {/* L1 失败项命中已知修复映射时直跳 /tools：直连子集传 datasetId+linkName，容器子路径保留精确 inputPath。 */}
                 {repairTarget && repairSearch && (
-                  <Link to="/tools" search={repairSearch} onClick={onClose}>
+                  <Link
+                    className="models-action-link"
+                    to="/tools"
+                    search={repairSearch}
+                    onClick={onClose}
+                  >
                     {`前往工具库修复（${repairTarget.mode}）`}
                   </Link>
                 )}
@@ -1089,15 +1108,18 @@ function videoColumns(): ColumnsType<ParsedVideoKey> {
 function EvidenceCard({ evidence }: { readonly evidence: ParsedEvidence }): ReactElement {
   return (
     <div className="models-stack">
-      <div className="models-sub-caption">
-        已抽样 {String(evidence.sampledEpisodeIndices.length)} 集 / 共{" "}
-        {String(evidence.sampledFrameCount)} 帧
+      <div className="models-scope-row">
+        <span className="models-scope-pill">
+          已抽样 {String(evidence.sampledEpisodeIndices.length)} 集
+        </span>
+        <span className="models-scope-pill">共 {String(evidence.sampledFrameCount)} 帧</span>
       </div>
 
-      <div>
-        <Typography.Text strong>
-          状态维度 state_names（{String(evidence.stateNames.length)}）与量程 [min, p50, max, std]
-        </Typography.Text>
+      <div className="models-evidence-block">
+        <div className="models-panel-head">
+          <Typography.Text strong>状态维度 state_names 与量程</Typography.Text>
+          <span className="models-step-pill-note">{String(evidence.stateNames.length)} 维</span>
+        </div>
         {evidence.stateNames.length > 0 && (
           <div className="models-sub-caption models-mono">{evidence.stateNames.join(", ")}</div>
         )}
@@ -1113,10 +1135,11 @@ function EvidenceCard({ evidence }: { readonly evidence: ParsedEvidence }): Reac
         )}
       </div>
 
-      <div>
-        <Typography.Text strong>
-          动作维度 action_names（{String(evidence.actionNames.length)}）与量程 [min, p50, max, std]
-        </Typography.Text>
+      <div className="models-evidence-block">
+        <div className="models-panel-head">
+          <Typography.Text strong>动作维度 action_names 与量程</Typography.Text>
+          <span className="models-step-pill-note">{String(evidence.actionNames.length)} 维</span>
+        </div>
         {evidence.actionNames.length > 0 && (
           <div className="models-sub-caption models-mono">{evidence.actionNames.join(", ")}</div>
         )}
@@ -1132,10 +1155,11 @@ function EvidenceCard({ evidence }: { readonly evidence: ParsedEvidence }): Reac
         )}
       </div>
 
-      <div>
-        <Typography.Text strong>
-          相机与视频流 video_keys（{String(evidence.videoKeys.length)}）
-        </Typography.Text>
+      <div className="models-evidence-block">
+        <div className="models-panel-head">
+          <Typography.Text strong>相机与视频流 video_keys</Typography.Text>
+          <span className="models-step-pill-note">{String(evidence.videoKeys.length)} 路</span>
+        </div>
         {evidence.videoKeys.length > 0 ? (
           <Table<ParsedVideoKey>
             size="small"
@@ -1150,10 +1174,11 @@ function EvidenceCard({ evidence }: { readonly evidence: ParsedEvidence }): Reac
         )}
       </div>
 
-      <div>
-        <Typography.Text strong>
-          代表性任务指令 sample_tasks（{String(evidence.sampleTasks.length)}）
-        </Typography.Text>
+      <div className="models-evidence-block">
+        <div className="models-panel-head">
+          <Typography.Text strong>代表性任务指令 sample_tasks</Typography.Text>
+          <span className="models-step-pill-note">{String(evidence.sampleTasks.length)} 条</span>
+        </div>
         {evidence.sampleTasks.length > 0 ? (
           <Flex wrap gap="small">
             {evidence.sampleTasks.map((task, idx) => (

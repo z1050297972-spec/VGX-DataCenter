@@ -3,7 +3,7 @@ import "./models.css";
 import { useState, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Alert, Button, Card, Flex, Space, Tag, Typography } from "antd";
+import { Alert, Button, Card, Space, Tag, Typography } from "antd";
 import type { DatasetArchCheck, ModelWeight } from "../api/models";
 import { toFailureView } from "../api/problems";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
@@ -87,7 +87,7 @@ export function DatasetModelsCard({
         className="models-dataset-card"
         title="模型架构准入与关联权重"
         extra={
-          <Link to="/models" search={{ tab: "admission" }}>
+          <Link className="models-action-link" to="/models" search={{ tab: "admission" }}>
             前往模型与权重
           </Link>
         }
@@ -107,89 +107,101 @@ export function DatasetModelsCard({
           {submitCheck.error && <DiagnosticCard failure={toFailureView(submitCheck.error)} />}
           {summaryQuery.error && <DiagnosticCard failure={toFailureView(summaryQuery.error)} />}
 
-          <div>
-            <Typography.Text strong>各架构准入结论（{String(checks.length)}）</Typography.Text>
-            {summaryQuery.isPending ? (
-              <div className="models-sub-caption">正在加载模型准入与关联权重…</div>
-            ) : checks.length === 0 ? (
-              <div className="models-sub-caption">暂无已启用的模型架构准入记录。</div>
-            ) : (
-              <div>
-                {checks.map((item) => (
-                  <div key={item.arch_id} className="models-dataset-row">
-                    <Space size="small" wrap>
-                      <Typography.Text strong>{item.arch_name}</Typography.Text>
-                      <Tag className="models-mono">v{String(item.current_spec_version)}</Tag>
-                      <AutoVerdictTag verdict={item.auto_verdict} />
-                      <FreshnessTag freshness={item.freshness} />
-                      <PipelineDecisionTag decision={item.pipeline_decision} />
-                      {item.subset_total > 0 && (
-                        <span className="models-sub-caption models-mono">
-                          子集 {String(item.subset_passed + item.subset_warned)}/
-                          {String(item.subset_total)}
-                        </span>
-                      )}
-                    </Space>
-                    <Space size="small" wrap>
-                      <Button
-                        size="small"
-                        loading={
-                          submitCheck.isPending && submitCheck.variables.archId === item.arch_id
-                        }
-                        onClick={() => {
-                          handleQuickCheck(item.arch_id, item.arch_name);
-                        }}
-                      >
-                        快速检查
-                      </Button>
-                      <Button
-                        size="small"
-                        type="primary"
-                        ghost
-                        onClick={() => {
-                          setReviewArchId(item.arch_id);
-                        }}
-                      >
-                        审核抽屉
-                      </Button>
-                    </Space>
-                  </div>
-                ))}
+          <div className="models-dataset-grid">
+            <div className="models-soft-panel">
+              <div className="models-panel-head">
+                <Typography.Text strong>各架构准入结论</Typography.Text>
+                <span className="models-step-pill-note">{String(checks.length)} 个架构</span>
               </div>
-            )}
-          </div>
+              {summaryQuery.isPending ? (
+                <div className="models-sub-caption">正在加载模型准入与关联权重…</div>
+              ) : checks.length === 0 ? (
+                <div className="models-sub-caption">暂无已启用的模型架构准入记录。</div>
+              ) : (
+                <div className="models-stack">
+                  {checks.map((item) => (
+                    <div key={item.arch_id} className="models-dataset-row">
+                      <Space size="small" wrap>
+                        <Typography.Text strong>{item.arch_name}</Typography.Text>
+                        <Tag className="models-mono">v{String(item.current_spec_version)}</Tag>
+                        <AutoVerdictTag verdict={item.auto_verdict} />
+                        <FreshnessTag freshness={item.freshness} />
+                        <PipelineDecisionTag decision={item.pipeline_decision} />
+                        {item.subset_total > 0 && (
+                          <span className="models-sub-caption models-mono">
+                            子集 {String(item.subset_passed + item.subset_warned)}/
+                            {String(item.subset_total)}
+                          </span>
+                        )}
+                      </Space>
+                      <Space size="small" wrap>
+                        <Button
+                          size="small"
+                          loading={
+                            submitCheck.isPending && submitCheck.variables.archId === item.arch_id
+                          }
+                          onClick={() => {
+                            handleQuickCheck(item.arch_id, item.arch_name);
+                          }}
+                        >
+                          快速检查
+                        </Button>
+                        <Button
+                          size="small"
+                          type="primary"
+                          ghost
+                          onClick={() => {
+                            setReviewArchId(item.arch_id);
+                          }}
+                        >
+                          审核抽屉
+                        </Button>
+                      </Space>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
-          <div>
-            <Flex justify="space-between" align="center" gap="small" wrap>
-              <Typography.Text strong>关联权重（{String(weights.length)}）</Typography.Text>
-              <Link to="/models" search={{ tab: "weights" }}>
-                查看全部权重
-              </Link>
-            </Flex>
-            {weights.length === 0 ? (
-              <div className="models-sub-caption">暂无使用该数据集训练的已登记权重。</div>
-            ) : (
-              <div>
-                {weights.map((weight) => (
-                  <div key={weight.weight_id} className="models-dataset-row">
-                    <Space size="small" wrap>
-                      <Link to="/models" search={{ tab: "weights", archId: weight.arch_id }}>
-                        {weight.name}
-                      </Link>
-                      <Tag>{weight.arch_name}</Tag>
-                      <WeightKindTag kind={weight.weight_kind} />
-                      <WeightDiskStatusTag status={weight.disk_status} />
-                      <span className="models-sub-caption models-mono">
-                        {formatBytes(weight.size_bytes)}
-                      </span>
-                    </Space>
-                    <Link to="/models" search={{ tab: "weights", archId: weight.arch_id }}>
-                      在权重仓库查看 →
-                    </Link>
-                  </div>
-                ))}
+            <div className="models-soft-panel">
+              <div className="models-panel-head">
+                <Space size="small">
+                  <Typography.Text strong>关联权重</Typography.Text>
+                  <span className="models-step-pill-note">{String(weights.length)} 个</span>
+                </Space>
+                <Link className="models-action-link" to="/models" search={{ tab: "weights" }}>
+                  查看全部权重
+                </Link>
               </div>
-            )}
+              {weights.length === 0 ? (
+                <div className="models-sub-caption">暂无使用该数据集训练的已登记权重。</div>
+              ) : (
+                <div className="models-stack">
+                  {weights.map((weight) => (
+                    <div key={weight.weight_id} className="models-dataset-row">
+                      <Space size="small" wrap>
+                        <Link to="/models" search={{ tab: "weights", archId: weight.arch_id }}>
+                          {weight.name}
+                        </Link>
+                        <Tag>{weight.arch_name}</Tag>
+                        <WeightKindTag kind={weight.weight_kind} />
+                        <WeightDiskStatusTag status={weight.disk_status} />
+                        <span className="models-sub-caption models-mono">
+                          {formatBytes(weight.size_bytes)}
+                        </span>
+                      </Space>
+                      <Link
+                        className="models-action-link"
+                        to="/models"
+                        search={{ tab: "weights", archId: weight.arch_id }}
+                      >
+                        在权重仓库查看 →
+                      </Link>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </Card>

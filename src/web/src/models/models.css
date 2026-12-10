@@ -1,9 +1,33 @@
-/* 模型架构准入与权重仓库页面样式（M2-B，沿用 --rdp-* 设计令牌与 minmax(0, 1fr) 防溢出约束）。 */
+/* 模型架构准入与权重仓库页面样式（沿用 --rdp-* 暖色有机设计令牌与 minmax(0, 1fr) 防溢出约束）。 */
 .models-page {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--rdp-space-5);
+  gap: var(--rdp-space-4);
   min-width: 0;
+}
+
+.models-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.models-page-subtitle {
+  margin-top: var(--rdp-space-1);
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+}
+
+.models-tabs-card .ant-card-body {
+  padding-top: var(--rdp-space-1);
+  padding-bottom: 0;
+}
+
+.models-tabs .ant-tabs-nav {
+  margin-bottom: 0;
 }
 
 .models-tab-body {
@@ -20,6 +44,14 @@
   min-width: 0;
 }
 
+/* 表格单元格内紧凑纵向栈（区别于区块间 12px 间距，避免表格行过高松散）。 */
+.models-cell-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  min-width: 0;
+}
+
 .models-mono {
   font-family: var(--rdp-mono);
   font-size: var(--rdp-font-caption);
@@ -32,7 +64,7 @@
   overflow-wrap: anywhere;
 }
 
-/* 顶部汇总指标卡片网格（自适应列，保证窄屏不溢出）。 */
+/* 顶部汇总指标卡片网格（自适应列，卡片内默认暖米底与白卡拉开层次，独立摆放用白底）。 */
 .models-stats-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -51,6 +83,20 @@
   min-width: 0;
 }
 
+.models-stat-card-tinted {
+  background: var(--rdp-page);
+}
+
+.models-stat-card-accent {
+  border-color: var(--rdp-accent-border);
+  background: var(--rdp-accent-soft);
+}
+
+.models-stat-card-warn {
+  border-color: var(--rdp-warning-border);
+  background: var(--rdp-warning-bg);
+}
+
 .models-stat-label {
   font-size: var(--rdp-font-caption);
   color: var(--rdp-muted);
@@ -60,17 +106,157 @@
   font-family: var(--rdp-mono);
   font-size: var(--rdp-font-login-title);
   font-weight: 600;
+  line-height: 1.2;
   color: var(--rdp-text);
   overflow-wrap: anywhere;
 }
 
-/* 筛选条与控制项。 */
-.models-filter-bar {
+/* 通用暖米内嵌面板与白色子卡（surface → page → surface 交替层次，杜绝白套白）。 */
+.models-soft-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+
+.models-panel-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.models-panel-title-block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  min-width: 0;
+}
+
+.models-sub-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+/* 兼容局部容器的旧类名，统一为暖米内嵌风。 */
+.models-section-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+
+/* 只读键值对小卡（非管理员默认配置、扫描快照、权重位置摘要）。 */
+.models-kv-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
   gap: var(--rdp-space-3);
   min-width: 0;
+}
+
+.models-kv-tile {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: var(--rdp-space-2) var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.models-kv-label {
+  font-size: var(--rdp-font-label);
+  color: var(--rdp-muted);
+}
+
+.models-kv-value {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-caption);
+  font-weight: 600;
+  color: var(--rdp-text);
+  overflow-wrap: anywhere;
+}
+
+/* 筛选条与底对齐表单行（保证带 label 的输入控件与右侧操作按钮同一水平基线）。 */
+.models-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.models-inline-form {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.4fr) minmax(180px, 1fr) auto;
+  gap: var(--rdp-space-3);
+  align-items: end;
+  min-width: 0;
+}
+
+.models-scan-controls {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) auto;
+  gap: var(--rdp-space-3);
+  align-items: end;
+  min-width: 0;
+}
+
+.models-weights-filters {
+  display: grid;
+  grid-template-columns: minmax(200px, 1.35fr) repeat(3, minmax(130px, 1fr)) minmax(180px, 1.2fr);
+  gap: var(--rdp-space-3);
+  align-items: end;
+  min-width: 0;
+}
+
+.models-toolbar-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-3);
+  padding-top: var(--rdp-space-3);
+  border-top: var(--rdp-line) solid var(--rdp-border);
+  min-width: 0;
+}
+
+.models-switch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rdp-space-2);
+  min-height: 32px;
+  padding: 0 var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-page);
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-text);
+  transition:
+    border-color var(--rdp-transition),
+    background-color var(--rdp-transition);
+}
+
+.models-switch-chip-active {
+  border-color: var(--rdp-accent-border);
+  background: var(--rdp-accent-soft);
 }
 
 .models-select-medium {
@@ -88,7 +274,7 @@
   max-width: 100%;
 }
 
-/* 弹窗双列表单与区块容器。 */
+/* 弹窗双列/三列表单与开关卡片网格。 */
 .models-form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -100,6 +286,32 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.models-toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.models-toggle-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-1);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.models-toggle-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-2);
   min-width: 0;
 }
 
@@ -116,15 +328,13 @@
   color: var(--rdp-text);
 }
 
-.models-section-box {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--rdp-space-3);
-  padding: var(--rdp-space-3);
-  border: var(--rdp-line) solid var(--rdp-border);
-  border-radius: var(--rdp-radius-control);
-  background: var(--rdp-surface);
-  min-width: 0;
+.models-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--rdp-space-2);
+  padding-top: var(--rdp-space-3);
+  border-top: var(--rdp-line) solid var(--rdp-border);
 }
 
 /* Tab 2 批量检查与清单导出双栏步骤布局（桌面并排、窄屏堆叠，减少垂直占位与套娃边框）。 */
@@ -319,21 +529,69 @@
   color: var(--rdp-text);
 }
 
+/* 链接胶囊（用于 L4 快捷入口、审核抽屉跳修、数据集详情跳转）。 */
+.models-action-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--rdp-space-1);
+  padding: 3px var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-accent-border);
+  border-radius: var(--rdp-radius-pill);
+  background: var(--rdp-surface);
+  color: var(--rdp-accent-on-soft);
+  font-size: var(--rdp-font-caption);
+  font-weight: 500;
+  text-decoration: none;
+  transition:
+    border-color var(--rdp-transition),
+    background-color var(--rdp-transition),
+    color var(--rdp-transition);
+}
+
+.models-action-link:hover {
+  border-color: var(--rdp-accent-border-hover);
+  background: var(--rdp-accent-soft-hover);
+  color: var(--rdp-accent-hover);
+}
+
+/* 清单项子卡（白底置于暖米面板内，轻盈分明）。 */
 .models-checklist-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-2);
   padding: var(--rdp-space-3);
   border: var(--rdp-line) solid var(--rdp-border);
-  border-radius: var(--rdp-radius-control);
-  background: var(--rdp-subtle);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-surface);
   min-width: 0;
 }
 
-/* 准入审核抽屉双栏布局（左 L1/L2 子集明细，右 L3 证据与人工复核）。 */
+/* 准入审核抽屉头部横幅与双栏布局（左 L1/L2 子集明细，右 L3 证据与人工复核）。 */
+.models-drawer-banner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+
+.models-drawer-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rdp-space-2);
+  padding-top: var(--rdp-space-2);
+  border-top: var(--rdp-line) solid var(--rdp-border);
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+}
+
 .models-review-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
   gap: var(--rdp-space-4);
   align-items: start;
   min-width: 0;
@@ -342,7 +600,27 @@
 .models-review-column {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  min-width: 0;
+}
+
+.models-evidence-block {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+
+.models-decision-zone {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-3);
+  padding-top: var(--rdp-space-3);
+  border-top: var(--rdp-line) solid var(--rdp-border);
   min-width: 0;
 }
 
@@ -372,12 +650,12 @@
   border-color: var(--rdp-status-fail-border);
 }
 
-/* 路径复制高亮块与权重扫描候选提示块。 */
+/* 路径复制高亮块与权重扫描候选卡片。 */
 .models-path-callout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-2);
-  padding: var(--rdp-space-3);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
   border: var(--rdp-line) solid var(--rdp-accent-border);
   border-radius: var(--rdp-radius-control);
   background: var(--rdp-accent-soft);
@@ -403,7 +681,12 @@
   border: var(--rdp-line) solid var(--rdp-border);
   border-radius: var(--rdp-radius-control);
   background: var(--rdp-surface);
+  transition: border-color var(--rdp-transition);
   min-width: 0;
+}
+
+.models-candidate-card:hover {
+  border-color: var(--rdp-border-strong);
 }
 
 .models-candidate-transferring {
@@ -416,41 +699,58 @@
   min-width: 0;
 }
 
+.models-dataset-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  align-items: start;
+  min-width: 0;
+}
+
 .models-dataset-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--rdp-space-2);
-  padding: var(--rdp-space-2) 0;
-  border-bottom: var(--rdp-line) solid var(--rdp-border);
+  padding: var(--rdp-space-2) var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-surface);
   min-width: 0;
-}
-
-.models-dataset-row:last-child {
-  border-bottom: none;
 }
 
 .models-full-width {
   width: 100%;
 }
 
+@media (max-width: 1120px) {
+  .models-weights-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 1024px) {
-  .models-workflow-grid {
+  .models-workflow-grid,
+  .models-dataset-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 960px) {
   .models-review-grid,
-  .models-guide-grid {
+  .models-guide-grid,
+  .models-inline-form,
+  .models-scan-controls {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 640px) {
   .models-form-grid,
-  .models-form-grid-three {
+  .models-form-grid-three,
+  .models-toggle-grid,
+  .models-weights-filters {
     grid-template-columns: minmax(0, 1fr);
   }
 }

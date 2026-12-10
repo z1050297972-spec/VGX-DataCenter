@@ -1,6 +1,6 @@
 // 管理员新建与编辑模型架构弹窗（支持内置模板、克隆已有架构、空白创建与规则编辑提示）。
 import { useState, type ReactElement } from "react";
-import { Alert, Button, Checkbox, Flex, Input, Modal, Radio, Select, Typography } from "antd";
+import { Alert, Button, Checkbox, Input, Modal, Radio, Select, Typography } from "antd";
 import type { CheckSpec, ModelArchitecture, ModelSettings, ModelTemplate } from "../api/models";
 import type { StorageRoot } from "../api/storage";
 import { toFailureView } from "../api/problems";
@@ -275,14 +275,14 @@ function ArchitectureFormBody({
 
       <CheckSpecEditor value={checkSpec} onChange={setCheckSpec} disabled={busy} />
 
-      <Flex justify="end" gap="small">
+      <div className="models-modal-footer">
         <Button disabled={busy} onClick={onClose}>
           取消
         </Button>
         <Button type="primary" loading={busy} onClick={handleSubmit}>
           {mode === "create" ? "创建架构" : "保存修改"}
         </Button>
-      </Flex>
+      </div>
     </div>
   );
 }
@@ -309,21 +309,28 @@ function OriginSelectorSection({
   readonly onCloneChange: (id: number) => void;
 }): ReactElement {
   return (
-    <div className="models-section-box">
-      <Typography.Text strong>创建起点</Typography.Text>
-      <Radio.Group
-        value={originMode}
-        disabled={busy}
-        onChange={(event) => {
-          onOriginChange(event.target.value as CreateOriginMode);
-        }}
-      >
-        <Radio value="template">从内置预设模板</Radio>
-        <Radio value="clone" disabled={architectures.length === 0}>
-          克隆已有架构
-        </Radio>
-        <Radio value="blank">空白创建</Radio>
-      </Radio.Group>
+    <div className="models-soft-panel">
+      <div className="models-panel-head">
+        <div className="models-panel-title-block">
+          <Typography.Text strong>创建起点</Typography.Text>
+          <span className="models-sub-caption">可套用内置模板快速起步，或从已有架构克隆配置</span>
+        </div>
+        <Radio.Group
+          optionType="button"
+          size="small"
+          value={originMode}
+          disabled={busy}
+          onChange={(event) => {
+            onOriginChange(event.target.value as CreateOriginMode);
+          }}
+        >
+          <Radio value="template">从内置预设模板</Radio>
+          <Radio value="clone" disabled={architectures.length === 0}>
+            克隆已有架构
+          </Radio>
+          <Radio value="blank">空白创建</Radio>
+        </Radio.Group>
+      </div>
 
       {originMode === "template" && (
         <div className="models-field">
@@ -406,8 +413,13 @@ function BasicAndStorageSection({
   readonly onWeightsRelChange: (value: string) => void;
 }): ReactElement {
   return (
-    <div className="models-section-box">
-      <Typography.Text strong>基本信息与权重目录绑定</Typography.Text>
+    <div className="models-soft-panel">
+      <div className="models-panel-title-block">
+        <Typography.Text strong>基本信息与权重目录绑定</Typography.Text>
+        <span className="models-sub-caption">
+          稳定标识 slug 创建后不可变更；权重目录可继承全局默认配置或单独指定
+        </span>
+      </div>
       <div className="models-form-grid">
         <div className="models-field">
           <label htmlFor="arch-name-input" className="models-field-label">
@@ -461,27 +473,37 @@ function BasicAndStorageSection({
       </div>
 
       {mode === "create" && (
-        <Checkbox
-          checked={inheritDefaultStorage}
-          disabled={busy}
-          onChange={(event) => {
-            const checked = event.target.checked;
-            onInheritChange(checked);
-            if (!checked) {
-              if (!storageRootName && settings?.default_storage_root_name) {
-                onRootChange(settings.default_storage_root_name);
-              }
-              if (!baseRelDir && settings?.default_base_rel_dir && slug.trim()) {
-                onBaseRelChange(`${settings.default_base_rel_dir}/${slug.trim()}`);
-              }
+        <div className="models-filter-chips">
+          <span
+            className={
+              inheritDefaultStorage
+                ? "models-filter-chip models-filter-chip-active"
+                : "models-filter-chip"
             }
-          }}
-        >
-          继承全局默认权重存储根
-          {settings?.default_storage_root_name
-            ? `（当前默认：${settings.default_storage_root_name} / ${settings.default_base_rel_dir ?? "<未设基础目录>"}）`
-            : "（当前未配置全局默认根，可先留空稍后绑定）"}
-        </Checkbox>
+          >
+            <Checkbox
+              checked={inheritDefaultStorage}
+              disabled={busy}
+              onChange={(event) => {
+                const checked = event.target.checked;
+                onInheritChange(checked);
+                if (!checked) {
+                  if (!storageRootName && settings?.default_storage_root_name) {
+                    onRootChange(settings.default_storage_root_name);
+                  }
+                  if (!baseRelDir && settings?.default_base_rel_dir && slug.trim()) {
+                    onBaseRelChange(`${settings.default_base_rel_dir}/${slug.trim()}`);
+                  }
+                }
+              }}
+            >
+              继承全局默认权重存储根
+              {settings?.default_storage_root_name
+                ? `（当前默认：${settings.default_storage_root_name} / ${settings.default_base_rel_dir ?? "<未设基础目录>"}）`
+                : "（当前未配置全局默认根，可先留空稍后绑定）"}
+            </Checkbox>
+          </span>
+        </div>
       )}
 
       {(!inheritDefaultStorage || mode === "edit") && (

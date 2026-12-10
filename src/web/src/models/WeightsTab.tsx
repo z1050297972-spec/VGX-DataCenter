@@ -91,7 +91,7 @@ function buildWeightColumns(handlers: {
       title: "权重名称与说明",
       key: "name",
       render: (_, row) => (
-        <div className="models-stack">
+        <div className="models-cell-stack">
           <Typography.Text strong>{row.name}</Typography.Text>
           {row.description && (
             <Typography.Text type="secondary" className="models-sub-caption">
@@ -120,7 +120,7 @@ function buildWeightColumns(handlers: {
       title: "路径（可一键复制）",
       key: "path",
       render: (_, row) => (
-        <div className="models-stack">
+        <div className="models-cell-stack">
           <Flex align="center" gap="small" wrap>
             <Tooltip title={row.full_disk_path ?? undefined}>
               <span className="models-mono">{row.storage_rel_path}</span>
@@ -294,17 +294,24 @@ function WeightsSummaryStrip({
 }): ReactElement {
   const transferringCount = items.filter((item) => item.disk_status === "transferring").length;
   const missingCount = items.filter((item) => item.disk_status === "missing").length;
+  const hasAlert = transferringCount > 0 || missingCount > 0;
   return (
     <div className="models-stats-grid">
-      <div className="models-stat-card">
+      <div className="models-stat-card models-stat-card-tinted">
         <span className="models-stat-label">当前筛选权重总数</span>
         <span className="models-stat-value">{String(totalCount)}</span>
       </div>
-      <div className="models-stat-card">
+      <div className="models-stat-card models-stat-card-tinted">
         <span className="models-stat-label">权重总占用空间</span>
         <span className="models-stat-value">{formatBytes(totalSizeBytes)}</span>
       </div>
-      <div className="models-stat-card">
+      <div
+        className={
+          hasAlert
+            ? "models-stat-card models-stat-card-warn"
+            : "models-stat-card models-stat-card-tinted"
+        }
+      >
         <span className="models-stat-label">传输中 / 缺失预警</span>
         <span className="models-stat-value">
           {String(transferringCount)} / {String(missingCount)}
@@ -502,105 +509,137 @@ export function WeightsTab({ initialArchId, onArchIdChange }: WeightsTabProps): 
       {notice && <Alert type="success" showIcon title={notice} />}
       <WeightsJobFeedback scanOpen={scanOpen} feedback={jobFeedback} />
 
-      <WeightsSummaryStrip
-        totalCount={weightsQuery.data?.total_count ?? 0}
-        totalSizeBytes={weightsQuery.data?.total_size_bytes ?? 0}
-        items={items}
-      />
-
       <Card size="small">
         <div className="models-stack">
-          <div className="models-filter-bar">
-            <Select<number>
-              id="weights-arch-filter"
-              aria-label="按架构筛选权重"
-              className="models-select-wide"
-              virtual={false}
-              allowClear
-              placeholder="全部模型架构"
-              value={archFilter}
-              options={architectures.map((arch) => ({
-                value: arch.arch_id,
-                label: `${arch.name} (${arch.slug})`,
-              }))}
-              onChange={(next: number | undefined) => {
-                setArchFilter(next);
-                onArchIdChange?.(next);
-              }}
-            />
-            <Select<WeightKind>
-              id="weights-kind-filter"
-              aria-label="按权重类型筛选"
-              className="models-select-medium"
-              allowClear
-              placeholder="全部权重类型"
-              value={kindFilter}
-              options={KIND_OPTIONS}
-              onChange={(next) => {
-                setKindFilter(next);
-              }}
-            />
-            <Select<WeightDiskStatus>
-              id="weights-disk-filter"
-              aria-label="按磁盘状态筛选"
-              className="models-select-medium"
-              allowClear
-              placeholder="全部磁盘状态"
-              value={diskStatusFilter}
-              options={DISK_STATUS_OPTIONS}
-              onChange={(next) => {
-                setDiskStatusFilter(next);
-              }}
-            />
-            <Select<WeightStatus>
-              id="weights-status-filter"
-              aria-label="按台账状态筛选"
-              className="models-select-medium"
-              allowClear
-              placeholder="全部台账状态"
-              value={statusFilter}
-              options={STATUS_OPTIONS}
-              onChange={(next) => {
-                setStatusFilter(next);
-              }}
-            />
-            <Input
-              aria-label="搜索权重"
-              className="models-search-input"
-              allowClear
-              placeholder="名称 / 相对路径 / 说明"
-              value={searchText}
-              onChange={(event) => {
-                setSearchText(event.target.value);
-              }}
-            />
+          <div className="models-weights-filters">
+            <div className="models-field">
+              <label htmlFor="weights-arch-filter" className="models-field-label">
+                模型架构
+              </label>
+              <Select<number>
+                id="weights-arch-filter"
+                aria-label="按架构筛选权重"
+                className="models-full-width"
+                virtual={false}
+                allowClear
+                placeholder="全部模型架构"
+                value={archFilter}
+                options={architectures.map((arch) => ({
+                  value: arch.arch_id,
+                  label: `${arch.name} (${arch.slug})`,
+                }))}
+                onChange={(next: number | undefined) => {
+                  setArchFilter(next);
+                  onArchIdChange?.(next);
+                }}
+              />
+            </div>
+            <div className="models-field">
+              <label htmlFor="weights-kind-filter" className="models-field-label">
+                权重类型
+              </label>
+              <Select<WeightKind>
+                id="weights-kind-filter"
+                aria-label="按权重类型筛选"
+                className="models-full-width"
+                allowClear
+                placeholder="全部类型"
+                value={kindFilter}
+                options={KIND_OPTIONS}
+                onChange={(next) => {
+                  setKindFilter(next);
+                }}
+              />
+            </div>
+            <div className="models-field">
+              <label htmlFor="weights-disk-filter" className="models-field-label">
+                磁盘状态
+              </label>
+              <Select<WeightDiskStatus>
+                id="weights-disk-filter"
+                aria-label="按磁盘状态筛选"
+                className="models-full-width"
+                allowClear
+                placeholder="全部状态"
+                value={diskStatusFilter}
+                options={DISK_STATUS_OPTIONS}
+                onChange={(next) => {
+                  setDiskStatusFilter(next);
+                }}
+              />
+            </div>
+            <div className="models-field">
+              <label htmlFor="weights-status-filter" className="models-field-label">
+                台账状态
+              </label>
+              <Select<WeightStatus>
+                id="weights-status-filter"
+                aria-label="按台账状态筛选"
+                className="models-full-width"
+                allowClear
+                placeholder="全部状态"
+                value={statusFilter}
+                options={STATUS_OPTIONS}
+                onChange={(next) => {
+                  setStatusFilter(next);
+                }}
+              />
+            </div>
+            <div className="models-field">
+              <label htmlFor="weights-search-input" className="models-field-label">
+                关键词搜索
+              </label>
+              <Input
+                id="weights-search-input"
+                aria-label="搜索权重"
+                className="models-full-width"
+                allowClear
+                placeholder="名称 / 相对路径 / 说明"
+                value={searchText}
+                onChange={(event) => {
+                  setSearchText(event.target.value);
+                }}
+              />
+            </div>
           </div>
 
-          <Flex justify="space-between" align="center" gap="small" wrap>
+          <WeightsSummaryStrip
+            totalCount={weightsQuery.data?.total_count ?? 0}
+            totalSizeBytes={weightsQuery.data?.total_size_bytes ?? 0}
+            items={items}
+          />
+
+          <div className="models-toolbar-footer">
             <Space wrap size="small">
-              <Button
-                type="primary"
-                onClick={() => {
-                  openCreate(archFilter !== undefined ? { archId: archFilter } : null);
-                }}
-              >
-                手动登记 / 占位
-              </Button>
-              <Button
-                onClick={() => {
-                  setScanOpen(true);
-                }}
-              >
-                扫描新权重并入账
-              </Button>
-              <Button loading={scanMutation.isPending} onClick={handleRefreshSizes}>
-                刷新大小与磁盘状态
-              </Button>
+              <Tooltip title="手动登记已有权重，或提前占位生成目标路径方便复制后同步文件">
+                <Button
+                  type="primary"
+                  onClick={() => {
+                    openCreate(archFilter !== undefined ? { archId: archFilter } : null);
+                  }}
+                >
+                  手动登记 / 占位
+                </Button>
+              </Tooltip>
+              <Tooltip title="扫描架构权重目录的第一层子目录，发现未登记的新权重并一键预填">
+                <Button
+                  onClick={() => {
+                    setScanOpen(true);
+                  }}
+                >
+                  扫描新权重并入账
+                </Button>
+              </Tooltip>
+              <Tooltip title="只读重新统计权重体积、文件数与磁盘在线状态">
+                <Button loading={scanMutation.isPending} onClick={handleRefreshSizes}>
+                  刷新大小与磁盘状态
+                </Button>
+              </Tooltip>
             </Space>
-            <Typography.Text type="secondary" className="models-sub-caption">
-              平台仅管理权重台账与只读体积观测，不提供任何物理删除磁盘文件操作。
-            </Typography.Text>
-          </Flex>
+            <span className="models-step-pill-note">
+              仅管理权重台账与只读体积观测，不提供任何物理删盘操作
+            </span>
+          </div>
         </div>
       </Card>
 

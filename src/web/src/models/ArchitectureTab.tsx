@@ -70,20 +70,20 @@ function GlobalWeightSettingsCard({
   if (!isAdmin) {
     return (
       <Card size="small" title="全局默认模型权重存储配置">
-        <Space wrap size="middle">
-          <Typography.Text>
-            默认权重存储根：
-            <Typography.Text strong className="models-mono">
-              {settings?.default_storage_root_name ?? "未配置"}
-            </Typography.Text>
-          </Typography.Text>
-          <Typography.Text>
-            默认基础目录：
-            <Typography.Text strong className="models-mono">
-              {settings?.default_base_rel_dir ?? "未配置"}
-            </Typography.Text>
-          </Typography.Text>
-        </Space>
+        <div className="models-soft-panel">
+          <div className="models-kv-strip">
+            <div className="models-kv-tile">
+              <span className="models-kv-label">默认权重存储根</span>
+              <span className="models-kv-value">
+                {settings?.default_storage_root_name ?? "未配置"}
+              </span>
+            </div>
+            <div className="models-kv-tile">
+              <span className="models-kv-label">默认基础目录</span>
+              <span className="models-kv-value">{settings?.default_base_rel_dir ?? "未配置"}</span>
+            </div>
+          </div>
+        </div>
       </Card>
     );
   }
@@ -138,47 +138,49 @@ function AdminWeightSettingsEditor({
       <div className="models-stack">
         {updateSettings.error && <DiagnosticCard failure={toFailureView(updateSettings.error)} />}
         {savedNotice && <Alert type="success" showIcon title={savedNotice} />}
-        <div className="models-filter-bar">
-          <div className="models-field">
-            <label htmlFor="default-weight-root" className="models-field-label">
-              默认权重存储根（仅列出可写的模型权重/混合根）
-            </label>
-            <Select<string | undefined>
-              id="default-weight-root"
-              aria-label="默认权重存储根"
-              className="models-select-wide"
-              allowClear
-              placeholder="选择默认权重存储根"
-              value={rootName ?? undefined}
-              disabled={updateSettings.isPending}
-              options={eligibleRoots.map((root) => ({
-                value: root.name,
-                label: `${root.name} (${root.path})`,
-              }))}
-              onChange={(next) => {
-                setRootName(next ?? null);
-              }}
-            />
+        <div className="models-soft-panel">
+          <div className="models-inline-form">
+            <div className="models-field">
+              <label htmlFor="default-weight-root" className="models-field-label">
+                默认权重存储根（仅列出可写的模型权重/混合根）
+              </label>
+              <Select<string | undefined>
+                id="default-weight-root"
+                aria-label="默认权重存储根"
+                className="models-full-width"
+                allowClear
+                placeholder="选择默认权重存储根"
+                value={rootName ?? undefined}
+                disabled={updateSettings.isPending}
+                options={eligibleRoots.map((root) => ({
+                  value: root.name,
+                  label: `${root.name} (${root.path})`,
+                }))}
+                onChange={(next) => {
+                  setRootName(next ?? null);
+                }}
+              />
+            </div>
+            <div className="models-field">
+              <label htmlFor="default-weight-base-dir" className="models-field-label">
+                默认基础相对目录
+              </label>
+              <Input
+                id="default-weight-base-dir"
+                aria-label="默认基础相对目录"
+                className="models-full-width"
+                value={baseDir}
+                disabled={updateSettings.isPending}
+                placeholder="例如 _models 或 models"
+                onChange={(event) => {
+                  setBaseDir(event.target.value);
+                }}
+              />
+            </div>
+            <Button type="primary" loading={updateSettings.isPending} onClick={handleSave}>
+              保存默认配置
+            </Button>
           </div>
-          <div className="models-field">
-            <label htmlFor="default-weight-base-dir" className="models-field-label">
-              默认基础相对目录
-            </label>
-            <Input
-              id="default-weight-base-dir"
-              aria-label="默认基础相对目录"
-              className="models-search-input"
-              value={baseDir}
-              disabled={updateSettings.isPending}
-              placeholder="例如 models"
-              onChange={(event) => {
-                setBaseDir(event.target.value);
-              }}
-            />
-          </div>
-          <Button type="primary" loading={updateSettings.isPending} onClick={handleSave}>
-            保存默认配置
-          </Button>
         </div>
         {eligibleRoots.length === 0 && (
           <Alert
@@ -234,7 +236,7 @@ function buildArchitectureColumns(params: {
       title: "架构名称与标识",
       key: "name",
       render: (_, arch) => (
-        <div className="models-stack">
+        <div className="models-cell-stack">
           <Space size="small" wrap>
             <Typography.Text strong>{arch.name}</Typography.Text>
             <Tag className="models-mono">{arch.slug}</Tag>
@@ -270,7 +272,7 @@ function buildArchitectureColumns(params: {
       key: "storage",
       render: (_, arch) =>
         arch.storage_root_name ? (
-          <div className="models-stack">
+          <div className="models-cell-stack">
             <span className="models-mono">{arch.storage_root_name}</span>
             <Tooltip title={arch.full_weights_path ?? arch.full_base_path ?? undefined}>
               <span className="models-sub-caption models-mono">

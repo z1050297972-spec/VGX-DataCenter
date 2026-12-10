@@ -1,6 +1,6 @@
 // 模型架构 CheckSpec（LeRobot 兼容档位、L1/L2 阈值与 L3 人工清单项）可视化编辑器。
 import type { ReactElement } from "react";
-import { Button, Flex, Input, InputNumber, Select, Space, Switch, Typography } from "antd";
+import { Button, Input, InputNumber, Select, Space, Switch, Typography } from "antd";
 import {
   LEROBOT_PROFILE_LABELS,
   type CheckSpec,
@@ -101,8 +101,11 @@ export function CheckSpecEditor({
 
   return (
     <div className="models-stack">
-      <div className="models-section-box">
-        <Typography.Text strong>LeRobot 版本兼容档位</Typography.Text>
+      <div className="models-soft-panel">
+        <div className="models-panel-title-block">
+          <Typography.Text strong>LeRobot 版本兼容档位</Typography.Text>
+          <span className="models-sub-caption">决定该架构允许接入的数据集版本号范围</span>
+        </div>
         <div className="models-form-grid">
           <div className="models-field">
             <label htmlFor="spec-lerobot-profile" className="models-field-label">
@@ -137,37 +140,53 @@ export function CheckSpecEditor({
         </div>
       </div>
 
-      <div className="models-section-box">
-        <Typography.Text strong>L1 硬门槛（不通过即阻断准入）</Typography.Text>
-        <Space wrap size="large">
-          <Space size="small">
-            <Switch
-              aria-label="禁止路径含空格"
-              checked={value.forbid_path_whitespace}
-              disabled={disabled}
-              onChange={(checked) => {
-                patch({ forbid_path_whitespace: checked });
-              }}
-            />
-            <span>禁止路径含空格</span>
-          </Space>
-          <Space size="small">
-            <Switch
-              aria-label="要求视频零 B 帧"
-              checked={value.require_zero_b_frames}
-              disabled={disabled}
-              onChange={(checked) => {
-                patch({ require_zero_b_frames: checked });
-              }}
-            />
-            <span>要求视频零 B 帧</span>
-          </Space>
-        </Space>
-        {/* 纯 pyarrow 静态结构硬门槛：前置拦截训练读取阶段 TypeError 或任务文本错位。 */}
-        <div className="models-form-grid">
-          <div className="models-field">
-            <Space size="small">
+      <div className="models-soft-panel">
+        <div className="models-panel-head">
+          <div className="models-panel-title-block">
+            <Typography.Text strong>L1 硬门槛（不通过即阻断准入）</Typography.Text>
+            <span className="models-sub-caption">
+              任一项未满足将直接判为不通过，避免训练阶段报错
+            </span>
+          </div>
+          <span className="models-step-pill-note">阻断项</span>
+        </div>
+        {/* 统一 2×2 开关卡片：覆盖基础路径/视频编码与纯 pyarrow 静态结构硬门槛。 */}
+        <div className="models-toggle-grid">
+          <div className="models-toggle-card">
+            <div className="models-toggle-head">
+              <Typography.Text strong>禁止路径含空格</Typography.Text>
               <Switch
+                size="small"
+                aria-label="禁止路径含空格"
+                checked={value.forbid_path_whitespace}
+                disabled={disabled}
+                onChange={(checked) => {
+                  patch({ forbid_path_whitespace: checked });
+                }}
+              />
+            </div>
+            <div className="models-sub-caption">避免路径空格导致训练脚本或命令行参数拆分异常</div>
+          </div>
+          <div className="models-toggle-card">
+            <div className="models-toggle-head">
+              <Typography.Text strong>要求视频零 B 帧</Typography.Text>
+              <Switch
+                size="small"
+                aria-label="要求视频零 B 帧"
+                checked={value.require_zero_b_frames}
+                disabled={disabled}
+                onChange={(checked) => {
+                  patch({ require_zero_b_frames: checked });
+                }}
+              />
+            </div>
+            <div className="models-sub-caption">确保随机帧定位准确，避免解码抖动或时间轴偏移</div>
+          </div>
+          <div className="models-toggle-card">
+            <div className="models-toggle-head">
+              <Typography.Text strong>校验标量列未包裹为 list</Typography.Text>
+              <Switch
+                size="small"
                 aria-label="校验标量列未包裹为 list"
                 checked={value.require_scalar_columns_unwrapped}
                 disabled={disabled}
@@ -175,16 +194,17 @@ export function CheckSpecEditor({
                   patch({ require_scalar_columns_unwrapped: checked });
                 }}
               />
-              <span>校验标量列未包裹为 list</span>
-            </Space>
+            </div>
             <div className="models-sub-caption">
               拦截 shape:[1] 标量列在 Parquet 中存为 list/fixed_size_list，防止 lerobot==0.4.2 报
               TypeError
             </div>
           </div>
-          <div className="models-field">
-            <Space size="small">
+          <div className="models-toggle-card">
+            <div className="models-toggle-head">
+              <Typography.Text strong>校验 v3.0 tasks.parquet 字符串索引</Typography.Text>
               <Switch
+                size="small"
                 aria-label="校验 v3.0 tasks.parquet 字符串索引"
                 checked={value.require_v3_tasks_string_index}
                 disabled={disabled}
@@ -192,8 +212,7 @@ export function CheckSpecEditor({
                   patch({ require_v3_tasks_string_index: checked });
                 }}
               />
-              <span>校验 v3.0 tasks.parquet 字符串索引</span>
-            </Space>
+            </div>
             <div className="models-sub-caption">
               拦截 v3.0 meta/tasks.parquet 缺少字符串索引，防止 LingBot 读出整数而非任务指令
             </div>
@@ -255,8 +274,14 @@ export function CheckSpecEditor({
         </div>
       </div>
 
-      <div className="models-section-box">
-        <Typography.Text strong>L2 软探测阈值（命中触发告警提示）</Typography.Text>
+      <div className="models-soft-panel">
+        <div className="models-panel-head">
+          <div className="models-panel-title-block">
+            <Typography.Text strong>L2 软探测阈值（命中触发告警提示）</Typography.Text>
+            <span className="models-sub-caption">超出阈值仅标黄提醒，不会阻断数据通过</span>
+          </div>
+          <span className="models-step-pill-note">告警提示</span>
+        </div>
         <div className="models-form-grid-three">
           <div className="models-field">
             <label htmlFor="spec-max-fps-warn" className="models-field-label">
@@ -363,9 +388,9 @@ export function CheckSpecEditor({
         </div>
       </div>
 
-      <div className="models-section-box">
-        <Flex justify="space-between" align="center" gap="small" wrap>
-          <div>
+      <div className="models-soft-panel">
+        <div className="models-panel-head">
+          <div className="models-panel-title-block">
             <Typography.Text strong>
               L3 人工复核清单（共 {value.manual_checklist.length} 项）
             </Typography.Text>
@@ -376,7 +401,7 @@ export function CheckSpecEditor({
           <Button size="small" disabled={disabled} onClick={addChecklistItem}>
             新增清单项
           </Button>
-        </Flex>
+        </div>
         {value.manual_checklist.length === 0 ? (
           <Typography.Text type="secondary">
             暂无 L3 人工清单项，可点击“新增清单项”自定义。
@@ -385,6 +410,41 @@ export function CheckSpecEditor({
           <div className="models-stack">
             {value.manual_checklist.map((item, idx) => (
               <div key={`${item.key}-${String(idx)}`} className="models-checklist-item">
+                <div className="models-panel-head">
+                  <Space size="small">
+                    <span className="models-step-num" aria-hidden="true">
+                      {String(idx + 1)}
+                    </span>
+                    <Typography.Text strong>
+                      {item.title.trim() || `清单项 ${String(idx + 1)}`}
+                    </Typography.Text>
+                  </Space>
+                  <Space size="small">
+                    <Switch
+                      size="small"
+                      aria-label={`清单项 ${String(idx + 1)} 必核`}
+                      checked={item.required}
+                      disabled={disabled}
+                      onChange={(checked) => {
+                        updateChecklistItem(idx, { required: checked });
+                      }}
+                    />
+                    <Typography.Text type="secondary" className="models-sub-caption">
+                      必核项
+                    </Typography.Text>
+                    <Button
+                      size="small"
+                      danger
+                      disabled={disabled}
+                      aria-label={`删除清单项 ${item.title || String(idx + 1)}`}
+                      onClick={() => {
+                        removeChecklistItem(idx);
+                      }}
+                    >
+                      删除
+                    </Button>
+                  </Space>
+                </div>
                 <div className="models-form-grid">
                   <div className="models-field">
                     <label htmlFor={`checklist-key-${String(idx)}`} className="models-field-label">
@@ -432,31 +492,6 @@ export function CheckSpecEditor({
                     }}
                   />
                 </div>
-                <Flex justify="space-between" align="center" gap="small" wrap>
-                  <Space size="small">
-                    <Switch
-                      size="small"
-                      aria-label={`清单项 ${String(idx + 1)} 必核`}
-                      checked={item.required}
-                      disabled={disabled}
-                      onChange={(checked) => {
-                        updateChecklistItem(idx, { required: checked });
-                      }}
-                    />
-                    <Typography.Text type="secondary">必核项</Typography.Text>
-                  </Space>
-                  <Button
-                    size="small"
-                    danger
-                    disabled={disabled}
-                    aria-label={`删除清单项 ${item.title || String(idx + 1)}`}
-                    onClick={() => {
-                      removeChecklistItem(idx);
-                    }}
-                  >
-                    删除
-                  </Button>
-                </Flex>
               </div>
             ))}
           </div>

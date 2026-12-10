@@ -93,7 +93,7 @@ function buildMatrixColumns(handlers: {
       title: "数据集名称 / ID",
       key: "dataset",
       render: (_, row) => (
-        <div className="models-stack">
+        <div className="models-cell-stack">
           <Space size="small" wrap>
             <Typography.Text strong>{row.dataset_name}</Typography.Text>
             {row.dataset_removed && <Tag color="error">已移除</Tag>}
@@ -111,7 +111,7 @@ function buildMatrixColumns(handlers: {
       key: "subsets",
       render: (_, row) =>
         row.subset_total > 0 ? (
-          <div className="models-stack">
+          <div className="models-cell-stack">
             <span className="models-mono">
               {String(row.subset_passed + row.subset_warned)}/{String(row.subset_total)}
             </span>
@@ -682,38 +682,64 @@ function AdmissionFiltersCard({
               }}
             />
           </div>
-          <Space size="small">
-            <Switch aria-label="仅看过期" checked={onlyStale} onChange={onOnlyStaleChange} />
-            <span>仅看过期</span>
-          </Space>
-          <Space size="small">
+          <span
+            className={
+              onlyStale ? "models-switch-chip models-switch-chip-active" : "models-switch-chip"
+            }
+          >
             <Switch
+              size="small"
+              aria-label="仅看过期"
+              checked={onlyStale}
+              onChange={onOnlyStaleChange}
+            />
+            <span>仅看过期</span>
+          </span>
+          <span
+            className={
+              includeRemoved ? "models-switch-chip models-switch-chip-active" : "models-switch-chip"
+            }
+          >
+            <Switch
+              size="small"
               aria-label="包含已移除数据集"
               checked={includeRemoved}
               onChange={onIncludeRemovedChange}
             />
             <span>含已移除</span>
-          </Space>
+          </span>
         </div>
 
         {matrix && (
           <div className="models-stats-grid">
-            <div className="models-stat-card">
+            <div className="models-stat-card models-stat-card-tinted">
               <span className="models-stat-label">可见数据集数</span>
               <span className="models-stat-value">{String(matrix.total_count)}</span>
             </div>
-            <div className="models-stat-card">
+            <div className="models-stat-card models-stat-card-tinted">
               <span className="models-stat-label">自动通过 / 告警</span>
               <span className="models-stat-value">
                 {String(matrix.verdict_counts.pass ?? 0)} /{" "}
                 {String(matrix.verdict_counts.warning ?? 0)}
               </span>
             </div>
-            <div className="models-stat-card">
+            <div
+              className={
+                staleCount > 0
+                  ? "models-stat-card models-stat-card-warn"
+                  : "models-stat-card models-stat-card-tinted"
+              }
+            >
               <span className="models-stat-label">待重检过期数</span>
               <span className="models-stat-value">{String(staleCount)}</span>
             </div>
-            <div className="models-stat-card">
+            <div
+              className={
+                (matrix.decision_counts.ready ?? 0) > 0
+                  ? "models-stat-card models-stat-card-accent"
+                  : "models-stat-card models-stat-card-tinted"
+              }
+            >
               <span className="models-stat-label">人工放行（可进管线）</span>
               <span className="models-stat-value">{String(matrix.decision_counts.ready ?? 0)}</span>
             </div>
@@ -1084,11 +1110,12 @@ function SavedManifestCallout({
         </Button>
       </Flex>
       <pre className="models-path-code">{result.file_path}</pre>
-      <Space wrap size="middle">
+      <Space wrap size="small">
         <Typography.Text type="secondary">一键送往 L4 工具：</Typography.Text>
         {L4_MANIFEST_TOOL_LINKS.map((entry) => (
           <Link
             key={entry.mode}
+            className="models-action-link"
             to="/tools"
             search={{
               toolId: "lingbot_pretrain_utils",

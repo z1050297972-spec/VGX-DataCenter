@@ -377,107 +377,116 @@ function WeightFormBody({
         }}
       />
 
-      <div className="models-form-grid">
+      <div className="models-soft-panel">
+        <div className="models-panel-title-block">
+          <Typography.Text strong>权重信息与关联数据集</Typography.Text>
+          <span className="models-sub-caption">
+            记录名称、用途类型、关联训练数据集及说明，便于后续追溯
+          </span>
+        </div>
+
+        <div className="models-form-grid">
+          <div className="models-field">
+            <label htmlFor="weight-name-input" className="models-field-label">
+              权重名称
+            </label>
+            <Input
+              id="weight-name-input"
+              aria-label="权重名称"
+              value={name}
+              disabled={busy}
+              maxLength={64}
+              placeholder="例如 LingBot-VLA v2 桌面抓取微调"
+              onChange={(event) => {
+                setName(event.target.value);
+              }}
+            />
+          </div>
+          <div className="models-field">
+            <label htmlFor="weight-kind-select" className="models-field-label">
+              权重类型
+            </label>
+            <Select<WeightKind>
+              id="weight-kind-select"
+              aria-label="权重类型"
+              value={weightKind}
+              disabled={busy}
+              options={WEIGHT_KIND_OPTIONS}
+              onChange={setWeightKind}
+            />
+          </div>
+        </div>
+
         <div className="models-field">
-          <label htmlFor="weight-name-input" className="models-field-label">
-            权重名称
+          <label htmlFor="weight-datasets-select" className="models-field-label">
+            关联训练数据集
           </label>
-          <Input
-            id="weight-name-input"
-            aria-label="权重名称"
-            value={name}
+          <Select<string[]>
+            id="weight-datasets-select"
+            aria-label="关联训练数据集"
+            mode="multiple"
+            virtual={false}
+            showSearch={{
+              filterOption: false,
+              optionFilterProp: "label",
+              onSearch: datasetSelect.onSearch,
+            }}
+            value={datasetIds}
             disabled={busy}
-            maxLength={64}
-            placeholder="例如 LingBot-VLA v2 桌面抓取微调"
-            onChange={(event) => {
-              setName(event.target.value);
+            loading={datasetSelect.loading}
+            options={datasetSelect.options}
+            notFoundContent={datasetSelect.loading ? "正在搜索数据集…" : "未找到匹配的数据集"}
+            placeholder="搜索数据集名称或 ID 并选择"
+            onChange={(next) => {
+              datasetSelect.recordSelection(next);
+              setDatasetIds(next);
             }}
           />
         </div>
+
+        {mode === "edit" && (
+          <div className="models-field">
+            <label htmlFor="weight-status-select" className="models-field-label">
+              台账状态（仅更改登记状态，绝不删除磁盘文件）
+            </label>
+            <Select<WeightStatus>
+              id="weight-status-select"
+              aria-label="台账状态"
+              value={status}
+              disabled={busy}
+              options={WEIGHT_STATUS_OPTIONS}
+              onChange={setStatus}
+            />
+          </div>
+        )}
+
         <div className="models-field">
-          <label htmlFor="weight-kind-select" className="models-field-label">
-            权重类型
+          <label htmlFor="weight-desc-input" className="models-field-label">
+            权重说明
           </label>
-          <Select<WeightKind>
-            id="weight-kind-select"
-            aria-label="权重类型"
-            value={weightKind}
+          <Input.TextArea
+            id="weight-desc-input"
+            aria-label="权重说明"
+            rows={3}
+            value={description}
             disabled={busy}
-            options={WEIGHT_KIND_OPTIONS}
-            onChange={setWeightKind}
+            maxLength={2000}
+            placeholder="简要记录训练配置、步数或适用场景…"
+            onChange={(event) => {
+              setDescription(event.target.value);
+            }}
           />
         </div>
       </div>
 
-      <div className="models-field">
-        <label htmlFor="weight-datasets-select" className="models-field-label">
-          关联训练数据集
-        </label>
-        <Select<string[]>
-          id="weight-datasets-select"
-          aria-label="关联训练数据集"
-          mode="multiple"
-          virtual={false}
-          showSearch={{
-            filterOption: false,
-            optionFilterProp: "label",
-            onSearch: datasetSelect.onSearch,
-          }}
-          value={datasetIds}
-          disabled={busy}
-          loading={datasetSelect.loading}
-          options={datasetSelect.options}
-          notFoundContent={datasetSelect.loading ? "正在搜索数据集…" : "未找到匹配的数据集"}
-          placeholder="搜索数据集名称或 ID 并选择"
-          onChange={(next) => {
-            datasetSelect.recordSelection(next);
-            setDatasetIds(next);
-          }}
-        />
-      </div>
-
-      {mode === "edit" && (
-        <div className="models-field">
-          <label htmlFor="weight-status-select" className="models-field-label">
-            台账状态（仅更改登记状态，绝不删除磁盘文件）
-          </label>
-          <Select<WeightStatus>
-            id="weight-status-select"
-            aria-label="台账状态"
-            value={status}
-            disabled={busy}
-            options={WEIGHT_STATUS_OPTIONS}
-            onChange={setStatus}
-          />
-        </div>
-      )}
-
-      <div className="models-field">
-        <label htmlFor="weight-desc-input" className="models-field-label">
-          权重说明
-        </label>
-        <Input.TextArea
-          id="weight-desc-input"
-          aria-label="权重说明"
-          rows={3}
-          value={description}
-          disabled={busy}
-          maxLength={2000}
-          placeholder="简要记录训练配置、步数或适用场景…"
-          onChange={(event) => {
-            setDescription(event.target.value);
-          }}
-        />
-      </div>
-
-      <Flex justify="end" gap="small">
+      <div className="models-modal-footer">
         <Button disabled={busy} onClick={onClose}>
           取消
         </Button>
         <Button type="primary" loading={busy} onClick={handleSubmit}>
           {mode === "create" ? "提交登记 / 占位" : "保存权重信息"}
         </Button>
-      </Flex>
+      </div>
     </div>
   );
 }
@@ -531,11 +540,11 @@ function WeightCreatedCallout({
           示例：rsync -avP ./local_ckpt/ {fullPath}/
         </span>
       </div>
-      <Flex justify="end">
+      <div className="models-modal-footer">
         <Button type="primary" onClick={onClose}>
           完成
         </Button>
-      </Flex>
+      </div>
     </div>
   );
 }
@@ -569,30 +578,41 @@ function WeightLocationSection({
 }): ReactElement {
   if (mode === "edit" && weight) {
     return (
-      <div className="models-section-box">
-        <Space wrap size="small">
-          <Tag className="models-mono">{weight.arch_name}</Tag>
-          <WeightDiskStatusTag status={weight.disk_status} />
-          <Tag className="models-mono">大小：{formatBytes(weight.size_bytes)}</Tag>
-        </Space>
+      <div className="models-soft-panel">
+        <div className="models-panel-head">
+          <Typography.Text strong>位置与磁盘状态</Typography.Text>
+          <Space wrap size="small">
+            <Tag className="models-mono">{weight.arch_name}</Tag>
+            <WeightDiskStatusTag status={weight.disk_status} />
+            <Tag className="models-mono">大小：{formatBytes(weight.size_bytes)}</Tag>
+          </Space>
+        </div>
         {weight.full_disk_path && (
-          <Flex justify="space-between" align="center" gap="small" wrap>
-            <span className="models-mono">{weight.full_disk_path}</span>
-            <Button
-              size="small"
-              onClick={() => {
-                onCopy(weight.full_disk_path ?? "");
-              }}
-            >
-              {copiedPath ? "已复制" : "复制路径"}
-            </Button>
-          </Flex>
+          <div className="models-sub-card">
+            <Flex justify="space-between" align="center" gap="small" wrap>
+              <span className="models-mono">{weight.full_disk_path}</span>
+              <Button
+                size="small"
+                onClick={() => {
+                  onCopy(weight.full_disk_path ?? "");
+                }}
+              >
+                {copiedPath ? "已复制" : "复制路径"}
+              </Button>
+            </Flex>
+          </div>
         )}
       </div>
     );
   }
   return (
-    <div className="models-stack">
+    <div className="models-soft-panel">
+      <div className="models-panel-title-block">
+        <Typography.Text strong>位置与架构归属</Typography.Text>
+        <span className="models-sub-caption">
+          选定所属架构与权重目录名，提交后可一键复制完整路径
+        </span>
+      </div>
       <div className="models-form-grid">
         <div className="models-field">
           <label htmlFor="weight-arch-select" className="models-field-label">
@@ -629,8 +649,9 @@ function WeightLocationSection({
         </div>
       </div>
       {selectedArch?.full_weights_path && (
-        <div className="models-sub-caption models-mono">
-          预计落盘父目录：{selectedArch.full_weights_path}
+        <div className="models-sub-card">
+          <span className="models-kv-label">目标父目录</span>
+          <span className="models-mono">{selectedArch.full_weights_path}</span>
         </div>
       )}
     </div>

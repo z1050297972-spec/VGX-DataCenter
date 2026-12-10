@@ -209,35 +209,39 @@ function ScanControlsBar({
   readonly onRefresh: () => void;
 }): ReactElement {
   return (
-    <div className="models-filter-bar">
-      <div className="models-field">
-        <label htmlFor="scan-arch-select" className="models-field-label">
-          选择目标模型架构
-        </label>
-        <Select<number>
-          id="scan-arch-select"
-          aria-label="扫描目标模型架构"
-          className="models-select-wide"
-          value={effectiveArchId ?? undefined}
-          placeholder="选择已绑定权重存储根的架构"
-          options={scannableArchs.map((arch) => ({
-            value: arch.arch_id,
-            label: `${arch.name} (${arch.storage_root_name ?? ""}:${arch.effective_weights_rel_dir ?? ""})`,
-          }))}
-          onChange={onArchChange}
-        />
+    <div className="models-soft-panel">
+      <div className="models-scan-controls">
+        <div className="models-field">
+          <label htmlFor="scan-arch-select" className="models-field-label">
+            选择目标模型架构
+          </label>
+          <Select<number>
+            id="scan-arch-select"
+            aria-label="扫描目标模型架构"
+            className="models-full-width"
+            value={effectiveArchId ?? undefined}
+            placeholder="选择已绑定权重存储根的架构"
+            options={scannableArchs.map((arch) => ({
+              value: arch.arch_id,
+              label: `${arch.name} (${arch.storage_root_name ?? ""}:${arch.effective_weights_rel_dir ?? ""})`,
+            }))}
+            onChange={onArchChange}
+          />
+        </div>
+        <Space wrap size="small">
+          <Button
+            type="primary"
+            disabled={effectiveArchId === null || starting || jobRunning}
+            loading={starting || jobRunning}
+            onClick={onStartScan}
+          >
+            {jobRunning ? "正在扫描中…" : "发起一级目录扫描"}
+          </Button>
+          <Button loading={refreshing} disabled={effectiveArchId === null} onClick={onRefresh}>
+            刷新扫描结果
+          </Button>
+        </Space>
       </div>
-      <Button
-        type="primary"
-        disabled={effectiveArchId === null || starting || jobRunning}
-        loading={starting || jobRunning}
-        onClick={onStartScan}
-      >
-        {jobRunning ? "正在扫描中…" : "发起一级目录扫描"}
-      </Button>
-      <Button loading={refreshing} disabled={effectiveArchId === null} onClick={onRefresh}>
-        刷新扫描结果
-      </Button>
     </div>
   );
 }
@@ -261,24 +265,41 @@ function ScanSnapshotSection({
 
   return (
     <div className="models-stack">
-      <div className="models-section-box">
-        <Space wrap size="small">
-          <Tag>扫描时间：{formatDateTime(snapshot.scanned_at)}</Tag>
-          <Tag color={snapshot.root_online ? "success" : "error"}>
-            {snapshot.root_online ? "存储根在线" : "存储根离线"}
-          </Tag>
-          <Tag color={snapshot.dir_exists ? "success" : "warning"}>
-            {snapshot.dir_exists ? "权重目录存在" : "权重目录缺失"}
-          </Tag>
-          <Tag>已更新已有权重：{String(snapshot.existing_updated)}</Tag>
-          <Tag>标为缺失：{String(snapshot.missing_marked)}</Tag>
-          {snapshot.transferring_count > 0 && (
-            <Tag color="warning">传输中：{String(snapshot.transferring_count)}</Tag>
-          )}
-          {snapshot.bare_file_count > 0 && (
-            <Tag>顶层散落文件（已跳过）：{String(snapshot.bare_file_count)}</Tag>
-          )}
-        </Space>
+      <div className="models-soft-panel">
+        <div className="models-panel-head">
+          <span className="models-sub-caption">
+            扫描时间：{formatDateTime(snapshot.scanned_at)}
+          </span>
+          <Space wrap size="small">
+            <Tag color={snapshot.root_online ? "success" : "error"}>
+              {snapshot.root_online ? "存储根在线" : "存储根离线"}
+            </Tag>
+            <Tag color={snapshot.dir_exists ? "success" : "warning"}>
+              {snapshot.dir_exists ? "权重目录存在" : "权重目录缺失"}
+            </Tag>
+            {snapshot.bare_file_count > 0 && (
+              <Tag>顶层散落文件（已跳过）：{String(snapshot.bare_file_count)}</Tag>
+            )}
+          </Space>
+        </div>
+        <div className="models-kv-strip">
+          <div className="models-kv-tile">
+            <span className="models-kv-label">已更新已有权重</span>
+            <span className="models-kv-value">{String(snapshot.existing_updated)}</span>
+          </div>
+          <div className="models-kv-tile">
+            <span className="models-kv-label">标为缺失</span>
+            <span className="models-kv-value">{String(snapshot.missing_marked)}</span>
+          </div>
+          <div className="models-kv-tile">
+            <span className="models-kv-label">传输中拦截</span>
+            <span className="models-kv-value">{String(snapshot.transferring_count)}</span>
+          </div>
+          <div className="models-kv-tile">
+            <span className="models-kv-label">未登记候选</span>
+            <span className="models-kv-value">{String(candidates.length)}</span>
+          </div>
+        </div>
       </div>
 
       {!snapshot.root_online && (
@@ -289,37 +310,44 @@ function ScanSnapshotSection({
         />
       )}
 
-      <Typography.Text strong>未登记一级目录候选（{String(candidates.length)} 项）</Typography.Text>
-
-      {candidates.length === 0 ? (
-        <Empty description="当前未发现新的未登记一级权重目录。" />
-      ) : (
-        <div className="models-stack">
-          {visibleCandidates.map((candidate) => (
-            <ScanCandidateRow
-              key={candidate.storage_rel_path}
-              archId={snapshot.arch_id}
-              candidate={candidate}
-              onRegister={onRegister}
-            />
-          ))}
-          {candidates.length > CANDIDATE_PAGE_SIZE && (
-            <Flex justify="end">
-              <Pagination
-                size="small"
-                current={safePage}
-                defaultPageSize={CANDIDATE_PAGE_SIZE}
-                pageSize={CANDIDATE_PAGE_SIZE}
-                total={candidates.length}
-                showSizeChanger={false}
-                onChange={(nextPage) => {
-                  setPage(nextPage);
-                }}
-              />
-            </Flex>
-          )}
+      <div className="models-soft-panel">
+        <div className="models-panel-head">
+          <Typography.Text strong>
+            未登记一级目录候选（{String(candidates.length)} 项）
+          </Typography.Text>
+          <span className="models-sub-caption">仅干净目录支持一键预填登记</span>
         </div>
-      )}
+
+        {candidates.length === 0 ? (
+          <Empty description="当前未发现新的未登记一级权重目录。" />
+        ) : (
+          <div className="models-stack">
+            {visibleCandidates.map((candidate) => (
+              <ScanCandidateRow
+                key={candidate.storage_rel_path}
+                archId={snapshot.arch_id}
+                candidate={candidate}
+                onRegister={onRegister}
+              />
+            ))}
+            {candidates.length > CANDIDATE_PAGE_SIZE && (
+              <Flex justify="end">
+                <Pagination
+                  size="small"
+                  current={safePage}
+                  defaultPageSize={CANDIDATE_PAGE_SIZE}
+                  pageSize={CANDIDATE_PAGE_SIZE}
+                  total={candidates.length}
+                  showSizeChanger={false}
+                  onChange={(nextPage) => {
+                    setPage(nextPage);
+                  }}
+                />
+              </Flex>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
