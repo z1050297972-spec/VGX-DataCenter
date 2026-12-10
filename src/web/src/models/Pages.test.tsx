@@ -1127,36 +1127,36 @@ describe("模型与权重页面（/models）", () => {
     }
   });
 
-  // 契约：Tab 2 批量检查与清单导出分步展示、实时回显将要导出的筛选说明，并提供可展开的中文使用说明。
-  it("Tab 2 批量检查与导出面板展示分步引导、动态口径摘要与折叠操作指南", async () => {
+  // 契约：Tab 2 批量检查与清单导出采用双栏步骤卡片，实时胶囊标签联动反馈导出条件，并支持右上角展开三栏使用说明。
+  it("Tab 2 批量检查与导出面板展示双栏步骤卡片、联动标签与可展开使用说明", async () => {
     const page = mountPage("/models?tab=admission", createModelsFetch());
     try {
       expect(await screen.findByText("libero_10")).toBeTruthy();
-      expect(screen.getByText("第一步 · 批量检查数据")).toBeTruthy();
-      expect(screen.getByText("第二步 · 筛选并导出清单")).toBeTruthy();
-      expect(
-        screen.getByText(
-          "导出当前架构下所有已通过的数据集；通过和带警告的都包含；不限是否已人工审核；包含已过期的旧结果",
-        ),
-      ).toBeTruthy();
+      expect(screen.getByText("批量检查数据")).toBeTruthy();
+      expect(screen.getByText("筛选并导出清单")).toBeTruthy();
+      expect(screen.getByText("范围：全部已通过")).toBeTruthy();
+      expect(screen.getByText("结果：含警告")).toBeTruthy();
+      expect(screen.getByText("审核：不限")).toBeTruthy();
+      expect(screen.getByText("时效：含已过期")).toBeTruthy();
 
-      // 勾选表格行与过滤项后，实时摘要同步更新。
+      // 勾选表格行与过滤项后，胶囊标签同步切换为收紧态。
       const tableBody = document.querySelector("tbody") as HTMLElement;
       fireEvent.click(firstElement(within(tableBody).getAllByRole("checkbox")));
       fireEvent.click(screen.getByRole("checkbox", { name: "仅已审核「可进管线」" }));
       fireEvent.click(screen.getByRole("checkbox", { name: "排除已过期数据/规则" }));
       fireEvent.click(screen.getByRole("checkbox", { name: "仅严格通过（不含告警）" }));
-      expect(
-        screen.getByText(
-          "只导出已勾选的 1 个数据集；只保留完全通过的（不含警告）；只要人工确认「可进管线」的；只保留最新结果（跳过已过期）",
-        ),
-      ).toBeTruthy();
+      expect(screen.getByText("范围：已勾选 1 个")).toBeTruthy();
+      expect(screen.getByText("结果：仅严格通过")).toBeTruthy();
+      expect(screen.getByText("审核：仅可进管线")).toBeTruthy();
+      expect(screen.getByText("时效：仅最新")).toBeTruthy();
 
-      // 展开折叠使用说明，验证步骤和按钮说明可见。
-      fireEvent.click(screen.getByText("使用说明：这些按钮分别干什么？该怎么选？"));
+      // 点击卡片右上角「使用说明」展开三栏使用说明面板，并可再次收起。
+      fireEvent.click(screen.getByRole("button", { name: "使用说明" }));
       expect(await screen.findByText("一般怎么用？（4 步走）")).toBeTruthy();
-      expect(screen.getByText(/子目录太多（超过 32 个），会均匀抽 12 个来查/)).toBeTruthy();
-      expect(screen.getByText(/故意留空，避免系统乱猜/)).toBeTruthy();
+      expect(screen.getByText(/子目录超过 32 个时均匀抽 12 个/)).toBeTruthy();
+      expect(screen.getByText(/故意留空，下载后按实际配置补填/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "收起使用说明" }));
+      expect(screen.queryByText("一般怎么用？（4 步走）")).toBeNull();
     } finally {
       page.close();
     }
