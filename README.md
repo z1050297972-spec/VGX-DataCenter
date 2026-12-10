@@ -18,8 +18,9 @@
 - **双模式与特例约定**：
   - **默认非破坏输出到新目录**（`normalize <input> --output <output_dir>`，自动保留 `.download_receipt.json`）；
   - **显式保留原位模式**（`normalize <input> --in-place`），并在删源前强制跑完只读 preflight，确保 parquet/mp4 对齐无致命缺漏（发现孤儿未开 `--drop-orphans` 或孤儿占比超过阈值如 `>5%` 直接非零报错并保留现场）；
-  - **按需拆分 GPU / 无 GPU 模式**：纯元数据与 Parquet 修复走 `--meta-only`（无 GPU、零视频重编码）；
-  - **轻量特例出口**：极少数特殊数据集需要相机/字段裁剪或统一指令覆盖时，使用十几行扁平 TOML `--recipe <file.toml>`（参考 `lerobot_lingbot_adapters/configs/recipe_example.toml`），不做重型 DSL。
+  - **转换前源时钟硬闸门与删集 FP64 重算**：`inspect --strict` 与 `normalize` 在第一次写 Parquet 或转码前核验全部保留集与相机的源表跨度 `(N-1)/f` 和视频时长 `M/f`（仅当 `|M-N|<=2` 且公共前缀 PTS 偏离 `<=0.5` 帧时允许尾部裁补并记入 `.lingbot_adapted.json`；宏观错钟或证据不足直接非零中止）；凡发生删集（含 `--meta-only` / `drop_orphans` / 版本绑定 `drop_episodes`）必用 FP64 重算 `meta/stats.json`，并在成功输出后自动封版 `.dataset_seal.json`（复跑严格核对 `source_F`、recipe/选项摘要、工具版本与 `output_F`）；
+  - **按需拆分 GPU / 无 GPU 模式**：纯元数据与 Parquet 修复走 `--meta-only`（无 GPU、零视频重编码）；`normalize` / `normalize_inplace` 声明 `gpu_count = 2` 用满双卡；
+  - **轻量特例出口**：极少数特殊数据集需要相机/字段裁剪、显式一对一重命名、版本绑定 `drop_episodes` 或统一指令覆盖时，使用十几行扁平 TOML `--recipe <file.toml>`（参考 `lerobot_lingbot_adapters/configs/recipe_example.toml`），绝不塞入重型重采样或毛刺插值 DSL。
 - **历史专项工具**：既有针对特定本体/批次的转换与清洗工具（`wanda_v21_to_v30`、`robocoin_v21_to_v30`、`robodesk_robomind_v21_to_v30`、`egosuite_to_lingbot`、`hiw500_cleaner`、`aloha_50hz_to_25hz`、`droid_pika_cleaner`）全部保留并已补齐 `rdp-tool.toml`，供 8601 `/tools` 统一展示与复现调用。
 
 ### 新工具最小接入标准
@@ -43,7 +44,7 @@
 | 2 | `egopro2lerobot` | 类 A（原生入库） | `_manifests/egopro2lerobot.toml` | 光轮 EgoSuite（EgoProStandard / EgoProDemo）MCAP 单遍无损直出 LeRobot v3.0 | 新目录 `{output_dir}` | `egopro2lerobot/bin/egopro2lerobot` |
 | 3 | `agibot2lerobot` | 类 A（原生入库） | `_manifests/agibot2lerobot.toml` | AgiBot World Alpha（G1）原生归档逐集流式转换与三层静止帧清洗（v2.1 / v3.0） | 新目录 `{output_dir}` | `agibot2lerobot/bin/agibot2lerobot` |
 | 4 | `agibot2026` | 类 A / 归档清洗 | `_manifests/agibot2026.toml` | AgiBot World 2026（G2 / LeRobot v2.1）解压、去深度、重命名与三层多模态清洗 | 新目录 `{output_dir}` | `agibot2026/bin/agibot2026` |
-| 5 | `lerobot_lingbot_adapters` | **类 B（通用入口）** | `lerobot_lingbot_adapters/rdp-tool.toml` | **通用 LeRobot v2/v3 → LingBot v3.0 标准化**（`inspect` / `normalize` / `normalize_inplace` / `normalize_meta`），并兼容保留 `habit` / `molmoact2` / `rw-rl` / `fix-scalar` | 默认新目录 `{output_dir}`；显式支持安全 `--in-place` | `lerobot_lingbot_adapters/bin/lerobot_lingbot_adapters` |
+| 5 | `lerobot_lingbot_adapters` | **类 B（通用入口）** | `lerobot_lingbot_adapters/rdp-tool.toml` | **通用 LeRobot v2/v3 → LingBot v3.0 标准化**（`inspect --strict` / `normalize` / `normalize_inplace` / `normalize_meta`，`2×GPU`，含源时钟两档硬闸门、删集 FP64 重建与自动封版 `.dataset_seal.json`），兼容 `habit` / `molmoact2` / `rw-rl` / `fix-scalar` | 默认新目录 `{output_dir}`；显式支持安全 `--in-place` | `lerobot_lingbot_adapters/bin/lerobot_lingbot_adapters` |
 | 6 | `wanda_v21_to_v30` | 类 B（专项转换） | `wanda_v21_to_v30/rdp-tool.toml` | LeCAR-Lab/Wanda v2.1 → LingBot LeRobot v3.0（双卡 NVENC 去 B 帧、6 项元数据修复） | 新目录 `{output_dir}` | `wanda_v21_to_v30/bin/wanda_v21_to_v30` |
 | 7 | `robocoin_v21_to_v30` | 类 B（专项转换） | `robocoin_v21_to_v30/rdp-tool.toml` | RoboCOIN（Cobot_Magic / RMC-AIDA-L / Galbot G1）v2.1 → v3.0 与 `fix-subtasks` 原位子任务升级 | 新目录 `{output_dir}`（`fix-subtasks` 原位） | `robocoin_v21_to_v30/bin/robocoin_v21_to_v30` |
 | 8 | `robodesk_robomind_v21_to_v30` | 类 B（专项转换） | `robodesk_robomind_v21_to_v30/rdp-tool.toml` | 美团 RoboDesk RoboMIND v1.2 (v2.1) → LingBot v3.0（去 B 帧 + `joint_gripper` 合成 + `fix-tasks`） | 新目录 `{output_dir}`（`fix-tasks` 原位） | `robodesk_robomind_v21_to_v30/bin/robodesk_robomind_v21_to_v30` |
@@ -52,7 +53,7 @@
 | 11 | `aloha_50hz_to_25hz` | 类 B（专项清洗） | `aloha_50hz_to_25hz/rdp-tool.toml` | ALOHA 8 子集 50Hz → 25Hz 精确偶数帧降采样、零 B 帧重编、视频越界修复与内嵌 PNG 转 MP4 | 新目录 `{output_dir}` | `aloha_50hz_to_25hz/bin/aloha_50hz_to_25hz` |
 | 12 | `droid_pika_cleaner` | 类 B（专项清洗） | `droid_pika_cleaner/rdp-tool.toml` | DROID 100 空指令过滤 + AV1→H.264 零 B 帧裁剪；Pika 去 16-bit TIFF 深度列 + 6D→16D 规范四元数 | 新目录 `{output_dir}` | `droid_pika_cleaner/bin/droid_pika_cleaner` |
 | 13 | `rdp-dl` | 开源下载 | `_manifests/rdp-dl.toml` | Hugging Face / `hf-mirror.com` 零依赖断点续传下载、流式校验与 `.download_receipt.json` 血缘回执 | 新目录 `{output_dir}`（`开源下载`） | `rdp-dl/bin/rdp-dl` |
-| 14 | `lingbot_pretrain_utils` | L4 预训练管线 | `lingbot_pretrain_utils/rdp-tool.toml` | 紧接 8601 `/models` L1–L3 静态准入，执行 L4 真训练管线验收、高速 `norm-stats`、`export-txt` 与路径重写 | 只读/原位元数据 | `lingbot_pretrain_utils/bin/lingbot_pretrain_utils` |
+| 14 | `lingbot_pretrain_utils` | L4 预训练与交付管线 | `lingbot_pretrain_utils/rdp-tool.toml` | 紧接 8601 `/models` 与 `rdp inspect-lerobot --deep`：提供统一封版（`seal`）、FP64 `norm-stats`（默认 100% + `provenance`）、真链路 `verify-group`/`smoke-test`、5 列单源 `build-release`、全检 `rewrite-root`、原子归档 `publish-nas`、纯标准库加固 `nas-upload` 与集群实读签收 `cluster-verify`（`v0.5.0`，11 子命令 / 9 模式） | 只读/原位元数据/原子归档 | `lingbot_pretrain_utils/bin/lingbot_pretrain_utils` |
 
 ### 未放入本分支源码的其他工具
 - **`mcap2lerobot`**（R1 Lite ROS 2 MCAP → LeRobot Rust CLI）：已有独立上游仓库 [`ShawnRZ/mcap2lerobot`](https://github.com/ShawnRZ/mcap2lerobot.git)，本分支仅在 `_manifests/mcap2lerobot.toml` 保留接入清单。
@@ -67,7 +68,7 @@
 2. **纯 CLI 子进程 + 声明式清单契约（ADR 0012 / ADR 0013）**：
    - 平台每次打开/刷新 `/tools` 页面动态扫描 `<nav_root>/工具/<工具名>/rdp-tool.toml` 与 `<nav_root>/工具/_manifests/*.toml`（共 14 个正式已登记工具），自动渲染多模式与分组参数表单、以参数数组启动受控子进程并流式展示 stdout/stderr。新增或更新工具无需改平台代码或重启服务。
    - **开源下载闭环（`rdp-dl`）**：`_manifests/rdp-dl.toml` 声明 `requires_input = false` 与 `allow_network = true`，供平台 `/downloads` 终端工作台实时生成终端命令或一键后台运行；校验通过后自动写出 `.download_receipt.json`，在后续 `lerobot_lingbot_adapters normalize --output` 中自动继承保留。
-   - **L1–L3 → L4 分层闭环**：平台 `/models` 准入检测负责无 ML 依赖的 **L1–L3 静态普筛与 ACL 门控**并导出 `PassedManifestExport` JSON；`lingbot_pretrain_utils` 直读该 JSON 在隔离 `lingbotvla` 环境内完成 **L4 真训练管线验收与高速 `norm_stats`**。
+   - **L1–L3 → 封版 → L4 → 交付闭环**：平台 `/models` 准入检测与本地 CLI `rdp inspect-lerobot --deep <dir>` 负责零 `torch`/`lerobot` 依赖的 **L1–L3 全量静态普筛与 ACL 门控**并导出 `PassedManifestExport` JSON；`lerobot_lingbot_adapters` 与 `lingbot_pretrain_utils/dataset_seal.py` 统一产出 5 字段有界头 `.dataset_seal.json`（确定性指纹 `F`）；`lingbot_pretrain_utils` 在隔离 `lingbotvla` 环境完成 **FP64 `norm-stats`、真链路 `verify-group`/`smoke-test`、单源 `build-release`、原子归档 `publish-nas`**，并配套纯标准库 `nas_cluster_uploader.py` 与 `verify.py` 实现零 `os.walk` 有线上传和集群训练账号实读签收 `verified`。
 3. **数据写入边界**：新产出类工具写向暂存/指定输出目录（隐藏暂存目录 `.incoming*` / `.rdp-staging` 不被平台扫描，完成后原子正名入库）；原位清洗/校验类工具声明 `default_ingest_mode = "none"` 与 `modifies_input = true`，采用原子临时文件 + `os.replace` 保障断电安全。
 
 ## 单独拉取与部署说明
