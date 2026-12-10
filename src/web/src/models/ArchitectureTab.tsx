@@ -9,9 +9,9 @@ import {
   Flex,
   Input,
   Popconfirm,
+  Segmented,
   Select,
   Space,
-  Switch,
   Table,
   Tag,
   Tooltip,
@@ -377,18 +377,42 @@ function buildArchitectureColumns(params: {
   return columns;
 }
 
+type ArchStatusFilter = "active" | "retired" | "all";
+
+function filterAndSortArchitectures(
+  items: readonly ModelArchitecture[],
+  statusFilter: ArchStatusFilter,
+): ModelArchitecture[] {
+  if (statusFilter === "active") {
+    return items.filter((item) => item.status === "active");
+  }
+  if (statusFilter === "retired") {
+    return items.filter((item) => item.status === "retired");
+  }
+  return [...items].sort((a, b) => {
+    if (a.status === b.status) return a.arch_id - b.arch_id;
+    return a.status === "active" ? -1 : 1;
+  });
+}
+
+function emptyArchitectureText(statusFilter: ArchStatusFilter): string {
+  if (statusFilter === "retired") return "暂无已停用架构";
+  if (statusFilter === "active") return "暂无启用中的架构";
+  return "暂无模型架构";
+}
+
 /** Tab 1：模型架构与准入规则管理页签。 */
 export function ArchitectureTab(): ReactElement {
   const identity = useCurrentAccount();
   const isAdmin = identity.data?.role === "administrator";
   const queryClient = useQueryClient();
 
-  const [includeRetired, setIncludeRetired] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<ArchStatusFilter>("active");
   const [modalState, setModalState] = useState<FormModalState>(INITIAL_MODAL);
   const [notice, setNotice] = useState<string | null>(null);
 
   const settingsQuery = useModelSettings();
-  const archQuery = useModelArchitectures(includeRetired);
+  const archQuery = useModelArchitectures(true);
   const templatesQuery = useModelTemplates(isAdmin);
   const rootsQuery = useStorageRoots();
 
@@ -407,6 +431,12 @@ export function ArchitectureTab(): ReactElement {
 
   const storageRoots = rootsQuery.data?.items ?? [];
   const rootByName = new Map(storageRoots.map((root) => [root.name, root]));
+  const allArchitectures = archQuery.data?.items ?? [];
+  const sortedAllArchitectures = filterAndSortArchitectures(allArchitectures, "all");
+  const visibleArchitectures = filterAndSortArchitectures(allArchitectures, statusFilter);
+  const activeCount = allArchitectures.filter((item) => item.status === "active").length;
+  const retiredCount = allArchitectures.filter((item) => item.status === "retired").length;
+  const countLoaded = archQuery.data !== undefined;
 
   function canEnsureDir(arch: ModelArchitecture): boolean {
     if (!arch.storage_root_name || !arch.base_rel_dir) return false;
@@ -481,14 +511,26 @@ export function ArchitectureTab(): ReactElement {
         title="模型架构与准入规则列表"
         extra={
           <Flex align="center" gap="middle" wrap>
-            <Space size="small">
-              <Switch
-                aria-label="显示已停用架构"
-                checked={includeRetired}
-                onChange={setIncludeRetired}
-              />
-              <span>显示已停用</span>
-            </Space>
+            <Segmented<ArchStatusFilter>
+              aria-label="按架构状态筛选"
+              name="arch-status-filter"
+              value={statusFilter}
+              onChange={setStatusFilter}
+              options={[
+                {
+                  value: "active",
+                  label: countLoaded ? `启用中 (${String(activeCount)})` : "启用中",
+                },
+                {
+                  value: "retired",
+                  label: countLoaded ? `已停用 (${String(retiredCount)})` : "已停用",
+                },
+                {
+                  value: "all",
+                  label: countLoaded ? `全部 (${String(allArchitectures.length)})` : "全部",
+                },
+              ]}
+            />
             <Button
               loading={archQuery.isFetching}
               onClick={() => {
@@ -513,9 +555,10 @@ export function ArchitectureTab(): ReactElement {
         <Table<ModelArchitecture>
           rowKey="arch_id"
           loading={archQuery.isPending}
-          dataSource={archQuery.data?.items ?? []}
+          dataSource={visibleArchitectures}
           columns={columns}
           pagination={false}
+          locale={{ emptyText: emptyArchitectureText(statusFilter) }}
           scroll={{ x: "max-content" }}
         />
       </Card>
@@ -526,7 +569,7 @@ export function ArchitectureTab(): ReactElement {
           sessionId={modalState.sessionId}
           mode={modalState.mode}
           architecture={modalState.arch}
-          architectures={archQuery.data?.items ?? []}
+          architectures={sortedAllArchitectures}
           templates={templatesQuery.data?.items ?? []}
           settings={settingsQuery.data}
           storageRoots={storageRoots}

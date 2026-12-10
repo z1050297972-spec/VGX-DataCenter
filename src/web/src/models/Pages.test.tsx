@@ -7,6 +7,8 @@ import { mountPage } from "../scheduling/pageTestSupport";
 import {
   createModelsFetch,
   memberAccount,
+  readonlyRootArchitecture,
+  sampleArchitecture,
   sampleCheckDetail,
   sampleMatrixItems,
   sampleScanSnapshot,
@@ -176,6 +178,64 @@ describe("模型与权重页面（/models）", () => {
       expect(link.getAttribute("href")).toBe("/storage-roots");
     } finally {
       page.close();
+    }
+  });
+
+  // 契约：Tab 1 状态分段筛选严格隔离启用中与已停用架构；无已停用架构时切到「已停用」展示空状态，切到「全部」时启用中排在已停用之前。
+  it("Tab 1 状态分段筛选严格隔离启用中/已停用并在全部视图按启用优先排序", async () => {
+    const retiredEarly = {
+      ...sampleArchitecture,
+      arch_id: 1,
+      slug: "legacy_vla",
+      name: "Legacy VLA",
+      status: "retired" as const,
+    };
+    const activeLater = {
+      ...readonlyRootArchitecture,
+      arch_id: 2,
+      slug: "active_vla",
+      name: "Active VLA",
+      status: "active" as const,
+    };
+    const page = mountPage(
+      "/models?tab=architectures",
+      createModelsFetch({ architectures: [retiredEarly, activeLater] }),
+    );
+    try {
+      expect(await screen.findByText("active_vla")).toBeTruthy();
+      expect(screen.queryByText("legacy_vla")).toBeNull();
+
+      // 切到「已停用」仅显示已停用架构，不混入启用中架构。
+      fireEvent.click(screen.getByText("已停用 (1)"));
+      expect(await screen.findByText("legacy_vla")).toBeTruthy();
+      expect(screen.queryByText("active_vla")).toBeNull();
+
+      // 切到「全部」显示两者，且启用中排在已停用前面（即使已停用 arch_id 更小）。
+      fireEvent.click(screen.getByText("全部 (2)"));
+      expect(await screen.findByText("active_vla")).toBeTruthy();
+      expect(screen.getByText("legacy_vla")).toBeTruthy();
+      const rows = Array.from(document.querySelectorAll("tbody tr.ant-table-row")).map(
+        (tr) => tr.textContent,
+      );
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toContain("active_vla");
+      expect(rows[1]).toContain("legacy_vla");
+    } finally {
+      page.close();
+    }
+
+    // 仅存在启用中架构时，切到「已停用」应为空状态而不显示启用中架构。
+    const onlyActivePage = mountPage(
+      "/models?tab=architectures",
+      createModelsFetch({ architectures: [activeLater] }),
+    );
+    try {
+      expect(await screen.findByText("active_vla")).toBeTruthy();
+      fireEvent.click(screen.getByText("已停用 (0)"));
+      expect(await screen.findByText("暂无已停用架构")).toBeTruthy();
+      expect(screen.queryByText("active_vla")).toBeNull();
+    } finally {
+      onlyActivePage.close();
     }
   });
 
