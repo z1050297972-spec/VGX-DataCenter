@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
+import json
 import os
 from pathlib import Path
 import re
@@ -39,9 +40,15 @@ import sys
 import threading
 import time
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from build_release import UPLOAD_MANIFEST_HEADER  # noqa: E402
+
 DEFAULT_NAS_MOUNT = "/mnt/nas_platform"
 META_ITEMS = ["README.md", "manifests", "robot_configs", "norm_stats", "scripts", "patches"]
-INIT_ONLY_META_ITEMS = ["train_configs"]
+OPT_IN_TRAIN_CONFIG_ITEMS = ["train_configs"]
 _LOCK = threading.Lock()
 
 
@@ -118,7 +125,11 @@ def scan_datasets_symlinks(pretrain_root: Path) -> set[str] | None:
 
 
 def sync_upload_manifest(pretrain_root: Path, tsv_path: Path) -> int:
-    """Regenerate upload_manifest.tsv from manifests/pretrain_all.txt + by_source/*.txt + datasets/ symlinks."""
+    """Regenerate upload_manifest.tsv following single-source release manifest conventions.
+
+    Enforces pairwise disjoint `manifests/by_source/*.txt` (no cross-group summary files),
+    cross-checks `manifests/release_manifest.json` when present, and writes atomically.
+    """
     pretrain_all = pretrain_root / "manifests/pretrain_all.txt"
     if not pretrain_all.is_file():
         raise FileNotFoundError(f"manifests/pretrain_all.txt not found at {pretrain_all}")
@@ -127,16 +138,29 @@ def sync_upload_manifest(pretrain_root: Path, tsv_path: Path) -> int:
     by_source_dir = pretrain_root / "manifests/by_source"
     if by_source_dir.is_dir():
         for p in sorted(by_source_dir.glob("*.txt")):
-            if p.stem == "agibot_all":
-                continue
             for ln in p.read_text(encoding="utf-8").splitlines():
                 ln = ln.strip()
-                if not ln:
+                if not ln or ln.startswith("#"):
                     continue
                 _, ds_path = ln.split(" ", 1)
+                if ds_path in by_source:
+                    raise RuntimeError(
+                        f"Overlapping by_source entry for {ds_path!r} in both "
+                        f"{by_source[ds_path]}.txt and {p.name} (cross-group summary tables are forbidden)"
+                    )
                 by_source[ds_path] = p.stem
 
-    out_lines = ["source_real_path\ttarget_rel_path\tsource_group\trobot_config"]
+    release_by_rel: dict[str, tuple[str, str]] = {}
+    release_manifest_path = pretrain_root / "manifests/release_manifest.json"
+    if release_manifest_path.is_file():
+        rm_obj = json.loads(release_manifest_path.read_text(encoding="utf-8"))
+        for entry in rm_obj.get("entries", []):
+            release_by_rel[str(entry["target_rel"])] = (
+                str(entry["source_group"]),
+                str(entry["robot_config"]),
+            )
+
+    rows: list[tuple[str, str, str, str]] = []
     missing: list[str] = []
     manifest_rels: set[str] = set()
     nas_prefix = DEFAULT_NAS_MOUNT.rstrip("/") + "/"
@@ -145,7 +169,7 @@ def sync_upload_manifest(pretrain_root: Path, tsv_path: Path) -> int:
 
     for ln in pretrain_all.read_text(encoding="utf-8").splitlines():
         ln = ln.strip()
-        if not ln:
+        if not ln or ln.startswith("#"):
             continue
         rcfg, ds_path = ln.split(" ", 1)
         p = Path(ds_path)
@@ -154,8 +178,16 @@ def sync_upload_manifest(pretrain_root: Path, tsv_path: Path) -> int:
             continue
         rel = p.relative_to(pretrain_root).as_posix()
         real = os.path.realpath(ds_path)
-        grp = by_source.get(ds_path, rcfg)
-        out_lines.append(f"{real}\t{rel}\t{grp}\t{rcfg}")
+        if rel in release_by_rel:
+            rm_grp, rm_rcfg = release_by_rel[rel]
+            if rm_rcfg != rcfg:
+                raise RuntimeError(
+                    f"robot_config mismatch for {rel!r}: pretrain_all.txt={rcfg!r} vs release_manifest.json={rm_rcfg!r}"
+                )
+            grp = rm_grp
+        else:
+            grp = by_source.get(ds_path, rcfg)
+        rows.append((real, rel, grp, rcfg))
         manifest_rels.add(rel)
         if real.startswith(nas_prefix):
             nas_cnt += 1
@@ -168,8 +200,19 @@ def sync_upload_manifest(pretrain_root: Path, tsv_path: Path) -> int:
             + ", ".join(missing[:5])
         )
 
-    tsv_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
-    total = len(out_lines) - 1
+    rows.sort(key=lambda item: item[1].encode("utf-8"))
+    out_lines = [UPLOAD_MANIFEST_HEADER] + [f"{real}\t{rel}\t{grp}\t{rcfg}" for real, rel, grp, rcfg in rows]
+    tsv_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = tsv_path.with_name(f".{tsv_path.name}.{os.getpid()}.tmp")
+    try:
+        tmp_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        os.replace(tmp_path, tsv_path)
+    except Exception:
+        with suppress(OSError):
+            tmp_path.unlink()
+        raise
+
+    total = len(rows)
     print(f"[SYNC-MANIFEST] Wrote {total} entries (local={local_cnt}, nas={nas_cnt}) -> {tsv_path}")
 
     live_links = scan_datasets_symlinks(pretrain_root)
@@ -255,6 +298,8 @@ def upload_metadata(
     remote: str,
     remote_root: str,
     dry_run: bool,
+    *,
+    include_train_configs: bool = False,
 ) -> None:
     base_cmd = [
         "rsync",
@@ -268,31 +313,39 @@ def upload_metadata(
         "-e",
         ssh_str,
     ]
+    if not include_train_configs:
+        base_cmd.append("--exclude=train_configs")
     if dry_run:
         base_cmd.append("--dry-run")
 
     existing = [str(pretrain_root / item) for item in META_ITEMS if (pretrain_root / item).exists()]
-    init_only = [str(pretrain_root / item) for item in INIT_ONLY_META_ITEMS if (pretrain_root / item).exists()]
-    if not existing and not init_only:
+    opt_in_tc = (
+        [str(pretrain_root / item) for item in OPT_IN_TRAIN_CONFIG_ITEMS if (pretrain_root / item).exists()]
+        if include_train_configs
+        else []
+    )
+    if not existing and not opt_in_tc:
         print("[WARN] No metadata directories found next to script; skipping metadata sync.")
         return
 
     if existing:
-        print(f"[META] Syncing {len(existing)} config/manifest items -> {remote}:{remote_root}/ ...")
+        print(f"[META] Syncing {len(existing)} config/manifest items (train_configs excluded by default) -> {remote}:{remote_root}/ ...")
         res = subprocess.run(base_cmd + existing + [f"{remote}:{remote_root}/"], text=True, capture_output=True)
         if res.returncode != 0:
             raise RuntimeError(f"Metadata sync failed:\n{res.stderr.strip()}")
 
-    if init_only:
-        # Never overwrite cluster-edited train_configs/pretrain.yaml on subsequent incremental uploads
-        print(f"[META] Syncing {len(init_only)} init-only item(s) (--ignore-existing) -> {remote}:{remote_root}/ ...")
+    if opt_in_tc:
+        # Only synced when --include-train-configs is explicitly passed; still uses --ignore-existing
+        print(
+            f"[META] Syncing {len(opt_in_tc)} opt-in train_configs item(s) (--ignore-existing) -> {remote}:{remote_root}/ ..."
+        )
         res = subprocess.run(
-            base_cmd + ["--ignore-existing"] + init_only + [f"{remote}:{remote_root}/"],
+            base_cmd + ["--ignore-existing"] + opt_in_tc + [f"{remote}:{remote_root}/"],
             text=True,
             capture_output=True,
         )
         if res.returncode != 0:
-            raise RuntimeError(f"Init-only metadata sync failed:\n{res.stderr.strip()}")
+            raise RuntimeError(f"Opt-in train_configs metadata sync failed:\n{res.stderr.strip()}")
 
     print("[META] Done.")
 
@@ -398,7 +451,12 @@ def main() -> None:
     parser.add_argument(
         "--meta-only",
         action="store_true",
-        help="Only sync manifests/robot_configs/norm_stats/scripts/patches/README (does not upload datasets)",
+        help="Only sync manifests/robot_configs/norm_stats/scripts/patches/README (excludes train_configs by default)",
+    )
+    parser.add_argument(
+        "--include-train-configs",
+        action="store_true",
+        help="Explicitly include train_configs/ in metadata rsync (with --ignore-existing); excluded by default",
     )
     parser.add_argument("--workers", type=int, default=4, help="Parallel rsync workers (Wi-Fi: 3-4, wired/NAS: 4-8)")
     parser.add_argument("--port", type=int, default=None, help="SSH port (default: use ~/.ssh/config or 22)")
@@ -431,7 +489,14 @@ def main() -> None:
 
     if args.meta_only:
         ensure_remote_dirs(ssh_cmd, remote, remote_root, [], args.dry_run)
-        upload_metadata(pretrain_root, ssh_str, remote, remote_root, args.dry_run)
+        upload_metadata(
+            pretrain_root,
+            ssh_str,
+            remote,
+            remote_root,
+            args.dry_run,
+            include_train_configs=args.include_train_configs,
+        )
         if not args.dry_run:
             print(f"\nRemember to run on cluster if manifests/configs changed:\n  python3 {remote_root}/scripts/rewrite_root.py")
         return
@@ -491,7 +556,14 @@ def main() -> None:
     ensure_remote_dirs(ssh_cmd, remote, remote_root, [r[1] for r in pending], args.dry_run)
 
     if args.part in {"local", "all"}:
-        upload_metadata(pretrain_root, ssh_str, remote, remote_root, args.dry_run)
+        upload_metadata(
+            pretrain_root,
+            ssh_str,
+            remote,
+            remote_root,
+            args.dry_run,
+            include_train_configs=args.include_train_configs,
+        )
 
     if not pending:
         print("All selected subsets are already marked done. Nothing left to upload.")

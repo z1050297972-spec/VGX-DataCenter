@@ -12,6 +12,17 @@ PYTHON_BIN="${LINGBOT_UTILS_PYTHON:-/home/shawn/miniconda3/envs/lingbotvla/bin/p
 
 unset PYTHONPATH
 case "${1:-}" in
+  seal)
+    shift
+    case "${1:-}" in
+      seal|verify|read-header|-h|--help|"")
+        exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/dataset_seal.py" "$@"
+        ;;
+      *)
+        exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/dataset_seal.py" seal "$@"
+        ;;
+    esac
+    ;;
   norm-stats)
     shift
     exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/compute_norm_stats.py" "$@"
@@ -23,6 +34,10 @@ case "${1:-}" in
   smoke-test)
     shift
     exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/smoke_test.py" "$@"
+    ;;
+  build-release)
+    shift
+    exec "$PYTHON_BIN" -u -B "$SCRIPT_DIR/build_release.py" "$@"
     ;;
   rewrite-root)
     shift
@@ -38,20 +53,22 @@ case "${1:-}" in
     ;;
   -h|--help|"")
     cat <<'EOF'
-Usage: lingbot_pretrain_utils <norm-stats|verify-group|smoke-test|rewrite-root|export-txt|upload> [args...]
+Usage: lingbot_pretrain_utils <seal|norm-stats|verify-group|smoke-test|build-release|rewrite-root|export-txt|upload> [args...]
 
 Subcommands:
-  norm-stats    Vectorized PyArrow RunningStats norm_stats calculator (supports .txt & RDP 8601 .json)
-  verify-group  Strict L4 LingBot-VLA 2.0 verifier for one robot_config group (supports .txt & RDP 8601 .json)
-  smoke-test    End-to-end smoke test across all ready robot_configs in pretrain_datasets
-  rewrite-root  Rewrite absolute root prefixes in robot_configs/manifests/train_configs
-  export-txt    Convert RDP 8601 /models PassedManifestExport JSON to LingBot .txt manifest
-  upload        Parallel resumable SSH/rsync cluster uploader (--part local|nas|all)
+  seal           Seal, verify, or read bounded header of LeRobot .dataset_seal.json (Contract C4)
+  norm-stats     Unified CPU/CUDA FP64 Chan/Welford norm_stats calculator with provenance (.txt & RDP .json)
+  verify-group   Strict L4 LingBot-VLA 2.0 real-pipeline verifier for one robot_config group (.txt & RDP .json)
+  smoke-test     End-to-end L4 real-pipeline smoke test with anti-false-green gates and full task audit
+  build-release  Single-source deterministic builder: 5-col release-input.tsv -> 4 release artifacts
+  rewrite-root   Full-check (--check-only) & root-prefix rewriter with 2-node pretrain.yaml management
+  export-txt     Convert RDP 8601 /models PassedManifestExport JSON to LingBot .txt manifest
+  upload         Parallel resumable SSH/rsync cluster uploader (--part local|nas|all; train_configs opt-in)
 EOF
     exit 0
     ;;
   *)
-    echo "Unknown subcommand: $1 (expected: norm-stats, verify-group, smoke-test, rewrite-root, export-txt, upload)" >&2
+    echo "Unknown subcommand: $1 (expected: seal, norm-stats, verify-group, smoke-test, build-release, rewrite-root, export-txt, upload)" >&2
     exit 2
     ;;
 esac

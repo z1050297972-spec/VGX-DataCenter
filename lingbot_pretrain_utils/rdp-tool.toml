@@ -1,9 +1,9 @@
 schema_version = 1
 id = "lingbot_pretrain_utils"
-name = "[L4管线] LingBot-VLA 2.0 验收、归一化与迁移"
-version = "0.3.0"
+name = "[L4管线] LingBot-VLA 2.0 封版、验收、归一化与发布"
+version = "0.4.0"
 category = "l4_download"
-description = "紧接 8601 /models L1-L3 静态准入：直读其导出的 PassedManifestExport JSON 或 .txt 清单，在隔离 lingbotvla 环境中执行 L4 真训练管线验收、高速 norm_stats 与集群迁移"
+description = "紧接 8601 /models L1-L3 静态准入：提供统一封版（seal）、FP64 Chan/Welford 归一化（norm-stats）、真训练链路 L4 验收（verify-group/smoke-test）、单源发布构建（build-release）与全检路径重写（rewrite-root）"
 tool_dir = "."
 executable = "bin/lingbot_pretrain_utils"
 requires_gpu = false
@@ -18,8 +18,8 @@ default_ingest_mode = "none"
 
 [[modes]]
 id = "verify_group"
-label = "单本体组 L4 训练管线验收（verify-group）"
-description = "支持直读 8601 /models 导出 JSON 或 .txt 清单，验证 VLADataset、torchcodec 未来帧、FeatureTransform 与 unapply"
+label = "单本体组 L4 真训练管线验收（verify-group）"
+description = "直读 8601 /models 导出 JSON 或 .txt 清单，走真实 VLADataset/FeatureTransform/Collator 与全量去重任务截断审计"
 default_ingest_mode = "none"
 
 [modes.run]
@@ -32,8 +32,8 @@ args = [
 
 [[modes]]
 id = "norm_stats"
-label = "高速向量化归一化统计（norm-stats）"
-description = "支持直读 8601 /models 导出 JSON 或 .txt 清单，通过 PyArrow 流式实算 LingBot-VLA 2.0 精确 norm_stats JSON"
+label = "FP64 向量化归一化统计（norm-stats）"
+description = "直读 8601 /models 导出 JSON 或 .txt 清单，使用 FP64 Chan/Welford 实算 norm_stats JSON 并写入完整 provenance"
 default_ingest_mode = "none"
 
 [modes.run]
@@ -43,6 +43,34 @@ args = [
   "--manifest", "{param.manifest}",
   "--robot-config-root", "{input_path}/robot_configs",
   "--norm-path", "{input_path}/norm_stats/{param.robot_name}.json",
+]
+
+[[modes]]
+id = "seal"
+label = "数据集统一封版与校验（seal）"
+description = "计算/校验子集根目录 .dataset_seal.json（契约 C4），支持只读 dry-run、verify 与 legacy-size-only-videos"
+default_ingest_mode = "none"
+
+[modes.preflight]
+args = ["seal", "verify", "{input_path}"]
+
+[modes.run]
+args = ["seal", "{input_path}"]
+
+[[modes]]
+id = "build_release"
+label = "单源确定性发布构建（build-release）"
+description = "从 5 列 release-input.tsv 原子生成 pretrain_all.txt、互斥 by_source/*.txt、upload_manifest.tsv 与 release_manifest.json"
+default_ingest_mode = "none"
+
+[modes.run]
+args = [
+  "build-release",
+  "--input", "{param.release_input}",
+  "--root-map-file", "{param.root_map_file}",
+  "--target-root", "{param.target_root}",
+  "--robot-config-root", "{input_path}/robot_configs",
+  "--out-dir", "{input_path}",
 ]
 
 [[modes]]
@@ -61,8 +89,8 @@ args = [
 
 [[modes]]
 id = "smoke_test"
-label = "全仓 L4 端到端冒烟验证（smoke-test）"
-description = "检查 pretrain_datasets 下全部 manifest、真实 norm_stats 与 VLADataset/FeatureTransform 全链路，不写磁盘"
+label = "全仓 L4 真训练管线冒烟验证（smoke-test）"
+description = "全仓核验 manifest、真实 norm_stats、VLADataset/FeatureTransform/Collator 与全量任务截断报告，防假绿"
 default_ingest_mode = "none"
 
 [modes.run]
@@ -70,9 +98,12 @@ args = ["smoke-test", "--pretrain-root", "{input_path}"]
 
 [[modes]]
 id = "rewrite_root"
-label = "集群迁移绝对路径重写（rewrite-root）"
-description = "将 pretrain_datasets 下 robot_configs/manifests/train_configs 的绝对路径前缀改写为新根路径"
+label = "集群迁移绝对路径重写与全检（rewrite-root）"
+description = "全检（--check-only）或改写 pretrain_datasets 绝对根路径，pretrain.yaml 仅精确更新 2 个数据节点"
 default_ingest_mode = "none"
+
+[modes.preflight]
+args = ["rewrite-root", "--base-dir", "{input_path}", "--check-only", "{param.new_root}"]
 
 [modes.run]
 args = ["rewrite-root", "--base-dir", "{input_path}", "{param.new_root}"]
@@ -123,19 +154,83 @@ help = "仅保留 freshness=fresh 的数据集（排除 stale_data / stale_spec 
 key = "ratio"
 label = "帧抽样比例 (0~1]"
 kind = "float"
-default = 0.2
+default = 1.0
 flag = "--ratio"
 modes = ["norm_stats"]
-help = "1.0 为 100% 全帧实算；超大规模数据集可用 0.1-0.2"
+help = "默认 1.0（100% 全帧 FP64 实算）；超大规模验证时可按需调小"
+
+[[params]]
+key = "device"
+label = "计算设备"
+kind = "select"
+default = "auto"
+options = ["auto", "cpu", "cuda:0"]
+flag = "--device"
+group = "高级"
+modes = ["norm_stats"]
+help = "auto 在有 CUDA 时优先 GPU，无 GPU 或禁用 CUDA 时自动回退 CPU"
+
+[[params]]
+key = "skip_existing"
+label = "provenance 完全匹配时跳过重算"
+kind = "bool"
+default = false
+flag = "--skip-existing"
+group = "高级"
+modes = ["norm_stats"]
+help = "仅当现有 JSON 的全部输入 F、配置摘要、算法版本、ratio/seed 完全一致时才跳过"
+
+[[params]]
+key = "require_seal"
+label = "强制要求全部输入数据集已封版（.dataset_seal.json）"
+kind = "bool"
+default = false
+flag = "--require-seal"
+group = "高级"
+modes = ["norm_stats"]
 
 [[params]]
 key = "io_workers"
 label = "Parquet 并发读线程数"
 kind = "int"
-default = 4
+default = 2
 flag = "--io-workers"
 group = "高级"
 modes = ["norm_stats"]
+
+[[params]]
+key = "processor_path"
+label = "本地真实 Processor 目录（Qwen3-VL）"
+kind = "string"
+flag = "--processor-path"
+modes = ["verify_group", "smoke_test"]
+help = "发布验收默认需提供真实 processor_path 或 tokenizer_path"
+
+[[params]]
+key = "tokenizer_path"
+label = "本地真实 Tokenizer 目录"
+kind = "string"
+flag = "--tokenizer-path"
+modes = ["verify_group", "smoke_test"]
+help = "未传 processor_path 时可传本地 HuggingFace tokenizer 目录"
+
+[[params]]
+key = "allow_dummy_tokenizer"
+label = "允许离线替身 Tokenizer（仅测试，标 release_ready=false）"
+kind = "bool"
+default = false
+flag = "--allow-dummy-tokenizer"
+group = "高级"
+modes = ["verify_group", "smoke_test"]
+
+[[params]]
+key = "strict_fp64_bounds"
+label = "严格校验 FP64 数学边界（常数维 std=0 与 Popoviciu）"
+kind = "bool"
+default = false
+flag = "--strict-fp64-bounds"
+group = "高级"
+modes = ["verify_group", "smoke_test"]
 
 [[params]]
 key = "require_real_json"
@@ -146,9 +241,75 @@ flag = "--require-real-json"
 modes = ["smoke_test"]
 
 [[params]]
+key = "seal_dry_run"
+label = "只读预演计算封版（不写盘）"
+kind = "bool"
+default = false
+flag = "--dry-run"
+modes = ["seal"]
+
+[[params]]
+key = "seal_check"
+label = "只读核验已有 .dataset_seal.json"
+kind = "bool"
+default = false
+flag = "--check"
+modes = ["seal"]
+
+[[params]]
+key = "legacy_size_only_videos"
+label = "历史无摘要视频记为 size-only"
+kind = "bool"
+default = false
+flag = "--legacy-size-only-videos"
+group = "高级"
+modes = ["seal"]
+
+[[params]]
+key = "seal_workers"
+label = "封版 SHA-256 并发线程数"
+kind = "int"
+default = 2
+flag = "--workers"
+group = "高级"
+modes = ["seal"]
+
+[[params]]
+key = "release_input"
+label = "5 列发布意图清单路径（release-input.tsv）"
+kind = "string"
+required = true
+modes = ["build_release"]
+help = "表头固定为 source_group, robot_config, storage_root, source_rel, target_rel"
+
+[[params]]
+key = "root_map_file"
+label = "存储根映射 JSON 文件路径"
+kind = "string"
+required = true
+modes = ["build_release"]
+help = "JSON 对象将 storage_root 名称映射为本机绝对路径"
+
+[[params]]
+key = "target_root"
+label = "发布目标绝对根路径"
+kind = "string"
+required = true
+modes = ["build_release"]
+help = "如 /mnt/pretrain_datasets 或 /cluster/pretrain_datasets"
+
+[[params]]
 key = "new_root"
 label = "目标集群绝对根路径"
 kind = "string"
 required = true
 modes = ["rewrite_root"]
 help = "如 /public_hw/share/cit_gcwang/yundie_datasets"
+
+[[params]]
+key = "check_only"
+label = "只读全量检查模式（零写入，漂移即报错）"
+kind = "bool"
+default = false
+flag = "--check-only"
+modes = ["rewrite_root"]
