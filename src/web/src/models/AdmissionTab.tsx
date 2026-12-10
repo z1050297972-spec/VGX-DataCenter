@@ -733,16 +733,18 @@ function formatExportScopeSummary(params: {
 }): string {
   const targetPart =
     params.selectedCount > 0 && params.manifestOnlySelected
-      ? `仅已勾选 ${String(params.selectedCount)} 个数据集`
-      : "当前架构全部可见且已检通过的数据集";
+      ? `只导出已勾选的 ${String(params.selectedCount)} 个数据集`
+      : "导出当前架构下所有已通过的数据集";
   const verdictPart = params.manifestPassOnly
-    ? "仅严格「通过」子集（不含告警）"
-    : "包含「通过」与「告警」子集";
-  const decisionPart = params.manifestOnlyReady ? "仅人工审核「可进管线」" : "不限人工审核状态";
+    ? "只保留完全通过的（不含警告）"
+    : "通过和带警告的都包含";
+  const decisionPart = params.manifestOnlyReady
+    ? "只要人工确认「可进管线」的"
+    : "不限是否已人工审核";
   const freshnessPart = params.manifestExcludeStale
-    ? "仅新鲜度「最新」（排除已过期）"
-    : "包含未重检的已过期记录";
-  return `${targetPart} · ${verdictPart} · ${decisionPart} · ${freshnessPart}`;
+    ? "只保留最新结果（跳过已过期）"
+    : "包含已过期的旧结果";
+  return `${targetPart}；${verdictPart}；${decisionPart}；${freshnessPart}`;
 }
 
 function AdmissionBatchCard({
@@ -815,13 +817,13 @@ function AdmissionBatchCard({
       <div className="models-stack">
         <div className="models-section-box">
           <div className="models-field">
-            <Typography.Text strong>步骤 1 · 批量自动检查</Typography.Text>
+            <Typography.Text strong>第一步 · 批量检查数据</Typography.Text>
             <span className="models-sub-caption">
-              只读校验数据集是否符合当前架构规则，不改动原文件且保留已有人工审核结论；勾选下方表格后点左侧按钮，或直接一键检查当前列表中的过期/未检项。
+              检查数据集格式是否符合当前架构要求（只做检查，不会改动原文件，也不会清掉已有的人工审核记录）。先勾选下方表格再点左侧按钮，或直接用右侧按钮一键处理列表中的过期/未检数据。
             </span>
           </div>
           <Space wrap size="small">
-            <Tooltip title="对表格已勾选数据集做快速检测（>32 个子集时均匀抽样 12 个，每子集抽检首/中/末少量 episode），适合日常初筛">
+            <Tooltip title="对表格中已勾选的数据集做快速抽查（子目录超过 32 个时均匀抽 12 个，每个子目录抽查少量片段），速度快，适合日常初筛">
               <Button
                 type="primary"
                 disabled={selectedCount === 0 || submitting}
@@ -832,19 +834,19 @@ function AdmissionBatchCard({
                 {selectedCount > 0 ? ` (${String(selectedCount)})` : ""}
               </Button>
             </Tooltip>
-            <Tooltip title="对表格已勾选数据集全量扫描全部子集与全部 episode，耗时较长但最完整，适合正式放行前终审">
+            <Tooltip title="对表格中已勾选的数据集逐个子目录、逐段数据全量检查，耗时较长但最稳妥，适合正式训练前把关">
               <Button disabled={selectedCount === 0 || submitting} onClick={onDeepBatch}>
                 深度全检
               </Button>
             </Tooltip>
-            <Tooltip title="针对当前列表中「数据已变更 / 规则已升级 / 均变更」的数据集，按快速抽样模式一键重检（超 200 条自动分批）">
+            <Tooltip title="自动挑出当前列表里数据变动或规则升级后尚未重检的旧记录，按快速抽样重查一遍（超 200 条自动分批）">
               <Button disabled={staleCount === 0 || submitting} onClick={onRecheckStale}>
                 一键重检过期数据集
                 {staleCount > 0 ? ` (${String(staleCount)})` : ""}
               </Button>
             </Tooltip>
             {uncheckedCount > 0 && (
-              <Tooltip title="针对当前列表中尚未检测过的数据集，按快速抽样模式一键开检（超 200 条自动分批）">
+              <Tooltip title="自动挑出当前列表里还没检查过的数据集，按快速抽样批量检查（超 200 条自动分批）">
                 <Button disabled={submitting} onClick={onCheckUnchecked}>
                   批量检查未检数据集 ({String(uncheckedCount)})
                 </Button>
@@ -855,14 +857,14 @@ function AdmissionBatchCard({
 
         <div className="models-section-box">
           <div className="models-field">
-            <Typography.Text strong>步骤 2 · 筛选并导出通过清单</Typography.Text>
+            <Typography.Text strong>第二步 · 筛选并导出清单</Typography.Text>
             <span className="models-sub-caption">
-              默认仅汇总自动检测通过的子集（自动排除不通过/异常/未检及无权访问的存储根），勾选下列条件可进一步收紧导出范围：
+              默认只导出自动检查通过的数据（不通过、报错、未查过以及无权限访问的目录都会自动滤掉），勾选下方条件可进一步缩小范围：
             </span>
           </div>
           <Space wrap size="middle">
             {selectedCount > 0 && (
-              <Tooltip title="勾选后仅从表格已勾选数据集筛选；取消勾选则面向当前架构下全部可见且已检通过的数据集">
+              <Tooltip title="勾上后只从表格已勾选的数据集里导；取消勾选则导出当前架构下所有符合条件的数据">
                 <Checkbox
                   checked={manifestOnlySelected}
                   onChange={(event) => {
@@ -873,7 +875,7 @@ function AdmissionBatchCard({
                 </Checkbox>
               </Tooltip>
             )}
-            <Tooltip title="叠加要求在审核抽屉中人工标记为「可进管线」；不勾则未人工审核的也会按自动通过结果导出">
+            <Tooltip title="勾上后只导出人工确认过「可进管线」的数据；不勾则还没人工审核、但自动检查通过的也会导出">
               <Checkbox
                 checked={manifestOnlyReady}
                 onChange={(event) => {
@@ -883,7 +885,7 @@ function AdmissionBatchCard({
                 仅已审核「可进管线」
               </Checkbox>
             </Tooltip>
-            <Tooltip title="仅保留新鲜度为「最新」的结果，剔除数据变动或规则升级后尚未重检的旧记录">
+            <Tooltip title="勾上后只导出检查结果还是最新的数据，避免把数据或规则变动前的旧结果导出去">
               <Checkbox
                 checked={manifestExcludeStale}
                 onChange={(event) => {
@@ -893,7 +895,7 @@ function AdmissionBatchCard({
                 排除已过期数据/规则
               </Checkbox>
             </Tooltip>
-            <Tooltip title="勾选后只保留纯「通过」子集；不勾则将「通过」与带「告警」的子集一起纳入清单">
+            <Tooltip title="勾上后只保留完全没有警告的数据；不勾则带轻微警告的也会一并导出">
               <Checkbox
                 checked={manifestPassOnly}
                 onChange={(event) => {
@@ -906,22 +908,22 @@ function AdmissionBatchCard({
           </Space>
 
           <div className="models-scope-summary">
-            <Typography.Text type="secondary">当前导出范围：</Typography.Text>
+            <Typography.Text type="secondary">将要导出：</Typography.Text>
             <span>{exportScopeSummary}</span>
           </div>
 
           <Space wrap size="small">
-            <Tooltip title="下载完整结构化 JSON 清单到本机（含筛选条件、data_signature 与通过子集路径），适合存档或自写脚本读取">
+            <Tooltip title="把完整清单下载到你电脑本地（含筛选条件与通过子目录路径），适合留档、发给同事或自写脚本读取">
               <Button loading={exporting} disabled={!hasArch} onClick={onExportManifest}>
                 下载 JSON 清单
               </Button>
             </Tooltip>
-            <Tooltip title="下载 5 列制表符表到本机（robot_config 列留空待按实际 YAML 补填），用于发布打包（build-release）">
+            <Tooltip title="下载 5 列表格到你电脑本地，用于数据打包发布（robot_config 列故意留空，下载后按实际配置补填）">
               <Button loading={exporting} disabled={!hasArch} onClick={onExportReleaseTsv}>
                 下载 release-input.tsv
               </Button>
             </Tooltip>
-            <Tooltip title="将同口径 JSON 写入服务器受控目录，获取绝对路径并一键送往 L4 工具（verify_group / norm_stats / export_txt）">
+            <Tooltip title="直接把清单存到服务器上并显示路径，方便复制给训练脚本，或一键跳转到工具箱做后续验收、统计与导出">
               <Button
                 type="primary"
                 ghost

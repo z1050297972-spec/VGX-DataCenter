@@ -1,8 +1,8 @@
-// Tab 2 数据准入矩阵「批量检查与清单导出」折叠操作指南：纯静态说明，无接口请求与副作用。
+// Tab 2 数据准入矩阵「批量检查与清单导出」折叠使用说明：纯静态说明，无接口请求与副作用。
 import type { ReactElement } from "react";
 import { Collapse, Typography } from "antd";
 
-/** 展示默认收起的准入批量检查与清单导出操作指南，帮助成员理解各按钮差异、筛选标准与推荐流程。 */
+/** 展示默认收起的使用说明，用自然易懂的中文讲清各按钮用途、筛选规则与推荐用法。 */
 export function AdmissionGuide(): ReactElement {
   return (
     <Collapse
@@ -10,101 +10,102 @@ export function AdmissionGuide(): ReactElement {
       items={[
         {
           key: "admission-guide",
-          label: "操作指南：各按钮含义、筛选标准与推荐顺序",
+          label: "使用说明：这些按钮分别干什么？该怎么选？",
           children: (
             <div className="models-stack">
               <div>
-                <Typography.Text strong>推荐操作顺序</Typography.Text>
+                <Typography.Text strong>一般怎么用？（4 步走）</Typography.Text>
                 <ol className="models-guide-list">
                   <li>
-                    先选定上方「目标模型架构」，点 <strong>批量检查未检数据集</strong>
-                    （或在下方表格勾选目标数据集后点 <strong>快速抽样检查</strong>）完成初筛。
+                    先在上方选好要用的模型架构，点 <strong>批量检查未检数据集</strong>
+                    （或在下方表格勾选几个，点 <strong>快速抽样检查</strong>），先把数据大致过一遍。
                   </li>
                   <li>
-                    点行内 <strong>审核抽屉</strong> 查看自动检查明细与抽样证据，填写人工结论（
-                    <code>可进管线 / 需适配 / 不适用</code>）；重要数据集放行前可勾选并执行{" "}
-                    <strong>深度全检</strong>。
+                    点每一行右边的 <strong>审核抽屉</strong>
+                    ，查看检查报告里有没有问题，再选一个人工结论（
+                    <code>可进管线</code>、<code>需适配</code> 或 <code>不适用</code>
+                    ）。准备正式拿去训练的重点数据，建议再勾选跑一次 <strong>深度全检</strong>。
                   </li>
                   <li>
-                    若数据内容变动或架构规则升级（出现「数据已变更 / 规则已升级」角标），点{" "}
-                    <strong>一键重检过期数据集</strong> 刷新结果。
+                    以后数据改过、或者架构规则调过，列表里会出现「数据已变更 /
+                    规则已升级」的提示，这时候点 <strong>一键重检过期数据集</strong>{" "}
+                    就能重新查一遍。
                   </li>
                   <li>
-                    按需要勾选下方导出筛选条件，确认「当前导出范围」提示无误后，下载清单或直接{" "}
-                    <strong>保存至服务器 / 送往 L4 工具</strong>。
+                    选好下面的筛选条件，确认「将要导出」这行提示没问题，就可以下载清单，或者直接{" "}
+                    <strong>保存至服务器 / 送往 L4 工具</strong> 给训练流程用。
                   </li>
                 </ol>
               </div>
 
               <div>
                 <Typography.Text strong>
-                  步骤 1：4 个检查按钮的区别（严格只读，不改原数据，不覆盖人工审核结论）
+                  第一步的 4 个检查按钮有什么区别？（只看不改，不会动原数据，也不会清掉人工审核）
                 </Typography.Text>
                 <ul className="models-guide-list">
                   <li>
-                    <strong>快速抽样检查（默认）</strong>：作用于<strong>表格中已勾选</strong>
-                    的数据集。单数据集超过 32 个子集时均匀抽样 12 个，每个子集抽检首/中/末少量
-                    episode（按架构规则 <code>sample_episodes</code>），速度快，适合日常普查。
+                    <strong>快速抽样检查（默认）</strong>：检查表格里<strong>已勾选</strong>
+                    的数据集。如果一个数据集里子目录太多（超过 32 个），会均匀抽 12
+                    个来查；每个子目录也只抽开头、中间、结尾几段数据。
+                    <strong>优点是快，适合日常先筛一遍。</strong>
                   </li>
                   <li>
-                    <strong>深度全检</strong>：作用于<strong>表格中已勾选</strong>
-                    的数据集。全量扫描所有子集与全部
-                    episode，耗时较长但覆盖最完整，适合正式放行前终审或告警复核。
+                    <strong>深度全检</strong>：检查表格里<strong>已勾选</strong>
+                    的数据集，把里面所有子目录、每一段数据<strong>从头到尾全查一遍</strong>。
+                    <strong>
+                      耗时较长但最稳妥，适合正式训练前把关，或快速检查报警告后仔细核对。
+                    </strong>
                   </li>
                   <li>
-                    <strong>一键重检过期数据集</strong>：作用于<strong>当前列表</strong>
-                    中新鲜度为「数据已变更 / 规则已升级 / 均变更」的数据集，按快速抽样模式重检（超
+                    <strong>一键重检过期数据集</strong>
+                    ：不用手动勾选，自动把当前列表里「数据变过 /
+                    规则改过」的旧记录全挑出来，用快速抽样重查一遍（超过 200 条会自动分批）。
+                  </li>
+                  <li>
+                    <strong>批量检查未检数据集</strong>
+                    ：不用手动勾选，自动把当前列表里还没查过的数据全挑出来，用快速抽样批量开查（同样支持超
                     200 条自动分批）。
-                  </li>
-                  <li>
-                    <strong>批量检查未检数据集</strong>：作用于<strong>当前列表</strong>
-                    中尚未检测过的数据集，按快速抽样模式批量检查（超 200 条自动分批）。
                   </li>
                 </ul>
               </div>
 
               <div>
-                <Typography.Text strong>步骤 2：清单导出筛选标准与 3 种产物对比</Typography.Text>
+                <Typography.Text strong>第二步的筛选条件和 3 种导出方式怎么选？</Typography.Text>
                 <ul className="models-guide-list">
                   <li>
-                    <strong>默认基础门槛（始终生效）</strong>
-                    ：仅汇总自动结论为「通过 / 部分通过 /
-                    告警」的数据集中通过的子集（自动排除不通过、异常、未检及已移除数据集，并按当前账号存储根权限自动裁剪无权路径）。
+                    <strong>默认规则（不用勾选也会生效）</strong>
+                    ：只导出自动检查通过的数据；没查过、不通过、报错或已移除的数据都不会导出来；你没有权限访问的存储目录也会自动滤掉。
                   </li>
                   <li>
                     <strong>仅导出已勾选 (N)</strong>
-                    ：勾选表格行后出现；勾选时只从已勾数据集筛选，取消勾选则面向当前架构全部可见且已检通过的数据集。
+                    ：只有在下方表格勾选了行才会出现。勾上就只导选中的这几个；取消勾选就会把当前架构下所有符合条件的数据一起导出来。
                   </li>
                   <li>
                     <strong>仅已审核「可进管线」</strong>
-                    ：叠加要求人工审核结论为「可进管线」（不勾则「待审核」等状态只要自动通过也会导出）。
+                    ：勾上后，只导出人工确认过「可进管线」的数据；不勾的话，还没来得及人工审、但自动检查通过的数据也会导出。
                   </li>
                   <li>
                     <strong>排除已过期数据/规则</strong>
-                    ：仅保留新鲜度为「最新」的检查结果，剔除数据或规则变动后尚未重检的旧记录。
+                    ：勾上后，只导出最新查过、还没过期的数据，避免把数据或规则变动前的旧结果混进去。
                   </li>
                   <li>
                     <strong>仅严格通过（不含告警）</strong>
-                    ：勾选后只保留纯「通过」子集；不勾则把「通过」与带「告警」的子集一并纳入。
+                    ：勾上后，只保留完全没有警告的数据；不勾的话，带轻微警告（比如帧率、相机路数提醒）的也会一并导出。
                   </li>
                   <li>
-                    <strong>下载 JSON 清单</strong>：下载结构化 JSON 到本机（含筛选条件、
-                    <code>data_signature</code> 与通过子集路径），适合存档、交接或自写脚本读取。
+                    <strong>下载 JSON 清单</strong>
+                    ：把完整清单文件下载到电脑本地（含筛选条件、数据版本标识与通过子目录路径），适合留档、发给同事或自写脚本读取。
                   </li>
                   <li>
-                    <strong>下载 release-input.tsv</strong>：下载 5 列制表符表（
-                    <code>
-                      source_group / robot_config / storage_root / source_rel / target_rel
-                    </code>
-                    ）到本机；<code>robot_config</code> 刻意留空不猜测，补填实际 YAML 后供{" "}
-                    <code>build-release</code> 发布打包使用。
+                    <strong>下载 release-input.tsv</strong>：下载一个 5
+                    列表格文件到电脑本地，用于数据打包发布。其中 <code>robot_config</code>
+                    （机器人配置）一列会故意留空，避免系统乱猜，下载后按实际情况补填即可。
                   </li>
                   <li>
                     <strong>保存至服务器 / 送往 L4 工具</strong>
-                    ：将同口径 JSON 落盘到服务器受控目录并给出绝对路径，可直接复制或一键跳转工具箱{" "}
-                    <code>lingbot_pretrain_utils</code> 执行 <code>verify_group</code>（L4 验收）、
-                    <code>norm_stats</code>（归一化统计）与 <code>export_txt</code>（导出 .txt
-                    路径列表）。
+                    ：直接把 JSON
+                    清单存到服务器上并显示路径，方便复制给服务器上的训练脚本；同时下方会出现快捷入口，一键跳转到工具箱继续做管线验收、归一化统计或导出纯路径{" "}
+                    <code>.txt</code> 列表。
                   </li>
                 </ul>
               </div>
