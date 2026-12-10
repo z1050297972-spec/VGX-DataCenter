@@ -428,3 +428,110 @@ def test_excluded_gpus_visible_without_hardware_access(
             and card["diagnostics"] == []
             for card in unknown
         )
+
+
+def test_multi_gpu_job_occupies_all_allocated_gpus_and_falls_back_for_legacy_rows(
+    tmp_path: Path,
+) -> None:
+    """回归契约：2xGPU 作业在 /api/worker/scheduling 占用全部已分配卡号（不把 GPU 1 误报空闲），/api/jobs/{id} 返回 gpu_indices，且旧单列记录平滑回退。"""
+    from dataclasses import replace
+
+    from pydantic import BaseModel, ConfigDict
+
+    from rdp.infra.db.connection import session_scope
+    from rdp.jobs.execution import ExecutorDependencies, JobClock
+    from rdp.jobs.navigation import NavigationWriter
+    from rdp.jobs.registry import JobDefinition, JobRegistry, production_registry
+    from rdp.jobs.resources import ResourcePool, reset_resources_on_startup
+    from rdp.jobs.scheduling import Scheduler, WorkerResources, WorkerScheduling
+    from rdp.jobs.types import JobState, RecoveryMode
+    from tests.jobs.jobs_api_support import job_api_case
+    from tests.jobs.jobs_storage_support import job_row
+    from tests.jobs.scheduling.jobs_scheduling_support import catalog_fixture
+
+    class _DualGpuParams(BaseModel):
+        model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+        gpu_count: int = 2
+
+    dual_def = JobDefinition(
+        type_name="dual_gpu_demo",
+        display_name="双卡任务",
+        parameters_model=_DualGpuParams,
+        recovery_mode=RecoveryMode.INTERRUPT,
+        execute=lambda _ctx: None,
+        concurrency=1,
+        requires_gpu=True,
+    )
+    registry = production_registry()
+    registry.register(dual_def)
+    base = catalog_fixture(registry)
+    settings = replace(base.settings, gpus=(0, 1))
+    catalog = replace(base, settings=settings)
+
+    with job_api_case(tmp_path, registry=registry, catalog=catalog) as case:
+        case.login()
+        with session_scope(case.engine) as session:
+            queued = job_row(JobState.QUEUED, job_id=71)
+            queued.type_name = "dual_gpu_demo"
+            queued.display_name = "双卡任务"
+            queued.parameters = {"gpu_count": 2}
+            session.add(queued)
+
+        worker_resources = WorkerResources(
+            WorkerScheduling(catalog, nvidia_smi=tmp_path / "nvidia-smi", error_retention_days=30),
+            ResourcePool(settings, available_gpus=(0, 1)),
+            NavigationWriter(),
+        )
+        worker_deps = ExecutorDependencies(
+            case.engine,
+            registry,
+            case.app.state.job_paths,
+            JobClock(now=case.clock, monotonic=lambda: 0.0),
+            resources=worker_resources,
+            storage=None,
+        )
+        scheduler = Scheduler(worker_deps, worker_resources, recovered=())
+        work = scheduler.claim_next()
+        assert work is not None
+        assert work.claim is not None
+        assert work.claim.allocated_gpus == (0, 1)
+
+        # 1. 活跃双卡作业：GPU 0 与 GPU 1 均显示被 #71 占用，绝不把 GPU 1 误报为空闲。
+        sched_resp = case.client.get("/api/worker/scheduling")
+        assert sched_resp.status_code == 200
+        assert [(card["gpu_index"], card["job_id"]) for card in sched_resp.json()["gpus"]] == [
+            (0, "71"),
+            (1, "71"),
+        ]
+
+        # 2. 作业详情返回完整 gpu_indices=[0, 1] 与兼容主卡 gpu_index=0。
+        job_resp = case.client.get("/api/jobs/71")
+        assert job_resp.status_code == 200
+        job_data = job_resp.json()
+        assert job_data["gpu_index"] == 0
+        assert job_data["gpu_indices"] == [0, 1]
+
+        # 3. Worker 启动清残留资源时，running/cancelling 同时清空 gpu_index 与 gpu_indices_json。
+        with session_scope(case.engine) as session:
+            reset_resources_on_startup(session)
+        sched_after_clear = case.client.get("/api/worker/scheduling")
+        assert sched_after_clear.status_code == 200
+        assert [
+            (card["gpu_index"], card["job_id"]) for card in sched_after_clear.json()["gpus"]
+        ] == [(0, None), (1, None)]
+
+        # 4. 旧版单列记录（仅 gpu_index=1、无 gpu_indices_json）仍平滑回退到 [1]。
+        with session_scope(case.engine) as session:
+            legacy = job_row(JobState.RUNNING, job_id=72)
+            legacy.gpu_index = 1
+            session.add(legacy)
+        legacy_sched = case.client.get("/api/worker/scheduling")
+        assert legacy_sched.status_code == 200
+        assert [(card["gpu_index"], card["job_id"]) for card in legacy_sched.json()["gpus"]] == [
+            (0, None),
+            (1, "72"),
+        ]
+        legacy_job = case.client.get("/api/jobs/72").json()
+        assert legacy_job["gpu_index"] == 1
+        assert legacy_job["gpu_indices"] == [1]
+        assert isinstance(registry, JobRegistry)

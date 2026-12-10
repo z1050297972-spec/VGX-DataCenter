@@ -759,19 +759,31 @@ def test_recovery_clear(tmp_path: Path) -> None:
             for number, state in enumerate(JobState, start=71):
                 row = job_row(state, job_id=number)
                 row.gpu_index = None if state is JobState.QUEUED else number
+                row.gpu_indices_json = (
+                    [number, number + 100]
+                    if state in {JobState.RUNNING, JobState.COMPLETED}
+                    else None
+                )
                 row.wait_reason = "gpu" if state is JobState.QUEUED else None
                 row.holds_navigation_lock = state is JobState.RUNNING
                 session.add(row)
         with session_scope(engine, read_only=True) as session:
             before = {number: find_job(session, number) for number in range(71, 77)}
             assert before[71].wait_reason is WaitReason.GPU
-            assert before[72].gpu_index == 72 and before[72].holds_navigation_lock
+            assert before[72].gpu_index == 72 and before[72].gpu_indices == (72, 172)
+            assert before[72].holds_navigation_lock
         with session_scope(engine) as session:
             assert reset_resources_on_startup(session) == 3
         with session_scope(engine, read_only=True) as session:
             for number, previous in before.items():
                 expected = (
-                    replace(previous, gpu_index=None, wait_reason=None, holds_navigation_lock=False)
+                    replace(
+                        previous,
+                        gpu_index=None,
+                        gpu_indices=(),
+                        wait_reason=None,
+                        holds_navigation_lock=False,
+                    )
                     if number <= 73
                     else previous
                 )

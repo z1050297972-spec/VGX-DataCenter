@@ -479,6 +479,113 @@ describe("模型与权重页面（/models）", () => {
     }
   });
 
+  // 契约：多链接数据集精确命中目标链接时跳 /tools 传 datasetId + linkName（不传 inputPath）；容器链接内部子路径保留精确 inputPath（不传 datasetId/linkName）。
+  it("审核抽屉跳修：直连多链接精确传 datasetId+linkName，容器子路径保留精确 inputPath", async () => {
+    const multiLinkCheck = {
+      ...sampleCheckDetail,
+      dataset_id: "dataset-14",
+      auto_verdict: "fail" as const,
+      subset_total: 2,
+      subset_passed: 0,
+      subset_failed: 2,
+      subset_skipped_offline: 0,
+      dataset_links: [
+        { name: "主任务A", source_path: "/mnt/dataset1/lerobot/multi_a" },
+        { name: "故障子集B", source_path: "/mnt/dataset1/lerobot/multi_b" },
+        { name: "整库容器", source_path: "/mnt/dataset1/lerobot/container_box" },
+      ],
+      auto_report: {
+        version: 1,
+        deep: false,
+        spec_version: 2,
+        checked_at: "2026-12-05T09:00:00Z",
+        subsets: [
+          {
+            subset_path: "/mnt/dataset1/lerobot/multi_b/",
+            storage_root_name: "dataset1",
+            source_label: "故障子集B",
+            status: "fail",
+            verdict: "fail",
+            offline_reason: null,
+            shallow: null,
+            l1_checks: [
+              {
+                layer: "L1",
+                code: "l1_scalar_column_list_type",
+                status: "fail",
+                title: "标量列未包裹为 list",
+                detail: "multi_b 标量列异常",
+              },
+            ],
+            l2_checks: [],
+            evidence: null,
+            l1_fail_count: 1,
+            l2_warn_count: 0,
+          },
+          {
+            subset_path: "/mnt/dataset1/lerobot/container_box/sub_003",
+            storage_root_name: "dataset1",
+            source_label: "整库容器",
+            status: "fail",
+            verdict: "fail",
+            offline_reason: null,
+            shallow: null,
+            l1_checks: [
+              {
+                layer: "L1",
+                code: "l1_v3_tasks_parquet_index",
+                status: "fail",
+                title: "v3.0 tasks.parquet 字符串索引",
+                detail: "sub_003 tasks.parquet 异常",
+              },
+            ],
+            l2_checks: [],
+            evidence: null,
+            l1_fail_count: 1,
+            l2_warn_count: 0,
+          },
+        ],
+      },
+    };
+    const page = mountPage(
+      "/models?tab=admission",
+      createModelsFetch({ checkDetail: multiLinkCheck }),
+    );
+    try {
+      expect(await screen.findByText("libero_10")).toBeTruthy();
+      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "审核抽屉" })));
+
+      // 1. 首个面板默认展开：精确命中「故障子集B」导航链接，传 datasetId + linkName，不传 inputPath。
+      const directLink = await screen.findByRole("link", {
+        name: "前往工具库修复（fix_scalar）",
+      });
+      const directUrl = new URL(directLink.getAttribute("href") ?? "", "http://localhost");
+      expect(directUrl.pathname).toBe("/tools");
+      expect(directUrl.searchParams.get("toolId")).toBe("lerobot_lingbot_adapters");
+      expect(directUrl.searchParams.get("mode")).toBe("fix_scalar");
+      expect(directUrl.searchParams.get("datasetId")).toBe("dataset-14");
+      expect(directUrl.searchParams.get("linkName")).toBe("故障子集B");
+      expect(directUrl.searchParams.get("inputPath")).toBeNull();
+
+      // 2. 展开第二个面板：位于「整库容器」内部子路径，保留精确 inputPath，不传 datasetId/linkName。
+      fireEvent.click(screen.getByText("/mnt/dataset1/lerobot/container_box/sub_003"));
+      const containerLink = await screen.findByRole("link", {
+        name: "前往工具库修复（rw_rl）",
+      });
+      const containerUrl = new URL(containerLink.getAttribute("href") ?? "", "http://localhost");
+      expect(containerUrl.pathname).toBe("/tools");
+      expect(containerUrl.searchParams.get("toolId")).toBe("lerobot_lingbot_adapters");
+      expect(containerUrl.searchParams.get("mode")).toBe("rw_rl");
+      expect(containerUrl.searchParams.get("inputPath")).toBe(
+        "/mnt/dataset1/lerobot/container_box/sub_003",
+      );
+      expect(containerUrl.searchParams.get("datasetId")).toBeNull();
+      expect(containerUrl.searchParams.get("linkName")).toBeNull();
+    } finally {
+      page.close();
+    }
+  });
+
   // 契约：失败或取消的模型作业绝不显示绿色「已完成」，运行中实时展示阶段进度与取消入口，失败后保留红色横幅与诊断卡。
   it("准入矩阵运行中展示实时阶段进度，作业失败时展示错误横幅与诊断卡且绝不误报绿色已完成", async () => {
     let jobPhase: "running" | "failed" = "running";

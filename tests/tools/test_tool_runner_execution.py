@@ -1021,3 +1021,257 @@ args = ["{output_dir}"]
         )
     finally:
         harness.close()
+
+
+def test_in_place_refresh_resolves_container_subpath_multilink_and_skips_ambiguous(
+    tmp_path: Path, fake_nav: FakeNavigation
+) -> None:
+    """回归契约：容器内多子集按精确 input_path 原位修复仅改目标子集且反查唯一 dataset_id 刷新签名；多链接按 link_name 命中目标链接；无归属或歧义路径安全跳过。"""
+    import json
+    from dataclasses import replace
+
+    from rdp.infra.config import StorageConfig
+    from rdp.infra.storage import (
+        DeviceNumber,
+        MountInspector,
+        StorageAccessChecker,
+        read_storage_root,
+    )
+    from rdp.jobs.datasets.catalog import RESCAN_TYPE
+    from rdp.jobs.datasets.models import DatasetRow
+    from tests.storage_sync.test_scanner import create_nav_dataset, make_lerobot_dir
+
+    repair_script = """
+import json, sys
+from pathlib import Path
+target = Path(sys.argv[1])
+info_path = target / "meta" / "info.json"
+info = json.loads(info_path.read_text(encoding="utf-8"))
+info["codebase_version"] = "v3.0"
+info["repaired"] = True
+info_path.write_text(json.dumps(info), encoding="utf-8")
+print(f"repaired={target}", flush=True)
+"""
+    repair_manifest = """
+schema_version = 1
+id = "subset_repairer"
+name = "子集原位修复测试工具"
+version = "0.1.0"
+executable = "run.py"
+default_ingest_mode = "none"
+
+[[modes]]
+id = "fix_scalar"
+label = "修复标量列"
+modifies_input = true
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["{input_path}"]
+"""
+    _install_fake_tool(fake_nav.nav_root, "subset_repairer", repair_script, repair_manifest)
+
+    harness = _RunnerHarness(tmp_path, fake_nav)
+    try:
+        roots = harness.rescan.roots
+        devices = {
+            root.uuid: DeviceNumber(8, idx + 1)
+            for idx, root in enumerate(roots)
+            if root.uuid is not None
+        }
+        mount_lines = [
+            f"{idx + 1} 0 0:{idx + 20} / {root.path} rw - nfs4 {root.nfs_export} rw"
+            if root.nfs_export is not None
+            else f"{idx + 1} 0 8:{idx + 1} / {root.path} rw - ext4 /dev/fake rw"
+            for idx, root in enumerate(roots)
+        ]
+        checker = StorageAccessChecker(
+            MountInspector(roots, lambda: "\n".join(mount_lines), devices.get, lambda: NOW),
+            StorageConfig(access_timeout_s=1),
+            read_storage_root,
+        )
+        harness.rescan = replace(harness.rescan, storage=checker)
+        harness.nav_write = build_nav_write_dependencies(harness.rescan, harness.paths)
+        harness.registry = production_registry(harness.rescan, harness.nav_write)
+        harness.service = JobService(harness.engine, harness.registry)
+
+        # 1. 多链接数据集（两个子集分别作为独立导航链接）。
+        multi_a = make_lerobot_dir(
+            harness.writable_root / "multi_ds" / "sub_a", codebase_version="v2.1"
+        )
+        multi_b = make_lerobot_dir(
+            harness.writable_root / "multi_ds" / "sub_b", codebase_version="v2.1"
+        )
+        create_nav_dataset(
+            harness.nav_root,
+            dataset_id="dataset-multi-1",
+            name="multi_link_ds",
+            links={"主任务A": multi_a, "故障子集B": multi_b},
+            format_entry_rel="按格式/lerobot/2.1/multi_link_ds",
+        )
+
+        # 2. 容器单链接数据集（容器目录内含 sub_1 / sub_2 两个子集）。
+        container_dir = harness.writable_root / "container_ds"
+        cont_sub1 = make_lerobot_dir(container_dir / "sub_1", codebase_version="v2.1")
+        cont_sub2 = make_lerobot_dir(container_dir / "sub_2", codebase_version="v2.1")
+        create_nav_dataset(
+            harness.nav_root,
+            dataset_id="dataset-container-1",
+            name="container_box",
+            links={"整库数据": container_dir},
+            format_entry_rel="按格式/lerobot/2.1/container_box",
+        )
+
+        # 3. 两个不同数据集同时引用同一物理目录，构造歧义归属场景。
+        shared_dir = make_lerobot_dir(harness.writable_root / "shared_box", codebase_version="v2.1")
+        create_nav_dataset(
+            harness.nav_root,
+            dataset_id="dataset-ambig-1",
+            name="ambig_one",
+            links={"共享数据": shared_dir},
+            format_entry_rel="按格式/lerobot/2.1/ambig_one",
+        )
+        create_nav_dataset(
+            harness.nav_root,
+            dataset_id="dataset-ambig-2",
+            name="ambig_two",
+            links={"共享数据": shared_dir},
+            format_entry_rel="按格式/lerobot/2.1/ambig_two",
+        )
+
+        # 4. 未入库的独立目录。
+        orphan_dir = make_lerobot_dir(
+            harness.writable_root / "orphan_unregistered", codebase_version="v2.1"
+        )
+
+        # 先执行全量重扫入索引，获取初始 data_signature。
+        rescan_job = harness.run_job(RESCAN_TYPE, {"dataset_id": None})
+        assert rescan_job.summary is not None
+        assert rescan_job.summary.outcome in (
+            JobOutcome.SUCCEEDED,
+            JobOutcome.SUCCEEDED_WITH_WARNINGS,
+        )
+
+        with session_scope(harness.engine, read_only=True) as session:
+            sig_multi_0 = session.get(DatasetRow, "dataset-multi-1")
+            sig_cont_0 = session.get(DatasetRow, "dataset-container-1")
+            sig_ambig1_0 = session.get(DatasetRow, "dataset-ambig-1")
+            sig_ambig2_0 = session.get(DatasetRow, "dataset-ambig-2")
+            assert sig_multi_0 is not None and sig_multi_0.data_signature is not None
+            assert sig_cont_0 is not None and sig_cont_0.data_signature is not None
+            assert sig_ambig1_0 is not None and sig_ambig1_0.data_signature is not None
+            assert sig_ambig2_0 is not None and sig_ambig2_0.data_signature is not None
+            initial_sigs = {
+                "multi": sig_multi_0.data_signature,
+                "cont": sig_cont_0.data_signature,
+                "ambig1": sig_ambig1_0.data_signature,
+                "ambig2": sig_ambig2_0.data_signature,
+            }
+
+        # 场景 A：多链接数据集指定 dataset_id + link_name="故障子集B" -> 仅修 multi_b，不误伤 multi_a，且刷新签名。
+        run_multi = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "subset_repairer",
+                "mode": "fix_scalar",
+                "dataset_id": "dataset-multi-1",
+                "link_name": "故障子集B",
+                "params": {},
+                "output_root": "platform_nas",
+                "ingest_mode": "none",
+                "auto_ingest": False,
+            },
+        )
+        assert run_multi.summary is not None and run_multi.summary.outcome is JobOutcome.SUCCEEDED
+        assert (
+            json.loads((multi_b / "meta" / "info.json").read_text(encoding="utf-8")).get("repaired")
+            is True
+        )
+        assert (
+            json.loads((multi_a / "meta" / "info.json").read_text(encoding="utf-8")).get("repaired")
+            is None
+        )
+        with session_scope(harness.engine, read_only=True) as session:
+            row_multi = session.get(DatasetRow, "dataset-multi-1")
+            assert row_multi is not None and row_multi.data_signature != initial_sigs["multi"]
+
+        # 场景 B：容器内子路径按精确 input_path（不传 dataset_id）修复 sub_2 -> 仅修 sub_2 不误伤 sub_1，
+        # 且反查唯一归属 dataset-container-1，推进 data_revision 并刷新 data_signature！
+        run_cont = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "subset_repairer",
+                "mode": "fix_scalar",
+                "input_path": f"{cont_sub2}/",
+                "params": {},
+                "output_root": "platform_nas",
+                "ingest_mode": "none",
+                "auto_ingest": False,
+            },
+        )
+        assert run_cont.summary is not None and run_cont.summary.outcome is JobOutcome.SUCCEEDED
+        assert run_cont.summary.warning_count == 0
+        assert (
+            json.loads((cont_sub2 / "meta" / "info.json").read_text(encoding="utf-8")).get(
+                "repaired"
+            )
+            is True
+        )
+        assert (
+            json.loads((cont_sub1 / "meta" / "info.json").read_text(encoding="utf-8")).get(
+                "repaired"
+            )
+            is None
+        )
+        cont_info = json.loads(
+            (harness.nav_root / "按任务" / "container_box" / "数据集信息.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert cont_info["data_revision"] == 1
+        with session_scope(harness.engine, read_only=True) as session:
+            row_cont = session.get(DatasetRow, "dataset-container-1")
+            assert row_cont is not None and row_cont.data_signature != initial_sigs["cont"]
+
+        # 场景 C：两个数据集同时指向 shared_dir（歧义）-> 安全跳过刷新，不误刷任一数据集。
+        run_ambig = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "subset_repairer",
+                "mode": "fix_scalar",
+                "input_path": str(shared_dir),
+                "params": {},
+                "output_root": "platform_nas",
+                "ingest_mode": "none",
+                "auto_ingest": False,
+            },
+        )
+        assert run_ambig.summary is not None and run_ambig.summary.outcome is JobOutcome.SUCCEEDED
+        for name in ("ambig_one", "ambig_two"):
+            info_doc = json.loads(
+                (harness.nav_root / "按任务" / name / "数据集信息.json").read_text(encoding="utf-8")
+            )
+            assert "data_revision" not in info_doc
+        with session_scope(harness.engine, read_only=True) as session:
+            row_a1 = session.get(DatasetRow, "dataset-ambig-1")
+            row_a2 = session.get(DatasetRow, "dataset-ambig-2")
+            assert row_a1 is not None and row_a1.data_signature == initial_sigs["ambig1"]
+            assert row_a2 is not None and row_a2.data_signature == initial_sigs["ambig2"]
+
+        # 场景 D：未入库的孤立目录 -> 找不到归属，安全跳过不报错。
+        run_orphan = harness.run_job(
+            TOOL_RUN_TYPE,
+            {
+                "tool_id": "subset_repairer",
+                "mode": "fix_scalar",
+                "input_path": str(orphan_dir),
+                "params": {},
+                "output_root": "platform_nas",
+                "ingest_mode": "none",
+                "auto_ingest": False,
+            },
+        )
+        assert run_orphan.summary is not None and run_orphan.summary.outcome is JobOutcome.SUCCEEDED
+        assert run_orphan.summary.warning_count == 0
+    finally:
+        harness.close()

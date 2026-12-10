@@ -392,6 +392,7 @@ export const sampleCheckDetail: DatasetArchCheck = {
   reviewed_by_id: null,
   reviewed_by_name: null,
   reviewed_at: null,
+  dataset_links: [],
 };
 
 export const sampleWeight: ModelWeight = {

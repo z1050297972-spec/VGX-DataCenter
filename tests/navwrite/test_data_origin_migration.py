@@ -41,6 +41,7 @@ def test_migration_preserves_populated_index_and_expands_origins(
             "v0021*",
             "v0022*",
             "v0023*",
+            "v0024*",
         ),
     )
     with monkeypatch.context() as patch:
@@ -71,7 +72,7 @@ def test_migration_preserves_populated_index_and_expands_origins(
                     str(REPO_ROOT / "src/rdp/infra/db/migration.py"),
                 )
                 result = migrate(paths, now=NOW)
-                assert result.changed and result.current_revision == "0023_platform_v2_foundation"
+                assert result.changed and result.current_revision == "0024_job_gpu_indices"
                 with session_scope(engine, read_only=True) as session:
                     after = {
                         table: session.execute(

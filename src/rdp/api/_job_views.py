@@ -12,6 +12,11 @@ def response(record: JobRecord, *, role: Role = Role.ADMINISTRATOR) -> JobRespon
     del role
     data = asdict(record)
     data["job_id"] = str(record.job_id)
+    data["gpu_indices"] = (
+        record.gpu_indices
+        if record.gpu_indices
+        else (() if record.gpu_index is None else (record.gpu_index,))
+    )
     data["resubmitted_from"] = (
         None if record.resubmitted_from is None else str(record.resubmitted_from)
     )

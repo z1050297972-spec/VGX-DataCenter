@@ -32,6 +32,7 @@ export const job: Job = {
   recovery_mode: "interrupt",
   recovery_count: 0,
   gpu_index: null,
+  gpu_indices: [],
   wait_reason: null,
   holds_navigation_lock: false,
 };

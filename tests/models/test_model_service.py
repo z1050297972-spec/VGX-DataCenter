@@ -24,7 +24,7 @@ from rdp.infra.config import PlatformConfig
 from rdp.infra.db.connection import create_database_engine, session_scope
 from rdp.infra.db.migration import migrate
 from rdp.infra.state import initialize_state, state_paths
-from rdp.jobs.datasets.models import DatasetRow, DatasetScanRow, EntryRow, SourceRow
+from rdp.jobs.datasets.models import DatasetRow, DatasetScanRow, EntryRow, LinkRow, SourceRow
 from rdp.models import (
     ActorScope,
     AdmissionMatrixFilter,
@@ -316,6 +316,22 @@ def _seed_dataset(
                     fps_rounded=30,
                     codebase_version="v2.1",
                     meta_checked_at=T1,
+                )
+            )
+            session.add(
+                LinkRow(
+                    entry_path=entry_path,
+                    ordinal=ordinal,
+                    name=src_id,
+                    source_path=direct_path,
+                    source_type="directory",
+                    derived_entry_path=f"{entry_path}/{src_id}",
+                    observed_target=direct_path,
+                    storage_root_name=root_name,
+                    status="available",
+                    checked_at=T1,
+                    size_bytes=512,
+                    size_checked_at=T1,
                 )
             )
 
@@ -804,6 +820,12 @@ def test_freshness_rebuild_index_persistence_and_cross_root_manifest_cropping(
             )
             assert member_detail.auto_report is not None
             assert "/srv/fake_storage/ds_secret" not in str(member_detail.auto_report)
+            assert len(member_detail.dataset_links) == 1
+            assert "/srv/fake_storage/ds_secret" not in str(member_detail.dataset_links)
+            admin_detail = get_dataset_arch_check(
+                session, arch.arch_id, "ds-cross", scope=admin_scope
+            )
+            assert len(admin_detail.dataset_links) == 2
 
             member_manifest = export_passed_manifest(
                 session,

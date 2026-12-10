@@ -7,10 +7,12 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from typing import cast
 
 from sqlalchemy.exc import SQLAlchemyError, StatementError
 from sqlalchemy.orm import Session
 
+from rdp.infra.config import MAX_GPU_INDEX
 from rdp.infra.db.connection import translate_database_error
 from rdp.infra.db.validation import invalid_field
 from rdp.infra.diagnostics import (
@@ -122,3 +124,47 @@ def heartbeat_is_online(value: WorkerHeartbeat | None, now: datetime) -> bool:
         return False
     checked = heartbeat(value)
     return max(0.0, (checked_now - checked.last_seen_at).total_seconds()) <= WORKER_OFFLINE_AFTER_S
+
+
+def resolve_gpu_indices(gpu_index: int | None, raw_indices: object) -> tuple[int, ...]:
+    """解析作业持久化列中的完整 GPU 卡号元组；无 gpu_indices_json 时向后兼容回退到单列 gpu_index。"""
+    if gpu_index is not None and (
+        type(gpu_index) is not int or not 0 <= gpu_index <= MAX_GPU_INDEX
+    ):
+        raise DefectError()
+    if raw_indices is None:
+        return () if gpu_index is None else (gpu_index,)
+    if not isinstance(raw_indices, list) or not raw_indices:
+        raise DefectError()
+    resolved: list[int] = []
+    seen: set[int] = set()
+    for item in cast(list[object], raw_indices):
+        if type(item) is not int or not 0 <= item <= MAX_GPU_INDEX or item in seen:
+            raise DefectError()
+        seen.add(item)
+        resolved.append(item)
+    if gpu_index is None or resolved[0] != gpu_index:
+        raise DefectError()
+    return tuple(resolved)
+
+
+def normalize_gpu_allocation(
+    gpu_index: int | None, gpu_indices: tuple[int, ...] = ()
+) -> tuple[int | None, tuple[int, ...]]:
+    """校验并统一主卡号与完整卡号元组；单卡兼容调用省略 gpu_indices 时自动由 gpu_index 推导。"""
+    if gpu_index is not None and (
+        type(gpu_index) is not int or not 0 <= gpu_index <= MAX_GPU_INDEX
+    ):
+        raise DefectError()
+    if not gpu_indices:
+        return gpu_index, (() if gpu_index is None else (gpu_index,))
+    if type(gpu_indices) is not tuple:
+        raise DefectError()
+    seen: set[int] = set()
+    for item in gpu_indices:
+        if type(item) is not int or not 0 <= item <= MAX_GPU_INDEX or item in seen:
+            raise DefectError()
+        seen.add(item)
+    if gpu_index is not None and gpu_index != gpu_indices[0]:
+        raise DefectError()
+    return gpu_indices[0], gpu_indices

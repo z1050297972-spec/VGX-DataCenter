@@ -83,8 +83,9 @@ _RULE = "STORAGE_SYNC_SCAN"
 # 扫描遍历有界预算，防止海量深层子目录耗尽时间或内存。
 _MAX_DISCOVERY_DEPTH = 6
 _MAX_DISCOVERY_DIRS = 20_000
-# 单个顶层目录的独立扫描目录预算：隔离巨型目录树，确保任一目录都无法饿死其余顶层目录。
-_MAX_DIRS_PER_TOP_DIR = 200
+# 单个顶层目录的独立扫描目录预算：隔离巨型目录树，确保任一目录都无法饿死其余顶层目录；
+# 上调至 2000 以完整容纳数百级多子集库（如 224 子集拆分/增量同步），整根仍受 _MAX_DISCOVERY_DIRS 兜底。
+_MAX_DIRS_PER_TOP_DIR = 2000
 # 未覆盖容器单个分支直接子目录数超过此阈值时启用抽样识别并整库折叠，避免对上万个 UUID/episode 子目录逐一刷 NFS。
 _LARGE_CONTAINER_BRANCH_THRESHOLD = 32
 # 大容器均匀抽样探测的分支上限：足以确认内部同构格式（如 LeRobot v3.0），同时将单容器探测压在数秒内。

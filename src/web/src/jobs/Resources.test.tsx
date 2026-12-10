@@ -55,18 +55,20 @@ it("验收4：running 显示等待导航层写锁，获得锁后等待原因消�
   }
 });
 
-it("作业详情显示分到的物理 GPU 编号，终态仍显示历史卡号，None 明确未分配", async () => {
-  for (const record of [{ ...job, gpu_index: 0 }, { ...completedJob, gpu_index: 1 }, job]) {
+it("作业详情显示分到的物理 GPU 编号（含双卡列表与旧记录单卡回退），终态仍显示历史卡号，None 明确未分配", async () => {
+  const cases: readonly (readonly [Job, string])[] = [
+    [{ ...job, gpu_index: 0, gpu_indices: [0, 1] }, "GPU：0, 1"],
+    [{ ...job, gpu_index: 0, gpu_indices: [0] }, "GPU：0"],
+    [{ ...completedJob, gpu_index: 1 }, "GPU：1"],
+    [job, "GPU：未分配"],
+  ];
+  for (const [record, expectedText] of cases) {
     const view = mountPage(
       `/jobs/${record.job_id}`,
       pageFetch(undefined, () => record),
     );
     try {
-      expect(
-        await screen.findByText(
-          record.gpu_index === null ? "GPU：未分配" : `GPU：${String(record.gpu_index)}`,
-        ),
-      ).toBeTruthy();
+      expect(await screen.findByText(expectedText)).toBeTruthy();
     } finally {
       view.close();
     }

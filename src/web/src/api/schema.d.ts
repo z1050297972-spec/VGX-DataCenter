@@ -5504,6 +5504,11 @@ export interface components {
             current_spec_version: number;
             /** Dataset Id */
             dataset_id: string;
+            /**
+             * Dataset Links
+             * @default []
+             */
+            dataset_links: components["schemas"]["DatasetArchLinkView"][];
             /** Dataset Name */
             dataset_name: string | null;
             /** Decision Note */
@@ -5540,6 +5545,16 @@ export interface components {
             subset_total: number;
             /** Subset Warned */
             subset_warned: number;
+        };
+        /**
+         * DatasetArchLinkView
+         * @description 数据集规范按任务入口下的单条可见导航链接（供审核抽屉区分直连子集与容器内部子路径）。
+         */
+        DatasetArchLinkView: {
+            /** Name */
+            name: string;
+            /** Source Path */
+            source_path: string;
         };
         /**
          * DatasetCollection
@@ -6721,7 +6736,8 @@ export interface components {
          *         diagnostics: 有界诊断组，真实总数与前 N 样例分别展示。
          *         recovery_mode: 提交时恢复方式快照，只作记录及interrupt保护。
          *         recovery_count: 自动恢复资格累计次数，0至JOB_RECOVERY_LIMIT；不随重跑清零。
-         *         gpu_index: 物理卡号，未领过 None，终态保留历史。
+         *         gpu_index: 主物理卡号，未领过 None，终态保留历史。
+         *         gpu_indices: 作业实际分配的全部物理卡号列表，空列表表示未分配；旧记录平滑回退为 [gpu_index]。
          *         wait_reason: gpu/navigation_lock/None，不新增 state；终态及恢复清空。
          *         holds_navigation_lock: worker 保存的持锁展示副本，终态 False。
          *         platform_version: 最近实际领取的平台版本文字，1-128 个码点；历史未知或尚未领取为 None。
@@ -6739,6 +6755,11 @@ export interface components {
             ended_at: string | null;
             /** Gpu Index */
             gpu_index?: number | null;
+            /**
+             * Gpu Indices
+             * @default []
+             */
+            gpu_indices: number[];
             /**
              * Holds Navigation Lock
              * @default false

@@ -135,6 +135,7 @@ const TOOL_JOB: Job = {
   recovery_mode: "interrupt",
   recovery_count: 0,
   gpu_index: 0,
+  gpu_indices: [0],
   wait_reason: null,
   holds_navigation_lock: false,
   platform_version: "0.1.0 (test)",
@@ -1186,4 +1187,225 @@ it("验证契约：工具总数超过 9 个时展示分页条，每页严格 9 �
   await waitFor(() => {
     expect(within(grid).getAllByRole("button")).toHaveLength(3);
   });
+});
+
+it("验证契约：URL 携带 datasetId + linkName 跳 /tools 时精确回填并提交 link_name", async () => {
+  expect(
+    validateToolsSearch({
+      toolId: "lerobot_lingbot_adapters",
+      mode: "fix_scalar",
+      datasetId: "dataset-14",
+      linkName: " 故障子集B ",
+    }),
+  ).toMatchObject({
+    toolId: "lerobot_lingbot_adapters",
+    mode: "fix_scalar",
+    datasetId: "dataset-14",
+    linkName: "故障子集B",
+  });
+
+  const firstSampleMode = SAMPLE_TOOL.modes[0];
+  if (!firstSampleMode) throw new Error("SAMPLE_TOOL 缺少默认模式");
+  const adapterTool = {
+    ...SAMPLE_TOOL,
+    tool_id: "lerobot_lingbot_adapters",
+    name: "LeRobot / LingBot 适配器",
+    uses_output_dir: false,
+    modifies_input: true,
+    default_ingest_mode: "none" as const,
+    modes: [
+      {
+        ...firstSampleMode,
+        id: "fix_scalar",
+        label: "修复标量列",
+        uses_output_dir: false,
+        modifies_input: true,
+        default_ingest_mode: "none" as const,
+        run_args: ["fix_scalar", "--input", "{input_path}"],
+      },
+    ],
+    params: [],
+  };
+
+  let submittedBody: Record<string, unknown> | null = null;
+  const fetchImpl: FetchImplementation = async (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/tools") {
+      return Response.json({ tools_dir: "/mnt/datasets/工具", items: [adapterTool] });
+    }
+    if (url.pathname === "/api/datasets") {
+      return Response.json({
+        items: [{ dataset_id: "dataset-14", name: "libero_10" }],
+        total: 1,
+      });
+    }
+    if (url.pathname === "/api/tools/lerobot_lingbot_adapters/run" && request.method === "POST") {
+      submittedBody = (await request.json()) as Record<string, unknown>;
+      return Response.json(TOOL_JOB, { status: 201 });
+    }
+    if (url.pathname === `/api/jobs/${TOOL_JOB.job_id}`) {
+      return Response.json(TOOL_JOB);
+    }
+    if (url.pathname === `/api/jobs/${TOOL_JOB.job_id}/log-chunk`) {
+      return Response.json({ status: "available", lines: [], next_offset: 0, has_more: false });
+    }
+    if (Object.hasOwn(STATIC_JSON_RESPONSES, url.pathname)) {
+      return Response.json(STATIC_JSON_RESPONSES[url.pathname]);
+    }
+    return Response.json({ detail: "Not Found" }, { status: 404 });
+  };
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({
+      initialEntries: [
+        `/tools?toolId=lerobot_lingbot_adapters&mode=fix_scalar&datasetId=dataset-14&linkName=${encodeURIComponent("故障子集B")}`,
+      ],
+    }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  const linkInput = await screen.findByLabelText<HTMLInputElement>("数据链接（可选）");
+  expect(linkInput.value).toBe("故障子集B");
+  const previewBox = await screen.findByLabelText("命令行预览");
+  await waitFor(() => {
+    expect(previewBox.textContent).toContain("<数据集:dataset-14/故障子集B>");
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "运行工具" }));
+  await waitFor(() => {
+    expect(submittedBody).not.toBeNull();
+  });
+  expect(submittedBody).toMatchObject({
+    mode: "fix_scalar",
+    dataset_id: "dataset-14",
+    link_name: "故障子集B",
+    input_path: null,
+    ingest_mode: "none",
+    auto_ingest: false,
+  });
+});
+
+it("验证契约：前端严格以清单 modifies_input 布尔值渲染原位徽标，不按文案关键字猜测", async () => {
+  const firstSampleMode = SAMPLE_TOOL.modes[0];
+  if (!firstSampleMode) throw new Error("SAMPLE_TOOL 缺少默认模式");
+  const auditMode = {
+    ...firstSampleMode,
+    id: "audit",
+    label: "原位重写修复体检",
+    description: "只读检查，绝不写入",
+    uses_output_dir: false,
+    requires_input: true,
+    modifies_input: false,
+    default_ingest_mode: "none" as const,
+  };
+  const mutateMode = {
+    ...firstSampleMode,
+    id: "mutate",
+    label: "标准处理模式",
+    description: "无原位字样但显式声明 modifies_input=true",
+    uses_output_dir: false,
+    requires_input: true,
+    modifies_input: true,
+    default_ingest_mode: "none" as const,
+  };
+  // 文案刻意包含「原位 / 重写 / 修复」，但清单显式声明 modifies_input=false：绝不能误标为原位修改。
+  const readonlyNamedTool = {
+    ...SAMPLE_TOOL,
+    tool_id: "readonly_audit_tool",
+    name: "原位修复重写检测器",
+    description: "只读检测数据是否需要原位重写或修复",
+    uses_output_dir: false,
+    requires_input: true,
+    modifies_input: false,
+    default_ingest_mode: "none" as const,
+    modes: [auditMode, mutateMode],
+    params: [],
+  };
+  const pureReadonlyCardTool = {
+    ...readonlyNamedTool,
+    tool_id: "pure_readonly_checker",
+    name: "原位修复只读核验工具",
+    modes: [auditMode],
+  };
+
+  const fetchImpl: FetchImplementation = (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/tools") {
+      return Promise.resolve(
+        Response.json({
+          tools_dir: "/mnt/datasets/工具",
+          items: [pureReadonlyCardTool, readonlyNamedTool],
+        }),
+      );
+    }
+    if (Object.hasOwn(STATIC_JSON_RESPONSES, url.pathname)) {
+      return Promise.resolve(Response.json(STATIC_JSON_RESPONSES[url.pathname]));
+    }
+    return Promise.resolve(Response.json({ detail: "Not Found" }, { status: 404 }));
+  };
+
+  // 1. 卡片页：pure_readonly_checker 虽然名称/描述含「原位修复」，但 modifies_input=false -> 不渲染「原位」徽标。
+  const gridQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const gridRouter = createAppRouter({
+    queryClient: gridQueryClient,
+    fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/tools"] }),
+  });
+  await gridRouter.load();
+  const gridRender = render(
+    <QueryClientProvider client={gridQueryClient}>
+      <RouterProvider router={gridRouter} />
+    </QueryClientProvider>,
+  );
+  const grid = await screen.findByRole("list", { name: "工具清单列表" });
+  const pureCard = await within(grid).findByRole("button", { name: /原位修复只读核验工具/ });
+  // 卡片顶行徽标区不存在独立「原位」Tag。
+  expect(within(pureCard).queryByText("原位")).toBeNull();
+  const mixedCard = within(grid).getByRole("button", { name: /原位修复重写检测器/ });
+  expect(within(mixedCard).getByText("原位")).toBeTruthy();
+  gridRender.unmount();
+
+  // 2. 详情页：modifies_input=false 的「原位重写修复体检」模式显示「无新目录产物」而非警告色「原位修改输入」。
+  const auditQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const auditRouter = createAppRouter({
+    queryClient: auditQueryClient,
+    fetchImpl,
+    history: createMemoryHistory({
+      initialEntries: ["/tools?toolId=readonly_audit_tool&mode=audit"],
+    }),
+  });
+  await auditRouter.load();
+  const auditRender = render(
+    <QueryClientProvider client={auditQueryClient}>
+      <RouterProvider router={auditRouter} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("无新目录产物")).toBeTruthy();
+  expect(screen.queryByText("原位修改输入（无新目录产物）")).toBeNull();
+  auditRender.unmount();
+
+  // 3. 详情页：文案无任何原位字样但 modifies_input=true 的模式必须渲染「原位修改输入（无新目录产物）」。
+  const mutateQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const mutateRouter = createAppRouter({
+    queryClient: mutateQueryClient,
+    fetchImpl,
+    history: createMemoryHistory({
+      initialEntries: ["/tools?toolId=readonly_audit_tool&mode=mutate"],
+    }),
+  });
+  await mutateRouter.load();
+  render(
+    <QueryClientProvider client={mutateQueryClient}>
+      <RouterProvider router={mutateRouter} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("原位修改输入（无新目录产物）")).toBeTruthy();
 });

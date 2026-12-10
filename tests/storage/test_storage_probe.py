@@ -368,3 +368,58 @@ def test_probe_storage_path_timeout_protection(tmp_path: Path) -> None:
         for thread in threads:
             thread.join(1.0)
             assert not thread.is_alive()
+
+
+def test_probe_storage_path_timeout_caps_in_flight_thread_and_recovers(tmp_path: Path) -> None:
+    """回归契约：挂载探测路径阻塞超时时重复调用不累积在途线程，原线程释放后恢复探测。"""
+    target = tmp_path / "hung_nfs_dedup"
+    entered = Event()
+    release = Event()
+    threads: list[Thread] = []
+    calls = 0
+
+    def flaky_stat(_path: Path) -> os.stat_result:
+        nonlocal calls
+        calls += 1
+        threads.append(current_thread())
+        if not release.is_set():
+            entered.set()
+            assert release.wait(3.0)
+        return cast(os.stat_result, Mock(st_mode=stat.S_IFDIR))
+
+    adapter = ProbeSystemAdapter(
+        read_mountinfo=lambda: _mount_line(
+            target, device="0:60", filesystem="nfs4", source="10.0.0.9:/hung"
+        ),
+        device_uuid_map=lambda: {},
+        stat_path=flaky_stat,
+        access_writable=lambda _p: True,
+    )
+    try:
+        first = probe_storage_path(
+            target, writable=False, existing_roots=(), adapter=adapter, timeout_s=0.05
+        )
+        assert entered.wait(1.0)
+        assert first.overall_status == "fail"
+
+        second = probe_storage_path(
+            target, writable=False, existing_roots=(), adapter=adapter, timeout_s=0.05
+        )
+        assert second.overall_status == "fail"
+        assert calls == 1
+        assert len(threads) == 1 and threads[0].is_alive()
+
+        release.set()
+        threads[0].join(1.0)
+        assert not threads[0].is_alive()
+
+        recovered = probe_storage_path(
+            target, writable=False, existing_roots=(), adapter=adapter, timeout_s=0.5
+        )
+        assert recovered.overall_status == "pass"
+        assert calls == 2
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(1.0)
+            assert not thread.is_alive()

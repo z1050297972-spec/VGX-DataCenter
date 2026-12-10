@@ -1,5 +1,7 @@
 """作业 HTTP 字段（08）；复用领域状态/进度，编号用十进制文本，不泄漏 ORM 或秘密。"""
 
+from typing import Annotated
+
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue
 
 from rdp.api.account_schemas import AccountId
@@ -68,7 +70,8 @@ class JobResponse(JobPayload):
         diagnostics: 有界诊断组，真实总数与前 N 样例分别展示。
         recovery_mode: 提交时恢复方式快照，只作记录及interrupt保护。
         recovery_count: 自动恢复资格累计次数，0至JOB_RECOVERY_LIMIT；不随重跑清零。
-        gpu_index: 物理卡号，未领过 None，终态保留历史。
+        gpu_index: 主物理卡号，未领过 None，终态保留历史。
+        gpu_indices: 作业实际分配的全部物理卡号列表，空列表表示未分配；旧记录平滑回退为 [gpu_index]。
         wait_reason: gpu/navigation_lock/None，不新增 state；终态及恢复清空。
         holds_navigation_lock: worker 保存的持锁展示副本，终态 False。
         platform_version: 最近实际领取的平台版本文字，1-128 个码点；历史未知或尚未领取为 None。
@@ -94,6 +97,7 @@ class JobResponse(JobPayload):
     recovery_mode: RecoveryMode
     recovery_count: int = Field(strict=True, ge=0, le=JOB_RECOVERY_LIMIT)
     gpu_index: int | None = Field(default=None, strict=True, ge=0)
+    gpu_indices: tuple[Annotated[int, Field(strict=True, ge=0)], ...] = ()
     wait_reason: WaitReason | None = None
     holds_navigation_lock: bool = False
     platform_version: str | None = Field(default=None, min_length=1, max_length=128)

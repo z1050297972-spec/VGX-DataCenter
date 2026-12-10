@@ -1008,3 +1008,93 @@ def test_scanner_ignores_hidden_staging_dirs_until_atomic_rename(tmp_path: Path)
         )
         rel_after = {item.rel_path for item in report_after.new_datasets}
         assert rel_after == {"formal_top", "promoted_wave2", "suite_box/formal_task_a"}
+
+
+def test_scanner_discovers_all_224_subsets_without_200_cap_truncation(tmp_path: Path) -> None:
+    """回归契约：含 224 个子集的顶层目录在部分已入库、既有容器增量及多分组拆分同步场景下全部发现且无 200 截断。"""
+    with scan_env(tmp_path) as env:
+        root = env.make_root("nas_galaxea_224")
+
+        # 场景 1：顶层目录含 224 个直接子集，其中前 10 个已分别入库（top_has_covered=True），其余 214 个应全部发现。
+        partial_top = root / "galaxea_partial"
+        for idx in range(224):
+            sub_dir = make_lerobot_dir(partial_top / f"task_{idx:03d}", codebase_version="v3.0")
+            if idx < 10:
+                create_nav_dataset(
+                    env.nav_root,
+                    dataset_id=f"dataset-{idx + 1:02d}",
+                    name=f"galaxea_task_{idx:03d}",
+                    links={"原始数据": sub_dir},
+                    format_entry_rel=f"按格式/lerobot/3.0/galaxea_task_{idx:03d}",
+                )
+
+        # 场景 2：既有容器数据集指向含 224 个子集的目录，其中 10 个已在 sources[]，其余 214 个应全部进入 added_subsets。
+        container_top = root / "galaxea_container_existing"
+        existing_sources: list[JsonValue] = []
+        for idx in range(224):
+            sub_dir = make_lerobot_dir(container_top / f"sub_{idx:03d}", codebase_version="v3.0")
+            if idx < 10:
+                existing_sources.append(
+                    {
+                        "source_id": f"src_{idx:012d}",
+                        "original_path": str(sub_dir),
+                        "direct_path": str(sub_dir),
+                        "format": "lerobot",
+                        "version": "3.0",
+                        "validation_status": "path_exists_only",
+                        "source_role": "data",
+                    }
+                )
+        create_nav_dataset(
+            env.nav_root,
+            dataset_id="dataset-99",
+            name="galaxea_container_existing",
+            links={"原始数据": container_top},
+            sources=existing_sources,
+            format_entry_rel="按格式/lerobot/3.0/galaxea_container_existing",
+        )
+
+        # 场景 3：未覆盖的多分组 224 子集目录（8 组 * 28 子集），用于拆分同步时保留完整 224 项 sub_entries。
+        split_top = root / "galaxea_split_224"
+        for group_idx in range(8):
+            for leaf_idx in range(28):
+                make_lerobot_dir(
+                    split_top / f"group_{group_idx:02d}" / f"item_{leaf_idx:02d}",
+                    codebase_version="v3.0",
+                )
+
+        report = scan_storage_roots(
+            env.dependencies(),
+            StorageSyncScanParams(),
+            scan_job_id=111,
+            now=NOW,
+            checkpoint=_noop,
+            retry_delays=(),
+        )
+
+        # 1. 部分已覆盖顶层目录：未入库的 214 个子集全部独立发现（10 已覆盖 + 214 新发现 = 224）。
+        partial_new = [
+            item for item in report.new_datasets if item.rel_path.startswith("galaxea_partial/")
+        ]
+        assert len(partial_new) == 214
+        assert {item.rel_path for item in partial_new} == {
+            f"galaxea_partial/task_{idx:03d}" for idx in range(10, 224)
+        }
+
+        # 2. 既有容器增量扫描：214 个新增子集全部进入 added_subsets，无 200 截断。
+        updates_by_id = {item.dataset_id: item for item in report.existing_updates}
+        assert "dataset-99" in updates_by_id
+        added_rels = {sub.rel_path for sub in updates_by_id["dataset-99"].added_subsets}
+        assert len(added_rels) == 214
+        assert added_rels == {f"galaxea_container_existing/sub_{idx:03d}" for idx in range(10, 224)}
+
+        # 3. 多分组 224 子集拆分同步：不因 200 预算触发整库折叠，8 组全部产出可拆分容器且总子集数恰好 224。
+        split_groups = [
+            item for item in report.new_datasets if item.rel_path.startswith("galaxea_split_224/")
+        ]
+        assert len(split_groups) == 8
+        assert all(group.is_container is True for group in split_groups)
+        assert sum(len(group.sub_entries) for group in split_groups) == 224
+
+        # 全程无单顶层目录预算截断诊断。
+        assert not any("预算上限" in diag.reason for diag in report.diagnostics)

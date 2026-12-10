@@ -154,17 +154,10 @@ export function matchesToolSearch(tool: ToolSummary, rawKeyword: string): boolea
 }
 
 /**
- * 判断工具是否包含原位修改输入模式（用于卡片轻量「原位」徽标展示）。
+ * 判断工具是否包含原位修改输入模式（严格以清单布尔值 modifies_input 为准，不做文案猜测）。
  */
 export function isToolInPlace(tool: ToolSummary): boolean {
-  if (tool.modifies_input) return true;
-  if (tool.modes.some((mode) => mode.modifies_input)) return true;
-  const text = `${tool.name} ${tool.description}`.toLowerCase();
-  return (
-    !tool.uses_output_dir &&
-    tool.requires_input &&
-    (text.includes("原位") || text.includes("in-place"))
-  );
+  return tool.modifies_input || tool.modes.some((mode) => mode.modifies_input);
 }
 
 /**

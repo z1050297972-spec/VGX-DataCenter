@@ -36,6 +36,7 @@ import { toFailureView } from "../api/problems";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { InlineJobProgressBanner } from "../jobs/InlineJobProgressBanner";
 import { formatDateTime } from "../time";
+import type { ToolsSearch } from "../tools/search";
 import {
   parseAutoReport,
   parseManualChecklist,
@@ -315,6 +316,8 @@ function ReviewDrawerContent({
         <div className="models-review-column">
           <Card size="small" title="逐子集自动检测明细（L1 硬门槛 / L2 软探测）">
             <SubsetDiagnosticsPanel
+              datasetId={check.dataset_id}
+              datasetLinks={check.dataset_links}
               subsets={report?.subsets ?? []}
               reportError={report?.error ?? null}
               onClose={onClose}
@@ -596,10 +599,14 @@ function ManualChecklistCard({
 }
 
 function SubsetDiagnosticsPanel({
+  datasetId,
+  datasetLinks,
   subsets,
   reportError,
   onClose,
 }: {
+  readonly datasetId: string;
+  readonly datasetLinks: DatasetArchCheck["dataset_links"];
   readonly subsets: readonly ParsedSubsetReport[];
   readonly reportError: string | null;
   readonly onClose: () => void;
@@ -631,7 +638,14 @@ function SubsetDiagnosticsPanel({
           </Space>
         </Flex>
       ),
-      children: <SubsetDetailBody subset={subset} onClose={onClose} />,
+      children: (
+        <SubsetDetailBody
+          datasetId={datasetId}
+          datasetLinks={datasetLinks}
+          subset={subset}
+          onClose={onClose}
+        />
+      ),
     };
   });
   return (
@@ -669,9 +683,13 @@ function SubsetVerdictBadge({
 }
 
 function SubsetDetailBody({
+  datasetId,
+  datasetLinks,
   subset,
   onClose,
 }: {
+  readonly datasetId: string;
+  readonly datasetLinks: DatasetArchCheck["dataset_links"];
   readonly subset: ParsedSubsetReport;
   readonly onClose: () => void;
 }): ReactElement {
@@ -708,12 +726,16 @@ function SubsetDetailBody({
       <CheckListBlock
         title="L1 硬门槛明细"
         items={subset.l1Checks}
+        datasetId={datasetId}
+        datasetLinks={datasetLinks}
         subsetPath={subset.subsetPath}
         onClose={onClose}
       />
       <CheckListBlock
         title="L2 软探测明细"
         items={subset.l2Checks}
+        datasetId={datasetId}
+        datasetLinks={datasetLinks}
         subsetPath={subset.subsetPath}
         onClose={onClose}
       />
@@ -739,14 +761,55 @@ function checkRowClassName(status: ParsedCheckItem["status"]): string {
   return "models-check-row";
 }
 
+function normalizePosixPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const stripped = trimmed.replace(/\/+$/u, "");
+  return stripped || "/";
+}
+
+function buildRepairToolsSearch(params: {
+  readonly toolId: string;
+  readonly mode: string;
+  readonly datasetId: string;
+  readonly datasetLinks: DatasetArchCheck["dataset_links"];
+  readonly subsetPath: string;
+}): ToolsSearch {
+  const normalizedSubset = normalizePosixPath(params.subsetPath);
+  if (normalizedSubset) {
+    // 子集路径精确匹配数据集的唯一导航链接时，使用 datasetId + linkName 精准定位并直接关联刷新签名；
+    // 子集位于容器链接内部子路径（或未唯一匹配）时，保留精确 inputPath，绝不误修同容器其他子集。
+    const exactMatches = params.datasetLinks.filter(
+      (link) => normalizePosixPath(link.source_path) === normalizedSubset,
+    );
+    if (exactMatches.length === 1 && exactMatches[0]?.name) {
+      return {
+        toolId: params.toolId,
+        mode: params.mode,
+        datasetId: params.datasetId,
+        linkName: exactMatches[0].name,
+      };
+    }
+  }
+  return {
+    toolId: params.toolId,
+    mode: params.mode,
+    inputPath: params.subsetPath || undefined,
+  };
+}
+
 function CheckListBlock({
   title,
   items,
+  datasetId,
+  datasetLinks,
   subsetPath,
   onClose,
 }: {
   readonly title: string;
   readonly items: readonly ParsedCheckItem[];
+  readonly datasetId: string;
+  readonly datasetLinks: DatasetArchCheck["dataset_links"];
   readonly subsetPath: string;
   readonly onClose: () => void;
 }): ReactElement {
@@ -756,6 +819,15 @@ function CheckListBlock({
       <Typography.Text strong>{title}</Typography.Text>
       {items.map((item, idx) => {
         const repairTarget = resolveCheckRepairTarget(item);
+        const repairSearch = repairTarget
+          ? buildRepairToolsSearch({
+              toolId: repairTarget.toolId,
+              mode: repairTarget.mode,
+              datasetId,
+              datasetLinks,
+              subsetPath,
+            })
+          : null;
         return (
           <div key={`${item.code}-${String(idx)}`} className={checkRowClassName(item.status)}>
             <Flex justify="space-between" align="center" gap="small" wrap>
@@ -763,17 +835,9 @@ function CheckListBlock({
               <Space size="small" wrap>
                 {item.code && <span className="models-mono">{item.code}</span>}
                 <CheckItemStatusTag status={item.status} />
-                {/* L1 失败项命中已知修复映射时直跳 /tools，自动带入修复工具、模式与当前子集路径。 */}
-                {repairTarget && (
-                  <Link
-                    to="/tools"
-                    search={{
-                      toolId: repairTarget.toolId,
-                      mode: repairTarget.mode,
-                      inputPath: subsetPath || undefined,
-                    }}
-                    onClick={onClose}
-                  >
+                {/* L1 失败项命中已知修复映射时直跳 /tools：直连子集传 datasetId+linkName，容器子路径保留精确 inputPath。 */}
+                {repairTarget && repairSearch && (
+                  <Link to="/tools" search={repairSearch} onClick={onClose}>
                     {`前往工具库修复（${repairTarget.mode}）`}
                   </Link>
                 )}

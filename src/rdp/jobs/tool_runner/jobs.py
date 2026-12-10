@@ -804,18 +804,27 @@ def _finalize_run_output(
             )
     elif state.ingest_mode == "new_dataset":
         _submit_auto_ingest_jobs(nav_write, context, state, pending)
-    if modifies_input and state.ingest_mode == "none" and state.input_dataset_id is not None:
+    if (
+        modifies_input
+        and state.ingest_mode == "none"
+        and (state.input_dataset_id is not None or state.input_path is not None)
+    ):
         try:
             refresh_in_place_dataset_signature(context, nav_write, state)
         except (ConflictError, ExternalError) as refresh_error:
             warning_count += 1
+            refresh_object = (
+                DiagnosticObject(key="dataset_id", value=state.input_dataset_id)
+                if state.input_dataset_id is not None
+                else DiagnosticObject(key="input_path", value=state.input_path or "")
+            )
             context.reporter.diagnostic(
                 Diagnostic(
                     level=DiagnosticLevel.WARNING,
                     category=DiagnosticCategory.EXTERNAL,
                     stage="原位刷新签名",
                     source=state.tool.tool_id,
-                    objects=(DiagnosticObject(key="dataset_id", value=state.input_dataset_id),),
+                    objects=(refresh_object,),
                     rule="TOOL_IN_PLACE_REFRESH_FAILED",
                     actual=f"原位工具已成功，但自动刷新数据集信息版本/签名失败：{refresh_error}",
                     expected="成功更新数据集信息.json 版本并刷新单数据集索引签名",

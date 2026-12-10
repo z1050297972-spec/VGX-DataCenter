@@ -558,3 +558,66 @@ def test_subdirectory_bind_is_source_mismatch(tmp_path: Path, filesystem: str) -
         assert result.online and result.reason is None
     read.return_value = _line(root.path, filesystem=filesystem, source=source)
     assert inspector.inspect()[0].online
+
+
+def test_timeout_reuses_single_in_flight_probe_and_recovers(tmp_path: Path) -> None:
+    """回归契约：NFS/存储根阻塞导致短超时重复或并发探测时，同路径最多保留 1 个在途线程；释放后恢复正常探测。"""
+    inspector, _, _ = _setup(tmp_path)
+    entered = Event()
+    release = Event()
+    threads: list[Thread] = []
+    call_count = 0
+
+    def flaky_access(path: Path) -> None:
+        nonlocal call_count
+        assert path == tmp_path / "disk"
+        call_count += 1
+        threads.append(current_thread())
+        if not release.is_set():
+            entered.set()
+            assert release.wait(3.0)
+
+    checker = StorageAccessChecker(inspector, StorageConfig(access_timeout_s=0.1), flaky_access)
+    second_checker = StorageAccessChecker(
+        inspector, StorageConfig(access_timeout_s=0.1), flaky_access
+    )
+    concurrent_results: list[OfflineReason | None] = []
+
+    def concurrent_call() -> None:
+        status = checker.check("disk", checkpoint=lambda: None)
+        concurrent_results.append(status.reason)
+
+    try:
+        # 1. 首次调用触发阻塞并超时；确保探针已进入阻塞回调。
+        first = checker.check("disk", checkpoint=lambda: None)
+        assert entered.wait(1.0)
+        assert not first.online and first.reason is OfflineReason.TIMEOUT
+
+        # 2. 原线程仍在阻塞期间，并发 + 连续（含新建 checker 实例）调用均应按超时返回且不派生新线程。
+        workers = [Thread(target=concurrent_call) for _ in range(3)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(2.0)
+            assert not worker.is_alive()
+        sequential = second_checker.check("disk", checkpoint=lambda: None)
+
+        assert concurrent_results == [OfflineReason.TIMEOUT] * 3
+        assert not sequential.online and sequential.reason is OfflineReason.TIMEOUT
+        assert call_count == 1
+        assert len({thread.ident for thread in threads}) == 1
+        assert threads[0].is_alive()
+
+        # 3. 释放原阻塞线程后，后续探测正常发起并恢复在线。
+        release.set()
+        threads[0].join(1.0)
+        assert not threads[0].is_alive()
+
+        recovered = checker.check("disk", checkpoint=lambda: None)
+        assert recovered.online and recovered.reason is None
+        assert call_count == 2
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(1.0)
+            assert not thread.is_alive()

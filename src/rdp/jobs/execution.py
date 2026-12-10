@@ -440,7 +440,11 @@ class _ExecutionRun:
         claim_gpus = (
             self.work.claim.allocated_gpus
             if self.work.claim is not None
-            else (() if record.gpu_index is None else (record.gpu_index,))
+            else (
+                record.gpu_indices
+                if record.gpu_indices
+                else (() if record.gpu_index is None else (record.gpu_index,))
+            )
         )
         if definition.requires_gpu:
             if not claim_gpus:

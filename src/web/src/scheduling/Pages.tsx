@@ -169,7 +169,7 @@ export function SchedulingPage(): ReactElement {
                     key: "schedule",
                     label: "定时作业",
                     children:
-                      'worker 每天自动提交的作业，提交人显示为"系统"；错过时刻会在下次启动时补跑一次。每 10 分钟的导航层自动扫描出现在作业列表，不列在此处。',
+                      'worker 每天自动提交的作业，提交人显示为"系统"；错过时刻会在下次启动时补跑一次。',
                   },
                 ]}
               />

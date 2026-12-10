@@ -82,6 +82,7 @@ def record(row: JobRow) -> JobRecord:
         recovery_mode=mode,
         recovery_count=row.recovery_count,
         gpu_index=row.gpu_index,
+        gpu_indices=_storage.resolve_gpu_indices(row.gpu_index, row.gpu_indices_json),
         wait_reason=waiting,
         holds_navigation_lock=row.holds_navigation_lock,
         platform_version=row.platform_version,

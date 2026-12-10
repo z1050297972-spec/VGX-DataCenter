@@ -52,7 +52,8 @@ it("调度页默认折叠长说明，展开后可查看完整说明，定时作�
     fireEvent.click(screen.getByText("查看调度与资源说明"));
     expect(await screen.findByText(/导航层同一时间只允许一个作业修改/)).toBeTruthy();
     expect(screen.getByText(/核对不过的卡显示"已移出名额池"/)).toBeTruthy();
-    expect(screen.getByText(/每 10 分钟的导航层自动扫描出现在作业列表/)).toBeTruthy();
+    expect(screen.getByText(/worker 每天自动提交的作业/)).toBeTruthy();
+    expect(screen.queryByText(/每 10 分钟/)).toBeNull();
   } finally {
     view.close();
   }
@@ -437,6 +438,25 @@ it("调度页存在活跃占用时按 2.5s 轮询，全部空闲后退避至 10s
     await waitFor(() => {
       expect(calls).toBe(3);
     });
+  } finally {
+    view.close();
+  }
+});
+
+it("双卡作业同时占用 GPU 0 与 GPU 1 时，两张卡均展示该作业链接且不显示空闲", async () => {
+  const dualGpuScheduling: Scheduling = {
+    ...scheduling,
+    gpus: scheduling.gpus.map((card) => ({ ...card, job_id: "71", availability: "available" })),
+  };
+  const view = mountPage(
+    "/scheduling",
+    pageFetch(() => dualGpuScheduling),
+  );
+  try {
+    const gpuSection = await screen.findByRole("region", { name: "GPU 名额" });
+    const links = within(gpuSection).getAllByRole("link", { name: "#71" });
+    expect(links).toHaveLength(2);
+    expect(within(gpuSection).queryByText("空闲")).toBeNull();
   } finally {
     view.close();
   }

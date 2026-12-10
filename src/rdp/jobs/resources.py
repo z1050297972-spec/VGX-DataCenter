@@ -276,6 +276,9 @@ def reset_resources_on_startup(session: Session) -> int:
                 wait_reason=None,
                 holds_navigation_lock=False,
                 gpu_index=case((JobRow.state.in_(running), None), else_=JobRow.gpu_index),
+                gpu_indices_json=case(
+                    (JobRow.state.in_(running), None), else_=JobRow.gpu_indices_json
+                ),
             )
             .execution_options(synchronize_session=False)
         )

@@ -63,9 +63,14 @@ def test_upgrade_preserves(tmp_path: Path) -> None:
             after = connection.execute(text("SELECT * FROM jobs")).mappings().all()
             assert [{key: row[key] for key in jobs_before[0]} for row in after] == jobs_before
             assert [
-                (row["gpu_index"], row["wait_reason"], row["holds_navigation_lock"])
+                (
+                    row["gpu_index"],
+                    row["gpu_indices_json"],
+                    row["wait_reason"],
+                    row["holds_navigation_lock"],
+                )
                 for row in after
-            ] == [(None, None, 0)]
+            ] == [(None, None, None, 0)]
             assert (
                 connection.execute(text("SELECT * FROM operation_logs")).mappings().all()
                 == audit_before

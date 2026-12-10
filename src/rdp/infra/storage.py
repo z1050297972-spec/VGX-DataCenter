@@ -4,7 +4,7 @@ Linux系统读取、mountinfo纯解析、挂载身份比较与访问预算分开
 MountInspector。M1.5-01的独立原文件查看器可复用访问预算，只读已登记链接目标。pathlib/stat/os 提供文件和设备号能力，
 标准库及已批准依赖没有 mountinfo 解析器，只实现内核字段和四种转义的有限解析。
 线程使用标准库 threading，设为 daemon；超时不无限 join，也无法强行结束卡死的 NFS 读取。
-反复超时可能累积存活线程，待 NAS 挂载事实明确后另定进程隔离或挂载策略。
+按存储根路径维护最多 1 个在途探针，避免反复超时累积阻塞线程，待原线程真正退出后才允许发起下一次探测。
 检查只反映当时状态，不能保证随后实际 I/O 仍在线，更不授予任何目录写权限。
 """
 
@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from typing import Literal
 from uuid import UUID
 
@@ -509,6 +509,18 @@ def _default_access_writable(candidate: Path) -> bool:
     return os.access(candidate, os.W_OK)
 
 
+@dataclass
+class _InFlightFsProbe:
+    """单个挂载探测路径的在途探针状态，确保同一路径阻塞期间不重复派生线程。"""
+
+    completed: Event
+
+
+# 按目标路径去重挂载探针线程，防止 NFS 挂死时重复点击探测累积阻塞线程。
+_IN_FLIGHT_FS_PROBES_LOCK = Lock()
+_IN_FLIGHT_FS_PROBES: dict[str, _InFlightFsProbe] = {}
+
+
 def _run_bounded_fs_probe(
     target: Path,
     *,
@@ -516,38 +528,73 @@ def _run_bounded_fs_probe(
     adapter: ProbeSystemAdapter,
     timeout_s: float,
 ) -> _FsProbeOutcome:
-    """在 daemon 线程中按单调超时执行只读 stat 与 os.access(W_OK)，绝不写入文件。"""
-    completed = Event()
-    result_slot: list[_FsProbeOutcome] = []
+    """在 daemon 线程中按单调超时执行只读 stat 与 os.access(W_OK)，绝不写入文件；同路径最多 1 个在途探针。"""
     stat_fn: Callable[[Path], os.stat_result] = adapter.stat_path or Path.stat
     access_fn: Callable[[Path], bool] = adapter.access_writable or _default_access_writable
+    deadline = time.monotonic() + max(0.01, timeout_s)
+    probe_key = os.fspath(target)
 
-    def worker() -> None:
-        try:
-            info = stat_fn(target)
-        except FileNotFoundError:
-            result_slot.append(_FsProbeOutcome(False, False, False, None, None))
-            completed.set()
-            return
-        except OSError as error:
-            detail = f"{type(error).__name__} errno={error.errno}"
-            result_slot.append(_FsProbeOutcome(False, False, False, detail, None))
-            completed.set()
-            return
-        is_dir = stat.S_ISDIR(info.st_mode)
-        can_write: bool | None = None
-        if is_dir and check_writable:
+    while True:
+        with _IN_FLIGHT_FS_PROBES_LOCK:
+            existing = _IN_FLIGHT_FS_PROBES.get(probe_key)
+            if existing is None:
+                probe = _InFlightFsProbe(completed=Event())
+                _IN_FLIGHT_FS_PROBES[probe_key] = probe
+                is_owner = True
+            else:
+                probe = existing
+                is_owner = False
+
+        if not is_owner:
+            # 同一路径已有未结束的探针线程时直接复用等待，直到原线程退出才允许发起下一次探测。
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not probe.completed.wait(remaining):
+                return _FsProbeOutcome(True, False, False, None, None)
+            continue
+
+        result_slot: list[_FsProbeOutcome] = []
+
+        def worker(
+            _probe: _InFlightFsProbe = probe,
+            _result_slot: list[_FsProbeOutcome] = result_slot,
+        ) -> None:
             try:
-                can_write = bool(access_fn(target))
-            except OSError:
-                can_write = False
-        result_slot.append(_FsProbeOutcome(False, True, is_dir, None, can_write))
-        completed.set()
+                try:
+                    info = stat_fn(target)
+                except FileNotFoundError:
+                    _result_slot.append(_FsProbeOutcome(False, False, False, None, None))
+                    return
+                except OSError as error:
+                    detail = f"{type(error).__name__} errno={error.errno}"
+                    _result_slot.append(_FsProbeOutcome(False, False, False, detail, None))
+                    return
+                is_dir = stat.S_ISDIR(info.st_mode)
+                can_write: bool | None = None
+                if is_dir and check_writable:
+                    try:
+                        can_write = bool(access_fn(target))
+                    except OSError:
+                        can_write = False
+                _result_slot.append(_FsProbeOutcome(False, True, is_dir, None, can_write))
+            finally:
+                # 先释放路径槽位再唤醒等待方，保证后续探测能立即观察到槽位已清空。
+                with _IN_FLIGHT_FS_PROBES_LOCK:
+                    if _IN_FLIGHT_FS_PROBES.get(probe_key) is _probe:
+                        del _IN_FLIGHT_FS_PROBES[probe_key]
+                _probe.completed.set()
 
-    Thread(target=worker, daemon=True, name="storage-probe").start()
-    if not completed.wait(max(0.01, timeout_s)) or not result_slot:
-        return _FsProbeOutcome(True, False, False, None, None)
-    return result_slot[0]
+        try:
+            Thread(target=worker, daemon=True, name="storage-probe").start()
+        except BaseException:
+            with _IN_FLIGHT_FS_PROBES_LOCK:
+                if _IN_FLIGHT_FS_PROBES.get(probe_key) is probe:
+                    del _IN_FLIGHT_FS_PROBES[probe_key]
+            probe.completed.set()
+            raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not probe.completed.wait(remaining) or not result_slot:
+            return _FsProbeOutcome(True, False, False, None, None)
+        return result_slot[0]
 
 
 def _build_exists_check(fs_probe: _FsProbeOutcome, timeout_s: float) -> ProbeCheckItem:
@@ -1160,6 +1207,21 @@ def read_storage_root(path: Path) -> None:
         raise NotADirectoryError(str(path))
 
 
+@dataclass
+class _InFlightRootProbe:
+    """单个存储根路径当前在途的只读探针状态，确保同一路径同时最多 1 个后台探针线程。"""
+
+    owner: object
+    completed: Event
+    expired: Event
+    outcome: list[StorageRootStatus | Exception]
+
+
+# 按存储根路径键维护在途探针；即便是不同调用方新建的 StorageAccessChecker 实例，也不会对同一挂死 NFS 根累积线程。
+_IN_FLIGHT_ROOT_PROBES_LOCK = Lock()
+_IN_FLIGHT_ROOT_PROBES: dict[str, _InFlightRootProbe] = {}
+
+
 @dataclass(frozen=True)
 class StorageAccessChecker:
     """worker与原文件查看器的有界访问依赖，与普通Web挂载表查询隔开。
@@ -1198,50 +1260,88 @@ class StorageAccessChecker:
         return result
 
     def check(self, name: str, *, checkpoint: Callable[[], None]) -> StorageRootStatus:
-        """在一个总预算内核对指定根的挂载身份并尝试只读访问。"""
+        """在一个总预算内核对指定根的挂载身份并尝试只读访问；同路径最多 1 个在途探针线程。"""
         validate_mount_inspector(self.mounts)
         root = next((item for item in self.resolved_roots() if item.name == name), None)
         if root is None:
             raise DefectError()
         checkpoint()
-        completed = Event()
-        expired = Event()
-        outcome: list[StorageRootStatus | Exception] = []
         deadline = time.monotonic() + self.options.access_timeout_s
+        probe_key = os.fspath(root.path)
 
-        def run() -> None:
-            try:
-                result = _probe_storage(self, root, deadline, expired)
-                if result is not None:
-                    outcome.append(result)
-            except Exception as error:
-                outcome.append(error)
-            finally:
-                completed.set()
+        while True:
+            with _IN_FLIGHT_ROOT_PROBES_LOCK:
+                existing = _IN_FLIGHT_ROOT_PROBES.get(probe_key)
+                if existing is None:
+                    probe = _InFlightRootProbe(
+                        owner=self,
+                        completed=Event(),
+                        expired=Event(),
+                        outcome=[],
+                    )
+                    _IN_FLIGHT_ROOT_PROBES[probe_key] = probe
+                    is_owner = True
+                else:
+                    probe = existing
+                    is_owner = False
 
-        Thread(target=run, daemon=True, name=f"storage-{name}").start()
-        try:
-            finished = _wait_for_probe(completed, deadline, checkpoint)
-        finally:
-            # 成功、超时、控制异常都关闭后续步骤，迟到结果只留在线程私有结果槽。
-            expired.set()
-        if not finished:
-            logger.warning(
-                "存储访问超时，按离线处理 storage_root=%s timeout_s=%s",
-                name,
-                self.options.access_timeout_s,
-            )
+            if is_owner:
+
+                def run(
+                    _probe: _InFlightRootProbe = probe,
+                    _deadline: float = deadline,
+                ) -> None:
+                    try:
+                        result = _probe_storage(self, root, _deadline, _probe.expired)
+                        if result is not None and not _probe.expired.is_set():
+                            _probe.outcome.append(result)
+                    except Exception as error:
+                        if not _probe.expired.is_set():
+                            _probe.outcome.append(error)
+                    finally:
+                        # 先清空在途槽位再触发 completed，保证被唤醒的后续调用可直接发起新一轮探测。
+                        with _IN_FLIGHT_ROOT_PROBES_LOCK:
+                            if _IN_FLIGHT_ROOT_PROBES.get(probe_key) is _probe:
+                                del _IN_FLIGHT_ROOT_PROBES[probe_key]
+                        _probe.completed.set()
+
+                try:
+                    Thread(target=run, daemon=True, name=f"storage-{name}").start()
+                except BaseException:
+                    with _IN_FLIGHT_ROOT_PROBES_LOCK:
+                        if _IN_FLIGHT_ROOT_PROBES.get(probe_key) is probe:
+                            del _IN_FLIGHT_ROOT_PROBES[probe_key]
+                    probe.completed.set()
+                    raise
+                try:
+                    finished = _wait_for_probe(probe.completed, deadline, checkpoint)
+                finally:
+                    # 成功、超时、控制异常都关闭后续步骤，迟到结果只留在线程私有结果槽。
+                    probe.expired.set()
+            else:
+                # 复用在途探针的完成事件等待，不重复派生线程；等待方不得替原探针置位 expired。
+                finished = _wait_for_probe(probe.completed, deadline, checkpoint)
+                if finished and (probe.owner is not self or not probe.outcome):
+                    # 原探针已退出但归属其他检查器实例或已被原调用方放弃，在剩余预算内重新尝试本次探测。
+                    continue
+
+            if not finished:
+                logger.warning(
+                    "存储访问超时，按离线处理 storage_root=%s timeout_s=%s",
+                    name,
+                    self.options.access_timeout_s,
+                )
+                return StorageRootStatus(
+                    name, root.path, root.writable, False, OfflineReason.TIMEOUT, _now(self.mounts)
+                )
+            if not probe.outcome:
+                raise DefectError()
+            result = probe.outcome[0]
+            if isinstance(result, Exception):
+                raise result
             return StorageRootStatus(
-                name, root.path, root.writable, False, OfflineReason.TIMEOUT, _now(self.mounts)
+                name, root.path, root.writable, result.online, result.reason, _now(self.mounts)
             )
-        if not outcome:
-            raise DefectError()
-        result = outcome[0]
-        if isinstance(result, Exception):
-            raise result
-        return StorageRootStatus(
-            name, root.path, root.writable, result.online, result.reason, _now(self.mounts)
-        )
 
 
 def _wait_for_probe(completed: Event, deadline: float, checkpoint: Callable[[], None]) -> bool:

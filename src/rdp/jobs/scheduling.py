@@ -293,10 +293,16 @@ class Scheduler:
                             now=self.dependencies.clock.now(),
                             paths=self.dependencies.paths,
                             gpu_index=claim.gpu_index,
+                            gpu_indices=claim.allocated_gpus,
                         )
                         work = ExecutionWork(record, ExecutionMode.FRESH, None, claim=claim)
                     else:
-                        record = assign_recovery_gpu(session, candidate.job_id, claim.gpu_index)
+                        record = assign_recovery_gpu(
+                            session,
+                            candidate.job_id,
+                            claim.gpu_index,
+                            gpu_indices=claim.allocated_gpus,
+                        )
                         work = replace(previous, record=record, claim=claim)
                     if self.dependencies.platform_version is not None:
                         record_execution_version(

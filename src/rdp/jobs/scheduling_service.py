@@ -111,14 +111,16 @@ class SchedulingService:
             if len(holders) > 1:
                 raise DefectError()
             owners: dict[int, int] = {}
-            for index, number, count in session.execute(
-                select(JobRow.gpu_index, func.min(JobRow.job_id), func.count())
-                .where(active, JobRow.gpu_index.is_not(None))
-                .group_by(JobRow.gpu_index)
+            for job_id, primary_gpu, raw_indices in session.execute(
+                select(JobRow.job_id, JobRow.gpu_index, JobRow.gpu_indices_json).where(
+                    active,
+                    (JobRow.gpu_index.is_not(None)) | (JobRow.gpu_indices_json.is_not(None)),
+                )
             ):
-                if count > 1 or index is None:
-                    raise DefectError()
-                owners[index] = number
+                for gpu_idx in _storage.resolve_gpu_indices(primary_gpu, raw_indices):
+                    if gpu_idx in owners:
+                        raise DefectError()
+                    owners[gpu_idx] = job_id
             row = session.get(WorkerHeartbeatRow, 1)
             heartbeat = (
                 None

@@ -235,6 +235,15 @@ class ModelWeightListResult(BaseModel):
     total_size_bytes: int
 
 
+class DatasetArchLinkView(BaseModel):
+    """数据集规范按任务入口下的单条可见导航链接（供审核抽屉区分直连子集与容器内部子路径）。"""
+
+    model_config = _VIEW_MODEL
+
+    name: str
+    source_path: str
+
+
 class DatasetArchCheckView(BaseModel):
     """单个数据集与单个模型架构的完整核验、证据包与人工复核视图。"""
 
@@ -266,6 +275,7 @@ class DatasetArchCheckView(BaseModel):
     reviewed_by_id: int | None
     reviewed_by_name: str | None
     reviewed_at: AwareDatetime | None
+    dataset_links: tuple[DatasetArchLinkView, ...] = ()
 
 
 class AdmissionMatrixItem(BaseModel):

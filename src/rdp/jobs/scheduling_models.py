@@ -26,7 +26,8 @@ class JobSchedulingColumns(Base):
 
     Attributes:
         submitter_id: 账号正编号；为空时 submitter_name 必须为“系统”；有编号同名账号合法，不设账号外键。
-        gpu_index: 非负物理编号，未领卡为 NULL；终态保留历史。
+        gpu_index: 主物理卡号（非负），未领卡为 NULL；终态保留历史，与 gpu_indices_json 首项保持一致。
+        gpu_indices_json: 作业实际分配的全部物理卡号 JSON 数组；旧记录或未领卡为 NULL，读取层回退到 gpu_index。
         wait_reason: NULL/gpu/navigation_lock，独立于 state；终态 NULL。
         holds_navigation_lock: 严格布尔展示副本，默认 False；终态 False。
     """
@@ -67,6 +68,10 @@ class JobSchedulingColumns(Base):
     wait_reason: Mapped[str | None] = mapped_column(String(24), nullable=True)
     holds_navigation_lock: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="0"
+    )
+    # 置于末尾列以与 SQLite 0024 迁移 ALTER TABLE ADD COLUMN 的列序与 DDL 文本完全一致。
+    gpu_indices_json: Mapped[list[int] | None] = mapped_column(
+        JSON(none_as_null=True), nullable=True
     )
 
 

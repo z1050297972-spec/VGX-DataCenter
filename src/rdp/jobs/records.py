@@ -18,7 +18,6 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from rdp.infra.actors import SYSTEM_ACTOR, ActorRef, is_display_name
-from rdp.infra.config import MAX_GPU_INDEX
 from rdp.infra.diagnostics import ConflictError, DefectError, DiagnosticCategory
 from rdp.infra.ids import MAX_SQLITE_INTEGER
 from rdp.infra.state import StatePaths
@@ -318,7 +317,13 @@ def next_queued_job(session: Session) -> JobRecord | None:
 
 
 def claim_job(
-    session: Session, job_id: int, *, now: datetime, paths: StatePaths, gpu_index: int | None
+    session: Session,
+    job_id: int,
+    *,
+    now: datetime,
+    paths: StatePaths,
+    gpu_index: int | None,
+    gpu_indices: tuple[int, ...] = (),
 ) -> JobRecord:
     """通过唯一状态转换领取已选择的排队候选。
 
@@ -351,7 +356,9 @@ def claim_job(
     Time Semantics:
         按类型容量与空闲卡逐条领取；主循环使用短锁事务，入场忙下轮再试，不在事务里休眠。
     """
-    _validate_gpu_index(gpu_index)
+    effective_gpu_index, effective_gpu_indices = _storage.normalize_gpu_allocation(
+        gpu_index, gpu_indices
+    )
     job_id = _storage.identifier(job_id, internal=True)
     now = _storage.moment(now)
     with _storage.operation(session, write=True):
@@ -364,7 +371,8 @@ def claim_job(
         if row is None:
             raise DefectError()
         # 与状态/日志路径同一事务；先同时清等待，避免带卡号时触发等待GPU的组合约束。
-        row.gpu_index = gpu_index
+        row.gpu_index = effective_gpu_index
+        row.gpu_indices_json = list(effective_gpu_indices) if effective_gpu_indices else None
         row.wait_reason = None
         row.holds_navigation_lock = False
         session.flush()
@@ -439,6 +447,7 @@ def return_unstarted_job(
             else:
                 row.state = JobState.QUEUED.value
         row.gpu_index = row.wait_reason = None
+        row.gpu_indices_json = None
         row.holds_navigation_lock = False
         if mode is ExecutionMode.FRESH:
             row.started_at = row.log_path = None
@@ -720,7 +729,13 @@ def _validate_new_job(command: NewJob) -> None:
         raise DefectError() from None
 
 
-def assign_recovery_gpu(session: Session, job_id: int, gpu_index: int | None) -> JobRecord:
+def assign_recovery_gpu(
+    session: Session,
+    job_id: int,
+    gpu_index: int | None,
+    *,
+    gpu_indices: tuple[int, ...] = (),
+) -> JobRecord:
     """为已经取得恢复资格的 running 作业保存本实例重新领到的卡。
 
     Args:
@@ -745,7 +760,9 @@ def assign_recovery_gpu(session: Session, job_id: int, gpu_index: int | None) ->
         取得名额后、启动恢复线程前调用，短锁入场失败留到下轮，不能在事务里等待卡。
     """
     _storage.identifier(job_id, internal=True)
-    _validate_gpu_index(gpu_index)
+    effective_gpu_index, effective_gpu_indices = _storage.normalize_gpu_allocation(
+        gpu_index, gpu_indices
+    )
     with _storage.operation(session, write=True):
         current = find_job(session, job_id)
         if current.state is not JobState.RUNNING:
@@ -754,7 +771,8 @@ def assign_recovery_gpu(session: Session, job_id: int, gpu_index: int | None) ->
         row = session.get(JobRow, job_id)
         if row is None:
             raise DefectError()
-        row.gpu_index = gpu_index
+        row.gpu_index = effective_gpu_index
+        row.gpu_indices_json = list(effective_gpu_indices) if effective_gpu_indices else None
         row.wait_reason = None
         row.holds_navigation_lock = False
         session.flush()
@@ -796,9 +814,3 @@ def queued_type_heads(session: Session) -> tuple[JobRecord, ...]:
             select(JobRow).where(JobRow.job_id.in_(heads)).order_by(JobRow.job_id)
         )
         return tuple(_views.record(row) for row in rows)
-
-
-def _validate_gpu_index(value: int | None) -> None:
-    """卡号来自内存凭据，严格拒绝bool和超出配置编号范围的内部错误。"""
-    if value is not None and (type(value) is not int or not 0 <= value <= MAX_GPU_INDEX):
-        raise DefectError()

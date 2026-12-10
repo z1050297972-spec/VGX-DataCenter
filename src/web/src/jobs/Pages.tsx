@@ -258,7 +258,7 @@ export function JobDetailPage(): ReactElement {
               <div>提交人：{submitterLabel(job)}</div>
             </Col>
             <Col xs={24} sm={8}>
-              <div>GPU：{job.gpu_index ?? "未分配"}</div>
+              <div>GPU：{formatJobGpus(job)}</div>
             </Col>
             {job.progress && (
               <Col xs={24} sm={8}>
@@ -300,6 +300,17 @@ export function JobDetailPage(): ReactElement {
       )}
     </section>
   );
+}
+
+function formatJobGpus(job: Job): string {
+  // 优先展示完整多卡列表，无 gpu_indices 的旧记录回退到主卡号 gpu_index。
+  const indices =
+    job.gpu_indices.length > 0
+      ? job.gpu_indices
+      : job.gpu_index !== null && job.gpu_index !== undefined
+        ? [job.gpu_index]
+        : [];
+  return indices.length > 0 ? indices.join(", ") : "未分配";
 }
 
 function JobDetailHeader({ job }: { job: Job }): ReactElement {

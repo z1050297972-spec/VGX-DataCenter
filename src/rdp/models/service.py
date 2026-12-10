@@ -48,6 +48,7 @@ from rdp.models.schemas import (
     AutoVerdict,
     CheckSpec,
     DatasetArchCheckView,
+    DatasetArchLinkView,
     DatasetModelSummary,
     FreshnessStatus,
     ManifestExportFilters,
@@ -1271,6 +1272,17 @@ def list_checks_for_dataset(
         if access_scope is not None and access_scope.cropped
         else None
     )
+    dataset_links = (
+        _load_dataset_canonical_links(
+            session,
+            ds_meta.dataset_id,
+            access=access_scope,
+            scope=scope,
+            acl_snapshot=acl_snapshot,
+        )
+        if ds_meta is not None
+        else ()
+    )
     return tuple(
         _build_check_view(
             session,
@@ -1280,6 +1292,7 @@ def list_checks_for_dataset(
             access=access_scope,
             scope=scope,
             acl_snapshot=acl_snapshot,
+            dataset_links=dataset_links,
         )
         for arch in arches
     )
@@ -1706,6 +1719,7 @@ def _build_check_view(
     access: DatasetAccessScope | None,
     scope: ActorScope | None,
     acl_snapshot: _SubsetAclSnapshot | None = None,
+    dataset_links: tuple[DatasetArchLinkView, ...] | None = None,
 ) -> DatasetArchCheckView:
     """装配单数据集单架构核验视图，并在跨根裁剪场景下过滤与脱敏禁访根路径。"""
     freshness = compute_freshness(
@@ -1717,6 +1731,21 @@ def _build_check_view(
     raw_report = None if check is None else check.auto_report_json
     safe_report = _sanitize_auto_report(
         session, raw_report, access=access, scope=scope, acl_snapshot=acl_snapshot
+    )
+    resolved_links = (
+        dataset_links
+        if dataset_links is not None
+        else (
+            _load_dataset_canonical_links(
+                session,
+                ds_meta.dataset_id,
+                access=access,
+                scope=scope,
+                acl_snapshot=acl_snapshot,
+            )
+            if ds_meta is not None
+            else ()
+        )
     )
     raw_manual = None if check is None else check.manual_checklist_json
     safe_manual = cast(dict[str, JsonValue] | None, raw_manual)
@@ -1753,7 +1782,57 @@ def _build_check_view(
         reviewed_by_id=None if check is None else check.reviewed_by_id,
         reviewed_by_name=None if check is None else check.reviewed_by_name,
         reviewed_at=None if check is None else check.reviewed_at,
+        dataset_links=resolved_links,
     )
+
+
+def _load_dataset_canonical_links(
+    session: Session,
+    dataset_id: str,
+    *,
+    access: DatasetAccessScope | None,
+    scope: ActorScope | None,
+    acl_snapshot: _SubsetAclSnapshot | None = None,
+) -> tuple[DatasetArchLinkView, ...]:
+    """只读查询数据集规范按任务入口下的可见导航链接（名称与声明路径），跨根裁剪时过滤禁访根链接。"""
+    rows = session.execute(
+        text(
+            "SELECT l.name, l.source_path, l.storage_root_name "
+            "FROM dataset_links l "
+            "JOIN datasets d ON d.canonical_entry_path = l.entry_path "
+            "WHERE d.dataset_id = :dataset_id "
+            "ORDER BY l.ordinal"
+        ),
+        {"dataset_id": dataset_id},
+    ).all()
+    if not rows:
+        return ()
+    snap = (
+        acl_snapshot or _build_subset_acl_snapshot(session, scope=scope)
+        if access is not None and access.cropped and scope is not None
+        else None
+    )
+    visible: list[DatasetArchLinkView] = []
+    for raw_name, raw_source_path, raw_root_name in rows:
+        name = str(raw_name).strip()
+        source_path = str(raw_source_path).strip()
+        if not name or not source_path:
+            continue
+        if snap is not None:
+            if (
+                isinstance(raw_root_name, str)
+                and raw_root_name
+                and raw_root_name not in snap.readable_roots
+            ):
+                continue
+            if not _is_subset_path_readable_in_memory(
+                source_path,
+                all_root_paths_sorted=snap.all_root_paths_sorted,
+                allowed_root_paths=snap.allowed_root_paths,
+            ):
+                continue
+        visible.append(DatasetArchLinkView(name=name, source_path=source_path))
+    return tuple(visible)
 
 
 def _sanitize_auto_report(

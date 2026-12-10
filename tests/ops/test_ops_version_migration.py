@@ -23,7 +23,7 @@ from tests.jobs.scheduling.scheduling_migration_support import JOB_SQL, schema_o
 def test_active_head() -> None:
     """验证0008成为唯一活动head，历史0007仍在图中且所有活动迁移来自versions。"""
     config = migration_config()
-    assert ScriptDirectory.from_config(config).get_current_head() == "0023_platform_v2_foundation"
+    assert ScriptDirectory.from_config(config).get_current_head() == "0024_job_gpu_indices"
     location = config.get_main_option("script_location")
     assert location is not None
     # 后续工单可以声明pending；真正的保护是Alembic只加载versions，不提前激活新revision。
@@ -47,11 +47,13 @@ def test_upgrade_empty_and_history(tmp_path: Path) -> None:
                 before = connection.execute(text("SELECT * FROM jobs")).mappings().all()
             result = migrate(paths, now=NOW)
             assert result.previous_revision == "0005_job_scheduling"
-            assert result.current_revision == "0023_platform_v2_foundation"
+            assert result.current_revision == "0024_job_gpu_indices"
             assert result.backup is not None and result.backup.is_file()
             with engine.connect() as connection:
                 after = connection.execute(text("SELECT * FROM jobs")).mappings().all()
-                assert [dict(row, platform_version=None) for row in before] == after
+                assert [
+                    dict(row, platform_version=None, gpu_indices_json=None) for row in before
+                ] == after
 
 
 def test_fresh_latest(tmp_path: Path) -> None:
@@ -59,7 +61,7 @@ def test_fresh_latest(tmp_path: Path) -> None:
     paths = state_paths(PlatformConfig(state_dir=tmp_path), ())
     initialize_state(paths)
     result = migrate(paths, now=NOW)
-    assert result.current_revision == "0023_platform_v2_foundation"
+    assert result.current_revision == "0024_job_gpu_indices"
     check_database_version(paths.database)
     engine = create_database_engine(paths.database)
     try:

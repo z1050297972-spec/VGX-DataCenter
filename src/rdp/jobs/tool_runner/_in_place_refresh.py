@@ -1,10 +1,12 @@
 """原位工具完工后的单数据集轻量版本与签名刷新（worker 领域层，ADR 0013）。
 
-当工具/模式声明 modifies_input=True、ingest_mode="none"、绑定了 dataset_id 且退出码为 0 时：
-1. 锁外尽最大努力读取输入目录最新的可选 meta/info.json（不阻断非 LeRobot 目录）；
-2. 持导航写锁经 nav-journal 原子推进该数据集 `数据集信息.json` 的客观 `data_revision` 版本号
+当工具/模式声明 modifies_input=True、ingest_mode="none" 且退出码为 0 时：
+1. 若已显式绑定 dataset_id 直接使用；若仅传 input_path（例如容器内精确子集路径），
+   按规范化路径在已覆盖索引中反查唯一归属 dataset_id，无归属或存在多数据集歧义时安全跳过；
+2. 锁外尽最大努力读取输入目录最新的可选 meta/info.json（不阻断非 LeRobot 目录）；
+3. 持导航写锁经 nav-journal 原子推进该数据集 `数据集信息.json` 的客观 `data_revision` 版本号
    与可选格式版本文本，并同步全部按格式入口副本；
-3. 释放写锁后执行单条 dataset_id 的轻量 reindex，刷新 `datasets.data_signature`，
+4. 释放写锁后执行单条 dataset_id 的轻量 reindex，刷新 `datasets.data_signature`，
    使 `/models` 准入矩阵自然联动翻为 `stale_data` 提醒复检。
 """
 
@@ -47,6 +49,7 @@ from rdp.jobs.navwrite.replica import generate_format_entry
 from rdp.jobs.records import find_job
 from rdp.jobs.tool_runner._runtime import utc_iso
 from rdp.jobs.tool_runner.state import ToolRunState
+from rdp.storage_access.covered import CoveredPathIndex, normalize_storage_path
 
 # 读取可选 meta/info.json 的字节上限（4 MiB），失败时静默降级不阻断刷新。
 _MAX_INFO_BYTES = 4 * 1024 * 1024
@@ -63,16 +66,32 @@ def refresh_in_place_dataset_signature(
         成功推进并触发单数据集重扫后的最新 `data_revision` 正整数；若导航层已无该数据集则返回 None。
     """
     dataset_id = state.input_dataset_id
-    if dataset_id is None:
+    if dataset_id is None and state.input_path is None:
         return None
     now = context.clock.now()
     now_iso = utc_iso(now)
     nav_root = nav_write.rescan.nav_root
+    with session_scope(nav_write.rescan.engine, read_only=True) as session:
+        actor = find_job(session, context.job_id).submitted_by
+        if dataset_id is None:
+            resolved_owners = _resolve_input_path_owners(session, state.input_path or "")
+            if not resolved_owners:
+                context.log.write_line(
+                    "原位修改完工：输入路径未归属已登记数据集，跳过数据签名刷新",
+                    now=context.clock.now(),
+                )
+                return None
+            if len(resolved_owners) > 1:
+                owner_list = ", ".join(sorted(resolved_owners))
+                context.log.write_line(
+                    f"原位修改完工：输入路径同时归属多个数据集（{owner_list}），存在歧义，跳过数据签名刷新",
+                    now=context.clock.now(),
+                )
+                return None
+            dataset_id = next(iter(resolved_owners))
     detected_version = _probe_codebase_version(
         Path(state.input_path) if state.input_path is not None else None
     )
-    with session_scope(nav_write.rescan.engine, read_only=True) as session:
-        actor = find_job(session, context.job_id).submitted_by
 
     revision_holder: list[int] = []
     placeholder = _empty_preview(nav_root, context.job_id, now, dataset_id)
@@ -101,6 +120,16 @@ def refresh_in_place_dataset_signature(
         now=context.clock.now(),
     )
     return next_rev
+
+
+def _resolve_input_path_owners(session: object, raw_input_path: str) -> frozenset[str]:
+    """按词法规范化后的输入绝对路径，在当前已覆盖路径索引中反查所有归属 dataset_id。"""
+    from sqlalchemy.orm import Session
+
+    norm_path = normalize_storage_path(raw_input_path)
+    if not norm_path or norm_path == "/":
+        return frozenset()
+    return CoveredPathIndex.from_session(cast(Session, session)).covering_dataset_ids(norm_path)
 
 
 def _probe_codebase_version(input_dir: Path | None) -> str | None:

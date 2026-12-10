@@ -86,9 +86,9 @@ export function ToolsPage(): ReactElement {
   const isDetailView = Boolean(requestedToolId);
 
   const handleOpenTool = (toolId: string): void => {
-    // 保留从数据集页携带的 datasetId，点击任意卡片后进入独立详情/运行视图。
+    // 保留从数据集页携带的 datasetId（及可选 linkName），点击任意卡片后进入独立详情/运行视图。
     const nextSearch: ToolsSearch = search.datasetId
-      ? { toolId, datasetId: search.datasetId }
+      ? { toolId, datasetId: search.datasetId, linkName: search.linkName }
       : { toolId };
     void navigate({ to: "/tools", search: nextSearch });
   };
@@ -179,6 +179,7 @@ function buildLaunchCardKey(toolId: string, search: ToolsSearch): string {
   return JSON.stringify([
     toolId,
     search.datasetId ?? "",
+    search.linkName ?? "",
     search.mode ?? "",
     search.inputPath ?? "",
     search.manifest ?? "",
@@ -441,6 +442,7 @@ interface LaunchFormValues {
   mode?: string;
   inputMode: "dataset" | "path";
   dataset_id?: string;
+  link_name?: string;
   input_path?: string;
   output_root?: string;
   target_dir?: string;
@@ -480,7 +482,7 @@ function resolveActiveMode(tool: ToolSummary, selectedModeId?: string): Effectiv
     defaultIngestMode: tool.default_ingest_mode,
     hasPreflight: tool.has_preflight,
     usesOutputDir: tool.uses_output_dir,
-    modifiesInput: Boolean((tool as Partial<{ modifies_input: boolean }>).modifies_input),
+    modifiesInput: tool.modifies_input,
     runArgs: tool.run_args,
   };
 }
@@ -498,7 +500,7 @@ function fromModeSummary(tool: ToolSummary, mode: ToolMode): EffectiveModeView {
     defaultIngestMode: mode.default_ingest_mode,
     hasPreflight: mode.has_preflight,
     usesOutputDir: mode.uses_output_dir,
-    modifiesInput: Boolean((mode as Partial<{ modifies_input: boolean }>).modifies_input),
+    modifiesInput: mode.modifies_input,
     runArgs: mode.run_args,
   };
 }
@@ -708,6 +710,10 @@ function buildInitialLaunchValues(params: {
     mode: params.activeMode.modeId ?? undefined,
     inputMode: params.initialInputMode,
     dataset_id: params.initialInputMode === "dataset" ? params.prefill.datasetId : undefined,
+    link_name:
+      params.initialInputMode === "dataset" && params.prefill.datasetId
+        ? params.prefill.linkName
+        : undefined,
     input_path: params.initialInputMode === "path" ? params.prefill.inputPath : undefined,
     output_root: params.defaultWritableRoot,
     target_dir: params.activeMode.defaultTargetDir,
@@ -837,7 +843,11 @@ function ReadyToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch })
             datasetLoading={datasetSelect.loading}
             datasetOptions={datasetSelect.options}
             onDatasetSearch={datasetSelect.onSearch}
-            onDatasetChange={datasetSelect.recordSelection}
+            onDatasetChange={(nextDatasetId) => {
+              datasetSelect.recordSelection(nextDatasetId);
+              // 切换源数据集时清空旧的 link_name，避免将原数据集的链接名误提交给新数据集。
+              form.setFieldValue("link_name", undefined);
+            }}
           />
         )}
         <ToolParamFields params={activeParams} prefilledKeys={prefilledParamKeys} />
@@ -910,15 +920,22 @@ function extractInputSource(
   requiresInput: boolean,
 ): {
   dataset_id: string | null;
+  link_name: string | null;
   input_path: string | null;
 } {
   if (!requiresInput) {
-    return { dataset_id: null, input_path: null };
+    return { dataset_id: null, link_name: null, input_path: null };
   }
   if (values.inputMode === "dataset") {
-    return { dataset_id: values.dataset_id ?? null, input_path: null };
+    const datasetId = values.dataset_id ?? null;
+    const linkName = values.link_name?.trim() || null;
+    return {
+      dataset_id: datasetId,
+      link_name: datasetId ? linkName : null,
+      input_path: null,
+    };
   }
-  return { dataset_id: null, input_path: values.input_path?.trim() ?? null };
+  return { dataset_id: null, link_name: null, input_path: values.input_path?.trim() ?? null };
 }
 
 function buildRunPayload(
@@ -932,7 +949,7 @@ function buildRunPayload(
   return {
     mode: activeMode.modeId,
     dataset_id: source.dataset_id,
-    link_name: null,
+    link_name: source.link_name,
     input_path: source.input_path,
     params: cleanParams(values.params, activeParams),
     output_root: values.output_root ?? "",
@@ -952,7 +969,7 @@ function buildPreflightPayload(
   return {
     mode: activeMode.modeId,
     dataset_id: source.dataset_id,
-    link_name: null,
+    link_name: source.link_name,
     input_path: source.input_path,
     params: cleanParams(values.params, activeParams),
   };
@@ -963,7 +980,8 @@ function resolveInputPlaceholder(values: Partial<LaunchFormValues> | undefined):
     return values.input_path?.trim() || "<输入路径>";
   }
   if (values?.dataset_id) {
-    return `<数据集:${values.dataset_id}>`;
+    const linkName = values.link_name?.trim();
+    return linkName ? `<数据集:${values.dataset_id}/${linkName}>` : `<数据集:${values.dataset_id}>`;
   }
   return "<输入数据路径>";
 }
@@ -988,22 +1006,10 @@ function buildLivePreview(
   });
 }
 
-function isInPlaceMutatingMode(activeMode: EffectiveModeView): boolean {
-  if (activeMode.modifiesInput) return true;
-  if (activeMode.usesOutputDir || !activeMode.requiresInput) return false;
-  const text = `${activeMode.label} ${activeMode.description}`.toLowerCase();
-  return (
-    text.includes("原位") ||
-    text.includes("in-place") ||
-    text.includes("inplace") ||
-    text.includes("重写") ||
-    text.includes("修复")
-  );
-}
-
 function ToolMetaTags(props: { tool: ToolSummary; activeMode: EffectiveModeView }): ReactElement {
   const { tool, activeMode } = props;
-  const inPlace = isInPlaceMutatingMode(activeMode);
+  // 严格以清单声明的 modifies_input 布尔值为准，不按标题/描述文案做启发式猜测。
+  const inPlace = activeMode.modifiesInput;
   return (
     <Flex gap="small" wrap className="tools-meta-tags">
       {tool.formats.map((fmt) => (
@@ -1123,27 +1129,32 @@ function ToolInputFields(props: {
         />
       </Form.Item>
       {props.inputMode === "dataset" ? (
-        <Form.Item
-          name="dataset_id"
-          label="源数据集"
-          rules={[{ required: true, message: "请选择源数据集" }]}
-        >
-          <Select<string>
-            virtual={false}
-            showSearch={{
-              filterOption: false,
-              optionFilterProp: "label",
-              onSearch: props.onDatasetSearch,
-            }}
-            placeholder="搜索数据集名称或 ID 并选择"
-            notFoundContent={props.datasetLoading ? "正在搜索数据集…" : "未找到匹配的数据集"}
-            loading={props.datasetLoading}
-            options={props.datasetOptions}
-            onChange={(value: string | undefined) => {
-              props.onDatasetChange(value);
-            }}
-          />
-        </Form.Item>
+        <>
+          <Form.Item
+            name="dataset_id"
+            label="源数据集"
+            rules={[{ required: true, message: "请选择源数据集" }]}
+          >
+            <Select<string>
+              virtual={false}
+              showSearch={{
+                filterOption: false,
+                optionFilterProp: "label",
+                onSearch: props.onDatasetSearch,
+              }}
+              placeholder="搜索数据集名称或 ID 并选择"
+              notFoundContent={props.datasetLoading ? "正在搜索数据集…" : "未找到匹配的数据集"}
+              loading={props.datasetLoading}
+              options={props.datasetOptions}
+              onChange={(value: string | undefined) => {
+                props.onDatasetChange(value);
+              }}
+            />
+          </Form.Item>
+          <Form.Item name="link_name" label="数据链接（可选）">
+            <Input allowClear placeholder="留空默认使用该数据集第一条可读链接" />
+          </Form.Item>
+        </>
       ) : (
         <Form.Item
           name="input_path"

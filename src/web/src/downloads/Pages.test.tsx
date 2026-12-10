@@ -90,6 +90,7 @@ const CREATED_TOOL_JOB: Job = {
   recovery_mode: "interrupt",
   recovery_count: 0,
   gpu_index: null,
+  gpu_indices: [],
   wait_reason: null,
   holds_navigation_lock: false,
   platform_version: "0.1.0 (test)",

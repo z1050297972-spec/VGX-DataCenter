@@ -4,6 +4,8 @@
 export interface ToolsSearch {
   /** 预选的输入数据集永久编号。 */
   datasetId?: string;
+  /** 预选的输入数据集导航链接名（须与 datasetId 配套使用，避免多链接数据集误选默认首链）。 */
+  linkName?: string;
   /** 预选的工具标识。 */
   toolId?: string;
   /** 预选的工具运行模式标识。 */
@@ -50,6 +52,7 @@ function parseOptionalBoolean(raw: unknown): boolean | undefined {
 export function validateToolsSearch(raw: Record<string, unknown>): ToolsSearch {
   return {
     datasetId: parseOptionalString(raw.datasetId),
+    linkName: parseOptionalString(raw.linkName),
     toolId: parseOptionalString(raw.toolId),
     mode: parseOptionalString(raw.mode),
     inputPath: parseOptionalString(raw.inputPath),

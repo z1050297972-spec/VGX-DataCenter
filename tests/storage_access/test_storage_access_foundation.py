@@ -148,20 +148,20 @@ T3 = NOW + timedelta(minutes=2)
 
 
 def _migrated_paths(root: Path) -> StatePaths:
-    """创建并迁移到最新 head（0023_platform_v2_foundation）的临时状态目录。"""
+    """创建并迁移到最新 head（0024_job_gpu_indices）的临时状态目录。"""
     paths = state_paths(PlatformConfig(state_dir=root), ())
     initialize_state(paths)
     result = migrate(paths, now=T1)
-    assert result.current_revision == "0023_platform_v2_foundation"
+    assert result.current_revision == "0024_job_gpu_indices"
     return paths
 
 
 def _historical_v0022_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> StatePaths:
-    """构造真实停留在 0022_query_indexes 的历史库，用于测试 0022→0023 升级。"""
+    """构造真实停留在 0022_query_indexes 的历史库，用于测试 0022→最新 head 升级。"""
     source = migration_config().get_main_option("script_location")
     assert source is not None
     historical = tmp_path / "pkg_v0022" / "migrations"
-    shutil.copytree(source, historical, ignore=shutil.ignore_patterns("v0023*"))
+    shutil.copytree(source, historical, ignore=shutil.ignore_patterns("v0023*", "v0024*"))
     paths = state_paths(PlatformConfig(state_dir=tmp_path / "state"), ())
     initialize_state(paths)
     with monkeypatch.context() as patch:
@@ -217,7 +217,7 @@ def test_v0023_migration_preserves_history_sequence_indexes_and_is_idempotent(
         result = migrate(paths, now=T2)
         assert result.changed is True
         assert result.previous_revision == "0022_query_indexes"
-        assert result.current_revision == "0023_platform_v2_foundation"
+        assert result.current_revision == "0024_job_gpu_indices"
         assert result.backup is not None and result.backup.is_file()
 
         # 二次 migrate 无操作，幂等。

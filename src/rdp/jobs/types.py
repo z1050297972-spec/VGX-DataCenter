@@ -180,7 +180,8 @@ class JobRecord:
         diagnostics: 总数及前 N 样例的元组；规则组最多 100，溢出另组保留完整总数。
         recovery_mode: 提交时类型方式快照；仅作记录及interrupt保护，执行方式取当前登记。
         recovery_count: 已提交的续跑/重跑资格次数，0至JOB_RECOVERY_LIMIT=3；达到3后再次恢复标中断。
-        gpu_index: 非负物理卡号；未领过为 None，正常终态保留；启动统一清 running/cancelling 的旧卡，恢复重新领取后更新。
+        gpu_index: 非负主物理卡号；未领过为 None，正常终态保留；启动统一清 running/cancelling 的旧卡，恢复重新领取后更新。
+        gpu_indices: 作业实际分配的全部非负物理卡号元组；未领过为空元组，旧单卡记录自动回退为 (gpu_index,)。
         wait_reason: None、GPU、NAVIGATION_LOCK，不改变 state；主循环唯一写 queued 的 GPU 等待，
             每轮重判，领到卡、类型上限阻挡或取消后清旧原因；终态强制清空，启动统一清全部非终态。
         holds_navigation_lock: 展示副本，默认 False；终态和恢复处理时清空，不是真正的互斥锁。
@@ -210,6 +211,7 @@ class JobRecord:
     recovery_mode: RecoveryMode
     recovery_count: int
     gpu_index: int | None = None
+    gpu_indices: tuple[int, ...] = ()
     wait_reason: WaitReason | None = None
     holds_navigation_lock: bool = False
     platform_version: str | None = None
