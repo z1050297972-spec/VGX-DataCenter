@@ -492,13 +492,13 @@ def check_release_verified(
         entries = raw
     elif isinstance(raw, dict):
         entries = None
-        for key in ("datasets", "items", "entries", "subsets"):
+        for key in ("entries", "datasets", "items", "subsets"):
             if isinstance(raw.get(key), list):
                 entries = raw[key]
                 break
         if entries is None:
             raise ValueError(
-                f"Release manifest {mp} must be a JSON list or object containing datasets/items/entries"
+                f"Release manifest {mp} must be a JSON list or object containing entries/datasets/items"
             )
     else:
         raise ValueError(f"Release manifest {mp} has unsupported JSON root type: {type(raw).__name__}")
@@ -506,26 +506,62 @@ def check_release_verified(
     verified_list: List[Dict[str, Any]] = []
     missing_list: List[Dict[str, Any]] = []
     mismatched_list: List[Dict[str, Any]] = []
+    manifest_errors: List[Dict[str, Any]] = []
+    seen_rel_paths: Dict[str, int] = {}
+
+    if len(entries) == 0:
+        manifest_errors.append({"reason": "empty_manifest"})
+
+    if isinstance(raw, dict) and "subset_count" in raw:
+        declared_subset_count = raw["subset_count"]
+        if type(declared_subset_count) is not int or declared_subset_count != len(entries):
+            manifest_errors.append({
+                "reason": "subset_count_mismatch",
+                "declared_subset_count": declared_subset_count,
+                "actual_entries_count": len(entries),
+            })
 
     for idx, item in enumerate(entries):
         if not isinstance(item, dict):
             mismatched_list.append({"index": idx, "reason": "entry_not_object"})
             continue
-        rel_path = str(
-            item.get("rel_path") or item.get("target_rel_path") or item.get("cluster_rel_path") or ""
-        ).strip().strip("/")
-        exp_F = str(item.get("F") or item.get("dataset_F") or item.get("fingerprint") or "").strip()
-        exp_seal = str(item.get("seal_sha256") or "").strip()
+        rel_path = ""
+        for rel_key in ("target_rel", "rel_path", "target_rel_path", "cluster_rel_path"):
+            raw_rel = item.get(rel_key)
+            if isinstance(raw_rel, str):
+                cleaned_rel = raw_rel.strip().strip("/")
+                if cleaned_rel:
+                    rel_path = cleaned_rel
+                    break
+        exp_F = ""
+        for f_key in ("F", "dataset_F", "fingerprint"):
+            raw_f = item.get(f_key)
+            if isinstance(raw_f, str) and raw_f.strip():
+                exp_F = raw_f.strip()
+                break
+        raw_seal = item.get("seal_sha256")
+        exp_seal = raw_seal.strip() if isinstance(raw_seal, str) else ""
 
         if not rel_path or not exp_F or not exp_seal:
             mismatched_list.append({
                 "index": idx,
                 "rel_path": rel_path,
-                "reason": "missing_required_manifest_fields",
+                "reason": "empty_rel_path" if not rel_path else "missing_required_manifest_fields",
+                "has_rel_path": bool(rel_path),
                 "has_F": bool(exp_F),
                 "has_seal_sha256": bool(exp_seal),
             })
             continue
+
+        if rel_path in seen_rel_paths:
+            mismatched_list.append({
+                "index": idx,
+                "rel_path": rel_path,
+                "reason": "duplicate_rel_path",
+                "first_index": seen_rel_paths[rel_path],
+            })
+            continue
+        seen_rel_paths[rel_path] = idx
 
         rec = read_verified_receipt(state_dir, rel_path)
         if rec is None:
@@ -570,8 +606,13 @@ def check_release_verified(
                 "train_user": rec.get("train_user"),
             })
 
-    ok = len(missing_list) == 0 and len(mismatched_list) == 0
-    return {
+    ok = (
+        len(entries) > 0
+        and len(manifest_errors) == 0
+        and len(missing_list) == 0
+        and len(mismatched_list) == 0
+    )
+    report: Dict[str, Any] = {
         "ok": ok,
         "release_manifest": str(mp),
         "state_dir": str(state_dir),
@@ -579,10 +620,14 @@ def check_release_verified(
         "verified_count": len(verified_list),
         "missing_count": len(missing_list),
         "mismatched_count": len(mismatched_list),
+        "manifest_errors": manifest_errors,
         "verified": verified_list,
         "missing": missing_list,
         "mismatched": mismatched_list,
     }
+    if manifest_errors:
+        report["reason"] = manifest_errors[0]["reason"]
+    return report
 
 
 def detect_ssh_cipher() -> Optional[str]:
@@ -2339,9 +2384,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
             tag = "READY" if report["ok"] else "NOT-READY"
+            reason_suffix = f" reason={report['reason']}" if report.get("reason") else ""
             print(
                 f"[RELEASE-VERIFIED {tag}] verified={report['verified_count']}/{report['total']} "
-                f"missing={report['missing_count']} mismatched={report['mismatched_count']}"
+                f"missing={report['missing_count']} mismatched={report['mismatched_count']}{reason_suffix}"
             )
         return 0 if report["ok"] else 1
 

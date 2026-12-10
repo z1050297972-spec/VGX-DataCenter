@@ -65,6 +65,8 @@ DEFAULT_QUEUE_FILENAME = "10_publish_nas.json"
 DEFAULT_QUEUE_SOURCE = "publish_nas"
 DEFAULT_INSPECT_ARCH = "lingbot_vla_v2"
 DEFAULT_RDP_BIN_CANDIDATES = (
+    "~/.local/opt/rdp-8601/.venv/bin/rdp",
+    "~/.local/opt/rdp/.venv/bin/rdp",
     "/home/shawn/桌面/robot-data-platform/.venv/bin/rdp",
 )
 INCOMING_DIRNAME = ".incoming"
@@ -160,8 +162,9 @@ def _resolve_rdp_bin(explicit: Optional[str]) -> str:
     if found:
         return found
     for cand in DEFAULT_RDP_BIN_CANDIDATES:
-        if os.path.isfile(cand) and os.access(cand, os.X_OK):
-            return cand
+        expanded = os.path.expanduser(cand)
+        if os.path.isfile(expanded) and os.access(expanded, os.X_OK):
+            return expanded
     raise PublishError(
         "Unable to locate 'rdp' CLI binary; pass --rdp-bin or supply a precomputed --deep-report JSON"
     )

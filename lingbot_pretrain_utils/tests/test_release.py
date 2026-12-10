@@ -620,17 +620,72 @@ def test_cli_dispatcher_subcommands_and_rdp_tool_toml(tmp_path: Path) -> None:
                 str(RDP_VENV_PY),
                 "-c",
                 """
+import sys
 from pathlib import Path
 import rdp.jobs.tool_runner.manifest as m
 disc = m._load_one(Path(sys.argv[1]), "lingbot_pretrain_utils")
 assert disc.status == "ready", f"{disc.status}: {disc.error}"
-ns = m.resolve_tool_mode(disc.manifest, "norm_stats")
+man = disc.manifest
+
+# 7 non-dataset modes must set requires_input=False
+no_input_modes = (
+    "verify_group", "norm_stats", "build_release", "export_txt",
+    "smoke_test", "rewrite_root", "check_release_verified",
+)
+for mid in no_input_modes:
+    rm = m.resolve_tool_mode(man, mid)
+    assert rm.requires_input is False, f"{mid}: expected requires_input=False"
+
+# 3 dataset modes keep requires_input=True; seal is write (modifies_input=True), seal_verify is read-only
+for mid in ("seal", "seal_verify", "publish_nas"):
+    rm = m.resolve_tool_mode(man, mid)
+    assert rm.requires_input is True, f"{mid}: expected requires_input=True"
+assert m.resolve_tool_mode(man, "seal").modifies_input is True
+assert m.resolve_tool_mode(man, "seal_verify").modifies_input is False
+assert m.resolve_tool_mode(man, "rewrite_root").modifies_input is False
+
+# norm_stats: mode-level requires_gpu=True, ratio=1.0, norm_dir=norm_stats_fp64
+ns = m.resolve_tool_mode(man, "norm_stats")
+assert ns.requires_gpu is True and ns.gpu_count == 1
 ratio_p = next(p for p in ns.params if p.key == "ratio")
 assert ratio_p.default == 1.0, f"expected ratio=1.0, got {ratio_p.default}"
-for mid in ("publish_nas", "check_release_verified", "seal", "build_release"):
-    assert m.resolve_tool_mode(disc.manifest, mid) is not None, f"missing mode {mid}"
+ns_params = m.normalize_params(man, {"robot_name": "aloha_25hz", "manifest": "/tmp/m.json"}, mode_id="norm_stats")
+ns_argv = m.build_command_argv(
+    m.ToolContext(tool=disc, input_path=None, output_dir=Path("/tmp/out"), scratch_dir=Path("/tmp/sc"), params=ns_params, mode_id="norm_stats"),
+    mode="run",
+)
+assert "/mnt/pretrain_datasets/norm_stats_fp64/aloha_25hz.json" in ns_argv
+
+# build_release: --out-dir MUST expand to {output_dir}, never /mnt/pretrain_datasets
+br_params = m.normalize_params(
+    man,
+    {"release_input": "/tmp/in.tsv", "root_map_file": "/tmp/rm.json", "target_root": "/cluster/data"},
+    mode_id="build_release",
+)
+br_argv = m.build_command_argv(
+    m.ToolContext(tool=disc, input_path=None, output_dir=Path("/tmp/isolated_out"), scratch_dir=Path("/tmp/sc"), params=br_params, mode_id="build_release"),
+    mode="run",
+)
+out_idx = br_argv.index("--out-dir")
+assert br_argv[out_idx + 1] == "/tmp/isolated_out", f"unsafe --out-dir: {br_argv}"
+cfg_idx = br_argv.index("--robot-config-root")
+assert br_argv[cfg_idx + 1] == "/mnt/pretrain_datasets/robot_configs"
+
+# rewrite_root preflight & run both expand --base-dir from param.pretrain_root with input_path=None
+rr_params = m.normalize_params(man, {"new_root": "/cluster/pretrain"}, mode_id="rewrite_root")
+for stage in ("preflight", "run"):
+    rr_argv = m.build_command_argv(
+        m.ToolContext(tool=disc, input_path=None, output_dir=Path("/tmp/out"), scratch_dir=Path("/tmp/sc"), params=rr_params, mode_id="rewrite_root"),
+        mode=stage,
+    )
+    assert rr_argv[rr_argv.index("--base-dir") + 1] == "/mnt/pretrain_datasets"
+
+# export_txt and check_release_verified must NOT bind pretrain_root
+for mid in ("export_txt", "check_release_verified"):
+    keys = {p.key for p in m.resolve_tool_mode(man, mid).params}
+    assert "pretrain_root" not in keys, f"{mid} should not bind pretrain_root"
 print("OK")
-""".replace("import rdp", "import sys\nimport rdp"),
+""",
                 str(TOOL_DIR / "rdp-tool.toml"),
             ],
             capture_output=True,

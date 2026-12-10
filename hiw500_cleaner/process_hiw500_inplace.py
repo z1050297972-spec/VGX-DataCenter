@@ -32,6 +32,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
 import errno
@@ -397,10 +398,47 @@ def ffprobe_video(path: Path) -> dict[str, Any]:
     return _nfs_retry(path, _run)
 
 
+def resolve_gpu_targets(
+    gpus_spec: str | None,
+    *,
+    base_env: Mapping[str, str] | None = None,
+) -> list[str | None]:
+    """Resolve explicit --gpus or inherit CUDA_VISIBLE_DEVICES when omitted/'auto'."""
+    raw = "" if gpus_spec is None else str(gpus_spec).strip()
+    if not raw or raw.lower() == "auto":
+        env = os.environ if base_env is None else base_env
+        env_val = env.get("CUDA_VISIBLE_DEVICES")
+        if env_val is not None:
+            tokens = [tok.strip() for tok in env_val.split(",") if tok.strip()]
+            if len(tokens) > 1:
+                return tokens
+        return [None]
+    tokens = [tok.strip() for tok in raw.split(",") if tok.strip()]
+    if not tokens:
+        raise ValueError("At least one GPU ID must be provided via --gpus (or use 'auto')")
+    for tok in tokens:
+        if not tok.isdigit():
+            raise ValueError(
+                f"Invalid --gpus value {gpus_spec!r}: expected 'auto' or comma-separated non-negative GPU IDs"
+            )
+    return tokens
+
+
+def make_gpu_env(
+    gpu_id: int | str | None,
+    *,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    env = dict(os.environ if base_env is None else base_env)
+    if gpu_id is not None:
+        env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+    return env
+
+
 def _transcode_one_video(
     src_mp4: Path,
     rel_key: str,
-    gpu_id: int,
+    gpu_id: int | str | None,
     tmp_dir: Path,
     worker_tag: int,
 ) -> tuple[str, str, int, int]:
@@ -425,8 +463,7 @@ def _transcode_one_video(
     local_tmp = tmp_dir / f"w{worker_tag}_{src_mp4.parent.name}_{src_mp4.name}"
     nas_tmp = src_mp4.with_name(src_mp4.name + ".tmp.mp4")
 
-    env = os.environ.copy()
-    env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+    env = make_gpu_env(gpu_id)
 
     gpu_cmd = [
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
@@ -498,7 +535,7 @@ def _transcode_one_video(
             nas_tmp.unlink()
 
 
-def run_phase_videos(root: Path, gpus: list[int], workers: int, tmp_dir: Path) -> None:
+def run_phase_videos(root: Path, gpus: Sequence[int | str | None], workers: int, tmp_dir: Path) -> None:
     print(f"=== [PHASE 2] In-place Head Video Crop (1280x480 AV1 -> 640x480 H.264) on {root} ===", flush=True)
     tmp_dir.mkdir(parents=True, exist_ok=True)
     done_log = tmp_dir / "hiw500_head_videos_done.txt"
@@ -609,19 +646,27 @@ def run_phase_videos(root: Path, gpus: list[int], workers: int, tmp_dir: Path) -
     )
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", default="/mnt/nas_platform/hotel_table_cleanup_extra/BitRobot/HIW-500-LeRobot")
     parser.add_argument("--phase", choices=("parquet", "videos", "all"), default="all")
     parser.add_argument("--parquet-workers", type=int, default=4)
     parser.add_argument("--video-workers", type=int, default=6)
-    parser.add_argument("--gpus", default="0,1")
+    parser.add_argument(
+        "--gpus",
+        default="auto",
+        help="Comma-separated GPU IDs, or 'auto' to inherit CUDA_VISIBLE_DEVICES (default: auto)",
+    )
     parser.add_argument("--tmp-dir", default="/tmp/hiw500_work")
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
 
     root = Path(args.root)
     tmp_dir = Path(args.tmp_dir)
-    gpus = [int(x.strip()) for x in args.gpus.split(",") if x.strip()]
+    gpus = resolve_gpu_targets(args.gpus)
 
     if args.phase in ("parquet", "all"):
         run_phase_parquet(root, workers=args.parquet_workers, tmp_dir=tmp_dir)

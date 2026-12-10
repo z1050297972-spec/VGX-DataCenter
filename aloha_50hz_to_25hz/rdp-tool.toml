@@ -38,15 +38,6 @@ modes = ["convert"]
 help = "空格分隔子集目录名（如 aloha_mobile_cabinet aloha_static_towel）；留空默认转换全部 8 个 ALOHA 子集"
 
 [[params]]
-key = "gpu"
-label = "NVENC 使用的 CUDA GPU 编号"
-kind = "int"
-default = 0
-flag = "--gpu"
-modes = ["convert"]
-help = "默认 0（8601 单卡作业保持 0 即可）"
-
-[[params]]
 key = "workers"
 label = "最大并发 NVENC worker 数"
 kind = "int"

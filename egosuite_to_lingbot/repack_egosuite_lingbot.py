@@ -28,6 +28,7 @@ Key properties:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import suppress
 import ctypes
@@ -599,6 +600,43 @@ def _run_ffmpeg_with_nfs_retry(
     return False, "exceeded NFS retries"
 
 
+def resolve_gpu_targets(
+    gpus_spec: str | None,
+    *,
+    base_env: Mapping[str, str] | None = None,
+) -> list[str | None]:
+    """Resolve explicit --gpus or inherit CUDA_VISIBLE_DEVICES when omitted/'auto'."""
+    raw = "" if gpus_spec is None else str(gpus_spec).strip()
+    if not raw or raw.lower() == "auto":
+        env = os.environ if base_env is None else base_env
+        env_val = env.get("CUDA_VISIBLE_DEVICES")
+        if env_val is not None:
+            tokens = [tok.strip() for tok in env_val.split(",") if tok.strip()]
+            if len(tokens) > 1:
+                return tokens
+        return [None]
+    tokens = [tok.strip() for tok in raw.split(",") if tok.strip()]
+    if not tokens:
+        raise ValueError("At least one GPU ID must be provided via --gpus (or use 'auto')")
+    for tok in tokens:
+        if not tok.isdigit():
+            raise ValueError(
+                f"Invalid --gpus value {gpus_spec!r}: expected 'auto' or comma-separated non-negative GPU IDs"
+            )
+    return tokens
+
+
+def make_gpu_env(
+    gpu_id: int | str | None,
+    *,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    env = dict(os.environ if base_env is None else base_env)
+    if gpu_id is not None:
+        env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+    return env
+
+
 def transcode_episode_clip(
     src_mp4: Path,
     dst_seg: Path,
@@ -606,7 +644,7 @@ def transcode_episode_clip(
     height: int,
     target_fps: int,
     expected_frames: int,
-    gpu_id: int,
+    gpu_id: int | str | None,
     preset: str,
     cq: int,
     gop: int,
@@ -621,8 +659,7 @@ def transcode_episode_clip(
     warm_nfs_file(src_mp4)
     dst_seg.parent.mkdir(parents=True, exist_ok=True)
 
-    env = os.environ.copy()
-    env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+    env = make_gpu_env(gpu_id)
     timescale = str(target_fps * 1000)
 
     cmd_gpu = [
@@ -984,7 +1021,7 @@ def process_bucket(
     episodes: list[EpisodeSpec],
     out_root: Path,
     work_root: Path,
-    gpus: list[int],
+    gpus: Sequence[int | str | None],
     workers: int,
     episodes_per_shard: int,
     preset: str,
@@ -1111,7 +1148,7 @@ def process_bucket(
         # Assign worker slots interleaved across NVDEC+NVENC and CPU-decode+NVENC across GPUs
         nvdec_slots = [(False, gpus[k % len(gpus)]) for k in range(workers)]
         cpu_slots = [(True, gpus[k % len(gpus)]) for k in range(cpu_workers)]
-        worker_slots: list[tuple[bool, int]] = []
+        worker_slots: list[tuple[bool, int | str | None]] = []
         for k in range(max(len(nvdec_slots), len(cpu_slots))):
             if k < len(nvdec_slots):
                 worker_slots.append(nvdec_slots[k])
@@ -1348,7 +1385,7 @@ def process_bucket(
 # Main CLI
 # ---------------------------------------------------------------------------
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description="Repack EgoSuite-LightWheel (3-camera) to merged LeRobot v3.0 datasets for LingBot-VLA 2.0."
     )
@@ -1358,7 +1395,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--out-root", type=Path, required=True, help="Output root directory (creates egosuite_<bucket>/).")
     p.add_argument("--work-dir", type=Path, default=None, help="Temp work directory (default: <out-root>/.work).")
     p.add_argument("--buckets", type=str, default="30hz", help="Comma-separated buckets: 30hz,25hz,36hz.")
-    p.add_argument("--gpus", type=str, default="0,1", help="Comma-separated physical GPU IDs for NVDEC/NVENC.")
+    p.add_argument(
+        "--gpus",
+        type=str,
+        default="auto",
+        help="Comma-separated physical GPU IDs for NVDEC/NVENC, or 'auto' to inherit CUDA_VISIBLE_DEVICES (default: auto).",
+    )
     p.add_argument("--workers", type=int, default=4, help="Concurrent NVDEC+NVENC video transcode workers.")
     p.add_argument("--cpu-workers", type=int, default=0, help="Additional CPU-decode + GPU-NVENC workers.")
     p.add_argument("--cpu-threads", type=int, default=4, help="FFmpeg decoder threads per CPU-decode worker.")
@@ -1367,7 +1409,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--preset", type=str, default="p4", help="h264_nvenc preset (default: p4).")
     p.add_argument("--cq", type=int, default=26, help="h264_nvenc VBR CQ quality (default: 26).")
     p.add_argument("--gop", type=int, default=None, help="Keyframe interval (default: target_fps).")
-    return p.parse_args()
+    return p.parse_args(argv)
 
 
 def main() -> None:
@@ -1376,9 +1418,7 @@ def main() -> None:
     for b in buckets:
         if b not in BUCKETS:
             raise ValueError(f"Unknown bucket {b!r}; valid: {sorted(BUCKETS)}")
-    gpus = [int(g.strip()) for g in args.gpus.split(",") if g.strip()]
-    if not gpus:
-        raise ValueError("At least one GPU ID must be provided via --gpus")
+    gpus = resolve_gpu_targets(args.gpus)
     if args.workers < 0 or args.cpu_workers < 0 or (args.workers + args.cpu_workers) < 1:
         raise ValueError("workers + cpu_workers must be >= 1")
 

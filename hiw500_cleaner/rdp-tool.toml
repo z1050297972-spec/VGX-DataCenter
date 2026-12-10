@@ -65,12 +65,3 @@ kind = "int"
 default = 6
 flag = "--video-workers"
 modes = ["all", "videos"]
-
-[[params]]
-key = "gpus"
-label = "GPU 编号列表"
-kind = "string"
-default = "0"
-flag = "--gpus"
-modes = ["all", "videos"]
-help = "单卡填 0；独立 CLI 双卡可填 0,1"

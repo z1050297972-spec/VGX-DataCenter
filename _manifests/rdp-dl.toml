@@ -202,3 +202,13 @@ group = "过滤与网络高级选项"
 required = false
 modes = ["download", "inspect"]
 help = "默认 none（直连镜像，不受 all_proxy/socks 影响）；填 auto 跟随环境代理或填 http://host:port"
+
+[[params]]
+key = "no_token"
+label = "强制匿名访问（--no-token）"
+kind = "bool"
+default = false
+flag = "--no-token"
+group = "过滤与网络高级选项"
+modes = ["download", "inspect"]
+help = "禁用所有 HF Token（含环境变量与平台令牌文件），确保公开仓库走镜像直连零 VPN"

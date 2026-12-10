@@ -20,12 +20,13 @@ default_ingest_mode = "none"
 id = "verify_group"
 label = "单本体组 L4 真训练管线验收（verify-group）"
 description = "直读 8601 /models 导出 JSON 或 .txt 清单，走真实 VLADataset/FeatureTransform/Collator 与全量去重任务截断审计"
+requires_input = false
 default_ingest_mode = "none"
 
 [modes.run]
 args = [
   "verify-group",
-  "--pretrain-root", "{input_path}",
+  "--pretrain-root", "{param.pretrain_root}",
   "--robot-name", "{param.robot_name}",
   "--manifest", "{param.manifest}",
 ]
@@ -34,6 +35,8 @@ args = [
 id = "norm_stats"
 label = "FP64 向量化归一化统计（norm-stats）"
 description = "直读 8601 /models 导出 JSON 或 .txt 清单，使用 FP64 Chan/Welford 实算 norm_stats JSON 并写入完整 provenance"
+requires_input = false
+requires_gpu = true
 default_ingest_mode = "none"
 
 [modes.run]
@@ -41,14 +44,16 @@ args = [
   "norm-stats",
   "--robot-name", "{param.robot_name}",
   "--manifest", "{param.manifest}",
-  "--robot-config-root", "{input_path}/robot_configs",
-  "--norm-path", "{input_path}/norm_stats/{param.robot_name}.json",
+  "--robot-config-root", "{param.pretrain_root}/robot_configs",
+  "--norm-path", "{param.pretrain_root}/{param.norm_dir}/{param.robot_name}.json",
 ]
 
 [[modes]]
 id = "seal"
-label = "数据集统一封版与校验（seal）"
-description = "计算/校验子集根目录 .dataset_seal.json（契约 C4），支持只读 dry-run、verify 与 legacy-size-only-videos"
+label = "数据集统一封版写入（seal）"
+description = "计算并原子写入子集根目录 .dataset_seal.json（契约 C4，修改输入目录）；只读预检执行 seal verify"
+requires_input = true
+modifies_input = true
 default_ingest_mode = "none"
 
 [modes.preflight]
@@ -58,9 +63,21 @@ args = ["seal", "verify", "{input_path}"]
 args = ["seal", "{input_path}"]
 
 [[modes]]
+id = "seal_verify"
+label = "数据集封版只读校验（seal verify）"
+description = "严格只读核验子集根目录 .dataset_seal.json（零写入，支持只读根且不推进 data_revision）"
+requires_input = true
+modifies_input = false
+default_ingest_mode = "none"
+
+[modes.run]
+args = ["seal", "verify", "{input_path}"]
+
+[[modes]]
 id = "build_release"
 label = "单源确定性发布构建（build-release）"
-description = "从 5 列 release-input.tsv 原子生成 pretrain_all.txt、互斥 by_source/*.txt、upload_manifest.tsv 与 release_manifest.json"
+description = "从 5 列 release-input.tsv 原子生成 pretrain_all.txt、互斥 by_source/*.txt、upload_manifest.tsv 与 release_manifest.json 到隔离输出目录"
+requires_input = false
 default_ingest_mode = "none"
 
 [modes.run]
@@ -69,14 +86,15 @@ args = [
   "--input", "{param.release_input}",
   "--root-map-file", "{param.root_map_file}",
   "--target-root", "{param.target_root}",
-  "--robot-config-root", "{input_path}/robot_configs",
-  "--out-dir", "{input_path}",
+  "--robot-config-root", "{param.pretrain_root}/robot_configs",
+  "--out-dir", "{output_dir}",
 ]
 
 [[modes]]
 id = "export_txt"
 label = "转换 8601 准入清单 JSON → LingBot .txt（export-txt）"
 description = "将 8601 /models 导出的 PassedManifestExport JSON 转为标准 '<robot_name> <path>' 训练清单文件"
+requires_input = false
 default_ingest_mode = "none"
 
 [modes.run]
@@ -91,27 +109,30 @@ args = [
 id = "smoke_test"
 label = "全仓 L4 真训练管线冒烟验证（smoke-test）"
 description = "全仓核验 manifest、真实 norm_stats、VLADataset/FeatureTransform/Collator 与全量任务截断报告，防假绿"
+requires_input = false
 default_ingest_mode = "none"
 
 [modes.run]
-args = ["smoke-test", "--pretrain-root", "{input_path}"]
+args = ["smoke-test", "--pretrain-root", "{param.pretrain_root}"]
 
 [[modes]]
 id = "rewrite_root"
 label = "集群迁移绝对路径重写与全检（rewrite-root）"
 description = "全检（--check-only）或改写 pretrain_datasets 绝对根路径，pretrain.yaml 仅精确更新 2 个数据节点"
+requires_input = false
 default_ingest_mode = "none"
 
 [modes.preflight]
-args = ["rewrite-root", "--base-dir", "{input_path}", "--check-only", "{param.new_root}"]
+args = ["rewrite-root", "--base-dir", "{param.pretrain_root}", "--check-only", "{param.new_root}"]
 
 [modes.run]
-args = ["rewrite-root", "--base-dir", "{input_path}", "{param.new_root}"]
+args = ["rewrite-root", "--base-dir", "{param.pretrain_root}", "{param.new_root}"]
 
 [[modes]]
 id = "publish_nas"
 label = "原子归档 NAS 并入队集群上传（publish-nas）"
 description = "校验本地源封版与 RDP deep 全检后，经同盘 .incoming 暂存原子改名落定 NAS 正式目录，并幂等写入集群上传队列"
+requires_input = true
 default_ingest_mode = "none"
 
 [modes.run]
@@ -126,6 +147,7 @@ args = [
 id = "check_release_verified"
 label = "核验发布清单集群签收齐备（check-release-verified）"
 description = "只读校验 release_manifest.json 中全部子集的 (rel_path, F, seal_sha256) 是否已在集群端通过训练账号实读签收"
+requires_input = false
 default_ingest_mode = "none"
 
 [modes.run]
@@ -135,6 +157,24 @@ args = [
   "--release-manifest", "{param.release_manifest}",
   "--state-dir", "{param.uploader_state_dir}",
 ]
+
+[[params]]
+key = "pretrain_root"
+label = "预训练发布根目录（pretrain_root）"
+kind = "string"
+required = true
+default = "/mnt/pretrain_datasets"
+modes = ["verify_group", "norm_stats", "build_release", "smoke_test", "rewrite_root"]
+help = "包含 robot_configs/、manifests/ 与 norm_stats_fp64/ 的发布根目录"
+
+[[params]]
+key = "norm_dir"
+label = "归一化统计输出子目录"
+kind = "string"
+required = true
+default = "norm_stats_fp64"
+modes = ["norm_stats"]
+help = "相对于 pretrain_root 的输出目录名（默认 norm_stats_fp64）"
 
 [[params]]
 key = "robot_name"
@@ -269,22 +309,6 @@ flag = "--require-real-json"
 modes = ["smoke_test"]
 
 [[params]]
-key = "seal_dry_run"
-label = "只读预演计算封版（不写盘）"
-kind = "bool"
-default = false
-flag = "--dry-run"
-modes = ["seal"]
-
-[[params]]
-key = "seal_check"
-label = "只读核验已有 .dataset_seal.json"
-kind = "bool"
-default = false
-flag = "--check"
-modes = ["seal"]
-
-[[params]]
 key = "legacy_size_only_videos"
 label = "历史无摘要视频记为 size-only"
 kind = "bool"
@@ -300,7 +324,7 @@ kind = "int"
 default = 2
 flag = "--workers"
 group = "高级"
-modes = ["seal"]
+modes = ["seal", "seal_verify"]
 
 [[params]]
 key = "release_input"

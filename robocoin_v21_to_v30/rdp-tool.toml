@@ -51,6 +51,7 @@ args = ["verify", "{input_path}"]
 id = "fix_subtasks"
 label = "原位升级细粒度子任务（fix-subtasks）"
 description = "按 annotations/subtask_annotations.jsonl 原位重写 v3.0 的 task_index 与元信息，不改视频与状态"
+modifies_input = true
 default_ingest_mode = "none"
 
 [modes.run]

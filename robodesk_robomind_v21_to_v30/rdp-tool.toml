@@ -31,6 +31,7 @@ id = "fix_tasks"
 label = "批量原位修复 task_index 与冗余文本列（fix-tasks）"
 description = "以 global_instruction 重建真实 task_index 并剥离 4 个冗余字符串列，原子替换不改视频"
 requires_gpu = false
+modifies_input = true
 default_ingest_mode = "none"
 
 [modes.run]

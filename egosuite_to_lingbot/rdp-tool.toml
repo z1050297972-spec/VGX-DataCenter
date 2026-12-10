@@ -56,15 +56,6 @@ modes = ["repack"]
 help = "逗号分隔，支持 30hz,25hz,36hz"
 
 [[params]]
-key = "gpus"
-label = "GPU 编号列表"
-kind = "string"
-default = "0"
-flag = "--gpus"
-modes = ["repack"]
-help = "8601 单卡作业填 0；独立 CLI 双卡可填 0,1"
-
-[[params]]
 key = "workers"
 label = "NVDEC+NVENC 并发数"
 kind = "int"

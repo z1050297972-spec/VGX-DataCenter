@@ -26,6 +26,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import gc
 import io
@@ -103,9 +104,33 @@ def verify_output_mp4(path: Path, expected_frames: int) -> dict:
     return st
 
 
-def make_nvenc_env(gpu_id: int) -> dict[str, str]:
-    env = dict(os.environ)
-    env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+def normalize_gpu_spec(gpu_id: int | str | None) -> str | None:
+    """Return explicit CUDA_VISIBLE_DEVICES value, or None to inherit process env."""
+    if gpu_id is None:
+        return None
+    if isinstance(gpu_id, bool):
+        raise ValueError(f"Invalid --gpu value {gpu_id!r}: expected 'auto' or non-negative GPU index")
+    if isinstance(gpu_id, int):
+        if gpu_id < 0:
+            raise ValueError(f"Invalid --gpu value {gpu_id!r}: expected 'auto' or non-negative GPU index")
+        return str(gpu_id)
+    cleaned = str(gpu_id).strip()
+    if not cleaned or cleaned.lower() == "auto":
+        return None
+    if not cleaned.isdigit():
+        raise ValueError(f"Invalid --gpu value {gpu_id!r}: expected 'auto' or non-negative GPU index")
+    return cleaned
+
+
+def make_nvenc_env(
+    gpu_id: int | str | None = None,
+    *,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    env = dict(os.environ if base_env is None else base_env)
+    explicit_gpu = normalize_gpu_spec(gpu_id)
+    if explicit_gpu is not None:
+        env["CUDA_VISIBLE_DEVICES"] = explicit_gpu
     return env
 
 
@@ -127,7 +152,7 @@ def downsample_video_file(
     src_mp4: Path,
     dst_mp4: Path,
     ep_orig_lengths: list[int],
-    gpu_id: int,
+    gpu_id: int | str | None = None,
 ) -> dict:
     """Downsample one MP4 2x (50 Hz -> 25 Hz) keeping local frame_index % 2 == 0 per episode."""
     dst_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -404,7 +429,7 @@ def _assign_episodes_to_mp4s(mp4_files: list[Path], ep_orig_lengths: list[int]) 
 def convert_video_subset(
     src_dir: Path,
     dst_dir: Path,
-    gpu_id: int,
+    gpu_id: int | str | None,
     max_workers: int,
     overwrite: bool,
 ) -> dict:
@@ -499,7 +524,9 @@ def convert_video_subset(
             video_jobs.append((vk, src_mp4, dst_mp4, ep_lens))
 
     workers = max(1, min(int(max_workers), 3))
-    print(f"[{subset}] Encoding {len(video_jobs)} MP4 files across {len(video_keys)} cameras (GPU {gpu_id}, workers={workers})...", flush=True)
+    explicit_gpu = normalize_gpu_spec(gpu_id)
+    gpu_label = explicit_gpu if explicit_gpu is not None else f"inherit({os.environ.get('CUDA_VISIBLE_DEVICES', 'default')})"
+    print(f"[{subset}] Encoding {len(video_jobs)} MP4 files across {len(video_keys)} cameras (GPU {gpu_label}, workers={workers})...", flush=True)
     with ThreadPoolExecutor(max_workers=workers) as ex:
         fut_map = {
             ex.submit(downsample_video_file, src_mp4, dst_mp4, ep_lens, gpu_id): (vk, dst_mp4, ep_lens)
@@ -680,7 +707,7 @@ def convert_video_subset(
 def convert_rigid_multi_pick(
     src_dir: Path,
     dst_dir: Path,
-    gpu_id: int,
+    gpu_id: int | str | None,
     overwrite: bool,
 ) -> dict:
     """Convert aloha_mobile_rigid_multi_pick: PNG-in-Parquet 50 Hz -> standard MP4 LeRobot v3.0 25 Hz."""
@@ -1028,15 +1055,25 @@ def convert_rigid_multi_pick(
     }
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Convert ALOHA 50 Hz subsets to exact 25 Hz LeRobot v3.0.")
     parser.add_argument("--src-root", default="/mnt/dataset1/aloha")
     parser.add_argument("--dst-root", default="/mnt/dataset1/aloha_25hz")
     parser.add_argument("--subsets", nargs="*", default=ALL_SUBSETS, help="Subset names to convert")
-    parser.add_argument("--gpu", type=int, default=0, help="CUDA GPU index for NVENC (default: 0)")
+    parser.add_argument(
+        "--gpu",
+        type=str,
+        default="auto",
+        help="CUDA GPU index for NVENC, or 'auto' to inherit CUDA_VISIBLE_DEVICES (default: auto)",
+    )
     parser.add_argument("--workers", type=int, default=3, help="Max concurrent NVENC workers (capped at 3)")
     parser.add_argument("--overwrite", action="store_true", help="Overwrite existing target subset directory")
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    gpu_spec = normalize_gpu_spec(args.gpu)
 
     src_root = Path(args.src_root)
     dst_root = Path(args.dst_root)
@@ -1049,12 +1086,12 @@ def main() -> None:
         dst_dir = dst_root / subset
         assert src_dir.is_dir(), f"Source subset not found: {src_dir}"
         if subset == RIGID_SUBSET:
-            res = convert_rigid_multi_pick(src_dir, dst_dir, gpu_id=args.gpu, overwrite=args.overwrite)
+            res = convert_rigid_multi_pick(src_dir, dst_dir, gpu_id=gpu_spec, overwrite=args.overwrite)
         else:
             res = convert_video_subset(
                 src_dir,
                 dst_dir,
-                gpu_id=args.gpu,
+                gpu_id=gpu_spec,
                 max_workers=min(args.workers, 3),
                 overwrite=args.overwrite,
             )

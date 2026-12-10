@@ -37,6 +37,7 @@ UTILS_DIR = Path(__file__).resolve().parent.parent
 if str(UTILS_DIR) not in sys.path:
     sys.path.insert(0, str(UTILS_DIR))
 
+import build_release as br  # noqa: E402
 import dataset_seal as ds_seal  # noqa: E402
 import nas_cluster_uploader as uploader  # noqa: E402
 import publish_nas as pub  # noqa: E402
@@ -1314,3 +1315,244 @@ def test_verify_py_detailed_failure_categories_and_camera_sharding(tmp_path: Pat
         "videos/cam_a/chunk-000/file-002.mp4",
     }
     assert set(fins[0]["depends_on"]) == {u["done_key"] for u in subtasks}
+
+
+# ===========================================================================
+# 5. WP3 -> WP4 Release Manifest Contract & Empty/Integrity Rejection
+# ===========================================================================
+
+def test_wp3_build_release_to_wp4_check_release_verified_contract(tmp_path: Path) -> None:
+    """Direct WP3->WP4 contract: feed real `build_release.build_release(...)` output into
+    `check_release_verified`:
+      1. All subsets uploaded & verified -> ok=True (recognizes canonical `entries[].target_rel`).
+      2. Missing receipt or stale receipt F -> ok=False.
+      3. Empty `entries=[]` -> ok=False with reason='empty_manifest'.
+      4. Duplicate `target_rel`, empty `target_rel`, or mismatched `subset_count` -> ok=False.
+    """
+    env = _make_local_uploader_env(tmp_path)
+    nas_root: Path = env["nas_root"]
+    state_dir: Path = env["state_dir"]
+
+    ds_a, meta_a = _make_sealed_dataset(nas_root / "GrpA/sub_a", tag="v1")
+    ds_b, meta_b = _make_sealed_dataset(nas_root / "GrpB/sub_b", tag="v2")
+
+    robot_cfg_root = tmp_path / "pretrain_src/robot_configs"
+    robot_cfg_root.mkdir(parents=True)
+    (robot_cfg_root / "robot_alpha.yaml").write_text("norm_stats: /tmp/a.json\n", encoding="utf-8")
+    (robot_cfg_root / "robot_beta.yaml").write_text("norm_stats: /tmp/b.json\n", encoding="utf-8")
+
+    rel_a = "datasets/grp_a/sub_a"
+    rel_b = "datasets/grp_b/sub_b"
+    input_tsv = tmp_path / "release-input.tsv"
+    input_tsv.write_text(
+        "\n".join([
+            "source_group\trobot_config\tstorage_root\tsource_rel\ttarget_rel",
+            f"grp_a\trobot_alpha\tnas\tGrpA/sub_a\t{rel_a}",
+            f"grp_b\trobot_beta\tnas\tGrpB/sub_b\t{rel_b}",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    out_dir = tmp_path / "release_out"
+    summary = br.build_release(
+        input_tsv=input_tsv,
+        root_map={"nas": nas_root},
+        target_root=str(env["cluster_root"]),
+        robot_config_root=robot_cfg_root,
+        out_dir=out_dir,
+    )
+    release_manifest = out_dir / "manifests/release_manifest.json"
+    assert release_manifest.is_file()
+    assert summary["subset_count"] == 2
+    rm_raw = json.loads(release_manifest.read_text(encoding="utf-8"))
+    assert [e["target_rel"] for e in rm_raw["entries"]] == [rel_a, rel_b]
+
+    # Case 2a: Missing receipts (only sub_a uploaded & verified, sub_b missing) -> ok=False
+    pub.enqueue_dataset(
+        queue_file=env["queues_dir"] / "10_contract.json",
+        rel_path=rel_a,
+        nas_rel="GrpA/sub_a",
+        F=meta_a["F"],
+        seal_sha256=meta_a["seal_sha256"],
+    )
+    res_partial = uploader.run_uploader_loop(
+        cfg=env["cfg"],
+        config_path=env["config_path"],
+        queues_dir=env["queues_dir"],
+        state_dir=state_dir,
+        lock_path=env["lock_path"],
+        once=True,
+    )
+    assert res_partial["failures"] == []
+    chk_missing = uploader.check_release_verified(
+        release_manifest_path=release_manifest,
+        state_dir=state_dir,
+        dest_host="local",
+        dest_root=str(env["cluster_root"]),
+        train_user="train_acct",
+    )
+    assert chk_missing["ok"] is False
+    assert chk_missing["verified_count"] == 1
+    assert chk_missing["missing_count"] == 1
+    assert chk_missing["missing"][0]["rel_path"] == rel_b
+
+    # Case 1: Both subsets uploaded & verified -> ok=True via both Python API and CLI
+    pub.enqueue_dataset(
+        queue_file=env["queues_dir"] / "10_contract.json",
+        rel_path=rel_b,
+        nas_rel="GrpB/sub_b",
+        F=meta_b["F"],
+        seal_sha256=meta_b["seal_sha256"],
+    )
+    res_full = uploader.run_uploader_loop(
+        cfg=env["cfg"],
+        config_path=env["config_path"],
+        queues_dir=env["queues_dir"],
+        state_dir=state_dir,
+        lock_path=env["lock_path"],
+        once=True,
+    )
+    assert res_full["failures"] == []
+    chk_ok = uploader.check_release_verified(
+        release_manifest_path=release_manifest,
+        state_dir=state_dir,
+        dest_host="local",
+        dest_root=str(env["cluster_root"]),
+        train_user="train_acct",
+    )
+    assert chk_ok["ok"] is True
+    assert chk_ok["total"] == 2
+    assert chk_ok["verified_count"] == 2
+    assert chk_ok["missing_count"] == 0
+    assert chk_ok["mismatched_count"] == 0
+    assert chk_ok["manifest_errors"] == []
+    assert uploader.main([
+        "check-release-verified",
+        "--release-manifest", str(release_manifest),
+        "--state-dir", str(state_dir),
+        "--config", str(env["config_path"]),
+        "--json",
+    ]) == 0
+
+    # Case 2b: Stale receipt (sub_b receipt holds an outdated F) -> ok=False
+    rec_b_path = uploader.verified_receipt_path(state_dir, rel_b)
+    rec_b_orig = rec_b_path.read_text(encoding="utf-8")
+    rec_b_stale = json.loads(rec_b_orig)
+    rec_b_stale["F"] = "f" * 64
+    rec_b_path.write_text(json.dumps(rec_b_stale, indent=2) + "\n", encoding="utf-8")
+    chk_stale = uploader.check_release_verified(
+        release_manifest_path=release_manifest,
+        state_dir=state_dir,
+        dest_host="local",
+        dest_root=str(env["cluster_root"]),
+        train_user="train_acct",
+    )
+    assert chk_stale["ok"] is False
+    assert chk_stale["verified_count"] == 1
+    assert chk_stale["mismatched_count"] == 1
+    assert chk_stale["mismatched"][0]["rel_path"] == rel_b
+    rec_b_path.write_text(rec_b_orig, encoding="utf-8")
+
+    # Case 3: Empty `entries=[]` MUST fail with ok=False and reason='empty_manifest'
+    empty_manifest = tmp_path / "release_empty.json"
+    empty_manifest.write_text(
+        json.dumps({"schema_version": 1, "subset_count": 0, "entries": []}) + "\n",
+        encoding="utf-8",
+    )
+    chk_empty = uploader.check_release_verified(release_manifest_path=empty_manifest, state_dir=state_dir)
+    assert chk_empty["ok"] is False
+    assert chk_empty["total"] == 0
+    assert chk_empty["reason"] == "empty_manifest"
+    assert any(err["reason"] == "empty_manifest" for err in chk_empty["manifest_errors"])
+    assert uploader.main([
+        "check-release-verified",
+        "--release-manifest", str(empty_manifest),
+        "--state-dir", str(state_dir),
+    ]) == 1
+
+    # Case 4a: Mismatched `subset_count` -> ok=False
+    bad_count_manifest = tmp_path / "release_bad_count.json"
+    bad_count_obj = dict(rm_raw)
+    bad_count_obj["subset_count"] = 99
+    bad_count_manifest.write_text(json.dumps(bad_count_obj) + "\n", encoding="utf-8")
+    chk_bad_count = uploader.check_release_verified(release_manifest_path=bad_count_manifest, state_dir=state_dir)
+    assert chk_bad_count["ok"] is False
+    assert chk_bad_count["reason"] == "subset_count_mismatch"
+
+    # Case 4b: Duplicate `target_rel` -> ok=False
+    dup_manifest = tmp_path / "release_dup.json"
+    dup_obj = dict(rm_raw)
+    dup_obj["entries"] = [rm_raw["entries"][0], dict(rm_raw["entries"][0])]
+    dup_obj["subset_count"] = 2
+    dup_manifest.write_text(json.dumps(dup_obj) + "\n", encoding="utf-8")
+    chk_dup = uploader.check_release_verified(release_manifest_path=dup_manifest, state_dir=state_dir)
+    assert chk_dup["ok"] is False
+    assert chk_dup["mismatched_count"] == 1
+    assert chk_dup["mismatched"][0]["reason"] == "duplicate_rel_path"
+
+    # Case 4c: Empty `target_rel` -> ok=False
+    empty_rel_manifest = tmp_path / "release_empty_rel.json"
+    empty_rel_entry = dict(rm_raw["entries"][0])
+    empty_rel_entry["target_rel"] = "   /  "
+    empty_rel_manifest.write_text(
+        json.dumps({"schema_version": 1, "subset_count": 1, "entries": [empty_rel_entry]}) + "\n",
+        encoding="utf-8",
+    )
+    chk_empty_rel = uploader.check_release_verified(release_manifest_path=empty_rel_manifest, state_dir=state_dir)
+    assert chk_empty_rel["ok"] is False
+    assert chk_empty_rel["mismatched_count"] == 1
+    assert chk_empty_rel["mismatched"][0]["reason"] == "empty_rel_path"
+
+
+def test_publish_nas_resolve_rdp_bin_candidate_priority(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `_resolve_rdp_bin` prioritizes explicit -> PATH -> ~/.local/opt/rdp-8601 -> ~/.local/opt/rdp."""
+    assert pub.DEFAULT_RDP_BIN_CANDIDATES[0] == "~/.local/opt/rdp-8601/.venv/bin/rdp"
+    assert pub.DEFAULT_RDP_BIN_CANDIDATES[1] == "~/.local/opt/rdp/.venv/bin/rdp"
+
+    # 1. Explicit always wins
+    assert pub._resolve_rdp_bin("/custom/bin/rdp") == "/custom/bin/rdp"
+
+    # 2. PATH wins when explicit is omitted
+    monkeypatch.setattr(pub.shutil, "which", lambda _name: "/usr/local/bin/rdp")
+    assert pub._resolve_rdp_bin(None) == "/usr/local/bin/rdp"
+
+    # 3. Isolate HOME & candidates when PATH has no `rdp`
+    monkeypatch.setattr(pub.shutil, "which", lambda _name: None)
+    fake_home = tmp_path / "fake_home"
+    monkeypatch.setenv("HOME", str(fake_home))
+    fallback_dev = tmp_path / "dev_repo/.venv/bin/rdp"
+    monkeypatch.setattr(
+        pub,
+        "DEFAULT_RDP_BIN_CANDIDATES",
+        (
+            "~/.local/opt/rdp-8601/.venv/bin/rdp",
+            "~/.local/opt/rdp/.venv/bin/rdp",
+            str(fallback_dev),
+        ),
+    )
+
+    bin_8601 = fake_home / ".local/opt/rdp-8601/.venv/bin/rdp"
+    bin_rdp = fake_home / ".local/opt/rdp/.venv/bin/rdp"
+    for p in (bin_8601, bin_rdp, fallback_dev):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(p, 0o755)
+
+    # All 3 exist -> ~/.local/opt/rdp-8601 wins
+    assert pub._resolve_rdp_bin(None) == str(bin_8601)
+
+    # Remove rdp-8601 -> ~/.local/opt/rdp wins
+    bin_8601.unlink()
+    assert pub._resolve_rdp_bin(None) == str(bin_rdp)
+
+    # Remove rdp -> dev fallback wins
+    bin_rdp.unlink()
+    assert pub._resolve_rdp_bin(None) == str(fallback_dev)
+
+    # Remove all -> raises PublishError
+    fallback_dev.unlink()
+    with pytest.raises(pub.PublishError, match="Unable to locate 'rdp'"):
+        pub._resolve_rdp_bin(None)
