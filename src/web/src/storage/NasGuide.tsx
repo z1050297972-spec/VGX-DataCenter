@@ -22,25 +22,34 @@ export function NasGuide(): ReactElement {
             <>
               <Typography.Paragraph>
                 平台只认挂到工作站上的 ext4 盘或 NFS 共享；NAS 厂商的客户端（如“绿联云”）和 SMB
-                共享不算。NAS 自身的文件系统（如 btrfs）不影响。下面以 2026-11-11 接入的平台区
-                nas_platform 为例。
+                共享不算。NAS 自身的文件系统（如 btrfs）不影响。下面以 2026-11-11 接入的数据集共享
+                nas_platform 为例，并补充独立模型权重共享（如 rdp-model）的接入与用途设置说明。
               </Typography.Paragraph>
               <Typography.Title level={4}>
                 第 1 步　NAS 端：开 NFS 共享（在 NAS 管理页面操作）
               </Typography.Title>
               <ul>
                 <li>
-                  新建平台专用的共享文件夹（本例 rdp-dataset，导出路径 /volume1/rdp-dataset）。
+                  新建平台专用的共享文件夹：例如数据集用 <code>rdp-dataset</code>（导出路径{" "}
+                  <code>/volume1/rdp-dataset</code>），模型权重用 <code>rdp-model</code>
+                  （导出路径 <code>/volume1/rdp-model</code>）。
                 </li>
                 <li>开启 NFS 服务。</li>
                 <li>
-                  给该共享文件夹加 NFS 权限：客户端填工作站所在网段（本例
-                  192.168.0.0/24），读写，squash 选“映射所有用户为 admin”，否则平台用户写不进去。
+                  为<strong>每个</strong>要接入的共享文件夹分别加 NFS
+                  权限：客户端填工作站所在网段（本例 <code>192.168.0.0/24</code>
+                  ），读写，squash 选“映射所有用户为 admin”，否则平台用户写不进去。若后续{" "}
+                  <code>showmount -e</code>{" "}
+                  看不到某个共享目录，说明该共享文件夹尚未开启或放行当前网段的 NFS 权限。
                 </li>
               </ul>
               <Typography.Title level={4}>
                 第 2 步　工作站：挂载（需要 sudo，在终端里做）
               </Typography.Title>
+              <Typography.Paragraph>
+                如果是工作站本地已挂载的 ext4 盘或本地目录，可跳过第 1、2 步直接进入第 3 步。接入
+                NAS 共享时先安装工具并确认导出列表：
+              </Typography.Paragraph>
               <pre className="storage-nas-code">{`sudo apt install nfs-common
 showmount -e 192.168.0.247
 sudo mkdir -p /mnt/nas_platform`}</pre>
@@ -53,6 +62,20 @@ sudo mkdir -p /mnt/nas_platform`}</pre>
               <pre className="storage-nas-code">{`sudo systemctl daemon-reload
 sudo mount /mnt/nas_platform
 findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/nas_platform`}</pre>
+              <Typography.Paragraph>
+                补充示例——独立接入模型权重共享（<code>rdp-model</code> → <code>/mnt/nas_model</code>
+                ）：
+              </Typography.Paragraph>
+              <pre className="storage-nas-code">{`sudo mkdir -p /mnt/nas_model`}</pre>
+              <Typography.Paragraph>在 /etc/fstab 末尾再加一行：</Typography.Paragraph>
+              <pre className="storage-nas-code">
+                {
+                  "192.168.0.247:/volume1/rdp-model  /mnt/nas_model  nfs  rw,vers=3,noatime,hard,_netdev,nofail  0  0"
+                }
+              </pre>
+              <pre className="storage-nas-code">{`sudo systemctl daemon-reload
+sudo mount /mnt/nas_model
+findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/nas_model`}</pre>
               <Typography.Paragraph>选项说明：</Typography.Paragraph>
               <ul>
                 <li>vers=3：用 NFSv3。这台 NAS 用 nfs4 挂会报 “No such file or directory”。</li>
@@ -82,7 +105,27 @@ findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/nas_platform`}</pre>
                 </li>
                 <li>
                   检测通过后点击「一键带入添加存储根」，自动回填路径、祖先挂载点与 UUID/NFS
-                  身份；确认用途、默认成员权限后提交即可免重启生效，并自动触发重扫。
+                  身份；确认<strong>用途</strong>、<strong>可写</strong>
+                  与默认成员权限后提交即可免重启生效，并自动触发重扫。
+                </li>
+              </ul>
+              <Typography.Title level={4}>用途选择与模型权重存储根说明</Typography.Title>
+              <ul>
+                <li>
+                  <strong>数据集</strong>
+                  ：仅用于存放与同步数据集，不会出现在「模型与权重 → 架构与规则 →
+                  默认权重存储根」的下拉列表中。
+                </li>
+                <li>
+                  <strong>模型权重</strong>
+                  ：专用于存放模型架构目录与权重文件；登记时须选择「模型权重」并勾选
+                  <strong>可写</strong>，提交后即可在「架构与规则」中设为默认权重存储根。
+                </li>
+                <li>
+                  <strong>混合</strong>
+                  ：同一挂载点同时存放数据集与模型权重；勾选<strong>可写</strong>
+                  后两处均可使用。如果暂时不想单独挂新共享，也可以直接点击已有可写根（如{" "}
+                  <code>nas_platform</code>）的「编辑」，将用途从「数据集」改为「混合」。
                 </li>
               </ul>
               <Typography.Title level={4}>以后要改时</Typography.Title>

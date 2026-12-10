@@ -1,5 +1,6 @@
 // Tab 1 · 架构与规则：全局默认权重存储根配置、模型架构台账、补建目录与管理员 CRUD/停用恢复。
 import { useState, type ReactElement } from "react";
+import { Link } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
@@ -179,6 +180,19 @@ function AdminWeightSettingsEditor({
             保存默认配置
           </Button>
         </div>
+        {eligibleRoots.length === 0 && (
+          <Alert
+            type="info"
+            showIcon
+            title="当前没有可用的模型权重存储根"
+            description={
+              <span>
+                下拉列表仅显示用途为「模型权重」或「混合」且允许「可写」的存储根。请先
+                <Link to="/storage-roots">前往「存储根」查看 NAS 接入流程并登记或调整用途</Link>。
+              </span>
+            }
+          />
+        )}
       </div>
     </Card>
   );

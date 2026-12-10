@@ -50,6 +50,13 @@ describe("存储根页面", () => {
           { normalizer: (text) => text },
         ),
       ).toBeTruthy();
+      expect(
+        screen.getByText(
+          "192.168.0.247:/volume1/rdp-model  /mnt/nas_model  nfs  rw,vers=3,noatime,hard,_netdev,nofail  0  0",
+          { normalizer: (text) => text },
+        ),
+      ).toBeTruthy();
+      expect(screen.getByText("用途选择与模型权重存储根说明")).toBeTruthy();
       expect(screen.getByText(/免重启即时生效/)).toBeTruthy();
       expect(screen.queryByText(/config\.toml/)).toBeNull();
       expect(screen.queryByText(/systemctl --user restart/)).toBeNull();

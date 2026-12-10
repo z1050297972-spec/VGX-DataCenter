@@ -510,6 +510,7 @@ export interface RecordedCall {
 
 export interface ModelsFixtureOptions {
   readonly account?: Account;
+  readonly storageRoots?: StorageRoot[];
   readonly architectures?: ModelArchitecture[];
   readonly weights?: ModelWeight[];
   readonly settings?: ModelSettings;
@@ -556,7 +557,8 @@ export function createModelsFetch(options: ModelsFixtureOptions = {}): FetchImpl
     if (url.pathname === "/api/worker/status") return Response.json(onlineWorker);
     if (url.pathname === "/api/navigation/recovery-block") return Response.json({ blocked: false });
     if (url.pathname === "/api/version") return Response.json({ version: "test" });
-    if (url.pathname === "/api/storage-roots") return Response.json({ items: sampleStorageRoots });
+    if (url.pathname === "/api/storage-roots")
+      return Response.json({ items: options.storageRoots ?? sampleStorageRoots });
 
     const handled = handleModelsApi({
       method: request.method,

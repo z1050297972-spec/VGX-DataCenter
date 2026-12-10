@@ -10,6 +10,7 @@ import {
   sampleCheckDetail,
   sampleMatrixItems,
   sampleScanSnapshot,
+  sampleStorageRoots,
   sampleWeight,
   type RecordedCall,
 } from "./testSupport";
@@ -146,6 +147,33 @@ describe("模型与权重页面（/models）", () => {
       expect(screen.queryByRole("button", { name: "停用" })).toBeNull();
       // 成员对 nas_weights 有 read_write，对 nas_mixed 仅 read，因此只有 1 个补建目录按钮。
       expect(screen.getAllByRole("button", { name: "补建目录" })).toHaveLength(1);
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：当没有任何可写的模型权重/混合存储根时，Tab 1 默认配置卡片展示引导提示并提供直达 /storage-roots 链接。
+  it("Tab 1 无可用权重存储根时提示用途规则并可跳转至存储根页面", async () => {
+    const page = mountPage(
+      "/models?tab=architectures",
+      createModelsFetch({
+        storageRoots: sampleStorageRoots.filter(
+          (root) => root.usage_kind === "dataset" || !root.writable,
+        ),
+        settings: {
+          default_storage_root_name: null,
+          default_base_rel_dir: null,
+          updated_at: null,
+          updated_by_account_id: null,
+        },
+      }),
+    );
+    try {
+      expect(await screen.findByText("当前没有可用的模型权重存储根")).toBeTruthy();
+      const link = screen.getByRole("link", {
+        name: "前往「存储根」查看 NAS 接入流程并登记或调整用途",
+      });
+      expect(link.getAttribute("href")).toBe("/storage-roots");
     } finally {
       page.close();
     }
