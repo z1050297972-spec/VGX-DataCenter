@@ -1,8 +1,31 @@
 .navigation-page {
   max-width: 100%;
   display: grid;
-  gap: var(--rdp-space-5);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  min-width: 0;
 }
-.navigation-action {
+
+.navigation-summary-bar {
+  margin-bottom: var(--rdp-space-4);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+}
+
+.navigation-summary-bar .ant-typography {
+  margin-bottom: 0;
+}
+
+.navigation-footer {
+  display: flex;
+  justify-content: flex-end;
   margin-top: var(--rdp-space-4);
+  padding-top: var(--rdp-space-3);
+  border-top: var(--rdp-line) solid var(--rdp-border);
+}
+
+.navigation-action {
+  margin: 0;
 }

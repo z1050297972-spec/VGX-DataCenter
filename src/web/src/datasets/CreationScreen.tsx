@@ -134,15 +134,20 @@ export function CreationScreen(props: CreationScreenProps): ReactElement {
   return (
     <section className="creation-page">
       <header className="app-page-header creation-header">
-        <Breadcrumb
-          items={[
-            { title: "数据集" },
-            { title: props.operation === "create_link" ? "建链" : "新增" },
-          ]}
-        />
-        <Typography.Title level={2} className="app-page-title">
-          {creationTitle(props.operation, props.search.mode)}
-        </Typography.Title>
+        <div className="creation-header-main">
+          <Breadcrumb
+            items={[
+              { title: "数据集" },
+              { title: props.operation === "create_link" ? "建链" : "新增" },
+            ]}
+          />
+          <Typography.Title level={2} className="app-page-title">
+            {creationTitle(props.operation, props.search.mode)}
+          </Typography.Title>
+        </div>
+        <Button aria-label="返回数据集" onClick={returnToDatasets}>
+          返回数据集
+        </Button>
       </header>
       <FlowFeedback flow={flow} onEdit={clearPreview} />
       <CreationBody
@@ -171,9 +176,6 @@ export function CreationScreen(props: CreationScreenProps): ReactElement {
         }}
         onOpenDataset={openCreatedDataset}
       />
-      <Button aria-label="返回数据集" onClick={returnToDatasets}>
-        返回数据集
-      </Button>
     </section>
   );
 }

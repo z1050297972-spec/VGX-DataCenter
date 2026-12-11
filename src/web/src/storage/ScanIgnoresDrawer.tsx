@@ -57,25 +57,27 @@ function ScanIgnoresBody({ root }: { readonly root: StorageRoot }): ReactElement
 
   return (
     <div className="storage-drawer-body">
-      <Typography.Paragraph type="secondary">
-        登记在此处的相对路径将在存储根扫描与同步时自动跳过，不会删除磁盘文件。
-      </Typography.Paragraph>
+      <div className="storage-drawer-banner">
+        <Typography.Paragraph type="secondary" className="storage-table-note">
+          登记在此处的相对路径将在存储根扫描与同步时自动跳过，不会删除磁盘文件。
+        </Typography.Paragraph>
 
-      <Flex gap="small" wrap="wrap" align="center">
-        <Input
-          aria-label="扫描忽略相对路径"
-          className="storage-probe-path-input"
-          placeholder="例如 tmp_backup 或 raw/corrupted_batch"
-          value={relPath}
-          onChange={(event) => {
-            setRelPath(event.target.value);
-            setValidationError(null);
-          }}
-        />
-        <Button type="primary" loading={addMutation.isPending} onClick={handleAdd}>
-          新增忽略路径
-        </Button>
-      </Flex>
+        <Flex gap="small" wrap="wrap" align="center">
+          <Input
+            aria-label="扫描忽略相对路径"
+            className="storage-probe-path-input"
+            placeholder="例如 tmp_backup 或 raw/corrupted_batch"
+            value={relPath}
+            onChange={(event) => {
+              setRelPath(event.target.value);
+              setValidationError(null);
+            }}
+          />
+          <Button type="primary" loading={addMutation.isPending} onClick={handleAdd}>
+            新增忽略路径
+          </Button>
+        </Flex>
+      </div>
 
       {validationError && <Alert type="warning" showIcon title={validationError} />}
       {query.error && <DiagnosticCard failure={toFailureView(query.error)} />}

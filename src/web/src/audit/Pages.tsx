@@ -85,6 +85,9 @@ function OperationContent({ search }: { search: OperationSearch }): ReactElement
         <Typography.Title level={2} className="app-page-title">
           操作日志
         </Typography.Title>
+        <Typography.Text type="secondary" className="audit-header-sub">
+          记录账号变更、权限调整、数据集与作业等只读审计流水，支持多维筛选与保留期配置。
+        </Typography.Text>
       </header>
       <Retention />
       {logs.isError && <DiagnosticCard failure={toFailureView(logs.error)} />}
@@ -196,6 +199,9 @@ function LoginContent({ search }: { search: LoginSearch }): ReactElement {
         <Typography.Title level={2} className="app-page-title">
           登录日志
         </Typography.Title>
+        <Typography.Text type="secondary" className="audit-header-sub">
+          追溯所有账号的登录成功、失败、登出记录及来源 IP 地址。
+        </Typography.Text>
       </header>
       {logs.isError && <DiagnosticCard failure={toFailureView(logs.error)} />}
       <Card className="audit-content">
@@ -584,29 +590,40 @@ function Retention(): ReactElement {
     <section aria-label="日志保留期">
       {setting.isError && <DiagnosticCard failure={toFailureView(setting.error)} />}
       {mutation.isError && <DiagnosticCard failure={toFailureView(mutation.error)} />}
-      <Card className="audit-retention">
-        <Form layout="inline" onFinish={submit}>
-          <Form.Item label="保留天数" htmlFor="audit-retention-days">
-            <Input
-              id="audit-retention-days"
-              value={value}
+      <Card className="audit-retention" size="small">
+        <div className="audit-retention-row">
+          <div className="audit-retention-info">
+            <Typography.Text strong>日志保留期设置</Typography.Text>
+            <span className="audit-retention-hint">
+              操作日志与登录日志共用同一保留周期（支持 {String(AUDIT_MIN_RETENTION_DAYS)}–
+              {String(AUDIT_MAX_RETENTION_DAYS)} 天）。
+            </span>
+          </div>
+          <Form layout="inline" onFinish={submit}>
+            <Form.Item label="保留天数" htmlFor="audit-retention-days">
+              <Input
+                id="audit-retention-days"
+                value={value}
+                disabled={!setting.isSuccess || mutation.isPending}
+                onChange={(event) => {
+                  setDraft(event.target.value);
+                }}
+              />
+            </Form.Item>
+            <Button
+              type="primary"
+              htmlType="submit"
+              loading={mutation.isPending}
               disabled={!setting.isSuccess || mutation.isPending}
-              onChange={(event) => {
-                setDraft(event.target.value);
-              }}
-            />
-          </Form.Item>
-          <Button
-            htmlType="submit"
-            loading={mutation.isPending}
-            disabled={!setting.isSuccess || mutation.isPending}
-          >
-            保存保留期
-          </Button>
-        </Form>
+            >
+              保存保留期
+            </Button>
+          </Form>
+        </div>
         {invalid && (
           <Alert
             type="error"
+            className="audit-retention-alert"
             title={`保留期须为 ${String(AUDIT_MIN_RETENTION_DAYS)}–${String(AUDIT_MAX_RETENTION_DAYS)} 天的整数`}
           />
         )}

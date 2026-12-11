@@ -1,7 +1,7 @@
 // 布局无关的树、列表和大小展示（M1-04、16）；树汇总值由服务端提供，不叠加跨视图副本。
 import { useMemo, useState, type ReactElement } from "react";
 import { useRouter } from "@tanstack/react-router";
-import { Button, Flex, Space, Table, Tree } from "antd";
+import { Button, Space, Table, Tree } from "antd";
 import type { TreeDataNode } from "antd";
 import type { components } from "../api/schema";
 import type { DatasetList, DatasetTrees } from "../api/datasets";
@@ -211,8 +211,8 @@ export function DatasetListTable(props: ListProps): ReactElement {
 
   return (
     <section aria-label="数据集列表">
-      <Flex justify="space-between" align="center" wrap gap="small">
-        <p>共 {props.data.total} 个数据集</p>
+      <div className="dataset-list-toolbar">
+        <p className="dataset-list-count">共 {props.data.total} 个数据集</p>
         <Space size="small" wrap>
           {batchMode && selectedTargets.length > 0 && (
             <Button
@@ -238,7 +238,7 @@ export function DatasetListTable(props: ListProps): ReactElement {
             {batchMode ? "退出批量标注" : "批量分类标注"}
           </Button>
         </Space>
-      </Flex>
+      </div>
       <Table
         scroll={{ x: "max-content" }}
         size="middle"
@@ -269,7 +269,7 @@ export function DatasetListTable(props: ListProps): ReactElement {
             title: "数据集",
             key: "name",
             render: (_, item) => (
-              <div>
+              <div className="dataset-list-cell">
                 <Button
                   type="link"
                   className="dataset-table-name"
@@ -310,6 +310,7 @@ export function DatasetListTable(props: ListProps): ReactElement {
           {
             title: "数据来源",
             key: "origin",
+            width: 112,
             render: (_, item) =>
               vocabulary?.data_origins.find((opt) => opt.value === item.data_origin)?.label ??
               (item.data_origin === "unknown" ? "未知" : item.data_origin),
@@ -317,12 +318,24 @@ export function DatasetListTable(props: ListProps): ReactElement {
           {
             title: "大小",
             key: "size",
-            render: (_, item) => <DatasetSizeLabel size={item.size} />,
+            width: 112,
+            align: "right",
+            render: (_, item) => (
+              <span className="dataset-table-metric">
+                <DatasetSizeLabel size={item.size} />
+              </span>
+            ),
           },
           {
             title: "FPS",
             key: "fps",
-            render: (_, item) => item.fps.map((value) => value ?? "未知").join("、"),
+            width: 92,
+            align: "right",
+            render: (_, item) => (
+              <span className="dataset-table-metric">
+                {item.fps.map((value) => value ?? "未知").join("、")}
+              </span>
+            ),
           },
         ]}
         pagination={{

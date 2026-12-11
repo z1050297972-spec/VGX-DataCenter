@@ -100,7 +100,7 @@ function MirrorCheckButton({
   const done = isMirrorCheckDone(attempt, mirror.checked_at);
   const waitingWorker = attempt !== null && attempt.accepted && !done;
   return (
-    <div>
+    <div className="monitoring-check-box">
       <Button aria-label="立即检查" loading={isSubmitting || waitingWorker} onClick={onTrigger}>
         立即检查
       </Button>
@@ -131,9 +131,15 @@ function diskDescription(space: components["schemas"]["DiskSpace"]): string {
 }
 
 function WorkerResources({ worker }: { worker: Resources["worker"] }): ReactElement {
-  if (!worker) return <p>磁盘与 GPU：等待 worker 采集</p>;
+  if (!worker) {
+    return (
+      <div className="monitoring-panel-box">
+        <p>磁盘与 GPU：等待 worker 采集</p>
+      </div>
+    );
+  }
   return (
-    <div>
+    <div className="monitoring-panel-box">
       <p>系统盘：{diskDescription(worker.system)}</p>
       {worker.storage.map((disk) => (
         <p key={disk.name}>
@@ -193,46 +199,52 @@ function NetworkChart({ history }: { history: Resources["history"] }): ReactElem
   const visibleEntries =
     primaryEntries.length > 0 && !showVirtualNics ? primaryEntries : allEntries;
   return (
-    <div>
-      {last ? (
-        <>
-          {visibleEntries.map(([name, rate]) => (
-            <p className="monitoring-rate" key={name}>
-              <span>{name}：</span>
-              <span>
-                接收{" "}
-                <span title={exactSpeed(rate.receive_bytes_per_s)}>
-                  {formatSpeed(rate.receive_bytes_per_s)}
+    <div className="monitoring-card-body">
+      <div className="monitoring-panel-box">
+        {last ? (
+          <>
+            {visibleEntries.map(([name, rate]) => (
+              <p className="monitoring-rate" key={name}>
+                <span>{name}：</span>
+                <span>
+                  接收{" "}
+                  <span title={exactSpeed(rate.receive_bytes_per_s)}>
+                    {formatSpeed(rate.receive_bytes_per_s)}
+                  </span>
+                  ；发送{" "}
+                  <span title={exactSpeed(rate.send_bytes_per_s)}>
+                    {formatSpeed(rate.send_bytes_per_s)}
+                  </span>
                 </span>
-                ；发送{" "}
-                <span title={exactSpeed(rate.send_bytes_per_s)}>
-                  {formatSpeed(rate.send_bytes_per_s)}
-                </span>
-              </span>
-            </p>
-          ))}
-          {primaryEntries.length > 0 && virtualEntries.length > 0 && (
-            <Button
-              type="link"
-              size="small"
-              onClick={() => {
-                setShowVirtualNics((prev) => !prev);
-              }}
-            >
-              {showVirtualNics
-                ? `收起 ${String(virtualEntries.length)} 个虚拟/容器网卡`
-                : `展开 ${String(virtualEntries.length)} 个虚拟/容器网卡`}
-            </Button>
-          )}
-        </>
-      ) : (
-        <p>等待下一次采样</p>
-      )}
-      <p>曲线：蓝色为接收，橙色为发送</p>
-      <svg role="img" aria-label="网速折线" viewBox="0 0 600 120" width="100%" height={120}>
-        <polyline points={coordinates("receive")} fill="none" stroke="#1677ff" strokeWidth="2" />
-        <polyline points={coordinates("send")} fill="none" stroke="#d46b08" strokeWidth="2" />
-      </svg>
+              </p>
+            ))}
+            {primaryEntries.length > 0 && virtualEntries.length > 0 && (
+              <div>
+                <Button
+                  type="link"
+                  size="small"
+                  onClick={() => {
+                    setShowVirtualNics((prev) => !prev);
+                  }}
+                >
+                  {showVirtualNics
+                    ? `收起 ${String(virtualEntries.length)} 个虚拟/容器网卡`
+                    : `展开 ${String(virtualEntries.length)} 个虚拟/容器网卡`}
+                </Button>
+              </div>
+            )}
+          </>
+        ) : (
+          <p>等待下一次采样</p>
+        )}
+      </div>
+      <div className="monitoring-chart-box">
+        <p className="monitoring-chart-legend">曲线：蓝色为接收，橙色为发送</p>
+        <svg role="img" aria-label="网速折线" viewBox="0 0 600 120" width="100%" height={120}>
+          <polyline points={coordinates("receive")} fill="none" stroke="#1677ff" strokeWidth="2" />
+          <polyline points={coordinates("send")} fill="none" stroke="#d46b08" strokeWidth="2" />
+        </svg>
+      </div>
     </div>
   );
 }
@@ -309,65 +321,86 @@ export function MonitoringPage(): ReactElement {
         <Typography.Title level={2} className="app-page-title">
           网络与资源
         </Typography.Title>
+        <Typography.Text type="secondary">
+          实时观测镜像连通性、代理状态、网卡吞吐与宿主机磁盘、GPU、CPU 和内存占用。
+        </Typography.Text>
       </header>
       <div className="monitoring-grid">
         <Card title="镜像状态" className="monitoring-card">
-          <p>{mirrorText}</p>
-          <p>检查时间：{mirror.checked_at ? formatDateTime(mirror.checked_at) : "尚未检查"}</p>
-          <MirrorCheckButton
-            mirror={mirror}
-            attempt={checkAttempt}
-            isSubmitting={checkMutation.isPending}
-            error={checkMutation.error}
-            onTrigger={() => {
-              setCheckAttempt({
-                baseline: mirror.checked_at,
-                accepted: false,
-                startedAtMs: performance.now(),
-              });
-              checkMutation.mutate();
-            }}
-          />
+          <div className="monitoring-card-body">
+            <div className="monitoring-panel-box">
+              <p>{mirrorText}</p>
+              <p>检查时间：{mirror.checked_at ? formatDateTime(mirror.checked_at) : "尚未检查"}</p>
+            </div>
+            <MirrorCheckButton
+              mirror={mirror}
+              attempt={checkAttempt}
+              isSubmitting={checkMutation.isPending}
+              error={checkMutation.error}
+              onTrigger={() => {
+                setCheckAttempt({
+                  baseline: mirror.checked_at,
+                  accepted: false,
+                  startedAtMs: performance.now(),
+                });
+                checkMutation.mutate();
+              }}
+            />
+          </div>
         </Card>
 
         <Card title="VPN 与代理" className="monitoring-card">
-          <Alert
-            title={vpnConclusion(vpn)}
-            type={
-              vpn.interfaces === "on" || vpn.processes === "on" || vpn.proxy === "on"
-                ? "warning"
-                : "info"
-            }
-          />
-          <p>
-            隧道网卡：{vpn.interfaces}；代理进程：{vpn.processes}；代理变量：{vpn.proxy}
-          </p>
-          <p>代理地址：{Array.from(new Set(vpn.proxy_hosts)).join("、") || "无"}</p>
+          <div className="monitoring-card-body">
+            <Alert
+              title={vpnConclusion(vpn)}
+              type={
+                vpn.interfaces === "on" || vpn.processes === "on" || vpn.proxy === "on"
+                  ? "warning"
+                  : "info"
+              }
+            />
+            <div className="monitoring-panel-box">
+              <p>
+                隧道网卡：{vpn.interfaces}；代理进程：{vpn.processes}；代理变量：{vpn.proxy}
+              </p>
+              <p>代理地址：{Array.from(new Set(vpn.proxy_hosts)).join("、") || "无"}</p>
+            </div>
+          </div>
         </Card>
 
         <Card title="网速" className="monitoring-card">
-          <p>
-            下载作业速度：
-            <span title={exactSpeed(resources.download_speed_bytes_per_s)}>
-              {formatSpeed(resources.download_speed_bytes_per_s)}
-            </span>
-          </p>
-          <NetworkChart history={resources.history} />
+          <div className="monitoring-card-body">
+            <div className="monitoring-panel-box">
+              <p>
+                下载作业速度：
+                <span title={exactSpeed(resources.download_speed_bytes_per_s)}>
+                  {formatSpeed(resources.download_speed_bytes_per_s)}
+                </span>
+              </p>
+            </div>
+            <NetworkChart history={resources.history} />
+          </div>
         </Card>
 
         <Card title="资源占用" className="monitoring-card">
-          <WorkerResources worker={resources.worker} />
-          <p>
-            CPU：
-            {resources.cpu_percent === null ? "等待采样" : `${resources.cpu_percent.toFixed(1)}%`}
-          </p>
-          <p>
-            内存：{formatBytes(usedMemory)} / {formatBytes(resources.memory_total_bytes)}
-          </p>
-          <p>
-            交换区：{formatBytes(resources.swap_total_bytes - resources.swap_free_bytes)} /{" "}
-            {formatBytes(resources.swap_total_bytes)}
-          </p>
+          <div className="monitoring-card-body">
+            <WorkerResources worker={resources.worker} />
+            <div className="monitoring-panel-box">
+              <p>
+                CPU：
+                {resources.cpu_percent === null
+                  ? "等待采样"
+                  : `${resources.cpu_percent.toFixed(1)}%`}
+              </p>
+              <p>
+                内存：{formatBytes(usedMemory)} / {formatBytes(resources.memory_total_bytes)}
+              </p>
+              <p>
+                交换区：{formatBytes(resources.swap_total_bytes - resources.swap_free_bytes)} /{" "}
+                {formatBytes(resources.swap_total_bytes)}
+              </p>
+            </div>
+          </div>
         </Card>
       </div>
     </section>

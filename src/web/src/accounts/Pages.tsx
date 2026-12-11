@@ -87,12 +87,15 @@ export function PasswordPage(): ReactElement {
   const [form] = Form.useForm<PasswordInput & { confirmation: string }>();
   const action = useAccountAction();
   return (
-    <section className="accounts-page">
+    <section className="accounts-page accounts-page-narrow">
       <header className="app-page-header">
         <Breadcrumb items={[{ title: "账号" }, { title: "修改密码" }]} />
         <Typography.Title level={2} className="app-page-title">
           修改密码
         </Typography.Title>
+        <Typography.Text type="secondary" className="accounts-header-sub">
+          更新当前账号的登录密码，保存后立即生效。
+        </Typography.Text>
       </header>
       <ActionFailure action={action} />
       {identity.data?.must_change_password && (
@@ -158,15 +161,17 @@ export function PasswordPage(): ReactElement {
           >
             <Input.Password autoComplete="new-password" />
           </Form.Item>
-          <Button
-            aria-label="保存密码"
-            htmlType="submit"
-            type="primary"
-            loading={action.busy}
-            disabled={action.busy}
-          >
-            保存密码
-          </Button>
+          <div className="accounts-modal-footer">
+            <Button
+              aria-label="保存密码"
+              htmlType="submit"
+              type="primary"
+              loading={action.busy}
+              disabled={action.busy}
+            >
+              保存密码
+            </Button>
+          </div>
         </Form>
       </Card>
     </section>
@@ -331,9 +336,14 @@ export function AccountsPage(): ReactElement {
       <header className="app-page-header">
         <Breadcrumb items={[{ title: "系统" }, { title: "账号管理" }]} />
         <Flex className="accounts-header-row" justify="space-between" align="center" wrap="wrap">
-          <Typography.Title level={2} className="app-page-title">
-            账号管理
-          </Typography.Title>
+          <div>
+            <Typography.Title level={2} className="app-page-title">
+              账号管理
+            </Typography.Title>
+            <Typography.Text type="secondary" className="accounts-header-sub">
+              管理平台成员账号、角色权限、存储根访问策略与下载凭据。
+            </Typography.Text>
+          </div>
           <Button
             type="primary"
             onClick={() => {
@@ -361,7 +371,7 @@ export function AccountsPage(): ReactElement {
           pagination={false}
           loading={list.isFetching}
         />
-        <Flex justify="end">
+        <div className="accounts-table-footer">
           <Space>
             <Button
               disabled={previous.length === 0 || list.isFetching}
@@ -385,7 +395,7 @@ export function AccountsPage(): ReactElement {
               下一页
             </Button>
           </Space>
-        </Flex>
+        </div>
       </Card>
       <Modal
         open={editor !== null}
@@ -481,9 +491,11 @@ export function AccountsPage(): ReactElement {
           >
             <Input.Password autoComplete="new-password" />
           </Form.Item>
-          <Button aria-label="保存账号" htmlType="submit" type="primary" loading={action.busy}>
-            保存账号
-          </Button>
+          <div className="accounts-modal-footer">
+            <Button aria-label="保存账号" htmlType="submit" type="primary" loading={action.busy}>
+              保存账号
+            </Button>
+          </div>
         </Form>
       </Modal>
       <AccountStoragePermissionsDrawer
@@ -523,39 +535,47 @@ function DownloadTokenSection(): ReactElement {
       {state.isError && <DiagnosticCard failure={toFailureView(state.error)} />}
       <ActionFailure action={action} />
       <Card>
-        <Typography.Title level={3} className="app-card-heading">
-          Hugging Face token
-        </Typography.Title>
-        {state.data && (
-          <Typography.Text>{state.data.configured ? "已设置" : "未设置"}</Typography.Text>
-        )}
-        <Form
-          form={form}
-          onFinish={(values: { token: string }) => {
-            apply(values.token);
-          }}
-        >
-          <Form.Item
-            name="token"
-            label="token"
-            rules={[{ required: true, message: "请输入 token" }]}
+        <div className="accounts-token-head">
+          <Typography.Title level={3} className="app-card-heading">
+            Hugging Face token
+          </Typography.Title>
+          {state.data && (
+            <Tag color={state.data.configured ? "success" : "default"}>
+              {state.data.configured ? "已设置" : "未设置"}
+            </Tag>
+          )}
+        </div>
+        <div className="accounts-token-bar">
+          <Form
+            form={form}
+            className="accounts-token-form"
+            onFinish={(values: { token: string }) => {
+              apply(values.token);
+            }}
           >
-            <Input.Password autoComplete="off" />
-          </Form.Item>
-          <Space size="small">
-            <Button htmlType="submit" loading={action.busy} disabled={action.busy}>
-              设置 token
-            </Button>
-            <Button
-              disabled={action.busy || !state.data?.configured}
-              onClick={() => {
-                apply(null);
-              }}
+            <Form.Item
+              name="token"
+              label="token"
+              className="accounts-token-item"
+              rules={[{ required: true, message: "请输入 token" }]}
             >
-              清除 token
-            </Button>
-          </Space>
-        </Form>
+              <Input.Password autoComplete="off" placeholder="输入 Hugging Face 访问令牌" />
+            </Form.Item>
+            <Space size="small">
+              <Button type="primary" htmlType="submit" loading={action.busy} disabled={action.busy}>
+                设置 token
+              </Button>
+              <Button
+                disabled={action.busy || !state.data?.configured}
+                onClick={() => {
+                  apply(null);
+                }}
+              >
+                清除 token
+              </Button>
+            </Space>
+          </Form>
+        </div>
       </Card>
     </section>
   );

@@ -1,25 +1,55 @@
 /* 两栏均可收缩；长路径和文件名只在本栏截断，1280×900下不撑出页面。 */
 .file-viewer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
   min-width: 0;
   max-width: 100%;
-  padding: var(--rdp-space-3) 0;
+}
+.file-viewer-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+.file-viewer-caption {
+  margin: 0;
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
 }
 .file-viewer select {
   max-width: 100%;
 }
 .file-viewer-columns {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-  gap: var(--rdp-space-3);
+  grid-template-columns: minmax(240px, 2fr) minmax(0, 3fr);
+  gap: var(--rdp-space-4);
+  align-items: start;
 }
 .file-viewer-directory,
 .file-viewer-preview {
   min-width: 0;
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
   overflow: hidden;
 }
 .file-viewer-directory {
-  max-height: 60vh;
+  max-height: 62vh;
   overflow-y: auto;
+}
+.file-viewer-pager {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--rdp-space-2);
+  margin-top: var(--rdp-space-3);
+  padding-top: var(--rdp-space-2);
+  border-top: var(--rdp-line) solid var(--rdp-border);
 }
 .file-viewer-row {
   min-width: 0;
@@ -34,6 +64,8 @@
 }
 .file-viewer-row small {
   display: block;
+  margin-top: 2px;
+  color: var(--rdp-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -47,8 +79,13 @@
 .file-viewer-preview img {
   max-width: 100%;
   max-height: 55vh;
+  border-radius: var(--rdp-radius-small);
 }
 .file-viewer-text {
+  margin: 0;
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  background: var(--rdp-surface);
   font-family: var(--rdp-mono);
   font-size: var(--rdp-font-code);
   line-height: var(--rdp-code-line-height);
@@ -146,10 +183,10 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-2);
-  padding: var(--rdp-space-2) var(--rdp-space-3);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
   border: var(--rdp-line) solid var(--rdp-border);
   border-radius: var(--rdp-radius-control);
-  background: var(--rdp-subtle);
+  background: var(--rdp-page);
   min-width: 0;
 }
 

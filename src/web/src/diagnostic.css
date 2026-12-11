@@ -54,8 +54,9 @@
 .diagnostic-defect-report {
   margin: 0;
   padding: var(--rdp-space-3);
-  background: var(--rdp-subtle);
+  background: var(--rdp-page);
   border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
   overflow-x: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -105,9 +106,9 @@
 
 /* 作业诊断区域覆盖普通 antd 卡片，保留告警提示的醒目程度。 */
 .jobs-diagnostics .ant-card:not([role="alert"]) {
-  background: var(--rdp-subtle);
-  border: 0;
-  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-page);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
 }
 .jobs-diagnostics .diagnostic-group {
   display: grid;

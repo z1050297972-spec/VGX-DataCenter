@@ -12,10 +12,10 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-3);
-  padding: var(--rdp-space-3);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
   border: var(--rdp-line) solid var(--rdp-border);
   border-radius: var(--rdp-radius-control);
-  background: var(--rdp-subtle);
+  background: var(--rdp-page);
   min-width: 0;
 }
 
@@ -38,10 +38,10 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-2);
-  padding: var(--rdp-space-3);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
   border: var(--rdp-line) solid var(--rdp-border);
   border-radius: var(--rdp-radius-control);
-  background: var(--rdp-surface);
+  background: var(--rdp-page);
   min-width: 0;
 }
 
@@ -59,7 +59,7 @@
   padding: var(--rdp-space-1) var(--rdp-space-2);
   border: var(--rdp-line) solid var(--rdp-border);
   border-radius: var(--rdp-radius-small);
-  background: var(--rdp-subtle);
+  background: var(--rdp-surface);
   font-family: var(--rdp-mono);
   font-size: var(--rdp-font-caption);
   font-variant-numeric: tabular-nums;
@@ -76,10 +76,10 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--rdp-space-3);
-  padding: var(--rdp-space-3);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
   border: var(--rdp-line) solid var(--rdp-border);
   border-radius: var(--rdp-radius-control);
-  background: var(--rdp-surface);
+  background: var(--rdp-page);
   min-width: 0;
 }
 
@@ -152,10 +152,10 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-3);
-  padding: var(--rdp-space-3);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
   border: var(--rdp-line) solid var(--rdp-border-strong);
   border-radius: var(--rdp-radius-control);
-  background: var(--rdp-surface);
+  background: var(--rdp-page);
   min-width: 0;
 }
 

@@ -1,18 +1,66 @@
-/* 网格间距与其他页面卡片一致，列宽由 antd 的响应式栅格管理。 */
+/* 网格间距与其他页面卡片一致，2×2 卡片内用暖米白信息块保持统一三层色阶。 */
 .monitoring-page {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--rdp-space-5);
+  gap: var(--rdp-space-4);
   min-width: 0;
 }
 .monitoring-card {
   height: 100%;
+  min-width: 0;
+}
+.monitoring-card-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  min-width: 0;
 }
 /* 现有监控测试环境没有 matchMedia，不能挂载依赖它的 antd Row。 */
 .monitoring-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--rdp-space-5);
+  gap: var(--rdp-space-4);
+  min-width: 0;
+}
+.monitoring-panel-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+.monitoring-panel-box p {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.monitoring-chart-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+.monitoring-chart-legend {
+  margin: 0;
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+}
+.monitoring-check-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  justify-items: start;
+}
+.monitoring-check-box p {
+  margin: 0;
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
 }
 @media (max-width: 991px) {
   .monitoring-grid {
@@ -24,5 +72,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
   gap: var(--rdp-space-2);
+  margin: 0;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }

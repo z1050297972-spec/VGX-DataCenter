@@ -1,7 +1,7 @@
 // 数据集详情共享部件（11、16、M1-04）；索引时间和现场 JSON 时间不混为一份快照。
 import { lazy, Suspense, useState, type ReactElement } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { Alert, Button, Col, Flex, Row, Typography } from "antd";
+import { Alert, Button, Flex, Space, Typography } from "antd";
 import {
   enrichDatasetMetadata,
   rescanDataset,
@@ -87,36 +87,40 @@ function DetailSession(props: {
     const datasetId = props.detail.entry.dataset_id;
     return (
       <section aria-label="数据集详情">
-        <Flex component="header" justify="space-between" align="center" gap="middle" wrap>
-          <Flex align="center" gap="small" wrap>
-            <Button type="text" onClick={props.onClose}>
-              返回列表
-            </Button>
-            <Typography.Title level={3} className="browser-detail-title">
-              {props.detail.entry.name}
-            </Typography.Title>
-          </Flex>
-          <Flex gap="small" wrap>
-            <Button
-              aria-label="查看原文件"
-              type={fileViewerMode === "files" ? "primary" : "default"}
-              disabled={!datasetId}
-              onClick={() => {
-                setFileViewerMode((prev) => (prev === "files" ? "closed" : "files"));
-              }}
-            >
-              {fileViewerMode === "files" ? "关闭原文件" : "查看原文件"}
-            </Button>
-            <Button
-              aria-label="Episode 同步查看"
-              type={fileViewerMode === "episode" ? "primary" : "default"}
-              disabled={!datasetId}
-              onClick={() => {
-                setFileViewerMode((prev) => (prev === "episode" ? "closed" : "episode"));
-              }}
-            >
-              {fileViewerMode === "episode" ? "关闭同步查看" : "Episode 同步查看"}
-            </Button>
+        <header className="browser-detail-header">
+          <div className="browser-detail-header-top">
+            <Flex align="center" gap="small" wrap>
+              <Button size="small" onClick={props.onClose}>
+                返回列表
+              </Button>
+              <Typography.Title level={3} className="browser-detail-title">
+                {props.detail.entry.name}
+              </Typography.Title>
+            </Flex>
+            <Space size="small" wrap>
+              <Button
+                aria-label="查看原文件"
+                type={fileViewerMode === "files" ? "primary" : "default"}
+                disabled={!datasetId}
+                onClick={() => {
+                  setFileViewerMode((prev) => (prev === "files" ? "closed" : "files"));
+                }}
+              >
+                {fileViewerMode === "files" ? "关闭原文件" : "查看原文件"}
+              </Button>
+              <Button
+                aria-label="Episode 同步查看"
+                type={fileViewerMode === "episode" ? "primary" : "default"}
+                disabled={!datasetId}
+                onClick={() => {
+                  setFileViewerMode((prev) => (prev === "episode" ? "closed" : "episode"));
+                }}
+              >
+                {fileViewerMode === "episode" ? "关闭同步查看" : "Episode 同步查看"}
+              </Button>
+            </Space>
+          </div>
+          <div className="browser-detail-header-actions">
             <Button
               aria-label="编辑"
               disabled={!datasetId || !!state}
@@ -136,8 +140,8 @@ function DetailSession(props: {
             >
               关联作业
             </Button>
-          </Flex>
-        </Flex>
+          </div>
+        </header>
         {fileViewerOpen && datasetId && (
           <div className="browser-detail-section">
             <Suspense fallback={<p role="status">正在加载原文件查看器</p>}>
@@ -254,20 +258,24 @@ function DetailContent({
         />
       )}
       <div className="browser-detail-section">
-        <Row gutter={[16, 8]} className="browser-detail-summary">
-          <Col xs={24} md={12}>
+        <div className="browser-detail-summary">
+          <div className="browser-meta-tile">
+            <span className="browser-meta-label">数据集编号</span>
             <p className="browser-detail-mono">{detail.entry.dataset_id ?? "身份未知"}</p>
-          </Col>
-          <Col xs={24} md={12}>
+          </div>
+          <div className="browser-meta-tile">
+            <span className="browser-meta-label">当前入口路径</span>
             <p className="browser-detail-mono">{detail.entry.entry_path}</p>
-          </Col>
-          <Col xs={24} md={12}>
+          </div>
+          <div className="browser-meta-tile">
+            <span className="browser-meta-label">索引时间</span>
             <p>索引时间：{formatDateTime(detail.indexed_at)}</p>
-          </Col>
-          <Col xs={24} md={12}>
+          </div>
+          <div className="browser-meta-tile">
+            <span className="browser-meta-label">本次读取</span>
             <p>本次读取：{formatDateTime(detail.observed_at)}</p>
-          </Col>
-        </Row>
+          </div>
+        </div>
       </div>
       {otherEntries.length > 0 && (
         <section className="browser-detail-section">

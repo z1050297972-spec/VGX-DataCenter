@@ -217,7 +217,7 @@ function ToolCommandBox(props: {
 }): ReactElement {
   return (
     <div>
-      <Flex justify="space-between" align="center">
+      <Flex justify="space-between" align="center" className="tools-command-head">
         <Typography.Text strong>执行命令（可直接复制到终端复现）</Typography.Text>
         <Button
           size="small"

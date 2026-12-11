@@ -93,7 +93,7 @@ function PreviewViewer({
     layoutUrl: `${window.location.origin}/api/robots/${String(robot.robot_id)}/preview-layout`,
   });
   return (
-    <Flex vertical gap="large">
+    <section className="collection-page">
       <header className="app-page-header">
         <Breadcrumb items={[{ title: <Link to="/robots">机器人</Link> }, { title: "实时预览" }]} />
         <Flex justify="space-between" align="center" wrap gap="small">
@@ -162,7 +162,7 @@ function PreviewViewer({
           />
         </Card>
       )}
-    </Flex>
+    </section>
   );
 }
 

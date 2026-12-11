@@ -1,6 +1,6 @@
 // 共用一致性面板（11 Q14、M1-04）；直接展示后端合并结果，不把样例数当问题总数。
 import type { ReactElement } from "react";
-import { Alert, Button, Card, Flex, Space, Typography } from "antd";
+import { Alert, Button, Card, Space, Typography } from "antd";
 import { rescanAllDatasets, type DatasetPanel } from "../api/datasets";
 import { DiagnosticCard, DiagnosticEntries } from "../DiagnosticCard";
 import { formatDateTime } from "../time";
@@ -80,9 +80,9 @@ export function ConsistencyPanel(props: {
     }))
     .filter((entry) => entry.severities.length > 0);
   return (
-    <section aria-label="一致性面板">
-      <Flex justify="space-between" align="center" wrap gap="small">
-        <p>
+    <section aria-label="一致性面板" className="browser-consistency-panel">
+      <div className="browser-consistency-bar">
+        <p className="browser-consistency-time">
           上次排查时间：
           {props.data.indexed_at ? formatDateTime(props.data.indexed_at) : "尚未排查"}
           （最近结果发布时间，含自动刷新）
@@ -101,7 +101,7 @@ export function ConsistencyPanel(props: {
             排查
           </Button>
         </Space>
-      </Flex>
+      </div>
       {rescan.error && <DiagnosticCard failure={toFailureView(rescan.error)} />}
       <ManualCheckHelp />
       {groups.length === 0 ? (

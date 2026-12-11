@@ -83,21 +83,23 @@ export function FileViewer(props: FileViewerProps & { datasetId: string }): Reac
   }
   return (
     <section aria-label="原文件查看器" className="file-viewer">
-      <p>数据盘原文件 · 只读</p>
-      <Select
-        virtual={false}
-        aria-label="选择原文件链接"
-        placeholder="请选择链接"
-        value={linkName || undefined}
-        className="file-viewer-select-full"
-        options={uniqueLinks.map((name) => ({ value: name, label: name }))}
-        onChange={(name: string) => {
-          setSelectedLink(name);
-          setPath("");
-          setOffset(0);
-          setSelected(null);
-        }}
-      />
+      <div className="file-viewer-head">
+        <p className="file-viewer-caption">数据盘原文件 · 只读</p>
+        <Select
+          virtual={false}
+          aria-label="选择原文件链接"
+          placeholder="请选择链接"
+          value={linkName || undefined}
+          className="file-viewer-select-full"
+          options={uniqueLinks.map((name) => ({ value: name, label: name }))}
+          onChange={(name: string) => {
+            setSelectedLink(name);
+            setPath("");
+            setOffset(0);
+            setSelected(null);
+          }}
+        />
+      </div>
       {!uniqueLinks.length && <p>没有已登记链接，请重新扫描后查看。</p>}
       {linkName && (
         <>
@@ -250,24 +252,26 @@ function Directory(props: {
         <FileRow key={item.name} item={item} onOpen={props.onOpen} />
       ))}
       {props.page && !props.page.items.length && <p>空目录</p>}
-      <Button
-        aria-label="原文件上一页"
-        disabled={!props.offset || props.fetching}
-        onClick={() => {
-          props.onPage(Math.max(0, props.offset - 100));
-        }}
-      >
-        上一页
-      </Button>
-      <Button
-        aria-label="原文件下一页"
-        disabled={!props.page?.has_more || props.fetching}
-        onClick={() => {
-          props.onPage(props.offset + 100);
-        }}
-      >
-        下一页
-      </Button>
+      <div className="file-viewer-pager">
+        <Button
+          aria-label="原文件上一页"
+          disabled={!props.offset || props.fetching}
+          onClick={() => {
+            props.onPage(Math.max(0, props.offset - 100));
+          }}
+        >
+          上一页
+        </Button>
+        <Button
+          aria-label="原文件下一页"
+          disabled={!props.page?.has_more || props.fetching}
+          onClick={() => {
+            props.onPage(props.offset + 100);
+          }}
+        >
+          下一页
+        </Button>
+      </div>
     </>
   );
 }

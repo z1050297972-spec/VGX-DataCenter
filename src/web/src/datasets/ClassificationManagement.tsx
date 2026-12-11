@@ -84,14 +84,13 @@ function AddClassificationTermBar({
   }
 
   return (
-    <Flex gap="small" align="center" wrap="wrap">
+    <div className="classification-add-bar">
       <Input
         aria-label={`新增${kindLabel}编码`}
         placeholder={`新${kindLabel}编码（如 sim_bench 或 整理桌面）`}
         maxLength={128}
         disabled={disabled}
         value={code}
-        style={{ width: 240 }}
         onChange={(event) => {
           setCode(event.target.value);
         }}
@@ -103,7 +102,6 @@ function AddClassificationTermBar({
         maxLength={128}
         disabled={disabled}
         value={name}
-        style={{ width: 220 }}
         onChange={(event) => {
           setName(event.target.value);
         }}
@@ -118,7 +116,7 @@ function AddClassificationTermBar({
       >
         新增{kindLabel}
       </Button>
-    </Flex>
+    </div>
   );
 }
 

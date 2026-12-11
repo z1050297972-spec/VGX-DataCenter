@@ -1,18 +1,252 @@
-/* A 的栅格由 antd 控制，留白使说明行与内容卡片分组。 */
-.dataset-layout-a {
-  margin-top: var(--rdp-space-5);
+/* 数据集浏览页与详情页样式：平衡页头、筛选卡、双栏树表、目录大表与详情元数据布局。 */
+.browser-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--rdp-space-3);
+  margin-bottom: var(--rdp-space-4);
+  min-width: 0;
 }
+
+.browser-header .browser-page-title.ant-typography {
+  margin: var(--rdp-space-1) 0 0;
+}
+
+.browser-page-subtitle {
+  margin-top: var(--rdp-space-1);
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+}
+
+.browser-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.browser-action-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-accent-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-surface);
+  color: var(--rdp-accent-on-soft);
+  font-size: var(--rdp-font-caption);
+  font-weight: 500;
+  text-decoration: none;
+  transition:
+    border-color var(--rdp-transition),
+    background-color var(--rdp-transition),
+    color var(--rdp-transition);
+}
+
+.browser-action-link:hover {
+  border-color: var(--rdp-accent-border-hover);
+  background: var(--rdp-accent-soft-hover);
+  color: var(--rdp-accent-hover);
+}
+
+/* 筛选托盘只覆盖独立的筛选卡，避免把带表格的内容卡一起染灰。 */
+.browser-filter-card {
+  margin-bottom: var(--rdp-space-4);
+}
+
+.browser-filter-card.ant-card {
+  background: var(--rdp-subtle);
+  border-color: var(--rdp-border);
+}
+
+/* Select 的容器色通过组件变量控制，弹出菜单仍使用 elevated 表面。 */
+.browser-filter-card .ant-select {
+  --ant-select-selector-bg: var(--rdp-surface);
+}
+
+.dataset-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  margin: 0;
+}
+
+.browser-filter-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.browser-filter-search {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.browser-filter-grid {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1.1fr) minmax(0, 0.95fr) minmax(0, 0.9fr) minmax(0, 1fr) minmax(0, 1.35fr)
+    minmax(0, 0.7fr);
+  gap: var(--rdp-space-3);
+  align-items: end;
+  min-width: 0;
+}
+
+.browser-filter-grid-five {
+  grid-template-columns:
+    minmax(0, 1.15fr) minmax(0, 0.95fr) minmax(0, 1fr) minmax(0, 1.35fr)
+    minmax(0, 0.75fr);
+}
+
+.browser-filter-more {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--rdp-space-3);
+  padding-top: var(--rdp-space-3);
+  border-top: var(--rdp-line) solid var(--rdp-border);
+  align-items: end;
+  min-width: 0;
+}
+
+/* 既有字段 label 没有独立类名，限定筛选区统一小字标签。 */
+.dataset-filters label {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-label);
+  letter-spacing: var(--rdp-tracking-label);
+  color: var(--rdp-muted);
+  display: flex;
+  gap: var(--rdp-space-1);
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* 筛选项由栅格分配宽度，覆盖共用控件原来的固定宽度。 */
+.dataset-filters .ant-select {
+  min-width: 0;
+  width: 100%;
+}
+
+.browser-filter-wide {
+  min-width: 0;
+  width: 100%;
+}
+
+.browser-filter-medium {
+  min-width: 0;
+  width: 100%;
+}
+
+.browser-filter-scene {
+  min-width: 0;
+  width: 100%;
+}
+
+.browser-filter-tasks {
+  min-width: 0;
+  width: 100%;
+}
+
+.browser-filter-action {
+  display: flex;
+  align-items: end;
+}
+
+.browser-consistency-ok {
+  margin-top: var(--rdp-space-4);
+}
+
+/* 布局工具条：左视图切换与提示，右目录树折叠/刷新/一致性面板，两端对齐。 */
+.browser-workspace-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-3);
+  margin-bottom: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.browser-workspace-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.browser-workspace-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.browser-workspace-hint {
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+}
+
+/* 布局 A 双栏栅格：左侧紧凑粘性目录导航，右侧主工作区宽敞展开，消除左右宽/高失衡。 */
+.dataset-layout-a {
+  display: grid;
+  grid-template-columns: minmax(256px, 296px) minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  align-items: start;
+  min-width: 0;
+}
+
+.dataset-layout-a-expanded {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.dataset-tree-aside {
+  min-width: 0;
+}
+
+.dataset-tree-card .ant-card-body {
+  padding: var(--rdp-space-3) var(--rdp-space-4);
+}
+
+.dataset-tree-tabs .ant-tabs-nav {
+  margin-bottom: var(--rdp-space-2);
+}
+
+.dataset-tree-scroll {
+  min-width: 0;
+}
+
+.dataset-main-column {
+  min-width: 0;
+}
+
+.dataset-layout-a main {
+  min-width: 0;
+  overflow-x: clip;
+}
+
 /* 名字单行、放不下用省略号（悬停看全名）；数量和大小在名字下一行。 */
 .dataset-tree-node {
   display: block;
   min-width: 0;
 }
+
 .dataset-tree-name {
   display: block;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
 .dataset-tree-meta {
   display: block;
   color: var(--rdp-muted);
@@ -21,10 +255,30 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
 .dataset-layout-a .ant-tree .ant-tree-node-content-wrapper {
   min-width: 0;
   overflow: hidden;
 }
+
+/* 列表顶栏：左计数、右批量操作，去除默认段落边距避免垂直错位。 */
+.dataset-list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-2);
+  margin-bottom: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.dataset-list-count {
+  margin: 0;
+  font-size: var(--rdp-font-caption);
+  font-weight: 500;
+  color: var(--rdp-muted);
+}
+
 .dataset-json {
   font-family: var(--rdp-mono);
   font-size: var(--rdp-font-code);
@@ -37,67 +291,43 @@
   background: var(--rdp-subtle);
   padding: var(--rdp-space-3);
 }
-.dataset-filters {
-  margin: 0;
-}
-.browser-filter-topbar {
-  margin-bottom: var(--rdp-space-3);
-}
-.browser-filter-search {
-  flex: 1 1 280px;
-  min-width: 0;
-  max-width: 520px;
-}
-.browser-filter-more {
-  margin-top: var(--rdp-space-3);
-  padding-top: var(--rdp-space-3);
-  border-top: var(--rdp-line) solid var(--rdp-border);
-}
-.browser-consistency-ok {
-  margin-top: var(--rdp-space-4);
-}
-/* 既有字段 label 没有独立类名，限定筛选区统一小字标签。 */
-.dataset-filters label {
-  font-family: var(--rdp-mono);
-  font-size: var(--rdp-font-label);
-  letter-spacing: var(--rdp-tracking-label);
-  color: var(--rdp-muted);
-  display: flex;
-  gap: var(--rdp-space-2);
-  flex-direction: column;
-  align-items: stretch;
-  min-width: 0;
-  max-width: 100%;
-}
-.dataset-layout-a main {
-  min-width: 0;
-  overflow-x: clip;
-}
 
 /* M1-05 布局 B 与切换器；部件样式沿用上面的 dataset-tree-*。 */
 .dataset-toolbar {
   display: flex;
-  gap: var(--rdp-space-4);
+  gap: var(--rdp-space-3);
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  margin: var(--rdp-space-3) 0;
+  margin-bottom: var(--rdp-space-3);
 }
+
 .dataset-layout-b {
   max-width: 100%;
   min-width: 0;
 }
-/* 名字列限宽，长名字用省略号；全名在悬停提示里。 */
+
+/* 名字列自适应列宽，长名字用省略号；全名在悬停提示里。 */
 .dataset-table-name {
-  max-width: 360px;
+  max-width: 100%;
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.dataset-list-cell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  min-width: 0;
+}
+
 .dataset-layout-b .ant-btn.dataset-table-name {
   padding: 0;
   height: auto;
 }
+
 .dataset-row-selected > td {
   background: var(--rdp-accent-soft);
 }
@@ -112,89 +342,108 @@
   color: var(--rdp-muted);
 }
 
-.browser-filter-wide {
-  min-width: var(--rdp-width-filter-wide);
-}
-.browser-filter-medium {
-  min-width: var(--rdp-width-filter-medium);
-}
-.browser-filter-scene {
-  width: var(--rdp-width-filter-scene);
-  max-width: 100%;
-}
-.browser-filter-tasks {
-  width: var(--rdp-width-filter-tasks);
-  max-width: 100%;
-}
-
-.browser-header {
-  margin-bottom: var(--rdp-space-5);
-}
-.browser-filter-card {
-  margin-bottom: var(--rdp-space-5);
-}
-
-/* 筛选项由栅格分配宽度，覆盖共用控件原来的固定宽度。 */
-.dataset-filters .ant-select {
-  min-width: 0;
-  width: 100%;
-}
-
-/* 页头的 antd 标题有默认上边距，收紧以贴近面包屑。 */
-.browser-header .browser-page-title.ant-typography {
-  margin: var(--rdp-space-1) 0 0;
-}
-@media (min-width: 992px) {
-  .dataset-filters .browser-filter-column {
-    flex: 1 1 0;
-    max-width: none;
-  }
-  .dataset-filters .browser-filter-action {
-    flex: 0 0 auto;
-    width: auto;
-    max-width: none;
-  }
-}
-.browser-filter-action {
-  display: flex;
-  align-items: end;
-}
 .dataset-classification span + span::before {
   content: "·";
   margin-right: var(--rdp-space-2);
 }
+
+.dataset-classification,
+.dataset-tree-meta,
+.dataset-table-metric {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 数据集详情顶栏横幅与结构化元信息网格。 */
+.browser-detail-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-4);
+  margin-bottom: var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+
+.browser-detail-header-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+
+.browser-detail-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rdp-space-2);
+  padding-top: var(--rdp-space-3);
+  border-top: var(--rdp-line) solid var(--rdp-border);
+  min-width: 0;
+}
+
 .browser-detail-title.ant-typography {
   margin: 0;
+  overflow-wrap: anywhere;
 }
+
 .browser-detail-summary {
-  margin-top: var(--rdp-space-3);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--rdp-space-3);
+  min-width: 0;
 }
-.browser-detail-summary p {
+
+.browser-meta-tile {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: var(--rdp-space-2) var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+
+.browser-meta-tile p {
   margin: 0;
 }
+
+.browser-meta-label {
+  font-size: var(--rdp-font-label);
+  color: var(--rdp-muted);
+}
+
 .browser-detail-mono {
   font-family: var(--rdp-mono);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+
 .browser-detail-diagnostics {
   display: flex;
   flex-direction: column;
   gap: var(--rdp-space-3);
   margin-top: var(--rdp-space-3);
 }
+
 /* 空分节不画线；后续非空分节仍与上一个非空分节分隔。 */
 .browser-detail-section:not(:empty) ~ .browser-detail-section:not(:empty) {
   border-top: var(--rdp-line) solid var(--rdp-border);
   margin-top: var(--rdp-space-5);
   padding-top: var(--rdp-space-5);
 }
+
 /* 人工信息有内容时，才与同一信息容器中的 14 项标题分隔。 */
 .field-summary + .browser-information-title.ant-typography {
   border-top: var(--rdp-line) solid var(--rdp-border);
   padding-top: var(--rdp-space-5);
   margin-top: var(--rdp-space-5);
 }
+
 /* 详情中的既有分节标题保留语义级别，仅统一显示尺寸。 */
 [aria-label="数据集详情"] .ant-typography:is(h4, h5) {
   font-size: 16px;
@@ -202,20 +451,6 @@
   font-weight: 600;
   margin-top: 0;
   margin-bottom: var(--rdp-space-3);
-}
-
-/* 筛选托盘只覆盖独立的筛选卡，避免把带表格的内容卡一起染灰。 */
-.browser-filter-card.ant-card {
-  background: var(--rdp-subtle);
-  border-color: transparent;
-}
-/* Select 的容器色通过组件变量控制，弹出菜单仍使用 elevated 表面。 */
-.browser-filter-card .ant-select {
-  --ant-select-selector-bg: var(--rdp-surface);
-}
-.dataset-classification,
-.dataset-tree-meta {
-  font-variant-numeric: tabular-nums;
 }
 
 /* 收拢自单调用方微型样式（markdown / subtaskNotes / repoint / fieldSummary）。 */
@@ -241,16 +476,76 @@
   gap: var(--rdp-space-3);
 }
 
+.repoint-fields-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+}
+
 .repoint-modal-form label {
   display: flex;
   flex-direction: column;
   gap: var(--rdp-space-1);
 }
 
+.repoint-hint {
+  margin: 0;
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+}
+
 .repoint-select-full {
   width: 100%;
 }
 
+/* 一致性抽屉顶部栏与分类管理新增栏。 */
+.browser-consistency-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  min-width: 0;
+}
+
+.browser-consistency-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+}
+
+.browser-consistency-time {
+  margin: 0;
+  color: var(--rdp-muted);
+  font-size: var(--rdp-font-caption);
+}
+
+.classification-add-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: var(--rdp-space-2);
+  align-items: center;
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+}
+
+@media (max-width: 640px) {
+  .classification-add-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 顶部结构化元数据 6 项采用 3×2 卡片网格，取代单列左堆叠带来的右侧留白。 */
 .field-summary {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -258,19 +553,74 @@
 
 .field-summary dl {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: var(--rdp-space-2) var(--rdp-space-3);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--rdp-space-3);
+  margin: 0;
+}
+
+.field-summary-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-1);
+  padding: var(--rdp-space-2) var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-page);
+  min-width: 0;
 }
 
 .field-summary dt {
+  font-size: var(--rdp-font-label);
   color: var(--rdp-muted);
-}
-
-.field-summary dt::after {
-  content: "：";
 }
 
 .field-summary dd {
   margin: 0;
+  font-weight: 500;
+  color: var(--rdp-text);
   overflow-wrap: anywhere;
+}
+
+@media (min-width: 992px) {
+  .dataset-tree-aside {
+    position: sticky;
+    top: 76px;
+  }
+
+  .dataset-tree-scroll {
+    max-height: calc(100vh - 230px);
+    overflow-y: auto;
+    padding-right: var(--rdp-space-1);
+  }
+}
+
+@media (max-width: 1120px) {
+  .browser-filter-grid,
+  .browser-filter-grid-five {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 991px) {
+  .dataset-layout-a {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .browser-filter-more {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .field-summary dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .browser-filter-grid,
+  .browser-filter-grid-five,
+  .browser-filter-more,
+  .browser-detail-summary,
+  .field-summary dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

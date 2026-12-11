@@ -1,15 +1,23 @@
-/* 创建页面的长路径只在局部容器滚动；min-width:0 避免网格子项撑宽 1280px 页面。 */
+/* 创建页面采用居中舒适阅读宽度，消除宽屏下左重右空的失衡感；长路径只在局部容器滚动。 */
 .creation-page,
 .creation-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+.creation-page {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+}
 .creation-form {
   display: grid;
   gap: var(--rdp-space-4);
-  max-width: 720px;
   width: 100%;
+  min-width: 0;
 }
 .creation-fields {
   display: grid;
@@ -43,8 +51,23 @@
 .creation-actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
   gap: var(--rdp-space-3);
-  margin: var(--rdp-space-3) 0;
+  padding-top: var(--rdp-space-3);
+  border-top: var(--rdp-line) solid var(--rdp-border);
+}
+.creation-review-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-1);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+}
+.creation-review-meta p {
+  margin: 0;
 }
 .creation-review-grid {
   display: grid;
@@ -63,21 +86,26 @@
   max-width: 100%;
   max-height: 320px;
   overflow: auto;
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
 }
 .creation-scroll pre {
   width: max-content;
   min-width: 100%;
   margin: 0;
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-code);
 }
 .creation-note {
+  margin: 0;
   color: var(--rdp-muted);
 }
 .creation-page .ant-card {
   min-width: 0;
-  margin-bottom: var(--rdp-space-3);
 }
 .creation-page .ant-alert {
-  margin-bottom: var(--rdp-space-3);
   min-width: 0;
 }
 
@@ -85,16 +113,26 @@
   width: 100%;
 }
 
-/* 标题和首个表单分组分开，避免改变后续卡片之间的间距。 */
+/* 顶部标题与返回按钮左右对齐，形成清晰的二级页眉。 */
 .creation-header {
-  margin-bottom: var(--rdp-space-4);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--rdp-space-3);
+}
+
+.creation-header-main {
+  display: grid;
+  gap: var(--rdp-space-1);
+  min-width: 0;
 }
 
 .creation-subcard {
-  padding: var(--rdp-space-3);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
   border: var(--rdp-line) solid var(--rdp-border);
   border-radius: var(--rdp-radius-control);
-  background: var(--rdp-surface);
+  background: var(--rdp-page);
 }
 
 /* 可折叠的 14 项说明与计划中可选链接区：不卸载或隐藏可访问性树，消除超长首屏瀑布流。 */

@@ -21,7 +21,9 @@
 }
 .field-differences article {
   border: var(--rdp-line) solid var(--rdp-border);
-  padding: var(--rdp-space-2);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
   margin: var(--rdp-space-2) 0;
 }
 .field-differences dd {

@@ -25,7 +25,7 @@
   gap: var(--rdp-space-3);
   padding: var(--rdp-space-3) var(--rdp-space-4);
   border: var(--rdp-line) solid var(--rdp-border);
-  border-radius: var(--rdp-radius-control);
+  border-radius: var(--rdp-radius-card);
   background: var(--rdp-surface);
 }
 
@@ -42,6 +42,13 @@
   grid-template-columns: minmax(0, 1fr);
   gap: var(--rdp-space-4);
   min-width: 0;
+}
+
+@media (min-width: 981px) {
+  .downloads-side-column {
+    position: sticky;
+    top: 76px;
+  }
 }
 
 .downloads-advanced-collapse {
@@ -64,10 +71,10 @@
 
 .downloads-cmd-box {
   margin: 0;
-  padding: var(--rdp-space-3);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
   border: var(--rdp-line) solid var(--rdp-border);
   border-radius: var(--rdp-radius-control);
-  background: var(--rdp-subtle);
+  background: var(--rdp-page);
   font-family: var(--rdp-mono);
   font-size: var(--rdp-font-code);
   line-height: var(--rdp-code-line-height);
@@ -76,7 +83,7 @@
 }
 
 .downloads-cmd-primary {
-  border-color: var(--rdp-accent);
+  border-color: var(--rdp-accent-border);
   background: var(--rdp-accent-soft);
 }
 

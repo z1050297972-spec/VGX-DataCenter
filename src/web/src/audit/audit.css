@@ -3,12 +3,23 @@
   max-width: 100%;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--rdp-space-5);
+  gap: var(--rdp-space-4);
+}
+.audit-header-sub.ant-typography {
+  margin: 0;
+  font-size: var(--rdp-font-caption);
 }
 /* 表格可能很宽，网格、卡片与 antd 筛选列都必须允许收缩。 */
 .audit-content {
   min-width: 0;
   max-width: 100%;
+}
+.audit-filters {
+  padding: var(--rdp-space-3) var(--rdp-space-4);
+  margin-bottom: var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
 }
 .audit-filters .ant-col {
   min-width: 0;
@@ -52,7 +63,7 @@
   max-width: var(--rdp-width-origin-table);
   max-height: var(--rdp-width-job-card);
   overflow: auto;
-  background: var(--rdp-subtle);
+  background: var(--rdp-page);
   border: var(--rdp-line) solid var(--rdp-border);
   border-radius: var(--rdp-radius-control);
   font-family: var(--rdp-mono);
@@ -62,6 +73,28 @@
 }
 
 .audit-retention {
-  width: fit-content;
-  max-width: 100%;
+  width: 100%;
+}
+
+.audit-retention-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-3);
+}
+
+.audit-retention-info {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.audit-retention-hint {
+  font-size: var(--rdp-font-caption);
+  color: var(--rdp-muted);
+}
+
+.audit-retention-alert {
+  margin-top: var(--rdp-space-3);
 }

@@ -6,7 +6,6 @@ import {
   Breadcrumb,
   Button,
   Card,
-  Flex,
   Form,
   Input,
   Modal,
@@ -39,14 +38,17 @@ export function VocabularyPage(): ReactElement {
   const search = useSearch({ from: "/collection-vocabulary" });
   const navigate = useNavigate({ from: "/collection-vocabulary" });
   return (
-    <Flex vertical gap="large">
+    <section className="collection-page">
       <header className="app-page-header">
         <Breadcrumb items={[{ title: "采集词表" }]} />
         <Typography.Title level={2} className="app-page-title">
           采集词表
         </Typography.Title>
+        <Typography.Text type="secondary" className="collection-header-sub">
+          维护标准采集方式、采集用途以及数据集场景与任务词表。
+        </Typography.Text>
       </header>
-      <Card>
+      <Card size="small" className="collection-tabs-card">
         <Tabs
           activeKey={search.tab}
           onChange={(key) => {
@@ -75,7 +77,7 @@ export function VocabularyPage(): ReactElement {
       ) : (
         <VocabularyTable key={search.tab} kind={search.tab} />
       )}
-    </Flex>
+    </section>
   );
 }
 
@@ -204,9 +206,11 @@ function VocabularyTable({ kind }: { kind: VocabularyKind }): ReactElement {
               <Select options={DATA_ORIGINS.map((value) => ({ value, label: value }))} />
             </Form.Item>
           )}
-          <Button type="primary" htmlType="submit" loading={action.isPending}>
-            保存{label}
-          </Button>
+          <div className="collection-modal-footer">
+            <Button type="primary" htmlType="submit" loading={action.isPending}>
+              保存{label}
+            </Button>
+          </div>
         </Form>
       </Modal>
     </>

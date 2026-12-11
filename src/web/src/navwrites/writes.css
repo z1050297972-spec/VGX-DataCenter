@@ -33,9 +33,12 @@
 
 .navigation-write-page {
   display: grid;
-  gap: var(--rdp-space-5);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  width: 100%;
+  max-width: 920px;
+  margin: 0 auto;
 }
 .navigation-write-form {
   width: 100%;
-  max-width: 720px;
 }

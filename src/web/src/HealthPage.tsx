@@ -108,9 +108,14 @@ export function HealthPage(props: HealthPageProps = {}): ReactElement {
       <header className="app-page-header">
         <Breadcrumb items={[{ title: "概览" }]} />
         <Flex justify="space-between" align="center" gap="small" wrap>
-          <Typography.Title level={2} className="app-page-title">
-            平台概览
-          </Typography.Title>
+          <div>
+            <Typography.Title level={2} className="app-page-title">
+              平台概览
+            </Typography.Title>
+            <Typography.Text type="secondary" className="health-header-sub">
+              查看服务运行状态，快速进入数据集、模型权重、工具库与运维工作台。
+            </Typography.Text>
+          </div>
           {hasRouter && <HeaderQuickActions />}
         </Flex>
       </header>

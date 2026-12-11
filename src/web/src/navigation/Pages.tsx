@@ -45,19 +45,25 @@ function BlockSummary({ block }: { block: RecoveryBlock }): ReactElement {
   const shown = block.items?.length ?? 0;
   const total = block.total_items ?? 0;
   return (
-    <Typography.Paragraph>
-      设置时间：
-      {block.set_at ? <time dateTime={block.set_at}>{formatDateTime(block.set_at)}</time> : "未知"}
-      ；涉及作业：
-      {(block.job_ids ?? []).map((id) => (
-        <span key={id}>
-          <Link to="/jobs/$jobId" params={{ jobId: id }}>
-            #{id}
-          </Link>{" "}
-        </span>
-      ))}
-      ；对不上的项共 {total} 项{shown < total ? `，仅显示前 ${String(shown)} 项` : ""}
-    </Typography.Paragraph>
+    <div className="navigation-summary-bar">
+      <Typography.Paragraph>
+        设置时间：
+        {block.set_at ? (
+          <time dateTime={block.set_at}>{formatDateTime(block.set_at)}</time>
+        ) : (
+          "未知"
+        )}
+        ；涉及作业：
+        {(block.job_ids ?? []).map((id) => (
+          <span key={id}>
+            <Link to="/jobs/$jobId" params={{ jobId: id }}>
+              #{id}
+            </Link>{" "}
+          </span>
+        ))}
+        ；对不上的项共 {total} 项{shown < total ? `，仅显示前 ${String(shown)} 项` : ""}
+      </Typography.Paragraph>
+    </div>
   );
 }
 
@@ -92,22 +98,24 @@ function BlockDetails({ block }: { block: RecoveryBlock }): ReactElement {
             { title: "现在的情况", dataIndex: "actual", width: 220, ellipsis: true },
           ]}
         />
-        {account.data?.role === "administrator" ? (
-          <Button
-            type="primary"
-            danger
-            aria-label="已处理，放行写操作"
-            loading={acknowledge.isPending}
-            onClick={confirm}
-            className="navigation-action"
-          >
-            已处理，放行写操作
-          </Button>
-        ) : (
-          <Typography.Paragraph type="secondary" className="navigation-action">
-            需要管理员处理后才能放行。
-          </Typography.Paragraph>
-        )}
+        <div className="navigation-footer">
+          {account.data?.role === "administrator" ? (
+            <Button
+              type="primary"
+              danger
+              aria-label="已处理，放行写操作"
+              loading={acknowledge.isPending}
+              onClick={confirm}
+              className="navigation-action"
+            >
+              已处理，放行写操作
+            </Button>
+          ) : (
+            <Typography.Paragraph type="secondary" className="navigation-action">
+              需要管理员处理后才能放行。
+            </Typography.Paragraph>
+          )}
+        </div>
       </Card>
       {acknowledge.isError && <DiagnosticCard failure={toFailureView(acknowledge.error)} />}
     </>

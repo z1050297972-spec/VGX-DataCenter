@@ -25,8 +25,63 @@
 .jobs-wait-alert {
   margin-bottom: var(--rdp-space-3);
 }
+.jobs-header-sub.ant-typography {
+  margin: 0;
+  font-size: var(--rdp-font-caption);
+}
+.jobs-filter-bar {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.4fr) minmax(160px, 1fr) minmax(140px, 0.85fr) auto;
+  gap: var(--rdp-space-2);
+  align-items: center;
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+.jobs-filter-search {
+  width: 100%;
+  min-width: 0;
+}
 .jobs-filter {
-  width: var(--rdp-width-filter-wide);
+  width: 100%;
+  min-width: 0;
+}
+.jobs-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--rdp-space-2);
+}
+.jobs-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-2);
+}
+.jobs-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--rdp-space-3);
+  min-width: 0;
+}
+.jobs-meta-tile {
+  padding: var(--rdp-space-2) var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-page);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.jobs-relations {
+  margin-top: var(--rdp-space-3);
+}
+.jobs-actions-bar {
+  margin-top: var(--rdp-space-3);
+  padding-top: var(--rdp-space-3);
+  border-top: var(--rdp-line) solid var(--rdp-border);
 }
 .jobs-target-cell {
   max-width: var(--rdp-width-filter-tasks);
@@ -51,7 +106,8 @@
   min-width: 0;
   max-height: 480px;
   overflow: auto;
-  background: var(--rdp-subtle);
+  background: var(--rdp-page);
+  border: var(--rdp-line) solid var(--rdp-border);
   border-radius: var(--rdp-radius-control);
   padding: var(--rdp-space-4);
   margin: 0;
@@ -60,8 +116,20 @@
   line-height: var(--rdp-code-line-height);
 }
 
+@media (max-width: 960px) {
+  .jobs-filter-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .jobs-meta-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* 窄屏先显示标题，再显示可换行的操作链接。 */
 @media (max-width: 640px) {
+  .jobs-filter-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
   /* 两次类名覆盖 antd 的运行时 Flex 对齐规则。 */
   .jobs-header-row.jobs-header-row {
     align-items: flex-start;

@@ -55,18 +55,30 @@ export function DatasetFieldSummary(props: Props): ReactElement {
     <section aria-label="导航层结构化信息" className="field-summary">
       <Typography.Title level={5}>导航层人工信息</Typography.Title>
       <dl>
-        <dt>标题</dt>
-        <dd>{text(data.title)}</dd>
-        <dt>机器人型号</dt>
-        <dd>{text(data.robot_model)}</dd>
-        <dt>FPS</dt>
-        <dd>{fpsText(data.fps)}</dd>
-        <dt>数据来源</dt>
-        <dd>{text(data.data_origin, "未知")}</dd>
-        <dt>场景</dt>
-        <dd>{classificationScenes(data.scene, vocabulary?.scene_vocabulary)}</dd>
-        <dt>任务</dt>
-        <dd>{classificationTasks(data.tasks, vocabulary?.task_vocabulary)}</dd>
+        <div className="field-summary-item">
+          <dt>标题</dt>
+          <dd>{text(data.title)}</dd>
+        </div>
+        <div className="field-summary-item">
+          <dt>机器人型号</dt>
+          <dd>{text(data.robot_model)}</dd>
+        </div>
+        <div className="field-summary-item">
+          <dt>FPS</dt>
+          <dd>{fpsText(data.fps)}</dd>
+        </div>
+        <div className="field-summary-item">
+          <dt>数据来源</dt>
+          <dd>{text(data.data_origin, "未知")}</dd>
+        </div>
+        <div className="field-summary-item">
+          <dt>场景</dt>
+          <dd>{classificationScenes(data.scene, vocabulary?.scene_vocabulary)}</dd>
+        </div>
+        <div className="field-summary-item">
+          <dt>任务</dt>
+          <dd>{classificationTasks(data.tasks, vocabulary?.task_vocabulary)}</dd>
+        </div>
       </dl>
     </section>
   );

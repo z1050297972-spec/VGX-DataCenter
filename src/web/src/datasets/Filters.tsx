@@ -1,7 +1,7 @@
 import "./browser.css";
 // 共用筛选栏（16、M1-04）；筛选实际含义由后端决定，页面不从 Markdown 提取值。
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import { Button, Col, Flex, Input, Row, Select } from "antd";
+import { Button, Input, Select, Space } from "antd";
 import { UNLABELED_FILTER } from "./classificationLabels";
 import type { DatasetFilters } from "../api/datasets";
 import type { DatasetSearch } from "./search";
@@ -91,7 +91,7 @@ export function DatasetFilterBar(props: FilterProps): ReactElement {
 
   return (
     <div className="dataset-filters">
-      <Flex gap="small" align="center" wrap className="browser-filter-topbar">
+      <div className="browser-filter-topbar">
         <div className="browser-filter-search">
           <Input.Search
             aria-label="关键词搜索"
@@ -119,25 +119,29 @@ export function DatasetFilterBar(props: FilterProps): ReactElement {
             }}
           />
         </div>
-        <Button
-          aria-expanded={moreOpen}
-          onClick={() => {
-            setMoreOpen((open) => !open);
-          }}
-        >
-          {activeCollectionCount > 0 ? `更多筛选（${String(activeCollectionCount)}）` : "更多筛选"}
-        </Button>
-        {hasActiveFilters && (
-          <Button type="link" onClick={handleReset}>
-            重置筛选
+        <Space size="small" wrap>
+          <Button
+            aria-expanded={moreOpen}
+            onClick={() => {
+              setMoreOpen((open) => !open);
+            }}
+          >
+            {activeCollectionCount > 0
+              ? `更多筛选（${String(activeCollectionCount)}）`
+              : "更多筛选"}
           </Button>
-        )}
-      </Flex>
+          {hasActiveFilters && (
+            <Button type="link" onClick={handleReset}>
+              重置筛选
+            </Button>
+          )}
+        </Space>
+      </div>
       <PrimaryFilters {...props} />
       {moreOpen && (
-        <Row gutter={[12, 12]} className="browser-filter-more">
+        <div className="browser-filter-more">
           {collectionFilters.map(([key, options, label]) => (
-            <Col key={key} xs={24} sm={12} md={6} className="browser-filter-column">
+            <div key={key} className="browser-filter-column">
               <label>
                 {label}
                 <Select<string>
@@ -155,9 +159,9 @@ export function DatasetFilterBar(props: FilterProps): ReactElement {
                   }}
                 />
               </label>
-            </Col>
+            </div>
           ))}
-        </Row>
+        </div>
       )}
     </div>
   );
@@ -165,9 +169,12 @@ export function DatasetFilterBar(props: FilterProps): ReactElement {
 
 function PrimaryFilters(props: FilterProps): ReactElement {
   const { search, onChange } = props;
+  const hasRoots = props.options.storage_roots.length > 0;
   return (
-    <Row gutter={[12, 12]}>
-      <Col xs={24} sm={12} md={8} className="browser-filter-column">
+    <div
+      className={hasRoots ? "browser-filter-grid" : "browser-filter-grid browser-filter-grid-five"}
+    >
+      <div className="browser-filter-column">
         <label>
           机器人型号
           <Select
@@ -185,9 +192,9 @@ function PrimaryFilters(props: FilterProps): ReactElement {
             }}
           />
         </label>
-      </Col>
-      {props.options.storage_roots.length > 0 && (
-        <Col xs={24} sm={12} md={8} className="browser-filter-column">
+      </div>
+      {hasRoots && (
+        <div className="browser-filter-column">
           <label>
             存储根
             <Select
@@ -205,9 +212,9 @@ function PrimaryFilters(props: FilterProps): ReactElement {
               }}
             />
           </label>
-        </Col>
+        </div>
       )}
-      <Col xs={24} sm={12} md={8} className="browser-filter-column">
+      <div className="browser-filter-column">
         <label>
           数据来源
           <Select
@@ -225,9 +232,9 @@ function PrimaryFilters(props: FilterProps): ReactElement {
             }}
           />
         </label>
-      </Col>
+      </div>
       <ClassificationFilters {...props} />
-      <Col xs={24} sm={12} md={8} className="browser-filter-column">
+      <div className="browser-filter-column">
         <label>
           FPS
           <Select
@@ -250,8 +257,8 @@ function PrimaryFilters(props: FilterProps): ReactElement {
             }}
           />
         </label>
-      </Col>
-    </Row>
+      </div>
+    </div>
   );
 }
 
@@ -259,7 +266,7 @@ function PrimaryFilters(props: FilterProps): ReactElement {
 function ClassificationFilters(props: FilterProps): ReactElement {
   return (
     <>
-      <Col xs={24} sm={12} md={8} className="browser-filter-column">
+      <div className="browser-filter-column">
         <label>
           场景
           <Select<string>
@@ -277,8 +284,8 @@ function ClassificationFilters(props: FilterProps): ReactElement {
             }}
           />
         </label>
-      </Col>
-      <Col xs={24} sm={12} md={8} className="browser-filter-column">
+      </div>
+      <div className="browser-filter-column">
         <label>
           任务
           <Select<string[]>
@@ -306,7 +313,7 @@ function ClassificationFilters(props: FilterProps): ReactElement {
             }}
           />
         </label>
-      </Col>
+      </div>
     </>
   );
 }

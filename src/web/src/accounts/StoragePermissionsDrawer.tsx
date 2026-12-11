@@ -64,11 +64,11 @@ function AccountStoragePermissionsBody({ account }: { readonly account: Account 
 
   return (
     <div className="accounts-perm-drawer">
-      <Space wrap size="small">
+      <div className="accounts-drawer-banner">
         <Typography.Text strong>{account.display_name}</Typography.Text>
         <Typography.Text type="secondary">({account.login_name})</Typography.Text>
         <Tag>{isAdminTarget ? "管理员" : "成员"}</Tag>
-      </Space>
+      </div>
 
       {isAdminTarget && (
         <Alert
@@ -131,7 +131,7 @@ function AccountStoragePermissionsBody({ account }: { readonly account: Account 
       />
 
       {!isAdminTarget && (
-        <Flex justify="end" gap="small">
+        <div className="accounts-drawer-footer">
           <Button
             type="primary"
             disabled={!hasChanges || saveMutation.isPending}
@@ -140,7 +140,7 @@ function AccountStoragePermissionsBody({ account }: { readonly account: Account 
           >
             保存存储权限
           </Button>
-        </Flex>
+        </div>
       )}
     </div>
   );

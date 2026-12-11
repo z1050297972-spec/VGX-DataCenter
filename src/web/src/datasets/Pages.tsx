@@ -1,7 +1,7 @@
 // 数据集页面（M1-04、M1-05）：装配共用状态与部件，在本地 A/B 双视图布局之间切换；不承担索引计算或导航层写入。
 import { useEffect, type ReactElement } from "react";
 import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
-import { Alert, Breadcrumb, Button, Card, Flex, Segmented, Typography } from "antd";
+import { Alert, Breadcrumb, Button, Card, Segmented, Typography } from "antd";
 import { DATASET_PAGE_SIZE, type DatasetPanel } from "../api/datasets";
 import { useDatasetBrowser, useDatasetLayout, type ActiveDatasetLayout } from "./queries";
 import { BrowserFilters } from "./browserState";
@@ -25,18 +25,20 @@ export function DatasetsPage(): ReactElement {
   if (search.invalidDatasetSearch)
     return (
       <section>
-        <Flex justify="space-between" align="center" gap="middle" wrap className="browser-header">
+        <div className="browser-header">
           <div>
             <Breadcrumb items={[{ title: "数据集" }, { title: "浏览" }]} />
             <Typography.Title level={2} className="browser-page-title">
               数据集浏览
             </Typography.Title>
           </div>
-          <Flex align="center" gap="middle" wrap>
-            <Link to="/downloads">开源下载</Link>
+          <div className="browser-header-actions">
+            <Link className="browser-action-link" to="/downloads">
+              开源下载
+            </Link>
             <CreateDatasetEntry />
-          </Flex>
-        </Flex>
+          </div>
+        </div>
         <Alert
           type="error"
           showIcon
@@ -89,49 +91,62 @@ function BrowserContent(): ReactElement {
     (layout.layout === "A" && query.list.isFetching) ||
     query.trees.isFetching ||
     query.panel.isFetching;
+  const layoutSwitcher = (
+    <Segmented<ActiveDatasetLayout>
+      aria-label="布局切换"
+      name="dataset-layout"
+      value={layout.layout}
+      onChange={layout.choose}
+      options={[
+        { value: "A", label: "分栏树表" },
+        { value: "B", label: "目录大表" },
+      ]}
+    />
+  );
+  const refreshButton = (
+    <Button
+      aria-label="刷新"
+      loading={isRefreshing}
+      onClick={() => {
+        if (layout.layout === "A") void query.list.refetch();
+        void query.trees.refetch();
+        void query.panel.refetch();
+        void query.filters.refetch();
+      }}
+    >
+      刷新
+    </Button>
+  );
   return (
     <section>
-      <Flex justify="space-between" align="center" gap="middle" wrap className="browser-header">
+      <div className="browser-header">
         <div>
           <Breadcrumb items={[{ title: "数据集" }, { title: "浏览" }]} />
           <Typography.Title level={2} className="browser-page-title">
             数据集浏览
           </Typography.Title>
+          <div className="browser-page-subtitle">
+            按格式、任务与场景浏览数据集，支持多维筛选、批量分类与详情核验
+          </div>
         </div>
-        <Flex align="center" gap="middle" wrap>
-          <Segmented<ActiveDatasetLayout>
-            aria-label="布局切换"
-            name="dataset-layout"
-            value={layout.layout}
-            onChange={layout.choose}
-            options={[
-              { value: "A", label: "分栏树表" },
-              { value: "B", label: "目录大表" },
-            ]}
-          />
-          <Button
-            aria-label="刷新"
-            loading={isRefreshing}
-            onClick={() => {
-              if (layout.layout === "A") void query.list.refetch();
-              void query.trees.refetch();
-              void query.panel.refetch();
-              void query.filters.refetch();
-            }}
-          >
-            刷新
-          </Button>
-          <Link to="/downloads">开源下载</Link>
+        <div className="browser-header-actions">
+          <Link className="browser-action-link" to="/downloads">
+            开源下载
+          </Link>
           <StorageSyncEntry autoOpenFromUrl />
           <ClassificationManagementEntry />
           <CreateDatasetEntry />
-        </Flex>
-      </Flex>
+        </div>
+      </div>
       {query.panel.data && <StorageWarnings roots={query.panel.data.storage_roots} />}
       <Card className="browser-filter-card">
         <BrowserFilters query={query} />
       </Card>
-      {layout.layout === "B" ? <LayoutB query={query} /> : <LayoutA query={query} />}
+      {layout.layout === "B" ? (
+        <LayoutB query={query} layoutSwitcher={layoutSwitcher} refreshButton={refreshButton} />
+      ) : (
+        <LayoutA query={query} layoutSwitcher={layoutSwitcher} refreshButton={refreshButton} />
+      )}
     </section>
   );
 }

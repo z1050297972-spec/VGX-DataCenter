@@ -74,13 +74,18 @@ export function RobotsPage(): ReactElement {
     form.setFieldsValue(row === "create" ? EMPTY_ROBOT : { ...EMPTY_ROBOT, ...row });
   }
   return (
-    <Flex vertical gap="large">
+    <section className="collection-page">
       <header className="app-page-header">
         <Breadcrumb items={[{ title: "机器人" }]} />
-        <Flex justify="space-between" align="center" wrap>
-          <Typography.Title level={2} className="app-page-title">
-            机器人
-          </Typography.Title>
+        <Flex justify="space-between" align="center" wrap gap="small">
+          <div>
+            <Typography.Title level={2} className="app-page-title">
+              机器人
+            </Typography.Title>
+            <Typography.Text type="secondary" className="collection-header-sub">
+              管理采集机器人档案、SSH 连接检查与实时画面预览入口。
+            </Typography.Text>
+          </div>
           <Button
             type="primary"
             disabled={action.isPending}
@@ -227,12 +232,14 @@ export function RobotsPage(): ReactElement {
             models={models.data?.items ?? []}
             profileModels={(profiles.data?.items ?? []).map((item) => item.model)}
           />
-          <Button type="primary" htmlType="submit" loading={action.isPending}>
-            保存机器人
-          </Button>
+          <div className="collection-modal-footer">
+            <Button type="primary" htmlType="submit" loading={action.isPending}>
+              保存机器人
+            </Button>
+          </div>
         </Form>
       </Modal>
-    </Flex>
+    </section>
   );
 }
 
@@ -276,7 +283,7 @@ function RobotFields({
         {(fields, { add, remove }) => (
           <>
             {fields.map((field) => (
-              <Space key={field.key} align="baseline">
+              <div key={field.key} className="collection-mac-row">
                 <Form.Item name={[field.name, "interface"]} label="网卡名">
                   <Input maxLength={32} />
                 </Form.Item>
@@ -288,13 +295,14 @@ function RobotFields({
                   <Input placeholder="aa:bb:cc:dd:ee:ff" />
                 </Form.Item>
                 <Button
+                  className="collection-mac-delete"
                   onClick={() => {
                     remove(field.name);
                   }}
                 >
                   删除网卡
                 </Button>
-              </Space>
+              </div>
             ))}
             <Form.Item>
               <Button

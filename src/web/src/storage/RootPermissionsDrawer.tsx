@@ -1,6 +1,6 @@
 // 按盘配人抽屉（管理员专属）：针对单个存储根批量配置全体普通成员的访问权限。
 import { useState, type ReactElement } from "react";
-import { Alert, Button, Drawer, Flex, Select, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Drawer, Select, Space, Table, Tag, Typography } from "antd";
 import {
   STORAGE_PERMISSION_LABELS,
   type RootPermissionEntry,
@@ -54,17 +54,19 @@ function RootPermissionsBody({ root }: { readonly root: StorageRoot }): ReactEle
 
   return (
     <div className="storage-drawer-body">
-      <Space wrap size="small">
-        <Tag>{writable ? "可写根" : "只读根（禁用读写授权）"}</Tag>
-        <Tag>
-          默认成员权限：
-          {
-            STORAGE_PERMISSION_LABELS[
-              data?.default_member_permission ?? root.default_member_permission
-            ]
-          }
-        </Tag>
-      </Space>
+      <div className="storage-drawer-banner">
+        <Space wrap size="small">
+          <Tag>{writable ? "可写根" : "只读根（禁用读写授权）"}</Tag>
+          <Tag>
+            默认成员权限：
+            {
+              STORAGE_PERMISSION_LABELS[
+                data?.default_member_permission ?? root.default_member_permission
+              ]
+            }
+          </Tag>
+        </Space>
+      </div>
 
       {query.error && <DiagnosticCard failure={toFailureView(query.error)} />}
       {saveMutation.error && <DiagnosticCard failure={toFailureView(saveMutation.error)} />}
@@ -125,7 +127,7 @@ function RootPermissionsBody({ root }: { readonly root: StorageRoot }): ReactEle
         ]}
       />
 
-      <Flex justify="end" gap="small">
+      <div className="storage-drawer-footer">
         <Button
           type="primary"
           disabled={!hasChanges || saveMutation.isPending}
@@ -134,7 +136,7 @@ function RootPermissionsBody({ root }: { readonly root: StorageRoot }): ReactEle
         >
           保存权限
         </Button>
-      </Flex>
+      </div>
     </div>
   );
 }

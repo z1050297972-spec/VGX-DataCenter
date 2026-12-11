@@ -1,7 +1,14 @@
-/* 平台概览工作台：顶部服务状态条与响应式快捷入口网格。 */
+/* 平台概览工作台：顶部服务状态条与 3×3 对称快捷入口网格。 */
 .health-page {
   display: grid;
-  gap: var(--rdp-space-5);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  min-width: 0;
+}
+
+.health-header-sub.ant-typography {
+  margin: 0;
+  font-size: var(--rdp-font-caption);
 }
 
 .health-status {
@@ -48,11 +55,11 @@
 
 .health-shortcut-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--rdp-space-4);
 }
 
-@media (max-width: 1200px) {
+@media (max-width: 960px) {
   .health-shortcut-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -77,14 +84,16 @@
   transition:
     border-color var(--rdp-transition),
     background-color var(--rdp-transition),
+    box-shadow var(--rdp-transition),
     transform var(--rdp-transition);
 }
 
 .health-shortcut-card:hover {
   border-color: var(--rdp-accent-border-hover);
   background: var(--rdp-elevated);
+  box-shadow: var(--rdp-shadow);
   color: var(--rdp-text);
-  transform: translateY(-1px);
+  transform: translateY(-2px);
 }
 
 .health-shortcut-head {

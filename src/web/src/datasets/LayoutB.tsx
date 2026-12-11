@@ -1,6 +1,6 @@
 // 布局 B：树形大表加详情抽屉（M1-05，原型 16）；状态与部件和 A、C 共用，不另写部件。
-import { useMemo, type ReactElement } from "react";
-import { Button, Drawer, Segmented, Table } from "antd";
+import { useMemo, type ReactElement, type ReactNode } from "react";
+import { Button, Card, Drawer, Segmented, Table } from "antd";
 import type { DatasetTrees } from "../api/datasets";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
@@ -48,7 +48,15 @@ function directoryKeys(rows: Row[]): string[] {
  * @sideEffects 点击写 URL（selected、tree_view、panel）；抽屉关闭只清选中项。
  * @timeSemantics 数量与大小沿用索引快照；抽屉内详情现场读取，规则同布局 A。
  */
-export function LayoutB({ query }: { query: BrowserQuery }): ReactElement {
+export function LayoutB({
+  query,
+  layoutSwitcher,
+  refreshButton,
+}: {
+  query: BrowserQuery;
+  layoutSwitcher?: ReactNode;
+  refreshButton?: ReactNode;
+}): ReactElement {
   const actions = useBrowserActions();
   const { search } = actions;
   const view = search.tree_view ?? "format";
@@ -62,75 +70,85 @@ export function LayoutB({ query }: { query: BrowserQuery }): ReactElement {
   return (
     <div className="dataset-layout-b">
       <div className="dataset-toolbar">
-        <Segmented
-          aria-label="浏览视图"
-          name="dataset-view"
-          value={view}
-          onChange={(value) => {
-            actions.setView(value === "scene" ? "scene" : value === "task" ? "task" : "format");
-          }}
-          options={[
-            { value: "format", label: "按格式" },
-            { value: "task", label: "按任务" },
-            { value: "scene", label: "按场景" },
-          ]}
-        />
-        <Button
-          aria-label="一致性面板"
-          aria-expanded={search.panel === true}
-          onClick={actions.togglePanel}
-        >
-          {findingCount > 0 ? `一致性面板（${String(findingCount)}）` : "一致性面板"}
-        </Button>
+        <div className="browser-workspace-left">
+          {layoutSwitcher}
+          <Segmented
+            aria-label="浏览视图"
+            name="dataset-view"
+            value={view}
+            onChange={(value) => {
+              actions.setView(value === "scene" ? "scene" : value === "task" ? "task" : "format");
+            }}
+            options={[
+              { value: "format", label: "按格式" },
+              { value: "task", label: "按任务" },
+              { value: "scene", label: "按场景" },
+            ]}
+          />
+        </div>
+        <div className="browser-workspace-right">
+          {refreshButton}
+          <Button
+            aria-label="一致性面板"
+            aria-expanded={search.panel === true}
+            onClick={actions.togglePanel}
+          >
+            {findingCount > 0 ? `一致性面板（${String(findingCount)}）` : "一致性面板"}
+          </Button>
+        </div>
       </div>
       {query.panel.error && <DiagnosticCard failure={toFailureView(query.panel.error)} />}
       {search.panel && <BrowserPanel query={query} />}
       {query.trees.error && <DiagnosticCard failure={toFailureView(query.trees.error)} />}
-      <section aria-label="树形表格">
-        <Table<Row>
-          key={`${view}:${query.trees.data ? "loaded" : "loading"}`}
-          size="small"
-          scroll={{ x: "max-content" }}
-          pagination={rows.length > 50 ? { defaultPageSize: 50, showSizeChanger: true } : false}
-          rowKey="key"
-          loading={query.trees.isPending}
-          dataSource={rows}
-          expandable={{ defaultExpandedRowKeys }}
-          rowClassName={(row) =>
-            row.node.entry_path === search.selected ? "dataset-row-selected" : ""
-          }
-          columns={[
-            {
-              title: "目录 / 数据集",
-              key: "name",
-              render: (_, row) =>
-                row.node.entry_path ? (
-                  <Button
-                    type="link"
-                    className="dataset-table-name"
-                    aria-label={`打开 ${row.node.name}`}
-                    onClick={() => {
-                      if (row.node.entry_path) actions.select(row.node.entry_path);
-                    }}
-                  >
-                    <span className="dataset-tree-name" title={row.node.name}>
+      <Card size="small">
+        <section aria-label="树形表格">
+          <Table<Row>
+            key={`${view}:${query.trees.data ? "loaded" : "loading"}`}
+            size="small"
+            scroll={{ x: "max-content" }}
+            pagination={rows.length > 50 ? { defaultPageSize: 50, showSizeChanger: true } : false}
+            rowKey="key"
+            loading={query.trees.isPending}
+            dataSource={rows}
+            expandable={{ defaultExpandedRowKeys }}
+            rowClassName={(row) =>
+              row.node.entry_path === search.selected ? "dataset-row-selected" : ""
+            }
+            columns={[
+              {
+                title: "目录 / 数据集",
+                key: "name",
+                render: (_, row) =>
+                  row.node.entry_path ? (
+                    <Button
+                      type="link"
+                      className="dataset-table-name"
+                      aria-label={`打开 ${row.node.name}`}
+                      onClick={() => {
+                        if (row.node.entry_path) actions.select(row.node.entry_path);
+                      }}
+                    >
+                      <span className="dataset-tree-name" title={row.node.name}>
+                        {row.node.name}
+                      </span>
+                    </Button>
+                  ) : (
+                    <span className="dataset-tree-name dataset-table-name" title={row.node.name}>
                       {row.node.name}
                     </span>
-                  </Button>
-                ) : (
-                  <span className="dataset-tree-name dataset-table-name" title={row.node.name}>
-                    {row.node.name}
-                  </span>
-                ),
-            },
-            {
-              title: "数量与大小",
-              key: "meta",
-              render: (_, row) => <TreeNodeMeta node={row.node} />,
-            },
-          ]}
-        />
-      </section>
+                  ),
+              },
+              {
+                title: "数量与大小",
+                key: "meta",
+                width: 240,
+                align: "right",
+                render: (_, row) => <TreeNodeMeta node={row.node} />,
+              },
+            ]}
+          />
+        </section>
+      </Card>
       <Drawer
         // 抽屉入场时内容会平移到视口外；根容器裁掉这段溢出，宽表仍在各自容器内滚动。
         rootStyle={{ overflow: "hidden" }}

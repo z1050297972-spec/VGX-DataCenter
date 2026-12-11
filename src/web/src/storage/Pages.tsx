@@ -52,8 +52,17 @@ const INITIAL_FORM_STATE: FormModalState = {
   prefill: null,
 };
 
-function renderStatus(root: StorageRoot): string {
-  return root.online ? "在线" : root.reason ? offlineLabels[root.reason] : "离线";
+function renderStatus(root: StorageRoot): ReactElement {
+  const label = root.online ? "在线" : root.reason ? offlineLabels[root.reason] : "离线";
+  return (
+    <span className="storage-status-badge">
+      <span
+        className={`storage-status-dot ${root.online ? "storage-status-dot-ok" : "storage-status-dot-fail"}`}
+        aria-hidden="true"
+      />
+      <span>{label}</span>
+    </span>
+  );
 }
 
 function buildMemberColumns(): ColumnsType<StorageRoot> {
@@ -269,9 +278,10 @@ export function StorageRootsPage(): ReactElement {
     }));
   }
 
-  const pendingMigrations = isAdmin
-    ? (query.data?.items ?? []).filter((item) => item.has_pending_path_migration)
-    : [];
+  const items = query.data?.items ?? [];
+  const onlineCount = items.filter((item) => item.online).length;
+  const writableCount = items.filter((item) => item.writable).length;
+  const pendingMigrations = isAdmin ? items.filter((item) => item.has_pending_path_migration) : [];
 
   const columns = isAdmin
     ? buildAdminColumns({
@@ -321,9 +331,14 @@ export function StorageRootsPage(): ReactElement {
       <header className="app-page-header">
         <Breadcrumb items={[{ title: "数据" }, { title: "存储根" }]} />
         <Flex justify="space-between" align="center" wrap="wrap" gap="small">
-          <Typography.Title level={2} className="app-page-title">
-            存储根
-          </Typography.Title>
+          <div>
+            <Typography.Title level={2} className="app-page-title">
+              存储根
+            </Typography.Title>
+            <Typography.Text type="secondary" className="storage-header-sub">
+              统一管理本地数据盘与 NAS 共享挂载点、成员读写权限及自动扫描规则。
+            </Typography.Text>
+          </div>
           <Space wrap>
             {isAdmin && (
               <Button
@@ -348,6 +363,35 @@ export function StorageRootsPage(): ReactElement {
           </Space>
         </Flex>
       </header>
+
+      {query.data && (
+        <div className="storage-summary-grid" aria-label="存储根概览指标">
+          <div className="storage-summary-tile">
+            <span className="storage-summary-label">已登记根目录</span>
+            <span className="storage-summary-value">{items.length}</span>
+          </div>
+          <div className="storage-summary-tile">
+            <span className="storage-summary-label">挂载正常</span>
+            <span
+              className={`storage-summary-value ${onlineCount === items.length ? "storage-summary-value-ok" : "storage-summary-value-warn"}`}
+            >
+              {onlineCount} / {items.length}
+            </span>
+          </div>
+          <div className="storage-summary-tile">
+            <span className="storage-summary-label">允许写入</span>
+            <span className="storage-summary-value">{writableCount}</span>
+          </div>
+          <div className="storage-summary-tile">
+            <span className="storage-summary-label">待迁路径提醒</span>
+            <span
+              className={`storage-summary-value ${pendingMigrations.length > 0 ? "storage-summary-value-warn" : ""}`}
+            >
+              {pendingMigrations.length}
+            </span>
+          </div>
+        </div>
+      )}
 
       {query.error && <DiagnosticCard failure={toFailureView(query.error)} />}
       {dismissMigration.error && <DiagnosticCard failure={toFailureView(dismissMigration.error)} />}
@@ -398,10 +442,12 @@ export function StorageRootsPage(): ReactElement {
       ))}
 
       <Card>
-        <Typography.Paragraph>
-          本页只核对挂载身份，访问超时只能由作业检查发现。
-        </Typography.Paragraph>
-        {query.isFetching && <Typography.Text role="status">正在检查</Typography.Text>}
+        <div className="storage-table-bar">
+          <Typography.Paragraph className="storage-table-note">
+            本页只核对挂载身份，访问超时只能由作业检查发现。
+          </Typography.Paragraph>
+          {query.isFetching && <Typography.Text role="status">正在检查</Typography.Text>}
+        </div>
         <Table<StorageRoot>
           scroll={{ x: "max-content" }}
           rowKey="name"

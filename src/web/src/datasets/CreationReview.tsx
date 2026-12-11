@@ -35,23 +35,28 @@ export function CreationReview(props: CreationReviewProps): ReactElement {
   return (
     <section className="creation-review" aria-label="预览差异">
       <Typography.Title level={3}>预览差异</Typography.Title>
-      <p>
-        数据集：{props.preview.dataset_name}（{props.preview.dataset_id}）
-      </p>
-      <p>
-        预览时间：
-        <time dateTime={props.preview.created_at}>{formatDateTime(props.preview.created_at)}</time>
-      </p>
+      <div className="creation-review-meta">
+        <p>
+          数据集：{props.preview.dataset_name}（{props.preview.dataset_id}）
+        </p>
+        <p>
+          预览时间：
+          <time dateTime={props.preview.created_at}>
+            {formatDateTime(props.preview.created_at)}
+          </time>
+        </p>
+        <p>
+          格式：{details.resolved_format ?? "未重新检查"}；版本：
+          {details.resolved_version ?? "null"}
+          ；来源：
+          {details.metadata_source === "meta_info"
+            ? "meta/info.json"
+            : details.metadata_source === "selected_format"
+              ? "用户选择（缺少 meta/info.json）"
+              : "已有同目标链接，未读取元信息"}
+        </p>
+      </div>
       {details.noop && <Alert type="success" title="已经是这样了，本次不会写入" />}
-      <p>
-        格式：{details.resolved_format ?? "未重新检查"}；版本：{details.resolved_version ?? "null"}
-        ；来源：
-        {details.metadata_source === "meta_info"
-          ? "meta/info.json"
-          : details.metadata_source === "selected_format"
-            ? "用户选择（缺少 meta/info.json）"
-            : "已有同目标链接，未读取元信息"}
-      </p>
       <div className="creation-review-grid">
         <PathList title="新增或更新的文件" items={details.file_paths} />
         <PathList title="新增目录" items={details.directory_paths} />

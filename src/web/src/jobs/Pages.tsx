@@ -8,10 +8,8 @@ import {
   Breadcrumb,
   Button,
   Card,
-  Col,
   Flex,
   Input,
-  Row,
   Select,
   Space,
   Switch,
@@ -147,9 +145,14 @@ export function JobsPage(): ReactElement {
       <header className="jobs-header">
         <Breadcrumb items={[{ title: "作业" }, { title: "列表" }]} />
         <Flex className="jobs-header-row" align="center" justify="space-between" wrap gap="middle">
-          <Typography.Title level={2} className="jobs-title">
-            作业列表
-          </Typography.Title>
+          <div>
+            <Typography.Title level={2} className="jobs-title">
+              作业列表
+            </Typography.Title>
+            <Typography.Text type="secondary" className="jobs-header-sub">
+              查看所有后台任务的排队、执行进度、实时输出与排障诊断。
+            </Typography.Text>
+          </div>
           <Space wrap>
             <RouteLinkButton type="primary" to="/downloads">
               新建下载
@@ -253,39 +256,37 @@ export function JobDetailPage(): ReactElement {
           <Alert type="info" showIcon className="jobs-wait-alert" title={waitLabel(job)} />
         )}
         <div className="jobs-summary">
-          <Row gutter={[16, 8]}>
-            <Col xs={24} sm={8}>
-              <div>提交人：{submitterLabel(job)}</div>
-            </Col>
-            <Col xs={24} sm={8}>
-              <div>GPU：{formatJobGpus(job)}</div>
-            </Col>
+          <div className="jobs-meta-grid">
+            <div className="jobs-meta-tile">提交人：{submitterLabel(job)}</div>
+            <div className="jobs-meta-tile">GPU：{formatJobGpus(job)}</div>
             {job.progress && (
-              <Col xs={24} sm={8}>
-                <div>
-                  阶段 {job.progress.stage_index}/{job.progress.stage_count} ·{" "}
-                  {job.progress.stage_name}
-                </div>
-              </Col>
+              <div className="jobs-meta-tile">
+                阶段 {job.progress.stage_index}/{job.progress.stage_count} ·{" "}
+                {job.progress.stage_name}
+              </div>
             )}
-          </Row>
+          </div>
           <JobProgressView job={job} timing={timing} />
         </div>
         {(job.resubmitted_from || parentRunJobId) && (
-          <Space size="middle" wrap>
-            {job.resubmitted_from && (
-              <Link to="/jobs/$jobId" params={{ jobId: job.resubmitted_from }}>
-                重新提交自 #{job.resubmitted_from}
-              </Link>
-            )}
-            {parentRunJobId && (
-              <Link to="/jobs/$jobId" params={{ jobId: parentRunJobId }}>
-                父运行作业 #{parentRunJobId}
-              </Link>
-            )}
-          </Space>
+          <div className="jobs-relations">
+            <Space size="middle" wrap>
+              {job.resubmitted_from && (
+                <Link to="/jobs/$jobId" params={{ jobId: job.resubmitted_from }}>
+                  重新提交自 #{job.resubmitted_from}
+                </Link>
+              )}
+              {parentRunJobId && (
+                <Link to="/jobs/$jobId" params={{ jobId: parentRunJobId }}>
+                  父运行作业 #{parentRunJobId}
+                </Link>
+              )}
+            </Space>
+          </div>
         )}
-        <JobActions key={job.job_id} job={job} />
+        <div className="jobs-actions-bar">
+          <JobActions key={job.job_id} job={job} />
+        </div>
       </Card>
       {hasDiagnostics && (
         <Card title="诊断" className="jobs-diagnostics">
@@ -412,13 +413,13 @@ function JobFilters({
     }
   }
   return (
-    <Flex gap="small" wrap="wrap" align="center">
+    <div className="jobs-filter-bar">
       <Input.Search
         aria-label="关键词搜索"
         placeholder="搜索作业名称、编号、类型或参数…"
         allowClear
         value={draftQ}
-        style={{ width: 280, maxWidth: "100%" }}
+        className="jobs-filter-search"
         onChange={(event) => {
           const nextValue = event.target.value;
           setDraftQ(nextValue);
@@ -470,29 +471,31 @@ function JobFilters({
           { value: "interrupted", label: "已中断" },
         ]}
       />
-      <Button
-        autoInsertSpace={false}
-        disabled={!hasFilter}
-        onClick={() => {
-          window.clearTimeout(timerRef.current);
-          setDraftQ("");
-          onReset();
-        }}
-      >
-        重置
-      </Button>
-      <Button
-        autoInsertSpace={false}
-        aria-label="刷新"
-        disabled={invalid || listFetchingCount > 0}
-        loading={!invalid && listFetchingCount > 0}
-        onClick={() => {
-          void queryClient.invalidateQueries({ queryKey: ["jobs", "list"] });
-        }}
-      >
-        刷新
-      </Button>
-    </Flex>
+      <div className="jobs-filter-actions">
+        <Button
+          autoInsertSpace={false}
+          disabled={!hasFilter}
+          onClick={() => {
+            window.clearTimeout(timerRef.current);
+            setDraftQ("");
+            onReset();
+          }}
+        >
+          重置
+        </Button>
+        <Button
+          autoInsertSpace={false}
+          aria-label="刷新"
+          disabled={invalid || listFetchingCount > 0}
+          loading={!invalid && listFetchingCount > 0}
+          onClick={() => {
+            void queryClient.invalidateQueries({ queryKey: ["jobs", "list"] });
+          }}
+        >
+          刷新
+        </Button>
+      </div>
+    </div>
   );
 }
 

@@ -113,7 +113,7 @@ function normalizePrefixInput(raw: string): string {
 
 function RepointFields({ targets, old, next, onChange }: FieldsProps): ReactElement {
   return (
-    <>
+    <div className="repoint-fields-box">
       <label>
         现有链接目标
         <Select<string>
@@ -156,10 +156,10 @@ function RepointFields({ targets, old, next, onChange }: FieldsProps): ReactElem
           }}
         />
       </label>
-      <p>
+      <p className="repoint-hint">
         前缀须为不带结尾 / 的绝对路径（失焦自动去除末尾 /）；original_path 和来源.json 保持原值。
       </p>
-    </>
+    </div>
   );
 }
 

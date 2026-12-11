@@ -40,14 +40,21 @@
 }
 
 .tools-toolbar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--rdp-space-3);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-card);
+  background: var(--rdp-surface);
   min-width: 0;
 }
 
 .tools-search-input {
-  max-width: var(--rdp-login-width);
+  flex: 1 1 260px;
+  max-width: 420px;
 }
 
 .tools-category-pills {
@@ -130,7 +137,9 @@
 
 .tools-card:hover {
   border-color: var(--rdp-accent-border-hover);
-  background: var(--rdp-hover);
+  background: var(--rdp-elevated);
+  transform: translateY(-2px);
+  box-shadow: var(--rdp-shadow);
 }
 
 .tools-card:focus-visible {
@@ -212,7 +221,7 @@
   margin-bottom: var(--rdp-space-3);
   border: var(--rdp-line) solid var(--rdp-border);
   border-radius: var(--rdp-radius-control);
-  background: var(--rdp-subtle);
+  background: var(--rdp-page);
 }
 
 .tools-scope-desc.ant-typography {
@@ -224,14 +233,18 @@
   min-width: 0;
 }
 
+.tools-command-head {
+  margin-bottom: var(--rdp-space-2);
+}
+
 .tools-command-box {
   font-family: var(--rdp-mono);
   font-size: var(--rdp-font-code);
   line-height: var(--rdp-code-line-height);
-  background: var(--rdp-subtle);
+  background: var(--rdp-page);
   border: var(--rdp-line) solid var(--rdp-border);
   border-radius: var(--rdp-radius-control);
-  padding: var(--rdp-space-3);
+  padding: var(--rdp-space-3) var(--rdp-space-4);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   margin: 0;
@@ -252,7 +265,7 @@
   overflow: auto;
   border-radius: var(--rdp-radius-control);
   border: var(--rdp-line) solid var(--rdp-border);
-  background: var(--rdp-subtle);
+  background: var(--rdp-page);
   font-family: var(--rdp-mono);
   font-size: var(--rdp-font-code);
   line-height: var(--rdp-code-line-height);

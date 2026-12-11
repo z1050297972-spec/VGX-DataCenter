@@ -34,7 +34,7 @@ export function SchedulingPage(): ReactElement {
         </Typography.Text>
       </header>
       {!data.worker_online && <Alert type="warning" title="worker 离线，以下为最后已保存状态" />}
-      <Card>
+      <Card title="并发上限与运行中">
         <Table<Scheduling["types"][number]>
           scroll={{ x: "max-content" }}
           rowKey="type_name"
@@ -42,58 +42,78 @@ export function SchedulingPage(): ReactElement {
           dataSource={data.types}
           columns={[
             { title: "作业类型", dataIndex: "display_name" },
-            { title: "并发上限", dataIndex: "concurrency" },
-            { title: "正在运行", dataIndex: "running_count" },
+            { title: "并发上限", dataIndex: "concurrency", align: "right" },
+            { title: "正在运行", dataIndex: "running_count", align: "right" },
           ]}
         />
       </Card>
-      <Card>
-        <section aria-label="GPU 名额">
-          <Typography.Title level={3}>GPU 名额</Typography.Title>
-          {data.gpus.length === 0 && <Typography.Text>平台未配置 GPU</Typography.Text>}
-          {data.gpus.map((card) => (
-            <div key={card.gpu_index}>
-              <Typography.Text>GPU {card.gpu_index}：</Typography.Text>
-              {card.availability === "excluded" ? (
-                <>
-                  <Typography.Text>已移出名额池</Typography.Text>
-                  <div>修复后需重启 worker 重新核对</div>
-                  {card.checked_at && (
-                    <div>
-                      核对时间：
-                      <time dateTime={card.checked_at}>{formatDateTime(card.checked_at)}</time>
-                    </div>
+      <div className="scheduling-resource-grid">
+        <Card className="scheduling-resource-card">
+          <section aria-label="GPU 名额">
+            <Typography.Title level={3} className="scheduling-section-title">
+              GPU 名额
+            </Typography.Title>
+            <div className="scheduling-slot-list">
+              {data.gpus.length === 0 && (
+                <div className="scheduling-slot-tile">
+                  <Typography.Text type="secondary">平台未配置 GPU</Typography.Text>
+                </div>
+              )}
+              {data.gpus.map((card) => (
+                <div key={card.gpu_index} className="scheduling-slot-tile">
+                  <div>
+                    <Typography.Text strong>GPU {card.gpu_index}：</Typography.Text>
+                    {card.availability === "excluded" ? (
+                      <Typography.Text>已移出名额池</Typography.Text>
+                    ) : card.job_id ? (
+                      <Link to="/jobs/$jobId" params={{ jobId: card.job_id }}>
+                        #{card.job_id}
+                      </Link>
+                    ) : (
+                      <Typography.Text>
+                        {card.availability === "available" ? "空闲" : "尚未核对"}
+                      </Typography.Text>
+                    )}
+                  </div>
+                  {card.availability === "excluded" && (
+                    <>
+                      <div>修复后需重启 worker 重新核对</div>
+                      {card.checked_at && (
+                        <div>
+                          核对时间：
+                          <time dateTime={card.checked_at}>{formatDateTime(card.checked_at)}</time>
+                        </div>
+                      )}
+                      <DiagnosticEntries diagnostics={card.diagnostics} />
+                    </>
                   )}
-                  <DiagnosticEntries diagnostics={card.diagnostics} />
-                </>
-              ) : card.job_id ? (
-                <Link to="/jobs/$jobId" params={{ jobId: card.job_id }}>
-                  #{card.job_id}
+                </div>
+              ))}
+            </div>
+          </section>
+        </Card>
+        <Card className="scheduling-resource-card">
+          <section aria-label="导航层写锁">
+            <Typography.Title level={3} className="scheduling-section-title">
+              导航层写锁
+            </Typography.Title>
+            <div className="scheduling-slot-tile">
+              {data.navigation_job_id ? (
+                <Link to="/jobs/$jobId" params={{ jobId: data.navigation_job_id }}>
+                  #{data.navigation_job_id}
                 </Link>
               ) : (
-                <Typography.Text>
-                  {card.availability === "available" ? "空闲" : "尚未核对"}
-                </Typography.Text>
+                "无人持有"
               )}
             </div>
-          ))}
-        </section>
-      </Card>
-      <Card>
-        <section aria-label="导航层写锁">
-          <Typography.Title level={3}>导航层写锁</Typography.Title>
-          {data.navigation_job_id ? (
-            <Link to="/jobs/$jobId" params={{ jobId: data.navigation_job_id }}>
-              #{data.navigation_job_id}
-            </Link>
-          ) : (
-            "无人持有"
-          )}
-        </section>
-      </Card>
+          </section>
+        </Card>
+      </div>
       <Card>
         <section aria-label="定时作业">
-          <Typography.Title level={3}>定时作业</Typography.Title>
+          <Typography.Title level={3} className="scheduling-section-title">
+            定时作业
+          </Typography.Title>
           <Table<Scheduling["schedules"][number]>
             scroll={{ x: "max-content" }}
             rowKey="name"
