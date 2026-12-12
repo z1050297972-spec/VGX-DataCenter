@@ -1,4 +1,4 @@
-"""写入规则的契约测试（M1-07：JSON 写出 L10/L11、按格式入口生成 L8/L9、编号分配 L6、来源.json）。
+"""写入规则的契约测试（M1-07：JSON 写出 L10/L11、编号分配 L6、来源.json）。
 
 样本取 tests/fixtures/nav 的假导航层（EgoProDemo、agibot_world_alpha），只在 pytest 临时目录里读写，
 不碰真实路径。真实导航层副本的对拍由 Claude 在验收 1 里做，不在这里。
@@ -33,12 +33,9 @@ from rdp.jobs.navwrite.provenance import (
 )
 from rdp.jobs.navwrite.replica import (
     filter_subtasks,
-    generate_format_entry,
-    select_reachable_sources,
 )
 from tests._paths import FIXTURES_DIR
 from tests.navwrite.navwrite_support import (
-    format_location,
     read_json,
     snapshot,
     task_location,
@@ -132,37 +129,27 @@ def test_roundtrip_is_byte_identical_except_derived(fake_nav: FakeNavigation) ->
         original = path.read_bytes()
         assert dump_navigation_json(load_navigation_json(original)) == original, path
         checked += 1
-    assert checked == 30
+    assert checked == 15
 
 
-def test_regenerate_derived_fields_writes_version_null() -> None:
-    """L10：按格式入口省略 version 时，regenerate_derived_fields 显式写出 version: null，键已存在则留在原位。"""
-    location = _location("按格式/mcap/X", View.FORMAT, "mcap", None)
+def test_regenerate_drops_legacy_location() -> None:
+    """入口位置字段只从目录推导，不再写入顶层。"""
     payload: JsonObject = {
-        "dataset_id": "dataset-1",
-        "view": "format",
-        "format": "mcap",
-        "links": [],
-        "sources": [],
+        "dataset_id": "x",
+        "view": "task",
+        "format": "lerobot",
+        "version": "1",
+        "unknown": 42,
     }
-    result = regenerate_derived_fields(payload, location)
-    assert result["version"] is None and list(result)[-1] == "version"
-    keep: JsonObject = {
-        "version": "9",
-        "view": "x",
-        "dataset_id": "dataset-1",
-        "links": [],
-        "sources": [],
+    assert regenerate_derived_fields(payload, _location("数据集/X", View.DATASET, None, None)) == {
+        "dataset_id": "x",
+        "unknown": 42,
     }
-    again = regenerate_derived_fields(keep, _location("按任务/X", View.TASK, None, None))
-    assert list(again)[:3] == ["version", "view", "dataset_id"]
-    assert again["version"] is None and again["view"] == "task" and again["format"] is None
-    assert keep["version"] == "9"  # 输入不被改动
 
 
 def test_regenerate_derived_fields_does_not_add_schema_version() -> None:
     """L10：数据集信息.json 不补 schema_version；原始路径.json 缺 schema_version 时同样不补。"""
-    location = _location("按任务/X", View.TASK, None, None)
+    location = _location("数据集/X", View.DATASET, None, None)
     result = regenerate_derived_fields(
         {"dataset_id": "dataset-1", "links": [], "sources": []}, location
     )
@@ -175,7 +162,7 @@ def test_regenerate_derived_fields_does_not_add_schema_version() -> None:
 def test_regenerate_rederives_entry_paths(fake_nav: FakeNavigation) -> None:
     """L8：regenerate_derived_fields 重新推导 links[].entry_path 和 sources[].entry_path，与 reading.derive_source_entry_path 一致。"""
     nav = fake_nav.nav_root
-    location = format_location(nav, "agibot_world_alpha")
+    location = task_location(nav, "agibot_world_alpha")
     payload = copy.deepcopy(read_json(nav, location, "原始路径.json"))
     for link in _as_dict(payload)["links"]:
         link["entry_path"] = "错的"
@@ -195,37 +182,6 @@ def test_regenerate_rederives_entry_paths(fake_nav: FakeNavigation) -> None:
     assert any(s["entry_path"].startswith("/") for s in result["sources"])
     with pytest.raises(InputError):
         regenerate_derived_fields({"links": "不是数组", "sources": []}, location)
-
-
-def test_select_reachable_sources_boundary() -> None:
-    """L8：direct_path 等于链接目标或位于其下（紧跟 /）才算够得着；/a/b 不覆盖 /a/bc。"""
-    sources: tuple[JsonObject, ...] = tuple(
-        {"source_id": f"s{i}", "direct_path": path}
-        for i, path in enumerate(["/a/b", "/a/b/c", "/a/bc", "/a/b/", "/x"])
-    )
-    reached, unreached = select_reachable_sources(sources, ("/a/b",))
-    assert [s["source_id"] for s in reached] == ["s0", "s1", "s3"]
-    assert [s["source_id"] for s in unreached] == ["s2", "s4"]
-    with pytest.raises(InputError):
-        select_reachable_sources(({"source_id": "s"},), ("/a",))
-    with pytest.raises(InputError):
-        select_reachable_sources(sources, ("相对路径",))
-
-
-def test_select_reachable_sources_keeps_order_and_partitions() -> None:
-    """L8、L9：两组各自保持输入顺序，不重叠，合起来等于输入。"""
-    sources: tuple[JsonObject, ...] = tuple(
-        {"source_id": f"s{i}", "direct_path": f"/r{i % 3}/d{i}"} for i in range(9)
-    )
-    reached, unreached = select_reachable_sources(sources, ("/r2", "/r0"))
-    ids = [s["source_id"] for s in reached]
-    assert ids == sorted(ids, key=lambda value: int(str(value)[1:]))
-    assert {id(s) for s in reached}.isdisjoint({id(s) for s in unreached})
-    assert sorted([*reached, *unreached], key=lambda s: int(str(s["source_id"])[1:])) == list(
-        sources
-    )
-    assert len(reached) == 6 and len(unreached) == 3
-    assert select_reachable_sources(sources, ()) == ((), sources)
 
 
 def _subtasks() -> JsonObject:
@@ -272,101 +228,6 @@ def test_filter_subtasks_reports_counts() -> None:
     assert (omitted_none, dropped_none) == (0, ()) and full["task_count"] == 3
 
 
-def test_generate_egopro_demo_format_entry(fake_nav: FakeNavigation) -> None:
-    """L8 样本一：EgoProDemo 的 lerobot/3.0 入口只链接 EgoProStandard-body/lerobot，生成的 sources[] 只含该目录下的数据块，子任务数与规范副本筛选结果一致。"""
-    nav = fake_nav.nav_root
-    canonical = snapshot(nav, task_location(nav, "EgoProDemo"))
-    current = snapshot(nav, format_location(nav, "EgoProDemo"))
-    result = generate_format_entry(canonical, current)
-    assert [f.name for f in result.files] == list(JSON_NAMES)
-    manifest = _as_dict(load_navigation_json(result.files[0].content))
-    target = current.links[0].source_path
-    assert target.endswith("EgoProStandard-body/lerobot")
-    assert [s["source_id"] for s in manifest["sources"]] == [s.source_id for s in canonical.sources]
-    assert all(str(s["direct_path"]).startswith(target + "/") for s in manifest["sources"])
-    assert all(
-        str(s["entry_path"]).startswith("按格式/lerobot/3.0/EgoProDemo/原始数据/")
-        for s in manifest["sources"]
-    )
-    assert manifest["view"] == "format" and manifest["format"] == "lerobot"
-    assert (
-        manifest["version"] == "3.0"
-        and manifest["links"] == read_json(nav, current.location, "原始路径.json")["links"]
-    )
-    assert manifest["dataset_id"] == canonical.dataset_id
-    assert result.omitted_source_ids == () and result.dropped_task_keys == ()
-    subtasks = _as_dict(load_navigation_json(result.files[2].content))
-    assert subtasks["task_count"] == len(subtasks["tasks"]) == 2
-    assert subtasks["view"] == "format"
-    # 文件里本来就是这样：生成结果与样本里现成的按格式入口逐字节相同。
-    for generated in result.files:
-        assert generated.content == (nav / current.location.path / generated.name).read_bytes()
-
-
-def test_generate_alpha_omits_unreachable_blocks(fake_nav: FakeNavigation) -> None:
-    """L9 样本二：agibot_world_alpha 的按格式入口生成后少 3 个链接够不着的数据块，omitted_source_ids 恰好列出它们，规范副本里它们的 entry_path 仍是绝对路径。"""
-    nav = fake_nav.nav_root
-    canonical = snapshot(nav, task_location(nav, "agibot_world_alpha"))
-    current = snapshot(nav, format_location(nav, "agibot_world_alpha"))
-    result = generate_format_entry(canonical, current)
-    manifest = _as_dict(load_navigation_json(result.files[0].content))
-    assert [s["source_id"] for s in manifest["sources"]] == ["src_73acac5cbe70"]
-    assert result.omitted_source_ids == ("src_0ce579c7bddf", "src_2a2c94e25231", "src_489eb4dc26b6")
-    omitted_in_canonical = [
-        s for s in canonical.sources if s.source_id in result.omitted_source_ids
-    ]
-    assert len(omitted_in_canonical) == 3
-    assert all(
-        s.entry_path == s.direct_path and s.entry_path.startswith("/") for s in omitted_in_canonical
-    )
-    assert (
-        manifest["task_metadata"]
-        == read_json(nav, canonical.location, "原始路径.json")["task_metadata"]
-    )
-
-
-def test_generate_copies_dataset_info_verbatim(fake_nav: FakeNavigation) -> None:
-    """L8：数据集信息.json 整份复制，生成的字节与规范副本相同。"""
-    nav = fake_nav.nav_root
-    canonical = snapshot(nav, task_location(nav, "EgoProDemo"))
-    current = snapshot(nav, format_location(nav, "EgoProDemo"))
-    result = generate_format_entry(canonical, current)
-    expected = (nav / canonical.location.path / "数据集信息.json").read_bytes()
-    assert result.files[1].name == "数据集信息.json" and result.files[1].content == expected
-
-
-def test_generate_uses_current_entry_links(fake_nav: FakeNavigation) -> None:
-    """L8：链接以该按格式入口自己的 links[] 为准，不用规范副本的链接。"""
-    nav = fake_nav.nav_root
-    canonical = snapshot(nav, task_location(nav, "agibot_world_alpha"))
-    location = format_location(nav, "agibot_world_alpha")
-    path = nav / location.path / "原始路径.json"
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["links"] = [lk for lk in payload["links"] if lk["name"] != "observations"]
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    result = generate_format_entry(canonical, snapshot(nav, location))
-    manifest = _as_dict(load_navigation_json(result.files[0].content))
-    assert [lk["name"] for lk in manifest["links"]] == ["parameters", "proprio_stats", "task_info"]
-    assert manifest["sources"] == []
-    assert len(result.omitted_source_ids) == 4
-
-
-def test_generate_rejects_wrong_dataset_or_view(fake_nav: FakeNavigation) -> None:
-    """契约 generate_format_entry：canonical 与 current 的 dataset_id 不同、current 不是按格式入口时报 InputError。"""
-    nav = fake_nav.nav_root
-    canonical = snapshot(nav, task_location(nav, "EgoProDemo"))
-    other = snapshot(nav, format_location(nav, "agibot_world_alpha"))
-    with pytest.raises(InputError):
-        generate_format_entry(canonical, other)
-    with pytest.raises(InputError):
-        generate_format_entry(canonical, canonical)
-    (nav / canonical.location.path / "子任务.json").write_text("{坏", encoding="utf-8")
-    with pytest.raises(InputError):
-        generate_format_entry(
-            snapshot(nav, canonical.location), snapshot(nav, format_location(nav, "EgoProDemo"))
-        )
-
-
 def _make_entry(nav_root: Path, view: str, name: str, dataset_id: str | None) -> None:
     """造一个最小入口；dataset_id 为 None 时三份 JSON 都写成坏的。"""
     directory = nav_root / view / name
@@ -382,7 +243,7 @@ def _make_entry(nav_root: Path, view: str, name: str, dataset_id: str | None) ->
 
 def test_allocate_dataset_id_scans_removed(tmp_path: Path) -> None:
     """L6 验收：已移除/ 下有 dataset-40_x/ 时，分配到 dataset-41。"""
-    _make_entry(tmp_path, "按任务", "a", "dataset-12")
+    _make_entry(tmp_path, "数据集", "a", "dataset-12")
     (tmp_path / "已移除" / "dataset-40_x").mkdir(parents=True)
     assert scan_max_dataset_number(tmp_path) == 40
     assert allocate_dataset_id(tmp_path) == "dataset-41"
@@ -390,28 +251,28 @@ def test_allocate_dataset_id_scans_removed(tmp_path: Path) -> None:
 
 
 def test_allocate_dataset_id_takes_max_not_count(tmp_path: Path) -> None:
-    """L6：按任务/ 里编号有空洞时取最大加 1，不取个数加 1。"""
+    """L6：数据集/ 里编号有空洞时取最大加 1，不取个数加 1。"""
     for name, number in (("a", "dataset-03"), ("b", "dataset-17"), ("c", "dataset-5")):
-        _make_entry(tmp_path, "按任务", name, number)
+        _make_entry(tmp_path, "数据集", name, number)
     assert allocate_dataset_id(tmp_path) == "dataset-18"
 
 
 def test_allocate_dataset_id_min_two_digits(tmp_path: Path) -> None:
     """L6：没有任何数据集时分配 dataset-01，至少两位。"""
     assert allocate_dataset_id(tmp_path) == "dataset-01"
-    (tmp_path / "按任务").mkdir()
+    (tmp_path / "数据集").mkdir()
     (tmp_path / "已移除").mkdir()
     assert scan_max_dataset_number(tmp_path) == 0
-    _make_entry(tmp_path, "按任务", "a", "dataset-8")
+    _make_entry(tmp_path, "数据集", "a", "dataset-8")
     assert allocate_dataset_id(tmp_path) == "dataset-09"
-    _make_entry(tmp_path, "按任务", "b", "dataset-99")
+    _make_entry(tmp_path, "数据集", "b", "dataset-99")
     assert allocate_dataset_id(tmp_path) == "dataset-100"
 
 
 def test_allocate_dataset_id_refuses_unreadable_entry(tmp_path: Path) -> None:
     """契约 scan_max_dataset_number：有入口读不出 dataset_id 时报 InputError，不分配可能重复的编号。"""
-    _make_entry(tmp_path, "按任务", "a", "dataset-12")
-    _make_entry(tmp_path, "按任务", "坏", None)
+    _make_entry(tmp_path, "数据集", "a", "dataset-12")
+    _make_entry(tmp_path, "数据集", "坏", None)
     with pytest.raises(InputError):
         scan_max_dataset_number(tmp_path)
     with pytest.raises(InputError):

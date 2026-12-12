@@ -50,14 +50,14 @@ export function LinkFields(props: LinkFieldsProps): ReactElement {
         </label>
         {datasetRoots.length > 0 && (
           <label>
-            从已登记存储根填入路径前缀（可选快捷填充）
+            从存储盘选择起始路径（可选）
             <Select<string>
               virtual={false}
               allowClear
-              aria-label="选择存储根前缀"
+              aria-label="选择存储盘前缀"
               disabled={props.disabled}
               className="creation-select-full"
-              placeholder="选择存储根自动带出绝对路径前缀，随后补充具体目录名…"
+              placeholder="选择存储盘后，继续填写目录名"
               options={datasetRoots.map((root) => ({
                 value: root.path.endsWith("/") ? root.path : `${root.path}/`,
                 label: `${root.name}（${root.path}）`,
@@ -86,10 +86,10 @@ export function LinkFields(props: LinkFieldsProps): ReactElement {
           />
         </label>
         <label>
-          无元信息时的格式
+          无法自动识别时的数据格式
           <Select<string>
             virtual={false}
-            aria-label="无元信息时的格式"
+            aria-label="无法自动识别时的数据格式"
             disabled={props.disabled}
             className="creation-select-full"
             value={props.value.fallback_format ?? ""}
@@ -97,7 +97,17 @@ export function LinkFields(props: LinkFieldsProps): ReactElement {
               { value: "", label: "有 meta/info.json 时使用文件内容" },
               ...props.options.formats.map((item) => ({
                 value: item.format,
-                label: item.directory,
+                label:
+                  (
+                    {
+                      lerobot: "LeRobot",
+                      mcap: "MCAP",
+                      archives: "压缩归档 (tar/tar.gz)",
+                      hdf5: "HDF5",
+                      agibot_native: "AgiBot 原生",
+                      pika_native: "Pika 原生",
+                    } as Record<string, string>
+                  )[item.format] ?? item.format,
               })),
             ]}
             onChange={(value) => {
@@ -105,9 +115,9 @@ export function LinkFields(props: LinkFieldsProps): ReactElement {
             }}
           />
         </label>
-        {props.optional && <p>计划中可不填第一条链接；采集到数据后再通过“建链”添加。</p>}
+        {props.optional && <p>计划中可不填第一条链接；采集到数据后再通过“新增软链”添加。</p>}
         <p className="creation-note">
-          没有 meta/info.json 时请选格式；存在元信息时以文件为准。链接不会修改目标数据。
+          系统优先读取 meta/info.json。没有这个文件时，请手动选择格式。添加软链接不会修改原数据。
         </p>
       </fieldset>
     </Card>

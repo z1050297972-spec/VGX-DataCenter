@@ -344,11 +344,11 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
   }
 
   return (
-    <section className="tools-stream-panel" aria-label="工具流式输出">
+    <section className="tools-stream-panel" aria-label="工具运行日志">
       <Flex align="center" justify="space-between" wrap gap="small">
         <Flex align="center" gap="small" wrap>
           <Tag color={terminal ? "default" : "processing"}>
-            {terminal ? "输出已结束" : "实时流式输出中"}
+            {terminal ? "输出已结束" : "正在显示实时日志"}
           </Tag>
           {!autoScroll && state.hasBufferedNewOutput && (
             <Tag color="warning">已暂停滚底（有新输出）</Tag>
@@ -363,8 +363,8 @@ export function ToolStreamLog(props: StreamProps): ReactElement {
         </Flex>
         <Flex align="center" gap="middle" wrap>
           <Flex align="center" gap="small">
-            <Typography.Text>仅看 stderr / 报错</Typography.Text>
-            <Switch aria-label="仅看 stderr / 报错" checked={onlyErrors} onChange={setOnlyErrors} />
+            <Typography.Text>仅看错误日志</Typography.Text>
+            <Switch aria-label="仅看错误日志" checked={onlyErrors} onChange={setOnlyErrors} />
           </Flex>
           <Flex align="center" gap="small">
             <Typography.Text>自动滚底</Typography.Text>
@@ -439,13 +439,13 @@ function StreamBody(props: {
   if (status === "cleared") return <Typography.Text>作业日志已清除</Typography.Text>;
   if (onlyErrors && lines.length === 0 && totalLoadedLines > 0) {
     return (
-      <pre ref={logRef} role="log" aria-label="工具流式日志" className="tools-stream-log">
-        当前缓冲窗口中未匹配到 stderr 或报错行（可关闭筛选或点击“下载完整日志”查看全文）。
+      <pre ref={logRef} role="log" aria-label="工具运行日志内容" className="tools-stream-log">
+        当前显示的日志中没有错误。可关闭筛选，或下载完整日志查看。
       </pre>
     );
   }
   return (
-    <pre ref={logRef} role="log" aria-label="工具流式日志" className="tools-stream-log">
+    <pre ref={logRef} role="log" aria-label="工具运行日志内容" className="tools-stream-log">
       {lines.map((line) => (
         <div key={line.seq} className={isStderrLine(line.text) ? "tools-log-stderr" : undefined}>
           {line.text}

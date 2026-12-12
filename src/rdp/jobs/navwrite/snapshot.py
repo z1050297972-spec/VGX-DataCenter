@@ -1,6 +1,6 @@
 """轻量导航快照打包与停服恢复（领域层，M0-B）。
 
-只打包导航层下的 `按任务/`、`按格式/`、`已移除/` 中的目录、软链接（dereference=False，
+只打包导航层下的 `数据集/`、`已移除/` 中的目录、软链接（dereference=False，
 绝不跟随指向真实数据的软链接）与 JSON 文件，自动跳过 `工具/` 等大型非数据集目录。
 不依赖 navwrite.atomic / recovery / pipeline / jobs，以允许停服运维命令 rdp restore-nav
 在符合 import-linter 边界的前提下复用恢复逻辑。
@@ -18,12 +18,12 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Final
 
-from rdp.jobs.datasets.catalog import MAX_DOCUMENT_BYTES
+from rdp.jobs.datasets.catalog import DATASET_DIRNAME, MAX_DOCUMENT_BYTES
 from rdp.jobs.navwrite.errors import nav_external_error, nav_input_error
 
 _RULE: Final = "NAV_SNAPSHOT"
 # 只纳入与恢复数据集导航相关的三棵顶层目录，绝不打包或覆盖 工具/、文档/、索引/ 等目录。
-SNAPSHOT_TOP_DIRS: Final = ("按任务", "按格式", "已移除")
+SNAPSHOT_TOP_DIRS: Final = (DATASET_DIRNAME, "已移除")
 SNAPSHOT_PREFIX: Final = "nav-snapshot-"
 SNAPSHOT_SUFFIX: Final = ".tar.gz"
 # 限制单份快照最大成员数，防止恶意或损坏归档触发解压炸弹。
@@ -105,7 +105,7 @@ def create_nav_snapshot(
 def restore_nav_snapshot(snapshot_path: Path, nav_root: Path) -> int:
     """校验归档安全性后，将轻量快照恢复到导航层（仅停服运维恢复使用）。
 
-    校验规则：拒绝绝对路径、`..`/`.` 穿越、非法顶层目录（只允许 按任务/按格式/已移除）、
+    校验规则：拒绝绝对路径、`..`/`.` 穿越、非法顶层目录（只允许 数据集/已移除）、
     硬链接/特殊设备文件、超限单文件以及经软链接父目录的写入。
 
     Returns:

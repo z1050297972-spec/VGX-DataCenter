@@ -175,9 +175,7 @@ it("人工启停预览并在启动成功后自动连接", async () => {
     const start = await screen.findByRole("button", { name: "开启预览" });
     expect(requests).toEqual([]);
     expect(sockets).not.toHaveBeenCalled();
-    expect(
-      screen.getByText("预览要手动开启和停止，平台不会自动开启。正式采集前请先停止预览。"),
-    ).toBeTruthy();
+    expect(screen.getByText("请手动开启预览，并在正式采集前停止预览。")).toBeTruthy();
     fireEvent.click(start);
     await screen.findByTitle("Lichtblick 实时预览");
     expect(requests).toEqual([{ type_name: "robot_preview_start", parameters: { robot_id: 7 } }]);

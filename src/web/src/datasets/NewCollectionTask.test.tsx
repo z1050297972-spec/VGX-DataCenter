@@ -35,7 +35,8 @@ it("从工具栏新建计划中的采集任务，无链接预览后确认", asyn
   const requests: Request[] = [];
   const page = mountPage("/datasets", transport(requests));
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "新建采集任务" }));
+    fireEvent.click(await screen.findByRole("button", { name: "更多新建选项" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "新建采集任务" }));
     await screen.findByRole("heading", { name: "新建采集任务" });
     expect(page.router.state.location.search).toMatchObject({ mode: "collection" });
     fireEvent.change(await screen.findByLabelText("数据集名"), { target: { value: "计划采集" } });
@@ -64,7 +65,7 @@ it("从工具栏新建计划中的采集任务，无链接预览后确认", asyn
     fireEvent.click(screen.getByRole("button", { name: "生成预览" }));
     await screen.findByRole("heading", { name: "预览差异" });
     fireEvent.click(screen.getByRole("button", { name: "确认写入" }));
-    expect(await screen.findByRole("region", { name: "新增数据集 #102" })).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "新建数据集 #102" })).toBeTruthy();
   } finally {
     page.close();
   }

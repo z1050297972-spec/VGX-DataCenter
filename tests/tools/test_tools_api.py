@@ -4,7 +4,6 @@ import stat
 from pathlib import Path
 from typing import Any, cast
 
-from fastapi.testclient import TestClient
 from httpx import Client, Response
 from sqlalchemy import Engine
 
@@ -36,6 +35,7 @@ from tests.accounts.account_api_support import Clock
 from tests.accounts.accounts_support import EXAMPLE_SECRET, NOW
 from tests.jobs.jobs_storage_support import job_row
 from tests.jobs.scheduling.jobs_scheduling_support import catalog_fixture
+from tests.support.http_client import TestClient
 
 
 def _build_client(tmp_path: Path, nav_root: Path) -> tuple[Client, StatePaths, Engine]:

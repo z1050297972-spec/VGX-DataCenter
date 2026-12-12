@@ -51,7 +51,7 @@ const collection: CollectionDetail = {
 function handlers(value: CollectionValue | null = original, origin = "未知"): OriginHandlers {
   const information: EditablePage = {
     dataset_id: "dataset-14",
-    entry_path: "按任务/libero_10",
+    entry_path: "数据集/libero_10",
     document: "数据集信息.json",
     sha256: "a".repeat(64),
     offset: 0,
@@ -96,7 +96,7 @@ async function choose(label: string, option: string) {
   const scope = label.startsWith("筛选")
     ? screen
     : within(screen.getByRole("region", { name: "数据集详情" }));
-  const input = await scope.findByRole("combobox", { name: label });
+  const input = await scope.findByRole("combobox", { name: label.replace(/^筛选/, "") });
   await waitFor(() => {
     expect(input.hasAttribute("disabled")).toBe(false);
   });
@@ -125,7 +125,7 @@ it.each(["未知", "", "开源下载"])("采集方式按当前来源 %s 生成�
   const requests: Request[] = [];
   const page = mountPage(originUrl, originFetch(requests, handlers(original, origin)));
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑信息" }));
     await choose("采集方式", "VR 遥操作（真机采集）");
     const changes = [
       {
@@ -160,7 +160,7 @@ it("编辑保留原停用引用且不能新选其他停用项", async () => {
   const requests: Request[] = [];
   const page = mountPage(originUrl, originFetch(requests, handlers()));
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑信息" }));
     for (const [label, retained, excluded] of [
       ["采集方式", "旧方式（UMI 采集）（停用）", "不可选方式（真机采集）（停用）"],
       ["用途", "旧用途（停用）", "不可选用途（停用）"],
@@ -170,14 +170,17 @@ it("编辑保留原停用引用且不能新选其他停用项", async () => {
       const scope = label.startsWith("筛选")
         ? screen
         : within(screen.getByRole("region", { name: "数据集详情" }));
-      const input = await scope.findByRole("combobox", { name: label });
+      const input = await scope.findByRole("combobox", { name: label.replace(/^筛选/, "") });
       await waitFor(() => {
         expect(input.hasAttribute("disabled")).toBe(false);
       });
       fireEvent.mouseDown(input);
       expect(await screen.findByRole("option", { name: retained })).toBeTruthy();
       expect(screen.queryByRole("option", { name: excluded })).toBeNull();
-      fireEvent.keyDown(screen.getByRole("combobox", { name: label }), { key: "Escape" });
+      fireEvent.keyDown(input, { key: "Escape", code: "Escape", keyCode: 27, which: 27 });
+      await waitFor(() => {
+        expect(input.getAttribute("aria-expanded")).toBe("false");
+      });
     }
     await choose("机器人", "一号机器人");
     expect(await preview(requests)).toEqual({
@@ -201,7 +204,7 @@ it("无采集信息以 null 提交并隐藏采集子字段", async () => {
   const requests: Request[] = [];
   const page = mountPage(originUrl, originFetch(requests, handlers()));
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑信息" }));
     await choose("采集状态", "无采集信息");
     expect(screen.queryByRole("combobox", { name: "采集方式" })).toBeNull();
     expect(await preview(requests)).toEqual({
@@ -226,7 +229,7 @@ it("补充采集信息后允许改回自动带出的来源", async () => {
   const page = mountPage(originUrl, originFetch(requests, handlers(null)));
   try {
     expect(await screen.findByText("无（不是平台采集的数据集）")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑信息" }));
     await choose("采集状态", "采集中");
     await choose("采集方式", "VR 遥操作（真机采集）");
     await choose("数据来源", "未知");
@@ -263,9 +266,8 @@ it("详情展示采集信息和缺失引用", async () => {
   }
 });
 
-// 契约：A/B 双布局共用四个筛选；真实 URL 的数字编号转十进制文本，改选后清分页并传到树（及布局 A 的列表）。
-it.each(["A", "B"] as const)("布局 %s 恢复并提交四个采集筛选", async (layout) => {
-  window.localStorage.setItem("rdp.datasetLayout", layout);
+// 刷新保留四个采集条件，更改筛选时回到第一页。
+it("恢复并提交四个采集筛选", async () => {
   const requests: Request[] = [];
   const unlabeled = { value: "unlabeled", label: "无采集信息", count: 1 };
   const page = mountPage(
@@ -282,8 +284,8 @@ it.each(["A", "B"] as const)("布局 %s 恢复并提交四个采集筛选", asyn
     }),
   );
   try {
-    for (const name of ["采集状态", "采集方式", "用途", "机器人"])
-      expect(await screen.findByRole("combobox", { name: `筛选${name}` })).toBeTruthy();
+    for (const name of ["采集状态", "采集方式", "采集用途", "采集机器人"])
+      expect(await screen.findByRole("combobox", { name })).toBeTruthy();
     expect(screen.getByText("未知编号 99（1）")).toBeTruthy();
     await choose("筛选采集状态", "无采集信息（1）");
     await waitFor(() => {
@@ -294,8 +296,7 @@ it.each(["A", "B"] as const)("布局 %s 恢复并提交四个采集筛选", asyn
         collection_robot: "99",
       });
       expect(page.router.state.location.search.offset).toBeUndefined();
-      const expectedPaths =
-        layout === "A" ? ["/api/datasets", "/api/datasets/trees"] : ["/api/datasets/trees"];
+      const expectedPaths = ["/api/datasets"];
       for (const path of expectedPaths)
         expect(
           requests.some((request) => {

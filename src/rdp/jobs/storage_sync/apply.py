@@ -6,7 +6,7 @@
 - 锁内 prepare_locked 仅读取本地导航层与勾选目标数据集，绝不访问存储根/NAS，也不因无关数据集
   变动（如自动大小统计）导致整批冲突；
 - 对既有数据集的增量更新、改名与路径迁移，仅刷新客观事实字段（links/sources/dataset_roots/
-  衍生格式入口与观测版本），100% 原样保留人工标注（数据集信息.json 与来源.json）；
+  数据块格式和版本），100% 原样保留人工标注（数据集信息.json 与来源.json）；
 - 对勾选移除项使用 MovePathStep 移入 已移除/<dataset_id>_<name>/，绝不删除磁盘数据、不复用编号。
 """
 
@@ -29,7 +29,7 @@ from rdp.jobs._dataset_profile import DatasetProfile, ProfileOptions, extract_da
 from rdp.jobs._download_receipt import build_download_lineage
 from rdp.jobs.datasets import fingerprint as dataset_fingerprint
 from rdp.jobs.datasets.catalog import (
-    FORMAT_DIRECTORIES,
+    DATASET_DIRNAME,
     NON_DATASET_DIRECTORIES,
     PROVENANCE_DOCUMENT,
     REQUIRED_DOCUMENTS,
@@ -66,7 +66,7 @@ from rdp.jobs.navwrite.pipeline import NavWriteDependencies, run_write_plan
 from rdp.jobs.navwrite.policy import DATASET_ID_PREFIX, DATASET_NUMBER_MIN_DIGITS, REMOVED_DIRNAME
 from rdp.jobs.navwrite.preview_state import capture_preview_state
 from rdp.jobs.navwrite.provenance import dump_provenance, new_provenance, with_lineage_record
-from rdp.jobs.navwrite.replica import filter_subtasks, generate_format_entry
+from rdp.jobs.navwrite.replica import filter_subtasks
 from rdp.jobs.navwrite.repoint import Replacements
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.records import find_job
@@ -92,13 +92,11 @@ from rdp.storage_access.covered import normalize_storage_path
 from rdp.storage_access.exclusion import mark_path_migration_applied
 
 _RULE = "STORAGE_SYNC_APPLY"
-# 与 dataset_entries 表 CHECK 约束对齐：仅这三种已登记格式允许在 按格式/ 下建立衍生入口。
-_SUPPORTED_FORMAT_VIEW_KEYS: frozenset[str] = frozenset({"lerobot", "mcap", "archives"})
 
 
 @dataclass(frozen=True)
-class _ReplicaCommitOptions:
-    """规范副本与按格式副本联动提交参数包，收敛软链增量与伴随文档重写结果。"""
+class _ManifestChanges:
+    """保存链接变动及配套文档，供同一批次的后续操作使用。"""
 
     removed_link_names: set[str] | None = None
     added_links: list[tuple[str, str]] | None = None
@@ -285,7 +283,6 @@ def _empty_sync_preview(
 type _CachedLiveDataset = tuple[
     EntrySnapshot,
     dict[str, bytes],
-    tuple[tuple[EntrySnapshot, dict[str, bytes]], ...],
 ]
 
 
@@ -308,7 +305,7 @@ class _BatchPlanBuilder:
     new_dataset_ids: list[str] = field(default_factory=list)
     removed_dataset_ids: set[str] = field(default_factory=set)
     new_destinations: list[str] = field(default_factory=list)
-    planned_task_names: set[str] = field(default_factory=set)
+    planned_dataset_names: set[str] = field(default_factory=set)
     used_removed_paths: set[str] = field(default_factory=set)
     live_datasets_cache: dict[str, _CachedLiveDataset] = field(default_factory=dict)
     initial_disk_targets: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = field(
@@ -465,28 +462,16 @@ class _BatchPlanBuilder:
                 f"数据集 {dataset_id} 在导航层中已不存在，请重新扫描",
                 objects=(("dataset_id", dataset_id),),
             )
-        canonical_pair: tuple[EntrySnapshot, dict[str, bytes]] | None = None
-        format_pairs: list[tuple[EntrySnapshot, dict[str, bytes]]] = []
-        for loc in locations:
-            raw: dict[str, bytes] = {}
-            snap = read_entry(self.nav_root, loc, checkpoint=_noop, raw_documents=raw)
-            if loc.view is View.TASK:
-                if canonical_pair is not None:
-                    raise nav_conflict_error(
-                        _RULE,
-                        f"数据集 {dataset_id} 存在多个按任务入口，拒绝自动覆盖",
-                        objects=(("dataset_id", dataset_id),),
-                    )
-                canonical_pair = (snap, raw)
-            else:
-                format_pairs.append((snap, raw))
-        if canonical_pair is None:
+        if len(locations) != 1:
             raise nav_conflict_error(
                 _RULE,
-                f"数据集 {dataset_id} 缺少按任务规范入口",
+                f"多个目录使用了数据集编号 {dataset_id}，无法自动覆盖",
                 objects=(("dataset_id", dataset_id),),
             )
-        canonical, raw_canonical = canonical_pair
+        raw_canonical: dict[str, bytes] = {}
+        canonical = read_entry(
+            self.nav_root, locations[0], checkpoint=_noop, raw_documents=raw_canonical
+        )
         # 同时核对 原始路径.json 声明链接与磁盘真实软链目标集合，拦截任一侧并发漂移；
         # 人工修改 数据集信息.json（含大小统计）绝不触发误报冲突。
         live_manifest_targets = tuple(
@@ -518,18 +503,18 @@ class _BatchPlanBuilder:
                 objects=(("dataset_id", dataset_id),),
             )
         self.affected_existing_ids.add(dataset_id)
-        loaded: _CachedLiveDataset = (canonical, raw_canonical, tuple(format_pairs))
+        loaded: _CachedLiveDataset = (canonical, raw_canonical)
         self.live_datasets_cache[dataset_id] = loaded
         return loaded
 
     def apply_new_dataset(
         self, candidate: NewDatasetCandidate, selection: ApplyItemSelection
     ) -> None:
-        """为新发现数据集（支持同构容器整合或拆分）生成完整按任务/按格式入口步骤。"""
+        """为新发现数据集（支持同构容器整合或拆分）生成完整数据集目录步骤。"""
         mode = selection.container_mode or candidate.default_container_mode
         if candidate.is_container and mode == "split" and candidate.sub_entries:
             for sub in candidate.sub_entries:
-                ds_name = self._unique_new_task_name(sub.name, candidate.storage_root_name)
+                ds_name = self._unique_dataset_name(sub.name, candidate.storage_root_name)
                 sub_profile = self.profiles_by_target.get(normalize_storage_path(sub.abs_path))
                 origin = _resolve_creation_origin(
                     selection,
@@ -576,23 +561,25 @@ class _BatchPlanBuilder:
         detected_format: DetectedFormatInfo,
         selection: ApplyItemSelection,
     ) -> str:
-        """生成单个新数据集的目录、软链、三份 JSON、来源.json 及兼容按格式副本。"""
+        """生成单个新数据集的目录、软链、三份 JSON、来源.json 。"""
         ds_name = fit_dataset_name_utf8(ds_name)
         validate_entry_name(ds_name)
-        dest_rel = f"按任务/{ds_name}"
-        if ds_name in self.planned_task_names or self._nav_path_occupied(dest_rel):
+        dest_rel = f"{DATASET_DIRNAME}/{ds_name}"
+        if ds_name in self.planned_dataset_names or self._nav_path_occupied(dest_rel):
             raise nav_conflict_error(
                 _RULE,
-                f"按任务下数据集名称已被占用：{ds_name}",
+                f"数据集目录下数据集名称已被占用：{ds_name}",
                 objects=(("dataset_name", ds_name), ("path", dest_rel)),
             )
-        self.planned_task_names.add(ds_name)
+        self.planned_dataset_names.add(ds_name)
         if dest_rel not in self.initially_vacated_paths:
             self.new_destinations.append(dest_rel)
         dataset_id = self.allocate_id()
         self.new_dataset_ids.append(dataset_id)
 
-        location = EntryLocation(PurePosixPath("按任务", ds_name), View.TASK, None, None, ds_name)
+        location = EntryLocation(
+            PurePosixPath(DATASET_DIRNAME, ds_name), View.DATASET, None, None, ds_name
+        )
         self.ensure_dir(location.path)
 
         link_name = fit_dataset_name_utf8(selection.link_name or "原始数据")
@@ -627,9 +614,6 @@ class _BatchPlanBuilder:
         subtasks = create_plan.payload(canonical, 2)
         subtasks_bytes = dump_navigation_json(regenerate_derived_fields(subtasks, location))
 
-        updated_canonical = create_plan.with_documents(
-            canonical, (manifest_bytes, info_bytes, subtasks_bytes)
-        )
         for name, content in zip(
             REQUIRED_DOCUMENTS, (manifest_bytes, info_bytes, subtasks_bytes), strict=True
         ):
@@ -656,65 +640,13 @@ class _BatchPlanBuilder:
         prov_bytes = dump_navigation_json(dump_provenance(base_prov))
         self.write_file(str(location.path / PROVENANCE_DOCUMENT), None, prov_bytes)
 
-        # 若识别到的格式已登记且满足 dataset_entries 表约束，则同步生成对应按格式入口。
-        fmt_location = _derive_format_location(ds_name, detected_format)
-        if fmt_location is not None and not self._nav_path_occupied(str(fmt_location.path)):
-            self._emit_new_format_replica(
-                updated_canonical, fmt_location, link_name=link_name, link_target=link_target
-            )
         return dataset_id
-
-    def _emit_new_format_replica(
-        self,
-        canonical: EntrySnapshot,
-        fmt_location: EntryLocation,
-        *,
-        link_name: str,
-        link_target: str,
-    ) -> None:
-        """复用 navwrite.replica.generate_format_entry 为新建数据集生成按格式副本。"""
-        self.ensure_dir(fmt_location.path)
-        fmt_link_rel = str(fmt_location.path / link_name)
-        self.steps.append(
-            SetLinkStep(path=fmt_link_rel, before_target=None, after_target=link_target)
-        )
-        fmt_manifest = create_plan.payload(canonical, 0)
-        fmt_manifest["links"] = [
-            {
-                "name": link_name,
-                "source_path": link_target,
-                "source_type": "directory",
-                "entry_path": fmt_link_rel,
-            }
-        ]
-        stub = EntrySnapshot(
-            location=fmt_location,
-            documents=canonical.documents,
-            dataset_id=canonical.dataset_id,
-            dataset_roots=canonical.dataset_roots,
-            links=canonical.links,
-            sources=canonical.sources,
-            provenance_present=False,
-            recorded_size_bytes=None,
-            findings=(),
-        )
-        stub = create_plan.with_documents(
-            stub,
-            (
-                dump_navigation_json(fmt_manifest),
-                dump_navigation_json(create_plan.payload(canonical, 1)),
-                dump_navigation_json(create_plan.payload(canonical, 2)),
-            ),
-        )
-        generated = generate_format_entry(canonical, stub)
-        for gen_file in generated.files:
-            self.write_file(str(fmt_location.path / gen_file.name), None, gen_file.content)
 
     def apply_existing_update(
         self, candidate: ExistingUpdateCandidate, _selection: ApplyItemSelection
     ) -> None:
         """增量更新既有数据集的客观事实（新增子集/剔除丢失链接/刷新版本），严格保留人工标注。"""
-        canonical, raw_canonical, format_pairs = self.load_live_dataset(
+        canonical, raw_canonical = self.load_live_dataset(
             candidate.dataset_id, candidate.expected_link_targets
         )
         manifest = create_plan.payload(canonical, 0)
@@ -839,12 +771,11 @@ class _BatchPlanBuilder:
             prefix_replacements=tuple((candidate.repointed_prefixes or {}).items()),
         )
 
-        self._commit_canonical_manifest_and_replicas(
+        self._commit_manifest(
             canonical,
             raw_canonical,
             manifest,
-            format_pairs,
-            _ReplicaCommitOptions(
+            _ManifestChanges(
                 removed_link_names=removed_link_names,
                 added_links=added_links,
                 companion_docs=companion_docs,
@@ -863,7 +794,7 @@ class _BatchPlanBuilder:
             return
 
         # 默认模式：锁定原 dataset_id 与规范导航目录，仅更新链接、sources 与 dataset_roots。
-        canonical, raw_canonical, format_pairs = self.load_live_dataset(
+        canonical, raw_canonical = self.load_live_dataset(
             candidate.dataset_id, candidate.expected_link_targets
         )
         manifest = create_plan.payload(canonical, 0)
@@ -948,13 +879,11 @@ class _BatchPlanBuilder:
             prefix_replacements=rename_pairs,
         )
 
-        # 同步改写按格式入口对应软链接，并从更新后的规范副本重生成三份 JSON。
-        self._commit_canonical_manifest_and_replicas(
+        self._commit_manifest(
             canonical,
             raw_canonical,
             manifest,
-            format_pairs,
-            _ReplicaCommitOptions(
+            _ManifestChanges(
                 removed_link_names=removed_extra_names,
                 repointed_links={repointed_name: candidate.new_abs_path},
                 companion_docs=companion_docs,
@@ -965,7 +894,7 @@ class _BatchPlanBuilder:
         self, candidate: PathMigrationCandidate, _selection: ApplyItemSelection
     ) -> None:
         """折叠执行 F3 存储根路径迁移：仅替换旧根前缀为新根前缀，保留人工标注与 original_path。"""
-        canonical, raw_canonical, format_pairs = self.load_live_dataset(
+        canonical, raw_canonical = self.load_live_dataset(
             candidate.dataset_id, candidate.expected_link_targets
         )
         old_prefix = normalize_storage_path(candidate.old_root_path)
@@ -1008,12 +937,11 @@ class _BatchPlanBuilder:
             prefix_replacements=((old_prefix, new_prefix),),
         )
 
-        self._commit_canonical_manifest_and_replicas(
+        self._commit_manifest(
             canonical,
             raw_canonical,
             manifest,
-            format_pairs,
-            _ReplicaCommitOptions(
+            _ManifestChanges(
                 prefix_migration=(old_prefix, new_prefix),
                 companion_docs=companion_docs,
             ),
@@ -1027,7 +955,7 @@ class _BatchPlanBuilder:
         origin = _resolve_creation_origin(
             selection, self.params.batch_data_origin, DEFAULT_NEW_DATA_ORIGIN, profile
         )
-        ds_name = selection.dataset_name or self._unique_new_task_name(
+        ds_name = selection.dataset_name or self._unique_dataset_name(
             candidate.new_dir_name, candidate.storage_root_name
         )
         sources = (
@@ -1062,7 +990,7 @@ class _BatchPlanBuilder:
             or "/" in name
             or "\\" in name
             or name in {".", ".."}
-            or name in ({"按任务", "按格式"} | NON_DATASET_DIRECTORIES)
+            or name in ({DATASET_DIRNAME} | NON_DATASET_DIRECTORIES)
         ):
             raise nav_input_error(_RULE, f"非法的导航顶层未登记条目名：{name}")
         if name in self.vacated_nav_paths:
@@ -1106,8 +1034,8 @@ class _BatchPlanBuilder:
     def emit_remove_dataset(
         self, dataset_id: str, *, expected_link_targets: tuple[str, ...]
     ) -> None:
-        """使用 MovePathStep 整体挪动规范入口与全部按格式入口至 已移除/，并登记已腾空导航路径。"""
-        canonical, _raw, format_pairs = self.load_live_dataset(dataset_id, expected_link_targets)
+        """使用 MovePathStep 整体挪动数据集目录至 已移除/，并登记已腾空导航路径。"""
+        canonical, _raw = self.load_live_dataset(dataset_id, expected_link_targets)
         self.ensure_dir(PurePosixPath(REMOVED_DIRNAME))
         base_dirname = removed_target_dirname(dataset_id, canonical.location.dataset_name)
         target_canonical = self._unique_removed_path(f"{REMOVED_DIRNAME}/{base_dirname}")
@@ -1121,31 +1049,16 @@ class _BatchPlanBuilder:
         )
         self.vacated_nav_paths.add(canonical_rel)
         self.initially_vacated_paths.add(canonical_rel)
-        for idx, (fmt_snap, _fmt_raw) in enumerate(format_pairs, start=1):
-            fmt_target = self._unique_removed_path(f"{target_canonical}__格式_{idx}")
-            fmt_rel = str(fmt_snap.location.path)
-            self.steps.append(
-                MovePathStep(
-                    path=fmt_rel,
-                    to_path=fmt_target,
-                    entry_kind="directory",
-                )
-            )
-            self.vacated_nav_paths.add(fmt_rel)
-            self.initially_vacated_paths.add(fmt_rel)
-        self.removed_dataset_ids.add(dataset_id)
-        self.live_datasets_cache.pop(dataset_id, None)
 
-    def _commit_canonical_manifest_and_replicas(
+    def _commit_manifest(
         self,
         canonical: EntrySnapshot,
         raw_canonical: dict[str, bytes],
         manifest: JsonObject,
-        format_pairs: tuple[tuple[EntrySnapshot, dict[str, bytes]], ...],
-        options: _ReplicaCommitOptions | None = None,
+        options: _ManifestChanges | None = None,
     ) -> None:
-        """写回规范副本原始路径.json（及联动更新的信息/子任务），并从最新规范副本重生成全部按格式副本。"""
-        opts = options if options is not None else _ReplicaCommitOptions()
+        """保存路径清单及配套文档，更新本批次缓存。"""
+        opts = options if options is not None else _ManifestChanges()
         manifest_bytes = dump_navigation_json(
             regenerate_derived_fields(manifest, canonical.location)
         )
@@ -1197,170 +1110,13 @@ class _BatchPlanBuilder:
             REQUIRED_DOCUMENTS[2]: live_subtasks_bytes,
         }
 
-        next_format_pairs: list[tuple[EntrySnapshot, dict[str, bytes]]] = []
-        for fmt_snap, fmt_raw in format_pairs:
-            fmt_manifest = create_plan.payload(fmt_snap, 0)
-            self._apply_format_replica_link_updates(
-                fmt_snap,
-                fmt_manifest,
-                removed_link_names=opts.removed_link_names,
-                added_links=opts.added_links,
-                repointed_links=opts.repointed_links,
-                prefix_migration=opts.prefix_migration,
-            )
-            fmt_next_obs = _mutate_observed_links(
-                fmt_snap.observed_links,
-                removed_link_names=opts.removed_link_names,
-                added_links=opts.added_links,
-                repointed_links=opts.repointed_links,
-                prefix_migration=opts.prefix_migration,
-            )
-            updated_fmt = replace(
-                create_plan.with_documents(
-                    fmt_snap,
-                    (
-                        dump_navigation_json(fmt_manifest),
-                        fmt_raw[REQUIRED_DOCUMENTS[1]],
-                        fmt_raw[REQUIRED_DOCUMENTS[2]],
-                    ),
-                ),
-                observed_links=fmt_next_obs,
-            )
-            generated = generate_format_entry(updated_canonical, updated_fmt)
-            next_fmt_raw = dict(fmt_raw)
-            generated_bytes_tuple = tuple(gen_file.content for gen_file in generated.files)
-            for gen_file in generated.files:
-                self.write_file(
-                    str(fmt_snap.location.path / gen_file.name),
-                    fmt_raw.get(gen_file.name),
-                    gen_file.content,
-                )
-                next_fmt_raw[gen_file.name] = gen_file.content
-            final_fmt_snap = replace(
-                create_plan.with_documents(updated_fmt, generated_bytes_tuple),
-                observed_links=fmt_next_obs,
-            )
-            next_format_pairs.append((final_fmt_snap, next_fmt_raw))
-
         if canonical.dataset_id is not None:
             self.live_datasets_cache[canonical.dataset_id] = (
                 updated_canonical,
                 next_raw_canonical,
-                tuple(next_format_pairs),
             )
 
-    def _apply_format_replica_link_updates(
-        self,
-        fmt_snap: EntrySnapshot,
-        fmt_manifest: JsonObject,
-        *,
-        removed_link_names: set[str] | None,
-        added_links: list[tuple[str, str]] | None,
-        repointed_links: dict[str, str] | None,
-        prefix_migration: tuple[str, str] | None,
-    ) -> None:
-        """把规范副本的软链增删改同步到单个按格式派生副本。"""
-        fmt_links = cast(list[JsonObject], fmt_manifest["links"])
-        fmt_observed = dict(fmt_snap.observed_links)
-
-        if prefix_migration is not None:
-            self._apply_format_prefix_migration(fmt_snap, fmt_links, *prefix_migration)
-        if removed_link_names:
-            self._apply_format_removed_links(fmt_snap, fmt_links, fmt_observed, removed_link_names)
-        if repointed_links:
-            self._apply_format_repointed_links(fmt_snap, fmt_links, fmt_observed, repointed_links)
-        if added_links:
-            self._apply_format_added_links(fmt_snap, fmt_links, added_links)
-
-    def _apply_format_prefix_migration(
-        self,
-        fmt_snap: EntrySnapshot,
-        fmt_links: list[JsonObject],
-        old_prefix: str,
-        new_prefix: str,
-    ) -> None:
-        """在按格式副本中按目录边界替换迁移前缀对应的软链与清单记录。"""
-        for name, obs_target in fmt_snap.observed_links:
-            if obs_target is None:
-                continue
-            replaced = _replace_prefix(obs_target, old_prefix, new_prefix)
-            if replaced is not None and replaced != obs_target:
-                self.set_symlink(
-                    str(fmt_snap.location.path / name),
-                    obs_target,
-                    replaced,
-                )
-        for item in fmt_links:
-            replaced = _replace_prefix(str(item.get("source_path", "")), old_prefix, new_prefix)
-            if replaced is not None:
-                item["source_path"] = replaced
-
-    def _apply_format_removed_links(
-        self,
-        fmt_snap: EntrySnapshot,
-        fmt_links: list[JsonObject],
-        fmt_observed: dict[str, str | None],
-        removed_link_names: set[str],
-    ) -> None:
-        """从按格式副本中移除与规范副本对应的缺失软链及清单项。"""
-        kept_fmt_links: list[JsonObject] = []
-        for item in fmt_links:
-            name = str(item.get("name", ""))
-            if name in removed_link_names:
-                if name in fmt_observed:
-                    self.remove_symlink(
-                        str(fmt_snap.location.path / name),
-                        fmt_observed[name],
-                    )
-            else:
-                kept_fmt_links.append(item)
-        fmt_links[:] = kept_fmt_links
-
-    def _apply_format_repointed_links(
-        self,
-        fmt_snap: EntrySnapshot,
-        fmt_links: list[JsonObject],
-        fmt_observed: dict[str, str | None],
-        repointed_links: dict[str, str],
-    ) -> None:
-        """同步改指向后的目标路径到按格式副本软链与清单。"""
-        for item in fmt_links:
-            name = str(item.get("name", ""))
-            if name not in repointed_links:
-                continue
-            new_target = repointed_links[name]
-            if name in fmt_observed:
-                self.set_symlink(
-                    str(fmt_snap.location.path / name),
-                    fmt_observed[name],
-                    new_target,
-                )
-            item["source_path"] = new_target
-            item["source_type"] = "directory"
-
-    def _apply_format_added_links(
-        self,
-        fmt_snap: EntrySnapshot,
-        fmt_links: list[JsonObject],
-        added_links: list[tuple[str, str]],
-    ) -> None:
-        """把新增子集对应的软链追加到按格式副本中。"""
-        existing_fmt_names = {str(item.get("name", "")) for item in fmt_links}
-        for link_name, target in added_links:
-            if link_name in existing_fmt_names:
-                continue
-            link_rel = str(fmt_snap.location.path / link_name)
-            self.set_symlink(link_rel, None, target)
-            fmt_links.append(
-                {
-                    "name": link_name,
-                    "source_path": target,
-                    "source_type": "directory",
-                    "entry_path": link_rel,
-                }
-            )
-
-    def _unique_new_task_name(self, base_name: str, root_name: str) -> str:
+    def _unique_dataset_name(self, base_name: str, root_name: str) -> str:
         """为拆分产生的新数据集挑选不与未腾空磁盘及批内已有项冲突的安全目录名（255 UTF-8 字节内）。"""
         clean = base_name.replace("/", "_").replace("\\", "_").replace("\x00", "").strip()
         if (
@@ -1373,11 +1129,13 @@ class _BatchPlanBuilder:
         if clean in (*REQUIRED_DOCUMENTS, PROVENANCE_DOCUMENT):
             clean = fit_dataset_name_utf8(f"dataset_{root_name}")
         candidate = clean
-        if candidate in self.planned_task_names or self._nav_path_occupied(f"按任务/{candidate}"):
+        if candidate in self.planned_dataset_names or self._nav_path_occupied(
+            f"{DATASET_DIRNAME}/{candidate}"
+        ):
             candidate = fit_dataset_name_utf8(clean, f"__{root_name}")
         seq = 2
-        while candidate in self.planned_task_names or self._nav_path_occupied(
-            f"按任务/{candidate}"
+        while candidate in self.planned_dataset_names or self._nav_path_occupied(
+            f"{DATASET_DIRNAME}/{candidate}"
         ):
             candidate = fit_dataset_name_utf8(clean, f"__{root_name}_{seq}")
             seq += 1
@@ -2017,40 +1775,6 @@ def _rebuild_renamed_sources(
         }
     )
     return kept
-
-
-def _derive_format_location(
-    ds_name: str, detected_format: DetectedFormatInfo
-) -> EntryLocation | None:
-    """将识别格式映射到已登记按格式目录位置；扩展格式（如 hdf5/rlds/zarr）返回 None。"""
-    fmt_key = detected_format.nav_format_key
-    if fmt_key not in _SUPPORTED_FORMAT_VIEW_KEYS:
-        return None
-    definition = next((item for item in FORMAT_DIRECTORIES if item.format == fmt_key), None)
-    if definition is None:
-        return None
-    if definition.has_versions:
-        version = detected_format.nav_format_version
-        if not version:
-            return None
-        try:
-            validate_entry_name(version)
-        except ValueError:
-            return None
-        return EntryLocation(
-            PurePosixPath("按格式", definition.directory, version, ds_name),
-            View.FORMAT,
-            fmt_key,
-            version,
-            ds_name,
-        )
-    return EntryLocation(
-        PurePosixPath("按格式", definition.directory, ds_name),
-        View.FORMAT,
-        fmt_key,
-        None,
-        ds_name,
-    )
 
 
 def _unique_source_id(path: str, used: set[str]) -> str:

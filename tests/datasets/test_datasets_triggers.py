@@ -125,7 +125,7 @@ def test_production_worker_automatic_scans(tmp_path: Path, fake_nav: FakeNavigat
     _assert_monitor_stopped(failures)
     assert len(completed) == 1
     assert all(
-        name == "系统" and account_id is None and outcome == "succeeded" and total == 10
+        name == "系统" and account_id is None and outcome == "succeeded" and total == 5
         for _, name, account_id, outcome, total in completed
     )
 

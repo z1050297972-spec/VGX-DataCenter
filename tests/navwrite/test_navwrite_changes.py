@@ -219,13 +219,13 @@ def test_failed_and_rolled_back_jobs_also_get_records(
             h.dataset,
         )
         assert [step.path for step in record.steps][:2] == [
-            "按任务/EgoProDemo/数据集信息.json",
-            "按任务/EgoProDemo/子任务.json",
+            "数据集/EgoProDemo/数据集信息.json",
+            "数据集/EgoProDemo/子任务.json",
         ]
         assert all(step.after is None for step in record.steps)  # 回滚的记录没有后像
         # 新建目的地已占用时仍在写入前失败，没有任何改动可记。
         plan = two_file_plan(h)
-        relative = "按任务/EgoProDemo/new-document.json"
+        relative = "数据集/EgoProDemo/new-document.json"
         plan = plan.model_copy(update={"steps": (*plan.steps, write_step(relative, None, b"{}\n"))})
         save_preview(h, plan, 85)
         (h.nav / relative).write_bytes(b"existing\n")

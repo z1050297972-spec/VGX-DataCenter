@@ -1,17 +1,17 @@
 """存量与新增数据集元信息自动提取补全作业（worker 写入侧，领域层）。
 
 职责与边界：
-- 阶段一（锁外只读）：枚举目标数据集在按任务入口登记的存储目录与数据块，调用 `_dataset_profile`
+- 阶段一（锁外只读）：枚举目标数据集在数据集目录登记的存储目录与数据块，调用 `_dataset_profile`
   有界只读提取客观元数据（`meta/info.json`、`meta/tasks.parquet`、`.download_receipt.json` 等）；
 - 阶段二（`NavigationWriter` 跨进程写锁内）：纯内存增量补齐 `数据集信息.json` 中空白的顶层检索字段
   （`robot_model` / `fps` / `data_origin` / `scene` / `tasks` / `subtask_notes`）与 13 项说明
   （严禁触碰第 4 项 `数据大小`），并在存在下载回执且 `来源.json` 尚无下载血缘时补齐血缘，
-  同时通过 `generate_format_entry` 同步全部按格式入口副本，经 `nav-journal` 原子落盘并刷新索引。
+  经 `nav-journal` 原子落盘并刷新索引。
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -25,14 +25,13 @@ from rdp.infra.diagnostics import DefectError, ExternalError
 from rdp.jobs._dataset_profile import DatasetProfile, ProfileOptions, extract_dataset_profile
 from rdp.jobs._download_receipt import build_download_lineage
 from rdp.jobs.dataset_browser.schemas import DatasetId
-from rdp.jobs.datasets.catalog import PROVENANCE_DOCUMENT, REQUIRED_DOCUMENTS
+from rdp.jobs.datasets.catalog import PROVENANCE_DOCUMENT
 from rdp.jobs.datasets.reading import discover_entries, read_entry, scene_values
 from rdp.jobs.datasets.types import (
     EntrySnapshot,
     JsonObject,
     JsonValue,
     ProvenanceState,
-    View,
 )
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite import _create_plan as plans
@@ -56,7 +55,6 @@ from rdp.jobs.navwrite.provenance import (
     read_provenance,
     with_lineage_record,
 )
-from rdp.jobs.navwrite.replica import generate_format_entry
 from rdp.jobs.records import find_job
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import RecoveryMode
@@ -111,7 +109,7 @@ def build_enrich_metadata_definition(
 
 
 def _execute(dependencies: NavWriteDependencies | None, context: ExecutionContext) -> None:
-    """锁外提取各数据集磁盘画像，随后经统一导航写入流水线持锁原子补齐并同步副本与索引。"""
+    """锁外提取各数据集磁盘画像，随后经统一导航写入流水线持锁原子补齐并刷新索引。"""
     if dependencies is None or not isinstance(context.parameters, EnrichMetadataParameters):
         raise DefectError()
     params = context.parameters
@@ -120,7 +118,7 @@ def _execute(dependencies: NavWriteDependencies | None, context: ExecutionContex
     nav_root = dependencies.rescan.nav_root
 
     actor_account_id = _resolve_actor_account_id(dependencies, context.job_id)
-    target_entries = _collect_target_canonicals(
+    target_entries = _collect_target_entries(
         dependencies,
         params,
         actor_account_id=actor_account_id,
@@ -182,14 +180,14 @@ def _known_storage_root_paths(deps: NavWriteDependencies) -> tuple[Path, ...]:
     return tuple(item.path for item in provider.to_config_roots())
 
 
-def _collect_target_canonicals(
+def _collect_target_entries(
     deps: NavWriteDependencies,
     params: EnrichMetadataParameters,
     *,
     actor_account_id: int | None,
     checkpoint: partial[None] | object,
 ) -> list[EntrySnapshot]:
-    """只读扫描按任务入口并按参数范围与账号存储根可见性过滤目标数据集。"""
+    """只读扫描数据集目录并按参数范围与账号存储根可见性过滤目标数据集。"""
     from collections.abc import Callable as _Callable
 
     chk = cast(_Callable[[], None], checkpoint)
@@ -197,8 +195,6 @@ def _collect_target_canonicals(
     catalog = discover_entries(nav_root)
     by_id: dict[str, EntrySnapshot] = {}
     for loc in catalog.entries:
-        if loc.view is not View.TASK:
-            continue
         chk()
         snap = read_entry(nav_root, loc, checkpoint=chk)
         if snap.dataset_id and all(doc.payload is not None for doc in snap.documents):
@@ -270,7 +266,7 @@ def _prepare_locked_enrichment(
     job_id: int,
     preview: NavPreview,
 ) -> NavPreview:
-    """在导航写锁内重读最新本地 JSON、构造无损补全步骤并同步全部按格式副本（零存储根 I/O）。"""
+    """在导航写锁内重读最新本地 JSON、构造无损补全步骤（零存储根 I/O）。"""
     if not profiles:
         return preview
 
@@ -288,17 +284,15 @@ def _prepare_locked_enrichment(
 
     for ds_id in sorted(profiles):
         entries = by_dataset.get(ds_id, [])
-        canonicals = [(s, r) for s, r in entries if s.location.view is View.TASK]
-        if len(canonicals) != 1:
+        if len(entries) != 1:
             continue
-        canonical, raw_canonical = canonicals[0]
+        canonical, raw_canonical = entries[0]
         if any(doc.payload is None for doc in canonical.documents):
             continue
         ds_steps = _build_dataset_enrichment_steps(
             nav_root=nav_root,
             canonical=canonical,
             raw_canonical=raw_canonical,
-            format_replicas=[(s, r) for s, r in entries if s.location.view is View.FORMAT],
             profile=profiles[ds_id],
             overwrite=overwrite,
             now_iso=now_iso,
@@ -329,9 +323,9 @@ def _prepare_locked_enrichment(
         listed_total=0,
         checks=(
             CheckNote(
-                name="导航层元信息无损补全与副本同步",
+                name="补全数据集信息",
                 scope=CheckScope.FULL,
-                detail="锁内核对最新规范副本，保留第 4 项统计大小与既有标注，并同步更新全部按格式副本",
+                detail="锁内核对最新数据集记录，保留第 4 项统计大小与既有标注",
             ),
         ),
         notices=(),
@@ -344,13 +338,12 @@ def _build_dataset_enrichment_steps(
     nav_root: Path,
     canonical: EntrySnapshot,
     raw_canonical: Mapping[str, bytes],
-    format_replicas: Sequence[tuple[EntrySnapshot, Mapping[str, bytes]]],
     profile: DatasetProfile,
     overwrite: bool,
     now_iso: str,
     job_id: int,
 ) -> list[WriteFileStep]:
-    """构造单个数据集的 `数据集信息.json`、`来源.json` 及全部按格式副本写入步骤。"""
+    """构造单个数据集的 `数据集信息.json`、`来源.json` 写入步骤。"""
     info_payload = plans.payload(canonical, 1)
     changed = _apply_profile_to_information(info_payload, profile, overwrite=overwrite)
 
@@ -367,30 +360,6 @@ def _build_dataset_enrichment_steps(
                     after_content=after_info.decode("utf-8"),
                 )
             )
-            updated_canonical = plans.with_documents(
-                canonical,
-                (
-                    raw_canonical[REQUIRED_DOCUMENTS[0]],
-                    after_info,
-                    raw_canonical[REQUIRED_DOCUMENTS[2]],
-                ),
-            )
-            for replica_snap, replica_raw in format_replicas:
-                if any(doc.payload is None for doc in replica_snap.documents):
-                    continue
-                generated = generate_format_entry(updated_canonical, replica_snap)
-                for gfile in generated.files:
-                    before_rep = replica_raw.get(gfile.name)
-                    if before_rep != gfile.content:
-                        steps.append(
-                            WriteFileStep(
-                                path=str(replica_snap.location.path / gfile.name),
-                                before=plans.image(before_rep),
-                                after=plans.image(gfile.content),
-                                after_content=gfile.content.decode("utf-8"),
-                            )
-                        )
-
     prov_step = _maybe_build_provenance_step(
         nav_root=nav_root,
         canonical=canonical,

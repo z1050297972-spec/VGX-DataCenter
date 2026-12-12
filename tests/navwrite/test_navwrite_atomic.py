@@ -688,17 +688,17 @@ def test_writes_only_nav_root_and_state_dir(
     original_nav = tree_state(fake_nav.nav_root)
     paths = state_paths(PlatformConfig(state_dir=tmp_path / "state"), ())
     initialize_state(paths)
-    target = fake_nav.nav_root / "按任务" / "EgoProDemo"
+    target = fake_nav.nav_root / "数据集" / "EgoProDemo"
     link_target = str(Path(target / "原始数据").readlink())
     new_content = (target / "原始路径.json").read_bytes().replace(b"EgoProDemo", b"EgoProDemo2")
     steps: tuple[Step, ...] = (
         write_step(
-            "按任务/EgoProDemo/原始路径.json",
+            "数据集/EgoProDemo/原始路径.json",
             (target / "原始路径.json").read_bytes(),
             new_content,
         ),
         SetLinkStep(
-            path="按任务/EgoProDemo/原始数据",
+            path="数据集/EgoProDemo/原始数据",
             before_target=link_target,
             after_target=str(roots / "dataset1"),
         ),

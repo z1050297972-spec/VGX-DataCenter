@@ -135,7 +135,7 @@ def _seed_accounts_and_roots(engine: Engine) -> None:
             DatasetRow(
                 dataset_id="ds-pub",
                 name="ds_pub",
-                canonical_entry_path="按任务/ds_pub",
+                canonical_entry_path="数据集/ds_pub",
                 scan_id=1,
                 fingerprint={},
                 data_origin="real",
@@ -144,10 +144,10 @@ def _seed_accounts_and_roots(engine: Engine) -> None:
         session.flush()
         session.add(
             EntryRow(
-                path="按任务/ds_pub",
+                path="数据集/ds_pub",
                 dataset_id="ds-pub",
                 scan_id=1,
-                view="task",
+                view="dataset",
                 format=None,
                 version=None,
                 name="ds_pub",
@@ -159,12 +159,12 @@ def _seed_accounts_and_roots(engine: Engine) -> None:
         session.flush()
         session.add(
             LinkRow(
-                entry_path="按任务/ds_pub",
+                entry_path="数据集/ds_pub",
                 ordinal=0,
                 name="data",
                 source_path="/srv/fake_storage/pub/ds_pub/raw",
                 source_type="directory",
-                derived_entry_path="按任务/ds_pub/data",
+                derived_entry_path="数据集/ds_pub/data",
                 observed_target="/srv/fake_storage/pub/ds_pub/raw",
                 storage_root_name="root_pub",
                 status="available",

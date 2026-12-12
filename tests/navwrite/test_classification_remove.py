@@ -17,7 +17,7 @@ def test_remove_tasks_preserves_information_and_syncs(
     """两个数据集只去掉洗碗，保留其他键值和顺序，格式同步，预览不写。"""
     originals: dict[Path, JsonObject] = {}
     for name in ("EgoProDemo", "libero_10"):
-        path = fake_nav.nav_root / "按任务" / name / "数据集信息.json"
+        path = fake_nav.nav_root / "数据集" / name / "数据集信息.json"
         payload = load_navigation_json(path.read_bytes())
         payload.update(
             tasks=["洗碗", "保留任务"],
@@ -66,7 +66,7 @@ def test_remove_tasks_preserves_information_and_syncs(
 def test_remove_only_scene_becomes_unlabeled(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """旧字符串和单项数组的唯一场景删除后均写 []，筛选归未标注，自定义候选消失。"""
     paths = [
-        fake_nav.nav_root / "按任务" / name / "数据集信息.json"
+        fake_nav.nav_root / "数据集" / name / "数据集信息.json"
         for name in ("EgoProDemo", "libero_10")
     ]
     scenes: tuple[JsonValue, ...] = (" 实验室 ", ["实验室"])
@@ -97,7 +97,7 @@ def test_remove_only_scene_becomes_unlabeled(tmp_path: Path, fake_nav: FakeNavig
 
 def test_unlabeled_and_unused_values_are_rejected(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """专用接口同步拒绝无人使用的值；未标注即使误写进原文，也不能由任一入口删除。"""
-    path = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+    path = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
     payload = load_navigation_json(path.read_bytes())
     payload.update(scene=["unlabeled"], tasks=["unlabeled"])
     path.write_bytes(dump_navigation_json(payload))

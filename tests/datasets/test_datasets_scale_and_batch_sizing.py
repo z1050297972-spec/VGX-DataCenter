@@ -36,13 +36,12 @@ def test_rescan_empty_nav_root_preserves_zero_total_items_monotonicity(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
     """验证契约：Stage 1/2 保持 total_items=0，导航层为空（entry_count=0）进入 Stage 3 时绝不触发 DefectError。"""
-    for view_dir in ("按任务", "按格式"):
+    for view_dir in ("数据集",):
         base = fake_nav.nav_root / view_dir
         if base.is_dir():
             for child in base.iterdir():
                 if child.is_dir():
                     shutil.rmtree(child)
-            (fake_nav.nav_root / "按格式/lerobot/3.0").mkdir(parents=True, exist_ok=True)
 
     with dataset_case(tmp_path / "state", fake_nav) as case:
         enable_storage(case)
@@ -57,7 +56,7 @@ def test_unlinked_exact_and_ancestor_lookup_and_pulsed_stride(
 ) -> None:
     """验证契约：_unlinked 用精确集合与祖先集合识别覆盖路径，且每 256 项触发一次 pulse 而非逐项加锁。"""
     catalog = discover_entries(fake_nav.nav_root)
-    task_loc = next(loc for loc in catalog.entries if loc.view is View.TASK)
+    task_loc = next(loc for loc in catalog.entries if loc.view is View.DATASET)
     entry = read_entry(fake_nav.nav_root, task_loc, checkpoint=lambda: None)
 
     container = tmp_path / "container"
@@ -177,7 +176,7 @@ def test_lerobot_sizing_prunes_dot_dirs_and_reports_live_progress(
     (root / "images/frame0.png").write_bytes(b"x" * 100)
     (root / ".cache/hf/blob").write_bytes(b"y" * 200)
 
-    for entry_rel in ("按任务/libero_10", "按格式/lerobot/3.0/libero_10"):
+    for entry_rel in ("数据集/libero_10",):
         manifest = fake_nav.nav_root / entry_rel / "原始路径.json"
         payload = json.loads(manifest.read_bytes())
         template = payload["sources"][0]
@@ -294,38 +293,26 @@ def test_filter_for_acl_batches_cropped_entries_without_n_plus_one(
                 ]
             )
             # 将 dataset-14 的格式入口全部链接与数据块改为纯 r_denied，构成跨根裁剪数据集并追加多个同数据集入口。
-            for fmt_link in session.scalars(
-                select(LinkRow).where(LinkRow.entry_path == "按格式/lerobot/3.0/libero_10")
-            ):
-                fmt_link.storage_root_name = "r_denied"
-                fmt_link.source_path = str(r2 / "secret_copy")
-                fmt_link.observed_target = str(r2 / "secret_copy")
-            for fmt_src in session.scalars(
-                select(SourceRow).where(SourceRow.entry_path == "按格式/lerobot/3.0/libero_10")
-            ):
-                fmt_src.storage_root_name = "r_denied"
-                fmt_src.direct_path = str(r2 / "secret_copy")
             for task_link in session.scalars(
-                select(LinkRow).where(LinkRow.entry_path == "按任务/libero_10")
+                select(LinkRow).where(LinkRow.entry_path == "数据集/libero_10")
             ):
                 task_link.storage_root_name = "r_open"
             for task_src in session.scalars(
-                select(SourceRow).where(SourceRow.entry_path == "按任务/libero_10")
+                select(SourceRow).where(SourceRow.entry_path == "数据集/libero_10")
             ):
                 task_src.storage_root_name = "r_open"
-            base_entry = session.get(EntryRow, "按格式/lerobot/3.0/libero_10")
+            base_entry = session.get(EntryRow, "数据集/libero_10")
             assert base_entry is not None
-            base_entry.dataset_roots = [str(r2 / "secret_copy")]
             for idx in range(30):
-                ep_path = f"按格式/lerobot/3.0/libero_10_extra_{idx:02d}"
+                ep_path = f"数据集/libero_10_extra_{idx:02d}"
                 session.add(
                     EntryRow(
                         path=ep_path,
                         dataset_id="dataset-14",
                         scan_id=base_entry.scan_id,
-                        view="format",
-                        format="lerobot",
-                        version="3.0",
+                        view="dataset",
+                        format=None,
+                        version=None,
                         name=f"libero_10_extra_{idx:02d}",
                         dataset_roots=[],
                         provenance_present=False,
@@ -363,7 +350,7 @@ def test_filter_for_acl_batches_cropped_entries_without_n_plus_one(
                 event.remove(case.engine, "before_cursor_execute", count_sql)
 
         ds14_paths = {e.path for e in filtered.entries if e.dataset_id == "dataset-14"}
-        assert ds14_paths == {"按任务/libero_10"}
+        assert ds14_paths == {"数据集/libero_10"}
         # 32 个跨根入口总 SQL 次数保持常数级（< 15 条），彻底消除 32 * 4 次 N+1 查询。
         assert sql_count < 15
 

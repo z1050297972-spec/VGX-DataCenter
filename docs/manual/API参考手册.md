@@ -1,26 +1,35 @@
 # VGX-DataCenter API 参考手册
 
-> **适用读者**：前端开发、脚本联调与二次开发工程师。  
-> **核对基线**：2026-12-10 `main` 主线，共收录 **140 个 OpenAPI 接口** 与 **1 个同源静态托管边界**（`/lichtblick/{path:path}`）。  
-> **契约说明**：机器强校验的接口唯一事实来源为 [`src/web/src/api/openapi.json`](../../src/web/src/api/openapi.json) 与 [`src/web/src/api/schema.d.ts`](../../src/web/src/api/schema.d.ts)（提交门禁通过 `make check-api-types` 自动核验）；本手册是按业务域重新编排的中文阅读版。  
-> **配套阅读**：[系统架构、模块与数据流手册](架构与数据流手册.md) · [使用手册](使用手册.md) · [运维手册](运维手册.md)
+本手册按业务列出 144 个 HTTP 接口，另列同源静态资源 `/lichtblick/{path:path}`。字段类型和约束可直接查阅 [OpenAPI](../../src/web/src/api/openapi.json) 和 [TypeScript 类型](../../src/web/src/api/schema.d.ts)。
 
----
+[使用手册](使用手册.md) · [导航层手册](导航层手册.md) · [架构与数据流手册](架构与数据流手册.md) · [运维手册](运维手册.md)
 
-## 快速上手与全局约定
+### 目录
 
-在调用任意业务接口前，先了解平台的五条统一规则：
+1. [系统、账号与审计](#1-系统账号与审计)
+2. [存储盘、访问权限与批量同步](#2-存储盘访问权限与批量同步)
+3. [数据集查询、回放与写入](#3-数据集查询回放与写入)
+4. [作业、调度与监控](#4-作业调度与监控)
+5. [工具运行与开源下载](#5-工具运行与开源下载)
+6. [模型准入与权重](#6-模型准入与权重)
+7. [机器人、采集词表与实时预览](#7-机器人采集词表与实时预览)
+8. [枚举、嵌套模型与审计操作](#8-枚举嵌套模型与审计操作)
 
-1. **服务地址与文档关闭**：默认安装监听 `http://<主机>:8600`（本机当前活跃单实例为 `8601`）。生产与开发均关闭 FastAPI 自带的 `/docs`、`/redoc` 与 `/openapi.json`；`/api` 下的未知路径固定返回 `404` JSON，不会回退到前端页面。
-2. **会话认证（Cookie）**：除 `GET /api/health` 与 `POST /api/auth/login` 外，其余全部接口必须携带登录签发的 HttpOnly Cookie `rdp_session`（闲置 365 天过期，活跃请求自动续期）。
-3. **写请求必须携带同源 `Origin`**：所有非 `GET` / `HEAD` / `OPTIONS` 请求（包括命令行脚本调用登录接口），都必须显式携带与服务器协议、主机名和端口完全一致的 `Origin` 请求头，否则在解析请求体前直接返回 `403`。
-4. **请求关联与载荷上限**：每个响应都带唯一的 `X-Request-ID`（32 位小写十六进制）；单个请求体上限 `16 MiB`（超限返回 `413`）；所有写操作均同事务记录操作审计日志。
-5. **长任务异步返回**：涉及磁盘扫描、导航写入、工具运行、模型检测或机器人 SSH 的接口不会同步阻塞，而是入队后立即返回 `201` 或 `202` 及 `JobResponse`（含 `job_id`），调用方随后通过 `GET /api/jobs/{job_id}` 轮询状态或通过 `GET /api/jobs/{job_id}/log-chunk` 流式拉取日志。
+## 调用约定
+
+1. 默认地址为 `http://<主机>:8600`，示例使用 `8601`。服务不开放在线接口文档，未知的 `/api` 路径返回 `404`。
+2. 除 `GET /api/health` 与 `POST /api/auth/login` 外，请携带登录签发的 HttpOnly Cookie `rdp_session`。会话闲置 365 天过期，活跃请求自动续期。
+3. 除 `GET`、`HEAD`、`OPTIONS` 外，请求须包含与服务协议、主机和端口一致的 `Origin`。登录同样需要，校验失败返回 `403`。
+4. 单次请求体上限 16 MiB，完整作业参数的 UTF-8 JSON 上限为 1 MiB。排错时请保留 `X-Request-ID` 和响应中的 `error_id`。
+5. 返回 `201` 或 `202` 且包含 `JobResponse` 时，表示作业已经提交。用 `GET /api/jobs/{job_id}` 查结果，用 `GET /api/jobs/{job_id}/log-chunk` 继续读取日志。
 
 ### `curl` 调用示例
 
+以下示例先登录并查询列表，最后一条请求会实际提交统计作业。请先用有权访问的数据集编号替换示例编号。会话文件仅供当前用户使用，完成后请清理。
+
 ```bash
 BASE="http://127.0.0.1:8601"
+umask 077
 
 # 1. 登录并保存会话 Cookie（写请求必须携带同源 Origin）
 curl -fsS -c cookies.txt \
@@ -66,37 +75,24 @@ curl -fsS -b cookies.txt -X POST \
 | `409` | 状态冲突（如预览已过期、重名冲突、锁超时） | 刷新当前状态或重新生成预览后重试 |
 | `413` | 请求体超过 `16 MiB` | 拆小批量提交或减少单次载荷 |
 | `422` | 路径、查询或请求体参数类型/范围不合格 | 按接口参数规范修正（出于安全不回显原值） |
-| `429` | 登录限速等待 | 按响应头 `Retry-After`（秒）等待后重试 |
+| `429` | 请求受限（如保存清单过于频繁） | 按响应头 `Retry-After`（秒）等待后重试 |
 | `502` | 外部依赖失败（如挂载超时、密码哈希排队超时） | 检查磁盘/网络状态后重试 |
 | `500` | 平台内部程序缺陷 | 响应不含 traceback；用 `error_id` 调 `GET /api/errors/{error_id}` 排障 |
 
 ### 阅读约定
 
 - **权限列**：`公开` 表示免登录；`登录` 表示任意已登录账号可调（凡涉及存储根或数据集的接口自动按账号 ACL 过滤）；`管理员` 表示仅限 `administrator` 角色。
-- **参数约定**：未标注「必填」的参数均为可选；可选字段均允许省略或传 `null`，文档不再重复书写 `| null`。
+- **可选字段**可以省略。只有类型明确允许 `null` 时才可传空值。对于 `PATCH`，省略字段和显式传 `null` 可能产生不同结果。
 
-### 目录
+## 1. 系统、账号与审计
 
-1. [系统基础、账号认证与审计日志（19 端点）](#1-系统基础账号认证与审计日志)
-2. [动态存储根热管理、ACL 与批量动态同步（17 端点）](#2-动态存储根热管理acl-与批量动态同步)
-3. [数据集浏览、原文件查看与导航层两阶段写入（33 端点）](#3-数据集浏览原文件查看与导航层两阶段写入)
-4. [后台作业引擎、并发调度与系统监控（15 端点）](#4-后台作业引擎并发调度与系统监控)
-5. [极简通用工具库与开源下载凭据（10 端点）](#5-极简通用工具库与开源下载凭据)
-6. [多版本模型架构准入检测与 NAS 权重仓库（24 端点）](#6-多版本模型架构准入检测与-nas-权重仓库)
-7. [机器人资产、采集词表、说明档与 M5 实时预览（22 端点 + 1 静态边界）](#7-机器人资产采集词表说明档与-m5-实时预览)
-8. [附录：常用枚举与嵌套模型速查](#8-附录常用枚举与嵌套模型速查)
-
----
-
-## 1. 系统基础、账号认证与审计日志
-
-> 源码：[`health.py`](../../src/rdp/api/health.py) · [`version.py`](../../src/rdp/api/version.py) · [`error_details.py`](../../src/rdp/api/error_details.py) · [`accounts.py`](../../src/rdp/api/accounts.py) · [`audit.py`](../../src/rdp/api/audit.py)
+> 相关代码见 [账号](../../src/rdp/api/accounts.py)、[审计](../../src/rdp/api/audit.py)、[错误查询](../../src/rdp/api/error_details.py)和[健康检查](../../src/rdp/api/health.py)。
 
 ### 1.1 健康、版本与报错查询（3 端点）
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
-| `GET` | `/api/health` | 公开 | Web 服务存活探活，返回 `200 HealthResponse`（`{"status": "ok"}`） |
+| `GET` | `/api/health` | 公开 | 确认 Web 服务是否可用，返回 `200 HealthResponse`（`{"status": "ok"}`） |
 | `GET` | `/api/version` | 登录 | 返回当前运行实例版本快照（`200 VersionResponse`） |
 | `GET` | `/api/errors/{error_id}` | 登录 | 按报错编号查询完整错误报告与堆栈（`200 ErrorRecord`） |
 
@@ -119,7 +115,7 @@ curl -fsS -b cookies.txt -X POST \
   - `current_password`（必填，字符串，4–128 字符）
   - `new_password`（必填，字符串，4–128 字符）
 
-### 1.3 账号管理与按人存储配权（8 端点）
+### 1.3 账号管理与存储授权（8 端点）
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
@@ -159,20 +155,20 @@ curl -fsS -b cookies.txt -X POST \
 
 ---
 
-## 2. 动态存储根热管理、ACL 与批量动态同步
+## 2. 存储盘、访问权限与批量同步
 
 > 源码：[`storage.py`](../../src/rdp/api/storage.py) · [`storage_sync.py`](../../src/rdp/api/storage_sync.py)
 
-### 2.1 存储根热管理、挂载发现与 5 项探针（7 端点）
+### 2.1 存储盘登记与挂载检查（7 端点）
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
 | `GET` | `/api/storage-roots` | 登录 | 返回当前账号可见存储根的实时挂载状态（对成员隐藏 UUID / NFS 原始来源，`200 StorageRootsResponse`） |
 | `GET` | `/api/storage-roots/host-mounts` | 管理员 | 列出宿主机全部外部 `ext4` / `nfs` / `nfs4` 挂载点及登记状态（`200 HostMountsResponse`） |
 | `POST` | `/api/storage-roots/probe` | 管理员 | 对候选路径执行 5 项只读检测（5 秒超时，绝不写盘，`200 StorageProbeResponse`） |
-| `POST` | `/api/storage-roots` | 管理员 | 免重启热登记动态存储根、初始化权限并触发重扫（`201 StorageRootMutationResponse`） |
+| `POST` | `/api/storage-roots` | 管理员 | 登记存储盘、初始化权限并触发重新扫描，无需重启（`201 StorageRootMutationResponse`） |
 | `GET` | `/api/storage-roots/{name}/impact` | 管理员 | 评估编辑或解绑指定存储根前的影响范围与挂载指纹（`200 StorageRootImpactResponse`） |
-| `PATCH` | `/api/storage-roots/{name}` | 管理员 | 更新存储根配置（高危变更需二次核验根名、切只读自动降权、记录路径迁移并触发重扫，`200 StorageRootMutationResponse`） |
+| `PATCH` | `/api/storage-roots/{name}` | 管理员 | 更新存储根配置（重要变更需核对盘名，切为只读后自动收紧权限，修改路径会记录迁移并触发重新扫描，`200 StorageRootMutationResponse`） |
 | `DELETE` | `/api/storage-roots/{name}` | 管理员 | 解绑存储根配置（绝不删除磁盘真实文件）并触发重扫（`200 DeleteStorageRootResponse`） |
 
 - **`POST /api/storage-roots/probe`** 请求体（JSON）：
@@ -192,7 +188,7 @@ curl -fsS -b cookies.txt -X POST \
 - **`DELETE /api/storage-roots/{name}`**
   - 路径参数：`name`（必填）；查询参数：`confirm_name`（高危二次确认根名）。
 
-### 2.2 按盘配权、路径迁移与扫描忽略（6 端点）
+### 2.2 按盘授权、路径迁移与扫描忽略（6 端点）
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
@@ -207,12 +203,12 @@ curl -fsS -b cookies.txt -X POST \
 - **`PUT /api/storage-roots/{name}/permissions`** 请求体：`permissions`（必填，对象，键为账号 ID，值为 `StoragePermission`）。
 - **`POST /api/storage-roots/{name}/scan-ignores`** 请求体：`rel_path`（必填，相对路径，1–1024 字符）。
 
-### 2.3 一键扫描与两阶段批量动态同步（4 端点）
+### 2.3 扫描存储盘与应用变更（4 端点）
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
-| `POST` | `/api/storage-sync/scan` | 管理员 | 发起只读存储根一键扫描作业（`201 JobResponse`） |
-| `GET` | `/api/storage-sync/scans/latest` | 管理员 | 查询最近一次扫描作业状态、进度与冻结预览报告（`200 StorageSyncScanResultResponse`） |
+| `POST` | `/api/storage-sync/scan` | 管理员 | 提交只读扫描存储盘作业（`201 JobResponse`） |
+| `GET` | `/api/storage-sync/scans/latest` | 管理员 | 查询最近一次扫描作业状态、进度与预览报告（`200 StorageSyncScanResultResponse`） |
 | `GET` | `/api/storage-sync/scans/{job_id}` | 管理员 | 按作业编号查询指定扫描的状态与报告（`200 StorageSyncScanResultResponse`） |
 | `POST` | `/api/storage-sync/apply` | 管理员 | 提交审阅勾选结果，在写锁内批量同步导航层（`201 JobResponse`） |
 
@@ -225,40 +221,43 @@ curl -fsS -b cookies.txt -X POST \
 
 ---
 
-## 3. 数据集浏览、原文件查看与导航层两阶段写入
+## 3. 数据集查询、回放与写入
 
 > 源码：[`datasets/__init__.py`](../../src/rdp/api/datasets/__init__.py) · [`creation.py`](../../src/rdp/api/datasets/creation.py) · [`fields.py`](../../src/rdp/api/datasets/fields.py) · [`file_viewer.py`](../../src/rdp/api/file_viewer.py) · [`navigation.py`](../../src/rdp/api/navigation.py) · [`navigation_writes.py`](../../src/rdp/api/navigation_writes.py) · [`classification.py`](../../src/rdp/api/classification.py) · [`lineage.py`](../../src/rdp/api/lineage.py)
 
-### 3.1 数据集浏览、三树视图与详情（6 端点）
+### 3.1 列表、分类统计、详情与目录体检（5 端点）
+
+每套数据对应一个 `数据集/<数据集名>` 相对路径。`/datasets` 的「分类导览」与「场景 × 任务分布表」共用统计结果。页面切换视角无需改变数据路径。
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
-| `GET` | `/api/datasets` | 登录 | 多维筛选并按名称分页返回数据集列表（`200 DatasetListResponse`） |
-| `GET` | `/api/datasets/trees` | 登录 | 按相同筛选条件返回按任务、按格式、按场景三棵树（`200 DatasetTreesResponse`） |
-| `GET` | `/api/datasets/filters` | 登录 | 返回各筛选维度的候选值与数据集计数（`200 DatasetFilterOptions`） |
-| `GET` | `/api/datasets/detail` | 登录 | 读取指定入口的规范信息、14 项说明、链接与血缘（`200 DatasetDetailResponse`） |
-| `GET` | `/api/datasets/subtasks` | 登录 | 单独流式返回大 `子任务.json` 原文，减轻详情解析压力（`200 text/plain`） |
-| `GET` | `/api/datasets/panel` | 登录 | 返回一致性排查发现与存储根离线提示（`200 DatasetPanelResponse`） |
+| `GET` | `/api/datasets` | 登录 | 按条件分页查询，`200 DatasetListResponse` |
+| `GET` | `/api/datasets/filters` | 登录 | 获取当前账号可见范围内的分类、格式和容量统计，`200 DatasetFilterOptions` |
+| `GET` | `/api/datasets/detail` | 登录 | 按 `entry_path` 读取登记信息、14 项说明、链接、采集信息和血缘，`200 DatasetDetailResponse` |
+| `GET` | `/api/datasets/subtasks` | 登录 | 按 `entry_path` 读取结构化 `子任务.json` 原文，`200 text/plain` |
+| `GET` | `/api/datasets/panel` | 登录 | 获取最近一次目录体检结果，可用 `dataset_id` 限定范围，`200 DatasetPanelResponse` |
 
-**`GET /api/datasets` 与 `GET /api/datasets/trees` 共用筛选查询参数**：
+**从分类统计进入列表**
 
-| 参数名 | 类型与取值 | 说明 |
-|---|---|---|
-| `q` | 字符串 | 关键词搜索（名称、标识等） |
-| `robot_model` / `storage_root` / `scene` | 字符串 | 机器人型号 / 所在存储根名 / 场景标签 |
-| `tasks` | 字符串数组 | 任务标签多选（默认空数组） |
-| `fps` | 正整数或 `"unknown"` | 帧率精确筛选或筛未标注 |
-| `data_origin` | `DataOrigin` | 数据来源分类（真机/UMI/Ego/仿真/开源/未知） |
-| `view` / `format` / `version` | `View` / 字符串 | 视图类型（`task` / `format`）、格式名与格式版本 |
-| `collection_status` | `CollectionStatus` 或 `"unlabeled"` | 采集状态或未标注 |
-| `collection_method` / `collection_purpose` / `collection_robot` | 字符串 | 采集方式 / 用途 / 机器人筛选 |
-| `entry_path` | 字符串 | 定位到特定入口路径 |
-| `offset` / `limit` *(仅列表接口)* | 整数 | 分页偏移 `0..10000`（默认 `0`），每页 `1..100`（默认 `100`） |
+1. 读取 `/api/datasets/filters`。`total_datasets`、`total_known_bytes` 是可见总套数和已统计字节数。`scenes[]` 中的 `dataset_count`、`known_bytes` 用于场景卡片。`scene_task_counts[场景编码][任务编码]` 用于任务标签和交叉表，缺项按 0 展示。多个格子可能包含同一套数据。
+2. 使用 `GET /api/datasets?scene=lab&tasks=fold&format=lerobot%3A3.0&limit=20` 查询实验室中标有「折叠」且包含 LeRobot 3.0 的数据。列表返回 `items`、`total`、`offset`、`limit` 和 `indexed_at`。
+3. 取列表项的 `canonical_entry_path`，经 URL 编码后作为必填的 `entry_path` 传给详情或子任务接口。原文件和模型接口改用永久编号 `dataset_id`。网页子任务记事本保存在 `subtask_notes`，与结构化子任务文件分开。
 
-- **`GET /api/datasets/detail`** 与 **`GET /api/datasets/subtasks`** 查询参数：`entry_path`（必填，非空入口路径）。
-- **`GET /api/datasets/panel`** 查询参数：`dataset_id`（可选，仅查看单个数据集的一致性发现）。
+| 列表查询参数 | 取值与规则 |
+|---|---|
+| `q` | 最多 200 字符，不区分大小写，匹配名称、编号、路径、型号、场景或任务 |
+| `scene`、`tasks` | 场景单选，任务多选时重复传参，如 `tasks=fold&tasks=pick_place`，要求全部命中。`unlabeled` 需单独使用。内置值包括 `lab` 和 `multi_task` |
+| `format` | `lerobot` 匹配所有版本，`lerobot:3.0` 指定版本。其他值可从 `filters.formats[].value` 读取，`unlabeled` 表示未标注 |
+| `robot_model`、`storage_root` | 分别按机型和存储盘名称筛选，支持 `unlabeled` |
+| `fps`、`data_origin` | 正整数帧率或 `unknown`，来源使用 `DataOrigin` 枚举 |
+| `collection_status` | `planned`、`collecting`、`done` 或 `unlabeled` |
+| `collection_method`、`collection_purpose`、`collection_robot` | 采集方式、用途和机器人的正整数编号字符串或 `unlabeled` |
+| `entry_path` | 按完整目录分量匹配相对路径前缀 |
+| `offset`、`limit` | 偏移量 `0..10000`，默认 0。每页 `1..100` 条，默认 100 |
 
-### 3.2 布局偏好、自定义词表与重扫/统计（6 端点）
+不同条件取交集。列表和详情的 `formats[]` 返回 `code`、`name`，由 `原始路径.json` 的 `sources[]` 按格式和版本汇总。一个数据集可同时包含 LeRobot 2.1、LeRobot 3.0、MCAP、压缩归档或 HDF5。
+
+### 3.2 偏好设置、分类词表与重新检查（6 端点）
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
@@ -269,15 +268,15 @@ curl -fsS -b cookies.txt -X POST \
 | `POST` | `/api/datasets/{dataset_id}/rescan` | 登录 | 提交单个数据集的重新检查与索引刷新作业（`201 JobResponse`） |
 | `POST` | `/api/datasets/sizing` | 登录 | 提交全量、单个或批量数据集大小统计作业（`201 JobResponse`） |
 
-- **`PUT /api/datasets/layout`** 请求体：`layout`（必填，`"A"` / `"B"` / `"C"`）。
+- **`PUT /api/datasets/layout`** 请求体：`layout`（必填，`"A"` / `"B"` / `"C"`）。此兼容接口与页面的 `view_mode=guide`、`view_mode=matrix` 分开。
 - **`POST /api/datasets/classification-vocabulary`** 请求体：`kind`（必填，`"scene"` / `"tasks"`）、`code`（必填，1–128 字符）、`name`（显示名）。
 - **`DELETE /api/datasets/classification-vocabulary`** 查询参数：`kind`（必填）、`code`（必填）。
 - **`POST /api/datasets/{dataset_id}/rescan`** 路径参数：`dataset_id`（必填，1–256 字符）。
 - **`POST /api/datasets/sizing`** 请求体：`dataset_id`（单个）或 `dataset_ids`（批量字符串数组）；均不传表示全量统计。
 
-### 3.3 原文件在线只读查看器（5 端点）
+### 3.3 原文件浏览与 Episode 同步回放（6 端点）
 
-> 以下 5 个接口是 Web 进程唯一允许触碰存储根的入口，均受当前账号对应存储根的 `read` 权限约束。
+> 读取前核对数据集、链接和存储盘读取权限。`path` 相对于链接目标，不能传入主机绝对路径。
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
@@ -286,6 +285,9 @@ curl -fsS -b cookies.txt -X POST \
 | `GET` | `/api/datasets/{dataset_id}/parquet` | 登录 | 预览 Parquet 文件 Schema 与有界样本行（`200 ParquetPage`） |
 | `GET` | `/api/datasets/{dataset_id}/video-info` | 登录 | 探测视频编码格式与总时长，供前端决定播放方式（`200 VideoInfo`） |
 | `GET` | `/api/datasets/{dataset_id}/video` | 登录 | 将指定时间段视频实时转码为浏览器可播 H.264 分片 MP4（`200 video/mp4`） |
+| `GET` | `/api/datasets/{dataset_id}/episode` | 登录 | 读取 LeRobot 3.0 单集的相机片段、任务指令和一维轨迹，`200 EpisodeInspectView` |
+
+回放时，`path` 指向具体 LeRobot 子集。`episode_index` 默认 0，上限 10000000。可用 `feature_key` 和 `dim_index`（默认 0，上限 512）选择轨迹。返回的 `cameras`、`points`、`fps` 和 `duration_s` 用于同步时间游标，`non_finite_count` 为非有限值帧数。视频内容由文件或转码接口另行提供。
 
 - **共用参数**：
   - 路径参数：`dataset_id`（必填，1–256 字符）
@@ -300,31 +302,33 @@ curl -fsS -b cookies.txt -X POST \
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
-| `GET` | `/api/datasets/creation-options` | 登录 | 返回创建表单可用的格式目录与数据来源候选（`200 CreationOptions`） |
+| `GET` | `/api/datasets/creation-options` | 登录 | 返回可选数据来源与缺少元数据时可选的格式（`200 CreationOptions`） |
 | `POST` | `/api/datasets/creation-previews` | 登录 | 提交新增数据集的只读预览作业（`201 JobResponse`） |
 | `POST` | `/api/datasets/link-previews` | 登录 | 提交已有数据集新增软链接的只读预览作业（`201 JobResponse`） |
 | `GET` | `/api/datasets/creation-previews/{preview_job_id}` | 登录 | 读取成功生成的创建或建链预览报告（`200 CreationPreviewView`） |
 | `POST` | `/api/datasets/creation-writes` | 登录 | 确认预览并提交 `nav_write_apply` 正式写入导航层（`201 JobResponse`） |
 
 - **`POST /api/datasets/creation-previews`** 请求体（JSON）：
-  - `dataset_name`（必填，非空字符串）、`data_origin`（必填，数据来源）
-  - `format_entries`（`FormatEntrySelection[]`，默认空）、`link`（`FirstLink` 首个软链接）、`information`（`DatasetInformation`）、`collection`（`CollectionInformation`）、`auto_apply`（布尔，预览通过后自动提交写入）
+  - `dataset_name`（必填，单层目录名）、`data_origin`（必填，用创建选项中的中文来源值，如 `开源下载`，与查询参数的 `open_source` 区分）
+  - `link`（`FirstLink` 首个软链接，仅填写了计划地址且状态为 `planned` 的采集任务可省略）、`information`（`DatasetInformation`）、`collection`（`CollectionInformation`）、`auto_apply`（布尔，预览通过后自动提交写入）
 - **`POST /api/datasets/link-previews`** 请求体（JSON）：
   - `dataset_id`（必填）、`link`（必填，`FirstLink`）
-  - `format_entries`（`FormatEntrySelection[]`）、`complete_planned_collection`（布尔，建链同时将「计划中」的采集任务标记为已完成）、`auto_apply`（布尔）
+  - `complete_planned_collection`（布尔，建链同时将「计划中」的采集任务标记为已完成）、`auto_apply`（布尔）
 - **`POST /api/datasets/creation-writes`** 请求体（JSON）：
   - `preview_job_id`（必填，预览作业 ID）、`acknowledged_queue_job_ids`（字符串数组，上限 10000，确认已知的并发排队写作业）
+
+建链后由平台识别数据块格式。缺少可识别元数据时，可提供 `link.fallback_format`。确认写入只提交预览编号和已知排队作业编号。成功创建的资料位于 `<nav_root>/数据集/<数据集名>/`。
 
 ### 3.5 字段编辑、改指向、分类维护与血缘登记（9 端点）
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
-| `GET` | `/api/datasets/{dataset_id}/editable-fields` | 登录 | 分页读取规范副本可编辑字段与当前 SHA-256（`200 EditableFieldsPage`） |
+| `GET` | `/api/datasets/{dataset_id}/editable-fields` | 登录 | 分页读取登记文件的可编辑字段与当前 SHA-256（`200 EditableFieldsPage`） |
 | `POST` | `/api/navigation/fields/preview` | 登录 | 提交字段编辑只读预览作业（`201 JobResponse`） |
-| `POST` | `/api/navigation/fields/previews/{job_id}/apply` | 登录 | 确认字段预览并写入，预览过期返回 `409`（`201 JobResponse`） |
+| `POST` | `/api/navigation/fields/previews/{job_id}/apply` | 管理员 | 确认字段预览并提交写入，过期需重新预览（`201 JobResponse`） |
 | `POST` | `/api/datasets/repoint-previews` | 登录 | 提交单个数据集软链接前缀改指向的只读预览（`201 JobResponse`） |
 | `GET` | `/api/navigation/previews/{job_id}` | 登录 | 读取通用导航写入预览报告（`200 NavigationPreviewResponse`） |
-| `POST` | `/api/navigation/writes` | 登录 | 确认通用预览并提交 `nav_write_apply`（`201 JobResponse`） |
+| `POST` | `/api/navigation/writes` | 登录 | 确认改指向预览并提交 `nav_write_apply`（`201 JobResponse`） |
 | `POST` | `/api/navigation/classification/remove/preview` | 登录 | 提交指定场景或任务值的全局删除预览（`201 JobResponse`） |
 | `POST` | `/api/navigation/classification/rename/preview` | 登录 | 提交指定场景或任务值的全局重命名或合并预览（`201 JobResponse`） |
 | `POST` | `/api/navigation/lineage/preview` | 登录 | 提交人工转换血缘登记或删除预览（`201 JobResponse`） |
@@ -339,16 +343,20 @@ curl -fsS -b cookies.txt -X POST \
 - **`POST /api/navigation/classification/rename/preview`** 请求体：`kind`（必填，`"scene"` / `"tasks"`）、`value`（必填，1–128 字符）、`target_value`（必填，1–128 字符）、`auto_apply`。
 - **`POST /api/navigation/lineage/preview`** 请求体：`dataset_id`（必填）、`action`（必填，`"add"` / `"remove"`）、`input_dataset_ids`（上游数据集数组，最多 8 个）、`note`（备注）、`record_id`（删除时指定记录编号）、`auto_apply`。
 
-### 3.6 导航层崩溃恢复阻断（2 端点）
+跨页批量修改分类复用字段编辑接口，按数据集提交。`scene`、`tasks` 使用数组，`subtask_notes` 使用多行字符串。第 4 项大小由系统统计。`auto_apply=true` 时，预览成功后自动提交写入作业。请跟踪写入作业的最终结果。
+
+手动确认时，新建、建链使用 `creation-writes`，改指向使用 `/api/navigation/writes`。这两类专用接口会核验已保存的预览和访问权限。字段编辑的手动确认及通过 `POST /api/jobs` 直接提交 `nav_write_apply` 需要管理员权限。
+
+### 3.6 写入中断后的核查与确认（2 端点）
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
-| `GET` | `/api/navigation/recovery-block` | 登录 | 读取「导航层恢复失败」全局写阻断标记（`200 RecoveryBlockResponse`） |
-| `POST` | `/api/navigation/recovery-block/acknowledge` | 管理员 | 人工核查修复后确认解除阻断、归档预写日志并写入审计日志（`200 AcknowledgeResponse`） |
+| `GET` | `/api/navigation/recovery-block` | 登录 | 读取待核对的恢复失败记录（`200 RecoveryBlockResponse`） |
+| `POST` | `/api/navigation/recovery-block/acknowledge` | 管理员 | 核查修复后确认处理结果，归档写入日志并记录操作（`200 AcknowledgeResponse`） |
 
 ---
 
-## 4. 后台作业引擎、并发调度与系统监控
+## 4. 作业、调度与监控
 
 > 源码：[`jobs.py`](../../src/rdp/api/jobs.py) · [`monitoring.py`](../../src/rdp/api/monitoring.py)
 
@@ -359,8 +367,8 @@ curl -fsS -b cookies.txt -X POST \
 | `GET` | `/api/jobs` | 登录 | 按状态、类型与关键词筛选，按编号倒序游标分页（`200 JobListResponse`） |
 | `POST` | `/api/jobs` | 登录 | 通用作业提交入口，按所选作业类型校验最低角色（`201 JobResponse`） |
 | `POST` | `/api/jobs/example` | 登录 | 提交「示例：数数」演示作业（`201 JobResponse`） |
-| `POST` | `/api/jobs/batch-cancel` | 登录 | 按编号列表批量取消排队/运行中作业，终态项自动跳过（`200 BatchCancelResponse`） |
-| `GET` | `/api/jobs/{job_id}` | 登录 | 查询单个作业状态、进度、分配 GPU、等待原因与结果（`200 JobResponse`） |
+| `POST` | `/api/jobs/batch-cancel` | 登录 | 批量取消排队或运行中的作业，自动跳过已结束的作业（`200 BatchCancelResponse`） |
+| `GET` | `/api/jobs/{job_id}` | 登录 | 查询单个作业状态、进度、分配的 GPU 编号列表 `gpu_indices`、等待原因与结果（`200 JobResponse`） |
 | `POST` | `/api/jobs/{job_id}/cancel` | 登录 | 请求取消指定作业（`200 JobResponse`） |
 | `POST` | `/api/jobs/{job_id}/resubmit` | 登录 | 基于已终态作业重新提交，保留 `resubmitted_from` 来源（`201 JobResponse`） |
 | `GET` | `/api/jobs/{job_id}/log` | 登录 | 读取指定作业的有界日志尾部快照（`200 JobLogResponse`） |
@@ -388,19 +396,21 @@ curl -fsS -b cookies.txt -X POST \
 
 ---
 
-## 5. 极简通用工具库与开源下载凭据
+## 5. 工具运行与开源下载
 
 > 源码：[`tools.py`](../../src/rdp/api/tools.py) · [`download_tokens.py`](../../src/rdp/api/download_tokens.py)
+
+`/downloads` 与终端共用 `rdp-dl`，预检与正式下载请求均使用 `mode="download"`。平台在线预检使用 `POST /api/tools/rdp-dl/preflight`，只读取远端版本、授权和文件清单，不占目标盘空间。正式下载使用 `POST /api/tools/rdp-dl/run`。完成校验后，入库或扫描同步会识别 `.download_receipt.json`。下载流程和六项保护见[使用手册](使用手册.md#14-开源下载)。
 
 ### 5.1 动态工具清单、运行与入库（7 端点）
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
-| `GET` | `/api/tools` | 登录 | 零重启实时扫描 `<nav_root>/工具/` 清单并返回表单定义（含可选 `category` 分类与工具/模式级 `gpu_count`，`200 ToolListResponse`） |
-| `POST` | `/api/tools/{tool_id}/preflight` | 登录 | 提交只读工具预检作业，实时流式查看输出（`201 JobResponse`） |
+| `GET` | `/api/tools` | 登录 | 读取 `<nav_root>/工具/` 清单并返回表单定义（含可选 `category` 分类与工具/模式级 `gpu_count`，`200 ToolListResponse`） |
+| `POST` | `/api/tools/{tool_id}/preflight` | 登录 | 提交只读工具预检作业，可实时查看运行日志（`201 JobResponse`） |
 | `POST` | `/api/tools/{tool_id}/run` | 登录 | 提交工具运行作业，按所选模式的 `requires_gpu` / `gpu_count` 分配普通队列或单/多卡 GPU；原位模式（`modifies_input=true` 且 `ingest_mode=none`）成功后自动刷新单数据集 `data_revision` 与 `data_signature`（`201 JobResponse`） |
 | `GET` | `/api/tools/runs/{job_id}` | 登录 | 读取运行命令、工具溯源快照及暂存/已入库产物清单（`200 ToolRunDetailResponse`） |
-| `POST` | `/api/tools/runs/{job_id}/ingest` | 登录 | 将暂存产物在同一存储根下 O(1) 改名入库，并登记到导航层（`201 JobResponse`） |
+| `POST` | `/api/tools/runs/{job_id}/ingest` | 登录 | 将暂存产物在同一存储盘内直接改名入库，登记数据集和血缘（`201 JobResponse`） |
 | `POST` | `/api/tools/runs/{job_id}/resume` | 登录 | 基于失败或取消的作业原地续跑，复用原暂存与临时目录（`201 JobResponse`） |
 | `POST` | `/api/tools/runs/{job_id}/cleanup` | 登录 | 清理某次工具运行残留的暂存区与本机 `tool-scratch`（`201 JobResponse`） |
 
@@ -408,7 +418,7 @@ curl -fsS -b cookies.txt -X POST \
   - `mode`（运行模式键）、`dataset_id` / `link_name` / `input_path`（输入源定位，工具声明 `requires_input = false` 如 `rdp-dl` 时可省略）、`params`（工具自定义参数对象）
 - **`POST /api/tools/{tool_id}/run`** 请求体（JSON）：
   - 除上述 `preflight` 字段外，增加：
-    - `output_root`（必填，目标可写存储根名）
+    - `output_root`（目标可写存储盘名称，无输出模式可省略）
     - `target_dir`（入库相对目录，默认 `"转换"`，1–512 字符）
     - `dataset_name`（自定义入库数据集名）、`ingest_mode`（入库模式）、`auto_ingest`（布尔，成功后自动入库）
 - **`POST /api/tools/runs/{job_id}/ingest`** 请求体（JSON）：
@@ -427,11 +437,13 @@ curl -fsS -b cookies.txt -X POST \
 
 ---
 
-## 6. 多版本模型架构准入检测与 NAS 权重仓库
+## 6. 模型准入与权重
 
 > 源码：[`models.py`](../../src/rdp/api/models.py) · [`model_schemas.py`](../../src/rdp/api/model_schemas.py)
 
-### 6.1 全局默认设置、内置模板与架构管理（9 端点）
+需要核验训练数据时，为 LingBot-VLA v2 等策略架构配置规则。Qwen、FLUX、SAM 等通用模型可直接登记为独立模型（`arch_id = null`），无需创建准入架构。
+
+### 6.1 默认设置、模板与架构管理（10 端点）
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
@@ -441,6 +453,7 @@ curl -fsS -b cookies.txt -X POST \
 | `GET` | `/api/models/architectures` | 登录 | 列出模型架构及当前账号可见的权重汇总（`200 ModelArchitecturesResponse`） |
 | `POST` | `/api/models/architectures` | 管理员 | 新建模型架构，支持空白、套用模板或克隆（`201 ModelArchitectureView`） |
 | `GET` | `/api/models/architectures/{arch_id}` | 登录 | 读取单个模型架构详情与完整检测规范（`200 ModelArchitectureView`） |
+| `DELETE` | `/api/models/architectures/{arch_id}` | 管理员 | 仅当无关联权重和活跃作业时删除架构及准入记录。保留磁盘目录和文件，`200 DeleteModelArchitectureResult`，`deleted_check_count` 表示删除的检查记录数 |
 | `PATCH` | `/api/models/architectures/{arch_id}` | 管理员 | 更新架构信息；修改 `check_spec` 自动递增 `spec_version`（`200 ModelArchitectureView`） |
 | `POST` | `/api/models/architectures/{arch_id}/retire` | 管理员 | 停用架构，绝不删除磁盘目录（`200 ModelArchitectureView`） |
 | `POST` | `/api/models/architectures/{arch_id}/reactivate` | 管理员 | 重新启用已停用架构（`200 ModelArchitectureView`） |
@@ -453,13 +466,14 @@ curl -fsS -b cookies.txt -X POST \
   - 规则来源：`template_id`（套用预置模板）、`clone_from_arch_id`（克隆已有架构）、`check_spec`（自定义 `CheckSpec`）
 - **`PATCH /api/models/architectures/{arch_id}`** 请求体：`name`、`description`、`storage_root_name`、`base_rel_dir`、`weights_rel_dir`、`check_spec`（均可选）。
 
-### 6.2 数据准入矩阵、检测、人工复核与清单导出（8 端点）
+### 6.2 数据准入矩阵、检测、人工复核与清单导出（9 端点）
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
 | `POST` | `/api/models/architectures/{arch_id}/ensure-dir` | 登录* | 创建架构物理目录，需权重根 `read_write` 或管理员（`202 JobResponse`） |
-| `GET` | `/api/models/architectures/{arch_id}/admission-matrix` | 登录 | 获取架构下全部可见数据集的准入矩阵与实时新鲜度（`200 AdmissionMatrixResult`） |
-| `POST` | `/api/models/architectures/{arch_id}/checks` | 登录 | 批量提交零 `torch`/`lerobot` 依赖的 L1/L2/L3 准入检测作业（`pyarrow` + `PyAV`/`ffprobe`，返回结果含每子集 `coverage`/`incomplete_count` 及深度模式 `discovery_capped`，截断/不可读阻断放行，`202 JobResponse`） |
+| `GET` | `/api/models/architectures/{arch_id}/admission-matrix` | 登录 | 获取架构下全部可见数据集的准入矩阵与检查结果是否过期的标记（`200 AdmissionMatrixResult`） |
+| `POST` | `/api/models/architectures/{arch_id}/checks` | 登录 | 批量提交准入检查，`202 JobResponse`。检查结束后再读取报告 |
+| `POST` | `/api/models/architectures/{arch_id}/checks/auto-review` | 登录 | 对可见、已检查且待审核的记录执行初审，`dataset_ids` 可选，最多 500 个，`200 AutoReviewResult` |
 | `GET` | `/api/models/architectures/{arch_id}/checks/{dataset_id}` | 登录 | 查看单数据集在指定架构下的完整检测报告与复核态（`200 DatasetArchCheckView`） |
 | `PUT` | `/api/models/architectures/{arch_id}/checks/{dataset_id}/review` | 登录 | 保存 L3 人工复核清单与放行结论（`200 DatasetArchCheckView`） |
 | `GET` | `/api/models/architectures/{arch_id}/manifest` | 登录 | 导出已按账号存储权限过滤并按通过子集裁剪的清单 JSON（`200 PassedManifestExport`） |
@@ -475,10 +489,14 @@ curl -fsS -b cookies.txt -X POST \
 - **`GET .../manifest`** 查询参数 / **`POST .../manifest/save`** 请求体：
   - `include_warn`（默认 `true`）、`only_ready`（默认 `false`）、`exclude_stale`（默认 `false`）；`GET` 另兼容 `only_ready_decision` 与 `only_fresh` 别名。
 
-### 6.3 NAS 权重台账与一级目录扫描（7 端点）
+报告按必过基础项（L1）、质量预警项（L2）和人工核对清单（L3）组织。检查不完整时先处理读盘或覆盖问题。清单可用 `dataset_ids`、`subset_paths` 缩小范围。保存清单只写入服务器状态目录，不传输训练数据。网页可根据返回清单生成五列 `release-input.tsv`，`robot_config` 留给使用者填写。
+
+### 6.3 独立模型与架构权重（9 端点）
 
 | 方法 | 路径 | 权限 | 用途与返回 |
 |---|---|---|---|
+| `POST` | `/api/models/weights/scan` | 登录* | 扫描独立模型目录的直接子目录，`202 JobResponse` |
+| `GET` | `/api/models/weights/scan/latest` | 登录 | 按 `storage_root_name`、`base_rel_dir` 查询最近的独立模型扫描，`200 LatestWeightsScanResponse` |
 | `POST` | `/api/models/architectures/{arch_id}/weights/scan` | 登录* | 提交一级权重目录扫描（扫描需 `read`，`auto_register` 需 `read_write`，`202 JobResponse`） |
 | `GET` | `/api/models/architectures/{arch_id}/weights/scan/latest` | 登录 | 获取最近一次权重扫描状态与未登记一级候选目录快照（`200 LatestWeightsScanResponse`） |
 | `GET` | `/api/models/weights` | 登录 | 列出当前账号有权读取的权重台账及总大小统计（`200 ModelWeightListResult`） |
@@ -490,14 +508,16 @@ curl -fsS -b cookies.txt -X POST \
 - **`POST /api/models/architectures/{arch_id}/weights/scan`** 请求体（可选 JSON）：
   - `auto_register`（布尔，默认 `false`，是否将就绪候选目录自动入账）
   - `default_weight_kind`（`base` / `pretrain` / `posttrain` / `teacher` / `other`，默认 `other`）
-- **`GET /api/models/weights`** 查询参数：`arch_id`、`weight_kind`、`disk_status`（`unchecked` / `present` / `missing` / `offline` / `transferring`）、`status`（`active` / `archived` / `retired`）、`storage_root_name`、`search`。
-- **`POST /api/models/weights`** 请求体：`arch_id`（必填，正整数）、`name`（必填，1–64 字符）、`storage_rel_path`（必填，1–240 字符）、`description`、`weight_kind`（默认 `other`）、`dataset_ids`（关联训练数据集数组）。
-- **`PATCH /api/models/weights/{weight_id}`** 请求体：`name`、`description`、`weight_kind`、`dataset_ids`、`status`（均可选）。
+- `POST /api/models/weights/scan` 可传 `storage_root_name`、`base_rel_dir`、`auto_register`、`default_weight_kind`。未指定位置时使用全局默认配置。两种扫描都需要读权限，自动登记还需盘可写及读写权限。
+- `GET /api/models/weights` 可传 `arch_id` 限定架构，或设置 `standalone_only=true` 只看独立模型，两个条件互斥。还可按 `weight_kind`、`disk_status`、`status`、`storage_root_name` 和 `search` 筛选。
+- `POST /api/models/weights` 必填 `name` 和 `storage_rel_path`，可填 `description`、`weight_kind`、`dataset_ids`。绑定架构时传正整数 `arch_id`，沿用架构目录。独立模型可指定 `storage_root_name` 和 `base_rel_dir`，也可沿用全局默认位置。
+- `PATCH /api/models/weights/{weight_id}` 可更新 `name`、`description`、`weight_kind`、`dataset_ids`、`status` 和 `arch_id`。省略 `arch_id` 保留原关联，显式传 `null` 解除绑定。变更登记不会搬移文件。
+
 - **`POST /api/models/weights/{weight_id}/status`** 请求体：`status`（必填，`active` / `archived` / `retired`）。
 
 ---
 
-## 7. 机器人资产、采集词表、说明档与 M5 实时预览
+## 7. 机器人、采集词表与实时预览
 
 > 源码：[`collection.py`](../../src/rdp/api/collection.py) · [`robot_profiles.py`](../../src/rdp/api/robot_profiles.py) · [`preview.py`](../../src/rdp/api/preview.py) · [`lichtblick.py`](../../src/rdp/api/lichtblick.py)
 
@@ -553,7 +573,7 @@ curl -fsS -b cookies.txt -X POST \
 
 ---
 
-## 8. 附录：常用枚举与嵌套模型速查
+## 8. 枚举、嵌套模型与审计操作
 
 ### 8.1 常用枚举值
 
@@ -565,7 +585,7 @@ curl -fsS -b cookies.txt -X POST \
 | `StoragePermission` | `none`（无权限） · `read`（只读） · `read_write`（读写） |
 | `JobState` | `queued`（排队） · `running`（运行中） · `cancelling`（取消中） · `completed`（已结束） · `cancelled`（已取消） · `interrupted`（已中断） |
 | `DataOrigin` | `real`（真机） · `umi`（UMI） · `ego`（Ego） · `simulation`（仿真） · `open_source`（开源下载） · `unknown`（未知） |
-| `View` | `task`（按任务规范视图） · `format`（按格式视图） |
+| `View` | `dataset`（登记目录类型，格式筛选用 `format`） |
 | `CollectionStatus` | `planned`（计划中） · `collecting`（采集中） · `done`（已完成） |
 | `CollectionOrigin` | `真机采集` · `UMI 采集` · `ego 采集` · `仿真生成` |
 | `LoginKind` | `login`（登录） · `logout`（登出） · `session_expired`（会话过期） |
@@ -578,21 +598,20 @@ curl -fsS -b cookies.txt -X POST \
 |---|---|---|
 | `ProblemResponse` | 全局错误响应 | `title*`, `status*`, `detail*`, `category*`, `error_id*`, `type`, `diagnostics` |
 | `FirstLink` | 新建数据集 / 建链 | `name*`（链接名）, `target_path*`（指向存储根路径）, `fallback_format` |
-| `FormatEntrySelection` | 新建数据集 / 建链 | `format*`（格式名）, `version`（格式版本，如 `3.0`） |
 | `DatasetInformation` | 新建数据集 | `fields`（14 项说明）, `robot_model`, `scene`, `tasks`, `fps` |
 | `CollectionInformation` | 新建采集任务 | `status*`, `method_id*`, `purpose_id*`, `robot_ids*` |
-| `FieldEdit` | 字段原地编辑 | `document*`（文件名）, `path*`（字段路径）, `value*`（新值）, `expected_sha256`（乐观锁） |
+| `FieldEdit` | 字段原地编辑 | `document*`（文件名）, `path*`（字段路径）, `value*`（新值）, `expected_sha256`（兼容字段，不保证检测外部改动） |
 | `ToolIngestItem` | 工具产物入库 | `relative_name*`（暂存相对目录名）, `dataset_name`（入库改名） |
 | `ApplyItemSelection` | 存储同步应用 | `item_id*`, `kind*`, `dataset_name`, `data_origin`, `container_mode`, `rename_mode`, `tasks`, `robot_model`, `scene`, `link_name` |
 | `ExistingUpdateCandidate` | 存储同步报告（现库更新） | `item_id*`, `dataset_id*`, `dataset_name*`, `canonical_entry_path*`, `storage_root_name*`, `update_kinds*`, `added_subsets`, `missing_links`, `surviving_links`, `missing_sources`, `dead_subtask_source_ids`, `source_version_updates`, `repointed_prefixes`, `meta_changes`, `detected_format`, `default_selected`, `summary`, `expected_link_targets` |
 | `ManualChecklistAnswer` | 模型 L3 人工复核 | `key*`（复核项键）, `status`（结论）, `note`（说明） |
-| `CheckSpec` | 模型架构检测规范 | 含版本与路径约束（`lerobot_profile`, `allowed_versions`, `forbid_path_whitespace`）、频率与维度阈值（`min_fps`, `max_fps_warn`, `max_state_dim_warn`）、硬编码检查（`require_zero_b_frames`, `require_scalar_columns_unwrapped`, `require_v3_tasks_string_index`）、抽样与分布阈值（`sample_episodes`, `min_episode_frames_warn`, `min_cameras_warn`, `wide_aspect_ratio_warn`, `same_frame_overall_threshold`, `same_frame_dim_threshold`, `range_jump_ratio_warn`, `outlier_abs_warn`）、保护上限（`max_meta_bytes`, `ffprobe_timeout_s`）与人工复核清单（`manual_checklist`） |
+| `CheckSpec` | 模型架构检测规范 | 含版本与路径约束（`lerobot_profile`, `allowed_versions`, `forbid_path_whitespace`）、频率与维度阈值（`min_fps`, `max_fps_warn`, `max_state_dim_warn`）、编码与列结构检查（`require_zero_b_frames`, `require_scalar_columns_unwrapped`, `require_v3_tasks_string_index`）、抽样与分布阈值（`sample_episodes`, `min_episode_frames_warn`, `min_cameras_warn`, `wide_aspect_ratio_warn`, `same_frame_overall_threshold`, `same_frame_dim_threshold`, `range_jump_ratio_warn`, `outlier_abs_warn`）、保护上限（`max_meta_bytes`, `ffprobe_timeout_s`）与人工复核清单（`manual_checklist`） |
 
-### 8.3 审计操作类型 `OperationType`（共 52 项）
+### 8.3 审计操作类型 `OperationType`（共 53 项）
 
 - **账号与审计（10 项）**：`create_first_admin`、`create_account`、`set_role`、`enable_account`、`disable_account`、`reset_password`、`reset_password_from_ops`、`change_password`、`delete_account`、`set_retention`
 - **动态存储根与同步（8 项）**：`create_storage_root`、`update_storage_root`、`delete_storage_root`、`set_storage_root_permissions`、`add_storage_scan_ignore`、`remove_storage_scan_ignore`、`dismiss_storage_path_migration`、`sync_storage_datasets`
 - **数据集与导航层写入（10 项）**：`create_dataset`、`create_link`、`repoint_dataset`、`edit_dataset_fields`、`consolidate_task_datasets`、`set_data_origin`、`revert_change`、`rollback_navigation_write`、`confirm_navigation_recovery`、`rebuild_index`
 - **作业与下载凭据（4 项）**：`submit_job`、`cancel_job`、`set_download_token`、`clear_download_token`
-- **模型架构与权重（10 项）**：`update_model_settings`、`create_model_architecture`、`update_model_architecture`、`retire_model_architecture`、`restore_model_architecture`、`review_dataset_architecture`、`create_model_weight`、`update_model_weight`、`retire_model_weight`、`restore_model_weight`
+- **模型架构与权重（11 项）**：`update_model_settings`、`create_model_architecture`、`update_model_architecture`、`retire_model_architecture`、`restore_model_architecture`、`delete_model_architecture`、`review_dataset_architecture`、`create_model_weight`、`update_model_weight`、`retire_model_weight`、`restore_model_weight`
 - **机器人与采集词表（10 项）**：`create_robot`、`update_robot`、`retire_robot`、`restore_robot`、`delete_robot`、`create_collection_term`、`update_collection_term`、`retire_collection_term`、`restore_collection_term`、`delete_collection_term`

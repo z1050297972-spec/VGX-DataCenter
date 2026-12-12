@@ -180,8 +180,8 @@ export function JobsPage(): ReactElement {
             <Alert
               type="error"
               showIcon
-              title="作业筛选参数不合法"
-              description="当前地址栏中的筛选或翻页参数格式无效，请清空筛选后重新查询。"
+              title="作业筛选条件无效"
+              description="链接中的筛选条件或页码无效，请清空筛选后重试。"
               action={
                 <Button
                   size="small"
@@ -358,7 +358,7 @@ function JobLogSection({ job }: { job: Job }): ReactElement {
   return (
     <>
       {showToolPanel && <ToolRunPanel job={job} />}
-      <Card title={streaming ? "实时工具输出" : "作业日志"}>
+      <Card title={streaming ? "实时运行日志" : "作业日志"}>
         {streaming ? <ToolStreamLog job={job} /> : <JobLogPanel key={job.job_id} job={job} />}
       </Card>
     </>
@@ -1075,7 +1075,7 @@ function waitLabel(job: Job): string {
   return job.wait_reason === "gpu"
     ? "等待 GPU"
     : job.wait_reason === "navigation_lock"
-      ? "等待导航层写锁"
+      ? "等待目录写入保护锁"
       : "";
 }
 

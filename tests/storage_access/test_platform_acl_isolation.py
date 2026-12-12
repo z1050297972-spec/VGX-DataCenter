@@ -15,7 +15,6 @@ from typing import cast
 
 from argon2 import PasswordHasher
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from httpx import Client
 from pydantic import SecretStr
 from sqlalchemy import Engine, select
@@ -75,6 +74,7 @@ from tests.accounts.account_api_support import Clock
 from tests.accounts.accounts_support import AUDIT_CONTEXT, EXAMPLE_SECRET, NOW
 from tests.conftest import seed_migrated_database
 from tests.jobs.scheduling.jobs_scheduling_support import catalog_fixture
+from tests.support.http_client import TestClient
 
 
 def _storage_mounts(roots: tuple[StorageRootConfig, ...]) -> MountInspector:
@@ -235,7 +235,7 @@ def _seed_acl_world(
     # 导航层物理文件，供详情、子任务与文件查看器真实读取。
     _create_nav_entry(
         nav_root,
-        "按任务/ds_pub",
+        "数据集/ds_pub",
         _NavEntrySpec(
             dataset_id="ds-pub",
             name="ds_pub",
@@ -253,20 +253,7 @@ def _seed_acl_world(
     )
     _create_nav_entry(
         nav_root,
-        "按格式/lerobot/3.0/ds_pub",
-        _NavEntrySpec(
-            dataset_id="ds-pub",
-            name="ds_pub",
-            dataset_roots=[str(pub_dir / "ds_pub")],
-            links=[("pub_link", str(pub_dir / "ds_pub" / "raw"))],
-            sources=[
-                ("src_pub_1", str(pub_dir / "ds_pub" / "raw"), str(pub_dir / "ds_pub" / "raw")),
-            ],
-        ),
-    )
-    _create_nav_entry(
-        nav_root,
-        "按任务/ds_sec",
+        "数据集/ds_sec",
         _NavEntrySpec(
             dataset_id="ds-sec",
             name="ds_sec",
@@ -284,20 +271,7 @@ def _seed_acl_world(
     )
     _create_nav_entry(
         nav_root,
-        "按格式/mcap/ds_sec",
-        _NavEntrySpec(
-            dataset_id="ds-sec",
-            name="ds_sec",
-            dataset_roots=[str(sec_dir / "ds_sec")],
-            links=[("sec_link", str(sec_dir / "ds_sec" / "raw"))],
-            sources=[
-                ("src_sec_1", str(sec_dir / "ds_sec" / "raw"), str(sec_dir / "ds_sec" / "raw")),
-            ],
-        ),
-    )
-    _create_nav_entry(
-        nav_root,
-        "按任务/ds_mixed",
+        "数据集/ds_mixed",
         _NavEntrySpec(
             dataset_id="ds-mixed",
             name="ds_mixed",
@@ -329,41 +303,7 @@ def _seed_acl_world(
     )
     _create_nav_entry(
         nav_root,
-        "按格式/lerobot/3.0/ds_mixed",
-        _NavEntrySpec(
-            dataset_id="ds-mixed",
-            name="ds_mixed",
-            dataset_roots=[str(pub_dir / "ds_mixed")],
-            links=[("pub_link", str(pub_dir / "ds_mixed" / "part_pub"))],
-            sources=[
-                (
-                    "src_mix_pub",
-                    str(pub_dir / "ds_mixed" / "part_pub"),
-                    str(pub_dir / "ds_mixed" / "part_pub"),
-                ),
-            ],
-        ),
-    )
-    _create_nav_entry(
-        nav_root,
-        "按格式/mcap/ds_mixed",
-        _NavEntrySpec(
-            dataset_id="ds-mixed",
-            name="ds_mixed",
-            dataset_roots=[str(sec_dir / "ds_mixed")],
-            links=[("sec_link", str(sec_dir / "ds_mixed" / "part_sec"))],
-            sources=[
-                (
-                    "src_mix_sec",
-                    str(sec_dir / "ds_mixed" / "part_sec"),
-                    str(sec_dir / "ds_mixed" / "part_sec"),
-                ),
-            ],
-        ),
-    )
-    _create_nav_entry(
-        nav_root,
-        "按任务/ds_planned",
+        "数据集/ds_planned",
         _NavEntrySpec(
             dataset_id="ds-planned",
             name="ds_planned",
@@ -375,7 +315,7 @@ def _seed_acl_world(
     )
     _create_nav_entry(
         nav_root,
-        "按任务/ds_unreg",
+        "数据集/ds_unreg",
         _NavEntrySpec(
             dataset_id="ds-unreg",
             name="ds_unreg",
@@ -392,7 +332,7 @@ def _seed_acl_world(
     )
     _create_nav_entry(
         nav_root,
-        "按任务/broken_orphan",
+        "数据集/broken_orphan",
         _NavEntrySpec(
             dataset_id=None,
             name="broken_orphan",
@@ -512,7 +452,7 @@ def _seed_acl_world(
                 DatasetRow(
                     dataset_id="ds-pub",
                     name="ds_pub",
-                    canonical_entry_path="按任务/ds_pub",
+                    canonical_entry_path="数据集/ds_pub",
                     scan_id=1,
                     fingerprint={},
                     data_origin="real",
@@ -524,7 +464,7 @@ def _seed_acl_world(
                 DatasetRow(
                     dataset_id="ds-sec",
                     name="ds_sec",
-                    canonical_entry_path="按任务/ds_sec",
+                    canonical_entry_path="数据集/ds_sec",
                     scan_id=1,
                     fingerprint={},
                     data_origin="real",
@@ -536,7 +476,7 @@ def _seed_acl_world(
                 DatasetRow(
                     dataset_id="ds-mixed",
                     name="ds_mixed",
-                    canonical_entry_path="按任务/ds_mixed",
+                    canonical_entry_path="数据集/ds_mixed",
                     scan_id=1,
                     fingerprint={},
                     data_origin="real",
@@ -548,7 +488,7 @@ def _seed_acl_world(
                 DatasetRow(
                     dataset_id="ds-planned",
                     name="ds_planned",
-                    canonical_entry_path="按任务/ds_planned",
+                    canonical_entry_path="数据集/ds_planned",
                     scan_id=1,
                     fingerprint={},
                     data_origin="real",
@@ -556,7 +496,7 @@ def _seed_acl_world(
                 DatasetRow(
                     dataset_id="ds-unreg",
                     name="ds_unreg",
-                    canonical_entry_path="按任务/ds_unreg",
+                    canonical_entry_path="数据集/ds_unreg",
                     scan_id=1,
                     fingerprint={},
                     data_origin="real",
@@ -567,10 +507,10 @@ def _seed_acl_world(
         session.add_all(
             [
                 EntryRow(
-                    path="按任务/ds_pub",
+                    path="数据集/ds_pub",
                     dataset_id="ds-pub",
                     scan_id=1,
-                    view="task",
+                    view="dataset",
                     format=None,
                     version=None,
                     name="ds_pub",
@@ -579,22 +519,10 @@ def _seed_acl_world(
                     fingerprint={},
                 ),
                 EntryRow(
-                    path="按格式/lerobot/3.0/ds_pub",
-                    dataset_id="ds-pub",
-                    scan_id=1,
-                    view="format",
-                    format="lerobot",
-                    version="3.0",
-                    name="ds_pub",
-                    dataset_roots=[str(pub_dir / "ds_pub")],
-                    provenance_present=False,
-                    fingerprint={},
-                ),
-                EntryRow(
-                    path="按任务/ds_sec",
+                    path="数据集/ds_sec",
                     dataset_id="ds-sec",
                     scan_id=1,
-                    view="task",
+                    view="dataset",
                     format=None,
                     version=None,
                     name="ds_sec",
@@ -603,22 +531,10 @@ def _seed_acl_world(
                     fingerprint={},
                 ),
                 EntryRow(
-                    path="按格式/mcap/ds_sec",
-                    dataset_id="ds-sec",
-                    scan_id=1,
-                    view="format",
-                    format="mcap",
-                    version=None,
-                    name="ds_sec",
-                    dataset_roots=[str(sec_dir / "ds_sec")],
-                    provenance_present=False,
-                    fingerprint={},
-                ),
-                EntryRow(
-                    path="按任务/ds_mixed",
+                    path="数据集/ds_mixed",
                     dataset_id="ds-mixed",
                     scan_id=1,
-                    view="task",
+                    view="dataset",
                     format=None,
                     version=None,
                     name="ds_mixed",
@@ -627,34 +543,10 @@ def _seed_acl_world(
                     fingerprint={},
                 ),
                 EntryRow(
-                    path="按格式/lerobot/3.0/ds_mixed",
-                    dataset_id="ds-mixed",
-                    scan_id=1,
-                    view="format",
-                    format="lerobot",
-                    version="3.0",
-                    name="ds_mixed",
-                    dataset_roots=[str(pub_dir / "ds_mixed")],
-                    provenance_present=False,
-                    fingerprint={},
-                ),
-                EntryRow(
-                    path="按格式/mcap/ds_mixed",
-                    dataset_id="ds-mixed",
-                    scan_id=1,
-                    view="format",
-                    format="mcap",
-                    version=None,
-                    name="ds_mixed",
-                    dataset_roots=[str(sec_dir / "ds_mixed")],
-                    provenance_present=False,
-                    fingerprint={},
-                ),
-                EntryRow(
-                    path="按任务/ds_planned",
+                    path="数据集/ds_planned",
                     dataset_id="ds-planned",
                     scan_id=1,
-                    view="task",
+                    view="dataset",
                     format=None,
                     version=None,
                     name="ds_planned",
@@ -663,10 +555,10 @@ def _seed_acl_world(
                     fingerprint={},
                 ),
                 EntryRow(
-                    path="按任务/ds_unreg",
+                    path="数据集/ds_unreg",
                     dataset_id="ds-unreg",
                     scan_id=1,
-                    view="task",
+                    view="dataset",
                     format=None,
                     version=None,
                     name="ds_unreg",
@@ -675,10 +567,10 @@ def _seed_acl_world(
                     fingerprint={},
                 ),
                 EntryRow(
-                    path="按任务/broken_orphan",
+                    path="数据集/broken_orphan",
                     dataset_id=None,
                     scan_id=1,
-                    view="task",
+                    view="dataset",
                     format=None,
                     version=None,
                     name="broken_orphan",
@@ -692,84 +584,60 @@ def _seed_acl_world(
         session.add_all(
             [
                 LinkRow(
-                    entry_path="按任务/ds_pub",
+                    entry_path="数据集/ds_pub",
                     ordinal=0,
                     name="pub_link",
                     source_path=str(pub_dir / "ds_pub" / "raw"),
                     source_type="directory",
-                    derived_entry_path="按任务/ds_pub/pub_link",
+                    derived_entry_path="数据集/ds_pub/pub_link",
                     observed_target=str(pub_dir / "ds_pub" / "raw"),
                     storage_root_name="root_pub",
                     status="available",
                     checked_at=T1,
                 ),
                 LinkRow(
-                    entry_path="按任务/ds_sec",
+                    entry_path="数据集/ds_sec",
                     ordinal=0,
                     name="sec_link",
                     source_path=str(sec_dir / "ds_sec" / "raw"),
                     source_type="directory",
-                    derived_entry_path="按任务/ds_sec/sec_link",
+                    derived_entry_path="数据集/ds_sec/sec_link",
                     observed_target=str(sec_dir / "ds_sec" / "raw"),
                     storage_root_name="root_sec",
                     status="available",
                     checked_at=T1,
                 ),
                 LinkRow(
-                    entry_path="按任务/ds_mixed",
+                    entry_path="数据集/ds_mixed",
                     ordinal=0,
                     name="pub_link",
                     source_path=str(pub_dir / "ds_mixed" / "part_pub"),
                     source_type="directory",
-                    derived_entry_path="按任务/ds_mixed/pub_link",
+                    derived_entry_path="数据集/ds_mixed/pub_link",
                     observed_target=str(pub_dir / "ds_mixed" / "part_pub"),
                     storage_root_name="root_pub",
                     status="available",
                     checked_at=T1,
                 ),
                 LinkRow(
-                    entry_path="按任务/ds_mixed",
+                    entry_path="数据集/ds_mixed",
                     ordinal=1,
                     name="sec_link",
                     source_path=str(sec_dir / "ds_mixed" / "part_sec"),
                     source_type="directory",
-                    derived_entry_path="按任务/ds_mixed/sec_link",
+                    derived_entry_path="数据集/ds_mixed/sec_link",
                     observed_target=str(sec_dir / "ds_mixed" / "part_sec"),
                     storage_root_name="root_sec",
                     status="available",
                     checked_at=T1,
                 ),
                 LinkRow(
-                    entry_path="按格式/lerobot/3.0/ds_mixed",
-                    ordinal=0,
-                    name="pub_link",
-                    source_path=str(pub_dir / "ds_mixed" / "part_pub"),
-                    source_type="directory",
-                    derived_entry_path="按格式/lerobot/3.0/ds_mixed/pub_link",
-                    observed_target=str(pub_dir / "ds_mixed" / "part_pub"),
-                    storage_root_name="root_pub",
-                    status="available",
-                    checked_at=T1,
-                ),
-                LinkRow(
-                    entry_path="按格式/mcap/ds_mixed",
-                    ordinal=0,
-                    name="sec_link",
-                    source_path=str(sec_dir / "ds_mixed" / "part_sec"),
-                    source_type="directory",
-                    derived_entry_path="按格式/mcap/ds_mixed/sec_link",
-                    observed_target=str(sec_dir / "ds_mixed" / "part_sec"),
-                    storage_root_name="root_sec",
-                    status="available",
-                    checked_at=T1,
-                ),
-                LinkRow(
-                    entry_path="按任务/ds_unreg",
+                    entry_path="数据集/ds_unreg",
                     ordinal=0,
                     name="unreg_link",
                     source_path=str(unreg_dir / "ds_unreg" / "raw"),
                     source_type="directory",
-                    derived_entry_path="按任务/ds_unreg/unreg_link",
+                    derived_entry_path="数据集/ds_unreg/unreg_link",
                     observed_target=str(unreg_dir / "ds_unreg" / "raw"),
                     storage_root_name=None,
                     status="unregistered",
@@ -780,12 +648,12 @@ def _seed_acl_world(
         session.add_all(
             [
                 SourceRow(
-                    entry_path="按任务/ds_pub",
+                    entry_path="数据集/ds_pub",
                     ordinal=0,
                     source_id="src_pub_1",
                     original_path=str(pub_dir / "ds_pub" / "raw"),
                     direct_path=str(pub_dir / "ds_pub" / "raw"),
-                    derived_entry_path="按任务/ds_pub/pub_link",
+                    derived_entry_path="数据集/ds_pub/pub_link",
                     format="lerobot",
                     version="3.0",
                     validation_status="path_exists_only",
@@ -794,12 +662,12 @@ def _seed_acl_world(
                     checked_at=T1,
                 ),
                 SourceRow(
-                    entry_path="按任务/ds_sec",
+                    entry_path="数据集/ds_sec",
                     ordinal=0,
                     source_id="src_sec_1",
                     original_path=str(sec_dir / "ds_sec" / "raw"),
                     direct_path=str(sec_dir / "ds_sec" / "raw"),
-                    derived_entry_path="按任务/ds_sec/sec_link",
+                    derived_entry_path="数据集/ds_sec/sec_link",
                     format="mcap",
                     version=None,
                     validation_status="path_exists_only",
@@ -808,12 +676,12 @@ def _seed_acl_world(
                     checked_at=T1,
                 ),
                 SourceRow(
-                    entry_path="按任务/ds_mixed",
+                    entry_path="数据集/ds_mixed",
                     ordinal=0,
                     source_id="src_mix_pub",
                     original_path=str(pub_dir / "ds_mixed" / "part_pub"),
                     direct_path=str(pub_dir / "ds_mixed" / "part_pub"),
-                    derived_entry_path="按任务/ds_mixed/pub_link",
+                    derived_entry_path="数据集/ds_mixed/pub_link",
                     format="lerobot",
                     version="3.0",
                     validation_status="path_exists_only",
@@ -822,12 +690,12 @@ def _seed_acl_world(
                     checked_at=T1,
                 ),
                 SourceRow(
-                    entry_path="按任务/ds_mixed",
+                    entry_path="数据集/ds_mixed",
                     ordinal=1,
                     source_id="src_mix_sec",
                     original_path=str(sec_dir / "ds_mixed" / "part_sec"),
                     direct_path=str(sec_dir / "ds_mixed" / "part_sec"),
-                    derived_entry_path="按任务/ds_mixed/sec_link",
+                    derived_entry_path="数据集/ds_mixed/sec_link",
                     format="mcap",
                     version=None,
                     validation_status="path_exists_only",
@@ -836,12 +704,12 @@ def _seed_acl_world(
                     checked_at=T1,
                 ),
                 SourceRow(
-                    entry_path="按任务/ds_unreg",
+                    entry_path="数据集/ds_unreg",
                     ordinal=0,
                     source_id="src_unreg_1",
                     original_path=str(unreg_dir / "ds_unreg" / "raw"),
                     direct_path=str(unreg_dir / "ds_unreg" / "raw"),
-                    derived_entry_path="按任务/ds_unreg/unreg_link",
+                    derived_entry_path="数据集/ds_unreg/unreg_link",
                     format="lerobot",
                     version="3.0",
                     validation_status="path_exists_only",
@@ -1023,20 +891,19 @@ def test_dataset_browser_total_isolation_and_cross_root_cropping(tmp_path: Path)
         assert visible_ids == {"ds-pub", "ds-mixed", "ds-planned"}
         mixed_item = next(item for item in body["items"] if item["dataset_id"] == "ds-mixed")
         mixed_entry_paths = {e["entry_path"] for e in mixed_item["entries"]}
-        assert "按格式/mcap/ds_mixed" not in mixed_entry_paths
-        assert "按格式/lerobot/3.0/ds_mixed" in mixed_entry_paths
+        assert mixed_entry_paths == {"数据集/ds_mixed"}
+        assert mixed_item["formats"] == [{"code": "lerobot:3.0", "name": "LeRobot 3.0"}]
+        assert env.client.get("/api/datasets", params={"format": "mcap"}).json()["total"] == 0
 
         assert env.client.get("/api/datasets", params={"q": "ds_sec"}).json()["total"] == 0
         assert env.client.get("/api/datasets", params={"q": "SecretBot"}).json()["total"] == 0
 
-        # 2. 浏览树与筛选项计数均基于可见子集重算。
-        trees = env.client.get("/api/datasets/trees").json()["nodes"]
-        task_root = next(node for node in trees if node["path"] == "按任务")
-        assert task_root["dataset_count"] == 3
-        assert task_root["entry_count"] == 3
-        assert not any("mcap" in node["path"] or "secret_lab" in node["path"] for node in trees)
+        # 2. 分类和格式计数均基于可见数据重算。
 
         filters = env.client.get("/api/datasets/filters").json()
+        assert filters["total_datasets"] == 3
+        assert "mcap" not in {item["value"] for item in filters["formats"]}
+        assert "secret_lab" not in filters["scene_task_counts"]
         model_values = {opt["value"]: opt["count"] for opt in filters["robot_models"]}
         assert "SecretBot" not in model_values
         assert model_values["R1"] == 2
@@ -1048,12 +915,11 @@ def test_dataset_browser_total_isolation_and_cross_root_cropping(tmp_path: Path)
         assert "SecretBot" not in model_options
         assert "R1" in model_options
 
-        # 3. 直访禁访数据集、未登记数据集、损坏入口、跨根禁访侧格式入口全部 403。
+        # 3. 直访禁访数据集、未登记数据集、损坏入口全部 403。
         for forbidden_entry in (
-            "按任务/ds_sec",
-            "按任务/ds_unreg",
-            "按任务/broken_orphan",
-            "按格式/mcap/ds_mixed",
+            "数据集/ds_sec",
+            "数据集/ds_unreg",
+            "数据集/broken_orphan",
         ):
             assert (
                 env.client.get(
@@ -1070,7 +936,7 @@ def test_dataset_browser_total_isolation_and_cross_root_cropping(tmp_path: Path)
 
         # 4. 历史跨根数据集详情：局部裁剪链接/数据块并脱敏文档中的禁访根路径。
         mixed_resp = env.client.get(
-            "/api/datasets/detail", params={"entry_path": "按任务/ds_mixed"}
+            "/api/datasets/detail", params={"entry_path": "数据集/ds_mixed"}
         )
         assert mixed_resp.status_code == 200, mixed_resp.text
         mixed = mixed_resp.json()
@@ -1110,12 +976,12 @@ def test_dataset_browser_total_isolation_and_cross_root_cropping(tmp_path: Path)
         assert admin_list["total"] == 6
         assert (
             env.client.get(
-                "/api/datasets/detail", params={"entry_path": "按任务/ds_sec"}
+                "/api/datasets/detail", params={"entry_path": "数据集/ds_sec"}
             ).status_code
             == 200
         )
         admin_mixed = env.client.get(
-            "/api/datasets/detail", params={"entry_path": "按任务/ds_mixed"}
+            "/api/datasets/detail", params={"entry_path": "数据集/ds_mixed"}
         ).json()
         assert {link["name"] for link in admin_mixed["links"]} == {"pub_link", "sec_link"}
         assert sec_dir_str in admin_mixed["original_paths"]["content"]
@@ -1181,7 +1047,7 @@ def test_panel_and_lineage_isolation(tmp_path: Path) -> None:
                         ],
                     ),
                     FindingRow(
-                        owner_key="entry:按任务/broken_orphan",
+                        owner_key="entry:数据集/broken_orphan",
                         group="json",
                         severity="notice",
                         rule="BAD_JSON",
@@ -1190,7 +1056,7 @@ def test_panel_and_lineage_isolation(tmp_path: Path) -> None:
                         samples=[
                             _diag(
                                 "BAD_JSON",
-                                (DiagnosticObject(key="entry_path", value="按任务/broken_orphan"),),
+                                (DiagnosticObject(key="entry_path", value="数据集/broken_orphan"),),
                                 "损坏入口提示",
                             )
                         ],
@@ -1249,7 +1115,7 @@ def test_panel_and_lineage_isolation(tmp_path: Path) -> None:
 
         # 血缘邻居脱敏验证。
         pub_detail = env.client.get(
-            "/api/datasets/detail", params={"entry_path": "按任务/ds_pub"}
+            "/api/datasets/detail", params={"entry_path": "数据集/ds_pub"}
         ).json()
         upstream = pub_detail["lineage"]["upstream"]
         assert len(upstream) == 1
@@ -1291,7 +1157,7 @@ def test_panel_and_lineage_isolation(tmp_path: Path) -> None:
         admin_panel = env.client.get("/api/datasets/panel").json()
         assert {r["name"] for r in admin_panel["storage_roots"]} == {"root_pub", "root_sec"}
         admin_detail = env.client.get(
-            "/api/datasets/detail", params={"entry_path": "按任务/ds_pub"}
+            "/api/datasets/detail", params={"entry_path": "数据集/ds_pub"}
         ).json()
         assert admin_detail["lineage"]["upstream"][0]["name"] == "ds_sec"
         assert admin_detail["lineage"]["upstream"][0]["removable"] is True

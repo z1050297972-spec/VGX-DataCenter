@@ -10,13 +10,13 @@ const situations = [
   },
   {
     situation: "链接断开 / 指向错误（LINK_*，需处理）",
-    meaning: "导航层的链接打不开或指错地方",
-    action: '在数据集页面"改指向"修正',
+    meaning: "软链接失效，或指向的目录与记录不符",
+    action: "在数据集详情中选择“修改存放路径”，核对并更新路径",
   },
   {
-    situation: "两份副本不一致（*_MISMATCH）",
-    meaning: "按任务和按格式的同一份信息内容不同",
-    action: "在编辑里重新保存一次，平台会同步两份副本",
+    situation: "编号重复",
+    meaning: "多个目录使用了同一数据集编号，或同一目录内的数据块、子任务编号重复",
+    action: "核对原始记录并修正重复编号，再次排查",
   },
   {
     situation: "JSON 读不了 / 缺字段（JSON_*，需处理）",
@@ -26,7 +26,7 @@ const situations = [
   {
     situation: "顶层未登记（TOP_LEVEL_UNREGISTERED）",
     meaning: "/mnt/datasets 下有平台不认识的目录",
-    action: "不是数据集就删掉或移走",
+    action: "请先确认用途。无需保留在这里的内容可移至“已移除”目录。",
   },
   {
     situation: "引用文件不存在（*_REFERENCE_MISSING、SUMMARY_PATH_MISSING）",
@@ -40,8 +40,8 @@ const situations = [
   },
   {
     situation: "目录下有未登记内容（ROOT_CONTENT_UNLINKED）",
-    meaning: "数据集目录里有东西既没链接也没排除，比如脚本、环境",
-    action: "是数据：补链接；不是数据：登记为排除，或不管",
+    meaning: "目录中有文件或子目录尚未关联到数据集，也未列入排除清单",
+    action: "需要使用的数据可添加软链接，脚本或环境目录可加入排除清单",
   },
   {
     situation: "下载残留（DOWNLOAD_INCOMPLETE）",
@@ -71,36 +71,14 @@ export function ManualCheckHelp(): ReactElement {
           label: "排查说明",
           children: (
             <>
-              <Typography.Title level={4}>原理</Typography.Title>
+              <Typography.Title level={4}>检查范围</Typography.Title>
               <ul>
-                <li>
-                  导航层（/mnt/datasets 下的三份 JSON
-                  和链接）是平台的事实来源。"排查"会把导航层和两块数据盘重新读一遍，核对它们是否对得上，结果显示在这里。
-                </li>
-                <li>
-                  排查只读不写：不改导航层，也不改数据盘。每次结果覆盖上一次，不会越积越多。修好一个问题后再点一次"排查"，对应的消息就会消失。
-                </li>
-                <li>
-                  什么时候会自动检查：保存导航层字段、新建数据集、改链接之后，平台会自动刷新相关数据集；平台重启后会做一次全量检查。其他时候都要手动点"排查"。
-                </li>
+                <li>检查记录文件能否读取、必填项是否齐全、编号是否重复。</li>
+                <li>核对软链接的实际存放路径，检查引用文件、排除目录和未登记的内容。</li>
+                <li>对照 LeRobot 的 meta/info.json 检查机型和帧率，差异仅作提示。</li>
+                <li>检查存储盘是否在线，以及是否有 .aria2 或 .incomplete 等未完成文件。</li>
               </ul>
-              <Typography.Title level={4}>检查什么</Typography.Title>
-              <ul>
-                <li>与原文件比对：型号、FPS 和 LeRobot 的 meta/info.json 是否一致（只提示）</li>
-                <li>
-                  导航文件：JSON
-                  能不能读、必填字段、编号和名称是否一致、按任务和按格式两份副本是否一致、顶层有没有不认识的目录。
-                </li>
-                <li>
-                  链接：链接是否断开、是否指向登记的数据盘和数据集目录、和 原始路径.json
-                  的声明是否一致。
-                </li>
-                <li>
-                  数据块和引用：原始路径.json 里的数据块路径在不在、排除目录在不在、14
-                  项文字和子任务里引用的文件在不在、数据集目录下有没有既没链接也没排除的内容。
-                </li>
-                <li>存储：数据盘是否在线，有没有没下载完的残留文件（.aria2、.incomplete）。</li>
-              </ul>
+              <p>排查只读取文件。修复问题后请再次排查，查看最新结果。</p>
               <Typography.Title level={4}>常见状况和处理</Typography.Title>
               <Typography.Paragraph>优先处理标为“需处理”的问题。</Typography.Paragraph>
               <Table

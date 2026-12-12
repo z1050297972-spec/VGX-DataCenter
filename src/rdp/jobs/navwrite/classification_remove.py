@@ -1,7 +1,7 @@
 """批量删除分类值的 worker 预览（领域层，M1.5-16、ADR 0009）。
 
 只修改原始信息对象的一个顶层键，复用 jsonio、入口位置记录、差异报告及通用写入流水线。
-格式信息整份同步规范副本；不改来源、原始路径、子任务文件，不访问原始数据。
+格式信息整份同步数据集记录；不改来源、原始路径、子任务文件，不访问原始数据。
 """
 
 from collections.abc import Callable, Sequence
@@ -12,7 +12,7 @@ from pydantic import JsonValue
 from rdp.accounts.types import Role
 from rdp.infra.diagnostics import DefectError
 from rdp.jobs.datasets.reading import discover_entries, scene_values
-from rdp.jobs.datasets.types import EntryLocation, View
+from rdp.jobs.datasets.types import EntryLocation
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite import _create_plan as plans
 from rdp.jobs.navwrite import _create_read as reads
@@ -105,7 +105,7 @@ def _build(
     parameters: ClassificationRemoveParameters | ClassificationRenameParameters,
     checkpoint: Callable[[], None],
 ) -> PreviewBuild:
-    """重新发现使用范围，记录入口位置并生成原文编辑和副本同步计划。"""
+    """重新发现使用范围，记录入口位置并生成原文编辑计划。"""
     nav = deps.rescan.nav_root
     ids = classification_dataset_ids(nav, parameters, checkpoint=checkpoint)
     state = capture_preview_state(nav, ids, None, checkpoint=checkpoint)
@@ -142,7 +142,7 @@ def _build(
                         else "删除分类值"
                     ),
                     scope=CheckScope.FULL,
-                    detail="全量读取规范副本，更新指定分类值并同步格式副本；目标值已存在时自动去重合并，不访问原始数据",
+                    detail="全量读取数据集记录，更新指定分类值；目标值已存在时自动去重合并，不访问原始数据",
                 ),
             ),
             notices=(),
@@ -173,10 +173,9 @@ def _dataset(
     checkpoint: Callable[[], None],
 ) -> tuple[list[WriteFileStep], dict[str, bytes]]:
     """仅变更选中的分类键，其余值及键顺序从原始 JSON 对象保留。"""
-    canonical = [entry for entry in entries if entry.view is View.TASK]
-    if len(canonical) != 1:
+    if len(entries) != 1:
         raise nav_input_error("NAV_CLASSIFICATION_REMOVE", "数据集必须有唯一规范入口")
-    current, raw = reads.snapshot(deps.rescan.nav_root, canonical[0], state, checkpoint)
+    current, raw = reads.snapshot(deps.rescan.nav_root, entries[0], state, checkpoint)
     if any(
         doc.payload is None or doc.payload.get("dataset_id") != current.dataset_id
         for doc in current.documents
@@ -201,16 +200,9 @@ def _dataset(
     after = dump_navigation_json(information)
     steps: list[WriteFileStep] = []
     originals: dict[str, bytes] = {}
-    for location in entries:
-        previous = (
-            raw
-            if location == canonical[0]
-            else reads.snapshot(deps.rescan.nav_root, location, state, checkpoint)[1]
-        )
-        before = previous["数据集信息.json"]
-        if before == after:
-            continue
-        path = str(location.path / "数据集信息.json")
+    before = raw["数据集信息.json"]
+    if before != after:
+        path = str(entries[0].path / "数据集信息.json")
         originals[path] = before
         steps.append(
             WriteFileStep(

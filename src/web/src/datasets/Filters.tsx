@@ -1,327 +1,115 @@
-import "./browser.css";
-// 共用筛选栏（16、M1-04）；筛选实际含义由后端决定，页面不从 Markdown 提取值。
-import { useEffect, useRef, useState, type ReactElement } from "react";
-import { Button, Input, Select, Space } from "antd";
-import { UNLABELED_FILTER } from "./classificationLabels";
+// 检索与技术条件来自同一份 URL。延迟提交关键词时保留期间变动的分类条件。
+import { useEffect, useState, type ReactElement } from "react";
+import { Button, Input, Select } from "antd";
 import type { DatasetFilters } from "../api/datasets";
 import type { DatasetSearch } from "./search";
 
 interface FilterProps {
-  /** 导航层全局候选。 */ options: DatasetFilters;
-  /** 当前 URL 条件。 */ search: DatasetSearch;
-  /** 修改条件时由布局更新 URL。 */ onChange: (search: DatasetSearch) => void;
+  options: DatasetFilters;
+  search: DatasetSearch;
+  onChange: (search: DatasetSearch) => void;
 }
-
-const SEARCH_DEBOUNCE_MS = 300;
-
-export function DatasetFilterBar(props: FilterProps): ReactElement {
-  const { search, onChange } = props;
-  const externalQ = search.q ?? "";
-  const [syncedQ, setSyncedQ] = useState(externalQ);
-  const [draftQ, setDraftQ] = useState(externalQ);
-  if (syncedQ !== externalQ) {
-    setSyncedQ(externalQ);
-    setDraftQ(externalQ);
-  }
-  const timerRef = useRef<number | undefined>(undefined);
-  useEffect(
-    () => () => {
-      window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
-
-  const activeCollectionCount = [
-    search.collection_status,
-    search.collection_method,
-    search.collection_purpose,
-    search.collection_robot,
-  ].filter(Boolean).length;
-  const hasCollectionFilter = activeCollectionCount > 0;
-  const [moreOpen, setMoreOpen] = useState(hasCollectionFilter);
-  const [prevHasCollection, setPrevHasCollection] = useState(hasCollectionFilter);
-  if (hasCollectionFilter && !prevHasCollection) {
-    setPrevHasCollection(true);
-    setMoreOpen(true);
-  } else if (!hasCollectionFilter && prevHasCollection) {
-    setPrevHasCollection(false);
-  }
-
-  const hasActiveFilters = Boolean(
-    search.q ||
-    search.robot_model ||
-    search.storage_root ||
-    search.data_origin ||
-    search.scene ||
-    search.tasks?.length ||
-    search.fps != null ||
-    hasCollectionFilter,
-  );
-
-  function commitKeyword(raw: string): void {
-    window.clearTimeout(timerRef.current);
-    const normalized = raw.trim() || undefined;
-    if (normalized !== (search.q ?? undefined)) {
-      onChange({ ...search, q: normalized, offset: undefined });
-    }
-  }
-
-  function handleReset(): void {
-    window.clearTimeout(timerRef.current);
-    setDraftQ("");
-    onChange({
-      panel: search.panel,
-      selected: search.selected,
-      tree_view: search.tree_view,
-      entry_path: search.entry_path,
-      q: undefined,
-      robot_model: undefined,
-      storage_root: undefined,
-      data_origin: undefined,
-      scene: undefined,
-      tasks: undefined,
-      fps: undefined,
-      collection_status: undefined,
-      collection_method: undefined,
-      collection_purpose: undefined,
-      collection_robot: undefined,
-      offset: undefined,
-    });
-  }
-
-  return (
-    <div className="dataset-filters">
-      <div className="browser-filter-topbar">
-        <div className="browser-filter-search">
-          <Input.Search
-            aria-label="关键词搜索"
-            placeholder="搜索名称、编号、路径、型号或任务…"
-            allowClear
-            value={draftQ}
-            onChange={(event) => {
-              const nextValue = event.target.value;
-              setDraftQ(nextValue);
-              window.clearTimeout(timerRef.current);
-              const normalized = nextValue.trim() || undefined;
-              if (!normalized) {
-                if (search.q !== undefined) {
-                  onChange({ ...search, q: undefined, offset: undefined });
-                }
-                return;
-              }
-              timerRef.current = window.setTimeout(() => {
-                onChange({ ...search, q: normalized, offset: undefined });
-              }, SEARCH_DEBOUNCE_MS);
-            }}
-            onSearch={(value) => {
-              setDraftQ(value);
-              commitKeyword(value);
-            }}
-          />
-        </div>
-        <Space size="small" wrap>
-          <Button
-            aria-expanded={moreOpen}
-            onClick={() => {
-              setMoreOpen((open) => !open);
-            }}
-          >
-            {activeCollectionCount > 0
-              ? `更多筛选（${String(activeCollectionCount)}）`
-              : "更多筛选"}
-          </Button>
-          {hasActiveFilters && (
-            <Button type="link" onClick={handleReset}>
-              重置筛选
-            </Button>
-          )}
-        </Space>
-      </div>
-      <PrimaryFilters {...props} />
-      {moreOpen && (
-        <div className="browser-filter-more">
-          {collectionFilters.map(([key, options, label]) => (
-            <div key={key} className="browser-filter-column">
-              <label>
-                {label}
-                <Select<string>
-                  aria-label={`筛选${label}`}
-                  allowClear
-                  virtual={false}
-                  className="browser-filter-medium"
-                  value={search[key] ?? undefined}
-                  options={props.options[options].map((item) => ({
-                    value: item.value,
-                    label: `${item.label}（${String(item.count)}）`,
-                  }))}
-                  onChange={(value: string | undefined) => {
-                    onChange({ ...search, [key]: value, offset: undefined });
-                  }}
-                />
-              </label>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function PrimaryFilters(props: FilterProps): ReactElement {
-  const { search, onChange } = props;
-  const hasRoots = props.options.storage_roots.length > 0;
-  return (
-    <div
-      className={hasRoots ? "browser-filter-grid" : "browser-filter-grid browser-filter-grid-five"}
-    >
-      <div className="browser-filter-column">
-        <label>
-          机器人型号
-          <Select
-            aria-label="机器人型号"
-            allowClear
-            virtual={false}
-            className="browser-filter-wide"
-            value={search.robot_model ?? undefined}
-            options={props.options.robot_models.map((item) => ({
-              value: item.value,
-              label: `${item.label}（${String(item.count)}）`,
-            }))}
-            onChange={(value: string | undefined) => {
-              onChange({ ...search, robot_model: value, offset: undefined });
-            }}
-          />
-        </label>
-      </div>
-      {hasRoots && (
-        <div className="browser-filter-column">
-          <label>
-            存储根
-            <Select
-              aria-label="存储根"
-              allowClear
-              virtual={false}
-              className="browser-filter-medium"
-              value={search.storage_root ?? undefined}
-              options={props.options.storage_roots.map((item) => ({
-                value: item.value,
-                label: `${item.label}（${String(item.count)}）`,
-              }))}
-              onChange={(value: string | undefined) => {
-                onChange({ ...search, storage_root: value, offset: undefined });
-              }}
-            />
-          </label>
-        </div>
-      )}
-      <div className="browser-filter-column">
-        <label>
-          数据来源
-          <Select
-            aria-label="数据来源"
-            allowClear
-            virtual={false}
-            className="browser-filter-medium"
-            value={search.data_origin ?? undefined}
-            options={props.options.data_origins.map((item) => ({
-              value: item.value,
-              label: `${item.label}（${String(item.count)}）`,
-            }))}
-            onChange={(value: DatasetSearch["data_origin"]) => {
-              onChange({ ...search, data_origin: value, offset: undefined });
-            }}
-          />
-        </label>
-      </div>
-      <ClassificationFilters {...props} />
-      <div className="browser-filter-column">
-        <label>
-          FPS
-          <Select
-            aria-label="FPS"
-            allowClear
-            virtual={false}
-            className="browser-filter-medium"
-            value={search.fps == null ? undefined : String(search.fps)}
-            options={props.options.fps.map((item) => ({
-              value: item.value,
-              label: `${item.label}（${String(item.count)}）`,
-            }))}
-            onChange={(value: string | undefined) => {
-              onChange({
-                ...search,
-                fps:
-                  value === undefined ? undefined : value === "unknown" ? "unknown" : Number(value),
-                offset: undefined,
-              });
-            }}
-          />
-        </label>
-      </div>
-    </div>
-  );
-}
-
-// 两个分类维度共用候选计数，但未标注与具体任务互斥，避免发出不可能满足的交集。
-function ClassificationFilters(props: FilterProps): ReactElement {
-  return (
-    <>
-      <div className="browser-filter-column">
-        <label>
-          场景
-          <Select<string>
-            aria-label="筛选场景"
-            allowClear
-            virtual={false}
-            className="browser-filter-scene"
-            value={props.search.scene ?? undefined}
-            options={props.options.scenes.map((item) => ({
-              value: item.value,
-              label: `${item.label}（${String(item.count)}）`,
-            }))}
-            onChange={(value: string | undefined) => {
-              props.onChange({ ...props.search, scene: value, offset: undefined });
-            }}
-          />
-        </label>
-      </div>
-      <div className="browser-filter-column">
-        <label>
-          任务
-          <Select<string[]>
-            mode="multiple"
-            aria-label="筛选任务"
-            allowClear
-            virtual={false}
-            className="browser-filter-tasks"
-            value={props.search.tasks ?? []}
-            options={props.options.tasks.map((item) => ({
-              value: item.value,
-              label: `${item.label}（${String(item.count)}）`,
-            }))}
-            onChange={(values: string[]) => {
-              const last = values.at(-1);
-              const tasks =
-                last === UNLABELED_FILTER
-                  ? [last]
-                  : values.filter((value) => value !== UNLABELED_FILTER);
-              props.onChange({
-                ...props.search,
-                tasks: tasks.length ? tasks : undefined,
-                offset: undefined,
-              });
-            }}
-          />
-        </label>
-      </div>
-    </>
-  );
-}
-
-// A/B/C 使用同一筛选栏，沿用场景的单选及跨维度组合语义。
-const collectionFilters = [
+const primary = [
+  ["format", "formats", "数据格式"],
+  ["robot_model", "robot_models", "机器人机型"],
+  ["data_origin", "data_origins", "数据来源"],
+  ["storage_root", "storage_roots", "存储位置"],
+] as const;
+const extra = [
+  ["fps", "fps", "帧率"],
   ["collection_status", "collection_statuses", "采集状态"],
   ["collection_method", "collection_methods", "采集方式"],
-  ["collection_purpose", "collection_purposes", "用途"],
-  ["collection_robot", "collection_robots", "机器人"],
+  ["collection_purpose", "collection_purposes", "采集用途"],
+  ["collection_robot", "collection_robots", "采集机器人"],
 ] as const;
+
+export function DatasetFilterBar({ options, search, onChange }: FilterProps): ReactElement {
+  const count = extra.filter(([key]) => search[key] != null).length;
+  const [open, setOpen] = useState(count > 0);
+  const [draft, setDraft] = useState(search.q ?? "");
+  const [lastQuery, setLastQuery] = useState(search.q);
+  if (lastQuery !== search.q) {
+    setDraft(search.q ?? "");
+    setLastQuery(search.q);
+  }
+  const active = !!(
+    count ||
+    draft ||
+    search.q ||
+    search.scene ||
+    search.tasks?.length ||
+    primary.some(([key]) => search[key])
+  );
+  useEffect(() => {
+    const q = draft.trim() || undefined;
+    if (q === search.q) return;
+    const timer = window.setTimeout(() => {
+      onChange({ ...search, q, offset: undefined });
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [draft, search, onChange]);
+  function select([key, source, label]:
+    (typeof primary)[number] | (typeof extra)[number]): ReactElement {
+    const value = search[key];
+    return (
+      <Select<string>
+        key={key}
+        allowClear
+        virtual={false}
+        aria-label={label}
+        placeholder={label}
+        value={value == null ? undefined : String(value)}
+        options={options[source].map((item) => ({
+          value: item.value,
+          label: item.label + "（" + String(item.count) + "）",
+        }))}
+        onChange={(next: string | undefined) => {
+          onChange({
+            ...search,
+            [key]: key === "fps" && next && next !== "unknown" ? Number(next) : next,
+            offset: undefined,
+          });
+        }}
+      />
+    );
+  }
+  return (
+    <section className="catalog-filters" aria-label="检索与筛选">
+      <div className="catalog-search">
+        <Input
+          allowClear
+          aria-label="关键词搜索"
+          placeholder="搜索名称、编号、路径、机型、场景或任务"
+          value={draft}
+          maxLength={200}
+          onChange={(event) => {
+            setDraft(event.target.value);
+          }}
+        />
+        {primary.map(select)}
+        <Button
+          aria-expanded={open}
+          onClick={() => {
+            setOpen(!open);
+          }}
+        >
+          {count ? "更多条件（" + String(count) + "）" : "更多条件"}
+        </Button>
+        {active && (
+          <Button
+            type="link"
+            onClick={() => {
+              setDraft("");
+              onChange({ view_mode: search.view_mode, selected: search.selected });
+            }}
+          >
+            清空筛选
+          </Button>
+        )}
+      </div>
+      {open && <div className="catalog-search">{extra.map(select)}</div>}
+    </section>
+  );
+}

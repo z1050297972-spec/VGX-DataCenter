@@ -24,7 +24,7 @@ from rdp.infra.diagnostics import (
     InputError,
 )
 from rdp.infra.fs_readonly import read_bytes_limited
-from rdp.jobs.datasets.catalog import FORMAT_DIRECTORIES
+from rdp.jobs.datasets.catalog import SOURCE_FORMATS
 from rdp.jobs.errors import JobInputError, JobNotFoundError
 
 # 导航层工具库目录名及清单约定，均位于非数据集目录 `工具/` 下（GLOSSARY.md、ADR 0013）。
@@ -40,7 +40,7 @@ MAX_TOOL_TIMEOUT_S = 7 * 86_400
 TOOL_ID_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
 PARAM_KEY_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 _PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
-_VALID_FORMATS = frozenset(item.format for item in FORMAT_DIRECTORIES)
+_VALID_FORMATS = frozenset(SOURCE_FORMATS)
 _FROZEN = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 type ParamValue = str | int | float | bool
 type ParamKind = Literal["string", "text", "select", "int", "float", "bool", "tokens"]
@@ -197,7 +197,7 @@ class ToolManifest(BaseModel):
         robot_models: 适用机器人型号提示元组（空表示不限）。
         target_datasets: 适用数据集名称提示元组（空表示通用或不限特定数据集）。
         output_format: 产出数据集入库时使用的已登记格式键，默认 lerobot。
-        output_version: 可选产物格式版本或模板（如 `2.1` 或 `{param.format}`），用于无顶层 info.json 时准确归类按格式视图。
+        output_version: 可选产物格式版本或模板（如 `2.1` 或 `{param.format}`），用于无顶层 info.json 时记录数据块版本。
         output_layout: 兼容历史清单的布局提示（平台统一按整包登记为 1 个数据集，不再拆平级子集）。
         default_ingest_mode: 退出码为 0 时的默认登记方式：new_dataset（整包新建 1 个数据集）或 none（不动列表）。
         preflight: 单模式工具的可选只读预检命令；多模式工具请在各 mode 下声明。

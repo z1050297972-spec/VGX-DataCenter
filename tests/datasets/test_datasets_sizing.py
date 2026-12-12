@@ -283,7 +283,7 @@ def test_sizing_ignores_navigation_content_change(
             if path == target and not changed:
                 changed = True
                 edit_json(
-                    fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+                    fake_nav.nav_root / "数据集/libero_10/原始路径.json",
                     lambda data: data.update(notes=["concurrent change"]),
                 )
                 with session_scope(case.engine) as session:
@@ -439,11 +439,11 @@ def test_sizing_excludes_nested_directory_sizes(tmp_path: Path, fake_nav: FakeNa
                 session.scalars(
                     select(EntryRow.size_bytes).where(EntryRow.dataset_id == "dataset-14")
                 )
-            ) == (23, 23)
-            paths = ("按任务/libero_10", "按格式/lerobot/3.0/libero_10")
+            ) == (23,)
+            paths = ("数据集/libero_10",)
             assert tuple(
                 session.scalars(select(LinkRow.size_bytes).where(LinkRow.entry_path.in_(paths)))
-            ) == (23, 23)
+            ) == (23,)
 
 
 def test_sizing_hardlinks_match_du(tmp_path: Path, fake_nav: FakeNavigation) -> None:
@@ -506,14 +506,14 @@ def test_sizing_bytes_and_incomplete_files(tmp_path: Path, fake_nav: FakeNavigat
             rows = tuple(
                 session.scalars(select(EntryRow).where(EntryRow.dataset_id == "dataset-14"))
             )
-            assert len(rows) == 2
+            assert len(rows) == 1
             assert all(
                 (row.size_bytes, row.aria2_count, row.incomplete_count) == (expected, 1, 1)
                 for row in rows
             )
             assert (
                 session.scalar(
-                    select(LinkRow.size_bytes).where(LinkRow.entry_path == "按任务/libero_10")
+                    select(LinkRow.size_bytes).where(LinkRow.entry_path == "数据集/libero_10")
                 )
                 == expected
             )
@@ -537,7 +537,7 @@ def test_sizing_by_source_format(tmp_path: Path, fake_nav: FakeNavigation) -> No
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"x" * length)
-    manifest = fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/原始路径.json"
+    manifest = fake_nav.nav_root / "数据集/libero_10/原始路径.json"
     payload = json.loads(manifest.read_bytes())
     payload["sources"][0]["format"] = "mcap"
     manifest.write_text(json.dumps(payload), encoding="utf-8")
@@ -549,10 +549,8 @@ def test_sizing_by_source_format(tmp_path: Path, fake_nav: FakeNavigation) -> No
         result = case.run("dataset-14", definition=definition)
         assert result.summary is not None and not result.summary.aborted
         with session_scope(case.engine, read_only=True) as session:
-            canonical = session.get(EntryRow, "按任务/libero_10")
-            replica = session.get(EntryRow, "按格式/lerobot/3.0/libero_10")
-            assert canonical is not None and canonical.size_bytes == 15
-            assert replica is not None and replica.size_bytes == 56
+            canonical = session.get(EntryRow, "数据集/libero_10")
+            assert canonical is not None and canonical.size_bytes == 56
 
 
 @pytest.mark.parametrize("has_sources", [True, False])
@@ -579,7 +577,7 @@ def test_sizing_source_scopes(tmp_path: Path, fake_nav: FakeNavigation, has_sour
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"x" * length)
-    entries = ("按任务/libero_10", "按格式/lerobot/3.0/libero_10")
+    entries = ("数据集/libero_10",)
     for entry in entries:
         manifest = fake_nav.nav_root / entry / "原始路径.json"
         payload = json.loads(manifest.read_bytes())
@@ -612,11 +610,9 @@ def test_sizing_source_scopes(tmp_path: Path, fake_nav: FakeNavigation, has_sour
         assert result.summary is not None and not result.summary.aborted
         with session_scope(case.engine, read_only=True) as session:
             canonical = session.get(EntryRow, entries[0])
-            replica = session.get(EntryRow, entries[1])
-            assert canonical is not None and replica is not None
+            assert canonical is not None
             assert canonical.size_bytes == (55 if has_sources else 179)
             # 同目标的无块格式入口先遍历，不能把其全量结果复用到规范入口。
-            assert replica.size_bytes == 179
             assert (canonical.aria2_count, canonical.incomplete_count) == (1, 1)
 
 
@@ -643,7 +639,7 @@ def test_sizing_does_not_publish_into_new_index_generation(
             nonlocal changed
             if path == target and not changed:
                 changed = True
-                entry = fake_nav.nav_root / "按任务/libero_10"
+                entry = fake_nav.nav_root / "数据集/libero_10"
                 link = entry / "原始数据"
                 link.unlink()
                 link.symlink_to(replacement, target_is_directory=True)
@@ -672,7 +668,7 @@ def test_sizing_does_not_publish_into_new_index_generation(
             row = session.get(DatasetRow, "dataset-14")
             assert row is not None and row.scan_id != old_scan_id
             assert row.size_bytes is None and row.size_checked_at is None
-            link = session.get(LinkRow, ("按任务/libero_10", 0))
+            link = session.get(LinkRow, ("数据集/libero_10", 0))
             assert (
                 link is not None
                 and link.source_path == str(replacement)

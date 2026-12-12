@@ -97,13 +97,13 @@ def test_rebuild_runs_both_stages(tmp_path: Path, fake_nav: FakeNavigation) -> N
         with session_scope(engine, read_only=True) as session:
             baseline = read_index_baseline(session, None, nav_root=fake_nav.nav_root)
         assert len(baseline) == 5
-        assert sum(len(item.entry_paths) for item in baseline) == 10
+        assert sum(len(item.entry_paths) for item in baseline) == 5
         panel = DatasetQueries(engine, fake_nav.nav_root).panel(
             QueryAccess(inputs.clock.now(), lambda _: 1), None
         )
         assert len(panel.storage_roots) == 2
         assert all(root.online is True for root in panel.storage_roots)
-        assert "5" in stdout and "10" in stdout and "重建" in stdout
+        assert "5" in stdout and "重建" in stdout
     finally:
         engine.dispose()
 
@@ -195,7 +195,7 @@ def test_rebuild_drops_sizes_and_prints_next_step(tmp_path: Path, fake_nav: Fake
         assert code == 0, stderr
         assert "统计大小" in stdout and "每晚" in stdout and "页面" in stdout and "手动" in stdout
         detail = DatasetQueries(engine, fake_nav.nav_root).detail(
-            QueryAccess(inputs.clock.now(), lambda _: 1), "按任务/libero_10"
+            QueryAccess(inputs.clock.now(), lambda _: 1), "数据集/libero_10"
         )
         assert detail.dataset_size.size_bytes is None
         assert all(
@@ -296,7 +296,7 @@ def test_rebuild_publication_failure(
         with session_scope(engine, read_only=True) as session:
             baseline = read_index_baseline(session, None, nav_root=fake_nav.nav_root)
         old_panel = queries.panel(access, None)
-        old_size = queries.detail(access, "按任务/libero_10").dataset_size
+        old_size = queries.detail(access, "数据集/libero_10").dataset_size
         # 在SQLite真实写入边界制造故障，不替换发布函数或审计函数。
         trigger = (
             "CREATE TRIGGER fail_rebuild BEFORE INSERT ON dataset_scans "
@@ -321,7 +321,7 @@ def test_rebuild_publication_failure(
             assert code == 1 and stderr and "重建索引完成" not in stdout
             assert current == baseline
             assert queries.panel(access, None) == old_panel
-            assert queries.detail(access, "按任务/libero_10").dataset_size == old_size
+            assert queries.detail(access, "数据集/libero_10").dataset_size == old_size
             assert [item.event.result.value for item in page.items] == ["failure", "success"]
             assert page.items[0].event.actor.name == "运维"
         else:

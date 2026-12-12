@@ -90,7 +90,7 @@ export function RobotConnection(props: ConnectionProps): ReactElement {
             ) : (
               <Alert
                 type="info"
-                title="平台公钥尚未生成。首次检查连接时由 worker 生成，之后可在这里复制。"
+                title="平台公钥尚未生成。首次检查连接时，后台服务会生成公钥。生成后可在这里复制。"
               />
             )}
             <Button

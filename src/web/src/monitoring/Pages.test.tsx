@@ -75,7 +75,7 @@ it("展示镜像、VPN、网速折线和资源占用", async () => {
   expect(screen.getByText("2.00 KB/s")).toBeTruthy();
   expect(screen.getByText("750.00 B/s")).toBeTruthy();
   expect(screen.getByText("系统盘：可用 40.00 KB / 100.00 KB")).toBeTruthy();
-  expect(screen.getByText("存储根 nas：可用 120.00 KB / 200.00 KB")).toBeTruthy();
+  expect(screen.getByText("存储盘 nas：可用 120.00 KB / 200.00 KB")).toBeTruthy();
   expect(screen.getByText("GPU 0：42%；显存 1.00 MB / 2.00 MB")).toBeTruthy();
   expect(
     screen.getByText(`磁盘及 GPU 检查时间：${formatDateTime("2026-11-01T00:00:00Z")}`),
@@ -85,9 +85,9 @@ it("展示镜像、VPN、网速折线和资源占用", async () => {
   expect(screen.getByText(/proxy:8080/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
   // 契约：worker 写回新检查时间前显示等待，写回后改为显示结论，不会一直停在等待。
-  expect(await screen.findByText("镜像检查已请求，等待 worker 执行")).toBeTruthy();
+  expect(await screen.findByText("已提交镜像检查，等待后台服务执行")).toBeTruthy();
   expect(await screen.findByText(/检查完成（.*）：镜像不生效/, {}, { timeout: 5000 })).toBeTruthy();
-  expect(screen.queryByText("镜像检查已请求，等待 worker 执行")).toBeNull();
+  expect(screen.queryByText("已提交镜像检查，等待后台服务执行")).toBeNull();
   expect(
     transport.mock.calls.some(
       ([request]) =>
@@ -167,7 +167,7 @@ it("驻留监控页时资源保持 2s 轮询，mirror 与 vpn 默认 15s 轮询�
 
     // 点击“立即检查”后临时切回 2s 快速轮询，直到 checked_at 推进后自动恢复 15s。
     fireEvent.click(screen.getByRole("button", { name: "立即检查" }));
-    expect(await screen.findByText("镜像检查已请求，等待 worker 执行")).toBeTruthy();
+    expect(await screen.findByText("已提交镜像检查，等待后台服务执行")).toBeTruthy();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2_000);
     });

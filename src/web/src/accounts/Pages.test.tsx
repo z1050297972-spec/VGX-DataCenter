@@ -753,7 +753,7 @@ it.each(["administrator", "member"] as const)(
     const menu = within(screen.getByRole("navigation", { name: "主菜单" }));
     expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([
       "数据集",
-      "存储根",
+      "存储盘",
       "模型与权重",
       "下载",
       "工具库",
@@ -781,7 +781,7 @@ it.each(["administrator", "member"] as const)(
     const menu = within(screen.getByRole("navigation", { name: "主菜单" }));
     expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([
       "数据集",
-      "存储根",
+      "存储盘",
       "模型与权重",
       "下载",
       "工具库",
@@ -819,7 +819,7 @@ it("验证验收14：改密码成功后回到 returnTo 目标页并保持完整�
   const menu = within(screen.getByRole("navigation", { name: "主菜单" }));
   expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual([
     "数据集",
-    "存储根",
+    "存储盘",
     "模型与权重",
     "下载",
     "工具库",
@@ -847,9 +847,7 @@ it("验证契约：普通成员访问管理员页面被拦截回首页时显示�
   const view = mount("/accounts", transport);
   try {
     expect(await screen.findByText("需要管理员权限")).toBeTruthy();
-    expect(
-      screen.getByText("当前账号为普通成员，无法访问系统管理页面；如需执行管理操作请联系管理员。"),
-    ).toBeTruthy();
+    expect(screen.getByText("只有管理员可以打开此页面。如需帮助，请联系管理员。")).toBeTruthy();
     expect(view.router.state.location.pathname).toBe("/");
   } finally {
     view.unmount();
@@ -929,12 +927,12 @@ it("验证功能3：账号管理页按人配盘抽屉支持修改普通成员存
     expect(within(drawer).getByText("rw_nas")).toBeTruthy();
 
     // 只读根应禁用“读写”选项。
-    fireEvent.mouseDown(within(drawer).getByRole("combobox", { name: "存储根 ro_disk 权限" }));
+    fireEvent.mouseDown(within(drawer).getByRole("combobox", { name: "存储盘 ro_disk 权限" }));
     const rwOption = await screen.findByRole("option", { name: "读写" });
     expect(rwOption.getAttribute("aria-disabled")).toBe("true");
 
     // 修改可写根为读写并提交保存。
-    fireEvent.mouseDown(within(drawer).getByRole("combobox", { name: "存储根 rw_nas 权限" }));
+    fireEvent.mouseDown(within(drawer).getByRole("combobox", { name: "存储盘 rw_nas 权限" }));
     const rwOptionNodes = await screen.findAllByText("读写");
     const enabledRw = rwOptionNodes.find((node) => {
       const optionEl = node.closest(".ant-select-item-option");
@@ -952,7 +950,7 @@ it("验证功能3：账号管理页按人配盘抽屉支持修改普通成员存
   }
 });
 
-it("验证功能3：新建普通成员弹窗提供可折叠初始存储根权限并随 POST /api/accounts 一并提交", async () => {
+it("验证功能3：新建普通成员弹窗提供可折叠初始存储盘权限并随 POST /api/accounts 一并提交", async () => {
   const createBodies: unknown[] = [];
   const transport = vi.fn<FetchImplementation>(async (request) => {
     const path = new URL(request.url).pathname;
@@ -1008,9 +1006,9 @@ it("验证功能3：新建普通成员弹窗提供可折叠初始存储根权限
       target: { value: "init-password" },
     });
 
-    fireEvent.click(within(modal).getByRole("button", { name: /初始存储根权限/ }));
+    fireEvent.click(within(modal).getByRole("button", { name: /初始存储盘权限/ }));
     expect(await within(modal).findByText("nas_rw")).toBeTruthy();
-    fireEvent.mouseDown(within(modal).getByRole("combobox", { name: "初始存储根 nas_rw 权限" }));
+    fireEvent.mouseDown(within(modal).getByRole("combobox", { name: "初始存储盘 nas_rw 权限" }));
     const noneOptionNodes = await screen.findAllByText("禁止访问");
     const clickableNone = noneOptionNodes.find((node) => node.closest(".ant-select-item-option"));
     if (!clickableNone) throw new Error("未找到可点击的禁止访问选项");

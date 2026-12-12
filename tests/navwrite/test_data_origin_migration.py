@@ -43,6 +43,7 @@ def test_migration_preserves_populated_index_and_expands_origins(
             "v0023*",
             "v0024*",
             "v0025*",
+            "v0026*",
         ),
     )
     with monkeypatch.context() as patch:
@@ -73,7 +74,7 @@ def test_migration_preserves_populated_index_and_expands_origins(
                     str(REPO_ROOT / "src/rdp/infra/db/migration.py"),
                 )
                 result = migrate(paths, now=NOW)
-                assert result.changed and result.current_revision == "0025_standalone_model_weights"
+                assert result.changed and result.current_revision == "0026_single_root_datasets"
                 with session_scope(engine, read_only=True) as session:
                     after = {
                         table: session.execute(
@@ -86,7 +87,20 @@ def test_migration_preserves_populated_index_and_expands_origins(
                     assert {
                         key: [tuple(row[:-5]) for row in rows] if key == "datasets" else rows
                         for key, rows in after.items()
-                    } == before
+                    } == {
+                        table: [
+                            tuple(
+                                "dataset"
+                                if table == "dataset_entries" and i == 3
+                                else value.replace("按任务/", "数据集/", 1)
+                                if isinstance(value, str) and value.startswith("按任务/")
+                                else value
+                                for i, value in enumerate(row)
+                            )
+                            for row in rows
+                        ]
+                        for table, rows in before.items()
+                    }
                     assert all(
                         tuple(row[-5:]) == ("[]", None, "[]", None, None)
                         for row in after["datasets"]

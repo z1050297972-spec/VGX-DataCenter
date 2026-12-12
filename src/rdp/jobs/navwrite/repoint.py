@@ -1,6 +1,6 @@
 """改指向的只读 worker 预览构造（M1-09、L8/L17-L19）。
 
-复用导航安全读取、JSON 编码、格式副本生成与入口位置记录；只产出底座计划，不自行写入。
+复用导航安全读取、JSON 编码、入口位置记录；只产出底座计划，不自行写入。
 前缀替换是本票的业务规则，标准库 re 负责匹配；不读取来源文件正文或改 source_id。
 """
 
@@ -21,14 +21,13 @@ from rdp.jobs.datasets._storage_paths import inspect_path, locate_path
 from rdp.jobs.datasets.catalog import REQUIRED_DOCUMENTS
 from rdp.jobs.datasets.reading import discover_entries
 from rdp.jobs.datasets.rescan import RescanDependencies
-from rdp.jobs.datasets.types import EntrySnapshot, JsonObject, JsonValue, View
+from rdp.jobs.datasets.types import EntrySnapshot, JsonObject, JsonValue
 from rdp.jobs.navwrite import _create_plan as plans
 from rdp.jobs.navwrite import _create_read as reads
 from rdp.jobs.navwrite.errors import nav_external_error, nav_input_error
 from rdp.jobs.navwrite.jobs import PreviewBuild
 from rdp.jobs.navwrite.jsonio import (
     dump_navigation_json,
-    load_navigation_json,
     regenerate_derived_fields,
 )
 from rdp.jobs.navwrite.models import (
@@ -44,7 +43,6 @@ from rdp.jobs.navwrite.models import (
 )
 from rdp.jobs.navwrite.policy import PREVIEW_LISTED_CHANGE_LIMIT, REPOINT_LISTED_CHANGE_LIMIT
 from rdp.jobs.navwrite.preview_state import capture_preview_state, verify_preview_state
-from rdp.jobs.navwrite.replica import generate_format_entry
 from rdp.jobs.navwrite.repoint_models import RepointParameters
 from rdp.storage_access.provider import StorageRootProvider
 
@@ -61,7 +59,7 @@ def build_repoint_preview(
     *,
     checkpoint: Callable[[], None],
 ) -> PreviewBuild:
-    """构造单个数据集两个视图的前缀替换计划。
+    """构造单个数据集的路径前缀替换计划。
 
     Args:
         dependencies: worker 的受管扫描依赖，导航根为绝对路径；目标只允许登记的本地或 NAS 根。
@@ -69,7 +67,7 @@ def build_repoint_preview(
         checkpoint: 必填取消/停止检查点，每个入口及字符串遍历间调用。
 
     Returns:
-        operation=repoint_dataset 的 PreviewBuild；先写规范副本，再由其重新生成全部格式入口。
+        operation=repoint_dataset 的 PreviewBuild；只更新指定的数据集目录。
         三份 JSON 的字符串值适用 L17，original_path 及来源文件保持原样；
         report 给出分字段计数、Markdown/notes 逐处差异和 L9 遗漏。
 
@@ -93,7 +91,7 @@ def build_repoint_preview(
 
 
 class _Planning:
-    """一次 worker 预览的只读上下文，按规范入口到格式入口装配计划。"""
+    """一次 worker 预览的只读上下文，按数据集目录装配计划。"""
 
     def __init__(
         self, deps: RescanDependencies, params: RepointParameters, checkpoint: Callable[[], None]
@@ -104,31 +102,31 @@ class _Planning:
             deps.nav_root, (params.dataset_id,), None, checkpoint=checkpoint
         )
         paths = {item.path for dataset in self.state.datasets for item in dataset.entries}
-        self.snapshots = [
+        snapshots = [
             reads.snapshot(deps.nav_root, location, self.state, checkpoint)
             for location in discover_entries(deps.nav_root).entries
             if str(location.path) in paths
         ]
-        canonical = [item for item in self.snapshots if item[0].location.view is View.TASK]
-        if len(canonical) != 1:
-            problem = nav_input_error("NAV_REPOINT", "数据集必须有唯一按任务规范入口")
+        if len(snapshots) != 1:
+            problem = nav_input_error("NAV_REPOINT", "数据集必须有唯一的目录")
             raise problem
-        self.current, _raw = canonical[0]
+        self.current, self.raw = snapshots[0]
         self.planning = plans.Planning(deps.nav_root, self.current)
         self.text = Replacements(params.old_prefix, params.new_prefix, checkpoint)
-        self.omissions: list[PreviewNotice] = []
 
     def build(self) -> PreviewBuild:
-        """先替换规范正文，再生成全部格式入口；完成存储检查后核对路径与分配。"""
-        updated = [(self._updated(original), raw) for original, raw in self.snapshots]
-        canonical = next(item for item, _ in updated if item.location.view is View.TASK)
-        # L8 规定规范副本必须先写，格式入口才可按它重建。
-        for entry, raw in sorted(updated, key=lambda item: item[0].location.view is View.FORMAT):
-            generated = self._files(canonical, entry)
-            for name, content in generated:
-                self.planning.write(str(entry.location.path / name), raw[name], content)
-            self._links(entry)
-        notices = (*check_targets(self.deps, self.text.paths, self.checkpoint), *self.omissions)
+        """按替换后的目标重新推导路径，完成存储检查后再核对预览状态。"""
+        entry = self.current
+        for index, name in enumerate(REQUIRED_DOCUMENTS):
+            path = str(entry.location.path / name)
+            payload = cast(
+                JsonObject, self.text.transform(plans.payload(entry, index), path, record=True)
+            )
+            if name != "数据集信息.json":
+                payload = regenerate_derived_fields(payload, entry.location)
+            self.planning.write(path, self.raw[name], dump_navigation_json(payload))
+        self._links(entry)
+        notices = check_targets(self.deps, self.text.paths, self.checkpoint)
         verify_preview_state(self.deps.nav_root, self.state, checkpoint=self.checkpoint)
         plan = NavWritePlan(
             operation=NavOperation.REPOINT_DATASET,
@@ -137,57 +135,6 @@ class _Planning:
             state=self.state,
         )
         return PreviewBuild(plan, self._report(plan, notices), self.params.model_dump(mode="json"))
-
-    def _updated(self, original: EntrySnapshot) -> EntrySnapshot:
-        """格式入口只取替换后的 links，报告随后按规范副本计算，避免统计被丢弃正文。"""
-        files = tuple(
-            dump_navigation_json(
-                cast(
-                    JsonObject,
-                    self.text.transform(
-                        plans.payload(original, index),
-                        str(original.location.path / name),
-                        record=original.location.view is View.TASK,
-                    ),
-                )
-            )
-            for index, name in enumerate(REQUIRED_DOCUMENTS)
-        )
-        return plans.with_documents(original, files)
-
-    def _files(
-        self, canonical: EntrySnapshot, entry: EntrySnapshot
-    ) -> tuple[tuple[str, bytes], ...]:
-        """使用 L8 唯一生成器，规范副本按 L10 重新推导字段。"""
-        if entry.location.view is View.TASK:
-            return tuple(
-                (
-                    name,
-                    dump_navigation_json(
-                        plans.payload(entry, index)
-                        if index == 1
-                        else regenerate_derived_fields(plans.payload(entry, index), entry.location)
-                    ),
-                )
-                for index, name in enumerate(REQUIRED_DOCUMENTS)
-            )
-        original = next(item for item, _ in self.snapshots if item.location == entry.location)
-        # 报告取 L8 生成前的规范正文，而非即将丢弃的旧格式正文。
-        baseline = generate_format_entry(self.current, original)
-        for file in baseline.files:
-            self.text.transform(
-                load_navigation_json(file.content), str(entry.location.path / file.name)
-            )
-        replica = generate_format_entry(canonical, entry)
-        self.omissions.extend(
-            PreviewNotice(
-                code="source_not_reachable",
-                message="按格式入口不收录链接够不着的数据块",
-                objects=(("entry_path", str(entry.location.path)), ("source_id", source_id)),
-            )
-            for source_id in replica.omitted_source_ids
-        )
-        return tuple((item.name, item.content) for item in replica.files)
 
     def _links(self, entry: EntrySnapshot) -> None:
         """实际 readlink 前像也参加 L19，避免未登记的实际链接逃过检查。"""

@@ -1,5 +1,5 @@
 import "./storage.css";
-// 存储根页面（功能 3）：成员仅见有权访问的只读清单；管理员可执行 5 项挂载路径探针、动态增删改、按盘配权与扫描忽略管理。
+// 存储盘页面（功能 3）：成员仅见有权访问的只读清单；管理员可执行 5 项挂载路径探针、动态增删改、按盘配权与扫描忽略管理。
 import { useState, type ReactElement } from "react";
 import { Link } from "@tanstack/react-router";
 import { Alert, Breadcrumb, Button, Card, Flex, Space, Table, Tag, Typography } from "antd";
@@ -121,7 +121,7 @@ function buildAdminColumns(handlers: {
       title: "挂载方式",
       render: (_, root) => <Tag>{STORAGE_MOUNT_KIND_LABELS[root.mount_kind]}</Tag>,
     },
-    { title: "许可", render: (_, root) => (root.writable ? "可写" : "只读") },
+    { title: "读写属性", render: (_, root) => (root.writable ? "可写" : "只读") },
     {
       title: "默认成员权限",
       render: (_, root) => (
@@ -214,7 +214,7 @@ function StorageActionNotice({
                 <StorageRescanTracker key={notice.rescanJobId} jobId={notice.rescanJobId} />
                 <Space wrap size="small">
                   <Typography.Text>
-                    已自动触发重扫作业 #{notice.rescanJobId}（仅核对现有导航层入口）：
+                    已自动提交扫描作业 #{notice.rescanJobId}（仅检查已登记的数据集）：
                   </Typography.Text>
                   <Link to="/jobs/$jobId" params={{ jobId: notice.rescanJobId }}>
                     查看重扫作业
@@ -225,11 +225,11 @@ function StorageActionNotice({
             {hasGuide && (
               <Space wrap size="small">
                 <Typography.Text type="secondary">
-                  若该存储根磁盘上已有存量文件，请继续执行扫描入库：
+                  若该存储盘磁盘上已有存量文件，请继续执行扫描入库：
                 </Typography.Text>
                 {notice.showDatasetSyncGuide && (
                   <Link to="/datasets" search={{ sync: true }}>
-                    前往一键扫描存储根入库
+                    前往扫描存储盘入库
                   </Link>
                 )}
                 {notice.showWeightSyncGuide && (
@@ -246,7 +246,7 @@ function StorageActionNotice({
   );
 }
 
-/** 展示存储根列表及（管理员专属）挂载路径 5 项检测、动态登记编辑解绑、按盘配权与扫描忽略管理。 */
+/** 展示存储盘列表及（管理员专属）挂载路径 5 项检测、动态登记编辑解绑、按盘配权与扫描忽略管理。 */
 export function StorageRootsPage(): ReactElement {
   const identity = useCurrentAccount();
   const isAdmin = identity.data?.role === "administrator";
@@ -304,8 +304,8 @@ export function StorageRootsPage(): ReactElement {
     closeForm();
     const baseText =
       action === "create"
-        ? `已新增存储根 ${result.root.name} 并即时生效。`
-        : `已更新存储根 ${result.root.name}。`;
+        ? `已新增存储盘 ${result.root.name} 并即时生效。`
+        : `已更新存储盘 ${result.root.name}。`;
     const downgradeText =
       result.downgraded_member_count > 0
         ? `已同步将 ${String(result.downgraded_member_count)} 名成员的读写权限降为只读。`
@@ -321,7 +321,7 @@ export function StorageRootsPage(): ReactElement {
   function handleDeleted(result: DeleteStorageRootResult): void {
     setDeleteTarget(null);
     setNotice({
-      message: `已解绑存储根 ${result.deleted_name}（未删除磁盘任何文件，关联数据集 ${String(result.affected_dataset_count)} 个）。`,
+      message: `已解绑存储盘 ${result.deleted_name}（未删除磁盘任何文件，关联数据集 ${String(result.affected_dataset_count)} 个）。`,
       rescanJobId: result.rescan_job_id,
     });
   }
@@ -329,11 +329,11 @@ export function StorageRootsPage(): ReactElement {
   return (
     <section className="storage-page">
       <header className="app-page-header">
-        <Breadcrumb items={[{ title: "数据" }, { title: "存储根" }]} />
+        <Breadcrumb items={[{ title: "数据" }, { title: "存储盘" }]} />
         <Flex justify="space-between" align="center" wrap="wrap" gap="small">
           <div>
             <Typography.Title level={2} className="app-page-title">
-              存储根
+              存储盘
             </Typography.Title>
             <Typography.Text type="secondary" className="storage-header-sub">
               统一管理本地数据盘与 NAS 共享挂载点、成员读写权限及自动扫描规则。
@@ -347,7 +347,7 @@ export function StorageRootsPage(): ReactElement {
                   openForm("create", null, null);
                 }}
               >
-                添加存储根
+                添加存储盘
               </Button>
             )}
             <Button
@@ -365,9 +365,9 @@ export function StorageRootsPage(): ReactElement {
       </header>
 
       {query.data && (
-        <div className="storage-summary-grid" aria-label="存储根概览指标">
+        <div className="storage-summary-grid" aria-label="存储盘概览指标">
           <div className="storage-summary-tile">
-            <span className="storage-summary-label">已登记根目录</span>
+            <span className="storage-summary-label">已登记存储位置</span>
             <span className="storage-summary-value">{items.length}</span>
           </div>
           <div className="storage-summary-tile">
@@ -410,7 +410,7 @@ export function StorageRootsPage(): ReactElement {
           key={`migration-${root.name}`}
           type="warning"
           showIcon
-          title={`存储根 ${root.name} 存在待处理的路径迁移`}
+          title={`存储盘 ${root.name} 存在待处理的路径迁移`}
           description={
             <Space wrap size="small">
               <span className="storage-path">
@@ -420,7 +420,7 @@ export function StorageRootsPage(): ReactElement {
               <Link to="/datasets" search={{ sync: true }}>
                 一键扫描批量同步
               </Link>
-              <Link to="/datasets">前往数据集改指向</Link>
+              <Link to="/datasets">前往修改数据集存放路径</Link>
             </Space>
           }
           action={
@@ -430,7 +430,7 @@ export function StorageRootsPage(): ReactElement {
               onClick={() => {
                 dismissMigration.mutate(root.name, {
                   onSuccess: () => {
-                    setNotice({ message: `已关闭存储根 ${root.name} 的路径迁移提醒。` });
+                    setNotice({ message: `已关闭存储盘 ${root.name} 的路径迁移提醒。` });
                   },
                 });
               }}
@@ -444,7 +444,7 @@ export function StorageRootsPage(): ReactElement {
       <Card>
         <div className="storage-table-bar">
           <Typography.Paragraph className="storage-table-note">
-            本页只核对挂载身份，访问超时只能由作业检查发现。
+            此处仅核对挂载位置和设备信息。访问是否超时，请查看作业检查结果。
           </Typography.Paragraph>
           {query.isFetching && <Typography.Text role="status">正在检查</Typography.Text>}
         </div>
@@ -453,7 +453,7 @@ export function StorageRootsPage(): ReactElement {
           rowKey="name"
           pagination={false}
           dataSource={query.data?.items}
-          locale={{ emptyText: query.data ? "未登记存储根" : "暂无检查结果" }}
+          locale={{ emptyText: query.data ? "未登记存储盘" : "暂无检查结果" }}
           columns={columns}
         />
       </Card>

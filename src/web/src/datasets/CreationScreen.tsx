@@ -10,7 +10,7 @@ import {
   listDatasets,
   type DatasetList,
 } from "../api/datasets";
-import { CreateDatasetForm, CreateLinkForm, FormatEntryPicker } from "./CreationForms";
+import { CreateDatasetForm, CreateLinkForm } from "./CreationForms";
 import { CreationReview, CreationConflict } from "./CreationReview";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { useCreationFlow, type CreationSearch, type CreationFlow } from "./creationState";
@@ -21,7 +21,6 @@ import type {
   CreationPreview,
   DatasetPreviewInput,
   LinkPreviewInput,
-  FormatSelection,
 } from "../api/datasetCreation";
 import type { Job } from "../api/jobs";
 import "./creation.css";
@@ -36,7 +35,7 @@ const EMPTY_DATASETS: DatasetList = {
 
 /** 创建页面的受控路由上下文。 */
 export interface CreationScreenProps {
-  /** 当前操作固定为建链或新增数据集。 */
+  /** 当前操作固定为新增软链或新建数据集。 */
   operation: CreationPreview["operation"];
   /** 经真实 Router 校验的文本编号。 */
   search: CreationSearch;
@@ -50,7 +49,6 @@ export function CreationScreen(props: CreationScreenProps): ReactElement {
   const [link, setLink] = useState<LinkPreviewInput>({
     dataset_id: props.search.dataset_id ?? "",
     link: { name: "原始数据", target_path: "", fallback_format: null },
-    format_entries: [],
     complete_planned_collection: true,
     auto_apply: true,
   });
@@ -59,7 +57,6 @@ export function CreationScreen(props: CreationScreenProps): ReactElement {
     dataset_name: "",
     data_origin: "",
     link: { name: "", target_path: "", fallback_format: null },
-    format_entries: [],
     auto_apply: true,
   });
   const [datasetKeyword, setDatasetKeyword] = useState("");
@@ -113,11 +110,6 @@ export function CreationScreen(props: CreationScreenProps): ReactElement {
       replace: true,
     });
   }
-  function changeFormats(values: FormatSelection[]): void {
-    if (props.operation === "create_link") setLink({ ...baseLink, format_entries: values });
-    else setDataset({ ...baseDataset, format_entries: values });
-    clearPreview();
-  }
   function returnToDatasets(): void {
     const saved = getRememberedDatasetSearch(router);
     void navigate({ to: "/datasets", search: saved ?? {} });
@@ -126,9 +118,7 @@ export function CreationScreen(props: CreationScreenProps): ReactElement {
     const saved = getRememberedDatasetSearch(router);
     void navigate({
       to: "/datasets",
-      search: entryPath
-        ? { ...(saved ?? {}), selected: entryPath, tree_view: "task" }
-        : (saved ?? {}),
+      search: entryPath ? { ...(saved ?? {}), selected: entryPath } : (saved ?? {}),
     });
   }
   return (
@@ -138,7 +128,7 @@ export function CreationScreen(props: CreationScreenProps): ReactElement {
           <Breadcrumb
             items={[
               { title: "数据集" },
-              { title: props.operation === "create_link" ? "建链" : "新增" },
+              { title: props.operation === "create_link" ? "新增软链" : "新增" },
             ]}
           />
           <Typography.Title level={2} className="app-page-title">
@@ -168,7 +158,6 @@ export function CreationScreen(props: CreationScreenProps): ReactElement {
           clearPreview();
         }}
         onDatasetSearch={setDatasetKeyword}
-        onFormats={changeFormats}
         onEdit={() => {
           setLink(baseLink);
           setDataset(baseDataset);
@@ -230,7 +219,6 @@ interface BodyProps {
   onLink: (value: LinkPreviewInput) => void;
   onDataset: (value: DatasetPreviewInput) => void;
   onDatasetSearch: (keyword: string) => void;
-  onFormats: (values: FormatSelection[]) => void;
   onEdit: () => void;
   onOpenDataset: (entryPath?: string) => void;
 }
@@ -246,21 +234,12 @@ function CreationBody(props: BodyProps): ReactElement {
         onOpenDataset={props.onOpenDataset}
       />
     );
-  if (flow.preview)
-    return (
-      <PreviewBody
-        flow={flow}
-        busy={props.busy}
-        onFormats={props.onFormats}
-        onEdit={props.onEdit}
-      />
-    );
+  if (flow.preview) return <PreviewBody flow={flow} busy={props.busy} onEdit={props.onEdit} />;
   if (props.operation === "create_link")
     return (
       <CreateLinkForm
         value={props.link}
         options={flow.options}
-        entryOptions={flow.formatEntryOptions}
         datasets={props.list ?? EMPTY_DATASETS}
         datasetsLoading={props.listLoading}
         pending={props.busy}
@@ -274,7 +253,6 @@ function CreationBody(props: BodyProps): ReactElement {
       collectionMode={props.collectionMode}
       value={props.dataset}
       options={flow.options}
-      entryOptions={flow.formatEntryOptions}
       pending={props.busy}
       onChange={props.onDataset}
       onPreview={flow.previewParameters}
@@ -492,25 +470,16 @@ function AutoApplyPendingCard({
 function PreviewBody({
   flow,
   busy,
-  onFormats,
   onEdit,
 }: {
   flow: CreationFlow;
   busy: boolean;
-  onFormats: (values: FormatSelection[]) => void;
   onEdit: () => void;
 }): ReactElement | null {
   const preview = flow.preview;
   if (!preview || !flow.options) return null;
   return (
     <>
-      <FormatEntryPicker
-        options={flow.options.formats}
-        choices={flow.formatEntryOptions}
-        value={preview.parameters.format_entries}
-        disabled={busy}
-        onChange={onFormats}
-      />
       <CreationReview
         preview={preview}
         pending={busy}
@@ -533,11 +502,11 @@ function initialCollection(mode: CreationSearch["mode"]): DatasetPreviewInput["c
     ? { status: "planned", method_id: null, purpose_id: null, robot_ids: [] }
     : null;
 }
-// 标题区分采集模式，底层作业仍沿用新增数据集。
+// 标题区分采集模式，底层作业仍沿用新建数据集。
 function creationTitle(
   operation: CreationPreview["operation"],
   mode: CreationSearch["mode"],
 ): string {
-  if (operation === "create_link") return "建链";
-  return mode === "collection" ? "新建采集任务" : "新增数据集";
+  if (operation === "create_link") return "新增软链";
+  return mode === "collection" ? "新建采集任务" : "新建数据集";
 }

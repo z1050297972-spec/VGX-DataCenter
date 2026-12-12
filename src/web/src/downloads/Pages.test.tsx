@@ -359,7 +359,7 @@ it("普通成员访问 /downloads 不请求管理员 HF Token 接口，且缺少
   expect(tokenRequested).toBe(false);
 });
 
-it("回归契约：/downloads 按仓库类型隔离存储根用途（数据集排除 model_weights 根），且结构子目录 meta 不覆盖仓库名", async () => {
+it("回归契约：/downloads 按仓库类型隔离存储盘用途（数据集排除 model_weights 根），且结构子目录 meta 不覆盖仓库名", async () => {
   expect(
     buildRdpDlCommands({
       repoInput: "https://hf-mirror.com/datasets/lerobot/pusht/tree/main/meta",
@@ -667,13 +667,11 @@ it("展示下载工具原理、6 项防呆措施与「平台在线预检」展�
   expect(await screen.findByText("「平台在线预检」做什么？")).toBeTruthy();
 
   // 点击顶部折叠说明栏可展开完整的 4 步原理、6 项措施与预检详解。
-  fireEvent.click(screen.getByText("下载工具原理、防呆措施与「平台在线预检」说明"));
-  expect(
-    await screen.findByText("一、平台的下载工具是什么原理？（终端优先、平台轻调度）"),
-  ).toBeTruthy();
-  expect(screen.getByText("解析固定版本与清单")).toBeTruthy();
-  expect(screen.getByText("写血缘回执与秒级入库")).toBeTruthy();
+  fireEvent.click(screen.getByText("下载流程、文件校验与在线预检"));
+  expect(await screen.findByText("一、如何下载文件")).toBeTruthy();
+  expect(screen.getByText("确认版本和文件清单")).toBeTruthy();
+  expect(screen.getByText("记录来源并归档入库")).toBeTruthy();
   expect(screen.getByText(".part 临时文件隔离与断点续传")).toBeTruthy();
-  expect(screen.getByText("三、「平台在线预检（inspect）」是什么意思？")).toBeTruthy();
-  expect(screen.getByText("验受限仓 Token 授权")).toBeTruthy();
+  expect(screen.getByText("三、在线预检会检查什么")).toBeTruthy();
+  expect(screen.getByText("检查访问权限")).toBeTruthy();
 });

@@ -1,4 +1,4 @@
-// 存储根一键扫描与同步的 React Query 封装（Platform v2 F1）：管理轮询、终态停止与成功后数据集/一致性缓存刷新。
+// 扫描存储盘与同步的 React Query 封装（Platform v2 F1）：管理轮询、终态停止与成功后数据集/一致性缓存刷新。
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import {
   useMutation,
@@ -56,7 +56,7 @@ function useCanAccessStorageSync(): { readonly allowed: boolean; readonly accoun
 }
 
 /**
- * 查询最近一次存储根扫描作业及预览报告；若该作业尚未进入终态则按 2.5 秒间隔自动轮询，终态、隐藏标签页或出错即停止。
+ * 查询最近一次存储盘扫描作业及预览报告；若该作业尚未进入终态则按 2.5 秒间隔自动轮询，终态、隐藏标签页或出错即停止。
  */
 export function useLatestStorageSyncScan(enabled: boolean): UseQueryResult<StorageSyncScanResult> {
   const client = useAccountClient();
@@ -116,7 +116,7 @@ export function useStorageSyncScan(
 }
 
 /**
- * 轮询已提交的存储同步应用作业直到终态；作业结束后自动刷新数据集浏览、树、筛选项、一致性面板与存储根缓存。
+ * 轮询已提交的存储同步应用作业直到终态；作业结束后自动刷新数据集浏览、树、筛选项、目录体检与存储盘缓存。
  */
 export function useStorageSyncApplyJob(jobId: string | null, enabled = true): UseQueryResult<Job> {
   const client = useAccountClient();
@@ -167,7 +167,7 @@ export function useStorageSyncApplyJob(jobId: string | null, enabled = true): Us
 }
 
 /**
- * 发起一次存储根一键只读扫描作业，并刷新作业列表与同步状态缓存。
+ * 发起一次存储盘一键只读扫描作业，并刷新作业列表与同步状态缓存。
  */
 export function useStartStorageSyncScan(): UseMutationResult<
   Job,
@@ -213,7 +213,7 @@ export function useApplyStorageSync(): UseMutationResult<Job, Error, StorageSync
 
 /** 一键取消命中的忽略路径请求参数。 */
 export interface UnignoreScanPathInput {
-  /** 命中的存储根名称。 */
+  /** 命中的存储盘名称。 */
   readonly storageRootName: string;
   /** 诊断条目记录的相对路径。 */
   readonly relPath: string;

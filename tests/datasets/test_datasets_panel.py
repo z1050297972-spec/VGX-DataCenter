@@ -34,25 +34,25 @@ def test_json_unreadable(fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(os, "open", fail)
     entry = entries(fake_nav)[0]
     assert entry.dataset_id == "dataset-14"
-    assert_finding(entry.findings + inspect_entry(entry), "JSON_UNREADABLE", "按任务/libero_10")
+    assert_finding(entry.findings + inspect_entry(entry), "JSON_UNREADABLE", "数据集/libero_10")
 
 
 def test_json_invalid(fake_nav: FakeNavigation) -> None:
     """验收7①1：JSON解析失败报JSON_INVALID，需要处理，失败入口只计一次。"""
-    (fake_nav.nav_root / "按任务/libero_10/原始路径.json").write_text("{")
+    (fake_nav.nav_root / "数据集/libero_10/原始路径.json").write_text("{")
     entry = entries(fake_nav)[0]
-    assert_finding(entry.findings + inspect_entry(entry), "JSON_INVALID", "按任务/libero_10")
+    assert_finding(entry.findings + inspect_entry(entry), "JSON_INVALID", "数据集/libero_10")
     assert entry.documents[0].payload is None and entry.documents[1].payload is not None
 
 
 def test_required_field(fake_nav: FakeNavigation) -> None:
     """验收7①1：缺依赖字段报JSON_REQUIRED_FIELD，需要处理，不为同文件每个缺字段重复计失败条目。"""
     edit_json(
-        fake_nav.nav_root / "按任务/libero_10/原始路径.json", lambda data: data.pop("dataset_roots")
+        fake_nav.nav_root / "数据集/libero_10/原始路径.json", lambda data: data.pop("dataset_roots")
     )
     entry = entries(fake_nav)[0]
     result = entry.findings + inspect_entry(entry)
-    item = assert_finding(result, "JSON_REQUIRED_FIELD", "按任务/libero_10")
+    item = assert_finding(result, "JSON_REQUIRED_FIELD", "数据集/libero_10")
     assert "dataset_roots" in item.diagnostic.actual
     assert len([item for item in result if item.diagnostic.rule == "JSON_REQUIRED_FIELD"]) == 1
 
@@ -60,11 +60,11 @@ def test_required_field(fake_nav: FakeNavigation) -> None:
 def test_schema_version(fake_nav: FakeNavigation) -> None:
     """验收7①1：不认识的schema_version报JSON_SCHEMA_VERSION，需要处理，文件不参与下游比较。"""
     edit_json(
-        fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+        fake_nav.nav_root / "数据集/libero_10/原始路径.json",
         lambda data: data.update(schema_version=9),
     )
     entry = entries(fake_nav)[0]
-    assert_finding(entry.findings + inspect_entry(entry), "JSON_SCHEMA_VERSION", "按任务/libero_10")
+    assert_finding(entry.findings + inspect_entry(entry), "JSON_SCHEMA_VERSION", "数据集/libero_10")
     assert entry.documents[0].payload is None
     assert not any(
         item.diagnostic.rule == "DERIVED_FIELD_MISMATCH" for item in inspect_entry(entry)
@@ -74,51 +74,36 @@ def test_schema_version(fake_nav: FakeNavigation) -> None:
 def test_identity_mismatch(fake_nav: FakeNavigation) -> None:
     """验收7①2：入口三份dataset_id不同报DATASET_ID_MISMATCH，需要处理，保留各原值。"""
     edit_json(
-        fake_nav.nav_root / "按任务/libero_10/子任务.json",
+        fake_nav.nav_root / "数据集/libero_10/子任务.json",
         lambda data: data.update(dataset_id="dataset-other"),
     )
     entry = entries(fake_nav)[0]
     result = inspect_entry(entry)
-    assert_finding(result, "DATASET_ID_MISMATCH", "按任务/libero_10")
+    assert_finding(result, "DATASET_ID_MISMATCH", "数据集/libero_10")
 
 
 def test_name_mismatch(fake_nav: FakeNavigation) -> None:
     """验收7①2：dataset_name不等于目录名报DATASET_NAME_MISMATCH，需要处理；不把dataset_id文本与目录名直接比较。"""
     edit_json(
-        fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+        fake_nav.nav_root / "数据集/libero_10/原始路径.json",
         lambda data: data.update(dataset_name="错误目录名"),
     )
     entry = entries(fake_nav)[0]
-    assert_finding(inspect_entry(entry), "DATASET_NAME_MISMATCH", "按任务/libero_10")
+    assert_finding(inspect_entry(entry), "DATASET_NAME_MISMATCH", "数据集/libero_10")
 
 
 def test_duplicate_task_identity(fake_nav: FakeNavigation) -> None:
-    """验收7①2：两个按任务入口同编号报DUPLICATE_TASK_ID，需要处理，均保留且不任取规范副本。"""
-    source = fake_nav.nav_root / "按任务/libero_10"
-    shutil.copytree(source, fake_nav.nav_root / "按任务/libero_copy", symlinks=True)
+    """验收7①2：两个数据集入口同编号报DUPLICATE_TASK_ID，需要处理，均保留且不任取规范副本。"""
+    source = fake_nav.nav_root / "数据集/libero_10"
+    shutil.copytree(source, fake_nav.nav_root / "数据集/libero_copy", symlinks=True)
     observed = tuple(
         read_entry(fake_nav.nav_root, item, checkpoint=checkpoint)
         for item in discover_entries(fake_nav.nav_root).entries
         if item.dataset_name in {"libero_10", "libero_copy"}
     )
     result = inspect_views(observed)
-    assert_finding(result, "DUPLICATE_TASK_ID", "按任务/libero_copy")
+    assert_finding(result, "DUPLICATE_TASK_ID", "数据集/libero_copy")
     assert not any(item.group is PanelGroup.VIEWS for item in result)
-
-
-def test_canonical_missing(fake_nav: FakeNavigation) -> None:
-    """验收7①3：仅有按格式入口报CANONICAL_MISSING，需要处理，仍正常列出。"""
-    shutil.rmtree(fake_nav.nav_root / "按任务/libero_10")
-    result = inspect_views(entries(fake_nav))
-    assert_finding(result, "CANONICAL_MISSING", "按格式/lerobot/3.0/libero_10")
-
-
-def test_unregistered_format(fake_nav: FakeNavigation) -> None:
-    """验收7①4：未知格式目录报FORMAT_UNREGISTERED，需要处理且不进入目标扫描。"""
-    (fake_nav.nav_root / "按格式/未登记格式").mkdir()
-    result = discover_entries(fake_nav.nav_root)
-    assert_finding(result.findings, "FORMAT_UNREGISTERED", "按格式/未登记格式")
-    assert len(result.entries) == 10
 
 
 def test_unregistered_top_directory(fake_nav: FakeNavigation) -> None:
@@ -127,7 +112,7 @@ def test_unregistered_top_directory(fake_nav: FakeNavigation) -> None:
     result = discover_entries(fake_nav.nav_root)
     assert_finding(result.findings, "TOP_LEVEL_UNREGISTERED", "VGX_video")
     assert any(item.diagnostic.objects[0].value == "new-directory" for item in result.findings)
-    assert len(result.entries) == 10
+    assert len(result.entries) == 5
 
 
 def test_unregistered_top_file(fake_nav: FakeNavigation) -> None:
@@ -146,7 +131,7 @@ def test_removed_directory(fake_nav: FakeNavigation) -> None:
     folder.mkdir(parents=True)
     (folder / "原始路径.json").write_text("{")
     result = discover_entries(fake_nav.nav_root)
-    assert len(result.entries) == 10
+    assert len(result.entries) == 5
     assert not any(
         "已移除" in obj.value for item in result.findings for obj in item.diagnostic.objects
     )
@@ -154,9 +139,9 @@ def test_removed_directory(fake_nav: FakeNavigation) -> None:
 
 def test_derived_mismatch(fake_nav: FakeNavigation) -> None:
     """验收7①5：分别改view/format/version及links和sources的entry_path均报DERIVED_FIELD_MISMATCH，需要处理。"""
-    path = fake_nav.nav_root / "按任务/libero_10/原始路径.json"
+    path = fake_nav.nav_root / "数据集/libero_10/原始路径.json"
     original = path.read_text()
-    for field in ("view", "format", "version", "links", "sources"):
+    for field in ("links", "sources"):
 
         def change(data: dict[str, Any], field: str = field) -> None:
             if field in {"links", "sources"}:
@@ -166,172 +151,14 @@ def test_derived_mismatch(fake_nav: FakeNavigation) -> None:
 
         edit_json(path, change)
         result = inspect_entry(entries(fake_nav)[0])
-        item = assert_finding(result, "DERIVED_FIELD_MISMATCH", "按任务/libero_10")
+        item = assert_finding(result, "DERIVED_FIELD_MISMATCH", "数据集/libero_10")
         assert field in item.diagnostic.objects[-1].value
         path.write_text(original)
-    edit_json(path, lambda data: data.pop("version"))
+    edit_json(path, lambda data: data.update(view="dataset", format="旧格式", version="v3"))
     assert not any(
         item.diagnostic.rule == "DERIVED_FIELD_MISMATCH"
         for item in inspect_entry(entries(fake_nav)[0])
     )
-
-
-def test_information_mismatch(fake_nav: FakeNavigation) -> None:
-    """验收7②6：修改格式入口信息正文报INFORMATION_MISMATCH，需要处理，展示仍取规范副本。"""
-    path = fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/数据集信息.json"
-    edit_json(path, lambda data: data["fields"][0].update(value_markdown="错误说明"))
-    observed = entries(fake_nav)
-    assert_finding(
-        inspect_views(observed),
-        "INFORMATION_MISMATCH",
-        "按格式/lerobot/3.0/libero_10",
-        group=PanelGroup.VIEWS,
-    )
-    assert observed[0].documents[1].payload != observed[1].documents[1].payload
-
-
-def test_source_subset(fake_nav: FakeNavigation) -> None:
-    """验收7②7：格式入口增加规范副本没有的source_id报SOURCE_SUBSET_MISMATCH，需要处理。"""
-    path = fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/原始路径.json"
-
-    def add(data: dict[str, Any]) -> None:
-        data["sources"].append(data["sources"][0] | {"source_id": "src_extra"})
-
-    edit_json(path, add)
-    item = assert_finding(
-        inspect_views(entries(fake_nav)),
-        "SOURCE_SUBSET_MISMATCH",
-        "按格式/lerobot/3.0/libero_10",
-        group=PanelGroup.VIEWS,
-    )
-    assert "src_extra" in item.diagnostic.actual
-
-
-def test_source_content(fake_nav: FakeNavigation) -> None:
-    """验收7②7：相同source_id的非位置字段（包括数据块format/version及未知字段）改变报SOURCE_CONTENT_MISMATCH。"""
-    path = fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/原始路径.json"
-    original = path.read_text()
-    for field in ("format", "version", "validation_status", "unknown_field"):
-
-        def change_source(data: dict[str, Any], key: str = field) -> None:
-            data["sources"][0][key] = "changed"
-
-        edit_json(path, change_source)
-        assert_finding(
-            inspect_views(entries(fake_nav)),
-            "SOURCE_CONTENT_MISMATCH",
-            "按格式/lerobot/3.0/libero_10",
-            group=PanelGroup.VIEWS,
-        )
-        path.write_text(original)
-    edit_json(path, lambda data: data["sources"].append(data["sources"][0].copy()))
-    assert_finding(
-        inspect_views(entries(fake_nav)),
-        "SOURCE_CONTENT_MISMATCH",
-        "按格式/lerobot/3.0/libero_10",
-        group=PanelGroup.VIEWS,
-    )
-
-
-def test_dataset_header(fake_nav: FakeNavigation) -> None:
-    """验收7②7：格式入口dataset_name或dataset_roots不同报DATASET_HEADER_MISMATCH，需要处理。"""
-    path = fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/原始路径.json"
-    original = path.read_text()
-    for field, value in (
-        ("dataset_name", "不一致"),
-        ("dataset_roots", [str(fake_nav.storage_roots[0].path / "other")]),
-    ):
-
-        def change_header(data: dict[str, Any], key: str = field, selected: object = value) -> None:
-            data[key] = selected
-
-        edit_json(path, change_header)
-        item = assert_finding(
-            inspect_views(entries(fake_nav)),
-            "DATASET_HEADER_MISMATCH",
-            "按格式/lerobot/3.0/libero_10",
-            group=PanelGroup.VIEWS,
-        )
-        assert field in item.diagnostic.objects[-1].value
-        path.write_text(original)
-
-
-def test_task_subset(fake_nav: FakeNavigation) -> None:
-    """验收7②7：格式入口增加规范副本没有的task_key报TASK_SUBSET_MISMATCH，需要处理。"""
-    path = fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/子任务.json"
-    edit_json(
-        path, lambda data: data["tasks"].append(data["tasks"][0] | {"task_key": "task_extra"})
-    )
-    item = assert_finding(
-        inspect_views(entries(fake_nav)),
-        "TASK_SUBSET_MISMATCH",
-        "按格式/lerobot/3.0/libero_10",
-        group=PanelGroup.VIEWS,
-    )
-    assert "task_extra" in item.diagnostic.actual
-
-
-def test_task_content(fake_nav: FakeNavigation) -> None:
-    """验收7②7：同task_key非位置字段不同或非依赖tasks结构损坏报TASK_CONTENT_MISMATCH，不影响宽松读取可用性。"""
-    path = fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/子任务.json"
-    original = path.read_text()
-    edit_json(path, lambda data: data["tasks"][0].update(display_name="改了任务名"))
-    assert_finding(
-        inspect_views(entries(fake_nav)),
-        "TASK_CONTENT_MISMATCH",
-        "按格式/lerobot/3.0/libero_10",
-        group=PanelGroup.VIEWS,
-    )
-    path.write_text(original)
-    edit_json(path, lambda data: data.update(tasks="损坏的非依赖结构"))
-    observed = entries(fake_nav)
-    assert observed[1].documents[2].payload is not None
-    assert_finding(
-        inspect_views(observed),
-        "TASK_CONTENT_MISMATCH",
-        "按格式/lerobot/3.0/libero_10",
-        group=PanelGroup.VIEWS,
-    )
-
-
-def test_egopro_subset(fake_nav: FakeNavigation) -> None:
-    """验收7②7：EgoProDemo按格式合法筛去source和task引用不报内容差异；位置字段和省略version不制造误报。"""
-    for name in (
-        "libero_10",
-        "EgoProDemo",
-        "EgoProStandard",
-        "agibot_world_alpha",
-        "R1_lite_table_withdrawing_mcap",
-    ):
-        assert inspect_views(entries(fake_nav, name)) == ()
-    root = fake_nav.nav_root / "按任务/EgoProDemo"
-    extra_path = str(fake_nav.storage_roots[1].path / "EgoProDemo/extra.mcap")
-
-    def extend_manifest(data: dict[str, Any]) -> None:
-        data["sources"].append(
-            data["sources"][0]
-            | {
-                "source_id": "src_extra_mcap",
-                "direct_path": extra_path,
-                "original_path": extra_path,
-                "format": "mcap",
-                "version": None,
-            }
-        )
-
-    edit_json(root / "原始路径.json", extend_manifest)
-
-    def mix(data: dict[str, Any]) -> None:
-        extra = data["tasks"][0]["sources"][0] | {
-            "source_id": "src_extra_mcap",
-            "root": extra_path,
-            "format": "mcap",
-            "version": None,
-        }
-        data["tasks"][0]["sources"].append(extra)
-
-    edit_json(root / "子任务.json", mix)
-    assert inspect_views(entries(fake_nav, "EgoProDemo")) == ()
 
 
 def test_provenance_missing(fake_nav: FakeNavigation) -> None:
@@ -345,8 +172,8 @@ def test_provenance_missing(fake_nav: FakeNavigation) -> None:
     ]
     assert len(notices) == 1
     assert notices[0].severity.value == "notice" and notices[0].diagnostic.level.value == "warning"
-    assert notices[0].diagnostic.objects[0].value == "按任务/libero_10"
-    (fake_nav.nav_root / "按任务/libero_10/来源.json").write_text("不解析内容")
+    assert notices[0].diagnostic.objects[0].value == "数据集/libero_10"
+    (fake_nav.nav_root / "数据集/libero_10/来源.json").write_text("不解析内容")
     assert not any(
         item.diagnostic.rule == "PROVENANCE_MISSING"
         for entry in entries(fake_nav)
@@ -357,7 +184,7 @@ def test_provenance_missing(fake_nav: FakeNavigation) -> None:
 def test_aggregation(fake_nav: FakeNavigation) -> None:
     """验收7：同组级别来源规则完整累计超过10条时只保留前10样例，顺序确定；对象、实际、期望、后果、下一步齐全。"""
     edit_json(
-        fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+        fake_nav.nav_root / "数据集/libero_10/原始路径.json",
         lambda data: data.update(dataset_name="错误名"),
     )
     seed = next(
@@ -381,7 +208,7 @@ def test_aggregation(fake_nav: FakeNavigation) -> None:
     assert result[0].severity is PanelSeverity.ACTION_REQUIRED
     assert result[0].diagnostics.total == result[0].diagnostics.error_count == 17
     assert result[0].diagnostics.warning_count == 0
-    assert len(result[0].diagnostics.samples) == 10
+    assert len(result[0].diagnostics.samples) == DIAGNOSTIC_SAMPLE_LIMIT
     assert result[0].diagnostics.samples[0].actual == "第0项不一致"
     assert result[0].diagnostics.samples[-1].actual == "第9项不一致"
 
@@ -389,7 +216,7 @@ def test_aggregation(fake_nav: FakeNavigation) -> None:
 def test_findings_not_failures(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """11 Q14：面板需要处理发现不直接决定作业失败；只有无法完整索引的入口和跳过检查分别进入失败与警告计数。"""
     edit_json(
-        fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+        fake_nav.nav_root / "数据集/libero_10/原始路径.json",
         lambda data: data.update(dataset_name="目录名不同"),
     )
     with dataset_case(tmp_path / "state", fake_nav) as case:
@@ -404,7 +231,7 @@ def test_findings_not_failures(tmp_path: Path, fake_nav: FakeNavigation) -> None
                 )
             )
             assert len(rows) == 1 and rows[0].total == 1
-        (fake_nav.nav_root / "按任务/libero_10/数据集信息.json").write_text("{")
+        (fake_nav.nav_root / "数据集/libero_10/数据集信息.json").write_text("{")
         failed = case.run()
         assert failed.summary is not None and failed.summary.failed_items == 1
         assert (
@@ -431,7 +258,7 @@ def test_fake_navigation_expected_findings(tmp_path: Path, fake_nav: FakeNavigat
 
 def test_cross_dataset_task_reference_is_preserved(fake_nav: FakeNavigation) -> None:
     """libero类跨数据集引用在两视图相同时不被当作格式未入选块删除，不跨数据集全局去重task_key。"""
-    for relative in ("按任务/libero_10", "按格式/lerobot/3.0/libero_10"):
+    for relative in ("数据集/libero_10",):
 
         def extend(data: dict[str, Any]) -> None:
             data["tasks"][0]["sources"].append(
@@ -444,25 +271,25 @@ def test_cross_dataset_task_reference_is_preserved(fake_nav: FakeNavigation) -> 
 
 def test_duplicate_canonical_source_is_reported(fake_nav: FakeNavigation) -> None:
     """规范副本重复source_id不能被字典覆盖而静默通过，诊断定位规范入口。"""
-    path = fake_nav.nav_root / "按任务/libero_10/原始路径.json"
+    path = fake_nav.nav_root / "数据集/libero_10/原始路径.json"
     edit_json(path, lambda data: data["sources"].append(data["sources"][0].copy()))
     assert_finding(
         inspect_views(entries(fake_nav)),
-        "SOURCE_CONTENT_MISMATCH",
-        "按任务/libero_10",
+        "DUPLICATE_SOURCE_ID",
+        "数据集/libero_10",
         group=PanelGroup.VIEWS,
     )
 
 
 def test_duplicate_task_key_is_reported(fake_nav: FakeNavigation) -> None:
     """任一入口重复task_key都须报告，跨数据集同名仍允许。"""
-    for relative in ("按格式/lerobot/3.0/libero_10", "按任务/libero_10"):
+    for relative in ("数据集/libero_10",):
         path = fake_nav.nav_root / relative / "子任务.json"
         original = path.read_text()
         edit_json(path, lambda data: data["tasks"].append(data["tasks"][0].copy()))
         assert_finding(
             inspect_views(entries(fake_nav)),
-            "TASK_CONTENT_MISMATCH",
+            "DUPLICATE_TASK_KEY",
             relative,
             group=PanelGroup.VIEWS,
         )

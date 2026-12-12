@@ -10,8 +10,8 @@ it("零计数场景禁删并显示内置词表说明", async () => {
   const requests: Request[] = [];
   const page = mountPage("/datasets", originFetch(requests));
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "管理场景/任务" }));
-    const dialog = within(await screen.findByRole("dialog", { name: "管理场景/任务" }));
+    fireEvent.click(await screen.findByRole("button", { name: "管理场景与任务" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "管理场景与任务" }));
     const row = within(await dialog.findByRole("row", { name: /家居-厨房/ }));
     expect(row.getByText("kitchen")).toBeTruthy();
     expect(row.getByText("0")).toBeTruthy();
@@ -52,8 +52,8 @@ it.each([
     }),
   );
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "管理场景/任务" }));
-    const dialog = within(await screen.findByRole("dialog", { name: "管理场景/任务" }));
+    fireEvent.click(await screen.findByRole("button", { name: "管理场景与任务" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "管理场景与任务" }));
     fireEvent.click(dialog.getByRole("tab", { name: tab }));
     fireEvent.click(await dialog.findByRole("button", { name: `删除 ${value}` }));
     fireEvent.click(await screen.findByRole("button", { name: /确认删除/ }));
@@ -95,7 +95,7 @@ it("点击预览差异可先核对受影响数据集再确认写入", async () =
             ...originPreview.report,
             listed_changes: [
               {
-                file: "按任务/libero_10/数据集信息.json",
+                file: "数据集/libero_10/数据集信息.json",
                 json_path: "scene",
                 before: JSON.stringify([value]),
                 after: "[]",
@@ -110,8 +110,8 @@ it("点击预览差异可先核对受影响数据集再确认写入", async () =
     }),
   );
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "管理场景/任务" }));
-    const dialog = within(await screen.findByRole("dialog", { name: "管理场景/任务" }));
+    fireEvent.click(await screen.findByRole("button", { name: "管理场景与任务" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "管理场景与任务" }));
     fireEvent.click(await dialog.findByRole("button", { name: `预览差异 ${value}` }));
     const confirm = await dialog.findByRole("button", { name: "确认字段写入" });
     expect(dialog.getByText(/dataset-14.*dataset-15/)).toBeTruthy();
@@ -158,8 +158,8 @@ it("重命名或合并标签提交 auto_apply: true 并在完成后刷新候选"
     }),
   );
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "管理场景/任务" }));
-    const dialog = within(await screen.findByRole("dialog", { name: "管理场景/任务" }));
+    fireEvent.click(await screen.findByRole("button", { name: "管理场景与任务" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "管理场景与任务" }));
     fireEvent.click(await dialog.findByRole("button", { name: "重命名 / 合并 旧桌面" }));
     expect(dialog.getByText("输入已有标签名将自动合并去重")).toBeTruthy();
     const input = dialog.getByRole("textbox", { name: "目标标签名 旧桌面" });
@@ -218,8 +218,8 @@ it("预建新增零计数自定义场景并支持直接删除", async () => {
     }),
   );
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "管理场景/任务" }));
-    const dialog = within(await screen.findByRole("dialog", { name: "管理场景/任务" }));
+    fireEvent.click(await screen.findByRole("button", { name: "管理场景与任务" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "管理场景与任务" }));
     expect(dialog.getByRole("link", { name: /管理采集方式与用途/ })).toBeTruthy();
     fireEvent.change(dialog.getByRole("textbox", { name: "新增场景编码" }), {
       target: { value: "cleanroom" },

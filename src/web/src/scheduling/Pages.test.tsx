@@ -36,7 +36,7 @@ it("调度页默认折叠长说明，展开后可查看完整说明，定时作�
   );
   try {
     await screen.findByRole("heading", { name: "调度" });
-    expect(screen.queryByText(/导航层同一时间只允许一个作业修改/)).toBeNull();
+    expect(screen.queryByText(/同一时间只能有一个作业修改数据集目录/)).toBeNull();
     const table = within(screen.getByRole("region", { name: "定时作业" }));
     expect(table.getByRole("columnheader", { name: "做什么" })).toBeTruthy();
     for (const [name, description] of [
@@ -50,9 +50,9 @@ it("调度页默认折叠长说明，展开后可查看完整说明，定时作�
       if (row) expect(within(row).getByRole("cell", { name: description })).toBeTruthy();
     }
     fireEvent.click(screen.getByText("查看调度与资源说明"));
-    expect(await screen.findByText(/导航层同一时间只允许一个作业修改/)).toBeTruthy();
-    expect(screen.getByText(/核对不过的卡显示"已移出名额池"/)).toBeTruthy();
-    expect(screen.getByText(/worker 每天自动提交的作业/)).toBeTruthy();
+    expect(await screen.findByText(/同一时间只能有一个作业修改数据集目录/)).toBeTruthy();
+    expect(screen.getByText(/未通过检查的 GPU 会显示停用原因/)).toBeTruthy();
+    expect(screen.getByText(/后台服务每天自动提交的作业/)).toBeTruthy();
     expect(screen.queryByText(/每 10 分钟/)).toBeNull();
   } finally {
     view.close();
@@ -94,7 +94,7 @@ it("同一只读页显示每类上限/运行数、每张卡的作业链接及导
     );
     expect(within(gpu).getByText("空闲")).toBeTruthy();
     expect(
-      within(screen.getByRole("region", { name: "导航层写锁" }))
+      within(screen.getByRole("region", { name: "目录写入保护锁" }))
         .getByRole("link", { name: "#73" })
         .getAttribute("href"),
     ).toBe("/jobs/73");
@@ -151,13 +151,13 @@ it("同一只读页显示下一次本地时刻、上次作业链接和六种结�
   }
 });
 
-it("worker 离线时注明最后已保存状态；API 查询失败显示 DiagnosticCard，不伪造零占用", async () => {
+it("worker 离线时注明上次保存的状态；API 查询失败显示 DiagnosticCard，不伪造零占用", async () => {
   const offline = mountPage(
     "/scheduling",
     pageFetch(() => ({ ...scheduling, worker_online: false })),
   );
   try {
-    expect(await screen.findByText(/最后已保存状态/)).toBeTruthy();
+    expect(await screen.findByText(/上次保存的状态/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "#73" })).toBeTruthy();
   } finally {
     offline.close();
@@ -349,7 +349,7 @@ it("到期但尚未提交显示等待 worker，不把旧到期时间伪造成明
     })),
   );
   try {
-    expect(await screen.findByText("已到点，等待 worker")).toBeTruthy();
+    expect(await screen.findByText("已到执行时间，等待后台服务")).toBeTruthy();
     expect(screen.getByText(formatDateTime(due))).toBeTruthy();
   } finally {
     view.close();
@@ -390,7 +390,7 @@ it("被移出池的卡显示移出状态、原因和核对时间，修复后提�
   try {
     expect(await screen.findByText("已移出名额池")).toBeTruthy();
     expect(screen.getByText(/找不到物理卡/)).toBeTruthy();
-    expect(screen.getByText("修复后需重启 worker 重新核对")).toBeTruthy();
+    expect(screen.getByText("修复后请重启后台服务，再次检查")).toBeTruthy();
     expect(screen.getByText(formatDateTime("2026-10-26T12:00:00Z"))).toBeTruthy();
     expect(screen.queryByText("空闲")).toBeNull();
   } finally {

@@ -255,7 +255,6 @@ def test_scanner_stage1_progress_covered_skip_utf8_truncation_and_long_stage_nam
             name="folded_huge_container",
             links={"原始数据": folded_dir},
             sources=[_source_row(1, folded_dir, "lerobot", "3.0")],
-            format_entry_rel="按格式/lerobot/3.0/folded_huge_container",
         )
 
         # 超长中文多字节名称（84 个汉字 = 252 UTF-8 字节），两根同名将触发 __<root> 后缀拼接。
@@ -437,7 +436,6 @@ def test_apply_chains_migration_and_update_without_clobbering(tmp_path: Path) ->
                 "子集一": other_root / "multi_box" / "sub_1",
                 "子集二": other_root / "multi_box" / "sub_2",
             },
-            format_entry_rel="按格式/lerobot/2.1/chained_ds",
         )
         with session_scope(env.api.engine) as session:
             session.add(
@@ -469,7 +467,7 @@ def test_apply_chains_migration_and_update_without_clobbering(tmp_path: Path) ->
         assert apply_job.state is JobState.COMPLETED
         assert apply_job.summary is not None and apply_job.summary.outcome is JobOutcome.SUCCEEDED
 
-        manifest = _read_nav_json(env.nav_root / "按任务" / "chained_ds" / "原始路径.json")
+        manifest = _read_nav_json(env.nav_root / "数据集" / "chained_ds" / "原始路径.json")
         link_targets = {
             str(item["source_path"]) for item in cast(list[JsonObject], manifest["links"])
         }
@@ -477,14 +475,7 @@ def test_apply_chains_migration_and_update_without_clobbering(tmp_path: Path) ->
         assert str(other_root / "multi_box" / "sub_3") in link_targets
         assert str(old_root / "migrated_part") not in link_targets
 
-        fmt_manifest = _read_nav_json(
-            env.nav_root / "按格式" / "lerobot" / "2.1" / "chained_ds" / "原始路径.json"
-        )
-        fmt_targets = {
-            str(item["source_path"]) for item in cast(list[JsonObject], fmt_manifest["links"])
-        }
-        assert str(new_root / "migrated_part") in fmt_targets
-        assert str(other_root / "multi_box" / "sub_3") in fmt_targets
+        assert not (env.nav_root / "按格式").exists()
 
 
 def test_apply_meta_changed_preserves_non_lerobot_sources(tmp_path: Path) -> None:
@@ -533,7 +524,7 @@ def test_apply_meta_changed_preserves_non_lerobot_sources(tmp_path: Path) -> Non
         apply_job = env.run_queued_job(int(resp.json()["job_id"]))
         assert apply_job.state is JobState.COMPLETED
 
-        manifest = _read_nav_json(env.nav_root / "按任务" / "mixed_ds" / "原始路径.json")
+        manifest = _read_nav_json(env.nav_root / "数据集" / "mixed_ds" / "原始路径.json")
         by_path = {
             str(src["direct_path"]): (src.get("format"), src.get("version"))
             for src in cast(list[JsonObject], manifest["sources"])
@@ -557,7 +548,6 @@ def test_apply_removal_plus_recreate_and_split_rename_reuse_vacated_paths_withou
             dataset_id="dataset-01",
             name="same_name",
             links={"原始数据": root_old / "vanished_completely"},
-            format_entry_rel="按格式/lerobot/2.1/same_name",
         )
         make_lerobot_dir(root_new / "same_name", codebase_version="v2.1")
 
@@ -566,7 +556,6 @@ def test_apply_removal_plus_recreate_and_split_rename_reuse_vacated_paths_withou
             dataset_id="dataset-02",
             name="renamed_ds",
             links={"原始数据": root_new / "renamed_ds_v1"},
-            format_entry_rel="按格式/lerobot/2.1/renamed_ds",
         )
         make_lerobot_dir(root_new / "renamed_ds_v2", codebase_version="v2.1")
 
@@ -607,16 +596,11 @@ def test_apply_removal_plus_recreate_and_split_rename_reuse_vacated_paths_withou
 
         assert (env.nav_root / "已移除" / "dataset-01_same_name").is_dir()
         assert (env.nav_root / "已移除" / "dataset-02_renamed_ds").is_dir()
-        recreated_same = _read_nav_json(env.nav_root / "按任务" / "same_name" / "原始路径.json")
-        recreated_split = _read_nav_json(env.nav_root / "按任务" / "renamed_ds" / "原始路径.json")
+        recreated_same = _read_nav_json(env.nav_root / "数据集" / "same_name" / "原始路径.json")
+        recreated_split = _read_nav_json(env.nav_root / "数据集" / "renamed_ds" / "原始路径.json")
         assert recreated_same["dataset_id"] in {"dataset-03", "dataset-04"}
         assert recreated_split["dataset_id"] in {"dataset-03", "dataset-04"}
-        assert (
-            env.nav_root / "按格式" / "lerobot" / "2.1" / "same_name" / "原始路径.json"
-        ).is_file()
-        assert (
-            env.nav_root / "按格式" / "lerobot" / "2.1" / "renamed_ds" / "原始路径.json"
-        ).is_file()
+        assert not (env.nav_root / "按格式").exists()
 
         with session_scope(env.api.engine, read_only=True) as session:
             sizing_rows = list(
@@ -642,7 +626,7 @@ def test_apply_removal_alongside_conflicting_update_lets_removal_win(tmp_path: P
             item_id="update_synth_01",
             dataset_id="dataset-01",
             dataset_name="to_remove_ds",
-            canonical_entry_path="按任务/to_remove_ds",
+            canonical_entry_path="数据集/to_remove_ds",
             storage_root_name="rem_win_root",
             update_kinds=("new_subsets",),
             added_subsets=(
@@ -697,6 +681,6 @@ def test_apply_removal_alongside_conflicting_update_lets_removal_win(tmp_path: P
         )
         done_job = env.run_queued_job(job.job_id)
         assert done_job.state is JobState.COMPLETED
-        assert not (env.nav_root / "按任务" / "to_remove_ds").exists()
+        assert not (env.nav_root / "数据集" / "to_remove_ds").exists()
         assert (env.nav_root / "已移除" / "dataset-01_to_remove_ds").is_dir()
         assert STORAGE_SYNC_SCAN_TYPE == "storage_sync_scan"

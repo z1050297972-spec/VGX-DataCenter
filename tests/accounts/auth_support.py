@@ -12,7 +12,6 @@ from typing import cast
 
 from argon2 import PasswordHasher
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from httpx import Client
 
 from rdp.accounts.security import PasswordCodec
@@ -20,6 +19,7 @@ from rdp.accounts.service import AccountService
 from rdp.accounts.types import Credentials, NewAccount, Role
 from rdp.audit.types import OPS_AUDIT_CONTEXT
 from tests.accounts.accounts_support import AUDIT_CONTEXT, EXAMPLE_SECRET, NOW, model_database
+from tests.support.http_client import TestClient
 
 
 @contextmanager

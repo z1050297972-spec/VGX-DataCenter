@@ -19,7 +19,7 @@ from rdp.infra.diagnostics import DefectError
 from rdp.jobs.datasets import _io
 from rdp.jobs.datasets._size_text import replace_size_text, replace_size_value
 from rdp.jobs.datasets._sizing_index import SizeDataset
-from rdp.jobs.datasets.catalog import SIZING_TYPE
+from rdp.jobs.datasets.catalog import DATASET_DIRNAME, SIZING_TYPE
 from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite._create_plan import image
@@ -103,7 +103,7 @@ def plan_size_update(
         checkpoint: 每个文件和读块的取消检查。
 
     Returns:
-        规范信息及格式副本的写入计划；大小相同或没有唯一规范入口/第4项时为 None。
+        数据集信息的写入计划；大小相同或没有唯一规范入口/第4项时为 None。
 
     Raises:
         OSError: 读取失败，由统计作业跳过此数据集。
@@ -117,30 +117,22 @@ def plan_size_update(
     Time Semantics:
         完整统计之后调用，不持写锁；索引发布成功才提交计划，不重新扫描或核验逐文件摘要。
     """
-    canonical = [entry for entry in dataset.entries if entry.canonical]
-    if len(canonical) != 1:
+    if len(dataset.entries) != 1:
         return None
-    original = _read_information(deps, canonical[0].path, checkpoint)
+    entry = dataset.entries[0]
+    original = _read_information(deps, entry.path, checkpoint)
     load_navigation_json(original)
     after = replace_size_text(original, size_bytes, local_date)
     if after is None:
         return None
-    steps: list[WriteFileStep] = []
-    for entry in dataset.entries:
-        before = (
-            original
-            if entry.path == canonical[0].path
-            else _read_information(deps, entry.path, checkpoint)
+    steps = [
+        WriteFileStep(
+            path=str(Path(entry.path) / "数据集信息.json"),
+            before=image(original),
+            after=image(after),
+            after_content=after.decode("utf-8"),
         )
-        if before != after:
-            steps.append(
-                WriteFileStep(
-                    path=str(Path(entry.path) / "数据集信息.json"),
-                    before=image(before),
-                    after=image(after),
-                    after_content=after.decode("utf-8"),
-                )
-            )
+    ]
     return NavWritePlan(
         operation=NavOperation.EDIT_DATASET_FIELDS,
         dataset_ids=(dataset.dataset_id,),
@@ -229,28 +221,14 @@ def _execute(deps: NavWriteDependencies | None, context: ExecutionContext) -> No
 
 
 def _refresh_information(deps: NavWriteDependencies, preview: NavPreview) -> NavPreview:
-    """写锁内先核对数据库代次，再更新当前规范信息的大小并同步副本。"""
+    """写锁内先核对数据库代次，再更新当前规范信息的大小。"""
     preview = _filter_index_generations(deps, preview)
     steps: list[WriteFileStep] = []
-    owners = {
-        entry.path: dataset.dataset_id
+    paths = {
+        dataset.entries[0].path
         for dataset in preview.plan.state.datasets
-        for entry in dataset.entries
+        if len(dataset.entries) == 1
     }
-    canonical = {
-        dataset.dataset_id: entry.path
-        for dataset in preview.plan.state.datasets
-        for entry in dataset.entries
-        if Path(entry.path).parts[:1] == ("按任务",)
-    }
-    raw: dict[str, bytes] = {}
-    updated: dict[str, bytes | None] = {}
-
-    def current(path: str) -> bytes:
-        if path not in raw:
-            raw[path] = _read_information(deps, path, lambda: None)
-        return raw[path]
-
     for step in preview.plan.steps:
         path = Path(step.path)
         if (
@@ -260,23 +238,19 @@ def _refresh_information(deps: NavWriteDependencies, preview: NavPreview) -> Nav
             or path.name != "数据集信息.json"
         ):
             raise nav_input_error("NAV_SIZE_SYNC", "自动大小计划包含非信息文件步骤")
-        identifier = owners.get(str(path.parent))
-        if identifier is None or identifier not in canonical:
-            raise nav_input_error("NAV_SIZE_SYNC", "自动大小计划没有对应的规范入口")
+        if (
+            str(path.parent) not in paths
+            or len(path.parts) != 3
+            or path.parts[0] != DATASET_DIRNAME
+        ):
+            raise nav_input_error("NAV_SIZE_SYNC", "自动大小计划没有对应的数据集目录")
         desired = _size_value(step.after_content.encode("utf-8"))
         if desired is None:
             raise nav_input_error("NAV_SIZE_SYNC", "自动大小计划缺少数据大小文字")
-        if identifier not in updated:
-            original = current(canonical[identifier])
-            updated[identifier] = (
-                None
-                if _size_value(original) is None
-                else replace_size_value(original, desired) or original
-            )
-        after = updated[identifier]
+        before = _read_information(deps, str(path.parent), lambda: None)
+        after = replace_size_value(before, desired)
         if after is None:
             continue
-        before = current(str(path.parent))
         if before != after:
             steps.append(
                 step.model_copy(

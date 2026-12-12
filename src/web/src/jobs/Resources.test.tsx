@@ -32,7 +32,7 @@ it("验收2：queued 显示等待 GPU，卡归还后轮询转运行；等待原�
   }
 });
 
-it("验收4：running 显示等待导航层写锁，获得锁后等待原因消失", async () => {
+it("验收4：running 显示等待目录写入保护锁，获得锁后等待原因消失", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   let current: Job = { ...job, wait_reason: "navigation_lock" };
   const view = mountPage(
@@ -40,14 +40,14 @@ it("验收4：running 显示等待导航层写锁，获得锁后等待原因消�
     pageFetch(undefined, () => current),
   );
   try {
-    expect(await screen.findByText("等待导航层写锁")).toBeTruthy();
+    expect(await screen.findByText("等待目录写入保护锁")).toBeTruthy();
     expect(screen.getByText("运行中")).toBeTruthy();
     current = { ...job, holds_navigation_lock: true };
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2500);
     });
     await waitFor(() => {
-      expect(screen.queryByText("等待导航层写锁")).toBeNull();
+      expect(screen.queryByText("等待目录写入保护锁")).toBeNull();
     });
     expect(screen.getByText("运行中")).toBeTruthy();
   } finally {
@@ -172,7 +172,7 @@ it("取消/中断无 outcome 时保持原有六种结局和进度，不将等待
       expect(await screen.findByText(label)).toBeTruthy();
       expect(screen.getByText(/阶段 2\/4/)).toBeTruthy();
       expect(screen.queryByText("等待 GPU")).toBeNull();
-      expect(screen.queryByText("等待导航层写锁")).toBeNull();
+      expect(screen.queryByText("等待目录写入保护锁")).toBeNull();
     } finally {
       view.close();
     }

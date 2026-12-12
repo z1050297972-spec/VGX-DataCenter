@@ -65,14 +65,14 @@ function PlannedAddressBlock({
       <Typography.Text strong>计划存放地址（必填）</Typography.Text>
       {datasetRoots.length > 0 && (
         <label>
-          从已登记存储根填入计划地址前缀（可选快捷填充）
+          从已登记存储盘填入计划地址前缀（可选快捷填充）
           <Select<string>
             virtual={false}
             allowClear
-            aria-label="选择计划地址存储根前缀"
+            aria-label="选择计划地址存储盘前缀"
             disabled={disabled}
             className="creation-select-full"
-            placeholder="选择存储根自动带出绝对路径前缀…"
+            placeholder="选择存储盘自动带出绝对路径前缀…"
             options={datasetRoots.map((root) => ({
               value: root.path,
               label: `${root.name}（${root.path}）`,

@@ -38,7 +38,7 @@ def test_repoint_apply_through_http(tmp_path: Path, fake_nav: FakeNavigation) ->
         write_id = write.json()["job_id"]
         result = run_queued(api, deps, write_id)
         assert result.summary is not None and not result.summary.aborted
-        assert (fake_nav.nav_root / "按任务/EgoProDemo/原始数据").readlink().is_relative_to(new)
+        assert (fake_nav.nav_root / "数据集/EgoProDemo/原始数据").readlink().is_relative_to(new)
         assert tree_state(fake_nav.nav_root) != before
 
 

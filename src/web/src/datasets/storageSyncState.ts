@@ -1,4 +1,4 @@
-// 存储根同步审阅抽屉的纯状态建模、载荷构造与文案映射（Platform v2 F1）。
+// 存储盘同步审阅抽屉的纯状态建模、载荷构造与文案映射（Platform v2 F1）。
 import type { Job } from "../api/jobs";
 import {
   DATA_ORIGINS,
@@ -314,7 +314,7 @@ export function buildStorageSyncApplyPayload(
 
 /** 格式化浅层格式与 LeRobot 版本标签，例如 "lerobot v2.1"。 */
 export function formatDetectedFormat(info: DetectedFormatInfo): string {
-  const version = info.codebase_version ?? info.normalized_version ?? info.nav_format_version;
+  const version = info.codebase_version ?? info.normalized_version;
   return version ? `${info.format_kind} ${version}` : info.format_kind;
 }
 
@@ -386,7 +386,7 @@ export function computeStaleReportMinutes(createdAt: string, nowMs: number): num
   return Math.max(15, Math.floor(elapsedMs / 60_000));
 }
 
-/** 新增忽略路径后，立即将当前草稿中同存储根且精确或前缀命中的待新增项取消勾选并标为已忽略。 */
+/** 新增忽略路径后，立即将当前草稿中同存储盘且精确或前缀命中的待新增项取消勾选并标为已忽略。 */
 export function applyIgnoreRuleToDraft(
   report: StorageSyncPreviewReport,
   draft: SyncReviewDraft,

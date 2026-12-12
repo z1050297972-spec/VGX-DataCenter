@@ -10,7 +10,7 @@ import { onlineWorker } from "../jobs/testSupport";
 import { formatDateTime } from "../time";
 import { createAppRouter } from "../router";
 
-const BANNER = "导航层写操作已被挡住：上次写入中断后有对不上的项，需管理员处理";
+const BANNER = "目录写入已暂停。上次写入中断后，部分文件与记录不符，请联系管理员核对。";
 const LONG_PATH = "datasets/" + "very-long-directory-name/".repeat(8) + "meta.json";
 const blocked: RecoveryBlock = {
   blocked: true,
@@ -144,7 +144,7 @@ it("管理员取消确认不发请求；确认后发一次 POST 且提示消失"
       expect(screen.queryByText(BANNER)).toBeNull();
     });
     expect(view.posts).toEqual(["POST"]);
-    expect(await screen.findByText("当前没有被挡住的写操作")).toBeTruthy();
+    expect(await screen.findByText("目录可以正常写入")).toBeTruthy();
   } finally {
     view.close();
   }

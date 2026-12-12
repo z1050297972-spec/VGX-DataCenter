@@ -1,4 +1,4 @@
-// 扫描忽略管理抽屉（管理员专属）：按存储根查看、新增与删除动态扫描忽略相对路径。
+// 扫描忽略管理抽屉（管理员专属）：按存储盘查看、新增与删除动态扫描忽略相对路径。
 import { useState, type ReactElement } from "react";
 import { Alert, Button, Drawer, Flex, Input, Table, Typography } from "antd";
 import type { ScanIgnoreEntry, StorageRoot } from "../api/storage";
@@ -59,7 +59,7 @@ function ScanIgnoresBody({ root }: { readonly root: StorageRoot }): ReactElement
     <div className="storage-drawer-body">
       <div className="storage-drawer-banner">
         <Typography.Paragraph type="secondary" className="storage-table-note">
-          登记在此处的相对路径将在存储根扫描与同步时自动跳过，不会删除磁盘文件。
+          登记在此处的相对路径将在存储盘扫描与同步时自动跳过，不会删除磁盘文件。
         </Typography.Paragraph>
 
         <Flex gap="small" wrap="wrap" align="center">

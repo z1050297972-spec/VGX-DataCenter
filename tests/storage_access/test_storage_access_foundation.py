@@ -148,11 +148,11 @@ T3 = NOW + timedelta(minutes=2)
 
 
 def _migrated_paths(root: Path) -> StatePaths:
-    """创建并迁移到最新 head（0025_standalone_model_weights）的临时状态目录。"""
+    """创建并迁移到最新 head（0026_single_root_datasets）的临时状态目录。"""
     paths = state_paths(PlatformConfig(state_dir=root), ())
     initialize_state(paths)
     result = migrate(paths, now=T1)
-    assert result.current_revision == "0025_standalone_model_weights"
+    assert result.current_revision == "0026_single_root_datasets"
     return paths
 
 
@@ -161,7 +161,9 @@ def _historical_v0022_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     source = migration_config().get_main_option("script_location")
     assert source is not None
     historical = tmp_path / "pkg_v0022" / "migrations"
-    shutil.copytree(source, historical, ignore=shutil.ignore_patterns("v0023*", "v0024*", "v0025*"))
+    shutil.copytree(
+        source, historical, ignore=shutil.ignore_patterns("v0023*", "v0024*", "v0025*", "v0026*")
+    )
     paths = state_paths(PlatformConfig(state_dir=tmp_path / "state"), ())
     initialize_state(paths)
     with monkeypatch.context() as patch:
@@ -210,14 +212,14 @@ def test_v0023_migration_preserves_history_sequence_indexes_and_is_idempotent(
                     "INSERT INTO datasets "
                     "(dataset_id, name, canonical_entry_path, scan_id, fingerprint, data_origin, "
                     "recorded_size_bytes, size_bytes, size_checked_at, tasks, robot_model, scene_json, fps) "
-                    "VALUES ('ds-old', 'old', '按任务/old', 1, '{}', 'real', NULL, NULL, NULL, '[]', NULL, '[]', NULL)"
+                    "VALUES ('ds-old', 'old', '数据集/old', 1, '{}', 'real', NULL, NULL, NULL, '[]', NULL, '[]', NULL)"
                 )
             )
 
         result = migrate(paths, now=T2)
         assert result.changed is True
         assert result.previous_revision == "0022_query_indexes"
-        assert result.current_revision == "0025_standalone_model_weights"
+        assert result.current_revision == "0026_single_root_datasets"
         assert result.backup is not None and result.backup.is_file()
 
         # 二次 migrate 无操作，幂等。
@@ -750,25 +752,25 @@ def test_acl_isolation_lifecycle_and_downgrade(tmp_path: Path) -> None:
             for ds_id, entry_path, roots_json, link_paths in (
                 (
                     "ds-pub",
-                    "按任务/pub",
+                    "数据集/pub",
                     ["/srv/fake_storage/pub/d1"],
                     ["/srv/fake_storage/pub/d1/raw"],
                 ),
                 (
                     "ds-sec",
-                    "按任务/sec",
+                    "数据集/sec",
                     ["/srv/fake_storage/sec/d2"],
                     ["/srv/fake_storage/sec/d2/raw"],
                 ),
                 (
                     "ds-mixed",
-                    "按任务/mixed",
+                    "数据集/mixed",
                     ["/srv/fake_storage/pub/d3", "/srv/fake_storage/sec/d3"],
                     ["/srv/fake_storage/pub/d3/raw", "/srv/fake_storage/sec/d3/raw"],
                 ),
                 (
                     "ds-unreg",
-                    "按任务/unreg",
+                    "数据集/unreg",
                     ["/srv/fake_storage/unregistered/d4"],
                     ["/srv/fake_storage/unregistered/d4/raw"],
                 ),
@@ -789,7 +791,7 @@ def test_acl_isolation_lifecycle_and_downgrade(tmp_path: Path) -> None:
                         path=entry_path,
                         dataset_id=ds_id,
                         scan_id=1,
-                        view="task",
+                        view="dataset",
                         format=None,
                         version=None,
                         name=ds_id,
@@ -1078,7 +1080,7 @@ def test_covered_path_index_semantics(tmp_path: Path) -> None:
                 DatasetRow(
                     dataset_id="ds-db",
                     name="db",
-                    canonical_entry_path="按任务/db",
+                    canonical_entry_path="数据集/db",
                     scan_id=1,
                     fingerprint={},
                     data_origin="real",
@@ -1087,10 +1089,10 @@ def test_covered_path_index_semantics(tmp_path: Path) -> None:
             session.flush()
             session.add(
                 EntryRow(
-                    path="按任务/db",
+                    path="数据集/db",
                     dataset_id="ds-db",
                     scan_id=1,
-                    view="task",
+                    view="dataset",
                     format=None,
                     version=None,
                     name="db",
@@ -1102,12 +1104,12 @@ def test_covered_path_index_semantics(tmp_path: Path) -> None:
             session.flush()
             session.add(
                 SourceRow(
-                    entry_path="按任务/db",
+                    entry_path="数据集/db",
                     ordinal=0,
                     source_id="src-1",
                     original_path="/srv/fake_storage/disk1/db/s1",
                     direct_path="/srv/fake_storage/disk1/db/s1",
-                    derived_entry_path="按任务/db/s1",
+                    derived_entry_path="数据集/db/s1",
                     status="unchecked",
                 )
             )
@@ -1124,7 +1126,7 @@ def test_covered_path_index_semantics(tmp_path: Path) -> None:
 def test_data_signature_computation_and_offline_protection(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
-    """契约：data_signature 仅反映按任务入口客观数据块/链接快照；任一关联存储根离线或未检查时保留旧签名不覆盖。"""
+    """契约：data_signature 仅反映数据集入口客观数据块/链接快照；任一关联存储根离线或未检查时保留旧签名不覆盖。"""
     # 纯函数顺序无关性与字段敏感性校验。
     sig_a = compute_data_signature(
         [
@@ -1243,7 +1245,7 @@ def test_data_signature_computation_and_offline_protection(
 
         # 2. 仅编辑主观元数据（子任务.json），再次在线扫描：data_signature 保持完全不变。
         edit_json(
-            fake_nav.nav_root / "按任务/libero_10/子任务.json",
+            fake_nav.nav_root / "数据集/libero_10/子任务.json",
             lambda data: data.update(note="仅修改主观说明"),
         )
         case.run(execute=lambda ctx: _publish_with_storage(ctx, roots_online=True))
@@ -1265,7 +1267,7 @@ def test_data_signature_computation_and_offline_protection(
 
         # 5. 客观链接/数据块发生变化后重新在线扫描：data_signature 刷新为新值。
         edit_json(
-            fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+            fake_nav.nav_root / "数据集/libero_10/原始路径.json",
             lambda data: data["sources"][0].update(
                 direct_path=str(fake_nav.storage_roots[0].path / "relocated_source")
             ),

@@ -8,16 +8,16 @@ import { requestData } from "./_request";
 export type ModelTemplate = components["schemas"]["ModelTemplate"];
 /** 内置模型架构预设模板列表响应。 */
 export type ModelTemplatesResponse = components["schemas"]["ModelTemplatesResponse"];
-/** 全局默认模型权重存储配置视图。 */
+/** 默认权重存放位置视图。 */
 export type ModelSettings = components["schemas"]["ModelSettingsView"];
 /** 管理员更新全局默认权重存储配置请求体。 */
 export type UpdateModelSettingsInput = components["schemas"]["UpdateModelSettingsRequest"];
 
 /** L1/L2/L3 模型架构准入检测规范。 */
 export type CheckSpec = components["schemas"]["CheckSpec"];
-/** L3 人工复核清单条目定义。 */
+/** 人工核对清单（L3）条目定义。 */
 export type ManualChecklistItemDef = components["schemas"]["ManualChecklistItemDef"];
-/** L3 人工复核清单作答条目。 */
+/** 人工核对清单（L3）作答条目。 */
 export type ManualChecklistAnswer = components["schemas"]["ManualChecklistAnswer"];
 /** LeRobot 兼容档位枚举。 */
 export type LeRobotProfile = CheckSpec["lerobot_profile"];
@@ -40,7 +40,7 @@ export type DeleteModelArchitectureResult = components["schemas"]["DeleteModelAr
 export type AutoVerdict = components["schemas"]["DatasetArchCheckView"]["auto_verdict"];
 /** 人工准入放行结论枚举。 */
 export type PipelineDecision = components["schemas"]["DatasetArchCheckView"]["pipeline_decision"];
-/** 核验结果新鲜度枚举。 */
+/** 核验结果时效枚举。 */
 export type FreshnessStatus = components["schemas"]["DatasetArchCheckView"]["freshness"];
 /** 单条人工复核项状态枚举。 */
 export type ManualCheckStatus = ManualChecklistAnswer["status"];
@@ -168,7 +168,7 @@ export const AUTO_VERDICT_LABELS: Record<AutoVerdict, string> = {
   error: "异常",
 };
 
-/** 准入核验结果新鲜度中文标签。 */
+/** 准入核验结果时效中文标签。 */
 export const FRESHNESS_LABELS: Record<FreshnessStatus, string> = {
   unchecked: "未核验",
   fresh: "最新",
@@ -227,14 +227,14 @@ export function listModelTemplates(input: AccountCall): Promise<ModelTemplatesRe
   );
 }
 
-/** 读取全局默认权重存储根与基础目录配置。 */
+/** 读取全局默认权重存储盘与基础目录配置。 */
 export function getModelSettings(input: AccountCall): Promise<ModelSettings> {
   return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
     input.client.GET("/api/models/settings", { signal }),
   );
 }
 
-/** 管理员更新全局默认权重存储根与基础目录配置。 */
+/** 管理员更新全局默认权重存储盘与基础目录配置。 */
 export function updateModelSettings(
   input: AccountCall<UpdateModelSettingsInput>,
 ): Promise<ModelSettings> {
@@ -363,7 +363,7 @@ export function getDatasetArchCheck(input: ArchDatasetCall): Promise<DatasetArch
   );
 }
 
-/** 保存单数据集在指定架构下的 L3 人工复核清单与放行结论。 */
+/** 保存单数据集在指定架构下的 人工核对清单（L3）与放行结论。 */
 export function saveDatasetArchReview(
   input: ArchDatasetCall<SaveManualReviewInput>,
 ): Promise<DatasetArchCheck> {
@@ -511,7 +511,7 @@ export function scanStandaloneModelWeights(
   );
 }
 
-/** 读取指定存储根与分类子目录下最近一次独立模型权重扫描结果快照。 */
+/** 读取指定存储盘与分类子目录下最近一次独立模型权重扫描结果快照。 */
 export function getLatestStandaloneWeightsScan(
   input: AccountCall<StandaloneWeightsScanQuery>,
 ): Promise<LatestWeightsScan> {

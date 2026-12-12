@@ -1,4 +1,4 @@
-// 按账号视角配置存储根访问权限抽屉，以及新建普通成员弹窗内折叠的初始存储根权限配置组件。
+// 按账号视角配置存储盘访问权限抽屉，以及新建普通成员弹窗内折叠的初始存储盘权限配置组件。
 import { useState, type ReactElement } from "react";
 import { Alert, Button, Collapse, Drawer, Flex, Select, Space, Table, Tag, Typography } from "antd";
 import type { Account, AccountStoragePermissionEntry } from "../api/accounts";
@@ -56,7 +56,7 @@ function AccountStoragePermissionsBody({ account }: { readonly account: Account 
       {
         onSuccess: () => {
           setOverrides({});
-          setSavedNotice("存储根访问权限已保存并同步生效。");
+          setSavedNotice("存储盘访问权限已保存并同步生效。");
         },
       },
     );
@@ -74,8 +74,8 @@ function AccountStoragePermissionsBody({ account }: { readonly account: Account 
         <Alert
           type="info"
           showIcon
-          title="管理员默认拥有全部权限，不可降权"
-          description="管理员账号始终可访问全部在线存储根（只读根可读、可写根可读写）。"
+          title="管理员的存储权限固定"
+          description="管理员可以读取所有在线存储盘，只能向可写的存储盘写入文件。"
         />
       )}
 
@@ -89,16 +89,16 @@ function AccountStoragePermissionsBody({ account }: { readonly account: Account 
         pagination={false}
         loading={query.isFetching}
         dataSource={items}
-        locale={{ emptyText: "当前尚未登记存储根" }}
+        locale={{ emptyText: "当前尚未登记存储盘" }}
         columns={[
-          { title: "存储根", dataIndex: "storage_root_name" },
+          { title: "存储盘", dataIndex: "storage_root_name" },
           { title: "路径", dataIndex: "path", className: "accounts-perm-path" },
           {
             title: "用途",
             render: (_, row) => <Tag>{STORAGE_USAGE_KIND_LABELS[row.usage_kind]}</Tag>,
           },
           {
-            title: "许可",
+            title: "读写属性",
             render: (_, row) => <Tag>{row.writable ? "可写" : "只读"}</Tag>,
           },
           {
@@ -110,7 +110,7 @@ function AccountStoragePermissionsBody({ account }: { readonly account: Account 
               const value = overrides[row.storage_root_name] ?? row.permission;
               return (
                 <Select<StoragePermission>
-                  aria-label={`存储根 ${row.storage_root_name} 权限`}
+                  aria-label={`存储盘 ${row.storage_root_name} 权限`}
                   className="accounts-perm-select"
                   value={value}
                   disabled={saveMutation.isPending}
@@ -146,7 +146,7 @@ function AccountStoragePermissionsBody({ account }: { readonly account: Account 
   );
 }
 
-/** 管理员按人视角管理存储根访问权限的抽屉。 */
+/** 管理员按人视角管理存储盘访问权限的抽屉。 */
 export function AccountStoragePermissionsDrawer(
   props: AccountStoragePermissionsDrawerProps,
 ): ReactElement {
@@ -171,7 +171,7 @@ export interface InitialStoragePermissionsSectionProps {
 }
 
 /**
- * 新建普通成员弹窗内的可折叠「初始存储根权限」配置项。
+ * 新建普通成员弹窗内的可折叠「初始存储盘权限」配置项。
  * 仅在管理员手动展开面板时按需拉取 /api/storage-roots，避免未展开时增加账号页请求。
  */
 export function InitialStoragePermissionsSection({
@@ -191,13 +191,13 @@ export function InitialStoragePermissionsSection({
       items={[
         {
           key: "initial-storage-permissions",
-          label: "初始存储根权限（可选，未配置项沿用存储根默认策略）",
+          label: "初始存储盘权限（可选，未配置项沿用存储盘默认策略）",
           children: (
             <div className="accounts-initial-perms-body">
               {rootsQuery.error && <DiagnosticCard failure={toFailureView(rootsQuery.error)} />}
-              {rootsQuery.isFetching && <Typography.Text>正在加载存储根列表…</Typography.Text>}
+              {rootsQuery.isFetching && <Typography.Text>正在加载存储盘列表…</Typography.Text>}
               {!rootsQuery.isFetching && roots.length === 0 && !rootsQuery.error && (
-                <Typography.Text type="secondary">当前暂无已登记存储根。</Typography.Text>
+                <Typography.Text type="secondary">当前暂无已登记存储盘。</Typography.Text>
               )}
               {roots.map((root) => {
                 const effectivePerm = value[root.name] ?? root.default_member_permission;
@@ -216,7 +216,7 @@ export function InitialStoragePermissionsSection({
                       <Tag>{root.writable ? "可写" : "只读"}</Tag>
                     </Space>
                     <Select<StoragePermission>
-                      aria-label={`初始存储根 ${root.name} 权限`}
+                      aria-label={`初始存储盘 ${root.name} 权限`}
                       className="accounts-perm-select"
                       value={effectivePerm}
                       options={permissionOptions(root.writable)}

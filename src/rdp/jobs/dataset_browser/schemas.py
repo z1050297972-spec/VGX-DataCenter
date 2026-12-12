@@ -44,7 +44,7 @@ class DatasetFilters(BrowserValue):
     """五个筛选均使用规范信息的顶层索引；不同维度取交集，任务多选取交集。
 
     robot_model 精确匹配去首尾空白后的文本，unlabeled 匹配未标注；FPS 为正整数或 unknown。
-    无唯一规范入口时不从格式副本补值，不读取原数据或解析 Markdown。
+    目录不唯一时不推测分类，不读取原数据或解析 Markdown。
     """
 
     q: str | None = Field(
@@ -72,15 +72,13 @@ class DatasetFilters(BrowserValue):
         default=(), description="重复 tasks 参数；全部任务取交集；unlabeled 必须单独使用"
     )
     data_origin: DataOrigin | None = None
-    view: View | None = None
     format: str | None = Field(
-        default=None, min_length=1, description="格式稳定键，如 lerobot；与 view=task 同用时422"
-    )
-    version: str | None = Field(
-        default=None, min_length=1, description="格式版本；提供时必须同时给 format"
+        default=None,
+        min_length=1,
+        description="数据格式，如 lerobot:3.0、mcap、unlabeled，lerobot 匹配全部版本",
     )
     entry_path: EntryPath | None = Field(
-        default=None, description="树选中节点的相对路径，按完整路径分量前缀筛选"
+        default=None, description="数据集目录的相对路径，按完整路径分量前缀筛选"
     )
 
 
@@ -92,7 +90,7 @@ class DatasetListQuery(DatasetFilters):
 
 
 class FilterOption(BrowserValue):
-    """筛选值及中文标签；count 是全索引中匹配的数据集数，不重复计跨视图副本。"""
+    """筛选值及中文标签；count 是全索引中匹配的数据集数，每套只计一次。"""
 
     value: str
     label: str
@@ -114,6 +112,13 @@ class CustomClassificationTermRequest(BrowserValue):
     name: str | None = Field(default=None, max_length=128)
 
 
+class SceneOption(FilterOption):
+    """每个场景按数据集去重计量，同一套可以出现在多个场景中。"""
+
+    dataset_count: int
+    known_bytes: int
+
+
 class DatasetFilterOptions(BrowserValue):
     """未应用当前筛选的全局候选。
 
@@ -126,7 +131,11 @@ class DatasetFilterOptions(BrowserValue):
         description="value 为整数十进制文本或 unknown；已知按数值排序"
     )
     data_origins: tuple[FilterOption, ...]
-    scenes: tuple[FilterOption, ...]
+    total_datasets: int
+    total_known_bytes: int
+    formats: tuple[FilterOption, ...]
+    scene_task_counts: dict[str, dict[str, int]]
+    scenes: tuple[SceneOption, ...]
     tasks: tuple[FilterOption, ...]
     collection_statuses: tuple[FilterOption, ...]
     collection_methods: tuple[FilterOption, ...]
@@ -137,7 +146,7 @@ class DatasetFilterOptions(BrowserValue):
 
 
 class DatasetSize(BrowserValue):
-    """单入口/数据集的按格式统计大小；未统计为未知，旧记录字段仅保留兼容。"""
+    """数据集的实测大小；未统计为未知，旧记录字段仅保留兼容。"""
 
     size_bytes: int | None = Field(ge=0, description="统计表观字节数；未统计为null，离线保留旧值")
     size_checked_at: AwareDatetime | None
@@ -147,20 +156,8 @@ class DatasetSize(BrowserValue):
     display_source: Literal["measured", "recorded", "unknown"]
 
 
-class TreeSize(BrowserValue):
-    """按入口求和的树大小；部分未知时不把已知小计冒充总量。"""
-
-    known_bytes: int = Field(ge=0, description="有统计值取统计值、否则取记录值后的已知小计，字节")
-    total_bytes: int | None = Field(ge=0, description="unknown_entry_count>0 时为null；空树为0")
-    measured_entry_count: int = Field(ge=0)
-    recorded_entry_count: int = Field(ge=0)
-    unknown_entry_count: int = Field(ge=0)
-    oldest_size_checked_at: AwareDatetime | None
-    newest_size_checked_at: AwareDatetime | None
-
-
 class EntrySummary(BrowserValue):
-    """跨视图定位及列表大小；路径只作导航标识，不能由浏览器直接打开存储根。"""
+    """目录定位及列表大小；路径只作导航标识，不能由浏览器直接打开存储根。"""
 
     entry_path: EntryPath
     dataset_id: str | None
@@ -178,22 +175,21 @@ class DatasetListItem(BrowserValue):
     name: str
     canonical_entry_path: str | None
     entries: tuple[EntrySummary, ...] = Field(
-        description="全部关联入口按路径排序，供跨视图跳转；无身份时恰好一项"
+        description="全部关联入口按路径排序，用于定位重复编号；无身份时恰好一项"
     )
+    formats: tuple[VocabularyTerm, ...]
     fps: tuple[int | None, ...]
     data_origin: DataOrigin
     scene: tuple[str, ...] = ()
     tasks: tuple[str, ...] = ()
     robot_model: str | None = None
     storage_roots: tuple[str, ...] = ()
-    size: DatasetSize = Field(
-        description="数据集取按任务入口；无唯一规范入口时未知，不叠加格式副本"
-    )
+    size: DatasetSize = Field(description="数据集实测大小，目录不唯一时未知")
     indexed_at: AwareDatetime
 
 
 class DatasetListResponse(BrowserValue):
-    """单次索引事务的一页；筛选只决定是否入选，entries 保留完整跨视图位置。"""
+    """单次索引事务的一页；筛选只决定是否入选，entries 保留对应目录。"""
 
     items: tuple[DatasetListItem, ...]
     total: int = Field(ge=0)
@@ -202,33 +198,6 @@ class DatasetListResponse(BrowserValue):
     indexed_at: AwareDatetime | None = Field(
         description="当前成功扫描发布时刻；未扫描为null，行内时刻可能更旧"
     )
-
-
-class DatasetTreeNode(BrowserValue):
-    """平铺树节点，parent_path 用于三栏树、大表和逐级目录；按路径排序。"""
-
-    path: str
-    parent_path: str | None
-    name: str
-    kind: Literal["view", "format", "version", "scene", "entry"]
-    view: View | Literal["scene"]
-    format: str | None
-    version: str | None
-    dataset_id: str | None
-    entry_path: str | None = Field(description="仅入口节点非空，可直接请求详情")
-    dataset_count: int = Field(ge=0, description="节点下已知永久编号去重数；未知身份不虚构编号")
-    entry_count: int = Field(ge=0, description="含损坏入口；与dataset_count不同，大小按此口径求和")
-    size: TreeSize
-
-
-class DatasetTreesResponse(BrowserValue):
-    """按任务、按格式及按场景各保留一个根，空索引仍可浏览。
-
-    真实入口受 MAX_SCAN_ENTRIES 预算约束；场景叶只引用规范入口，不增加扫描。
-    """
-
-    nodes: tuple[DatasetTreeNode, ...]
-    indexed_at: AwareDatetime | None
 
 
 class IndexedStorageRoot(BrowserValue):
@@ -336,7 +305,7 @@ class DatasetCollection(BrowserValue):
 
 
 class LineageDownstream(BrowserValue):
-    """血缘中的关联数据集；名称和按任务路径取索引，查不到时为 null。"""
+    """血缘中的关联数据集；名称和目录路径取索引，查不到时为 null。"""
 
     record_id: int
     dataset_id: str
@@ -352,7 +321,7 @@ class LineageUpstream(LineageDownstream):
 
 
 class DatasetLineage(BrowserValue):
-    """来源索引的双向关联，两个视图共享，空数组表示无有效关系。"""
+    """来源索引的双向关联，空数组表示无有效关系。"""
 
     upstream: tuple[LineageUpstream, ...]
     downstream: tuple[LineageDownstream, ...]
@@ -365,12 +334,13 @@ class DatasetDetailResponse(BrowserValue):
     entries: tuple[EntrySummary, ...]
     canonical_entry_path: str | None
     original_paths: NavigationDocument
-    information: NavigationDocument = Field(description="当前入口原文，布局C查看所选文件时使用")
+    information: NavigationDocument = Field(description="当前目录信息原文")
     canonical_information: NavigationDocument | None = Field(
-        description="14项业务展示以此规范副本为准；缺失/重复规范入口为null，不将格式副本冒充规范副本"
+        description="目录唯一时返回数据集信息，保留旧客户端兼容"
     )
     sources: tuple[DatasetSource, ...]
     links: tuple[DatasetLink, ...] = Field(description="索引快照，不与本次原文混称同一时刻")
+    formats: tuple[VocabularyTerm, ...]
     dataset_size: DatasetSize
     subtasks_entry_path: EntryPath = Field(
         description="请求 /api/datasets/subtasks 时使用；正文不预加载"

@@ -1,4 +1,4 @@
-// 存储根与权限查询及变更钩子（10）：统一按账号编号隔离缓存，变更后同步刷新双向权限与目标根视图。
+// 存储盘与权限查询及变更钩子（10）：统一按账号编号隔离缓存，变更后同步刷新双向权限与目标根视图。
 import {
   useMutation,
   useQuery,
@@ -80,7 +80,7 @@ export function useHostMounts(enabled: boolean): UseQueryResult<HostMounts> {
   });
 }
 
-/** 管理员编辑或解绑存储根前实时拉取影响评估（每次打开强制拉取最新快照，防止误判活跃作业）。 */
+/** 管理员编辑或解绑存储盘前实时拉取影响评估（每次打开强制拉取最新快照，防止误判活跃作业）。 */
 export function useStorageRootImpact(
   name: string | null,
   sessionId = 0,
@@ -103,7 +103,7 @@ export function useStorageRootImpact(
   });
 }
 
-/** 管理员按盘视角读取指定存储根下的全体账号权限。 */
+/** 管理员按盘视角读取指定存储盘下的全体账号权限。 */
 export function useStorageRootPermissions(name: string | null): UseQueryResult<RootPermissions> {
   const client = useAccountClient();
   const identity = useCurrentAccount();
@@ -121,7 +121,7 @@ export function useStorageRootPermissions(name: string | null): UseQueryResult<R
   });
 }
 
-/** 管理员读取指定存储根的动态扫描忽略项列表。 */
+/** 管理员读取指定存储盘的动态扫描忽略项列表。 */
 export function useStorageScanIgnores(name: string | null): UseQueryResult<ScanIgnores> {
   const client = useAccountClient();
   const identity = useCurrentAccount();
@@ -139,7 +139,7 @@ export function useStorageScanIgnores(name: string | null): UseQueryResult<ScanI
   });
 }
 
-/** 管理员按人视角读取指定账号对全部动态存储根的访问权限。 */
+/** 管理员按人视角读取指定账号对全部动态存储盘的访问权限。 */
 export function useAccountStoragePermissions(
   accountId: string | null,
 ): UseQueryResult<AccountStoragePermissions> {
@@ -183,7 +183,7 @@ function invalidateStorageLinkedCaches(queryClient: ReturnType<typeof useQueryCl
   void queryClient.invalidateQueries({ queryKey: ["jobs", "list"] });
 }
 
-/** 管理员新增存储根并刷新存储根、宿主机挂载与双向权限缓存。 */
+/** 管理员新增存储盘并刷新存储盘、宿主机挂载与双向权限缓存。 */
 export function useCreateStorageRoot(): UseMutationResult<
   StorageRootMutationResult,
   Error,
@@ -204,7 +204,7 @@ export function useCreateStorageRoot(): UseMutationResult<
   });
 }
 
-/** 管理员更新存储根配置并刷新关联缓存。 */
+/** 管理员更新存储盘配置并刷新关联缓存。 */
 export function useUpdateStorageRoot(): UseMutationResult<
   StorageRootMutationResult,
   Error,
@@ -226,7 +226,7 @@ export function useUpdateStorageRoot(): UseMutationResult<
   });
 }
 
-/** 管理员解绑存储根（不删磁盘文件）并刷新关联缓存。 */
+/** 管理员解绑存储盘（不删磁盘文件）并刷新关联缓存。 */
 export function useDeleteStorageRoot(): UseMutationResult<
   DeleteStorageRootResult,
   Error,
@@ -262,7 +262,7 @@ export function useDeleteStorageRoot(): UseMutationResult<
   });
 }
 
-/** 管理员按盘批量保存成员权限，同步刷新存储根与账号双视角缓存。 */
+/** 管理员按盘批量保存成员权限，同步刷新存储盘与账号双视角缓存。 */
 export function useUpdateStorageRootPermissions(): UseMutationResult<
   RootPermissions,
   Error,
@@ -282,7 +282,7 @@ export function useUpdateStorageRootPermissions(): UseMutationResult<
   });
 }
 
-/** 管理员按人批量保存存储根权限，同步刷新账号与存储根双视角缓存。 */
+/** 管理员按人批量保存存储盘权限，同步刷新账号与存储盘双视角缓存。 */
 export function useUpdateAccountStoragePermissions(): UseMutationResult<
   AccountStoragePermissions,
   Error,
@@ -307,7 +307,7 @@ export function useUpdateAccountStoragePermissions(): UseMutationResult<
   });
 }
 
-/** 管理员新增存储根动态扫描忽略路径并刷新忽略列表与存储根计数。 */
+/** 管理员新增存储盘动态扫描忽略路径并刷新忽略列表与存储盘计数。 */
 export function useAddStorageScanIgnore(): UseMutationResult<
   ScanIgnoreEntry,
   Error,
@@ -326,7 +326,7 @@ export function useAddStorageScanIgnore(): UseMutationResult<
   });
 }
 
-/** 管理员删除存储根动态扫描忽略路径并刷新忽略列表与存储根计数。 */
+/** 管理员删除存储盘动态扫描忽略路径并刷新忽略列表与存储盘计数。 */
 export function useRemoveStorageScanIgnore(): UseMutationResult<
   void,
   Error,
@@ -351,7 +351,7 @@ export function useRemoveStorageScanIgnore(): UseMutationResult<
   });
 }
 
-/** 管理员关闭待处理路径迁移提醒并刷新存储根列表。 */
+/** 管理员关闭待处理路径迁移提醒并刷新存储盘列表。 */
 export function useDismissStoragePathMigration(): UseMutationResult<
   PendingPathMigration,
   Error,

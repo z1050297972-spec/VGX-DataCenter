@@ -1,4 +1,4 @@
-// 存储根同步审阅抽屉内部子面板（Platform v2 F1）：承载 6 组差异面板与内联忽略路径管理，控制主抽屉复杂度。
+// 存储盘同步审阅抽屉内部子面板（Platform v2 F1）：承载 6 组差异面板与内联忽略路径管理，控制主抽屉复杂度。
 import { useMemo, useState, type ReactElement } from "react";
 import {
   Alert,
@@ -124,19 +124,19 @@ export function StorageSyncIgnoreManager(props: {
   return (
     <section className="storage-sync-ignore-panel" aria-label="管理忽略路径">
       <Flex justify="space-between" align="center" wrap gap="small">
-        <Typography.Text strong>管理忽略路径（按存储根查看、新增与移除）</Typography.Text>
+        <Typography.Text strong>管理忽略路径（按存储盘查看、新增与移除）</Typography.Text>
         <Button size="small" onClick={props.onClose}>
           收起忽略管理
         </Button>
       </Flex>
       {props.rootNames.length === 0 ? (
-        <Alert type="info" showIcon title="当前暂无可管理的存储根" />
+        <Alert type="info" showIcon title="当前暂无可管理的存储盘" />
       ) : (
         <>
           <Flex gap="small" wrap align="center">
             <Select<string>
               virtual={false}
-              aria-label="选择要管理忽略路径的存储根"
+              aria-label="选择要管理忽略路径的存储盘"
               style={{ minWidth: 180 }}
               value={activeRoot ?? undefined}
               options={props.rootNames.map((name) => ({ value: name, label: name }))}
@@ -169,7 +169,7 @@ export function StorageSyncIgnoreManager(props: {
             pagination={SYNC_TABLE_PAGINATION}
             loading={ignoresQuery.isFetching}
             dataSource={ignoresQuery.data?.items}
-            locale={{ emptyText: "该存储根暂无扫描忽略路径" }}
+            locale={{ emptyText: "该存储盘暂无扫描忽略路径" }}
             columns={[
               { title: "相对路径", dataIndex: "rel_path", className: "storage-sync-path" },
               {
@@ -203,7 +203,7 @@ export function StorageSyncIgnoreManager(props: {
   );
 }
 
-/** 组 1：待新增数据集（支持编辑名称、批量/单条来源覆盖、同构多子集容器拆合与行内加入忽略）。 */
+/** 组 1：待新建数据集（支持编辑名称、批量/单条来源覆盖、同构多子集容器拆合与行内加入忽略）。 */
 export function NewDatasetsPanel(props: {
   readonly items: readonly NewDatasetCandidate[];
   readonly draft: SyncReviewDraft;
@@ -223,7 +223,7 @@ export function NewDatasetsPanel(props: {
         rowKey="item_id"
         pagination={SYNC_TABLE_PAGINATION}
         dataSource={props.items}
-        locale={{ emptyText: "本次扫描未发现待新增数据集" }}
+        locale={{ emptyText: "本次扫描未发现待新建数据集" }}
         columns={[
           {
             title: "勾选",
@@ -243,7 +243,7 @@ export function NewDatasetsPanel(props: {
             },
           },
           {
-            title: "存储根与相对路径",
+            title: "存储盘与相对路径",
             render: (_, row) => (
               <div className="storage-sync-cell-stack">
                 <Space size="small" wrap>
@@ -578,7 +578,7 @@ export function ExistingUpdatesPanel(props: {
   );
 }
 
-/** 组 4：F3 路径迁移折叠（批量改指向 old_path → new_path）。 */
+/** 组 4：F3 路径迁移折叠（批量修改存放路径 old_path → new_path）。 */
 export function PathMigrationsPanel(props: {
   readonly items: readonly PathMigrationCandidate[];
   readonly draft: SyncReviewDraft;
@@ -626,7 +626,7 @@ export function PathMigrationsPanel(props: {
             ),
           },
           {
-            title: "批量改指向（old_path → new_path）",
+            title: "批量修改存放路径（old_path → new_path）",
             render: (_, row) => (
               <div className="storage-sync-cell-stack">
                 {row.old_paths.map((oldPath, index) => (
@@ -683,7 +683,7 @@ export function SuspectedRemovalsPanel(props: {
             ),
           },
           {
-            title: "数据集与涉及存储根",
+            title: "数据集与涉及存储盘",
             render: (_, row) => (
               <div className="storage-sync-cell-stack">
                 <Space size="small" wrap>
@@ -731,7 +731,7 @@ const UNREGISTERED_ENTRY_KIND_LABELS: Record<UnregisteredNavCandidate["entry_kin
   file: "普通文件",
 };
 
-/** 导航层顶层未登记条目清理面板（默认不勾选，确认后经受控写入移入 已移除/）。 */
+/** 整理未登记的目录和文件面板（默认不勾选，确认后经受控写入移入 已移除/）。 */
 export function UnregisteredNavEntriesPanel(props: {
   readonly items: readonly UnregisteredNavCandidate[];
   readonly draft: SyncReviewDraft;
@@ -743,7 +743,7 @@ export function UnregisteredNavEntriesPanel(props: {
       <Alert
         type="warning"
         showIcon
-        title="导航层顶层未登记条目归档说明"
+        title="如何整理未登记的目录和文件"
         description="勾选确认后将把导航层根目录下未登记的杂项目录或文件安全移入 已移除/，消除 TOP_LEVEL_UNREGISTERED 告警且不丢弃原内容。"
       />
       <Table<UnregisteredNavCandidate>
@@ -752,7 +752,7 @@ export function UnregisteredNavEntriesPanel(props: {
         rowKey="item_id"
         pagination={SYNC_TABLE_PAGINATION}
         dataSource={props.items}
-        locale={{ emptyText: "导航层顶层无未登记条目" }}
+        locale={{ emptyText: "没有未登记的目录或文件" }}
         columns={[
           {
             title: "手动勾选",
@@ -827,7 +827,7 @@ export function DiagnosticsPanel(props: {
             ),
           },
           {
-            title: "存储根与路径",
+            title: "存储盘与路径",
             render: (_, row) => (
               <div className="storage-sync-cell-stack">
                 <Space size="small" wrap>

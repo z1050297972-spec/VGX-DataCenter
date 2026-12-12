@@ -50,8 +50,7 @@ def test_capture_keeps_entries_without_content_fingerprints(fake_nav: FakeNaviga
     (fingerprint,) = state.datasets
     assert fingerprint.dataset_id == dataset_id_of(fake_nav, NAME) and fingerprint.verifiable
     assert [e.path for e in fingerprint.entries] == [
-        "按任务/EgoProDemo",
-        "按格式/lerobot/3.0/EgoProDemo",
+        "数据集/EgoProDemo",
     ]
     for entry in fingerprint.entries:
         assert entry.json_files == ()
@@ -79,13 +78,13 @@ def test_capture_multiple_datasets_observes_navigation_once(fake_nav: FakeNaviga
 
 def test_capture_new_dataset_records_destination_and_max_number(fake_nav: FakeNavigation) -> None:
     """L12：新增数据集另记目的目录不存在和当时的最大编号。"""
-    state = capture_preview_state(fake_nav.nav_root, (), "按任务/新数据集", checkpoint=noop)
+    state = capture_preview_state(fake_nav.nav_root, (), "数据集/新数据集", checkpoint=noop)
     assert state.datasets == ()
     assert state.new_dataset is not None
-    assert state.new_dataset.destination_path == "按任务/新数据集"
+    assert state.new_dataset.destination_path == "数据集/新数据集"
     assert state.new_dataset.destination_absent is True
     assert state.new_dataset.max_number == 35  # 假导航层里最大的是 dataset-35
-    taken = capture_preview_state(fake_nav.nav_root, (), "按任务/EgoProDemo", checkpoint=noop)
+    taken = capture_preview_state(fake_nav.nav_root, (), "数据集/EgoProDemo", checkpoint=noop)
     assert taken.new_dataset is not None and taken.new_dataset.destination_absent is False
 
 
@@ -109,13 +108,12 @@ def test_verify_does_not_reopen_dataset_files(
 ) -> None:
     """契约：执行前只核对计划边界；JSON、目录清单和链接变更不触发全数据集复读。"""
     state = _capture(fake_nav)
-    root = fake_nav.nav_root / "按任务" / NAME
+    root = fake_nav.nav_root / "数据集" / NAME
     (root / "子任务.json").write_bytes(b"{}\n")
     (root / "多出来.txt").write_text("x", encoding="utf-8")
     link = root / "原始数据"
     link.unlink()
     link.symlink_to(fake_nav.nav_root.parent / "roots" / "dataset1")
-    shutil.rmtree(fake_nav.nav_root / "按格式/lerobot/3.0" / NAME)
     before = tree_state(fake_nav.nav_root)
 
     def forbidden(*_args: object, **_kwargs: object) -> object:
@@ -133,9 +131,9 @@ def test_verify_does_not_reopen_dataset_files(
 
 def test_verify_conflicts_when_destination_appears(fake_nav: FakeNavigation) -> None:
     """L12：新增数据集的目的目录在预览之后出现，冲突失败。"""
-    state = capture_preview_state(fake_nav.nav_root, (), "按任务/新数据集", checkpoint=noop)
+    state = capture_preview_state(fake_nav.nav_root, (), "数据集/新数据集", checkpoint=noop)
     verify_preview_state(fake_nav.nav_root, state, checkpoint=noop)
-    destination = fake_nav.nav_root / "按任务" / "新数据集"
+    destination = fake_nav.nav_root / "数据集" / "新数据集"
     destination.mkdir()
     for name in ("原始路径.json", "数据集信息.json", "子任务.json"):
         (destination / name).write_text('{"dataset_id": "dataset-12"}', encoding="utf-8")
@@ -146,7 +144,7 @@ def test_verify_conflicts_when_destination_appears(fake_nav: FakeNavigation) -> 
 
 def test_verify_conflicts_when_max_number_changes(fake_nav: FakeNavigation) -> None:
     """L12：新增数据集的最大编号在预览之后变了，冲突失败。"""
-    state = capture_preview_state(fake_nav.nav_root, (), "按任务/新数据集", checkpoint=noop)
+    state = capture_preview_state(fake_nav.nav_root, (), "数据集/新数据集", checkpoint=noop)
     (fake_nav.nav_root / "已移除" / "dataset-50_旧").mkdir(parents=True)
     _assert_conflict_writes_nothing(fake_nav, state)
     (difference,) = diff_preview_state(fake_nav.nav_root, state, checkpoint=noop)
@@ -177,12 +175,12 @@ def test_verify_rejects_other_nav_root(fake_nav: FakeNavigation, tmp_path: Path)
 
 def test_conflict_diagnostic_lists_differences(fake_nav: FakeNavigation) -> None:
     """契约：新增目的地冲突诊断列出位置及预期，并明确一行没写和重新预览。"""
-    state = capture_preview_state(fake_nav.nav_root, (), "按任务/新数据集", checkpoint=noop)
-    (fake_nav.nav_root / "按任务/新数据集").mkdir()
+    state = capture_preview_state(fake_nav.nav_root, (), "数据集/新数据集", checkpoint=noop)
+    (fake_nav.nav_root / "数据集/新数据集").mkdir()
     error = _assert_conflict_writes_nothing(fake_nav, state)
     (diagnostic,) = error.diagnostics
     rendered = " ".join(f"{o.key}={o.value}" for o in diagnostic.objects)
-    assert "按任务/新数据集" in rendered and "destination_exists" in rendered
+    assert "数据集/新数据集" in rendered and "destination_exists" in rendered
     assert "一行都没写" in diagnostic.consequence and "重新预览" in diagnostic.next_step
 
 

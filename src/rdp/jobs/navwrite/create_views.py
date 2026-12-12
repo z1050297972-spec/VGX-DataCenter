@@ -9,7 +9,6 @@ from rdp.jobs.datasets.catalog import MAX_SCAN_ENTRIES
 from rdp.jobs.navwrite.create_models import (
     CreationValue,
     DatasetPreviewParameters,
-    FormatEntrySelection,
     LinkPreviewParameters,
 )
 from rdp.jobs.navwrite.models import PlanReport
@@ -18,26 +17,16 @@ CreationJobId = Annotated[str, Field(strict=True, pattern=f"^{JOB_ID_PATTERN}$")
 
 
 class CreationFormatOption(CreationValue):
-    """格式登记表的一项，前端不复制目录映射。
-
-    Attributes:
-        format: 格式稳定键，来自 FORMAT_DIRECTORIES。
-        directory: 原样磁盘目录名，archives 的显示名也由这里提供。
-        has_versions: 是否要求输入单层版本目录。
-        versions: 索引中已有版本候选，去重排序；允许用户输入新的安全单层版本名。
-    """
+    """元信息缺失时可手动选择的格式。"""
 
     format: str
-    directory: str
-    has_versions: bool
-    versions: tuple[str, ...]
 
 
 class CreationOptions(CreationValue):
     """创建表单共享候选，不通过访问存储根推测格式。
 
     Attributes:
-        formats: FORMAT_DIRECTORIES 的全部项，保持登记顺序。
+        formats: SOURCE_FORMATS 的全部项，保持登记顺序。
         data_origins: DATA_ORIGINS 的全部中文值，保持登记顺序；未知也是可显式选择的值。
     """
 
@@ -69,7 +58,6 @@ class CreationPreviewView(CreationValue):
         parameters: 原样回显已校验参数，不能在确认时覆盖。
         report: 第 07 张报告，creation 必须非空；差异、计数、检查范围与提示来自同一计划。
         queued_jobs: 当前数据库里同编号的排队写作业，升序，完整且有上界；仅作提醒。
-        format_entry_options: 预览阶段可勾选的登记格式入口，含已索引及本目标元信息中的版本。
     """
 
     preview_job_id: CreationJobId
@@ -80,8 +68,6 @@ class CreationPreviewView(CreationValue):
     parameters: LinkPreviewParameters | DatasetPreviewParameters
     report: PlanReport
     queued_jobs: tuple[QueuedNavigationJob, ...] = Field(max_length=MAX_SCAN_ENTRIES)
-
-    format_entry_options: tuple[FormatEntrySelection, ...] = ()
 
     @model_validator(mode="after")
     def validate_creation_report(self) -> Self:

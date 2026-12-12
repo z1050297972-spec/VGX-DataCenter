@@ -80,31 +80,10 @@ def dump_navigation_json(payload: JsonObject) -> bytes:
 
 
 def regenerate_derived_fields(payload: JsonObject, location: EntryLocation) -> JsonObject:
-    """整组重新生成推导字段（L10），其余内容一字不动。
-
-    Args:
-        payload: 原始路径.json 或子任务.json 的内容；数据集信息.json 没有推导字段，不应传入。
-        location: 该文件所在入口的位置，视图、格式、版本都从它取，不从 payload 里的旧值取。
-
-    Returns:
-        新对象：顶层 `view`、`format`、`version` 按位置重写（按任务入口为 `format: null`、`version: null`；
-        按格式入口 `version` 省略时也显式写 `version: null`）；`links[].entry_path` 与
-        `sources[].entry_path` 按 reading.derive_source_entry_path 重新推导。键已存在时留在原位，
-        原来没有的键追加在末尾。不补 `schema_version`。
-
-    Raises:
-        InputError: payload 的 links 或 sources 结构不合法，或位置与 payload 的 dataset_id 无法对应。
-
-    Side Effects:
-        无；返回新对象，不改 payload。
-
-    Time Semantics:
-        同步纯函数，无时钟、无 I/O。
-    """
-    result: JsonObject = dict(payload)
-    result["view"] = location.view.value
-    result["format"] = location.format
-    result["version"] = location.version
+    """重新推导链接和数据块的入口路径，去掉旧位置标记，保留数据块自身格式和未知字段。"""
+    result: JsonObject = {
+        key: value for key, value in payload.items() if key not in {"view", "format", "version"}
+    }
     if "links" not in payload and "sources" not in payload:
         return result
     raw_links = _objects(payload.get("links"), "links")
@@ -113,12 +92,20 @@ def regenerate_derived_fields(payload: JsonObject, location: EntryLocation) -> J
     typed: list[Link] = []
     for item in raw_links:
         name, target = item.get("name"), item.get("source_path")
-        if not isinstance(name, str) or not name or not isinstance(target, str):
+        if (
+            not isinstance(name, str)
+            or not name
+            or name in {".", ".."}
+            or "/" in name
+            or "\x00" in name
+            or not isinstance(target, str)
+        ):
             problem = nav_input_error(_RULE, "links[] 的项缺少 name 或 source_path")
             raise problem
         entry_path = str(PurePosixPath(location.path) / name)
         links.append({**item, "entry_path": entry_path})
         typed.append(Link(name, target, str(item.get("source_type", "")), entry_path))
+    projected_links = tuple(typed)
     sources: list[JsonObject] = []
     for item in raw_sources:
         direct = item.get("direct_path")
@@ -126,7 +113,7 @@ def regenerate_derived_fields(payload: JsonObject, location: EntryLocation) -> J
             problem = nav_input_error(_RULE, "sources[] 的项缺少 direct_path")
             raise problem
         sources.append(
-            {**item, "entry_path": derive_source_entry_path(location, direct, tuple(typed))}
+            {**item, "entry_path": derive_source_entry_path(location, direct, projected_links)}
         )
     if "links" in payload:
         result["links"] = cast(JsonValue, links)

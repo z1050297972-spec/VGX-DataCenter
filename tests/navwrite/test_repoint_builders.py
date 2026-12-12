@@ -20,7 +20,7 @@ def test_repoint_both_views_and_provenance(tmp_path: Path, fake_nav: FakeNavigat
         old = h.case.scanning.roots[1].path
         new = h.case.scanning.roots[0].path / "mirror"
         shutil.copytree(old, new)
-        provenance = h.nav / "按任务/EgoProDemo/来源.json"
+        provenance = h.nav / "数据集/EgoProDemo/来源.json"
         provenance.write_text(json.dumps({"original_path": str(old), "lineage": [str(old)]}))
         before = tree_state(h.nav)
         build = build_repoint_preview(
@@ -29,7 +29,7 @@ def test_repoint_both_views_and_provenance(tmp_path: Path, fake_nav: FakeNavigat
             checkpoint=noop,
         )
         assert build.plan.operation.value == "repoint_dataset"
-        assert build.report.file_count == 6 and build.report.link_count == 2
+        assert build.report.file_count == 3 and build.report.link_count == 1
         assert all(not step.path.endswith("来源.json") for step in build.plan.steps)
         files = [step for step in build.plan.steps if step.op == "write_file"]
         for step in files:
@@ -75,7 +75,7 @@ def test_markdown_boundary_each_occurrence(
         old = str(h.case.scanning.roots[1].path / "EgoProDemo")
         new = str(h.case.scanning.roots[0].path / "mirror")
         shutil.copytree(old, new)
-        path = h.nav / "按任务/EgoProDemo/数据集信息.json"
+        path = h.nav / "数据集/EgoProDemo/数据集信息.json"
         value = json.loads(path.read_text())
         for field in value["fields"]:
             field["value_markdown"] = ""
@@ -86,7 +86,7 @@ def test_markdown_boundary_each_occurrence(
             RepointParameters(dataset_id=h.dataset, old_prefix=old, new_prefix=new),
             checkpoint=noop,
         )
-        step = next(s for s in build.plan.steps if s.path == "按任务/EgoProDemo/数据集信息.json")
+        step = next(s for s in build.plan.steps if s.path == "数据集/EgoProDemo/数据集信息.json")
         assert step.op == "write_file"
         assert (
             json.loads(step.after_content)["fields"][0]["value_markdown"]
@@ -111,7 +111,7 @@ def test_existing_old_missing_new_rejects_whole_preview(
         old = h.case.scanning.roots[1].path
         new = h.case.scanning.roots[0].path / "mirror"
         shutil.copytree(old, new)
-        info = h.nav / "按任务/EgoProDemo/数据集信息.json"
+        info = h.nav / "数据集/EgoProDemo/数据集信息.json"
         value = json.loads(info.read_text())
         old_file = old / "only-in-markdown.txt"
         old_file.write_text("原文件")
@@ -155,28 +155,16 @@ def test_alpha_missing_paths_replaced_and_omissions_listed(
         assert len(missing) >= 3
         assert all(dict(n.objects)["new_path"].startswith(str(new)) for n in missing)
         omitted = [n for n in build.report.notices if n.code == "source_not_reachable"]
-        assert len(omitted) == 3
+        assert not omitted
         canonical = next(
-            s for s in build.plan.steps if s.path == "按任务/agibot_world_alpha/原始路径.json"
-        )
-        replica = next(
-            s
-            for s in build.plan.steps
-            if s.path.startswith("按格式/") and s.path.endswith("原始路径.json")
+            s for s in build.plan.steps if s.path == "数据集/agibot_world_alpha/原始路径.json"
         )
         assert canonical.op == "write_file"
-        assert replica.op == "write_file"
-        assert (
-            len(json.loads(canonical.after_content)["sources"])
-            - len(json.loads(replica.after_content)["sources"])
-            == 3
-        )
+        assert len(json.loads(canonical.after_content)["sources"]) == 4
 
 
-def test_report_describes_regenerated_replica_not_stale_copy(
-    tmp_path: Path, fake_nav: FakeNavigation
-) -> None:
-    """验证 L8/规范2.2：格式信息整份来自规范副本，计数和逐处正文报告必须对应最终计划。"""
+def test_report_describes_updated_document(tmp_path: Path, fake_nav: FakeNavigation) -> None:
+    """验证路径替换后计数和逐处正文报告必须对应最终计划。"""
     from rdp.jobs.navwrite.repoint import build_repoint_preview
     from rdp.jobs.navwrite.repoint_models import RepointParameters
 
@@ -184,23 +172,18 @@ def test_report_describes_regenerated_replica_not_stale_copy(
         old = str(h.case.scanning.roots[1].path)
         new = str(h.case.scanning.roots[0].path / "mirror")
         shutil.copytree(old, new)
-        canonical = h.nav / "按任务/EgoProDemo/数据集信息.json"
-        replica = h.nav / "按格式/lerobot/3.0/EgoProDemo/数据集信息.json"
+        canonical = h.nav / "数据集/EgoProDemo/数据集信息.json"
         value = json.loads(canonical.read_text())
         for field in value["fields"]:
             field["value_markdown"] = ""
         value["fields"][0]["value_markdown"] = old
         canonical.write_text(json.dumps(value))
-        stale = json.loads(replica.read_text())
-        for field in stale["fields"]:
-            field["value_markdown"] = ""
-        replica.write_text(json.dumps(stale))
         build = build_repoint_preview(
             h.case.scanning,
             RepointParameters(dataset_id=h.dataset, old_prefix=old, new_prefix=new),
             checkpoint=noop,
         )
-        relative = "按格式/lerobot/3.0/EgoProDemo/数据集信息.json"
+        relative = "数据集/EgoProDemo/数据集信息.json"
         listed = [c for c in build.report.listed_changes if c.file == relative]
         assert len(listed) == 1 and listed[0].after == new
         assert [(c.field, c.count) for c in build.report.field_counts if c.file == relative] == [
@@ -218,7 +201,7 @@ def test_missing_old_still_rejects_unregistered_new_root(
 
     with creation_case(tmp_path, fake_nav) as h:
         old = str(h.case.scanning.roots[1].path / "already-missing")
-        path = h.nav / "按任务/EgoProDemo/数据集信息.json"
+        path = h.nav / "数据集/EgoProDemo/数据集信息.json"
         value = json.loads(path.read_text())
         value["future_path"] = old
         path.write_text(json.dumps(value))
@@ -244,7 +227,7 @@ def test_json_values_notes_and_original_path_boundaries(
         old = str(h.case.scanning.roots[1].path)
         new = str(h.case.scanning.roots[0].path / "mirror")
         shutil.copytree(old, new)
-        path = h.nav / "按任务/EgoProDemo/原始路径.json"
+        path = h.nav / "数据集/EgoProDemo/原始路径.json"
         value = json.loads(path.read_text())
         value["future"] = {
             "paths": [old, old + "/child", old + "_sim", old + " ", old + "。"],
@@ -257,7 +240,7 @@ def test_json_values_notes_and_original_path_boundaries(
             RepointParameters(dataset_id=h.dataset, old_prefix=old, new_prefix=new),
             checkpoint=noop,
         )
-        step = next(s for s in build.plan.steps if s.path == "按任务/EgoProDemo/原始路径.json")
+        step = next(s for s in build.plan.steps if s.path == "数据集/EgoProDemo/原始路径.json")
         assert step.op == "write_file"
         result = json.loads(step.after_content)["future"]
         assert result["paths"] == [new, new + "/child", old + "_sim", old + " ", old + "。"]
@@ -356,7 +339,7 @@ def test_online_nas_repoint_is_allowed(
             checkpoint=noop,
         )
         links = [step for step in build.plan.steps if step.op == "set_link"]
-        assert len(links) == 2
+        assert len(links) == 1
         missing_paths = {
             dict(notice.objects)["old_path"]
             for notice in build.report.notices
@@ -380,7 +363,7 @@ def test_notes_array_replaces_and_lists_each_occurrence(
         old = str(h.case.scanning.roots[1].path)
         new = str(h.case.scanning.roots[0].path / "mirror")
         shutil.copytree(old, new)
-        path = h.nav / "按任务/EgoProDemo/子任务.json"
+        path = h.nav / "数据集/EgoProDemo/子任务.json"
         value = json.loads(path.read_text())
         value["tasks"][0]["notes"] = [f"核对 `{old}` 和 `{old}/child`"]
         path.write_text(json.dumps(value))
@@ -389,7 +372,7 @@ def test_notes_array_replaces_and_lists_each_occurrence(
             RepointParameters(dataset_id=h.dataset, old_prefix=old, new_prefix=new),
             checkpoint=noop,
         )
-        step = next(s for s in build.plan.steps if s.path == "按任务/EgoProDemo/子任务.json")
+        step = next(s for s in build.plan.steps if s.path == "数据集/EgoProDemo/子任务.json")
         assert step.op == "write_file"
         assert json.loads(step.after_content)["tasks"][0]["notes"] == [
             f"核对 `{new}` 和 `{new}/child`"
@@ -419,7 +402,7 @@ def test_complete_prose_report_survives_500_sample_limit(
         old = str(h.case.scanning.roots[1].path)
         new = str(h.case.scanning.roots[0].path / "mirror")
         shutil.copytree(old, new)
-        path = h.nav / "按任务/EgoProDemo/原始路径.json"
+        path = h.nav / "数据集/EgoProDemo/原始路径.json"
         value = json.loads(path.read_text())
         value["notes"] = [f"位置 `{old}`"] * 501
         path.write_text(json.dumps(value))
@@ -435,7 +418,7 @@ def test_complete_prose_report_survives_500_sample_limit(
         canonical_notes = [
             c
             for c in complete
-            if c["file"] == "按任务/EgoProDemo/原始路径.json"
+            if c["file"] == "数据集/EgoProDemo/原始路径.json"
             and c["json_path"].startswith("notes[")
         ]
         assert len(canonical_notes) == 501
@@ -453,7 +436,7 @@ def test_complete_prose_report_over_budget_rejects(
 
     with creation_case(tmp_path, fake_nav) as h:
         old = str(h.case.scanning.roots[1].path)
-        path = h.nav / "按任务/EgoProDemo/原始路径.json"
+        path = h.nav / "数据集/EgoProDemo/原始路径.json"
         value = json.loads(path.read_text())
         value["notes"] = [old] * 30_001
         path.write_text(json.dumps(value))

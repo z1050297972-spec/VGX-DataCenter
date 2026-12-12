@@ -175,7 +175,9 @@ def apply_edit(
             if len(set(cast(list[str], value))) != len(value) or any(
                 str(identifier) not in known for identifier in value
             ):
-                raise nav_input_error("NAV_FIELDS", "关联数据块必须已在规范副本中登记，且不能重复")
+                raise nav_input_error(
+                    "NAV_FIELDS", "关联数据块必须已在数据集记录中登记，且不能重复"
+                )
             before: JsonValue = [ref.get("source_id") for ref in objects(target, "sources")]
             target["sources"] = [copy.deepcopy(known[str(identifier)]) for identifier in value]
             return before, value
@@ -318,7 +320,7 @@ def normalize_classification(value: FieldValue) -> FieldValue:
 
 
 def source_references(manifest: JsonObject, subtasks: JsonObject) -> dict[str, JsonObject]:
-    """按编辑前规范副本构造关联候选；同批移交不会被前一项清空影响。"""
+    """按编辑前数据集记录构造关联候选；同批移交不会被前一项清空影响。"""
     existing = {
         str(ref["source_id"]): ref
         for task in objects(subtasks, "tasks")

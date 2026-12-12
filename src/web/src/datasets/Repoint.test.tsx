@@ -5,19 +5,19 @@ import { mountPage } from "../scheduling/pageTestSupport";
 import { account, problemResponse } from "../accounts/testSupport";
 import { repointFetch, repointPreview, oldPrefix, newPrefix } from "./repointTestSupport";
 
-describe("改指向与移除撤回入口的页面契约", () => {
+describe("修改存放路径与移除撤回入口的页面契约", () => {
   // 验证详情入口、前缀表单和逐处替换预览，确认前不提交写入。
-  it("详情进入改指向，展示字段计数、正文替换与原本缺失的路径", async () => {
+  it("详情进入修改存放路径，展示字段计数、正文替换与原本缺失的路径", async () => {
     const requests: Request[] = [];
-    const page = mountPage('/datasets?selected="按任务/libero_10"', repointFetch(requests));
+    const page = mountPage('/datasets?selected="数据集/libero_10"', repointFetch(requests));
     try {
-      fireEvent.click(await screen.findByRole("button", { name: "改指向" }));
+      fireEvent.click(await screen.findByRole("button", { name: "修改存放路径" }));
       expect(screen.getByRole("textbox", { name: "旧前缀" })).toHaveProperty("value", oldPrefix);
       expect(screen.getByRole("combobox", { name: "选择现有链接目标" })).toBeTruthy();
       fireEvent.change(screen.getByRole("textbox", { name: "新前缀" }), {
         target: { value: newPrefix },
       });
-      fireEvent.click(screen.getByRole("button", { name: "预览改指向" }));
+      fireEvent.click(screen.getByRole("button", { name: "预览修改存放路径" }));
       const report = await screen.findByRole("region", { name: "导航写入预览差异" });
       expect(within(report).getByText("tasks[].notes[]")).toBeTruthy();
       expect(within(report).getByText("tasks[0].notes[0]")).toBeTruthy();
@@ -39,11 +39,11 @@ describe("改指向与移除撤回入口的页面契约", () => {
     }
   });
   // 验证存在并发排队作业时展示非阻塞警告，无需逐条勾选即可直接点击确认，且瞬时报错后可直接重试。
-  it("确认改指向在有排队作业时展示非阻塞提示并可直接提交，瞬时报错后可重试", async () => {
+  it("确认修改存放路径在有排队作业时展示非阻塞提示并可直接提交，瞬时报错后可重试", async () => {
     const requests: Request[] = [];
     let writes = 0;
     const page = mountPage(
-      '/datasets?selected="按任务/libero_10"',
+      '/datasets?selected="数据集/libero_10"',
       repointFetch(requests, (request) => {
         const path = new URL(request.url).pathname;
         if (path === "/api/navigation/previews/301") {
@@ -62,11 +62,11 @@ describe("改指向与移除撤回入口的页面契约", () => {
       }),
     );
     try {
-      fireEvent.click(await screen.findByRole("button", { name: "改指向" }));
+      fireEvent.click(await screen.findByRole("button", { name: "修改存放路径" }));
       fireEvent.change(screen.getByRole("textbox", { name: "新前缀" }), {
         target: { value: newPrefix },
       });
-      fireEvent.click(screen.getByRole("button", { name: "预览改指向" }));
+      fireEvent.click(screen.getByRole("button", { name: "预览修改存放路径" }));
       const confirm = await screen.findByRole("button", { name: "确认导航写入" });
       expect(screen.getByText("当前有相关作业在队列中，提交后将按顺序排队执行")).toBeTruthy();
       expect(screen.getByRole("link", { name: "作业 #501" }).getAttribute("href")).toBe(
@@ -85,7 +85,7 @@ describe("改指向与移除撤回入口的页面契约", () => {
         expect(confirm).toHaveProperty("disabled", false);
       });
       fireEvent.click(confirm);
-      expect(await screen.findByRole("region", { name: "修改指向 #402" })).toBeTruthy();
+      expect(await screen.findByRole("region", { name: "修改存放路径 #402" })).toBeTruthy();
       expect(page.router.state.location.pathname).toBe("/datasets");
       const sent = requests.filter((r) => new URL(r.url).pathname === "/api/navigation/writes");
       expect(sent).toHaveLength(2);
@@ -173,7 +173,7 @@ describe("改指向与移除撤回入口的页面契约", () => {
 it("自动生效未查到后继写作业时保持弹窗打开并展示明确错误与作业列表入口", async () => {
   const requests: Request[] = [];
   const page = mountPage(
-    '/datasets?selected="按任务/libero_10"',
+    '/datasets?selected="数据集/libero_10"',
     repointFetch(requests, (request) => {
       if (new URL(request.url).pathname === "/api/jobs") {
         return Response.json({ items: [], next_cursor: null });
@@ -182,8 +182,10 @@ it("自动生效未查到后继写作业时保持弹窗打开并展示明确错�
     }),
   );
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "改指向" }));
-    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(await screen.findByRole("button", { name: "修改存放路径" }));
+    const dialog = (
+      await screen.findByRole("button", { name: "预览修改存放路径" })
+    ).closest<HTMLElement>('[role="dialog"]') as HTMLElement;
     fireEvent.change(within(dialog).getByRole("textbox", { name: "新前缀" }), {
       target: { value: newPrefix },
     });
@@ -207,13 +209,13 @@ it("自动生效未查到后继写作业时保持弹窗打开并展示明确错�
 // 验证修改前缀后立刻丢弃旧预览，不能把新表单与旧报告一起确认。
 it("修改前缀立即取消旧预览确认资格", async () => {
   const requests: Request[] = [];
-  const page = mountPage('/datasets?selected="按任务/libero_10"', repointFetch(requests));
+  const page = mountPage('/datasets?selected="数据集/libero_10"', repointFetch(requests));
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "改指向" }));
+    fireEvent.click(await screen.findByRole("button", { name: "修改存放路径" }));
     fireEvent.change(screen.getByRole("textbox", { name: "新前缀" }), {
       target: { value: newPrefix },
     });
-    fireEvent.click(screen.getByRole("button", { name: "预览改指向" }));
+    fireEvent.click(screen.getByRole("button", { name: "预览修改存放路径" }));
     expect(await screen.findByRole("button", { name: "确认导航写入" })).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox", { name: "新前缀" }), {
       target: { value: newPrefix + "/changed" },
@@ -227,75 +229,12 @@ it("修改前缀立即取消旧预览确认资格", async () => {
   }
 });
 
-// 验证按格式入口不提前发规范入口请求，点击改指向打开弹窗后才按需加载，且可关闭重置表单。
-it("按格式详情打开改指向弹窗时才从规范入口加载链接目标，取消关闭后重置状态", async () => {
-  const { detail, formatEntry } = await import("./testSupport");
-  const requests: Request[] = [];
-  const page = mountPage(
-    '/datasets?selected="按格式/lerobot/2.1/libero_10"',
-    repointFetch(requests, (request) => {
-      const url = new URL(request.url);
-      if (
-        url.pathname === "/api/datasets/detail" &&
-        url.searchParams.get("entry_path") === formatEntry.entry_path
-      )
-        return Response.json({ ...detail, entry: formatEntry, links: [] });
-      return undefined;
-    }),
-  );
-  try {
-    const openButton = await screen.findByRole("button", { name: "改指向" });
-    // 未打开弹窗时不提前请求规范入口，也不在详情页头闪加载 Alert。
-    expect(screen.queryByText("正在读取规范入口的链接目标")).toBeNull();
-    expect(
-      requests.some((request) => {
-        const url = new URL(request.url);
-        return (
-          url.pathname === "/api/datasets/detail" &&
-          url.searchParams.get("entry_path") === "按任务/libero_10"
-        );
-      }),
-    ).toBe(false);
-    fireEvent.click(openButton);
-    const dialog = await screen.findByRole("dialog");
-    expect(await within(dialog).findByRole("textbox", { name: "旧前缀" })).toHaveProperty(
-      "value",
-      oldPrefix,
-    );
-    expect(
-      requests.some((request) => {
-        const url = new URL(request.url);
-        return (
-          url.pathname === "/api/datasets/detail" &&
-          url.searchParams.get("entry_path") === "按任务/libero_10"
-        );
-      }),
-    ).toBe(true);
-    fireEvent.change(within(dialog).getByRole("textbox", { name: "新前缀" }), {
-      target: { value: newPrefix },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
-    await waitFor(() => {
-      expect(dialog.className).toContain("ant-zoom-leave");
-    });
-    // 再次打开弹窗，新前缀已重置为空。
-    fireEvent.click(openButton);
-    const reopened = await screen.findByRole("dialog");
-    await waitFor(() => {
-      expect(within(reopened).getByRole("textbox", { name: "新前缀" })).toHaveProperty("value", "");
-    });
-  } finally {
-    page.close();
-  }
-});
-
-// 验证契约：改指向弹窗主按钮“保存并立即生效”提交 auto_apply: true，后台写入终态后自动刷新详情并关闭弹窗。
 it("点击保存并立即生效提交 auto_apply: true，写入完成后刷新详情并关闭弹窗", async () => {
   const { writeJob } = await import("./repointTestSupport");
   const requests: Request[] = [];
   let applied = false;
   const page = mountPage(
-    '/datasets?selected="按任务/libero_10"',
+    '/datasets?selected="数据集/libero_10"',
     repointFetch(requests, (request) => {
       const path = new URL(request.url).pathname;
       if (path === "/api/jobs") {
@@ -309,8 +248,10 @@ it("点击保存并立即生效提交 auto_apply: true，写入完成后刷新�
     }),
   );
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "改指向" }));
-    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(await screen.findByRole("button", { name: "修改存放路径" }));
+    const dialog = (
+      await screen.findByRole("button", { name: "预览修改存放路径" })
+    ).closest<HTMLElement>('[role="dialog"]') as HTMLElement;
     fireEvent.change(within(dialog).getByRole("textbox", { name: "新前缀" }), {
       target: { value: newPrefix },
     });
@@ -332,7 +273,7 @@ it("点击保存并立即生效提交 auto_apply: true，写入完成后刷新�
 });
 
 // 验证契约：手动预览后点击「确认写入」，作业卡片展示排队等待原因与 done/total，写作业成功完成时自动关闭弹窗。
-it("手动确认改指向在卡片展示等待原因与总数进度，后台写作业完成后自动关闭弹窗", async () => {
+it("手动确认修改存放路径在卡片展示等待原因与总数进度，后台写作业完成后自动关闭弹窗", async () => {
   const { writeJob } = await import("./repointTestSupport");
   const requests: Request[] = [];
   let writeFinished = false;
@@ -355,7 +296,7 @@ it("手动确认改指向在卡片展示等待原因与总数进度，后台写�
     },
   };
   const page = mountPage(
-    '/datasets?selected="按任务/libero_10"',
+    '/datasets?selected="数据集/libero_10"',
     repointFetch(requests, (request) => {
       const path = new URL(request.url).pathname;
       if (path === "/api/jobs/402") {
@@ -365,17 +306,19 @@ it("手动确认改指向在卡片展示等待原因与总数进度，后台写�
     }),
   );
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "改指向" }));
-    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(await screen.findByRole("button", { name: "修改存放路径" }));
+    const dialog = (
+      await screen.findByRole("button", { name: "预览修改存放路径" })
+    ).closest<HTMLElement>('[role="dialog"]') as HTMLElement;
     fireEvent.change(within(dialog).getByRole("textbox", { name: "新前缀" }), {
       target: { value: newPrefix },
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "预览改指向" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "预览修改存放路径" }));
     fireEvent.click(await within(dialog).findByRole("button", { name: "确认导航写入" }));
     expect(dialog.className).not.toContain("ant-zoom-leave");
 
-    const card = await screen.findByRole("region", { name: "修改指向 #402" });
-    expect(await within(card).findByText("排队中 · 等待导航层写锁")).toBeTruthy();
+    const card = await screen.findByRole("region", { name: "修改存放路径 #402" });
+    expect(await within(card).findByText("排队中 · 等待目录写入保护锁")).toBeTruthy();
     expect(within(card).getByText("写入导航层：1/2 步")).toBeTruthy();
 
     writeFinished = true;

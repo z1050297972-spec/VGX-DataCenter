@@ -147,7 +147,7 @@ it("规范7.1/10.6：真实Router遇非法筛选保留表单与提示，不发�
         <RouterProvider router={router} />
       </QueryClientProvider>,
     );
-    expect(await screen.findByText("作业筛选参数不合法")).toBeTruthy();
+    expect(await screen.findByText("作业筛选条件无效")).toBeTruthy();
     expect(requests).not.toContain("/api/jobs");
     expect(router.state.location.pathname).toBe("/jobs");
   } finally {
@@ -490,11 +490,11 @@ it("验收8：所有登录页面含成员都显示worker离线横幅，超过15�
     ),
   );
   try {
-    expect(await screen.findByText("worker 没在运行")).toBeTruthy();
+    expect(await screen.findByText("后台服务未运行")).toBeTruthy();
     online = true;
     await view.cache.invalidateQueries({ queryKey: ["worker", "status"] });
     await waitFor(() => {
-      expect(screen.queryByText("worker 没在运行")).toBeNull();
+      expect(screen.queryByText("后台服务未运行")).toBeNull();
     });
   } finally {
     view.close();
@@ -509,9 +509,9 @@ it("验收8：初次加载或查询失败不伪装离线；未登录/强制改�
     return Promise.resolve(path === "/api/auth/me" ? Response.json(account) : problemResponse(502));
   });
   try {
-    expect(screen.queryByText("worker 没在运行")).toBeNull();
+    expect(screen.queryByText("后台服务未运行")).toBeNull();
     expect(await screen.findByRole("alert")).toBeTruthy();
-    expect(screen.queryByText("worker 没在运行")).toBeNull();
+    expect(screen.queryByText("后台服务未运行")).toBeNull();
   } finally {
     view.close();
   }
@@ -881,7 +881,7 @@ it.each([
     if (path === "/accounts")
       expect(await screen.findByRole("button", { name: "新建账号" })).toBeTruthy();
     else expect(await screen.findByRole("heading", { name: title })).toBeTruthy();
-    expect(await screen.findByText("worker 没在运行")).toBeTruthy();
+    expect(await screen.findByText("后台服务未运行")).toBeTruthy();
     expect(view.router.state.location.pathname).toBe(path);
   } finally {
     view.close();
@@ -930,7 +930,7 @@ it("作业筛选对非法 type_name 或非字符串 q 触发 invalidJobSearch，
     return Promise.resolve(Response.json(account));
   });
   try {
-    expect(await screen.findByText("作业筛选参数不合法")).toBeTruthy();
+    expect(await screen.findByText("作业筛选条件无效")).toBeTruthy();
     expect(invalidRequests).not.toContain("/api/jobs");
   } finally {
     invalidView.close();
@@ -1259,8 +1259,8 @@ it("作业列表与详情提供快捷入口、手动刷新、清空非法筛选�
     return Promise.resolve(Response.json({}));
   });
   try {
-    expect(await screen.findByText("worker 没在运行")).toBeTruthy();
-    expect(screen.getByText(/后台执行进程未运行/)).toBeTruthy();
+    expect(await screen.findByText("后台服务未运行")).toBeTruthy();
+    expect(screen.getByText(/新作业会排队等待/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "新建下载" }).getAttribute("href")).toBe("/downloads");
     expect(
       screen
@@ -1271,13 +1271,13 @@ it("作业列表与详情提供快捷入口、手动刷新、清空非法筛选�
       "/scheduling",
     );
     expect(screen.queryByRole("link", { name: "转换暂存" })).toBeNull();
-    expect(screen.getByText("作业筛选参数不合法")).toBeTruthy();
+    expect(screen.getByText("作业筛选条件无效")).toBeTruthy();
     expect(listCalls).toBe(0);
 
     online = true;
     fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
     await waitFor(() => {
-      expect(screen.queryByText("worker 没在运行")).toBeNull();
+      expect(screen.queryByText("后台服务未运行")).toBeNull();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "清空筛选" }));
@@ -1455,7 +1455,7 @@ it("工具运行作业详情保留 ToolRunPanel 与流式日志分支，有诊�
     expect(requestedPaths).toContain("/api/jobs/88/log-chunk");
     expect(requestedPaths).not.toContain("/api/jobs/88/log");
     const diagText = screen.getByText(/部分帧时间戳存在告警/);
-    const streamHeading = screen.getByText("实时工具输出");
+    const streamHeading = screen.getByText("实时运行日志");
     expect(
       Boolean(diagText.compareDocumentPosition(streamHeading) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
@@ -1470,7 +1470,7 @@ it("storage_sync_apply 详情展示前往数据集，tool_ingest 与 tool_cleanu
     ...job,
     job_id: "601",
     type_name: "storage_sync_scan",
-    display_name: "扫描存储根同步",
+    display_name: "扫描存储盘同步",
     progress: {
       stage_index: 1,
       stage_count: 1,
@@ -1487,7 +1487,7 @@ it("storage_sync_apply 详情展示前往数据集，tool_ingest 与 tool_cleanu
     ...completedJob,
     job_id: "602",
     type_name: "storage_sync_apply",
-    display_name: "应用存储根同步",
+    display_name: "应用存储盘同步",
     parameters: { scan_job_id: "601" },
   };
   const toolCleanupJob: Job = {

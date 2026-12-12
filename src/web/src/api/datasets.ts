@@ -4,7 +4,7 @@ import type { AccountCall } from "./accounts";
 import { requestData } from "./_request";
 
 export type DatasetList = components["schemas"]["DatasetListResponse"];
-export type DatasetTrees = components["schemas"]["DatasetTreesResponse"];
+
 export type DatasetFilters = components["schemas"]["DatasetFilterOptions"];
 export type DatasetDetail = components["schemas"]["DatasetDetailResponse"];
 export type DatasetPanel = components["schemas"]["DatasetPanelResponse"];
@@ -37,28 +37,11 @@ export function listDatasets(input: AccountCall<DatasetQuery>): Promise<DatasetL
 }
 
 /**
- * 读取共享筛选下的三棵浏览树。
- * @param input - 客户端、筛选与取消信号；分页值不影响树。
- * @returns 平铺节点及扫描时间，父路径由接口决定。
- * @throws Error 传输失败、超时、取消或响应缺失。
- * @sideEffects 发一次 GET /api/datasets/trees，不探测链接目标。
- * @timeSemantics 最多 DATASET_REQUEST_TIMEOUT_MS，无轮询或重试。
- */
-export function getDatasetTrees(input: AccountCall<DatasetQuery>): Promise<DatasetTrees> {
-  return requestData(input.signal, DATASET_REQUEST_TIMEOUT_MS, (signal) =>
-    input.client.GET("/api/datasets/trees", {
-      params: { query: input.payload },
-      signal,
-    }),
-  );
-}
-
-/**
  * 读取未应用当前筛选的全局候选。
  * @param input - 账号客户端及取消信号，payload 为 undefined。
  * @returns 导航型号、FPS 与分类候选，未知项由服务器给出。
  * @throws Error 请求失败、取消、超时或缺少响应体。
- * @sideEffects 发一次 GET /api/datasets/filters，不探测机器人或存储根。
+ * @sideEffects 发一次 GET /api/datasets/filters，不探测机器人或存储盘。
  * @timeSemantics 候选是最近索引快照，单次最多 60 秒。
  */
 export function getDatasetFilters(input: AccountCall): Promise<DatasetFilters> {
@@ -68,7 +51,7 @@ export function getDatasetFilters(input: AccountCall): Promise<DatasetFilters> {
 }
 
 /**
- * 读取所选入口详情及规范副本，子任务正文由独立接口按需读取。
+ * 读取所选入口详情及数据集记录，子任务正文由独立接口按需读取。
  * @param input - 客户端、相对入口路径与取消信号。
  * @returns 当前入口原文、规范信息及带历史时刻的索引状态。
  * @throws Error 路径非法、入口不存在、I/O、超时或取消，均交统一诊断。
@@ -85,7 +68,7 @@ export function getDatasetDetail(input: AccountCall<string>): Promise<DatasetDet
 }
 
 /**
- * 读取全索引的一致性聚合结果和扫描时存储根状态。
+ * 读取全索引的一致性聚合结果和扫描时存储盘状态。
  * @param input - 账号客户端与取消信号，payload 为 undefined。
  * @returns 四组两级发现及完整计数、有界样例，不自行合并丢失计数。
  * @throws Error HTTP、取消、超时或响应缺失。
@@ -141,7 +124,7 @@ export function rescanDataset(
  * @param input - 账号客户端、非空永久编号与取消信号，不允许页面意外提交全量统计。
  * @returns 新作业记录；成功后由共用作业动作进入详情。
  * @throws Error 服务端拒绝、取消、超时或响应缺失，沿用统一失败诊断。
- * @sideEffects 一次 POST /api/datasets/sizing，只含 dataset_id；Web 不遍历存储根。
+ * @sideEffects 一次 POST /api/datasets/sizing，只含 dataset_id；Web 不遍历存储盘。
  * @timeSemantics 单次等待最多60秒，不重试；取消请求不保证服务端回滚已创建作业。
  */
 export function sizeDataset(
@@ -157,7 +140,7 @@ export function sizeDataset(
 
 /**
  * 提交当前数据集的元信息自动提取与无损补全作业。
- * 副作用：POST /api/jobs（type_name="dataset_enrich_metadata"），由 worker 只读提取存储根元数据并补齐空白项。
+ * 副作用：POST /api/jobs（type_name="dataset_enrich_metadata"），由 worker 只读提取存储盘元数据并补齐空白项。
  */
 export function enrichDatasetMetadata(
   input: AccountCall<string>,

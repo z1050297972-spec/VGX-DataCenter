@@ -2202,7 +2202,7 @@ def _load_dataset_canonical_links(
     scope: ActorScope | None,
     acl_snapshot: _SubsetAclSnapshot | None = None,
 ) -> tuple[DatasetArchLinkView, ...]:
-    """只读查询数据集规范按任务入口下的可见导航链接（名称与声明路径），跨根裁剪时过滤禁访根链接。"""
+    """只读查询数据集规范数据集目录下的可见导航链接（名称与声明路径），跨根裁剪时过滤禁访根链接。"""
     rows = session.execute(
         text(
             "SELECT l.name, l.source_path, l.storage_root_name "

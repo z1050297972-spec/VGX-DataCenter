@@ -6,7 +6,7 @@ import { CreationScreen } from "./CreationScreen";
 import type { ReactElement } from "react";
 
 /**
- * 在 /datasets/links/new 为现有数据集填写参数、预览并确认建链。
+ * 在 /datasets/links/new 为现有数据集填写参数、预览并确认新增软链。
  * @returns CreateLinkForm → CreationReview → 排队提醒确认 → 原页作业卡片；预览失败保留参数。
  * @throws 无；请求失败使用 DiagnosticCard，冲突使用 CreationConflict 并提供重新预览。
  * @sideEffects 经 useCreationFlow 发出候选/列表/预览/确认请求，使用类型化 Router search 保存预选数据集与成功预览编号；页面不直调 fetch。
@@ -35,7 +35,7 @@ export function CreateLinkPage(): ReactElement {
 
 /**
  * 在 /datasets/new 填写新数据集、来源、第一链接并预览全套入口。
- * @returns CreateDatasetForm → 预计编号与全套预览 → 明确确认 → 原页作业卡片；成功后可到两棵树查看。
+ * @returns CreateDatasetForm → 预计编号与全套预览 → 明确确认 → 原页作业卡片；成功后可在列表中查看。
  * @throws 无；坏 URL 显示可修正提示；缺元信息未选格式及编号冲突经统一诊断要求重新预览。
  * @sideEffects useCreationFlow 提交只读预览及确认，类型化 search 保存模式和预览编号；恢复失败沿用全局提示及 /navigation/recovery，提交按钮禁用并说明原因。
  * @timeSemantics 来源印记时刻由服务器提供，页面只显示本地时间；请求预算、缓存和终态停轮询沿用现有 jobs 常量。

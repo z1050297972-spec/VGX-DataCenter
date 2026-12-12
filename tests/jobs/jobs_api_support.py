@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import cast
 
 from argon2 import PasswordHasher
-from fastapi.testclient import TestClient
 from httpx import Client
 
 from rdp.accounts.security import PasswordCodec
@@ -24,6 +23,7 @@ from tests.accounts.account_api_support import ApiCase, Clock
 from tests.accounts.accounts_support import EXAMPLE_SECRET, NOW
 from tests.conftest import seed_migrated_database
 from tests.jobs.scheduling.jobs_scheduling_support import catalog_fixture
+from tests.support.http_client import TestClient
 
 
 @contextmanager

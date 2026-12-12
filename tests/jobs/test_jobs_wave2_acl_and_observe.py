@@ -195,7 +195,7 @@ def test_member_list_jobs_batches_acl_and_denied_paths_without_n_plus_1(tmp_path
                 ("ds-pub", "pub_root", pub_dir),
                 ("ds-sec", "sec_root", sec_dir),
             ):
-                ep = f"按任务/{ds_id}"
+                ep = f"数据集/{ds_id}"
                 session.add(
                     DatasetRow(
                         dataset_id=ds_id,
@@ -220,7 +220,7 @@ def test_member_list_jobs_batches_acl_and_denied_paths_without_n_plus_1(tmp_path
                         path=ep,
                         dataset_id=ds_id,
                         scan_id=1,
-                        view="task",
+                        view="dataset",
                         format=None,
                         version=None,
                         name=ds_id,

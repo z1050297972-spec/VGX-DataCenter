@@ -206,7 +206,7 @@ def test_migrate_dispatch(tmp_path: Path) -> None:
     assert run_maintenance(Command("migrate"), inputs=inputs, console=console) == 0
     paths = state_paths(load_config(environ=inputs.environ, home=inputs.home).config, ())
     check_database_version(paths.database)
-    assert "0025_standalone_model_weights" in cast(io.StringIO, console.stdout).getvalue()
+    assert "0026_single_root_datasets" in cast(io.StringIO, console.stdout).getvalue()
 
 
 def test_accounts_require_current_database(tmp_path: Path) -> None:
@@ -492,11 +492,11 @@ def test_web_adapter(tmp_path: Path) -> None:
     import shutil
 
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
     from httpx import Client
 
     from rdp.api.production import UvicornRunner
     from rdp.ops.runtime import prepare_service
+    from tests.support.http_client import TestClient
 
     inputs = runtime_inputs(tmp_path)
     runtime = prepare_service("web", no_stderr=True, inputs=inputs)
@@ -619,7 +619,7 @@ def test_status_human_readable_summary(tmp_path: Path) -> None:
         out = cast(io.StringIO, ready_console.stdout).getvalue()
         assert "平台版本：0.1.0 (aaaaaaa)" in out
         assert str(cfg_file) in out
-        assert "0025_standalone_model_weights" in out and "已最新" in out
+        assert "0026_single_root_datasets" in out and "已最新" in out
         assert f"127.0.0.1:{port}（可达" in out
         assert "在线" in out and "PID 4321" in out
         assert "活跃作业数：2" in out

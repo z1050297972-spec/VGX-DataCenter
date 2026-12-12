@@ -18,16 +18,16 @@ function adminFetch(): FetchImplementation {
 }
 
 describe("统一外壳", () => {
-  // 契约：账号、操作日志、登录日志、作业、存储根、数据集都在同一个“主菜单”里，
+  // 契约：账号、操作日志、登录日志、作业、存储盘、数据集都在同一个“主菜单”里，
   // 切换页面后菜单仍是同一个，当前页带 aria-current。
   it("六个页面共用同一个主菜单，当前页高亮", async () => {
     const page = mountPage("/", adminFetch());
     try {
       const menu = await screen.findByRole("navigation", { name: "主菜单" });
-      for (const name of ["账号管理", "操作日志", "登录日志", "作业", "存储根", "数据集"])
+      for (const name of ["账号管理", "操作日志", "登录日志", "作业", "存储盘", "数据集"])
         expect(within(menu).getByRole("link", { name })).toBeTruthy();
       for (const [name, path] of [
-        ["存储根", "/storage-roots"],
+        ["存储盘", "/storage-roots"],
         ["作业", "/jobs"],
         ["账号管理", "/accounts"],
         ["数据集", "/datasets"],

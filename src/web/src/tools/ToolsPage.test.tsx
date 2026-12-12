@@ -286,7 +286,7 @@ it("验证契约：/tools 动态加载清单表单，提交运行后跳转到 /j
   // 在 9 宫格卡片列表点击工具卡片，自动带入 URL 中的 datasetId 进入独立详情/运行视图。
   fireEvent.click(await screen.findByRole("button", { name: /mcap2lerobot/ }));
   const runButton = await screen.findByRole("button", { name: "运行工具" });
-  // 等待可写存储根异步加载并自动填入表单后，实时命令行预览应包含 nas_platform 与默认参数。
+  // 等待可写存储盘异步加载并自动填入表单后，实时命令行预览应包含 nas_platform 与默认参数。
   const previewBox = await screen.findByLabelText("命令行预览");
   await waitFor(() => {
     expect(previewBox.textContent).toContain("nas_platform/暂存/工具/");
@@ -367,7 +367,7 @@ it("验证契约：切换只读模式自动切为不登记并实时更新命令�
   });
 });
 
-it("验证契约：输出存储根下拉仅开放可写且拥有 read_write 有效权限的根，过滤仅有 read 权限的可写根", async () => {
+it("验证契约：输出存储盘下拉仅开放可写且拥有 read_write 有效权限的根，过滤仅有 read 权限的可写根", async () => {
   const fetchImpl: FetchImplementation = (request) => {
     const { pathname } = new URL(request.url);
     if (pathname === "/api/auth/me") {
@@ -423,7 +423,7 @@ it("验证契约：输出存储根下拉仅开放可写且拥有 read_write 有�
     expect(previewBox.textContent).toContain("writable_and_rw_member/暂存/工具/");
   });
   expect(previewBox.textContent).not.toContain("writable_but_ro_member");
-  fireEvent.mouseDown(screen.getByRole("combobox", { name: "输出可写存储根" }));
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "输出可写存储盘" }));
   expect(
     await screen.findByRole("option", { name: "writable_and_rw_member（/mnt/rw_member）" }),
   ).toBeTruthy();
@@ -1389,10 +1389,10 @@ it("验证契约：前端严格以清单 modifies_input 布尔值渲染原位徽
     </QueryClientProvider>,
   );
   expect(await screen.findByText("无新目录产物")).toBeTruthy();
-  expect(screen.queryByText("原位修改输入（无新目录产物）")).toBeNull();
+  expect(screen.queryByText("直接修改原文件，不生成新目录")).toBeNull();
   auditRender.unmount();
 
-  // 3. 详情页：文案无任何原位字样但 modifies_input=true 的模式必须渲染「原位修改输入（无新目录产物）」。
+  // 3. 详情页：文案无任何原位字样但 modifies_input=true 的模式必须渲染「直接修改原文件，不生成新目录」。
   const mutateQueryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const mutateRouter = createAppRouter({
     queryClient: mutateQueryClient,
@@ -1407,10 +1407,10 @@ it("验证契约：前端严格以清单 modifies_input 布尔值渲染原位徽
       <RouterProvider router={mutateRouter} />
     </QueryClientProvider>,
   );
-  expect(await screen.findByText("原位修改输入（无新目录产物）")).toBeTruthy();
+  expect(await screen.findByText("直接修改原文件，不生成新目录")).toBeTruthy();
 });
 
-it("验证契约：uses_output_dir=false 的无输出工具免选可写存储根且无任何可写根时仍可提交 output_root=null", async () => {
+it("验证契约：uses_output_dir=false 的无输出工具免选可写存储盘且无任何可写根时仍可提交 output_root=null", async () => {
   const firstSampleMode = SAMPLE_TOOL.modes[0];
   if (!firstSampleMode) throw new Error("SAMPLE_TOOL 缺少默认模式");
   const verifyOnlyTool = {
@@ -1442,7 +1442,7 @@ it("验证契约：uses_output_dir=false 的无输出工具免选可写存储根
       return Response.json({ tools_dir: "/mnt/datasets/工具", items: [verifyOnlyTool] });
     }
     if (url.pathname === "/api/storage-roots") {
-      // 刻意返回 0 个可写存储根，验证无输出工具完全不依赖可写输出根。
+      // 刻意返回 0 个可写存储盘，验证无输出工具完全不依赖可写输出根。
       return Response.json({ items: [] });
     }
     if (url.pathname === "/api/tools/verify_only_tool/run" && request.method === "POST") {
@@ -1468,8 +1468,8 @@ it("验证契约：uses_output_dir=false 的无输出工具免选可写存储根
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  expect(await screen.findByText(/无需选择可写输出存储根/)).toBeTruthy();
-  expect(screen.queryByLabelText("输出可写存储根")).toBeNull();
+  expect(await screen.findByText(/无需选择可写输出存储盘/)).toBeTruthy();
+  expect(screen.queryByLabelText("输出可写存储盘")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "运行工具" }));
   await waitFor(() => {
     expect(submittedBody).not.toBeNull();

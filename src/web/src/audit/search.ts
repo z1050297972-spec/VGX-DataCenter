@@ -11,7 +11,7 @@ import {
  * 验证操作日志路由的 search，并返回类型化筛选。
  * @param _search - Router 提供的不可信键值，允许未知值类型；不是自行解析的 searchStr。
  * @returns OperationSearch；缺失字段保持缺失，时间要求带偏移的 ISO 8601 并规范化 UTC；start 含、end 不含。account_id 表示操作人，target_account_id 表示对象账号，两者可各自省略或同时按交集查询；编号输出为十进制文本且不超过 2^63-1；输入也接受 Number.isSafeInteger 且为正的 number，超出安全整数范围的 number 因可能丢精度而拒绝，字符串编号规则不变。limit 1-100，cursor 最长 512 字符。未知键忽略，不回显其值。
- * @throws Error 已知字段非法、数组、重复值、naive/倒置时间、未知枚举、越界编号/limit 或超长游标；路由将错误转换为无效筛选状态，保留页面及筛选表单并显示“日志筛选参数不合法”，不发日志请求、不回退查全部，不把输入放异常。
+ * @throws Error 已知字段非法、数组、重复值、naive/倒置时间、未知枚举、越界编号/limit 或超长游标；路由将错误转换为无效筛选状态，保留页面及筛选表单并显示“日志筛选条件无效”，不发日志请求、不回退查全部，不把输入放异常。
  * @sideEffects 无；不发请求、不直接改地址栏或存储。页面用对应路由的 useSearch 读取，不回退为全部记录；任一账号筛选改变时页面须清 cursor，两个值都参与 Query key。
  * @timeSemantics 同步校验，无时钟/等待；时间比较用绝对 UTC 时刻，回拨不影响筛选。
  */
@@ -29,7 +29,7 @@ export function validateOperationSearch(_search: Record<string, unknown>): Opera
  * 验证登录日志路由的 search，并返回类型化筛选。
  * @param _search - TanStack Router 提供的未信任键值；不接收或解析 URLSearchParams。
  * @returns LoginSearch；时间 [start,end)、账号编号、kind/result 和游标交集，缺失表示全部；编号接受规范十进制字符串或正的安全整数 number，统一返回字符串，超出安全整数范围的 number 拒绝；未知账号通过 account_missing 结果筛选，不靠输入登录名。
- * @throws Error 已知字段形状/枚举/带偏移时间/编号/limit/游标非法；路由保留页面及筛选表单，显示“日志筛选参数不合法”且不发日志请求，不回显值。
+ * @throws Error 已知字段形状/枚举/带偏移时间/编号/limit/游标非法；路由保留页面及筛选表单，显示“日志筛选条件无效”且不发日志请求，不回显值。
  * @sideEffects 无；筛选提交由页面 useNavigate 更新 typed search，改变任意筛选时清 cursor。
  * @timeSemantics 同步，无墙钟/等待；同一有效 URL 刷新和分享得到同一筛选条件。
  */
@@ -58,8 +58,8 @@ export const OPERATION_LABELS = {
   cancel_job: "取消作业",
   rebuild_index: "重建索引",
   create_link: "建链",
-  create_dataset: "新增数据集",
-  repoint_dataset: "改指向",
+  create_dataset: "新建数据集",
+  repoint_dataset: "修改存放路径",
   edit_dataset_fields: "编辑数据集字段",
   consolidate_task_datasets: "归并任务数据集",
   set_data_origin: "标注数据来源",
@@ -76,11 +76,11 @@ export const OPERATION_LABELS = {
   retire_collection_term: "停用采集词表项",
   restore_collection_term: "恢复采集词表项",
   delete_collection_term: "删除采集词表项",
-  sync_storage_datasets: "批量同步存储根数据集",
-  create_storage_root: "新增存储根",
-  update_storage_root: "修改存储根",
-  delete_storage_root: "删除存储根",
-  set_storage_root_permissions: "设置存储根权限",
+  sync_storage_datasets: "批量同步存储盘数据集",
+  create_storage_root: "新增存储盘",
+  update_storage_root: "修改存储盘",
+  delete_storage_root: "删除存储盘",
+  set_storage_root_permissions: "设置存储盘权限",
   add_storage_scan_ignore: "添加扫描忽略路径",
   remove_storage_scan_ignore: "移除扫描忽略路径",
   dismiss_storage_path_migration: "关闭路径迁移提醒",
@@ -119,7 +119,7 @@ const MAX_ACCOUNT_ID = 9223372036854775807n;
 
 // 所有坏参数共用固定提示，避免在路由错误边界暴露输入原文。
 function invalid(): never {
-  throw new Error("日志筛选参数不合法");
+  throw new Error("日志筛选条件无效");
 }
 // Router 会把未加引号的数字解析成 number；仅安全整数可无损转为编号文本。
 function identifier(value: unknown): string {

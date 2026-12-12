@@ -256,7 +256,7 @@ def _seed_dataset(
             )
             session.add(scan)
             session.flush()
-        entry_path = f"按任务/{name}"
+        entry_path = f"数据集/{name}"
         session.add(
             DatasetRow(
                 dataset_id=dataset_id,
@@ -281,7 +281,7 @@ def _seed_dataset(
                 path=entry_path,
                 dataset_id=dataset_id,
                 scan_id=scan.scan_id,
-                view="task",
+                view="dataset",
                 format=None,
                 version=None,
                 name=name,

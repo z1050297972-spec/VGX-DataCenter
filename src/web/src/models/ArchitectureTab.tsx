@@ -1,4 +1,4 @@
-// Tab 1 · 架构与规则：全局默认权重存储根配置、模型架构台账、补建目录与管理员 CRUD/停用恢复。
+// Tab 1 · 架构与规则：全局默认权重存储盘配置、模型架构台账、补建目录与管理员 CRUD/停用恢复。
 import { useState, type ReactElement } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
@@ -70,11 +70,11 @@ function GlobalWeightSettingsCard({
 
   if (!isAdmin) {
     return (
-      <Card size="small" title="全局默认模型权重存储配置">
+      <Card size="small" title="默认权重存放位置">
         <div className="models-soft-panel">
           <div className="models-kv-strip">
             <div className="models-kv-tile">
-              <span className="models-kv-label">默认权重存储根</span>
+              <span className="models-kv-label">默认权重存储盘</span>
               <span className="models-kv-value">
                 {settings?.default_storage_root_name ?? "未配置"}
               </span>
@@ -135,7 +135,7 @@ function AdminWeightSettingsEditor({
   }
 
   return (
-    <Card size="small" title="全局默认模型权重存储配置（新建架构默认继承）">
+    <Card size="small" title="新建架构的默认权重存放位置">
       <div className="models-stack">
         {updateSettings.error && <DiagnosticCard failure={toFailureView(updateSettings.error)} />}
         {savedNotice && <Alert type="success" showIcon title={savedNotice} />}
@@ -143,14 +143,14 @@ function AdminWeightSettingsEditor({
           <div className="models-inline-form">
             <div className="models-field">
               <label htmlFor="default-weight-root" className="models-field-label">
-                默认权重存储根（仅列出可写的模型权重/混合根）
+                默认权重存储盘（仅列出可写的模型权重/混合根）
               </label>
               <Select<string | undefined>
                 id="default-weight-root"
-                aria-label="默认权重存储根"
+                aria-label="默认权重存储盘"
                 className="models-full-width"
                 allowClear
-                placeholder="选择默认权重存储根"
+                placeholder="选择默认权重存储盘"
                 value={rootName ?? undefined}
                 disabled={updateSettings.isPending}
                 options={eligibleRoots.map((root) => ({
@@ -187,11 +187,11 @@ function AdminWeightSettingsEditor({
           <Alert
             type="info"
             showIcon
-            title="当前没有可用的模型权重存储根"
+            title="当前没有可用的模型权重存储盘"
             description={
               <span>
-                下拉列表仅显示用途为「模型权重」或「混合」且允许「可写」的存储根。请先
-                <Link to="/storage-roots">前往「存储根」查看 NAS 接入流程并登记或调整用途</Link>。
+                下拉列表仅显示用途为「模型权重」或「混合」且允许「可写」的存储盘。请先
+                <Link to="/storage-roots">前往「存储盘」查看 NAS 接入流程并登记或调整用途</Link>。
               </span>
             }
           />
@@ -341,7 +341,7 @@ function buildArchitectureColumns(params: {
           {arch.status === "active" ? (
             <Popconfirm
               title={`确认停用架构「${arch.name}」？`}
-              description="仅在平台台账停用，绝不会删除或移动磁盘上的任何物理目录与权重文件。"
+              description="停用后，磁盘上的目录和权重文件会保留在原处。"
               okText="确认停用"
               cancelText="取消"
               onConfirm={() => {
@@ -376,7 +376,7 @@ function buildArchitectureColumns(params: {
             </Button>
           )}
           {arch.weight_count > 0 ? (
-            <Tooltip title="该架构下仍有关联权重，请先到「权重仓库」编辑对应权重、改选为「独立模型（不绑定架构）」后再删除">
+            <Tooltip title="该架构下仍有关联权重，请先在「权重仓库」编辑对应权重、改选为「独立模型（不绑定架构）」后再删除">
               <Button aria-label={`删除 ${arch.name}`} size="small" danger disabled>
                 删除
               </Button>
@@ -384,7 +384,7 @@ function buildArchitectureColumns(params: {
           ) : (
             <Popconfirm
               title={`确认删除架构「${arch.name}」？`}
-              description="仅从平台移除该架构及准入核验记录，绝不会删除磁盘上的任何目录与权重文件。"
+              description="将删除平台中的架构和准入检查记录，磁盘上的目录和权重文件会保留。"
               okText="确认删除"
               cancelText="取消"
               onConfirm={() => {
@@ -458,7 +458,7 @@ export function ArchitectureTab(): ReactElement {
   const jobFeedback = useModelJobFeedback((_settled, succeeded) => {
     void queryClient.invalidateQueries({ queryKey: ["models"] });
     if (succeeded) {
-      setNotice("架构目录补建作业已完成，已刷新最新目录状态。");
+      setNotice("缺少的架构目录已创建，目录状态已更新。");
     } else {
       setNotice(null);
     }

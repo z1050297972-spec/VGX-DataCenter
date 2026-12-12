@@ -68,13 +68,13 @@ def difference(
         Diagnostic(
             level=DiagnosticLevel.WARNING if notice else DiagnosticLevel.ERROR,
             category=DiagnosticCategory.INPUT,
-            stage="检查导航一致性",
+            stage="检查数据集目录",
             source="平台",
             objects=objects,
             rule=rule,
             actual=_preview(actual),
             expected=_preview(expected),
-            consequence="保留入口展示；有规范副本时以规范副本为准，不自动修改导航",
+            consequence="保留当前记录，不自动修改目录",
             next_step="核对指定入口和字段，修正后重新扫描",
         ),
     )

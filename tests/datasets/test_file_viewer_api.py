@@ -56,7 +56,7 @@ def test_reads_original_bytes(
     tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """验证契约：JSON原字节、禁止缓存/嗅探；存储打开请求O_NOATIME并在EPERM时只读回退。"""
-    target = fake_nav.nav_root / "按任务/libero_10/原始数据"
+    target = fake_nav.nav_root / "数据集/libero_10/原始数据"
     expected = (target / "meta/info.json").read_bytes()
     import errno
     import os
@@ -96,7 +96,7 @@ def test_reads_original_bytes(
 
 def test_video_ranges_and_streaming(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """验证契约：视频支持首段、尾段、开放末尾、截尾、无Range及416，字节和长度精确。"""
-    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    target = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve()
     (target / "clip.mp4").write_bytes(b"0123456789")
     params = {"link_name": "原始数据", "path": "clip.mp4"}
     with browser_case(tmp_path / "state", fake_nav) as case:
@@ -128,7 +128,7 @@ def test_video_ranges_and_streaming(tmp_path: Path, fake_nav: FakeNavigation) ->
 
 def test_rejects_unsafe_paths_and_offline_storage(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """验证验收1：两接口拒绝穿越、绝对路径、越界链和非登记链接；离线返回502五段诊断。"""
-    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    target = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve()
     (target / "escape").symlink_to(tmp_path)
     with browser_case(tmp_path / "state", fake_nav) as case:
         setup_viewer(case, fake_nav)
@@ -156,7 +156,7 @@ def test_rejects_unsafe_paths_and_offline_storage(tmp_path: Path, fake_nav: Fake
 
 def test_large_text_is_rejected(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """验证验收1：文本超过32MiB时拒绝而不读取或返回部分正文。"""
-    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    target = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve()
     with (target / "large.txt").open("wb") as stream:
         stream.truncate(32 * 1024 * 1024 + 1)
     with browser_case(tmp_path / "state", fake_nav) as case:
@@ -243,7 +243,7 @@ def test_pagination_limit_and_registered_target_drift(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
     """验证分页/只读契约：最多500项、末页准确；实际链接与清单不符时拒绝，不暴露替换目标。"""
-    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    target = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve()
     folder = target / "many"
     folder.mkdir()
     for index in range(501):
@@ -265,7 +265,7 @@ def test_pagination_limit_and_registered_target_drift(
             ).status_code
             == 422
         )
-        link = fake_nav.nav_root / "按任务/libero_10/原始数据"
+        link = fake_nav.nav_root / "数据集/libero_10/原始数据"
         link.unlink()
         link.symlink_to(fake_nav.storage_roots[1].path)
         assert (
@@ -280,7 +280,7 @@ def test_unknown_text_extension_still_obeys_size_limit(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
     """验证文本上限不依赖主机MIME登记：无MIME的log/jsonl和application/yaml均不能绕过32MiB。"""
-    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    target = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve()
     for name in ("large.log", "large.jsonl", "config.yaml", "README"):
         with (target / name).open("wb") as stream:
             stream.truncate(32 * 1024 * 1024 + 1)
@@ -300,7 +300,7 @@ def test_short_reads_fill_requested_range(
     """验证Range原字节契约：系统短读不等于EOF，仍应填满已声明范围而非误报文件变化。"""
     import os
 
-    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    target = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve()
     (target / "short.mp4").write_bytes(b"0123456789")
     original = os.pread
 
@@ -404,7 +404,7 @@ def test_lerobot_v3_episode_inspector_preserves_spikes_and_rejects_non_v3(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
     """契约：GET /episode 支持 LeRobot v3 子集路径、双相机区间解析与保极值下采样，并拒绝非 v3 与越界集号。"""
-    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    target = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve()
     subset_dir = target / "sub_v3_task"
     _write_lerobot_v3_tree(subset_dir)
 

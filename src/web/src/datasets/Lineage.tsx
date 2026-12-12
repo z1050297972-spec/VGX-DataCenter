@@ -122,7 +122,7 @@ function RelatedDataset({
   item: DatasetDetail["lineage"]["downstream"][number];
 }): ReactElement {
   return item.entry_path ? (
-    <Link to="/datasets" search={{ selected: item.entry_path, tree_view: "task" }}>
+    <Link to="/datasets" search={{ selected: item.entry_path }}>
       {item.name ?? item.dataset_id}
     </Link>
   ) : (

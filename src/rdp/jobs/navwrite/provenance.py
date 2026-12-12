@@ -1,7 +1,7 @@
 """`来源.json` 的格式与读写（领域层，M1-07，ADR 0008）。
 
 第 2 版只存身份、采集任务和血缘；兼容读取第 1 版并忽略其中的数据来源字段。
-只在按任务入口存在，按格式入口不放副本。自动血缘只追加，人工补录可整条删除；没有文件表示来历未知。
+只在数据集目录存在。自动血缘只追加，人工补录可整条删除；没有文件表示来历未知。
 本模块负责内存里的模型和纯函数；写盘走 NavWritePlan 的 WriteFileStep，不另开写路径。
 """
 
@@ -88,7 +88,7 @@ class ProvenanceDocument(BaseModel):
         model_config: 冻结，拒绝未知字段。
         schema_version: 固定 2；第 1 版读取时先丢弃来源字段再转换。
         dataset_id: 永久编号，必须与入口里其他三份 JSON 一致。
-        dataset_name: 数据集名，等于按任务入口的目录名。
+        dataset_name: 数据集名，等于数据集目录的目录名。
         collection_task_id: 兼容旧采集任务编号，缺键为 None；M3 不用于关联，编辑原文时保持原样。
         lineage: 血缘记录，按 record_id 升序，空元组表示"来历未知"。
     """
@@ -121,10 +121,10 @@ class ProvenanceRead:
 
 
 def read_provenance(entry_dir: Path) -> ProvenanceRead:
-    """读取按任务入口里的来源.json，替代第 01 张"只看有没有"的做法。
+    """读取数据集目录里的来源.json，替代第 01 张"只看有没有"的做法。
 
     Args:
-        entry_dir: 按任务入口目录的绝对路径，路径分量不得是软链接。
+        entry_dir: 数据集目录目录的绝对路径，路径分量不得是软链接。
 
     Returns:
         ProvenanceRead。文件不存在为 ABSENT；是软链接、非普通文件、超过 MAX_DOCUMENT_BYTES、
@@ -154,7 +154,7 @@ def new_provenance(dataset_id: str, dataset_name: str) -> ProvenanceDocument:
 
     Args:
         dataset_id: 非空永久编号，例如 dataset-36。
-        dataset_name: 非空按任务入口目录名。
+        dataset_name: 非空数据集目录目录名。
 
     Returns:
         第 2 版 ProvenanceDocument，collection_task_id 为 None，lineage 为空元组。

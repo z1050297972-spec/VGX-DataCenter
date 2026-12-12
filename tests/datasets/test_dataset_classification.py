@@ -7,8 +7,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 from rdp.jobs.datasets import vocabulary
 from rdp.jobs.datasets.reading import read_entry
 from tests.accounts.account_api_support import ApiCase
@@ -26,6 +24,7 @@ SCENE_CODES = (
     "logistics",
     "industrial",
     "public_space",
+    "lab",
     "mixed",
     "unknown",
 )
@@ -41,6 +40,7 @@ TASK_CODES = (
     "bimanual",
     "human_demo",
     "long_horizon",
+    "multi_task",
     "unknown",
 )
 
@@ -53,8 +53,8 @@ def label(
     tasks: Any = None,
     robot_model: Any = None,
 ) -> None:
-    """只改按任务规范副本的 数据集信息.json 顶层三个字段；None 表示不写该键。"""
-    path = nav.nav_root / "按任务" / name / "数据集信息.json"
+    """只改数据集规范副本的 数据集信息.json 顶层三个字段；None 表示不写该键。"""
+    path = nav.nav_root / "数据集" / name / "数据集信息.json"
     data = json.loads(path.read_text())
     for key, value in (("scene", scene), ("tasks", tasks), ("robot_model", robot_model)):
         if value is not None:
@@ -63,7 +63,7 @@ def label(
 
 
 def test_vocabulary_matches_approved_draft() -> None:
-    """契约：场景 10 个、任务 12 个，编码顺序与中文名称同 vocab-draft.md；编码唯一。"""
+    """内置场景和任务按约定顺序列出，包括实验室和多任务合集。"""
     assert tuple(item.code for item in vocabulary.SCENES) == SCENE_CODES
     assert tuple(item.code for item in vocabulary.TASKS) == TASK_CODES
     assert vocabulary.scene_name("kitchen") == "家居-厨房"
@@ -188,11 +188,31 @@ def test_filter_options_carry_vocabulary_names_and_counts(
     with browser_case(tmp_path / "state", fake_nav) as case:
         options = case.client.get("/api/datasets/filters").json()
         scenes = {item["value"]: item for item in options["scenes"]}
-        assert [item["value"] for item in options["scenes"]][:10] == list(SCENE_CODES)
-        assert scenes["tabletop"] == {"value": "tabletop", "label": "桌面", "count": 1}
+        assert [item["value"] for item in options["scenes"]][: len(SCENE_CODES)] == list(
+            SCENE_CODES
+        )
+        assert scenes["tabletop"] == {
+            "value": "tabletop",
+            "label": "桌面",
+            "count": 1,
+            "known_bytes": 0,
+            "dataset_count": 1,
+        }
         assert scenes["kitchen"]["count"] == 0
-        assert scenes["厨房"] == {"value": "厨房", "label": "厨房", "count": 1}
-        assert options["scenes"][-1] == {"value": "unlabeled", "label": "未标注", "count": 3}
+        assert scenes["厨房"] == {
+            "value": "厨房",
+            "label": "厨房",
+            "count": 1,
+            "known_bytes": 0,
+            "dataset_count": 1,
+        }
+        assert options["scenes"][-1] == {
+            "value": "unlabeled",
+            "label": "未标注",
+            "count": 3,
+            "known_bytes": 0,
+            "dataset_count": 3,
+        }
         tasks = {item["value"]: item for item in options["tasks"]}
         assert tasks["pick_place"]["count"] == 2 and tasks["pick_place"]["label"] == "抓取放置"
         assert tasks["tidy"]["count"] == 1 and tasks["fold"]["count"] == 0
@@ -201,69 +221,6 @@ def test_filter_options_carry_vocabulary_names_and_counts(
         assert [item["code"] for item in options["scene_vocabulary"]] == list(SCENE_CODES)
         assert [item["code"] for item in options["task_vocabulary"]] == list(TASK_CODES)
         assert options["scene_vocabulary"][0] == {"code": "kitchen", "name": "家居-厨房"}
-
-
-def test_scene_tree_groups_canonical_entries(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """契约：按场景树只含按任务规范入口；场景节点显示中文名，数量按去重数据集；筛选同样作用于它。"""
-    label(fake_nav, "libero_10", scene=["tabletop", "kitchen"], tasks=["pick_place"])
-    label(fake_nav, "EgoProDemo", scene="tabletop")
-    with browser_case(tmp_path / "state", fake_nav) as case:
-        nodes = case.client.get("/api/datasets/trees").json()["nodes"]
-        assert [node["path"] for node in nodes] == sorted(node["path"] for node in nodes)
-        scene = [node for node in nodes if node["view"] == "scene"]
-        by_path = {node["path"]: node for node in scene}
-        assert by_path["按场景"]["kind"] == "view" and by_path["按场景"]["dataset_count"] == 5
-        assert by_path["按场景/tabletop"]["name"] == "桌面"
-        assert by_path["按场景/tabletop"]["kind"] == "scene"
-        assert by_path["按场景/tabletop"]["dataset_count"] == 2
-        assert by_path["按场景/unlabeled"]["name"] == "未标注"
-        assert by_path["按场景/unlabeled"]["dataset_count"] == 3
-        leaves = [node for node in scene if node["kind"] == "entry"]
-        assert len(leaves) == 6
-        assert by_path["按场景"]["entry_count"] == 5
-        assert by_path["按场景/kitchen/libero_10"]["entry_path"] == "按任务/libero_10"
-        response = case.client.get("/api/datasets", params={"entry_path": "按场景/kitchen"})
-        assert [item["name"] for item in response.json()["items"]] == ["libero_10"]
-        libero = next(node for node in leaves if node["path"] == "按场景/tabletop/libero_10")
-        assert libero["path"] == "按场景/tabletop/libero_10"
-        assert libero["parent_path"] == "按场景/tabletop"
-        assert libero["entry_path"] == "按任务/libero_10"
-        assert libero["dataset_id"] == "dataset-14"
-        # 原有两棵树的节点不变，视图字段仍是 task/format。
-        assert {node["view"] for node in nodes} == {"task", "format", "scene"}
-        filtered = case.client.get("/api/datasets/trees", params={"tasks": ["pick_place"]}).json()
-        scene_leaves = [
-            node["name"]
-            for node in filtered["nodes"]
-            if node["view"] == "scene" and node["kind"] == "entry"
-        ]
-        assert scene_leaves == ["libero_10", "libero_10"]
-
-
-@pytest.mark.parametrize("params", [{"tasks": ["unlabeled", "fold"]}])
-def test_trees_reject_conflicting_unlabeled(
-    tmp_path: Path, fake_nav: FakeNavigation, params: dict[str, Any]
-) -> None:
-    """契约：树与列表共用筛选校验，未标注与具体任务同选也是 422。"""
-    with browser_case(tmp_path / "state", fake_nav) as case:
-        assert case.client.get("/api/datasets/trees", params=params).status_code == 422
-
-
-@pytest.mark.parametrize("scene", ["tabletop", "..", "custom/厨房"])
-def test_scene_tree_paths_are_browsable(
-    tmp_path: Path, fake_nav: FakeNavigation, scene: str
-) -> None:
-    """契约：树返回的场景目录及叶路径均可用于列表筛选；词表外斜线和点不变成目录穿越。"""
-    label(fake_nav, "libero_10", scene=scene)
-    with browser_case(tmp_path / "state", fake_nav) as case:
-        nodes = case.client.get("/api/datasets/trees").json()["nodes"]
-        leaf = next(
-            node for node in nodes if node["view"] == "scene" and node["dataset_id"] == "dataset-14"
-        )
-        for path in (leaf["parent_path"], leaf["path"]):
-            response = case.client.get("/api/datasets", params={"entry_path": path})
-            assert response.status_code == 200, response.text
-            assert [item["name"] for item in response.json()["items"]] == ["libero_10"]
 
 
 def _run_auto_apply_rename(
@@ -295,10 +252,10 @@ def _run_auto_apply_rename(
     assert apply_result.summary is not None and not apply_result.summary.aborted
 
 
-def test_rename_classification_auto_apply_syncs_replicas_and_index(
+def test_rename_classification_auto_apply_updates_directory_and_index(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
-    """契约：auto_apply=True 重命名自定义场景与任务时自动入队写入，同步规范副本、格式副本与索引。"""
+    """契约：auto_apply=True 重命名自定义场景与任务时自动入队写入，同步数据集信息与索引。"""
     label(fake_nav, "EgoProDemo", scene=" 旧实验室 ", tasks=["抓杯子", "保留任务"])
     label(fake_nav, "libero_10", scene=["旧实验室", "tabletop"], tasks=["抓杯子"])
     with browser_case(tmp_path / "state", fake_nav) as case:
@@ -314,21 +271,11 @@ def test_rename_classification_auto_apply_syncs_replicas_and_index(
             "libero_10": (["新实验室", "tabletop"], ["拿取水杯"]),
         }
         for name, (expected_scene, expected_tasks) in expected.items():
-            canonical_path = fake_nav.nav_root / "按任务" / name / "数据集信息.json"
+            canonical_path = fake_nav.nav_root / "数据集" / name / "数据集信息.json"
             canonical_bytes = canonical_path.read_bytes()
             canonical_data = json.loads(canonical_bytes)
             assert canonical_data["scene"] == expected_scene
             assert canonical_data["tasks"] == expected_tasks
-            dataset_id = canonical_data["dataset_id"]
-            format_entries = [
-                entry
-                for entry in fake_nav.manifest.entries
-                if entry.dataset_id == dataset_id and entry.path.startswith("按格式/")
-            ]
-            assert format_entries
-            for entry in format_entries:
-                replica_bytes = (fake_nav.nav_root / entry.path / "数据集信息.json").read_bytes()
-                assert replica_bytes == canonical_bytes
 
         rows = {row["name"]: row for row in case.client.get("/api/datasets").json()["items"]}
         assert (rows["EgoProDemo"]["scene"], rows["EgoProDemo"]["tasks"]) == (
@@ -379,21 +326,15 @@ def test_rename_classification_into_existing_tag_deduplicates_on_auto_apply(
         )
         _run_auto_apply_rename(case, fake_nav, kind="tasks", value="整理桌面", target_value="tidy")
 
-        libero_canonical = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+        libero_canonical = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
         libero_data = json.loads(libero_canonical.read_bytes())
         assert libero_data["scene"] == ["tabletop", "kitchen"]
         assert libero_data["tasks"] == ["tidy", "pick_place"]
-        assert (
-            fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/数据集信息.json"
-        ).read_bytes() == libero_canonical.read_bytes()
 
-        ego_canonical = fake_nav.nav_root / "按任务/EgoProDemo/数据集信息.json"
+        ego_canonical = fake_nav.nav_root / "数据集/EgoProDemo/数据集信息.json"
         ego_data = json.loads(ego_canonical.read_bytes())
         assert ego_data["scene"] == ["kitchen", "tabletop"]
         assert ego_data["tasks"] == ["pick_place", "tidy"]
-        assert (
-            fake_nav.nav_root / "按格式/lerobot/3.0/EgoProDemo/数据集信息.json"
-        ).read_bytes() == ego_canonical.read_bytes()
 
         rows = {row["name"]: row for row in case.client.get("/api/datasets").json()["items"]}
         assert (rows["libero_10"]["scene"], rows["libero_10"]["tasks"]) == (
@@ -444,7 +385,13 @@ def test_custom_classification_vocabulary_crud(tmp_path: Path, fake_nav: FakeNav
         filters = case.client.get("/api/datasets/filters").json()
         scenes = {item["value"]: item for item in filters["scenes"]}
         tasks = {item["value"]: item for item in filters["tasks"]}
-        assert scenes["cleanroom"] == {"value": "cleanroom", "label": "洁净室", "count": 0}
+        assert scenes["cleanroom"] == {
+            "value": "cleanroom",
+            "label": "洁净室",
+            "count": 0,
+            "known_bytes": 0,
+            "dataset_count": 0,
+        }
         assert tasks["screw_fasten"] == {"value": "screw_fasten", "label": "拧螺丝", "count": 0}
 
         deleted = case.client.delete(

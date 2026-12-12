@@ -551,3 +551,9 @@ def test_mount_path_allowlist_is_exact() -> None:
     assert python_mount_references(
         assertion + '    Path("/mnt").read_text()\n', filename="storage/test_storage_config.py"
     )
+
+
+@pytest.fixture
+def fake_nav(tmp_path: Path) -> FakeNavigation:
+    """历史样本的原样展开只在夹具和迁移契约中使用。"""
+    return expand_fake_nav(tmp_path, fixture_dir=FIXTURES)

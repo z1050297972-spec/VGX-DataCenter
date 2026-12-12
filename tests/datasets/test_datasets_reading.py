@@ -32,7 +32,7 @@ def test_omitted_version(fake_nav: FakeNavigation) -> None:
     entry_location = next(
         item
         for item in discover_entries(fake_nav.nav_root).entries
-        if item.dataset_name == "libero_10" and item.view.value == "task"
+        if item.dataset_name == "libero_10" and item.view.value == "dataset"
     )
     path = fake_nav.nav_root / entry_location.path / "原始路径.json"
     data: dict[str, Any] = json.loads(path.read_text())
@@ -63,7 +63,7 @@ def test_invalid_json() -> None:
     result = parse_document(LOCATION, "子任务.json", b"{")
     assert result.payload is None
     assert result.findings[0].diagnostic.rule == "JSON_INVALID"
-    assert result.findings[0].diagnostic.objects[0].value == "按任务/example"
+    assert result.findings[0].diagnostic.objects[0].value == "数据集/example"
     assert result.findings[0].diagnostic.consequence
 
 
@@ -140,8 +140,8 @@ def test_derived_fields(fake_nav: FakeNavigation) -> None:
 
     edit_json(path, change)
     result = read_entry(fake_nav.nav_root, loc, checkpoint=checkpoint)
-    assert result.links[0].entry_path == "按任务/libero_10/原始数据"
-    assert result.sources[0].entry_path == "按任务/libero_10/原始数据"
+    assert result.links[0].entry_path == "数据集/libero_10/原始数据"
+    assert result.sources[0].entry_path == "数据集/libero_10/原始数据"
     assert result.documents[0].payload is not None
     assert (
         cast(list[dict[str, Any]], result.documents[0].payload["links"])[0]["entry_path"]
@@ -154,10 +154,10 @@ def test_source_path_boundary() -> None:
     from rdp.jobs.datasets.reading import derive_source_entry_path
 
     links = (
-        Link("a", "/data", "directory", "按任务/example/a"),
-        Link("b", "/data/deep", "directory", "按任务/example/b"),
+        Link("a", "/data", "directory", "数据集/example/a"),
+        Link("b", "/data/deep", "directory", "数据集/example/b"),
     )
-    assert derive_source_entry_path(LOCATION, "/data/deep/child", links) == "按任务/example/b/child"
+    assert derive_source_entry_path(LOCATION, "/data/deep/child", links) == "数据集/example/b/child"
     assert derive_source_entry_path(LOCATION, "/database/child", links) == "/database/child"
     with pytest.raises(InputError):
         derive_source_entry_path(LOCATION, "relative", links)
@@ -195,12 +195,12 @@ def test_read_budgets(fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch)
 
 
 def test_empty_version_directories(fake_nav: FakeNavigation) -> None:
-    """验收2：空lerobot/2.0和2.1不当作数据集；archives映射保留原目录名和中文标点。"""
+    """仅枚举唯一目录，不能由数据块格式派生入口层级。"""
     catalog = discover_entries(fake_nav.nav_root)
-    assert len(catalog.entries) == 10
-    assert sum(item.view.value == "task" for item in catalog.entries) == 5
-    assert {item.format for item in catalog.entries} == {None, "lerobot", "mcap", "archives"}
-    assert all(item.version not in {"2.0", "2.1"} for item in catalog.entries)
+    assert len(catalog.entries) == 5
+    assert sum(item.view.value == "dataset" for item in catalog.entries) == 5
+    assert {item.format for item in catalog.entries} == {None}
+    assert all(item.version is None for item in catalog.entries)
 
 
 def test_raw_documents_share_single_read(

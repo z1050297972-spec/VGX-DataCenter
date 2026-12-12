@@ -1,4 +1,4 @@
-// 最小化 LeRobot v3 单条 Episode 同步查看器：双相机共享时间游标 + 1 条可选 state/action 保极值曲线。
+// 最小化 LeRobot v3 单条 Episode 同步回放器：双相机共享时间游标 + 1 条可选 state/action 保极值曲线。
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Flex, InputNumber, Select, Slider, Space, Tag, Typography } from "antd";
@@ -87,7 +87,7 @@ function buildDimensionOptions(feature: EpisodeFeatureOption | undefined) {
   });
 }
 
-/** LeRobot v3 单条 Episode 同步查看面板。 */
+/** LeRobot v3 单条 Episode 同步回放面板。 */
 export function EpisodeInspector(props: EpisodeInspectorProps): ReactElement {
   const { datasetId, linkName, subsetPath, onBrowseFiles } = props;
   const client = useAccountClient();
@@ -130,7 +130,7 @@ export function EpisodeInspector(props: EpisodeInspectorProps): ReactElement {
   const totalEpisodes = data?.total_episodes ?? 0;
 
   return (
-    <section aria-label="LeRobot v3 Episode 同步查看器" className="episode-inspector">
+    <section aria-label="LeRobot v3 Episode 同步回放器" className="episode-inspector">
       <Flex justify="space-between" align="center" gap="small" wrap>
         <Space wrap size="small">
           <Typography.Text strong>Episode 编号：</Typography.Text>
@@ -196,7 +196,7 @@ export function EpisodeInspector(props: EpisodeInspectorProps): ReactElement {
             <Alert
               type="info"
               showIcon
-              title="若该数据集包含多个子集目录，可先在文件目录中进入具体的 LeRobot v3 子集目录再点击「Episode 同步查看」。"
+              title="若该数据集包含多个子集目录，可先在文件目录中进入具体的 LeRobot v3 子集目录再点击「Episode 同步回放」。"
               action={
                 <Button size="small" onClick={onBrowseFiles}>
                   去选子集目录

@@ -45,7 +45,7 @@ export function VocabularyPage(): ReactElement {
           采集词表
         </Typography.Title>
         <Typography.Text type="secondary" className="collection-header-sub">
-          维护标准采集方式、采集用途以及数据集场景与任务词表。
+          在这里统一管理采集方式、用途和数据集的场景、任务标签。
         </Typography.Text>
       </header>
       <Card size="small" className="collection-tabs-card">

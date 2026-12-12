@@ -785,7 +785,7 @@ def _insert_indexed_ds(
             )
             session.add(scan)
             session.flush()
-        ep = f"按任务/{name}"
+        ep = f"数据集/{name}"
         session.add(
             DatasetRow(
                 dataset_id=dataset_id,
@@ -810,7 +810,7 @@ def _insert_indexed_ds(
                 path=ep,
                 dataset_id=dataset_id,
                 scan_id=scan.scan_id,
-                view="task",
+                view="dataset",
                 format=None,
                 version=None,
                 name=name,

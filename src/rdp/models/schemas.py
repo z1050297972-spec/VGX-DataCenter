@@ -248,7 +248,7 @@ class ModelWeightListResult(BaseModel):
 
 
 class DatasetArchLinkView(BaseModel):
-    """数据集规范按任务入口下的单条可见导航链接（供审核抽屉区分直连子集与容器内部子路径）。"""
+    """数据集规范数据集目录下的单条可见导航链接（供审核抽屉区分直连子集与容器内部子路径）。"""
 
     model_config = _VIEW_MODEL
 

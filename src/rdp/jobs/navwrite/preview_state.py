@@ -58,8 +58,8 @@ def capture_preview_state(
     Args:
         nav_root: 导航层根目录绝对路径，不是软链接。
         dataset_ids: 受影响的永久编号，不重复；新增数据集时为空元组。
-        new_destination: 单个新增数据集预计的按任务入口（相对 nav_root）；其余操作为 None。
-        new_destinations: 批量新增多个数据集预计的按任务入口元组，默认空元组。
+        new_destination: 单个新增数据集预计的数据集目录（相对 nav_root）；其余操作为 None。
+        new_destinations: 批量新增多个数据集预计的数据集目录元组，默认空元组。
         observed_entries: 可选复用的导航入口观察字典，避免锁内重复全树扫描。
         known_max_number: 可选复用的已扫描最大编号，避免锁内重复扫描编号。
         checkpoint: 必填的有界检查点，每个入口观察之间调用。

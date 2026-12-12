@@ -1,7 +1,7 @@
 """数据集读取值对象（领域层，M1-01）；描述导航事实与解析结果，不执行文件或数据库 I/O。
 
 JSON 用标准库兼容的递归类型保留未知字段；推导值另存，绝不覆写原载荷。
-损坏入口用位置展示，不能伪造永久 dataset_id；规范副本缺失也不把格式入口提升为规范副本。
+损坏入口用位置展示，不能伪造永久 dataset_id。
 """
 
 from dataclasses import dataclass
@@ -16,10 +16,9 @@ type JsonObject = dict[str, JsonValue]
 
 
 class View(StrEnum):
-    """由位置推导的两个视图，不能由 JSON 内字段决定。"""
+    """由位置推导的数据集入口，不能由 JSON 内字段决定。"""
 
-    TASK = "task"
-    FORMAT = "format"
+    DATASET = "dataset"
 
 
 class ProvenanceState(StrEnum):
@@ -89,9 +88,9 @@ class EntryLocation:
 
     Attributes:
         path: 相对 nav_root 的 POSIX 路径，不含空分量、..，不经软链接。
-        view: 按任务或按格式。
-        format: 格式稳定键；按任务为 None。
-        version: 格式版本非空文本；无版本层或按任务为 None。
+        view: 固定为 dataset。
+        format: 入口不再区分格式，固定为 None。
+        version: 入口无版本层，固定为 None。
         dataset_name: 最后一层目录名，原样保留中文、空格、括号和撇号。
     """
 
@@ -153,7 +152,7 @@ class Link:
 
 @dataclass(frozen=True)
 class Source:
-    """一个入口的原始数据块记录，不合并两个视图的不同载荷。
+    """一个入口的原始数据块记录，不合并数据集入口的不同载荷。
 
     Attributes:
         source_id: 既有永久编号，非空，不重算；重复仍保留并报告。

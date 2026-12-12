@@ -245,7 +245,6 @@ class _SizingExecutor:
                 counted = sum(
                     values[(entry.path, link.ordinal)].size_bytes
                     for entry in dataset.entries
-                    if entry.canonical
                     for link in entry.links
                 )
                 plan = None

@@ -476,7 +476,7 @@ it("筛选契约：时间要求带偏移且start小于end，start包含end不包
       { start: "2026-01-01T00:00:00Z", end: "2026-01-01T08:00:00+08:00" },
       { start: "2026-01-02T00:00:00Z", end: "2026-01-01T00:00:00Z" },
     ])
-      expect(() => validate(input)).toThrow("日志筛选参数不合法");
+      expect(() => validate(input)).toThrow("日志筛选条件无效");
   }
 });
 
@@ -495,12 +495,12 @@ it("筛选契约：非法数组重复参数未知枚举超长游标非法编号�
       { limit: true },
       { limit: 1.5 },
     ])
-      expect(() => validate(input)).toThrow(/^日志筛选参数不合法$/);
+      expect(() => validate(input)).toThrow(/^日志筛选条件无效$/);
   }
   expect(() => validateOperationSearch({ operation: "private-value" })).toThrow(
-    /^日志筛选参数不合法$/,
+    /^日志筛选条件无效$/,
   );
-  expect(() => validateLoginSearch({ kind: "private-value" })).toThrow(/^日志筛选参数不合法$/);
+  expect(() => validateLoginSearch({ kind: "private-value" })).toThrow(/^日志筛选条件无效$/);
 });
 
 it("筛选契约：缺失字段保持缺失，未知键忽略；数字编号始终保留十进制文本", () => {
@@ -789,7 +789,7 @@ it("修订7：对象账号为1至2^63-1十进制文本，非法前导零或溢�
     true,
     ["1"],
   ])
-    expect(() => validateOperationSearch({ target_account_id })).toThrow(/^日志筛选参数不合法$/);
+    expect(() => validateOperationSearch({ target_account_id })).toThrow(/^日志筛选条件无效$/);
 });
 
 it("修订7：已删除目标仍按原编号查询，同名新账号不会接管历史对象记录", async () => {
@@ -827,7 +827,7 @@ it("路由回归：非法或重复筛选阻止日志请求，诊断不回显输�
   ]) {
     const fetchImpl = transport();
     const view = mount("/audit/operations?" + suffix, fetchImpl);
-    expect(await screen.findByText("日志筛选参数不合法")).toBeTruthy();
+    expect(await screen.findByText("日志筛选条件无效")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "操作日志" })).toBeTruthy();
     expect(document.body.textContent).not.toContain("private-invalid-result");
     expect(fetchImpl.mock.calls.some(([request]) => request.url.includes("/api/audit/"))).toBe(
@@ -950,7 +950,7 @@ it.each([
   expect(requests.every(([request]) => new URL(request.url).searchParams.get(field) === "2")).toBe(
     true,
   );
-  expect(screen.queryByText("日志筛选参数不合法")).toBeNull();
+  expect(screen.queryByText("日志筛选条件无效")).toBeNull();
 });
 
 it.each([
@@ -963,7 +963,7 @@ it.each([
   async (kind, value) => {
     const fetchImpl = transport();
     mount(`/audit/${kind}?account_id=${value}`, fetchImpl);
-    expect(await screen.findByText("日志筛选参数不合法")).toBeTruthy();
+    expect(await screen.findByText("日志筛选条件无效")).toBeTruthy();
     expect(
       screen.getByRole("heading", { name: kind === "operations" ? "操作日志" : "登录日志" }),
     ).toBeTruthy();
@@ -977,7 +977,7 @@ it.each([
     });
     fireEvent.click(screen.getByRole("button", { name: "筛选" }));
     await screen.findByText(kind === "operations" ? "原操作人" : "旧登录者");
-    expect(screen.queryByText("日志筛选参数不合法")).toBeNull();
+    expect(screen.queryByText("日志筛选条件无效")).toBeNull();
     expect(
       fetchImpl.mock.calls.some(
         ([request]) => new URL(request.url).searchParams.get("account_id") === "2",
@@ -1000,7 +1000,7 @@ it("体验优化：支持快捷时间范围筛选与一键重置", async () => {
   });
 });
 
-it("体验优化：支持上一页与回到首页游标栈导航，变更或重置筛选时清空历史栈", async () => {
+it("体验优化：支持上一页与回到首页游标栈导航，变更或清空筛选时清空历史栈", async () => {
   for (const kind of ["operations", "logins"] as const) {
     const fetchImpl = vi.fn<FetchImplementation>((request) => {
       const url = new URL(request.url);

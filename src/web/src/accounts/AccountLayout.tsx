@@ -176,7 +176,7 @@ export function AccountMenu(): ReactElement {
       {/* 底部胶囊主导航收敛为 6 个核心工作台 + 可展开的「系统运维」分区，减轻首次上手视觉噪音。 */}
       <nav aria-label="主菜单" className="app-menu">
         <Link to="/datasets">数据集</Link>
-        <Link to="/storage-roots">存储根</Link>
+        <Link to="/storage-roots">存储盘</Link>
         <Link to="/models">模型与权重</Link>
         <Link to="/downloads">下载</Link>
         <Link to="/tools">工具库</Link>
@@ -270,7 +270,7 @@ export function AccountLayout(): ReactElement {
           type="warning"
           showIcon
           title="需要管理员权限"
-          description="当前账号为普通成员，无法访问系统管理页面；如需执行管理操作请联系管理员。"
+          description="只有管理员可以打开此页面。如需帮助，请联系管理员。"
         />
       )}
       <main className="accounts-main">

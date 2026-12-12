@@ -22,12 +22,10 @@ from rdp.jobs.dataset_browser.schemas import (
     CustomClassificationTermRequest,
     DatasetDetailResponse,
     DatasetFilterOptions,
-    DatasetFilters,
     DatasetId,
     DatasetListQuery,
     DatasetListResponse,
     DatasetPanelResponse,
-    DatasetTreesResponse,
     EntryPath,
     LayoutRequest,
     LayoutResponse,
@@ -120,37 +118,6 @@ def get_dataset_context(
 DatasetContext = Annotated[DatasetApiContext, Depends(get_dataset_context)]
 
 
-@router.get("/trees", response_model=DatasetTreesResponse, operation_id="get_dataset_trees")
-def get_dataset_trees(
-    context: DatasetContext, filters: Annotated[DatasetFilters, Query()]
-) -> DatasetTreesResponse:
-    """返回共用筛选条件的按任务、按格式和按场景三棵树。
-
-    Args:
-        context: 当前已登录且完成改密的账号及浏览服务。
-        filters: 型号文本、正整数FPS/unknown、来源、场景、任务交集和视图路径筛选；未提供表示不限。
-
-    Returns:
-        200，nodes平铺节点及indexed_at；每节点含数量、大小来源计数和原统计时间范围。
-
-    Raises:
-        DatasetQueryError: 路径、FPS或筛选组合非法，422。
-        InputError: 索引损坏或树超过扫描预算，400。
-        AuthenticationError: 读事务重验失败，401。
-        PasswordChangeRequiredError: 账号须改密，403。
-        ConflictError: 树读取锁超时，409。
-        ExternalError: 索引数据库不可读，502。
-        DefectError: 聚合或响应模型非法，500；状态映射以规范6.2为准。
-
-    Side Effects:
-        只调用service.trees，不读导航或挂载表，不在请求中测量大小。
-
-    Time Semantics:
-        同步查询在工作线程；单次事务快照，数据库等待使用BUSY_TIMEOUT_MS。
-    """
-    return context.service.trees(_request(context), filters)
-
-
 @router.get("", response_model=DatasetListResponse, operation_id="list_datasets")
 def list_datasets(
     context: DatasetContext, query: Annotated[DatasetListQuery, Query()]
@@ -162,7 +129,7 @@ def list_datasets(
         query: 共享筛选加offset和limit，默认0及100，单页1至100项。
 
     Returns:
-        200，items/total/offset/limit/indexed_at；同编号去重，entries提供全部跨视图跳转位置。
+        200，items/total/offset/limit/indexed_at；同编号去重，entries提供对应的目录位置。
 
     Raises:
         DatasetQueryError: 分页/筛选不合法，422，不静默忽略条件。
@@ -190,7 +157,7 @@ def get_dataset_filters(context: DatasetContext) -> DatasetFilterOptions:
         context: 全局安全检查通过的账号上下文与浏览服务。
 
     Returns:
-        200，robot_models、fps、data_origins、scenes、tasks 和四个 collection_* 候选及计数。
+        200，返回当前账号可见的全库套数、实测大小、场景与任务交叉计数，以及格式、机型等筛选项。
         scene_vocabulary/task_vocabulary 提供编辑器用的受控编码与中文名。
         型号未标注使用 unlabeled，FPS 未标注使用 unknown；零计数的未标注项仍保留。
 
@@ -401,7 +368,11 @@ def submit_dataset_sizing(context: DatasetContext, body: SizingParameters) -> Jo
     Time Semantics:
         使用请求唯一UTC提交时刻，不等待worker在线或执行；客户端不自动重试POST。
     """
-    return _job_response(context.service.submit_sizing(_request(context), body.dataset_id))
+    return _job_response(
+        context.service.submit_sizing(
+            _request(context), body.dataset_id, dataset_ids=body.dataset_ids
+        )
+    )
 
 
 @router.get("/layout", response_model=LayoutResponse, operation_id="get_dataset_layout")

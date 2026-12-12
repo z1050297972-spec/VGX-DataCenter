@@ -134,7 +134,7 @@ def reference_count(session: Session, kind: RegistryKind, identifier: int) -> in
         identifier: 已存在对象的正整数编号。
 
     Returns:
-        当前索引中引用该编号的数据集数量；跨视图和重复机器人编号只计一次。
+        当前索引中引用该编号的数据集数量；同一套数据集内重复的机器人编号只计一次。
 
     Raises:
         SQLAlchemyError: 索引查询失败，由调用者事务边界映射。

@@ -372,7 +372,7 @@ export const sampleCheckDetail: DatasetArchCheck = {
         status: "skipped_offline",
         verdict: "skipped_offline",
         offline_reason: "not_mounted",
-        offline_detail: "存储根「offline_nas」离线：没挂载",
+        offline_detail: "存储盘「offline_nas」离线：没挂载",
         shallow: null,
         l1_checks: [],
         l2_checks: [],

@@ -83,7 +83,7 @@ export function RobotsPage(): ReactElement {
               机器人
             </Typography.Title>
             <Typography.Text type="secondary" className="collection-header-sub">
-              管理采集机器人档案、SSH 连接检查与实时画面预览入口。
+              登记采集机器人，检查 SSH 连接或预览相机画面。
             </Typography.Text>
           </div>
           <Button
@@ -171,7 +171,9 @@ export function RobotsPage(): ReactElement {
                   <Space vertical>
                     <Button disabled>实时预览</Button>
                     <Typography.Text type="secondary">
-                      {profiles.isFetching ? "正在读取 RobotProfile" : "该型号没有 RobotProfile"}
+                      {profiles.isFetching
+                        ? "正在读取 RobotProfile"
+                        : "这个机型还没有预览配置。请联系管理员添加。"}
                     </Typography.Text>
                   </Space>
                 ),

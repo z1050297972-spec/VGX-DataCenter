@@ -2,6 +2,7 @@
 
 from typing import Final
 
+from rdp.jobs.datasets import catalog
 from rdp.jobs.datasets.catalog import MAX_SCAN_ENTRIES, REQUIRED_DOCUMENTS
 
 # Web 提交和 worker 登记共用的写入类型键；参数只引用持久预览。
@@ -15,7 +16,8 @@ NAV_PREVIEWS_DIRNAME: Final = "nav-previews"
 
 # 写入日志、预览、变更记录三种磁盘格式各自的版本号；读到更大的版本一律拒绝解析。
 JOURNAL_FORMAT_VERSION: Final = 1
-PREVIEW_FORMAT_VERSION: Final = 1
+# 旧预览的写入计划可能包含已下线的双目录，不能再交给 worker 执行。
+PREVIEW_FORMAT_VERSION: Final = 2
 CHANGE_FORMAT_VERSION: Final = 1
 PROVENANCE_FORMAT_VERSION: Final = 2
 
@@ -45,7 +47,7 @@ DATASET_NUMBER_MIN_DIGITS: Final = 2
 DATASET_ID_PREFIX: Final = "dataset-"
 # 被移除的入口所在的顶层目录；分配编号时要扫描它（L6、L7）。
 REMOVED_DIRNAME: Final = "已移除"
-TASK_VIEW_DIRNAME: Final = "按任务"
+DATASET_DIRNAME: Final = catalog.DATASET_DIRNAME
 
 # 来源.json 的数据来源取值，GLOSSARY "Data Origin 数据来源"；缺文件等同"未知"。
 DATA_ORIGINS: Final = ("真机采集", "UMI 采集", "ego 采集", "仿真生成", "开源下载", "未知")

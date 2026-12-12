@@ -11,17 +11,12 @@ import { completedJob, job } from "../jobs/testSupport";
 import { datasetFetch } from "./testSupport";
 
 export const creationOptions: CreationOptions = {
-  formats: [
-    { format: "lerobot", directory: "lerobot", has_versions: true, versions: ["3.0"] },
-    { format: "mcap", directory: "mcap", has_versions: false, versions: [] },
-    { format: "archives", directory: "tar、tar.gz（含分卷）", has_versions: false, versions: [] },
-  ],
+  formats: [{ format: "lerobot" }, { format: "mcap" }, { format: "archives" }],
   data_origins: ["真机采集", "UMI 采集", "ego 采集", "仿真生成", "开源下载", "未知"],
 };
 export const linkInput: LinkPreviewInput = {
   dataset_id: "dataset-14",
   link: { name: "新链接", target_path: "/fake/disk/new", fallback_format: "mcap" },
-  format_entries: [],
 };
 export const creationPreview: CreationPreview = {
   preview_job_id: "101",
@@ -31,27 +26,20 @@ export const creationPreview: CreationPreview = {
   dataset_name: "libero_10",
   parameters: linkInput,
   queued_jobs: [],
-  format_entry_options: [
-    { format: "mcap", version: null },
-    { format: "archives", version: null },
-    { format: "lerobot", version: "3.0" },
-  ],
   report: {
-    file_count: 2,
+    file_count: 1,
     link_count: 1,
-    directory_count: 1,
+    directory_count: 0,
     field_counts: [],
     listed_changes: [],
     listed_total: 0,
     checks: [{ name: "路径检查", scope: "full", detail: "检查本条目标" }],
     notices: [],
     creation: {
-      canonical_entry_path: "按任务/libero_10",
-      format_entry_paths: ["按格式/mcap/libero_10"],
-      selected_format_entry_paths: [],
-      file_paths: ["按任务/libero_10/原始路径.json", "按格式/mcap/libero_10/原始路径.json"],
-      directory_paths: ["按格式/mcap/libero_10"],
-      links: [{ path: "按任务/libero_10/新链接", target_path: "/fake/disk/new" }],
+      canonical_entry_path: "数据集/libero_10",
+      file_paths: ["数据集/libero_10/原始路径.json"],
+      directory_paths: [],
+      links: [{ path: "数据集/libero_10/新链接", target_path: "/fake/disk/new" }],
       sources_added: [
         {
           source_id: "src_0123456789ab",
@@ -74,7 +62,7 @@ export const previewJob = {
   ...job,
   job_id: "101",
   type_name: "nav_create_link_preview",
-  display_name: "预览建链",
+  display_name: "预览新增软链",
   state: "queued" as const,
 };
 export const creationWrite = {

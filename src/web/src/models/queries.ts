@@ -99,7 +99,7 @@ export function useModelTemplates(enabled = true): UseQueryResult<ModelTemplates
   });
 }
 
-/** 读取全局默认权重存储根与基础目录配置。 */
+/** 读取全局默认权重存储盘与基础目录配置。 */
 export function useModelSettings(enabled = true): UseQueryResult<ModelSettings> {
   const client = useAccountClient();
   const identity = useCurrentAccount();
@@ -282,7 +282,7 @@ export function useLatestWeightsScan(
 }
 
 /**
- * 读取指定存储根与分类子目录下最近一次独立模型权重扫描作业与候选快照；
+ * 读取指定存储盘与分类子目录下最近一次独立模型权重扫描作业与候选快照；
  * 作业活跃期间自动轮询，终态后刷新权重列表缓存。
  */
 export function useLatestStandaloneWeightsScan(
@@ -441,7 +441,7 @@ export function useModelJobFeedback(
   };
 }
 
-/** 管理员保存全局默认权重存储根与基础目录配置。 */
+/** 管理员保存全局默认权重存储盘与基础目录配置。 */
 export function useUpdateModelSettings(): UseMutationResult<
   ModelSettings,
   Error,

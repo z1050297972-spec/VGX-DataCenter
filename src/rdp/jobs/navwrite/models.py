@@ -11,7 +11,6 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from rdp.jobs.datasets.catalog import MAX_SCAN_ENTRIES
 from rdp.jobs.datasets.fingerprint import DatasetFingerprint
 from rdp.jobs.navwrite.policy import REPOINT_LISTED_CHANGE_LIMIT
 
@@ -161,9 +160,9 @@ class NewDatasetState(BaseModel):
 
     Attributes:
         model_config: 冻结，拒绝未知字段。
-        destination_path: 预计新建的按任务入口，相对 nav_root。
+        destination_path: 预计新建的数据集目录，相对 nav_root。
         destination_absent: 预览时目的目录不存在。
-        max_number: 预览时 `按任务/` 与 `已移除/` 里 dataset-N 的最大 N；一个都没有为 0。
+        max_number: 预览时 `数据集/` 与 `已移除/` 里 dataset-N 的最大 N；一个都没有为 0。
             执行时在写锁下重算，不相等就以冲突失败（编号可能已被别的作业用掉）。
     """
 
@@ -200,7 +199,7 @@ class NavWritePlan(BaseModel):
         operation: 操作种类。
         dataset_ids: 受影响的永久编号，升序、不重复；新增数据集是预计分配的编号。
         steps: 按执行顺序排列的步骤；回滚按相反顺序。顺序约束：先建目录，再写文件和链接，
-            先写规范副本，再写按格式入口（ADR 0006）。
+            失败时按步骤的逆序回滚。
         state: 预览状态，供执行前核对。
         reverts_job_id: 仅撤回计划有值，被撤回的作业编号；其余为 None。
         sizing_dataset_ids: 可选的大小统计目标编号子集；None 沿用 dataset_ids，
@@ -310,7 +309,7 @@ class LinkAddition(CreationDetailValue):
 
 
 class SourceAddition(CreationDetailValue):
-    """规范副本 sources[] 新增的数据块；已有 source_id 永不重算。"""
+    """数据集记录 sources[] 新增的数据块；已有 source_id 永不重算。"""
 
     source_id: str = Field(pattern=r"^src_[0-9a-f]{12}$")
     original_path: str
@@ -324,8 +323,6 @@ class CreationDetails(CreationDetailValue):
     """两种创建操作共享的展示差异，各路径清单完整且受既有扫描预算限制。"""
 
     canonical_entry_path: str
-    format_entry_paths: tuple[str, ...] = Field(max_length=MAX_SCAN_ENTRIES)
-    selected_format_entry_paths: tuple[str, ...] = Field(max_length=MAX_SCAN_ENTRIES)
     file_paths: tuple[str, ...]
     directory_paths: tuple[str, ...]
     links: tuple[LinkAddition, ...]
@@ -384,7 +381,7 @@ class NavPreview(BaseModel):
     """
 
     model_config = _FROZEN
-    format_version: Literal[1] = 1
+    format_version: Literal[2] = 2
     preview_job_id: int = Field(ge=1)
     created_at: datetime
     parameters: dict[str, JsonValue]

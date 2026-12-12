@@ -60,7 +60,7 @@ export function readFileText(input: AccountCall<FileLocation>): Promise<string> 
 /**
  * 生成原生图片和视频控件使用的同源文件URL。
  * @param location - 永久编号、登记链接名和相对文件路径。
- * @returns 经过分量编码的API地址，不暴露存储根。
+ * @returns 经过分量编码的API地址，不暴露存储盘。
  * @throws 无。
  * @sideEffects 无；实际请求由浏览器媒体控件发起并携带同源会话Cookie。
  * @timeSemantics 不缓存令牌；视频Range由浏览器按播放位置请求。

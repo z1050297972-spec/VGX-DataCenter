@@ -27,14 +27,14 @@ export function NavigationRecoveryPage(): ReactElement {
       <header className="app-page-header">
         <Breadcrumb items={[{ title: "导航层" }, { title: "恢复" }]} />
         <Typography.Title level={2} className="app-page-title">
-          {query.data.blocked ? "导航层写操作被挡住" : "导航层恢复状态"}
+          {query.data.blocked ? "目录写入已暂停" : "目录恢复状态"}
         </Typography.Title>
       </header>
       {query.data.blocked ? (
         <BlockDetails block={query.data} />
       ) : (
         <Card>
-          <Alert type="success" title="当前没有被挡住的写操作" />
+          <Alert type="success" title="目录可以正常写入" />
         </Card>
       )}
     </section>
@@ -61,7 +61,7 @@ function BlockSummary({ block }: { block: RecoveryBlock }): ReactElement {
             </Link>{" "}
           </span>
         ))}
-        ；对不上的项共 {total} 项{shown < total ? `，仅显示前 ${String(shown)} 项` : ""}
+        ；不一致的记录共 {total} 项{shown < total ? `，仅显示前 ${String(shown)} 项` : ""}
       </Typography.Paragraph>
     </div>
   );
@@ -73,8 +73,9 @@ function BlockDetails({ block }: { block: RecoveryBlock }): ReactElement {
   const [modal, holder] = Modal.useModal();
   function confirm(): void {
     modal.confirm({
-      title: "确认已处理，放行写操作",
-      content: "请先人工核对并修好下列路径。确认后会归档并清除写入日志，并记一条操作日志。",
+      title: "确认已处理并恢复写入",
+      content:
+        "请先核对并修复下方列出的路径。确认后，系统会归档写入记录，并在操作日志中保留本次确认。",
       okText: "确认放行",
       cancelText: "取消",
       onOk: () => acknowledge.mutateAsync().catch(() => undefined),
@@ -93,9 +94,9 @@ function BlockDetails({ block }: { block: RecoveryBlock }): ReactElement {
           columns={[
             { title: "作业", dataIndex: "job_id", width: 110, ellipsis: true },
             { title: "路径", dataIndex: "path", width: 360, ellipsis: true },
-            { title: "期望前像", dataIndex: "expected_before", width: 220, ellipsis: true },
-            { title: "期望后像", dataIndex: "expected_after", width: 220, ellipsis: true },
-            { title: "现在的情况", dataIndex: "actual", width: 220, ellipsis: true },
+            { title: "修改前状态", dataIndex: "expected_before", width: 220, ellipsis: true },
+            { title: "修改后状态", dataIndex: "expected_after", width: 220, ellipsis: true },
+            { title: "当前磁盘状态", dataIndex: "actual", width: 220, ellipsis: true },
           ]}
         />
         <div className="navigation-footer">

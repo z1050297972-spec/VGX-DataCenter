@@ -82,12 +82,12 @@ def get_creation_options(context: CreationContext) -> CreationOptions:
         context: 当前账号和最小查询依赖，无管理员限制。
 
     Returns:
-        200，formats 含登记目录、版本层标记与索引版本候选；data_origins 为全部合法中文值。
+        200，formats 为无法自动识别时可选的数据格式；data_origins 为全部合法中文值。
 
     Raises:
         AuthenticationError: 会话失效，401。
         PasswordChangeRequiredError: 未完成改密，403。
-        InputError: 版本索引损坏，400。
+        InputError: 格式候选不可用，400。
         ConflictError: 候选查询竞争，409。
         ExternalError: 候选读取或装配失败，502。
         DefectError: 依赖、时刻或展示映射违约，500。
@@ -112,7 +112,7 @@ def submit_link_preview(context: CreationContext, body: LinkPreviewParameters) -
 
     Args:
         context: 服务器认证身份、UTC 时刻和审计上下文。
-        body: dataset_id、link{name,target_path,fallback_format}、format_entries[{format,version}]。
+        body: dataset_id、link{name,target_path,fallback_format}。
             非法名称/额外字段按统一 422 拒绝，不回显不可信值。
 
     Returns:
@@ -150,7 +150,7 @@ def submit_dataset_preview(context: CreationContext, body: DatasetPreviewParamet
 
     Args:
         context: 当前成员/管理员的会话及服务端审计来源。
-        body: dataset_name、data_origin、link、information、collection 和 format_entries；
+        body: dataset_name、data_origin、link、information、collection；
             来源必填，编号不允许传入。link 默认 null，仅计划中采集任务且第 2 项地址非空时允许。
 
     Returns:
@@ -191,7 +191,7 @@ def get_creation_preview(
 
     Returns:
         200，预览身份、UTC 时刻、操作、参数、PlanReport 和当前 queued_jobs；
-        report.creation 明确列文件/链接/数据块/根及按格式入口，不传完整执行计划。
+        report.creation 明确列文件/链接/数据块/根，不传完整执行计划。
 
     Raises:
         JobNotFoundError: 作业编号不存在，404。

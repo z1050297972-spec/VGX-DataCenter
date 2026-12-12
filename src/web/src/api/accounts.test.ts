@@ -491,7 +491,7 @@ it("验证契约：PASSWORD_MIN_CHARS 与 PASSWORD_MAX_CHARS 同 openapi.json �
   expect(api.PASSWORD_MAX_CHARS).toBe(properties.current_password.maxLength);
 });
 
-it("验证契约：按账号读写存储根权限及新建账号附带初始存储根权限发送正确载荷", async () => {
+it("验证契约：按账号读写存储盘权限及新建账号附带初始存储盘权限发送正确载荷", async () => {
   const samplePermissions: api.AccountStoragePermissions = {
     account_id: "2",
     login_name: "member",

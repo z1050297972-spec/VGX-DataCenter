@@ -25,7 +25,6 @@ import {
   submitLinkPreview,
   submitDatasetPreview,
   confirmCreation,
-  type FormatSelection,
 } from "../api/datasetCreation";
 import { toFailureView } from "../api/problems";
 import type { Job } from "../api/jobs";
@@ -36,7 +35,7 @@ import { useDatasetWriteRefresh } from "./useDatasetWriteRefresh";
 export interface CreationSearch {
   /** 采集任务模式；省略时沿用普通新增。 */
   mode?: "collection";
-  /** 可选现有数据集永久编号，只用于建链表单预选；不是任意导航路径。 */
+  /** 可选现有数据集永久编号，只用于新增软链表单预选；不是任意导航路径。 */
   dataset_id?: string;
   /** 可选成功预览编号文本；刷新后读取保存结果，禁止 Number 转换。 */
   preview_job_id?: CreationPreview["preview_job_id"];
@@ -92,8 +91,6 @@ export interface CreationFlow {
   autoWriteLoading: boolean;
   /** 排队提醒，空表示当前快照没有同数据集排队写作业。 */
   queuedJobs: QueuedNavigationJob[];
-  /** 服务端预览返回的入口候选；首次预览前为空。 */
-  formatEntryOptions: FormatSelection[];
   /** 当前统一诊断；冲突保留对象、实际、期望、后果与下一步。 */
   failure: RequestFailureView | undefined;
   /** 提交任一种预览，参数类型由当前页面区分。 */
@@ -140,7 +137,7 @@ export function useCreationFlow(_input: CreationFlowInput): CreationFlow {
   );
   const applyAction = useJobAction<ConfirmCreationInput>(
     (payload, signal) => confirmCreation({ client, payload, signal }),
-    { cardTitle: _input.operation === "create_link" ? "建链" : "新增数据集" },
+    { cardTitle: _input.operation === "create_link" ? "新增软链" : "新建数据集" },
   );
   const { options, job, result, successful } = usePreviewQueries(
     client,
@@ -204,7 +201,6 @@ export function useCreationFlow(_input: CreationFlowInput): CreationFlow {
     autoWriteLoading,
     queuedJobs: view?.queued_jobs ?? [],
     failure,
-    formatEntryOptions: entryOptions(result.data),
     previewParameters: (parameters) => {
       if (stage === "previewing" || stage === "submitting") return;
       setInvalidated(true);
@@ -389,9 +385,6 @@ function previewRunning(
 function failureOf(errors: unknown[]): RequestFailureView | undefined {
   const error = errors.find((value) => value !== null && value !== undefined);
   return error ? toFailureView(error) : undefined;
-}
-function entryOptions(preview: CreationPreview | undefined): FormatSelection[] {
-  return preview?.format_entry_options ?? [];
 }
 
 // 预选编号不接受路径或空白；独立核对以保持 URL 校验规则清晰。

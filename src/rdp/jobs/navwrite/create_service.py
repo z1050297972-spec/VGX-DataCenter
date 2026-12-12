@@ -17,15 +17,13 @@ from rdp.infra.diagnostics import DefectError
 from rdp.infra.state import StatePaths
 from rdp.jobs import _audit, _storage
 from rdp.jobs.dataset_browser import _scope
-from rdp.jobs.datasets.catalog import FORMAT_DIRECTORIES, MAX_SCAN_ENTRIES
-from rdp.jobs.datasets.models import EntryRow
+from rdp.jobs.datasets.catalog import MAX_SCAN_ENTRIES, SOURCE_FORMATS
 from rdp.jobs.errors import JobInputError
 from rdp.jobs.models import JobRow
 from rdp.jobs.navwrite.create_models import (
     DATASET_PREVIEW_TYPE,
     LINK_PREVIEW_TYPE,
     DatasetPreviewParameters,
-    FormatEntrySelection,
     LinkPreviewParameters,
 )
 from rdp.jobs.navwrite.create_views import (
@@ -36,7 +34,6 @@ from rdp.jobs.navwrite.create_views import (
 )
 from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.models import (
-    CreationDetails,
     MakeDirStep,
     NavOperation,
     NavPreview,
@@ -67,55 +64,10 @@ class CreationAccess:
 
 
 def read_creation_options(access: CreationAccess, request: JobRequest) -> CreationOptions:
-    """读取创建表单使用的登记格式、已有版本与数据来源候选。
-
-    Args:
-        access: Web 最小依赖，不提供文件访问器。
-        request: 必填认证身份、请求 UTC 时刻及审计来源；不接受客户端操作者。
-
-    Returns:
-        登记格式和来源的完整候选；版本只取索引，空索引仍返回全部登记格式。
-
-    Raises:
-        AuthenticationError: 读事务中会话失效或账号不可用。
-        PasswordChangeRequiredError: 账号需要先改密。
-        InputError: 索引版本字段损坏，不能当作空候选。
-        ConflictError: 读取候选的数据库锁超限。
-        ExternalError: 版本索引查询失败。
-        DefectError: 依赖数据库不一致或注入时刻非法。
-
-    Side Effects:
-        无（只读索引，按现有账号服务重验身份；不读取版本目录或 meta/info.json）。
-
-    Time Semantics:
-        单次事务快照，沿用 BUSY_TIMEOUT_MS，无轮询或自动重试。
-    """
+    """提供创建表单的兜底数据格式和来源，无需访问磁盘。"""
     validate_access(access)
     _audit.validate_request(request)
-    with session_scope(access.engine, read_only=True) as session:
-        values = session.execute(
-            select(EntryRow.format, EntryRow.version).distinct().limit(MAX_SCAN_ENTRIES + 1)
-        ).all()
-    if len(values) > MAX_SCAN_ENTRIES:
-        problem = nav_input_error("NAV_CREATE_OPTIONS", "格式版本候选超过预算")
-        raise problem
-    formats = tuple(
-        CreationFormatOption(
-            format=item.format,
-            directory=item.directory,
-            has_versions=item.has_versions,
-            versions=tuple(
-                sorted(
-                    {
-                        version
-                        for format_name, version in values
-                        if format_name == item.format and version is not None
-                    }
-                )
-            ),
-        )
-        for item in FORMAT_DIRECTORIES
-    )
+    formats = tuple(CreationFormatOption(format=key) for key in SOURCE_FORMATS)
     return CreationOptions(formats=formats, data_origins=DATA_ORIGINS)
 
 
@@ -127,7 +79,7 @@ def submit_link_preview(
     Args:
         access: 共用同一引擎的 M0 作业服务与状态路径。
         request: 身份、来源 IP、请求编号及唯一 UTC 时刻，全部由服务器提供。
-        parameters: dataset_id、第一链接及格式选择，不含导航根或执行计划。
+        parameters: dataset_id、第一链接及兜底数据格式，不含导航根或执行计划。
 
     Returns:
         LINK_PREVIEW_TYPE 的新 queued 记录；worker 离线时仍可提交。
@@ -183,7 +135,7 @@ def submit_dataset_preview(
         DATASET_PREVIEW_TYPE 的 queued 作业记录；重名、目标、预计编号由 worker 生成预览时确认。
 
     Raises:
-        JobInputError: 输入模型拒绝、格式选择重复、参数超作业预算或预览类型未登记。
+        JobInputError: 输入模型拒绝、参数超作业预算或预览类型未登记。
         AuthenticationError: 会话被撤销或账号停用/删除。
         PasswordChangeRequiredError: 当前账号尚未完成强制改密。
         InputError: 作业持久化数据损坏。
@@ -221,7 +173,7 @@ def read_creation_preview(
         preview_job_id: 1 至 MAX_SQLITE_INTEGER 的整数，对应两种创建预览类型之一。
 
     Returns:
-        CreationPreviewView；文件/链接/根/数据块/格式入口变化来自保存的 report.creation，
+        CreationPreviewView；文件/链接/根/数据块变化来自保存的 report.creation，
         不返回 plan.steps[].after_content、JSON 全文或可被客户端修改的计划。
         queued_jobs 从数据库查 writes_navigation 的排队作业，通过其预览计划关联编号，
         不只匹配参数顶层 dataset_id，也不把只读预览算入写提醒。
@@ -259,7 +211,6 @@ def read_creation_preview(
             parameters=parameters,
             report=preview.report,
             queued_jobs=queued_navigation_jobs(access, request, preview.plan.dataset_ids),
-            format_entry_options=_format_options(read_creation_options(access, request), details),
         )
     except ValidationError as error:
         raise DefectError() from error
@@ -451,22 +402,3 @@ def validate_queue_ids(values: tuple[int, ...]) -> tuple[int, ...]:
         problem = JobInputError(invalid_field("values", "不重复的正整数编号").diagnostics)
         raise problem
     return acknowledged
-
-
-def _format_options(
-    options: CreationOptions, details: CreationDetails
-) -> tuple[FormatEntrySelection, ...]:
-    """预览阶段的候选只来自服务端登记和已经观察到的版本，不让浏览器猜目录。"""
-    result: list[FormatEntrySelection] = []
-    for item in options.formats:
-        versions = set(item.versions)
-        if item.format == details.resolved_format and details.resolved_version is not None:
-            versions.add(details.resolved_version)
-        if item.has_versions:
-            result.extend(
-                FormatEntrySelection(format=item.format, version=version)
-                for version in sorted(versions)
-            )
-        else:
-            result.append(FormatEntrySelection(format=item.format))
-    return tuple(result)

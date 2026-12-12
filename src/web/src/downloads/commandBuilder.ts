@@ -24,7 +24,7 @@ export interface RdpDlCommandInput {
   repoType: DownloadRepoType;
   /** 分支、标签或 commit，默认 main。 */
   revision: string;
-  /** 目标可写存储根的绝对路径（未选时为空）。 */
+  /** 目标可写存储盘的绝对路径（未选时为空）。 */
   rootPath?: string;
   /** 相对分类目录（如 开源下载、模型权重）。 */
   targetDir: string;
@@ -216,8 +216,8 @@ export function deriveDefaultFolderName(repo: string, subdir = "", stripSubdir =
 }
 
 /**
- * 组合可写存储根、相对分类目录与目标目录名，得到规范落盘路径。
- * @param rootPath - 存储根绝对路径；未选时输出占位提示。
+ * 组合可写存储盘、相对分类目录与目标目录名，得到规范落盘路径。
+ * @param rootPath - 存储盘绝对路径；未选时输出占位提示。
  * @param targetDir - 相对分类目录（如 开源下载）。
  * @param folderName - 最终目录名。
  * @returns 规范路径字符串。
@@ -227,7 +227,7 @@ export function joinStoragePath(
   targetDir: string,
   folderName: string,
 ): string {
-  const base = rootPath?.trim().replace(/\/+$/g, "") || "<可写存储根>";
+  const base = rootPath?.trim().replace(/\/+$/g, "") || "<可写存储盘>";
   const parts = [targetDir, folderName]
     .map((part) => part.trim().replace(/^\/+|\/+$/g, ""))
     .filter(Boolean);

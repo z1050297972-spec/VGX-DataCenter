@@ -5,7 +5,7 @@
    按规范化路径在已覆盖索引中反查唯一归属 dataset_id，无归属或存在多数据集歧义时安全跳过；
 2. 锁外尽最大努力读取输入目录最新的可选 meta/info.json（不阻断非 LeRobot 目录）；
 3. 持导航写锁经 nav-journal 原子推进该数据集 `数据集信息.json` 的客观 `data_revision` 版本号
-   与可选格式版本文本，并同步全部按格式入口副本；
+   与可选格式版本文本；
 4. 释放写锁后执行单条 dataset_id 的轻量 reindex，刷新 `datasets.data_signature`，
    使 `/models` 准入矩阵自然联动翻为 `stale_data` 提醒复检。
 """
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -23,12 +23,11 @@ from typing import cast
 from rdp.infra.db.connection import session_scope
 from rdp.infra.fs_readonly import read_bytes_limited
 from rdp.jobs.datasets._readonly import refresh_directory_cache
-from rdp.jobs.datasets.catalog import REQUIRED_DOCUMENTS
 from rdp.jobs.datasets.reading import discover_entries, read_entry
-from rdp.jobs.datasets.types import EntrySnapshot, JsonObject, View
+from rdp.jobs.datasets.types import EntrySnapshot, JsonObject
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite import _create_plan as plans
-from rdp.jobs.navwrite.jsonio import dump_navigation_json
+from rdp.jobs.navwrite.jsonio import dump_navigation_json, regenerate_derived_fields
 from rdp.jobs.navwrite.models import (
     CheckNote,
     CheckScope,
@@ -45,7 +44,6 @@ from rdp.jobs.navwrite.pipeline import (
     write_plan_locked,
 )
 from rdp.jobs.navwrite.preview_state import capture_preview_state
-from rdp.jobs.navwrite.replica import generate_format_entry
 from rdp.jobs.records import find_job
 from rdp.jobs.tool_runner._runtime import utc_iso
 from rdp.jobs.tool_runner.state import ToolRunState
@@ -190,7 +188,7 @@ def _prepare_locked_refresh(
     revision_holder: list[int],
     preview: NavPreview,
 ) -> NavPreview:
-    """持写锁读取目标数据集全部视图，推进 `数据集信息.json` 客观版本并同步按格式副本。"""
+    """持写锁读取目标数据集目录，推进 `数据集信息.json` 客观版本。"""
     entries: list[tuple[EntrySnapshot, dict[str, bytes]]] = []
     for loc in discover_entries(nav_root).entries:
         raw: dict[str, bytes] = {}
@@ -198,10 +196,9 @@ def _prepare_locked_refresh(
         if snap.dataset_id == dataset_id:
             entries.append((snap, raw))
 
-    canonicals = [(s, r) for s, r in entries if s.location.view is View.TASK]
-    if len(canonicals) != 1:
+    if len(entries) != 1:
         return preview
-    canonical, raw_canonical = canonicals[0]
+    canonical, raw_canonical = entries[0]
     if any(doc.payload is None for doc in canonical.documents):
         return preview
 
@@ -223,9 +220,30 @@ def _prepare_locked_refresh(
     steps = _build_refresh_steps(
         canonical=canonical,
         raw_canonical=raw_canonical,
-        format_replicas=[(s, r) for s, r in entries if s.location.view is View.FORMAT],
         info_payload=info_payload,
     )
+    if detected_version and state.input_path:
+        # 只更新本次实际处理的 LeRobot 数据块，不能把容器内其他版本一并改掉。
+        manifest = plans.payload(canonical, 0)
+        changed = False
+        for source in cast(list[JsonObject], manifest["sources"]):
+            if source.get("format") == "lerobot" and normalize_storage_path(
+                str(source.get("direct_path"))
+            ) == normalize_storage_path(state.input_path):
+                version = detected_version.removeprefix("v")
+                if version and source.get("version") != version:
+                    source["version"] = version
+                    changed = True
+        if changed:
+            content = dump_navigation_json(regenerate_derived_fields(manifest, canonical.location))
+            steps.append(
+                WriteFileStep(
+                    path=str(canonical.location.path / "原始路径.json"),
+                    before=plans.image(raw_canonical["原始路径.json"]),
+                    after=plans.image(content),
+                    after_content=content.decode("utf-8"),
+                )
+            )
     if not steps:
         return preview
 
@@ -249,7 +267,7 @@ def _prepare_locked_refresh(
             CheckNote(
                 name="原位工具完工刷新数据集信息版本",
                 scope=CheckScope.FULL,
-                detail=f"推进 {dataset_id} 的 data_revision 至 {next_rev} 并同步全部按格式副本",
+                detail=f"已将 {dataset_id} 的数据修订号更新为 {next_rev}",
             ),
         ),
         notices=(),
@@ -288,10 +306,9 @@ def _build_refresh_steps(
     *,
     canonical: EntrySnapshot,
     raw_canonical: Mapping[str, bytes],
-    format_replicas: Sequence[tuple[EntrySnapshot, Mapping[str, bytes]]],
     info_payload: JsonObject,
 ) -> list[WriteFileStep]:
-    """生成规范副本与所有按格式副本的 `数据集信息.json` 原子写入步骤。"""
+    """生成数据集目录中的 `数据集信息.json` 原子写入步骤。"""
     after_info = dump_navigation_json(info_payload)
     before_info = raw_canonical.get("数据集信息.json")
     if before_info == after_info:
@@ -304,29 +321,6 @@ def _build_refresh_steps(
             after_content=after_info.decode("utf-8"),
         )
     ]
-    updated_canonical = plans.with_documents(
-        canonical,
-        (
-            raw_canonical[REQUIRED_DOCUMENTS[0]],
-            after_info,
-            raw_canonical[REQUIRED_DOCUMENTS[2]],
-        ),
-    )
-    for replica_snap, replica_raw in format_replicas:
-        if any(doc.payload is None for doc in replica_snap.documents):
-            continue
-        generated = generate_format_entry(updated_canonical, replica_snap)
-        for gfile in generated.files:
-            before_rep = replica_raw.get(gfile.name)
-            if before_rep != gfile.content:
-                steps.append(
-                    WriteFileStep(
-                        path=str(replica_snap.location.path / gfile.name),
-                        before=plans.image(before_rep),
-                        after=plans.image(gfile.content),
-                        after_content=gfile.content.decode("utf-8"),
-                    )
-                )
     return steps
 
 

@@ -93,7 +93,6 @@ def test_all_endpoints_with_unreadable_storage_roots(
         try:
             for suffix, query in (
                 ("", {}),
-                ("/trees", {}),
                 ("/filters", {}),
                 ("/panel", {}),
                 ("/layout", {}),
@@ -165,10 +164,10 @@ def test_filters_intersect_and_paginate_stably(tmp_path: Path, fake_nav: FakeNav
     path.write_text(json.dumps(information))
     with browser_case(tmp_path / "state", fake_nav) as case:
         filtered = case.client.get(
-            "/api/datasets", params={"robot_model": "franka", "fps": 30, "view": "format"}
+            "/api/datasets", params={"robot_model": "franka", "fps": 30, "format": "lerobot"}
         ).json()
         assert filtered["total"] == 1
-        assert len(filtered["items"][0]["entries"]) == 2
+        assert len(filtered["items"][0]["entries"]) == 1
         assert (
             case.client.get("/api/datasets", params={"robot_model": "franka", "fps": 31}).json()[
                 "total"
@@ -186,10 +185,6 @@ def test_filters_intersect_and_paginate_stably(tmp_path: Path, fake_nav: FakeNav
             "libero_10",
         ]
         assert case.client.get("/api/datasets", params={"offset": 100}).json()["items"] == []
-        nodes = case.client.get(
-            "/api/datasets/trees", params={"robot_model": "franka", "view": "format"}
-        ).json()["nodes"]
-        assert [row["entry_path"] for row in nodes if row["kind"] == "entry"] == [FORMAT_ENTRY]
 
 
 def test_invalid_query_returns_five_part_problem(tmp_path: Path, fake_nav: FakeNavigation) -> None:
@@ -209,60 +204,20 @@ def test_invalid_query_returns_five_part_problem(tmp_path: Path, fake_nav: FakeN
             assert "private-value" not in response.text
 
 
-def test_tree_counts_and_size_provenance(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验收2/3：树按入口聚合，100统计+旧记录及未统计得到小计100、总量null，时间保持原统计时刻。"""
-    from sqlalchemy import update
-
-    from rdp.infra.db.connection import session_scope
-    from rdp.jobs.datasets.models import EntryRow
-    from tests.accounts.accounts_support import NOW
-
-    with browser_case(tmp_path / "state", fake_nav) as case:
-        with session_scope(case.engine) as session:
-            session.execute(update(EntryRow).values(recorded_size_bytes=None))
-            session.execute(
-                update(EntryRow)
-                .where(EntryRow.path == ENTRY)
-                .values(size_bytes=100, size_checked_at=NOW, aria2_count=0, incomplete_count=0)
-            )
-            session.execute(
-                update(EntryRow)
-                .where(EntryRow.path == "按任务/EgoProDemo")
-                .values(recorded_size_bytes=20)
-            )
-        response = case.client.get("/api/datasets/trees")
-        assert response.status_code == 200, response.text
-        nodes = {row["path"]: row for row in response.json()["nodes"]}
-        root = nodes["按任务"]
-        assert (root["dataset_count"], root["entry_count"]) == (5, 5)
-        assert root["size"]["known_bytes"] == 100
-        assert root["size"]["total_bytes"] is None
-        assert root["size"]["measured_entry_count"] == 1
-        assert root["size"]["recorded_entry_count"] == 0
-        assert root["size"]["unknown_entry_count"] == 4
-        assert root["size"]["oldest_size_checked_at"] == "2026-10-25T12:30:10.123456Z"
-        assert nodes[FORMAT_ENTRY]["dataset_id"] == "dataset-14"
-
-
-def test_list_preserves_damaged_and_format_only_entries(
-    tmp_path: Path, fake_nav: FakeNavigation
-) -> None:
-    """验收2/4：损坏入口按位置保留、仅格式入口仍列出且无规范副本，详情不伪造身份。"""
+def test_list_preserves_damaged_entries(tmp_path: Path, fake_nav: FakeNavigation) -> None:
+    """验收2/4：损坏入口按位置保留、未识别编号的目录可查详情，详情不伪造身份。"""
     import shutil
 
-    damaged = "按任务/R1_lite_table_withdrawing_mcap"
+    damaged = "数据集/R1_lite_table_withdrawing_mcap"
     for name in ("原始路径.json", "数据集信息.json", "子任务.json"):
         (fake_nav.nav_root / damaged / name).write_text("{broken")
-    shutil.rmtree(fake_nav.nav_root / "按任务/EgoProDemo")
+    shutil.rmtree(fake_nav.nav_root / "数据集/EgoProDemo")
     with browser_case(tmp_path / "state", fake_nav) as case:
         response = case.client.get("/api/datasets")
         assert response.status_code == 200, response.text
         rows = response.json()["items"]
         unknown = next(row for row in rows if row["dataset_id"] is None)
         assert unknown["entries"][0]["entry_path"] == damaged
-        format_only = next(row for row in rows if row["name"] == "EgoProDemo")
-        assert format_only["canonical_entry_path"] is None
-        assert format_only["size"]["display_bytes"] is None
         detail = case.client.get("/api/datasets/detail", params={"entry_path": damaged})
         assert detail.status_code == 200, detail.text
         assert detail.json()["canonical_information"] is None
@@ -275,7 +230,6 @@ def test_index_only_reads_never_open_navigation(tmp_path: Path, fake_nav: FakeNa
         fake_nav.nav_root.rename(hidden)
         try:
             assert case.client.get("/api/datasets").json()["total"] == 5
-            assert case.client.get("/api/datasets/trees").status_code == 200
             assert case.client.get("/api/datasets/filters").status_code == 200
         finally:
             hidden.rename(fake_nav.nav_root)
@@ -382,7 +336,7 @@ def test_detail_raw_unknown_fields_and_canonical_information(
     """验收4：当前入口原文保留空白和陌生字段，业务信息独立使用规范副本。"""
     from tests.datasets.datasets_support import edit_json
 
-    path = fake_nav.nav_root / FORMAT_ENTRY / "数据集信息.json"
+    path = fake_nav.nav_root / ENTRY / "数据集信息.json"
     with browser_case(tmp_path / "state", fake_nav) as case:
         edit_json(path, lambda data: data.update({"unknown_field": {"x": [1, None]}}))
         response = case.client.get("/api/datasets/detail", params={"entry_path": FORMAT_ENTRY})
@@ -395,11 +349,11 @@ def test_detail_raw_unknown_fields_and_canonical_information(
         )
         assert (
             data["original_paths"]["content"]
-            == (fake_nav.nav_root / FORMAT_ENTRY / "原始路径.json").read_text()
+            == (fake_nav.nav_root / ENTRY / "原始路径.json").read_text()
         )
         assert data["index_stale"] is False
-        assert len(data["entries"]) == 2
-        assert data["subtasks_entry_path"] == FORMAT_ENTRY
+        assert len(data["entries"]) == 1
+        assert data["subtasks_entry_path"] == ENTRY
         assert "subtasks" not in data
 
 
@@ -461,8 +415,8 @@ def test_detail_does_not_compare_other_entries_or_provenance_digest(
     import shutil
 
     with browser_case(tmp_path / "state", fake_nav) as case:
-        new = fake_nav.nav_root / "按格式/lerobot/2.1/libero_10"
-        shutil.copytree(fake_nav.nav_root / FORMAT_ENTRY, new, symlinks=True)
+        new = fake_nav.nav_root / "数据集/other"
+        shutil.copytree(fake_nav.nav_root / ENTRY, new, symlinks=True)
         assert (
             case.client.get("/api/datasets/detail", params={"entry_path": ENTRY}).json()[
                 "index_stale"
@@ -656,7 +610,7 @@ def test_unknown_entry_and_dataset_return_404(tmp_path: Path, fake_nav: FakeNavi
     with browser_case(tmp_path / "state", fake_nav) as case:
         for endpoint in ("detail", "subtasks"):
             response = case.client.get(
-                "/api/datasets/" + endpoint, params={"entry_path": "按任务/absent"}
+                "/api/datasets/" + endpoint, params={"entry_path": "数据集/absent"}
             )
             assert response.status_code == 404, response.text
         (fake_nav.nav_root / ENTRY / "子任务.json").unlink()
@@ -716,8 +670,22 @@ def test_sizing_submits_all_or_one_without_worker_import(
             assert case.client.get("/api/jobs/" + job["job_id"]).json() == job
             identifiers.append(job["job_id"])
         assert len(set(identifiers)) == 2
+        batch_response = case.client.post(
+            "/api/datasets/sizing", json={"dataset_ids": ["dataset-14", "dataset-14"]}
+        )
+        assert batch_response.status_code == 201, batch_response.text
+        assert batch_response.json()["parameters"] == {
+            "dataset_id": None,
+            "dataset_ids": ["dataset-14"],
+        }
         assert (
             case.client.post("/api/datasets/sizing", json={"dataset_id": "absent"}).status_code
+            == 404
+        )
+        assert (
+            case.client.post(
+                "/api/datasets/sizing", json={"dataset_ids": ["dataset-14", "absent"]}
+            ).status_code
             == 404
         )
 
@@ -885,7 +853,7 @@ def test_layout_migration_matches_model_and_preserves_existing_data(
     result = migrate(state_paths(PlatformConfig(state_dir=state), ()), now=NOW)
     assert (result.previous_revision, result.current_revision) == (
         "0007_dataset_index",
-        "0025_standalone_model_weights",
+        "0026_single_root_datasets",
     )
     assert result.backup is not None and result.backup.is_file()
     from rdp.infra.db.migrations.versions.v0008_dataset_layout import downgrade
@@ -964,7 +932,7 @@ def test_security_precedes_body_and_route_validation(
 
     with browser_case(tmp_path / "state", fake_nav) as case:
         case.client.cookies.clear()
-        for suffix in ("", "/trees", "/filters", "/detail", "/subtasks"):
+        for suffix in ("", "/filters", "/detail", "/subtasks"):
             assert (
                 case.client.get(
                     "/api/datasets" + suffix, params={"entry_path": "../bad"}
@@ -1021,7 +989,6 @@ def test_identity_revalidated_inside_business_transaction(
         try:
             for suffix, query in (
                 ("", {}),
-                ("/trees", {}),
                 ("/filters", {}),
                 ("/panel", {}),
                 ("/layout", {}),
@@ -1063,7 +1030,7 @@ def test_openapi_and_generated_types_are_current() -> None:
         for operation in methods.values()
     ]
     # M1-08 创建入口、M1-09 改指向预览、M1.5-01 查看接口（含 LeRobot v3 Episode 同步查看）、M1.5-02 编辑页及自定义分类词表增删接口逐项核对认证边界。
-    assert len(operations) == 25
+    assert len(operations) == 24
     assert all(operation["security"] == [{"SessionCookie": []}] for operation in operations)
     response = schema["paths"]["/api/datasets/subtasks"]["get"]["responses"]["200"]
     assert response["content"]["text/plain"]["schema"]["type"] == "string"
@@ -1085,7 +1052,6 @@ def test_production_entry_configures_dataset_queries(tmp_path: Path) -> None:
     from typing import Unpack, cast
 
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
     from httpx import Client
 
     from rdp.accounts.security import PasswordCodec
@@ -1097,6 +1063,7 @@ def test_production_entry_configures_dataset_queries(tmp_path: Path) -> None:
     from rdp.ops.runtime import prepare_service
     from tests.accounts.accounts_support import EXAMPLE_SECRET
     from tests.ops.ops_support import runtime_inputs
+    from tests.support.http_client import TestClient
 
     inputs = runtime_inputs(tmp_path)
     runtime = prepare_service("web", no_stderr=True, inputs=inputs)
@@ -1119,9 +1086,9 @@ def test_production_entry_configures_dataset_queries(tmp_path: Path) -> None:
                 ).status_code
                 == 200
             )
-            response = client.get("/api/datasets/trees")
+            response = client.get("/api/datasets")
             assert response.status_code == 200, response.text
-            assert [node["entry_count"] for node in response.json()["nodes"]] == [0, 0, 0]
+            assert response.json()["items"] == []
 
     assert run_web(runtime, inputs=inputs, runner=runner) == 0
 

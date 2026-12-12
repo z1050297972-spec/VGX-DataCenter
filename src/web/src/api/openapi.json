@@ -1445,7 +1445,7 @@
       },
       "ClassificationRemoveParameters": {
         "additionalProperties": false,
-        "description": "删除所有规范副本中指定的一个分类值。\n\nAttributes:\n    model_config: 冻结且拒绝额外字段，错误不回显原输入。\n    kind: scene 或 tasks，只允许这两个顶层字段。\n    value: 非空分类文本；使用现有候选原值，不接受未标注占位符。\n    auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。",
+        "description": "删除所有数据集记录中指定的一个分类值。\n\nAttributes:\n    model_config: 冻结且拒绝额外字段，错误不回显原输入。\n    kind: scene 或 tasks，只允许这两个顶层字段。\n    value: 非空分类文本；使用现有候选原值，不接受未标注占位符。\n    auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。",
         "properties": {
           "auto_apply": {
             "anyOf": [
@@ -2242,14 +2242,6 @@
             "title": "File Paths",
             "type": "array"
           },
-          "format_entry_paths": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 10000,
-            "title": "Format Entry Paths",
-            "type": "array"
-          },
           "links": {
             "items": {
               "$ref": "#/components/schemas/LinkAddition"
@@ -2292,14 +2284,6 @@
             ],
             "title": "Resolved Version"
           },
-          "selected_format_entry_paths": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 10000,
-            "title": "Selected Format Entry Paths",
-            "type": "array"
-          },
           "sources_added": {
             "items": {
               "$ref": "#/components/schemas/SourceAddition"
@@ -2311,8 +2295,6 @@
         },
         "required": [
           "canonical_entry_path",
-          "format_entry_paths",
-          "selected_format_entry_paths",
           "file_paths",
           "directory_paths",
           "links",
@@ -2328,40 +2310,22 @@
       },
       "CreationFormatOption": {
         "additionalProperties": false,
-        "description": "格式登记表的一项，前端不复制目录映射。\n\nAttributes:\n    format: 格式稳定键，来自 FORMAT_DIRECTORIES。\n    directory: 原样磁盘目录名，archives 的显示名也由这里提供。\n    has_versions: 是否要求输入单层版本目录。\n    versions: 索引中已有版本候选，去重排序；允许用户输入新的安全单层版本名。",
+        "description": "元信息缺失时可手动选择的格式。",
         "properties": {
-          "directory": {
-            "title": "Directory",
-            "type": "string"
-          },
           "format": {
             "title": "Format",
             "type": "string"
-          },
-          "has_versions": {
-            "title": "Has Versions",
-            "type": "boolean"
-          },
-          "versions": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Versions",
-            "type": "array"
           }
         },
         "required": [
-          "format",
-          "directory",
-          "has_versions",
-          "versions"
+          "format"
         ],
         "title": "CreationFormatOption",
         "type": "object"
       },
       "CreationOptions": {
         "additionalProperties": false,
-        "description": "创建表单共享候选，不通过访问存储根推测格式。\n\nAttributes:\n    formats: FORMAT_DIRECTORIES 的全部项，保持登记顺序。\n    data_origins: DATA_ORIGINS 的全部中文值，保持登记顺序；未知也是可显式选择的值。",
+        "description": "创建表单共享候选，不通过访问存储根推测格式。\n\nAttributes:\n    formats: SOURCE_FORMATS 的全部项，保持登记顺序。\n    data_origins: DATA_ORIGINS 的全部中文值，保持登记顺序；未知也是可显式选择的值。",
         "properties": {
           "data_origins": {
             "items": {
@@ -2387,7 +2351,7 @@
       },
       "CreationPreviewView": {
         "additionalProperties": false,
-        "description": "成功预览的页面结果；仅投影已持久保存的同一份 NavPreview。\n\nAttributes:\n    preview_job_id: 成功预览作业编号，文本，确认请求仅引用此编号。\n    created_at: 预览保存的 UTC 时刻，不是 GET 请求时刻。\n    operation: create_link 或 create_dataset；不接受其他类型的预览。\n    dataset_id: 已有编号或预计分配的新编号；后者尚未占用。\n    dataset_name: 规范入口名称。\n    parameters: 原样回显已校验参数，不能在确认时覆盖。\n    report: 第 07 张报告，creation 必须非空；差异、计数、检查范围与提示来自同一计划。\n    queued_jobs: 当前数据库里同编号的排队写作业，升序，完整且有上界；仅作提醒。\n    format_entry_options: 预览阶段可勾选的登记格式入口，含已索引及本目标元信息中的版本。",
+        "description": "成功预览的页面结果；仅投影已持久保存的同一份 NavPreview。\n\nAttributes:\n    preview_job_id: 成功预览作业编号，文本，确认请求仅引用此编号。\n    created_at: 预览保存的 UTC 时刻，不是 GET 请求时刻。\n    operation: create_link 或 create_dataset；不接受其他类型的预览。\n    dataset_id: 已有编号或预计分配的新编号；后者尚未占用。\n    dataset_name: 规范入口名称。\n    parameters: 原样回显已校验参数，不能在确认时覆盖。\n    report: 第 07 张报告，creation 必须非空；差异、计数、检查范围与提示来自同一计划。\n    queued_jobs: 当前数据库里同编号的排队写作业，升序，完整且有上界；仅作提醒。",
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -2401,14 +2365,6 @@
           "dataset_name": {
             "title": "Dataset Name",
             "type": "string"
-          },
-          "format_entry_options": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/FormatEntrySelection"
-            },
-            "title": "Format Entry Options",
-            "type": "array"
           },
           "operation": {
             "enum": [
@@ -2781,7 +2737,7 @@
       },
       "DatasetArchLinkView": {
         "additionalProperties": false,
-        "description": "数据集规范按任务入口下的单条可见导航链接（供审核抽屉区分直连子集与容器内部子路径）。",
+        "description": "数据集规范数据集目录下的单条可见导航链接（供审核抽屉区分直连子集与容器内部子路径）。",
         "properties": {
           "name": {
             "title": "Name",
@@ -2867,7 +2823,7 @@
                 "type": "null"
               }
             ],
-            "description": "14项业务展示以此规范副本为准；缺失/重复规范入口为null，不将格式副本冒充规范副本"
+            "description": "目录唯一时返回数据集信息，保留旧客户端兼容"
           },
           "collection": {
             "anyOf": [
@@ -2900,6 +2856,13 @@
           "entry": {
             "$ref": "#/components/schemas/EntrySummary"
           },
+          "formats": {
+            "items": {
+              "$ref": "#/components/schemas/VocabularyTerm"
+            },
+            "title": "Formats",
+            "type": "array"
+          },
           "index_stale": {
             "description": "本次读取的原始路径或信息文档不可用时为true；不比较历史指纹，不保证索引同步",
             "title": "Index Stale",
@@ -2912,7 +2875,7 @@
           },
           "information": {
             "$ref": "#/components/schemas/NavigationDocument",
-            "description": "当前入口原文，布局C查看所选文件时使用"
+            "description": "当前目录信息原文"
           },
           "lineage": {
             "$ref": "#/components/schemas/DatasetLineage",
@@ -2970,6 +2933,7 @@
           "canonical_information",
           "sources",
           "links",
+          "formats",
           "dataset_size",
           "subtasks_entry_path",
           "index_stale",
@@ -3020,6 +2984,13 @@
             "title": "Data Origins",
             "type": "array"
           },
+          "formats": {
+            "items": {
+              "$ref": "#/components/schemas/FilterOption"
+            },
+            "title": "Formats",
+            "type": "array"
+          },
           "fps": {
             "description": "value 为整数十进制文本或 unknown；已知按数值排序",
             "items": {
@@ -3035,6 +3006,16 @@
             "title": "Robot Models",
             "type": "array"
           },
+          "scene_task_counts": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "title": "Scene Task Counts",
+            "type": "object"
+          },
           "scene_vocabulary": {
             "items": {
               "$ref": "#/components/schemas/VocabularyTerm"
@@ -3044,7 +3025,7 @@
           },
           "scenes": {
             "items": {
-              "$ref": "#/components/schemas/FilterOption"
+              "$ref": "#/components/schemas/SceneOption"
             },
             "title": "Scenes",
             "type": "array"
@@ -3070,12 +3051,24 @@
             },
             "title": "Tasks",
             "type": "array"
+          },
+          "total_datasets": {
+            "title": "Total Datasets",
+            "type": "integer"
+          },
+          "total_known_bytes": {
+            "title": "Total Known Bytes",
+            "type": "integer"
           }
         },
         "required": [
           "robot_models",
           "fps",
           "data_origins",
+          "total_datasets",
+          "total_known_bytes",
+          "formats",
+          "scene_task_counts",
           "scenes",
           "tasks",
           "collection_statuses",
@@ -3161,7 +3154,7 @@
       },
       "DatasetLineage": {
         "additionalProperties": false,
-        "description": "来源索引的双向关联，两个视图共享，空数组表示无有效关系。",
+        "description": "来源索引的双向关联，空数组表示无有效关系。",
         "properties": {
           "downstream": {
             "items": {
@@ -3328,11 +3321,18 @@
             "title": "Dataset Id"
           },
           "entries": {
-            "description": "全部关联入口按路径排序，供跨视图跳转；无身份时恰好一项",
+            "description": "全部关联入口按路径排序，用于定位重复编号；无身份时恰好一项",
             "items": {
               "$ref": "#/components/schemas/EntrySummary"
             },
             "title": "Entries",
+            "type": "array"
+          },
+          "formats": {
+            "items": {
+              "$ref": "#/components/schemas/VocabularyTerm"
+            },
+            "title": "Formats",
             "type": "array"
           },
           "fps": {
@@ -3379,7 +3379,7 @@
           },
           "size": {
             "$ref": "#/components/schemas/DatasetSize",
-            "description": "数据集取按任务入口；无唯一规范入口时未知，不叠加格式副本"
+            "description": "数据集实测大小，目录不唯一时未知"
           },
           "storage_roots": {
             "default": [],
@@ -3403,6 +3403,7 @@
           "name",
           "canonical_entry_path",
           "entries",
+          "formats",
           "fps",
           "data_origin",
           "size",
@@ -3413,7 +3414,7 @@
       },
       "DatasetListResponse": {
         "additionalProperties": false,
-        "description": "单次索引事务的一页；筛选只决定是否入选，entries 保留完整跨视图位置。",
+        "description": "单次索引事务的一页；筛选只决定是否入选，entries 保留对应目录。",
         "properties": {
           "indexed_at": {
             "anyOf": [
@@ -3535,7 +3536,7 @@
       },
       "DatasetPreviewParameters": {
         "additionalProperties": false,
-        "description": "新增数据集的预览参数；编号与入口路径只能由平台分配。\n\nAttributes:\n    information: 可选文字与分类；None保持原有空骨架，不推测正文。\n    dataset_name: 安全单层数据集名；不能与按任务下任何已有对象重名，包括断链。\n    data_origin: DATA_ORIGINS 中的必填中文值。\n    link: 第一条链接，默认 None；仅计划中的采集任务可省略，此时第 2 项地址必填。\n    collection: 采集信息，默认 None；编号存在性和启停状态由 worker 复用字段编辑规则校验。\n    format_entries: 零到多个去重格式位置；有链接时加入第一条链接，否则生成空格式入口。",
+        "description": "新增数据集的预览参数；编号与入口路径只能由平台分配。\n\nAttributes:\n    information: 可选文字与分类；None保持原有空骨架，不推测正文。\n    dataset_name: 安全单层数据集名；不能与数据集目录下任何已有对象重名，包括断链。\n    data_origin: DATA_ORIGINS 中的必填中文值。\n    link: 第一条链接，默认 None；仅计划中的采集任务可省略，此时第 2 项地址必填。\n    collection: 采集信息，默认 None；编号存在性和启停状态由 worker 复用字段编辑规则校验。",
         "properties": {
           "auto_apply": {
             "anyOf": [
@@ -3566,14 +3567,6 @@
             "minLength": 1,
             "title": "Dataset Name",
             "type": "string"
-          },
-          "format_entries": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/FormatEntrySelection"
-            },
-            "title": "Format Entries",
-            "type": "array"
           },
           "information": {
             "anyOf": [
@@ -3619,7 +3612,7 @@
       },
       "DatasetSize": {
         "additionalProperties": false,
-        "description": "单入口/数据集的按格式统计大小；未统计为未知，旧记录字段仅保留兼容。",
+        "description": "数据集的实测大小；未统计为未知，旧记录字段仅保留兼容。",
         "properties": {
           "display_bytes": {
             "anyOf": [
@@ -3775,161 +3768,6 @@
         "title": "DatasetSource",
         "type": "object"
       },
-      "DatasetTreeNode": {
-        "additionalProperties": false,
-        "description": "平铺树节点，parent_path 用于三栏树、大表和逐级目录；按路径排序。",
-        "properties": {
-          "dataset_count": {
-            "description": "节点下已知永久编号去重数；未知身份不虚构编号",
-            "minimum": 0.0,
-            "title": "Dataset Count",
-            "type": "integer"
-          },
-          "dataset_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Dataset Id"
-          },
-          "entry_count": {
-            "description": "含损坏入口；与dataset_count不同，大小按此口径求和",
-            "minimum": 0.0,
-            "title": "Entry Count",
-            "type": "integer"
-          },
-          "entry_path": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "仅入口节点非空，可直接请求详情",
-            "title": "Entry Path"
-          },
-          "format": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Format"
-          },
-          "kind": {
-            "enum": [
-              "view",
-              "format",
-              "version",
-              "scene",
-              "entry"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "parent_path": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Parent Path"
-          },
-          "path": {
-            "title": "Path",
-            "type": "string"
-          },
-          "size": {
-            "$ref": "#/components/schemas/TreeSize"
-          },
-          "version": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Version"
-          },
-          "view": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/View"
-              },
-              {
-                "const": "scene",
-                "type": "string"
-              }
-            ],
-            "title": "View"
-          }
-        },
-        "required": [
-          "path",
-          "parent_path",
-          "name",
-          "kind",
-          "view",
-          "format",
-          "version",
-          "dataset_id",
-          "entry_path",
-          "dataset_count",
-          "entry_count",
-          "size"
-        ],
-        "title": "DatasetTreeNode",
-        "type": "object"
-      },
-      "DatasetTreesResponse": {
-        "additionalProperties": false,
-        "description": "按任务、按格式及按场景各保留一个根，空索引仍可浏览。\n\n真实入口受 MAX_SCAN_ENTRIES 预算约束；场景叶只引用规范入口，不增加扫描。",
-        "properties": {
-          "indexed_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Indexed At"
-          },
-          "nodes": {
-            "items": {
-              "$ref": "#/components/schemas/DatasetTreeNode"
-            },
-            "title": "Nodes",
-            "type": "array"
-          }
-        },
-        "required": [
-          "nodes",
-          "indexed_at"
-        ],
-        "title": "DatasetTreesResponse",
-        "type": "object"
-      },
       "DeleteModelArchitectureResult": {
         "additionalProperties": false,
         "description": "删除无关联权重的模型架构后的返回摘要（仅删除平台记录，绝不删除磁盘目录与文件）。",
@@ -4040,28 +3878,6 @@
             },
             "title": "Missing Items",
             "type": "array"
-          },
-          "nav_format_key": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Nav Format Key"
-          },
-          "nav_format_version": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Nav Format Version"
           },
           "normalized_version": {
             "anyOf": [
@@ -4340,7 +4156,7 @@
       },
       "EditableFieldsPage": {
         "additionalProperties": false,
-        "description": "规范副本编辑页；大数组只返回请求页。\n\nAttributes:\n    dataset_id: 请求的永久编号。\n    entry_path: 唯一按任务入口的导航相对路径。\n    document: 本次读取的 JSON 文件名。\n    sha256: 本页所依据的完整文件原字节摘要。\n    offset: 条目起始位置，非负；信息文件只有一组。\n    limit: 每页条目数，1 至 FIELD_PAGE_LIMIT。\n    total: 完整条目数，信息文件为 1。\n    fields: 当前页的可编辑项，按文件原顺序。\n    original_robot_types: 原文件 robot_type 的索引参考值，去重排序；空表示未读到有效值。\n    original_fps: 原文件 fps 的索引参考值，单位帧/秒，去重排序；空表示未读到。",
+        "description": "数据集记录编辑页；大数组只返回请求页。\n\nAttributes:\n    dataset_id: 请求的永久编号。\n    entry_path: 唯一的目录的导航相对路径。\n    document: 本次读取的 JSON 文件名。\n    sha256: 本页所依据的完整文件原字节摘要。\n    offset: 条目起始位置，非负；信息文件只有一组。\n    limit: 每页条目数，1 至 FIELD_PAGE_LIMIT。\n    total: 完整条目数，信息文件为 1。\n    fields: 当前页的可编辑项，按文件原顺序。\n    original_robot_types: 原文件 robot_type 的索引参考值，去重排序；空表示未读到有效值。\n    original_fps: 原文件 fps 的索引参考值，单位帧/秒，去重排序；空表示未读到。",
         "properties": {
           "dataset_id": {
             "title": "Dataset Id",
@@ -4408,7 +4224,7 @@
       },
       "EntrySummary": {
         "additionalProperties": false,
-        "description": "跨视图定位及列表大小；路径只作导航标识，不能由浏览器直接打开存储根。",
+        "description": "目录定位及列表大小；路径只作导航标识，不能由浏览器直接打开存储根。",
         "properties": {
           "dataset_id": {
             "anyOf": [
@@ -5140,7 +4956,7 @@
       },
       "FilterOption": {
         "additionalProperties": false,
-        "description": "筛选值及中文标签；count 是全索引中匹配的数据集数，不重复计跨视图副本。",
+        "description": "筛选值及中文标签；count 是全索引中匹配的数据集数，每套只计一次。",
         "properties": {
           "count": {
             "minimum": 0.0,
@@ -5218,33 +5034,6 @@
           "target_path"
         ],
         "title": "FirstLink",
-        "type": "object"
-      },
-      "FormatEntrySelection": {
-        "additionalProperties": false,
-        "description": "要加入第一条链接的按格式入口位置，不接受任意入口路径。\n\nAttributes:\n    format: 登记表中的格式稳定键。\n    version: 有版本层的格式必须填写安全的单层版本名；无版本层必须为 None。\n        这是视图位置，与数据块从 meta/info.json 读出的版本分别展示。",
-        "properties": {
-          "format": {
-            "title": "Format",
-            "type": "string"
-          },
-          "version": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Version"
-          }
-        },
-        "required": [
-          "format"
-        ],
-        "title": "FormatEntrySelection",
         "type": "object"
       },
       "GpuAvailability": {
@@ -6313,7 +6102,7 @@
       },
       "LineageDownstream": {
         "additionalProperties": false,
-        "description": "血缘中的关联数据集；名称和按任务路径取索引，查不到时为 null。",
+        "description": "血缘中的关联数据集；名称和目录路径取索引，查不到时为 null。",
         "properties": {
           "dataset_id": {
             "title": "Dataset Id",
@@ -6524,7 +6313,7 @@
       },
       "LinkPreviewParameters": {
         "additionalProperties": false,
-        "description": "给现有数据集建链的预览参数，规范入口由永久编号查找。\n\nAttributes:\n    dataset_id: 已存在数据集的永久编号；不接受按格式入口路径冒充规范副本。\n    link: 本次要追加的单条链接。\n    format_entries: 勾选的零到多个格式/版本位置，不能重复；每个位置放入本条链接。\n        未勾选的已有按格式入口仍由规范副本重生成，保留它们自己的 links[]（L8）。",
+        "description": "给现有数据集建链的预览参数，规范入口由永久编号查找。\n\nAttributes:\n    dataset_id: 已存在数据集的永久编号。\n    link: 本次要追加的单条链接。",
         "properties": {
           "auto_apply": {
             "anyOf": [
@@ -6554,14 +6343,6 @@
             "pattern": "^[^/\\\\\\s\\x00]+$",
             "title": "Dataset Id",
             "type": "string"
-          },
-          "format_entries": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/FormatEntrySelection"
-            },
-            "title": "Format Entries",
-            "type": "array"
           },
           "link": {
             "$ref": "#/components/schemas/FirstLink"
@@ -10907,6 +10688,42 @@
         "title": "ScannedRootSummary",
         "type": "object"
       },
+      "SceneOption": {
+        "additionalProperties": false,
+        "description": "每个场景按数据集去重计量，同一套可以出现在多个场景中。",
+        "properties": {
+          "count": {
+            "minimum": 0.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "dataset_count": {
+            "title": "Dataset Count",
+            "type": "integer"
+          },
+          "known_bytes": {
+            "title": "Known Bytes",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label",
+          "count",
+          "dataset_count",
+          "known_bytes"
+        ],
+        "title": "SceneOption",
+        "type": "object"
+      },
       "ScheduleResponse": {
         "additionalProperties": false,
         "description": "每日计划及最近一次提交的结果。\n\nAttributes:\n    name: 稳定登记名。\n    description: 当前定时规则定义的非空用途说明，供页面原样展示。\n    next_run_at: 按本机时区算出的下一次按点 UTC 时刻，浏览器仅负责本地显示。\n    last_job_id: 最近提交的作业编号文本，从未提交 None。\n    last_submitted_at: 最近提交的 UTC 时刻，从未提交 None。\n    last_state: 最近作业六态之一，未提交 None。\n    last_outcome: 仅最近作业 completed 时非空，不把取消/中断伪装失败结果。",
@@ -11110,7 +10927,7 @@
       },
       "SourceAddition": {
         "additionalProperties": false,
-        "description": "规范副本 sources[] 新增的数据块；已有 source_id 永不重算。",
+        "description": "数据集记录 sources[] 新增的数据块；已有 source_id 永不重算。",
         "properties": {
           "direct_path": {
             "title": "Direct Path",
@@ -11193,7 +11010,7 @@
       },
       "StagedItem": {
         "additionalProperties": false,
-        "description": "暂存输出目录中发现的一个待入库或已入库产物。\n\nAttributes:\n    relative_name: 相对暂存输出目录的名字（整包登记统一为 `.`，兼容历史多子目录条目）。\n    suggested_name: 默认入库数据集名。\n    status: pending（待入库）、ingested（已入库）、conflict（重名冲突）、failed（入库失败）。\n    dataset_id: 已入库后的永久数据集编号，未入库为 None。\n    entry_path: 已入库后的按任务入口相对路径（如 `按任务/xxx`），未入库为 None。\n    target_path: 移入正式区后的绝对路径，未入库为 None。\n    error: conflict 或 failed 时的中文原因说明。\n    subdir_count: 输出根目录内一级可见子目录数量（便于多任务产物概览，不递归扫描）。\n    preview_subdirs: 最多前 50 个一级可见子目录名称元组，用于作业详情页展示结构概览。",
+        "description": "暂存输出目录中发现的一个待入库或已入库产物。\n\nAttributes:\n    relative_name: 相对暂存输出目录的名字（整包登记统一为 `.`，兼容历史多子目录条目）。\n    suggested_name: 默认入库数据集名。\n    status: pending（待入库）、ingested（已入库）、conflict（重名冲突）、failed（入库失败）。\n    dataset_id: 已入库后的永久数据集编号，未入库为 None。\n    entry_path: 已入库后的数据集目录相对路径（如 `数据集/xxx`），未入库为 None。\n    target_path: 移入正式区后的绝对路径，未入库为 None。\n    error: conflict 或 failed 时的中文原因说明。\n    subdir_count: 输出根目录内一级可见子目录数量（便于多任务产物概览，不递归扫描）。\n    preview_subdirs: 最多前 50 个一级可见子目录名称元组，用于作业详情页展示结构概览。",
         "properties": {
           "dataset_id": {
             "anyOf": [
@@ -12413,14 +12230,6 @@
             "title": "Expected Link Targets",
             "type": "array"
           },
-          "format_entry_paths": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "title": "Format Entry Paths",
-            "type": "array"
-          },
           "item_id": {
             "maxLength": 128,
             "minLength": 1,
@@ -12808,7 +12617,7 @@
       },
       "ToolRunState": {
         "additionalProperties": false,
-        "description": "一次工具运行作业的轻量持久化状态，供 /jobs/{id} 展示命令、入库与续跑入口。\n\nAttributes:\n    job_id: 本次工具运行作业编号。\n    run_dir_id: 暂存与本机临时目录的稳定目录编号（续跑时沿用首次运行的编号）。\n    tool: 运行时自动记录的工具溯源信息。\n    mode_id: 多模式工具本次选择的模式标识；单模式工具为 None。\n    mode_label: 多模式工具本次选择的模式展示名；单模式工具为 None。\n    argv: 实际传给子进程的完整参数数组。\n    command_line: 可直接复制到终端复现的 shell 安全命令字符串。\n    input_dataset_id: 输入数据集编号（来自路径输入时为 None）。\n    input_source_id: 输入数据块编号（可定位时记录，否则 None）。\n    input_path: 实际传给工具的输入绝对路径。\n    output_root: 可写存储根名称。\n    target_dir: 正式入库相对目录。\n    output_format: 登记的产物格式键。\n    output_version: 可选解析后的产物格式版本号（如 `2.1`），供无顶层 info.json 时建按格式入口。\n    output_layout: 兼容历史状态文件的布局字段。\n    ingest_mode: 本次运行选定的完成后登记方式（new_dataset 或 none）。\n    staging_dir: 暂存根目录绝对路径（其下 `out/` 传给工具）。\n    scratch_dir: 本机高速临时目录绝对路径。\n    staging_cleaned: 暂存与临时目录是否已被清理。\n    items: 发现的暂存/已入库产物列表。\n    updated_at: 最近一次写入状态的 UTC ISO 时刻文本。",
+        "description": "一次工具运行作业的轻量持久化状态，供 /jobs/{id} 展示命令、入库与续跑入口。\n\nAttributes:\n    job_id: 本次工具运行作业编号。\n    run_dir_id: 暂存与本机临时目录的稳定目录编号（续跑时沿用首次运行的编号）。\n    tool: 运行时自动记录的工具溯源信息。\n    mode_id: 多模式工具本次选择的模式标识；单模式工具为 None。\n    mode_label: 多模式工具本次选择的模式展示名；单模式工具为 None。\n    argv: 实际传给子进程的完整参数数组。\n    command_line: 可直接复制到终端复现的 shell 安全命令字符串。\n    input_dataset_id: 输入数据集编号（来自路径输入时为 None）。\n    input_source_id: 输入数据块编号（可定位时记录，否则 None）。\n    input_path: 实际传给工具的输入绝对路径。\n    output_root: 可写存储根名称。\n    target_dir: 正式入库相对目录。\n    output_format: 登记的产物格式键。\n    output_version: 可选解析后的产物格式版本号（如 `2.1`），供无顶层 info.json 时标注数据块。\n    output_layout: 兼容历史状态文件的布局字段。\n    ingest_mode: 本次运行选定的完成后登记方式（new_dataset 或 none）。\n    staging_dir: 暂存根目录绝对路径（其下 `out/` 传给工具）。\n    scratch_dir: 本机高速临时目录绝对路径。\n    staging_cleaned: 暂存与临时目录是否已被清理。\n    items: 发现的暂存/已入库产物列表。\n    updated_at: 最近一次写入状态的 UTC ISO 时刻文本。",
         "properties": {
           "argv": {
             "items": {
@@ -13269,81 +13078,6 @@
           "executable"
         ],
         "title": "ToolTrace",
-        "type": "object"
-      },
-      "TreeSize": {
-        "additionalProperties": false,
-        "description": "按入口求和的树大小；部分未知时不把已知小计冒充总量。",
-        "properties": {
-          "known_bytes": {
-            "description": "有统计值取统计值、否则取记录值后的已知小计，字节",
-            "minimum": 0.0,
-            "title": "Known Bytes",
-            "type": "integer"
-          },
-          "measured_entry_count": {
-            "minimum": 0.0,
-            "title": "Measured Entry Count",
-            "type": "integer"
-          },
-          "newest_size_checked_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Newest Size Checked At"
-          },
-          "oldest_size_checked_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Oldest Size Checked At"
-          },
-          "recorded_entry_count": {
-            "minimum": 0.0,
-            "title": "Recorded Entry Count",
-            "type": "integer"
-          },
-          "total_bytes": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "unknown_entry_count>0 时为null；空树为0",
-            "title": "Total Bytes"
-          },
-          "unknown_entry_count": {
-            "minimum": 0.0,
-            "title": "Unknown Entry Count",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "known_bytes",
-          "total_bytes",
-          "measured_entry_count",
-          "recorded_entry_count",
-          "unknown_entry_count",
-          "oldest_size_checked_at",
-          "newest_size_checked_at"
-        ],
-        "title": "TreeSize",
         "type": "object"
       },
       "TypeUsageResponse": {
@@ -13857,10 +13591,9 @@
         "type": "object"
       },
       "View": {
-        "description": "由位置推导的两个视图，不能由 JSON 内字段决定。",
+        "description": "由位置推导的数据集入口，不能由 JSON 内字段决定。",
         "enum": [
-          "task",
-          "format"
+          "dataset"
         ],
         "title": "View",
         "type": "string"
@@ -18327,7 +18060,7 @@
     },
     "/api/datasets": {
       "get": {
-        "description": "返回按名称排序的筛选数据集页及损坏入口占位。\n\nArgs:\n    context: 当前认证上下文，无管理员额外限制。\n    query: 共享筛选加offset和limit，默认0及100，单页1至100项。\n\nReturns:\n    200，items/total/offset/limit/indexed_at；同编号去重，entries提供全部跨视图跳转位置。\n\nRaises:\n    DatasetQueryError: 分页/筛选不合法，422，不静默忽略条件。\n    InputError: 索引数据不能解码，400。\n    AuthenticationError: 当前会话失效，401。\n    PasswordChangeRequiredError: 强制改密，403。\n    ConflictError: 列表事务竞争，409。\n    ExternalError: 索引查询失败，502。\n    DefectError: 投影或序列化违约，500。\n\nSide Effects:\n    只查索引；不把14项或子任务全文塞入列表，不更新索引。\n\nTime Semantics:\n    每页内部一致，跨页可受新扫描影响；返回实际索引时间，不生成假刷新时刻。",
+        "description": "返回按名称排序的筛选数据集页及损坏入口占位。\n\nArgs:\n    context: 当前认证上下文，无管理员额外限制。\n    query: 共享筛选加offset和limit，默认0及100，单页1至100项。\n\nReturns:\n    200，items/total/offset/limit/indexed_at；同编号去重，entries提供对应的目录位置。\n\nRaises:\n    DatasetQueryError: 分页/筛选不合法，422，不静默忽略条件。\n    InputError: 索引数据不能解码，400。\n    AuthenticationError: 当前会话失效，401。\n    PasswordChangeRequiredError: 强制改密，403。\n    ConflictError: 列表事务竞争，409。\n    ExternalError: 索引查询失败，502。\n    DefectError: 投影或序列化违约，500。\n\nSide Effects:\n    只查索引；不把14项或子任务全文塞入列表，不更新索引。\n\nTime Semantics:\n    每页内部一致，跨页可受新扫描影响；返回实际索引时间，不生成假刷新时刻。",
         "operationId": "list_datasets",
         "parameters": [
           {
@@ -18533,23 +18266,7 @@
             }
           },
           {
-            "in": "query",
-            "name": "view",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/View"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "View"
-            }
-          },
-          {
-            "description": "格式稳定键，如 lerobot；与 view=task 同用时422",
+            "description": "数据格式，如 lerobot:3.0、mcap、unlabeled，lerobot 匹配全部版本",
             "in": "query",
             "name": "format",
             "required": false,
@@ -18563,31 +18280,12 @@
                   "type": "null"
                 }
               ],
-              "description": "格式稳定键，如 lerobot；与 view=task 同用时422",
+              "description": "数据格式，如 lerobot:3.0、mcap、unlabeled，lerobot 匹配全部版本",
               "title": "Format"
             }
           },
           {
-            "description": "格式版本；提供时必须同时给 format",
-            "in": "query",
-            "name": "version",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "格式版本；提供时必须同时给 format",
-              "title": "Version"
-            }
-          },
-          {
-            "description": "树选中节点的相对路径，按完整路径分量前缀筛选",
+            "description": "数据集目录的相对路径，按完整路径分量前缀筛选",
             "in": "query",
             "name": "entry_path",
             "required": false,
@@ -18602,7 +18300,7 @@
                   "type": "null"
                 }
               ],
-              "description": "树选中节点的相对路径，按完整路径分量前缀筛选",
+              "description": "数据集目录的相对路径，按完整路径分量前缀筛选",
               "title": "Entry Path"
             }
           },
@@ -19044,7 +18742,7 @@
     },
     "/api/datasets/creation-options": {
       "get": {
-        "description": "返回创建表单的格式和数据来源候选。\n\nArgs:\n    context: 当前账号和最小查询依赖，无管理员限制。\n\nReturns:\n    200，formats 含登记目录、版本层标记与索引版本候选；data_origins 为全部合法中文值。\n\nRaises:\n    AuthenticationError: 会话失效，401。\n    PasswordChangeRequiredError: 未完成改密，403。\n    InputError: 版本索引损坏，400。\n    ConflictError: 候选查询竞争，409。\n    ExternalError: 候选读取或装配失败，502。\n    DefectError: 依赖、时刻或展示映射违约，500。\n\nSide Effects:\n    仅调用 read_creation_options 查询索引与登记规则，不扫描存储或导航目录。\n\nTime Semantics:\n    同步短查询，数据库预算沿用 M0；前端离页清理缓存，不轮询候选。",
+        "description": "返回创建表单的格式和数据来源候选。\n\nArgs:\n    context: 当前账号和最小查询依赖，无管理员限制。\n\nReturns:\n    200，formats 为无法自动识别时可选的数据格式；data_origins 为全部合法中文值。\n\nRaises:\n    AuthenticationError: 会话失效，401。\n    PasswordChangeRequiredError: 未完成改密，403。\n    InputError: 格式候选不可用，400。\n    ConflictError: 候选查询竞争，409。\n    ExternalError: 候选读取或装配失败，502。\n    DefectError: 依赖、时刻或展示映射违约，500。\n\nSide Effects:\n    仅调用 read_creation_options 查询索引与登记规则，不扫描存储或导航目录。\n\nTime Semantics:\n    同步短查询，数据库预算沿用 M0；前端离页清理缓存，不轮询候选。",
         "operationId": "get_dataset_creation_options",
         "responses": {
           "200": {
@@ -19171,7 +18869,7 @@
     },
     "/api/datasets/creation-previews": {
       "post": {
-        "description": "提交新增数据集预览，由 worker 计算预计编号和入口差异。\n\nArgs:\n    context: 当前成员/管理员的会话及服务端审计来源。\n    body: dataset_name、data_origin、link、information、collection 和 format_entries；\n        来源必填，编号不允许传入。link 默认 null，仅计划中采集任务且第 2 项地址非空时允许。\n\nReturns:\n    201，nav_create_dataset_preview 的 M0 queued 记录；编号只在成功预览中展示。\n\nRaises:\n    JobInputError: 名称/来源/格式/采集信息不合法、缺少必需链接或地址、超预算或类型未登记，422。\n    AuthenticationError: 当前会话在写事务内失效，401。\n    AuthorizationError: Origin 检查失败，403。\n    PasswordChangeRequiredError: 当前账号必须改密，403。\n    InputError: 已有作业数据损坏，400。\n    ConflictError: 提交/日志竞争，409。\n    ExternalError: 队列数据库写失败，502。\n    DefectError: 时钟或参数/响应映射违约，500。\n\nSide Effects:\n    新增只读预览作业及提交日志；不建目录、不分配编号、不创建来源文件。\n\nTime Semantics:\n    排队立即返回；HTTP 超时不证明提交失败，页面不盲目重发。",
+        "description": "提交新增数据集预览，由 worker 计算预计编号和入口差异。\n\nArgs:\n    context: 当前成员/管理员的会话及服务端审计来源。\n    body: dataset_name、data_origin、link、information、collection；\n        来源必填，编号不允许传入。link 默认 null，仅计划中采集任务且第 2 项地址非空时允许。\n\nReturns:\n    201，nav_create_dataset_preview 的 M0 queued 记录；编号只在成功预览中展示。\n\nRaises:\n    JobInputError: 名称/来源/格式/采集信息不合法、缺少必需链接或地址、超预算或类型未登记，422。\n    AuthenticationError: 当前会话在写事务内失效，401。\n    AuthorizationError: Origin 检查失败，403。\n    PasswordChangeRequiredError: 当前账号必须改密，403。\n    InputError: 已有作业数据损坏，400。\n    ConflictError: 提交/日志竞争，409。\n    ExternalError: 队列数据库写失败，502。\n    DefectError: 时钟或参数/响应映射违约，500。\n\nSide Effects:\n    新增只读预览作业及提交日志；不建目录、不分配编号、不创建来源文件。\n\nTime Semantics:\n    排队立即返回；HTTP 超时不证明提交失败，页面不盲目重发。",
         "operationId": "submit_dataset_creation_preview",
         "requestBody": {
           "content": {
@@ -19308,7 +19006,7 @@
     },
     "/api/datasets/creation-previews/{preview_job_id}": {
       "get": {
-        "description": "读取任一种成功创建预览供页面确认。\n\nArgs:\n    context: 当前登录账号与只读状态目录依赖。\n    preview_job_id: 规范十进制文本，1 至 MAX_SQLITE_INTEGER；始终以文本传给前端。\n\nReturns:\n    200，预览身份、UTC 时刻、操作、参数、PlanReport 和当前 queued_jobs；\n    report.creation 明确列文件/链接/数据块/根及按格式入口，不传完整执行计划。\n\nRaises:\n    JobNotFoundError: 作业编号不存在，404。\n    JobInputError: 编号超范围，422。\n    AuthenticationError: 读取时账号会话失效，401。\n    PasswordChangeRequiredError: 须先改密，403。\n    InputError: 未成功完成、错误类型、文件过期/丢失/损坏或关联不合法，400。\n    ConflictError: 读取队列竞争，409。\n    ExternalError: 状态文件、数据库读取失败，502。\n    DefectError: 报告与计划不一致或创建差异缺失，500。\n\nSide Effects:\n    仅调用 read_creation_preview，查询数据库并读取已存预览文件；不访问导航或目标。\n\nTime Semantics:\n    created_at 不刷新；预览沿用七天保留期，过期提示重新预览；不等待运行中的预览结束。",
+        "description": "读取任一种成功创建预览供页面确认。\n\nArgs:\n    context: 当前登录账号与只读状态目录依赖。\n    preview_job_id: 规范十进制文本，1 至 MAX_SQLITE_INTEGER；始终以文本传给前端。\n\nReturns:\n    200，预览身份、UTC 时刻、操作、参数、PlanReport 和当前 queued_jobs；\n    report.creation 明确列文件/链接/数据块/根，不传完整执行计划。\n\nRaises:\n    JobNotFoundError: 作业编号不存在，404。\n    JobInputError: 编号超范围，422。\n    AuthenticationError: 读取时账号会话失效，401。\n    PasswordChangeRequiredError: 须先改密，403。\n    InputError: 未成功完成、错误类型、文件过期/丢失/损坏或关联不合法，400。\n    ConflictError: 读取队列竞争，409。\n    ExternalError: 状态文件、数据库读取失败，502。\n    DefectError: 报告与计划不一致或创建差异缺失，500。\n\nSide Effects:\n    仅调用 read_creation_preview，查询数据库并读取已存预览文件；不访问导航或目标。\n\nTime Semantics:\n    created_at 不刷新；预览沿用七天保留期，过期提示重新预览；不等待运行中的预览结束。",
         "operationId": "get_dataset_creation_preview",
         "parameters": [
           {
@@ -19724,7 +19422,7 @@
     },
     "/api/datasets/filters": {
       "get": {
-        "description": "返回规范信息顶层的标注与采集筛选候选及计数。\n\nArgs:\n    context: 全局安全检查通过的账号上下文与浏览服务。\n\nReturns:\n    200，robot_models、fps、data_origins、scenes、tasks 和四个 collection_* 候选及计数。\n    scene_vocabulary/task_vocabulary 提供编辑器用的受控编码与中文名。\n    型号未标注使用 unlabeled，FPS 未标注使用 unknown；零计数的未标注项仍保留。\n\nRaises:\n    AuthenticationError: 查询阶段会话失效，401。\n    PasswordChangeRequiredError: 必须改密，403。\n    InputError: 元信息索引损坏，400。\n    ConflictError: 候选读取竞争，409。\n    ExternalError: 索引数据库失败，502。\n    DefectError: 响应形状非法，500。\n\nSide Effects:\n    只读规范信息索引；不读取meta文件。\n\nTime Semantics:\n    每次请求读取最新已提交索引；无轮询等待。",
+        "description": "返回规范信息顶层的标注与采集筛选候选及计数。\n\nArgs:\n    context: 全局安全检查通过的账号上下文与浏览服务。\n\nReturns:\n    200，返回当前账号可见的全库套数、实测大小、场景与任务交叉计数，以及格式、机型等筛选项。\n    scene_vocabulary/task_vocabulary 提供编辑器用的受控编码与中文名。\n    型号未标注使用 unlabeled，FPS 未标注使用 unknown；零计数的未标注项仍保留。\n\nRaises:\n    AuthenticationError: 查询阶段会话失效，401。\n    PasswordChangeRequiredError: 必须改密，403。\n    InputError: 元信息索引损坏，400。\n    ConflictError: 候选读取竞争，409。\n    ExternalError: 索引数据库失败，502。\n    DefectError: 响应形状非法，500。\n\nSide Effects:\n    只读规范信息索引；不读取meta文件。\n\nTime Semantics:\n    每次请求读取最新已提交索引；无轮询等待。",
         "operationId": "get_dataset_filters",
         "responses": {
           "200": {
@@ -20113,7 +19811,7 @@
     },
     "/api/datasets/link-previews": {
       "post": {
-        "description": "提交建链预览，目标检查交给 worker。\n\nArgs:\n    context: 服务器认证身份、UTC 时刻和审计上下文。\n    body: dataset_id、link{name,target_path,fallback_format}、format_entries[{format,version}]。\n        非法名称/额外字段按统一 422 拒绝，不回显不可信值。\n\nReturns:\n    201，nav_create_link_preview 的完整 M0 queued 记录；不等待预览完成。\n\nRaises:\n    DatasetNotFoundError: 编号未入索引，404。\n    JobInputError: 未登记、参数或去重/编码预算校验失败，422。\n    AuthenticationError: 提交事务内会话失效，401。\n    AuthorizationError: Origin 非本站，403，先于 body 校验。\n    PasswordChangeRequiredError: 强制改密，403。\n    InputError: 索引或作业数据损坏，400。\n    ConflictError: 提交竞争或编号耗尽，409。\n    ExternalError: 队列与提交日志持久化失败，502。\n    DefectError: 提交装配或响应映射错误，500。\n\nSide Effects:\n    调用领域 submit_link_preview，再用 M0 作业响应转换；只新增作业与提交日志。\n    不打开目标、不运行 builder、不拿导航写锁。\n\nTime Semantics:\n    使用请求唯一提交时刻；客户端按 JOB_POLL_INTERVAL_MS 轮询作业状态，无 POST 重试。",
+        "description": "提交建链预览，目标检查交给 worker。\n\nArgs:\n    context: 服务器认证身份、UTC 时刻和审计上下文。\n    body: dataset_id、link{name,target_path,fallback_format}。\n        非法名称/额外字段按统一 422 拒绝，不回显不可信值。\n\nReturns:\n    201，nav_create_link_preview 的完整 M0 queued 记录；不等待预览完成。\n\nRaises:\n    DatasetNotFoundError: 编号未入索引，404。\n    JobInputError: 未登记、参数或去重/编码预算校验失败，422。\n    AuthenticationError: 提交事务内会话失效，401。\n    AuthorizationError: Origin 非本站，403，先于 body 校验。\n    PasswordChangeRequiredError: 强制改密，403。\n    InputError: 索引或作业数据损坏，400。\n    ConflictError: 提交竞争或编号耗尽，409。\n    ExternalError: 队列与提交日志持久化失败，502。\n    DefectError: 提交装配或响应映射错误，500。\n\nSide Effects:\n    调用领域 submit_link_preview，再用 M0 作业响应转换；只新增作业与提交日志。\n    不打开目标、不运行 builder、不拿导航写锁。\n\nTime Semantics:\n    使用请求唯一提交时刻；客户端按 JOB_POLL_INTERVAL_MS 轮询作业状态，无 POST 重试。",
         "operationId": "submit_dataset_link_preview",
         "requestBody": {
           "content": {
@@ -20855,414 +20553,9 @@
         ]
       }
     },
-    "/api/datasets/trees": {
-      "get": {
-        "description": "返回共用筛选条件的按任务、按格式和按场景三棵树。\n\nArgs:\n    context: 当前已登录且完成改密的账号及浏览服务。\n    filters: 型号文本、正整数FPS/unknown、来源、场景、任务交集和视图路径筛选；未提供表示不限。\n\nReturns:\n    200，nodes平铺节点及indexed_at；每节点含数量、大小来源计数和原统计时间范围。\n\nRaises:\n    DatasetQueryError: 路径、FPS或筛选组合非法，422。\n    InputError: 索引损坏或树超过扫描预算，400。\n    AuthenticationError: 读事务重验失败，401。\n    PasswordChangeRequiredError: 账号须改密，403。\n    ConflictError: 树读取锁超时，409。\n    ExternalError: 索引数据库不可读，502。\n    DefectError: 聚合或响应模型非法，500；状态映射以规范6.2为准。\n\nSide Effects:\n    只调用service.trees，不读导航或挂载表，不在请求中测量大小。\n\nTime Semantics:\n    同步查询在工作线程；单次事务快照，数据库等待使用BUSY_TIMEOUT_MS。",
-        "operationId": "get_dataset_trees",
-        "parameters": [
-          {
-            "description": "关键词搜索：不区分大小写匹配数据集名称、编号、路径、型号、场景或任务",
-            "in": "query",
-            "name": "q",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "maxLength": 200,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "关键词搜索：不区分大小写匹配数据集名称、编号、路径、型号、场景或任务",
-              "title": "Q"
-            }
-          },
-          {
-            "description": "机器人型号文本；unlabeled 表示未标注",
-            "in": "query",
-            "name": "robot_model",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "机器人型号文本；unlabeled 表示未标注",
-              "title": "Robot Model"
-            }
-          },
-          {
-            "description": "所属存储根名称；unlabeled 表示无链接或未归属存储根",
-            "in": "query",
-            "name": "storage_root",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "所属存储根名称；unlabeled 表示无链接或未归属存储根",
-              "title": "Storage Root"
-            }
-          },
-          {
-            "description": "导航信息顶层正整数帧/秒或 unknown",
-            "in": "query",
-            "name": "fps",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "exclusiveMinimum": 0,
-                  "type": "integer"
-                },
-                {
-                  "const": "unknown",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "导航信息顶层正整数帧/秒或 unknown",
-              "title": "Fps"
-            }
-          },
-          {
-            "description": "场景原编码；unlabeled 表示未标注",
-            "in": "query",
-            "name": "scene",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "场景原编码；unlabeled 表示未标注",
-              "title": "Scene"
-            }
-          },
-          {
-            "in": "query",
-            "name": "collection_status",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/CollectionStatus"
-                },
-                {
-                  "const": "unlabeled",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Collection Status"
-            }
-          },
-          {
-            "in": "query",
-            "name": "collection_method",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "pattern": "^(?:[1-9][0-9]*|unlabeled)$",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Collection Method"
-            }
-          },
-          {
-            "in": "query",
-            "name": "collection_purpose",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "pattern": "^(?:[1-9][0-9]*|unlabeled)$",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Collection Purpose"
-            }
-          },
-          {
-            "in": "query",
-            "name": "collection_robot",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "pattern": "^(?:[1-9][0-9]*|unlabeled)$",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Collection Robot"
-            }
-          },
-          {
-            "description": "重复 tasks 参数；全部任务取交集；unlabeled 必须单独使用",
-            "in": "query",
-            "name": "tasks",
-            "required": false,
-            "schema": {
-              "default": [],
-              "description": "重复 tasks 参数；全部任务取交集；unlabeled 必须单独使用",
-              "items": {
-                "minLength": 1,
-                "type": "string"
-              },
-              "title": "Tasks",
-              "type": "array"
-            }
-          },
-          {
-            "in": "query",
-            "name": "data_origin",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/DataOrigin"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Data Origin"
-            }
-          },
-          {
-            "in": "query",
-            "name": "view",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/View"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "View"
-            }
-          },
-          {
-            "description": "格式稳定键，如 lerobot；与 view=task 同用时422",
-            "in": "query",
-            "name": "format",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "格式稳定键，如 lerobot；与 view=task 同用时422",
-              "title": "Format"
-            }
-          },
-          {
-            "description": "格式版本；提供时必须同时给 format",
-            "in": "query",
-            "name": "version",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "格式版本；提供时必须同时给 format",
-              "title": "Version"
-            }
-          },
-          {
-            "description": "树选中节点的相对路径，按完整路径分量前缀筛选",
-            "in": "query",
-            "name": "entry_path",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "minLength": 1,
-                  "pattern": "^[^\\x00]+$",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "树选中节点的相对路径，按完整路径分量前缀筛选",
-              "title": "Entry Path"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DatasetTreesResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Request Entity Too Large"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Validation Error"
-          },
-          "429": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "502": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemResponse"
-                }
-              }
-            },
-            "description": "Bad Gateway"
-          }
-        },
-        "security": [
-          {
-            "SessionCookie": []
-          }
-        ],
-        "summary": "Get Dataset Trees",
-        "tags": [
-          "datasets"
-        ]
-      }
-    },
     "/api/datasets/{dataset_id}/editable-fields": {
       "get": {
-        "description": "读取规范副本的编辑表单页。\n\nArgs:\n    context: 已认证数据集服务上下文。\n    dataset_id: 永久编号，不接受文件路径。\n    document: 三份基础 JSON 文件名。\n    offset: 非负条目偏移。\n    limit: 每页 1 至 FIELD_PAGE_LIMIT 个条目。\n\nReturns:\n    HTTP 200，当前页字段及原字节哈希。\n\nRaises:\n    InputError: 文件、规范入口或字段不可用，400；参数非法为 422。\n    AuthenticationError: 会话失效，401。\n    PasswordChangeRequiredError: 必须改密，403。\n    ExternalError: 导航或数据库读取失败，502。\n    ConflictError: 授权竞争，409。\n\nSide Effects:\n    只读导航层和账号，不访问存储根或写操作日志。\n\nTime Semantics:\n    单次读取不轮询；跨页通过原字节哈希识别变化。",
+        "description": "读取数据集记录的编辑表单页。\n\nArgs:\n    context: 已认证数据集服务上下文。\n    dataset_id: 永久编号，不接受文件路径。\n    document: 三份基础 JSON 文件名。\n    offset: 非负条目偏移。\n    limit: 每页 1 至 FIELD_PAGE_LIMIT 个条目。\n\nReturns:\n    HTTP 200，当前页字段及原字节哈希。\n\nRaises:\n    InputError: 文件、规范入口或字段不可用，400；参数非法为 422。\n    AuthenticationError: 会话失效，401。\n    PasswordChangeRequiredError: 必须改密，403。\n    ExternalError: 导航或数据库读取失败，502。\n    ConflictError: 授权竞争，409。\n\nSide Effects:\n    只读导航层和账号，不访问存储根或写操作日志。\n\nTime Semantics:\n    单次读取不轮询；跨页通过原字节哈希识别变化。",
         "operationId": "get_editable_fields",
         "parameters": [
           {
@@ -29498,7 +28791,7 @@
     },
     "/api/navigation/classification/remove/preview": {
       "post": {
-        "description": "提交指定场景或任务值的全局删除预览。\n\nArgs:\n    context: 已通过认证、改密及同源检查的作业上下文。\n    datasets: 当前应用的导航层只读配置。\n    body: scene 或 tasks 及要删除的候选原值，不接收路径。\n\nReturns:\n    HTTP 201，queued 作业记录；job_id 是十进制文本。\n\nRaises:\n    JobInputError: 未标注占位符、无人使用或参数不合法，422。\n    InputError: 规范入口数据不可读，400。\n    AuthenticationError: 未登录或会话失效，401。\n    AuthorizationError: 请求非同源，403。\n    PasswordChangeRequiredError: 账号必须改密，403。\n    ConflictError: 提交事务竞争，409。\n    ExternalError: 导航层读取或数据库提交失败，502。\n    DefectError: 服务装配或响应映射错误，500。\n\nSide Effects:\n    只读导航规范副本；成功时新增预览作业及提交日志，不写导航层。\n\nTime Semantics:\n    使用请求唯一 UTC 时刻；worker 会重新核对范围，响应不等待预览完成。",
+        "description": "提交指定场景或任务值的全局删除预览。\n\nArgs:\n    context: 已通过认证、改密及同源检查的作业上下文。\n    datasets: 当前应用的导航层只读配置。\n    body: scene 或 tasks 及要删除的候选原值，不接收路径。\n\nReturns:\n    HTTP 201，queued 作业记录；job_id 是十进制文本。\n\nRaises:\n    JobInputError: 未标注占位符、无人使用或参数不合法，422。\n    InputError: 规范入口数据不可读，400。\n    AuthenticationError: 未登录或会话失效，401。\n    AuthorizationError: 请求非同源，403。\n    PasswordChangeRequiredError: 账号必须改密，403。\n    ConflictError: 提交事务竞争，409。\n    ExternalError: 导航层读取或数据库提交失败，502。\n    DefectError: 服务装配或响应映射错误，500。\n\nSide Effects:\n    只读数据集记录；成功时新增预览作业及提交日志，不写导航层。\n\nTime Semantics:\n    使用请求唯一 UTC 时刻；worker 会重新核对范围，响应不等待预览完成。",
         "operationId": "preview_classification_remove",
         "requestBody": {
           "content": {

@@ -221,7 +221,7 @@ def replace_index(session: Session, plan: IndexReplacement) -> ScanPublication:
 
     Returns:
         ScanPublication的事务内结果；调用方必须等session_scope成功提交后才能对外返回或报完成。
-        数据集按唯一规范副本展示；重复规范副本不任取，保留全部入口和发现。
+        数据集按唯一数据集记录展示；重复数据集记录不任取，保留全部入口和发现。
         无dataset_id的损坏入口通过可空关联按位置展示，不捏造dataset_id。
 
     Raises:

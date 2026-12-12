@@ -32,7 +32,7 @@ export interface FileViewerProps {
   initialMode?: "files" | "episode";
 }
 
-/** 目录列表保留 15 秒新鲜度与 60 秒内存回收，消除点上一级或面包屑返回时的重复白屏转圈；手动刷新仍立即重取。 */
+/** 目录列表保留 15 秒结果时效与 60 秒内存回收，消除点上一级或面包屑返回时的重复白屏转圈；手动刷新仍立即重取。 */
 const DIRECTORY_STALE_TIME_MS = 15_000;
 const DIRECTORY_GC_TIME_MS = 60_000;
 
@@ -137,12 +137,12 @@ export function FileViewer(props: FileViewerProps & { datasetId: string }): Reac
               </Button>
               <Button
                 type={viewMode === "episode" ? "primary" : "default"}
-                aria-label="Episode 同步查看"
+                aria-label="Episode 同步回放"
                 onClick={() => {
                   setViewMode((prev) => (prev === "episode" ? "files" : "episode"));
                 }}
               >
-                {viewMode === "episode" ? "返回文件预览" : "Episode 同步查看"}
+                {viewMode === "episode" ? "返回文件预览" : "Episode 同步回放"}
               </Button>
             </Flex>
           </Flex>

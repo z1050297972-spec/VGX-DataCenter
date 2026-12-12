@@ -34,7 +34,7 @@ def _options(
 
 
 def options(session: Session, index: Index) -> dict[str, tuple[FilterOption, ...]]:
-    """候选用当前登记名称，计数只来自唯一规范副本的采集索引。"""
+    """候选用当前登记名称，计数只来自数据集记录的采集索引。"""
     values = tuple(index.collections.get(row.dataset_id) for row in index.datasets)
     result = {
         "collection_statuses": _options(

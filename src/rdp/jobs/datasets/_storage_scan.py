@@ -62,7 +62,6 @@ from rdp.jobs.datasets.types import (
     FindingGroup,
     PanelGroup,
     PanelSeverity,
-    View,
 )
 from rdp.storage_access.reserved import is_staging_dir
 
@@ -315,8 +314,7 @@ def _source_findings(
                 observed = indexed.get((str(entry.location.path), ordinal))
                 # 补读与超时降级完成后才比；直接取本轮规范载荷，不依赖索引迁移。
                 if (
-                    entry.location.view is View.TASK
-                    and source.format == "lerobot"
+                    source.format == "lerobot"
                     and information is not None
                     and observed is not None
                     and observed.status is SourceStatus.AVAILABLE
@@ -867,11 +865,9 @@ def _root_content(
     active: Callable[[], bool],
     pulse: Callable[[], None],
 ) -> list[tuple[str, FindingGroup]]:
-    """只扫规范入口的子目录链接根，格式视图有意筛选的子集不报遗漏。"""
+    """检查数据集目录声明的链接范围。"""
     result: list[tuple[str, FindingGroup]] = []
     for entry in entries:
-        if entry.location.view is not View.TASK:
-            continue
         excluded = tuple(
             Path(ref.path) for ref in references(entry) if ref.rule == "EXCLUDED_PATH_MISSING"
         )

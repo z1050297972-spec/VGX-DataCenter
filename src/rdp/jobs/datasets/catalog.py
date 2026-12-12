@@ -4,32 +4,11 @@
 标准库 frozen dataclass、tuple 和 frozenset 足够表达这些固定规则。
 """
 
-from dataclasses import dataclass
 from typing import Final
 
-
-@dataclass(frozen=True)
-class FormatDirectory:
-    """一个格式目录的解释规则。
-
-    Attributes:
-        directory: 按格式下的单层目录名，非空，不含路径分隔符。
-        format: 格式的稳定键，lerobot/mcap/archives。
-        has_versions: True 表示数据集入口之前还有一层格式版本目录。
-    """
-
-    directory: str
-    format: str
-    has_versions: bool
-
-
-# 11 Q3：保留原目录名，压缩包目录通过映射得到 archives。
-FORMAT_DIRECTORIES: Final = (
-    FormatDirectory("lerobot", "lerobot", True),
-    FormatDirectory("mcap", "mcap", False),
-    FormatDirectory("tar、tar.gz（含分卷）", "archives", False),
-    FormatDirectory("pika_native", "pika_native", False),
-)
+DATASET_DIRNAME: Final = "数据集"
+# 创建和工具声明可用的兜底格式，与磁盘目录结构无关。
+SOURCE_FORMATS: Final = ("lerobot", "mcap", "archives", "pika_native", "hdf5", "agibot_native")
 # 12 L7 比旧手册多一个已移除目录；只识别其名字，不进入目录读取。
 NON_DATASET_DIRECTORIES: Final = frozenset({"索引", "文档", "工具", "解压样本", "已移除"})
 # 三份读取文件与第四份来源读取来自 M1-01；附加JSON不参与扫描。

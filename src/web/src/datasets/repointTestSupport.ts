@@ -25,12 +25,12 @@ export const repointPreview: NavigationPreview = {
     file_count: 6,
     link_count: 2,
     directory_count: 0,
-    field_counts: [{ file: "按任务/libero_10/子任务.json", field: "tasks[].notes[]", count: 2 }],
+    field_counts: [{ file: "数据集/libero_10/子任务.json", field: "tasks[].notes[]", count: 2 }],
     listed_changes: [],
     listed_total: 1,
     repoint_changes: [
       {
-        file: "按任务/libero_10/子任务.json",
+        file: "数据集/libero_10/子任务.json",
         json_path: "tasks[0].notes[0]",
         before: oldPrefix,
         after: newPrefix,
@@ -79,7 +79,7 @@ const linkDetail = () =>
         name: "原始数据",
         source_path: oldPrefix,
         source_type: "directory",
-        derived_entry_path: "按任务/libero_10/原始数据",
+        derived_entry_path: "数据集/libero_10/原始数据",
         observed_target: oldPrefix,
         ordinal: 0,
         status: "available",

@@ -1,133 +1,85 @@
-// 数据集页面（M1-04、M1-05）：装配共用状态与部件，在本地 A/B 双视图布局之间切换；不承担索引计算或导航层写入。
+// 两个分类视角共用同一份 URL 和权限范围内的统计。分页只影响下方列表。
 import { useEffect, type ReactElement } from "react";
-import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
-import { Alert, Breadcrumb, Button, Card, Segmented, Typography } from "antd";
-import { DATASET_PAGE_SIZE, type DatasetPanel } from "../api/datasets";
-import { useDatasetBrowser, useDatasetLayout, type ActiveDatasetLayout } from "./queries";
-import { BrowserFilters } from "./browserState";
-import { LayoutA } from "./LayoutA";
-import { LayoutB } from "./LayoutB";
+import { Link, useRouter } from "@tanstack/react-router";
+import { Alert, Breadcrumb, Button, Card, Drawer, Segmented, Space, Typography } from "antd";
+import { DATASET_PAGE_SIZE } from "../api/datasets";
+import { useDatasetBrowser } from "./queries";
+import { BrowserFilters, BrowserPanel, useBrowserActions } from "./browserState";
+import { DatasetListTable } from "./BrowserParts";
+import { DatasetDetails } from "./Details";
+import { ClassificationGuide } from "./ClassificationGuide";
 import { ClassificationManagementEntry } from "./ClassificationManagement";
 import { CreateDatasetEntry } from "./CreationEntries";
 import { StorageSyncEntry } from "./StorageSyncDrawer";
 import { rememberDatasetSearch } from "./search";
+import { DiagnosticCard } from "../DiagnosticCard";
+import { toFailureView } from "../api/problems";
+import { formatBytes } from "./formatBytes";
 import { formatDateTime } from "../time";
 import "./browser.css";
 
-const route = getRouteApi("/datasets");
-
-/**
- * 显示登录账号的数据集浏览页：筛选、本地 A/B 布局切换、快捷刷新及开源下载入口。
- */
 export function DatasetsPage(): ReactElement {
-  const search = route.useSearch();
-  const navigate = route.useNavigate();
+  const { search, reset } = useBrowserActions();
   if (search.invalidDatasetSearch)
     return (
-      <section>
-        <div className="browser-header">
-          <div>
-            <Breadcrumb items={[{ title: "数据集" }, { title: "浏览" }]} />
-            <Typography.Title level={2} className="browser-page-title">
-              数据集浏览
-            </Typography.Title>
-          </div>
-          <div className="browser-header-actions">
-            <Link className="browser-action-link" to="/downloads">
-              开源下载
-            </Link>
-            <CreateDatasetEntry />
-          </div>
-        </div>
-        <Alert
-          type="error"
-          showIcon
-          title="数据集筛选参数不合法"
-          description="当前地址栏中的筛选条件格式、取值范围或分页偏移不受支持（例如负整数 FPS 或非法列表参数），未发送数据查询请求。"
-          action={
-            <Button
-              onClick={() => {
-                void navigate({ search: {}, replace: true });
-              }}
-            >
-              重置筛选
-            </Button>
-          }
-        />
-      </section>
+      <Alert
+        type="error"
+        showIcon
+        title="数据集筛选参数不合法"
+        description="请检查链接中的筛选条件和页码，或清空筛选后再试。"
+        action={<Button onClick={reset}>清空筛选</Button>}
+      />
     );
   return <BrowserContent />;
 }
 
-// 列表、树、面板各自保留错误，单个请求失败不能遮住其他可用内容。
-// 查询放在这一层，切换布局只换排布，不丢 URL 里的筛选和选中项。
 function BrowserContent(): ReactElement {
   const router = useRouter();
-  const search = route.useSearch();
+  const { search, setMode, togglePanel, select, close, setPage } = useBrowserActions();
   useEffect(() => {
     rememberDatasetSearch(router, search);
   }, [router, search]);
-  const layout = useDatasetLayout();
-  const query = useDatasetBrowser(
-    {
-      q: search.q,
-      robot_model: search.robot_model,
-      storage_root: search.storage_root,
-      data_origin: search.data_origin,
-      scene: search.scene,
-      collection_status: search.collection_status,
-      collection_method: search.collection_method,
-      collection_purpose: search.collection_purpose,
-      collection_robot: search.collection_robot,
-      tasks: search.tasks,
-      fps: search.fps,
-      offset: search.offset,
-      entry_path: search.entry_path,
-      limit: DATASET_PAGE_SIZE,
-    },
-    layout.layout,
-  );
-  const isRefreshing =
-    (layout.layout === "A" && query.list.isFetching) ||
-    query.trees.isFetching ||
-    query.panel.isFetching;
-  const layoutSwitcher = (
-    <Segmented<ActiveDatasetLayout>
-      aria-label="布局切换"
-      name="dataset-layout"
-      value={layout.layout}
-      onChange={layout.choose}
-      options={[
-        { value: "A", label: "分栏树表" },
-        { value: "B", label: "目录大表" },
-      ]}
-    />
-  );
-  const refreshButton = (
-    <Button
-      aria-label="刷新"
-      loading={isRefreshing}
-      onClick={() => {
-        if (layout.layout === "A") void query.list.refetch();
-        void query.trees.refetch();
-        void query.panel.refetch();
-        void query.filters.refetch();
-      }}
-    >
-      刷新
-    </Button>
-  );
+  const query = useDatasetBrowser({
+    q: search.q,
+    format: search.format,
+    robot_model: search.robot_model,
+    storage_root: search.storage_root,
+    data_origin: search.data_origin,
+    scene: search.scene,
+    tasks: search.tasks,
+    fps: search.fps,
+    collection_status: search.collection_status,
+    collection_method: search.collection_method,
+    collection_purpose: search.collection_purpose,
+    collection_robot: search.collection_robot,
+    offset: search.offset,
+    limit: DATASET_PAGE_SIZE,
+  });
+  const { filters, list, panel } = query;
+  const summary = filters.data;
+  const pending =
+    panel.data?.findings.reduce(
+      (sum, entry) => sum + (entry.severity === "action_required" ? entry.diagnostics.total : 0),
+      0,
+    ) ?? 0;
+  const issues = pending > 0 ? "目录体检（" + String(pending) + "）" : "目录体检";
+  const coverage = (options: { value: string; count: number }[]) =>
+    options.filter((option) => option.count > 0 && option.value !== "unlabeled").length;
   return (
-    <section>
+    <section className="dataset-catalog">
       <div className="browser-header">
         <div>
-          <Breadcrumb items={[{ title: "数据集" }, { title: "浏览" }]} />
+          <Breadcrumb items={[{ title: "数据管理" }, { title: "数据集" }]} />
           <Typography.Title level={2} className="browser-page-title">
-            数据集浏览
+            数据集
           </Typography.Title>
-          <div className="browser-page-subtitle">
-            按格式、任务与场景浏览数据集，支持多维筛选、批量分类与详情核验
-          </div>
+          {summary && (
+            <div className="browser-page-subtitle">
+              当前共 {summary.total_datasets} 套数据集 · 实测总容量{" "}
+              {formatBytes(summary.total_known_bytes)} · 覆盖 {coverage(summary.scenes)} 类场景、
+              {coverage(summary.tasks)} 类动作任务
+            </div>
+          )}
         </div>
         <div className="browser-header-actions">
           <Link className="browser-action-link" to="/downloads">
@@ -138,39 +90,80 @@ function BrowserContent(): ReactElement {
           <CreateDatasetEntry />
         </div>
       </div>
-      {query.panel.data && <StorageWarnings roots={query.panel.data.storage_roots} />}
-      <Card className="browser-filter-card">
-        <BrowserFilters query={query} />
-      </Card>
-      {layout.layout === "B" ? (
-        <LayoutB query={query} layoutSwitcher={layoutSwitcher} refreshButton={refreshButton} />
-      ) : (
-        <LayoutA query={query} layoutSwitcher={layoutSwitcher} refreshButton={refreshButton} />
-      )}
-    </section>
-  );
-}
-
-const OFFLINE_REASONS = {
-  not_mounted: "未挂载",
-  source_mismatch: "挂载源不符",
-  timeout: "访问超时",
-} as const;
-
-function StorageWarnings({ roots }: { roots: DatasetPanel["storage_roots"] }): ReactElement {
-  return (
-    <>
-      {roots
+      <div className="catalog-toolbar">
+        <Segmented<"guide" | "matrix">
+          aria-label="浏览视角"
+          value={search.view_mode ?? "guide"}
+          onChange={setMode}
+          options={[
+            { value: "guide", label: "分类导览" },
+            { value: "matrix", label: "场景 × 任务分布表" },
+          ]}
+        />
+        <Space>
+          <Button
+            aria-label="刷新"
+            loading={list.isFetching || filters.isFetching || panel.isFetching}
+            onClick={() => {
+              void list.refetch();
+              void panel.refetch();
+              void filters.refetch();
+            }}
+          >
+            刷新
+          </Button>
+          <Button aria-expanded={!!search.panel} onClick={togglePanel}>
+            {search.panel ? "返回列表" : issues}
+          </Button>
+        </Space>
+      </div>
+      {panel.error && <DiagnosticCard failure={toFailureView(panel.error)} />}
+      {panel.data?.storage_roots
         .filter((root) => root.online === false)
         .map((root) => (
           <Alert
             key={root.name}
             type="warning"
             showIcon
-            title={`存储根 ${root.name} 离线：${root.reason ? OFFLINE_REASONS[root.reason] : "原因未知"}；其下磁盘检查已跳过`}
-            description={`检查时间：${root.checked_at ? formatDateTime(root.checked_at) : "未知"}`}
+            title={"存储盘 " + root.name + " 离线，已跳过磁盘检查"}
+            description={
+              (root.reason ? OFFLINE_REASONS[root.reason] : "原因未知") +
+              " · 检查时间 " +
+              (root.checked_at ? formatDateTime(root.checked_at) : "未知")
+            }
           />
         ))}
-    </>
+      {search.panel ? (
+        <BrowserPanel query={query} />
+      ) : (
+        <>
+          {summary && <ClassificationGuide options={summary} />}
+          <BrowserFilters query={query} />
+          {list.error && <DiagnosticCard failure={toFailureView(list.error)} />}
+          {list.isPending && <p role="status">正在加载数据集</p>}
+          {list.data && (
+            <Card size="small">
+              <DatasetListTable data={list.data} onOpen={select} onPage={setPage} />
+            </Card>
+          )}
+        </>
+      )}
+      <Drawer
+        open={!!search.selected}
+        title="数据集详情"
+        size="min(920px, 92vw)"
+        onClose={close}
+        destroyOnHidden
+      >
+        {search.selected && (
+          <DatasetDetails key={search.selected} entryPath={search.selected} onClose={close} />
+        )}
+      </Drawer>
+    </section>
   );
 }
+const OFFLINE_REASONS = {
+  not_mounted: "未挂载",
+  source_mismatch: "挂载源不符",
+  timeout: "访问超时",
+} as const;

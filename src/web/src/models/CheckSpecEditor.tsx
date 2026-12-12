@@ -58,7 +58,7 @@ interface CheckSpecEditorProps {
   readonly disabled?: boolean;
 }
 
-/** 可视化编辑模型架构的 LeRobot 档位、L1 硬门槛、L2 软探测阈值及 L3 人工复核清单。 */
+/** 可视化编辑模型架构的 LeRobot 档位、必过基础项（L1）、质量预警阈值（L2）及 人工核对清单（L3）。 */
 export function CheckSpecEditor({
   value,
   onChange,
@@ -143,7 +143,7 @@ export function CheckSpecEditor({
       <div className="models-soft-panel">
         <div className="models-panel-head">
           <div className="models-panel-title-block">
-            <Typography.Text strong>L1 硬门槛（不通过即阻断准入）</Typography.Text>
+            <Typography.Text strong>必过基础项（L1）</Typography.Text>
             <span className="models-sub-caption">
               任一项未满足将直接判为不通过，避免训练阶段报错
             </span>
@@ -277,7 +277,7 @@ export function CheckSpecEditor({
       <div className="models-soft-panel">
         <div className="models-panel-head">
           <div className="models-panel-title-block">
-            <Typography.Text strong>L2 软探测阈值（命中触发告警提示）</Typography.Text>
+            <Typography.Text strong>质量预警项（L2）</Typography.Text>
             <span className="models-sub-caption">超出阈值仅标黄提醒，不会阻断数据通过</span>
           </div>
           <span className="models-step-pill-note">告警提示</span>
@@ -392,7 +392,7 @@ export function CheckSpecEditor({
         <div className="models-panel-head">
           <div className="models-panel-title-block">
             <Typography.Text strong>
-              L3 人工复核清单（共 {value.manual_checklist.length} 项）
+              人工核对清单（L3）（共 {value.manual_checklist.length} 项）
             </Typography.Text>
             <div className="models-sub-caption">
               在准入审核抽屉中向审核员展示，用于逐项核对语义、视角、夹爪与任务指令。

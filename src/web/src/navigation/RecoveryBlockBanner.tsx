@@ -18,7 +18,7 @@ export function RecoveryBlockBanner(): ReactElement {
     <Alert
       type="error"
       showIcon
-      title="导航层写操作已被挡住：上次写入中断后有对不上的项，需管理员处理"
+      title="目录写入已暂停。上次写入中断后，部分文件与记录不符，请联系管理员核对。"
       description={<Link to="/navigation/recovery">查看对不上的项</Link>}
     />
   );

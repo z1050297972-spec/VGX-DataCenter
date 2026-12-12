@@ -38,14 +38,8 @@ def locations(nav_root: Path, name: str) -> tuple[EntryLocation, ...]:
 
 
 def task_location(nav_root: Path, name: str) -> EntryLocation:
-    """按任务入口位置。"""
-    (found,) = (item for item in locations(nav_root, name) if item.view is View.TASK)
-    return found
-
-
-def format_location(nav_root: Path, name: str) -> EntryLocation:
-    """唯一的按格式入口位置（样本里每个数据集至多一个）。"""
-    (found,) = (item for item in locations(nav_root, name) if item.view is View.FORMAT)
+    """数据集入口位置。"""
+    (found,) = (item for item in locations(nav_root, name) if item.view is View.DATASET)
     return found
 
 

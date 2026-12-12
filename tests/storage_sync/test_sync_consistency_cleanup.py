@@ -142,9 +142,7 @@ def test_partial_missing_sources_and_orphan_subtasks_pruned_without_view_mismatc
             name="alpha_ds",
             links={"原始数据": ds_dir},
             sources=sources,
-            format_entry_rel="按格式/tar、tar.gz（含分卷）/alpha_ds",
         )
-        fmt_dir = env.nav_root / "按格式" / "tar、tar.gz（含分卷）" / "alpha_ds"
 
         # 构造子任务：同时包含存活块引用、即将被剔除的已删块引用，以及原清单已删但子任务残留的孤立引用。
         subtasks = _read_json(canonical_dir / REQUIRED_DOCUMENTS[2])
@@ -210,8 +208,7 @@ def test_partial_missing_sources_and_orphan_subtasks_pruned_without_view_mismatc
         assert [s["source_id"] for s in cast(list[JsonObject], tasks[0]["sources"])] == [
             "src_keep00000001"
         ]
-        fmt_subtasks = _read_json(fmt_dir / REQUIRED_DOCUMENTS[2])
-        assert fmt_subtasks["task_count"] == 1
+        assert after_subtasks["task_count"] == 1
 
         # 重扫后确认 SOURCE_MISSING、TASK_CONTENT_MISMATCH 与 TASK_REFERENCE_MISSING 均为 0。
         rules = _active_finding_rules(env)
@@ -258,7 +255,6 @@ def test_meta_changed_updates_exact_direct_path_without_clobbering_same_basename
             name="multi_ver_ds",
             links={"原始数据": ds_dir},
             sources=sources,
-            format_entry_rel="按格式/lerobot/3.0/multi_ver_ds",
         )
 
         scan_id, report = _run_scan(env)
@@ -304,7 +300,6 @@ def test_rename_and_legacy_repoint_propagate_to_info_markdown_and_subtasks(
                     "source_role": "data",
                 }
             ],
-            format_entry_rel="按格式/lerobot/3.0/droid_100",
         )
         info_doc = _read_json(canonical_dir / REQUIRED_DOCUMENTS[1])
         fields = cast(list[JsonObject], info_doc["fields"])
@@ -430,9 +425,8 @@ def test_unregistered_top_nav_archive_excluded_paths_and_multimodel_info(tmp_pat
             name="multi_robot_ds",
             links={"sub_lite": sub_lite, "sub_pro": sub_pro},
             sources=sources,
-            format_entry_rel="按格式/lerobot/2.1/multi_robot_ds",
         )
-        canonical_dir = env.nav_root / "按任务" / "multi_robot_ds"
+        canonical_dir = env.nav_root / "数据集" / "multi_robot_ds"
         manifest = _read_json(canonical_dir / REQUIRED_DOCUMENTS[0])
         manifest["dataset_roots"] = [str(ds_dir)]
         manifest["excluded_from_navigation"] = []
@@ -441,23 +435,11 @@ def test_unregistered_top_nav_archive_excluded_paths_and_multimodel_info(tmp_pat
         info_doc = _read_json(canonical_dir / REQUIRED_DOCUMENTS[1])
         info_doc["robot_model"] = "Galaxea R1 Lite / R1 Pro"
         _write_json(canonical_dir / REQUIRED_DOCUMENTS[1], info_doc)
-        _write_json(
-            env.nav_root / "按格式" / "lerobot" / "2.1" / "multi_robot_ds" / REQUIRED_DOCUMENTS[1],
-            info_doc,
-        )
 
         missing_meta_ref = str(env.nav_root / "索引" / "missing_meta.json")
         subtasks_doc = _read_json(canonical_dir / REQUIRED_DOCUMENTS[2])
         subtasks_doc["archive_instruction_details"] = {"metadata_source": missing_meta_ref}
         _write_json(canonical_dir / REQUIRED_DOCUMENTS[2], subtasks_doc)
-        fmt_subtasks = dict(subtasks_doc)
-        fmt_subtasks["view"] = "format"
-        fmt_subtasks["format"] = "lerobot"
-        fmt_subtasks["version"] = "2.1"
-        _write_json(
-            env.nav_root / "按格式" / "lerobot" / "2.1" / "multi_robot_ds" / REQUIRED_DOCUMENTS[2],
-            fmt_subtasks,
-        )
 
         before_rules = _active_finding_rules(env)
         assert {

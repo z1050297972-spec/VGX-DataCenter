@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from fastapi.testclient import TestClient
 from httpx import Client
 from sqlalchemy import event
 
@@ -48,6 +47,7 @@ from tests.models.test_model_jobs import (
     insert_indexed_ds,
     setup_worker_env,
 )
+from tests.support.http_client import TestClient
 
 
 def test_list_admission_matrix_defers_heavy_json_and_list_weights_uses_json_each(

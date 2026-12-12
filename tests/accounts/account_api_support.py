@@ -9,7 +9,6 @@ from typing import cast
 
 from argon2 import PasswordHasher
 from fastapi import FastAPI, Request
-from fastapi.testclient import TestClient
 from httpx import Client, Response
 from pydantic import SecretStr
 from sqlalchemy import Engine
@@ -25,6 +24,7 @@ from rdp.infra.logging import log_context
 from rdp.infra.state import initialize_state, state_paths
 from tests.accounts.accounts_support import AUDIT_CONTEXT, EXAMPLE_SECRET, NOW
 from tests.conftest import seed_migrated_database
+from tests.support.http_client import TestClient
 
 ORIGIN = "http://testserver"
 

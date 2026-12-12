@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from fastapi.testclient import TestClient
 from httpx import Client
 from pydantic import SecretStr
 from sqlalchemy import select, text
@@ -42,6 +41,7 @@ from rdp.storage_access import (
 )
 from tests.accounts.account_api_support import ApiCase, add_actor, api_case
 from tests.accounts.accounts_support import NOW
+from tests.support.http_client import TestClient
 
 UUID_DISK = "11111111-2222-3333-4444-555555555555"
 
@@ -315,7 +315,7 @@ def test_active_jobs_and_model_references_hard_block_and_impact(tmp_path: Path) 
                 DatasetRow(
                     dataset_id="ds-impact-1",
                     name="ds-impact-1",
-                    canonical_entry_path="按任务/ds-impact-1",
+                    canonical_entry_path="数据集/ds-impact-1",
                     scan_id=1,
                     fingerprint={},
                     data_origin="real",
@@ -324,10 +324,10 @@ def test_active_jobs_and_model_references_hard_block_and_impact(tmp_path: Path) 
             session.flush()
             session.add(
                 EntryRow(
-                    path="按任务/ds-impact-1",
+                    path="数据集/ds-impact-1",
                     dataset_id="ds-impact-1",
                     scan_id=1,
-                    view="task",
+                    view="dataset",
                     format=None,
                     version=None,
                     name="ds-impact-1",
@@ -339,12 +339,12 @@ def test_active_jobs_and_model_references_hard_block_and_impact(tmp_path: Path) 
             session.flush()
             session.add(
                 LinkRow(
-                    entry_path="按任务/ds-impact-1",
+                    entry_path="数据集/ds-impact-1",
                     ordinal=0,
                     name="raw",
                     source_path=str(root_dir / "ds1/raw"),
                     source_type="dir",
-                    derived_entry_path="按任务/ds-impact-1/raw",
+                    derived_entry_path="数据集/ds-impact-1/raw",
                     observed_target=str(root_dir / "ds1/raw"),
                     storage_root_name="nas_models",
                     status="available",

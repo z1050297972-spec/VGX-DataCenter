@@ -29,7 +29,7 @@ def test_parquet_schema_paging_and_noatime(
     """验证parquet结构、跨行组分页、嵌套/二进制显示、截断和O_NOATIME描述符读取。"""
     arrow = import_module("pyarrow")
     parquet = import_module("pyarrow.parquet")
-    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    target = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve()
     source = target / "sample.parquet"
     parquet.write_table(
         arrow.table(
@@ -141,7 +141,7 @@ def test_video_probe_and_transcode_use_inherited_noatime_fd(
     """验证真实AV1探测与H264分片输出；两工具仅继承O_NOATIME描述符，参数不含原路径。"""
     import fcntl
 
-    source = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve() / "clip.mp4"
+    source = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve() / "clip.mp4"
     make_video(source)
     original = subprocess.Popen
     commands: list[list[str]] = []
@@ -198,7 +198,7 @@ def test_disconnect_before_video_headers_kills_process(
     """验证客户端在首块前或流发送中断开即杀掉ffmpeg，不等总时限，也不泄漏许可。"""
     import sys
 
-    source = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve() / "clip.mp4"
+    source = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve() / "clip.mp4"
     make_video(source)
     original = subprocess.Popen
     started = Event()
@@ -285,7 +285,7 @@ def test_parquet_large_schema_only_and_invalid_input(
 ) -> None:
     """验证超过2GiB只读结构、空页/200行上限、损坏文件与路径越界；使用稀疏临时文件。"""
     arrow, parquet = import_module("pyarrow"), import_module("pyarrow.parquet")
-    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    target = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve()
     source = target / "large.parquet"
     parquet.write_table(arrow.table({"value": [17, 23]}), source, row_group_size=1)
     content = source.read_bytes()
@@ -362,7 +362,7 @@ def test_video_concurrency_is_two_and_recovers(
     for _ in range(8):
         _file_video.TRANSCODE_SLOTS.release()
 
-    source = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve() / "clip.mp4"
+    source = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve() / "clip.mp4"
     make_video(source)
     with browser_case(tmp_path / "state", fake_nav) as case:
         setup_viewer(case, fake_nav)
@@ -400,7 +400,7 @@ def test_video_timeout_and_bad_parameters(
     """验证真实子进程超时被杀、返回502五段诊断；负起点、非有限秒数及超长片段422。"""
     from rdp.jobs import _file_video
 
-    source = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve() / "clip.mp4"
+    source = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve() / "clip.mp4"
     make_video(source)
     with browser_case(tmp_path / "state", fake_nav) as case:
         setup_viewer(case, fake_nav)
@@ -427,7 +427,7 @@ def test_video_missing_tool_reports_file_identity(
     tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """验证工具缺失以502五段诊断报告数据集和相对文件身份，不变成500或暴露绝对路径。"""
-    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    target = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve()
     (target / "clip.mp4").write_bytes(b"fixture")
     original = shutil.which
     with browser_case(tmp_path / "state", fake_nav) as case:

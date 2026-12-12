@@ -1,4 +1,4 @@
-"""删除分类值的 HTTP 入口（M1.5-16）；只读规范副本并提交作业，不执行导航写入。"""
+"""删除分类值的 HTTP 入口（M1.5-16）；只读数据集记录并提交作业，不执行导航写入。"""
 
 from fastapi import APIRouter
 
@@ -70,7 +70,7 @@ def preview_classification_remove(
         DefectError: 服务装配或响应映射错误，500。
 
     Side Effects:
-        只读导航规范副本；成功时新增预览作业及提交日志，不写导航层。
+        只读数据集记录；成功时新增预览作业及提交日志，不写导航层。
 
     Time Semantics:
         使用请求唯一 UTC 时刻；worker 会重新核对范围，响应不等待预览完成。

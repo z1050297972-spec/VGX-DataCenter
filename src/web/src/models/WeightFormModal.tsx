@@ -163,7 +163,7 @@ function validateCreateWeightDraft(params: {
 }): string | null {
   if (!params.name.trim()) return "请填写权重名称。";
   if (params.archId === null && !params.storageRootName) {
-    return "请选择独立模型的权重存储根。";
+    return "请选择独立模型的权重存储盘。";
   }
   if (!params.storageRelPath.trim()) {
     return "请填写一级权重相对目录名（例如 Qwen3-VL-4B-Instruct 或 ckpt_v2_20261205）。";
@@ -774,15 +774,15 @@ function StandaloneCreateFields({
     <div className="models-form-grid">
       <div className="models-field">
         <label htmlFor="weight-standalone-root" className="models-field-label">
-          权重存储根
+          权重存储盘
         </label>
         <Select<string>
           id="weight-standalone-root"
-          aria-label="独立模型权重存储根"
+          aria-label="独立模型权重存储盘"
           virtual={false}
           value={storageRootName ?? undefined}
           disabled={busy || Boolean(prefill?.storageRootName)}
-          placeholder="选择可写权重存储根"
+          placeholder="选择可写权重存储盘"
           options={writableRoots.map((root) => ({
             value: root.name,
             label: `${root.name} (${root.path})`,
@@ -802,7 +802,7 @@ function StandaloneCreateFields({
           value={baseRelDir}
           disabled={busy || prefill?.baseRelDir !== undefined}
           maxLength={512}
-          placeholder="例如 qwen、flux、sam（留空表示存放在存储根顶层）"
+          placeholder="例如 qwen、flux、sam（留空表示存放在存储盘顶层）"
           onChange={(event) => {
             onBaseRelDirChange(event.target.value);
           }}

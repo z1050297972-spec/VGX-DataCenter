@@ -40,6 +40,7 @@ from rdp.infra.version import read_platform_version
 from rdp.jobs._lerobot_inspect import SubsetInspectSpec, inspect_lerobot_subset
 from rdp.jobs._storage import heartbeat_is_online
 from rdp.jobs.model_registry.arch_check import to_subset_inspect_spec
+from rdp.jobs.navwrite.single_root_migration import migrate_nav
 from rdp.jobs.navwrite.snapshot import restore_nav_snapshot
 from rdp.jobs.types import WorkerHeartbeat
 from rdp.jobs.worker import worker_lock
@@ -83,6 +84,7 @@ class Command:
         "drain",
         "version",
         "rebuild-index",
+        "migrate-nav",
         "restore-nav",
         "install-lichtblick",
         "install-viz-relay-wheel",
@@ -257,6 +259,17 @@ def _run_local_command(command: Command, *, inputs: RuntimeInputs, console: Cons
         return _drain(command, inputs=inputs, console=console)
     if command.name == "rebuild-index":
         return rebuild_index(inputs, stdout=console.stdout)
+    if command.name == "migrate-nav":
+        config = load_config(environ=inputs.environ, home=inputs.home).config
+        paths = state_paths(config, ())
+        initialize_state(paths)
+        result = migrate_nav(config.nav_root, paths, now=inputs.clock.now())
+        console.stdout.write(
+            f"备份包：{result.backup or '无变化，无需备份'}\n迁移数据集 {result.moved} 套，规整标签 {result.normalized} 处，清理旧格式目录 {result.removed} 个。\n"
+        )
+        for path in result.skipped:
+            console.stdout.write(f"文件无法解析，已保留原件，请检查 {path}\n")
+        return 0
     if command.name == "restore-nav":
         return _restore_nav(command, inputs=inputs, console=console)
     if command.name in ("install-lichtblick", "install-viz-relay-wheel"):
@@ -407,6 +420,7 @@ def _parser(console: Console) -> _Parser:
         "status": "只读检查作业、worker 锁或监听端口",
         "drain": "通知 worker 完成当前运行中作业后停止领取新作业并退出",
         "rebuild-index": "停止 worker 后清空并重建数据集索引",
+        "migrate-nav": "停止 worker 后备份并合并数据集目录、规整分类标签",
         "restore-nav": "停止 worker 后从轻量快照恢复导航层",
         "install-lichtblick": "从本地 tar.gz 校验并安装 Lichtblick 网页",
         "install-viz-relay-wheel": "从本地 whl 校验并存放机器人预览依赖",

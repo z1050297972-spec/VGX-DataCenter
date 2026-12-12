@@ -137,9 +137,9 @@ def _assert_single_ingested(harness: _RunnerHarness, run_job_id: int) -> None:
     assert (
         harness.writable_root / "converted" / "demo_out_v30" / "data.bin"
     ).read_bytes() == b"payload"
-    entry_dir = harness.nav_root / "按任务" / "demo_out_v30"
+    entry_dir = harness.nav_root / "数据集" / "demo_out_v30"
     assert entry_dir.is_dir()
-    assert (harness.nav_root / "按格式" / "lerobot" / "3.0" / "demo_out_v30").is_dir()
+    assert not (harness.nav_root / "按格式").exists()
     provenance = read_provenance(entry_dir)
     assert provenance.document is not None and len(provenance.document.lineage) == 1
     rec = provenance.document.lineage[0]
@@ -148,7 +148,7 @@ def _assert_single_ingested(harness: _RunnerHarness, run_job_id: int) -> None:
     state = read_run_state(harness.paths, run_job_id)
     assert state is not None and state.staging_cleaned is True
     assert state.items[0].status == "ingested"
-    assert state.items[0].entry_path == "按任务/demo_out_v30"
+    assert state.items[0].entry_path == "数据集/demo_out_v30"
     assert not Path(state.staging_dir).exists() and not Path(state.scratch_dir).exists()
 
 
@@ -238,7 +238,7 @@ def _assert_whole_package_conflict_rename_and_cleanup(
     """断言同名冲突保留整包暂存并标 conflict，改名入库后整包迁出、按 v2.1 建单卡入口并清暂存。"""
     # 用假导航层里已有的合法数据集名触发重名冲突，验证冲突时绝不覆盖且保留暂存。
     existing_name = sorted(
-        entry.name for entry in (harness.nav_root / "按任务").iterdir() if entry.is_dir()
+        entry.name for entry in (harness.nav_root / "数据集").iterdir() if entry.is_dir()
     )[0]
     conflict_job = harness.run_job(
         TOOL_INGEST_TYPE,
@@ -263,11 +263,11 @@ def _assert_whole_package_conflict_rename_and_cleanup(
         },
     )
     assert renamed_job.summary is not None and renamed_job.summary.outcome is JobOutcome.SUCCEEDED
-    # 整包只新建 1 个数据集入口，内部原样保留 task_a 和 task_b，并按声明版本挂入按格式/lerobot/2.1/。
-    assert (harness.nav_root / "按任务" / "multi_pkg_v21").is_dir()
-    assert not (harness.nav_root / "按任务" / "task_a").exists()
-    assert not (harness.nav_root / "按任务" / "task_b").exists()
-    assert (harness.nav_root / "按格式" / "lerobot" / "2.1" / "multi_pkg_v21").is_dir()
+    # 整包只新建 1 个数据集入口，内部原样保留 task_a 和 task_b，保留声明的版本信息。
+    assert (harness.nav_root / "数据集" / "multi_pkg_v21").is_dir()
+    assert not (harness.nav_root / "数据集" / "task_a").exists()
+    assert not (harness.nav_root / "数据集" / "task_b").exists()
+    assert not (harness.nav_root / "按格式").exists()
     assert (
         harness.writable_root / "batch" / "multi_pkg_v21" / "task_a" / "ok.txt"
     ).read_text() == "a"
@@ -818,7 +818,7 @@ args = ["audit", "{input_path}"]
             assert ds_after_fail is not None and ds_after_fail.data_signature == initial_sig
 
         # 5. 原位模式（modifies_input=True + ingest_mode=none + dataset_id）退出码 0：
-        #    自动推进 数据集信息.json 版本、同步格式副本并刷新 datasets.data_signature -> stale_data！
+        #    自动推进 数据集信息.json 版本并刷新 datasets.data_signature -> stale_data！
         clean_run = harness.run_job(
             TOOL_RUN_TYPE,
             {
@@ -835,7 +835,7 @@ args = ["audit", "{input_path}"]
         assert clean_run.summary.warning_count == 0
 
         info_doc = json.loads(
-            (harness.nav_root / "按任务" / "editable_ds" / "数据集信息.json").read_text(
+            (harness.nav_root / "数据集" / "editable_ds" / "数据集信息.json").read_text(
                 encoding="utf-8"
             )
         )
@@ -844,13 +844,12 @@ args = ["audit", "{input_path}"]
         assert info_doc["in_place_last_tool"]["codebase_version"] == "v3.0"
         fmt_field = next(f for f in info_doc["fields"] if f["name"] == "数据格式")
         assert fmt_field["value_markdown"].startswith("LeRobot v3.0")
-
-        replica_doc = json.loads(
-            (
-                harness.nav_root / "按格式" / "lerobot" / "2.1" / "editable_ds" / "数据集信息.json"
-            ).read_text(encoding="utf-8")
+        manifest = json.loads(
+            (harness.nav_root / "数据集/editable_ds" / "原始路径.json").read_bytes()
         )
-        assert replica_doc["data_revision"] == 1
+        assert manifest["sources"][0]["version"] == "3.0"
+
+        assert not (harness.nav_root / "按格式").exists()
 
         with session_scope(harness.engine, read_only=True) as session:
             ds_after_clean = session.get(DatasetRow, dataset_id)
@@ -1107,7 +1106,6 @@ args = ["{input_path}"]
             dataset_id="dataset-multi-1",
             name="multi_link_ds",
             links={"主任务A": multi_a, "故障子集B": multi_b},
-            format_entry_rel="按格式/lerobot/2.1/multi_link_ds",
         )
 
         # 2. 容器单链接数据集（容器目录内含 sub_1 / sub_2 两个子集）。
@@ -1119,7 +1117,6 @@ args = ["{input_path}"]
             dataset_id="dataset-container-1",
             name="container_box",
             links={"整库数据": container_dir},
-            format_entry_rel="按格式/lerobot/2.1/container_box",
         )
 
         # 3. 两个不同数据集同时引用同一物理目录，构造歧义归属场景。
@@ -1129,14 +1126,12 @@ args = ["{input_path}"]
             dataset_id="dataset-ambig-1",
             name="ambig_one",
             links={"共享数据": shared_dir},
-            format_entry_rel="按格式/lerobot/2.1/ambig_one",
         )
         create_nav_dataset(
             harness.nav_root,
             dataset_id="dataset-ambig-2",
             name="ambig_two",
             links={"共享数据": shared_dir},
-            format_entry_rel="按格式/lerobot/2.1/ambig_two",
         )
 
         # 4. 未入库的独立目录。
@@ -1224,7 +1219,7 @@ args = ["{input_path}"]
             is None
         )
         cont_info = json.loads(
-            (harness.nav_root / "按任务" / "container_box" / "数据集信息.json").read_text(
+            (harness.nav_root / "数据集" / "container_box" / "数据集信息.json").read_text(
                 encoding="utf-8"
             )
         )
@@ -1249,7 +1244,7 @@ args = ["{input_path}"]
         assert run_ambig.summary is not None and run_ambig.summary.outcome is JobOutcome.SUCCEEDED
         for name in ("ambig_one", "ambig_two"):
             info_doc = json.loads(
-                (harness.nav_root / "按任务" / name / "数据集信息.json").read_text(encoding="utf-8")
+                (harness.nav_root / "数据集" / name / "数据集信息.json").read_text(encoding="utf-8")
             )
             assert "data_revision" not in info_doc
         with session_scope(harness.engine, read_only=True) as session:

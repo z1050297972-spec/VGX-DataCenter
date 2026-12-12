@@ -12,7 +12,7 @@ const JobDetailsLink = createLink(Typography.Link);
 /** 提取作业排队资源等待原因文案；无特定资源阻塞时返回空字符串。 */
 export function formatJobWaitReason(job: Job): string {
   if (job.wait_reason === "gpu") return "等待 GPU 资源";
-  if (job.wait_reason === "navigation_lock") return "等待导航层写锁";
+  if (job.wait_reason === "navigation_lock") return "等待目录写入保护锁";
   return "";
 }
 
@@ -43,7 +43,7 @@ export function formatJobElapsedText(seconds: number | null | undefined): string
 export interface InlineJobProgressBannerProps {
   /** 最新作业记录快照。 */
   job: Job;
-  /** 可选业务前缀标题（如“存储根扫描”、“准入检测”）；不传则使用作业 display_name。 */
+  /** 可选业务前缀标题（如“存储盘扫描”、“准入检测”）；不传则使用作业 display_name。 */
   labelPrefix?: string;
   /** 是否在非终态显示内联“取消任务”按钮；默认允许。 */
   allowCancel?: boolean;

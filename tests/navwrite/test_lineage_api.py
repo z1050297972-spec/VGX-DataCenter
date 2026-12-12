@@ -14,8 +14,8 @@ from tests.navwrite.data_origin_support import run_submitted
 from tests.navwrite.navwrite_support import tree_state
 from tests.support.nav_manifest import FakeNavigation
 
-_TARGET = "按任务/libero_10"
-_INPUT = "按任务/R1_lite_table_withdrawing_mcap"
+_TARGET = "数据集/libero_10"
+_INPUT = "数据集/R1_lite_table_withdrawing_mcap"
 
 
 def _worker_record() -> JsonObject:
@@ -163,7 +163,7 @@ def test_manual_lineage_roundtrip_preserves_existing_content(
                 "record_id": 8,
                 "dataset_id": "dataset-33",
                 "name": "EgoProDemo",
-                "entry_path": "按任务/EgoProDemo",
+                "entry_path": "数据集/EgoProDemo",
                 "note": "补录转换",
                 "removable": True,
             },
@@ -319,7 +319,7 @@ def test_changed_provenance_is_not_a_content_gate(tmp_path: Path, fake_nav: Fake
         from rdp.jobs.navwrite.changes import read_change_record
 
         change = read_change_record(case.app.state.job_paths, result.job_id)
-        step = next(item for item in change.steps if item.path == "按任务/libero_10/来源.json")
+        step = next(item for item in change.steps if item.path == "数据集/libero_10/来源.json")
         assert step.before.content == actual_before.decode()
 
 

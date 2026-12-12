@@ -57,7 +57,7 @@ class StagedItem(BaseModel):
         suggested_name: 默认入库数据集名。
         status: pending（待入库）、ingested（已入库）、conflict（重名冲突）、failed（入库失败）。
         dataset_id: 已入库后的永久数据集编号，未入库为 None。
-        entry_path: 已入库后的按任务入口相对路径（如 `按任务/xxx`），未入库为 None。
+        entry_path: 已入库后的数据集目录相对路径（如 `数据集/xxx`），未入库为 None。
         target_path: 移入正式区后的绝对路径，未入库为 None。
         error: conflict 或 failed 时的中文原因说明。
         subdir_count: 输出根目录内一级可见子目录数量（便于多任务产物概览，不递归扫描）。
@@ -93,7 +93,7 @@ class ToolRunState(BaseModel):
         output_root: 可写存储根名称。
         target_dir: 正式入库相对目录。
         output_format: 登记的产物格式键。
-        output_version: 可选解析后的产物格式版本号（如 `2.1`），供无顶层 info.json 时建按格式入口。
+        output_version: 可选解析后的产物格式版本号（如 `2.1`），供无顶层 info.json 时标注数据块。
         output_layout: 兼容历史状态文件的布局字段。
         ingest_mode: 本次运行选定的完成后登记方式（new_dataset 或 none）。
         staging_dir: 暂存根目录绝对路径（其下 `out/` 传给工具）。

@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from rdp.infra.diagnostics import InputError
 from rdp.jobs.datasets import _io
 from rdp.jobs.datasets._issues import input_error
+from rdp.jobs.datasets.catalog import DATASET_DIRNAME
 
 
 class FileState(StrEnum):
@@ -86,7 +87,7 @@ class DatasetFingerprint(BaseModel):
         schema_version: 指纹编码版本，固定1，与导航 JSON schema_version 无关。
         nav_root: 注入导航根的绝对路径文本，不 resolve；防止不同根的预览互用。
         dataset_id: 原编号；只能按损坏入口位置观察时为 None，不产生临时永久编号。
-        entries: 按相对路径升序，包含按任务及全部按格式入口和 known_entry_paths 的缺失标记。
+        entries: 按相对路径升序，包含数据集入口和 known_entry_paths 的缺失标记。
         verifiable: 历史字段；新观察仅表示入口结构能否枚举，不用于授权或内容验证。
     """
 
@@ -168,7 +169,8 @@ def select(
             parsed.is_absolute()
             or ".." in parsed.parts
             or not parsed.parts
-            or parsed.parts[0] not in {"按任务", "按格式"}
+            or len(parsed.parts) != 2
+            or parsed.parts[0] != DATASET_DIRNAME
         ):
             raise input_error(path, "旧入口路径越界")
     if dataset_id is not None:

@@ -39,11 +39,11 @@ from rdp.infra.timeutil import ensure_utc
 from rdp.jobs._dataset_profile import find_associated_receipt
 from rdp.jobs._download_receipt import read_download_receipt
 from rdp.jobs._lerobot_inspect import LeRobotShallowInfo, inspect_lerobot_shallow
-from rdp.jobs.datasets.catalog import NON_DATASET_DIRECTORIES
+from rdp.jobs.datasets.catalog import DATASET_DIRNAME, NON_DATASET_DIRECTORIES
 from rdp.jobs.datasets.models import SourceRow
 from rdp.jobs.datasets.reading import discover_entries, read_entry
 from rdp.jobs.datasets.rescan import RescanDependencies
-from rdp.jobs.datasets.types import EntrySnapshot, JsonObject, JsonValue, View
+from rdp.jobs.datasets.types import EntrySnapshot, JsonObject, JsonValue
 from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.policy import REMOVED_DIRNAME
 from rdp.jobs.storage_sync.models import (
@@ -146,13 +146,12 @@ def _sanitize_utf8(value: str) -> str:
 
 @dataclass(frozen=True)
 class _ExistingDataset:
-    """从导航层按任务与按格式入口聚合得到的既有数据集事实视图。"""
+    """从导航层数据集目录聚合得到的既有数据集事实视图。"""
 
     dataset_id: str
     dataset_name: str
     canonical_entry_path: str
     canonical: EntrySnapshot
-    format_entry_paths: tuple[str, ...]
     link_targets: tuple[str, ...]
     source_paths: tuple[str, ...]
 
@@ -543,7 +542,7 @@ def scan_storage_roots(
 
 def _scan_unregistered_nav_entries(nav_root: Path) -> tuple[UnregisteredNavCandidate, ...]:
     """只读枚举导航层顶层未登记条目（TOP_LEVEL_UNREGISTERED），供管理员显式勾选归档至 已移除/。"""
-    registered = {"按任务", "按格式"} | NON_DATASET_DIRECTORIES
+    registered = {DATASET_DIRNAME} | NON_DATASET_DIRECTORIES
     candidates: list[UnregisteredNavCandidate] = []
     try:
         entries = sorted(child.name for child in nav_root.iterdir())
@@ -850,13 +849,9 @@ def _load_navigation_datasets(
 
     datasets: list[_ExistingDataset] = []
     for ds_id, entries in sorted(by_id.items()):
-        task_entries = [item for item in entries if item.location.view is View.TASK]
-        if len(task_entries) != 1:
+        if len(entries) != 1:
             continue
-        canonical = task_entries[0]
-        fmt_paths = tuple(
-            sorted(str(item.location.path) for item in entries if item.location.view is View.FORMAT)
-        )
+        canonical = entries[0]
         link_targets = tuple(
             dict.fromkeys(
                 normalize_storage_path(link.source_path)
@@ -877,7 +872,6 @@ def _load_navigation_datasets(
                 dataset_name=canonical.location.dataset_name,
                 canonical_entry_path=str(canonical.location.path),
                 canonical=canonical,
-                format_entry_paths=fmt_paths,
                 link_targets=link_targets,
                 source_paths=source_paths,
             )
@@ -2634,15 +2628,13 @@ def _sniff_non_lerobot_format(
         return DetectedFormatInfo(format_kind="agibot_native", is_complete=True)
 
     if any(name.endswith(".mcap") for name in lower_files):
-        return DetectedFormatInfo(format_kind="mcap", is_complete=True, nav_format_key="mcap")
+        return DetectedFormatInfo(format_kind="mcap", is_complete=True)
 
     if any(name.endswith((".hdf5", ".h5")) for name in lower_files):
         return DetectedFormatInfo(format_kind="hdf5", is_complete=True)
 
     if any(name.endswith(_ARCHIVE_SUFFIXES) for name in lower_files):
-        return DetectedFormatInfo(
-            format_kind="archives", is_complete=True, nav_format_key="archives"
-        )
+        return DetectedFormatInfo(format_kind="archives", is_complete=True)
 
     return None
 
@@ -2661,8 +2653,6 @@ def _lerobot_format_info(shallow: LeRobotShallowInfo) -> DetectedFormatInfo:
         is_complete=shallow.is_complete,
         missing_items=shallow.missing_items,
         has_lerobot_06_features=shallow.has_lerobot_06_features,
-        nav_format_key="lerobot" if norm_ver else None,
-        nav_format_version=norm_ver,
     )
 
 
@@ -2966,8 +2956,6 @@ def _aggregate_format_info(formats: Sequence[DetectedFormatInfo]) -> DetectedFor
     sorted_fps = sorted(fps_values)
     rep_fps = sorted_fps[len(sorted_fps) // 2] if sorted_fps else None
     norm_ver = next(iter(norm_versions)) if len(norm_versions) == 1 else None
-    nav_keys = {item.nav_format_key for item in formats if item.nav_format_key}
-    nav_key = next(iter(nav_keys)) if len(nav_keys) == 1 else None
     return DetectedFormatInfo(
         format_kind=first.format_kind,
         codebase_version=next(iter(codebase_versions)) if len(codebase_versions) == 1 else None,
@@ -2978,8 +2966,6 @@ def _aggregate_format_info(formats: Sequence[DetectedFormatInfo]) -> DetectedFor
         total_frames=sum(frames) if frames else None,
         is_complete=all(item.is_complete for item in formats),
         has_lerobot_06_features=any(item.has_lerobot_06_features for item in formats),
-        nav_format_key=nav_key if (nav_key != "lerobot" or norm_ver is not None) else None,
-        nav_format_version=norm_ver if nav_key == "lerobot" else None,
     )
 
 
@@ -3216,7 +3202,6 @@ def _build_removal_candidate(
         dataset_id=dataset.dataset_id,
         dataset_name=dataset.dataset_name,
         canonical_entry_path=dataset.canonical_entry_path,
-        format_entry_paths=dataset.format_entry_paths,
         storage_root_names=tuple(sorted(set(root_names))),
         missing_paths=dataset.link_targets,
         removed_target_dir=removed_dir,

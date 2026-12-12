@@ -1,7 +1,7 @@
 """可重建数据集索引表（领域层，M1-01、ADR 0006），共用基础层 Base/UTCDateTime。
 
 这里只声明表；不 create_all，不触发迁移。所有身份取自导航；损坏入口通过可空外键保留。
-来源记录按入口及序号保存，避免跨视图差异或重复 source_id 被唯一约束吞掉。
+来源记录按入口及序号保存，避免重复 source_id 被唯一约束吞掉。
 第02张填写磁盘状态、meta字段及统计大小；NULL/unchecked表示未检查，不能伪装成零或在线。
 """
 
@@ -124,20 +124,20 @@ class DatasetRow(Base):
 
     Attributes:
         dataset_id: 非空永久编号主键，不复用、不重算。
-        name: 规范入口目录名；缺规范副本时取路径最小格式入口名，仅作展示。
-        canonical_entry_path: 唯一按任务入口相对路径；缺失或重复时None，不设循环外键。
+        name: 数据集目录名，重复编号时仅供展示。
+        canonical_entry_path: 唯一的目录相对路径；缺失或重复时None，不设循环外键。
         scan_id: 最后发布此数据集的代次外键；跳过的数据集保留旧代次。
         fingerprint: DatasetFingerprint 的JSON值；无法完整观察时仍存 verifiable=False。
         data_origin: 六种稳定来源编码；缺失、坏文件或规范入口不唯一时 unknown。
         recorded_size_bytes: 兼容旧库的记录值列；扫描统一写None，不再用于展示。
         size_bytes: 链接目标表观字节数，非负；尚未统计为None。
         size_checked_at: UTC大小统计时刻，与size_bytes同空同非空。
-        scene: 规范副本的场景数组；未填写或无唯一规范副本为空数组（M1.5-12）。
+        scene: 数据集记录的场景数组；未填写或无唯一数据集记录为空数组（M1.5-12）。
             不校验是否在词表，词表外的值保留。
-        tasks: 规范副本的任务原值数组，去重保序；未填写为空数组，永不为NULL。
-        robot_model: 规范副本的机器人型号去首尾空白后的值；未填写为None。
+        tasks: 数据集记录的任务原值数组，去重保序；未填写为空数组，永不为NULL。
+        robot_model: 数据集记录的机器人型号去首尾空白后的值；未填写为None。
         fps: 规范信息顶层正整数帧率，单位帧/秒；未填写为None。
-        data_signature: 纯客观数据签名（SHA-256 hex），基于按任务入口数据块与链接快照计算；
+        data_signature: 纯客观数据签名（SHA-256 hex），基于数据集目录数据块与链接快照计算；
             关联存储根离线或未检查时保留旧值，无规范入口或从未完整观测时为None。
     """
 
@@ -178,17 +178,15 @@ class DatasetRow(Base):
 
 
 class EntryRow(Base):
-    """每个物理入口一行；坏JSON和重复按任务身份不能让入口消失。
+    """每个物理入口一行；坏JSON和编号重复不能让入口消失。
 
     Attributes:
         path: 导航相对路径主键，非空，入口身份由位置确定。
         dataset_id: 可空数据集外键；三文件全坏时None，列表按该行名称显示损坏入口。
         scan_id: 本入口最后发布代次外键。
-        view: task/format。
-        format: task时None；format时为登记的稳定格式键。
-        version: 非空格式版本或None，task必为None；lerobot入口必须非空。
+        view: 固定为 dataset，format 和 version 仅保留空列兼容旧索引。
         name: 目录名，非空。
-        dataset_roots: 当前入口声明的绝对路径数组；不以规范副本覆盖以便发现差异。
+        dataset_roots: 当前入口声明的绝对路径数组；不以数据集记录覆盖以便发现差异。
         provenance_present: 来源.json目录项存在性，不表示内容合法。
         fingerprint: 单入口EntryFingerprint的JSON值。
         recorded_size_bytes: 兼容旧库的记录值列；扫描统一写None，不再用于展示。
@@ -202,10 +200,7 @@ class EntryRow(Base):
     __table_args__ = (
         CheckConstraint("length(path) > 0 AND length(name) > 0", name="identity"),
         CheckConstraint(
-            "(view = 'task' AND format IS NULL AND version IS NULL) OR "
-            "(view = 'format' AND format IS NOT NULL AND "
-            "((format = 'lerobot' AND version IS NOT NULL AND length(version) > 0) OR "
-            "(format IN ('mcap','archives') AND version IS NULL)))",
+            "view = 'dataset' AND format IS NULL AND version IS NULL",
             name="location",
         ),
         CheckConstraint("provenance_present IN (0,1)", name="provenance"),
@@ -218,7 +213,6 @@ class EntryRow(Base):
             "aria2_count IS NOT NULL AND aria2_count >= 0 AND incomplete_count IS NOT NULL AND incomplete_count >= 0)",
             name="size",
         ),
-        Index("ix_dataset_entries_tree", "view", "format", "version", "name"),
     )
 
     path: Mapped[str] = mapped_column(Text, primary_key=True)

@@ -103,7 +103,7 @@ export function PasswordPage(): ReactElement {
           type="info"
           showIcon
           title="请先修改密码"
-          description="这是首次登录，或者管理员重置了密码。请先设置新密码；设置完成后会自动回到刚才要去的页面，之后即可使用其他功能。"
+          description="首次登录或密码重置后，需要先设置新密码。保存后会自动返回之前的页面。"
         />
       )}
       <Card className="accounts-password">
@@ -341,7 +341,7 @@ export function AccountsPage(): ReactElement {
               账号管理
             </Typography.Title>
             <Typography.Text type="secondary" className="accounts-header-sub">
-              管理平台成员账号、角色权限、存储根访问策略与下载凭据。
+              管理平台成员账号、角色权限、存储盘访问策略与下载凭据。
             </Typography.Text>
           </div>
           <Button

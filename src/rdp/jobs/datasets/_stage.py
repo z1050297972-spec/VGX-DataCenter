@@ -81,7 +81,7 @@ def observe(
         dataset_id = prior.dataset_id if prior else selected[0].dataset_id if selected else None
         known = prior.entry_paths if prior else tuple(str(item.location.path) for item in selected)
         fp = select(root, dataset_id, known, captured, checkpoint)
-        # 旧归属只用于故障保留；身份未读出的入口不能参加跨视图身份比较。
+        # 旧归属只用于故障保留；身份未读出的入口不能参加编号比较。
         comparable = tuple(item for item in selected if item.dataset_id == dataset_id)
         issues = aggregate_findings(
             chain(

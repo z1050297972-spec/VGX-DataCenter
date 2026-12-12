@@ -12,7 +12,7 @@ const STRUCTURED_KEYS = ["title", "robot_model", "fps", "data_origin", "scene", 
 
 interface Props {
   /** 全局编辑会话；传入时在顶部原地渲染 6 个结构化输入。 */ editing?: FieldEditingState;
-  /** 唯一规范副本信息文件，null 或不可用时不显示只读人工值。 */ document: DatasetDetail["canonical_information"];
+  /** 唯一数据集记录信息文件，null 或不可用时不显示只读人工值。 */ document: DatasetDetail["canonical_information"];
 }
 
 /**
@@ -28,8 +28,8 @@ export function DatasetFieldSummary(props: Props): ReactElement {
       return found ? [found] : [];
     });
     return (
-      <section aria-label="导航层结构化信息" className="field-summary">
-        <Typography.Title level={5}>导航层人工信息</Typography.Title>
+      <section aria-label="基本信息" className="field-summary">
+        <Typography.Title level={5}>基本信息</Typography.Title>
         {page ? (
           <Row gutter={[16, 8]}>
             {structuredFields.map((field) => (
@@ -52,8 +52,8 @@ export function DatasetFieldSummary(props: Props): ReactElement {
   const data = parse(props.document.content);
   if (!data) return <></>;
   return (
-    <section aria-label="导航层结构化信息" className="field-summary">
-      <Typography.Title level={5}>导航层人工信息</Typography.Title>
+    <section aria-label="基本信息" className="field-summary">
+      <Typography.Title level={5}>基本信息</Typography.Title>
       <dl>
         <div className="field-summary-item">
           <dt>标题</dt>

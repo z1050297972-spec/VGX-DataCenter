@@ -1,4 +1,4 @@
-// 存储根一键扫描与批量动态同步入口及宽审阅抽屉（Platform v2 F1）：仅管理员可见可用，绝不删磁盘文件。
+// 扫描存储盘与批量动态同步入口及宽审阅抽屉（Platform v2 F1）：仅管理员可见可用，绝不删磁盘文件。
 import "./storageSync.css";
 import { useEffect, useId, useState, type ReactElement } from "react";
 import { getRouteApi, Link } from "@tanstack/react-router";
@@ -58,21 +58,21 @@ import {
 const DATA_ORIGIN_OPTIONS = DATA_ORIGINS.map((origin) => ({ value: origin, label: origin }));
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
 
-/** 存储根一键扫描宽审阅抽屉属性。 */
+/** 扫描存储盘宽审阅抽屉属性。 */
 export interface StorageSyncDrawerProps {
-  /** 抽屉是否打开；关闭时不发扫描或存储根请求。 */
+  /** 抽屉是否打开；关闭时不发扫描或存储盘请求。 */
   readonly open: boolean;
   /** 关闭抽屉回调。 */
   readonly onClose: () => void;
 }
 
 /**
- * 管理员专属「一键扫描存储根」按钮入口；普通成员完全不渲染任何 DOM 节点。
+ * 管理员专属「扫描存储盘」按钮入口；普通成员完全不渲染任何 DOM 节点。
  */
 const datasetsSyncRoute = getRouteApi("/datasets");
 
 /**
- * 管理员专属「一键扫描存储根」按钮入口；支持通过 `/datasets?sync=true`（兼容 `?sync=1`）自动展开抽屉，普通成员完全不渲染任何 DOM 节点。
+ * 管理员专属「扫描存储盘」按钮入口；支持通过 `/datasets?sync=true`（兼容 `?sync=1`）自动展开抽屉，普通成员完全不渲染任何 DOM 节点。
  */
 export function StorageSyncEntry(props?: {
   readonly autoOpenFromUrl?: boolean;
@@ -102,12 +102,12 @@ export function StorageSyncEntry(props?: {
   return (
     <>
       <Button
-        aria-label="一键扫描存储根"
+        aria-label="扫描存储盘"
         onClick={() => {
           setOpen(true);
         }}
       >
-        一键扫描存储根
+        扫描存储盘
       </Button>
       <StorageSyncDrawer
         open={open}
@@ -120,7 +120,7 @@ export function StorageSyncEntry(props?: {
 }
 
 /**
- * 管理员存储根一键扫描与批量动态同步宽审阅抽屉。
+ * 管理员扫描存储盘与批量动态同步宽审阅抽屉。
  */
 export function StorageSyncDrawer(props: StorageSyncDrawerProps): ReactElement {
   // 使用 React 原生唯一 id 关联抽屉标题，避免多控件同页时无障碍标题关联冲突。
@@ -133,7 +133,7 @@ export function StorageSyncDrawer(props: StorageSyncDrawerProps): ReactElement {
       open={props.open}
       onClose={props.onClose}
       aria-labelledby={titleId}
-      title={<span id={titleId}>存储根一键扫描与动态同步</span>}
+      title={<span id={titleId}>扫描存储盘与动态同步</span>}
       size="min(1160px, 94vw)"
       destroyOnHidden
     >
@@ -171,9 +171,9 @@ function ScanControlToolbar(props: {
           mode="multiple"
           allowClear
           virtual={false}
-          aria-label="筛选扫描存储根"
+          aria-label="筛选扫描存储盘"
           className="storage-sync-root-select"
-          placeholder="默认扫描全部数据集 / 混合存储根"
+          placeholder="默认扫描全部数据集 / 混合存储盘"
           loading={props.rootsFetching}
           disabled={props.isScanning}
           value={props.selectedRootNames}
@@ -186,7 +186,7 @@ function ScanControlToolbar(props: {
           disabled={props.isScanning || props.isApplying}
           onClick={props.onStartScan}
         >
-          开始扫描存储根
+          开始扫描存储盘
         </Button>
         <Button aria-expanded={props.manageIgnoresOpen} onClick={props.onToggleManageIgnores}>
           管理忽略路径
@@ -224,8 +224,8 @@ function renderTerminalScanMissingReportAlert(
       <Alert
         type="warning"
         showIcon
-        title={`存储根扫描作业 #${scanJob.job_id} 已取消`}
-        description="本次扫描在完成前已取消，未生成同步预览报告；如需继续同步请点击上方「开始扫描存储根」。"
+        title={`存储盘扫描作业 #${scanJob.job_id} 已取消`}
+        description="本次扫描在完成前已取消，未生成同步预览报告；如需继续同步请点击上方「开始扫描存储盘」。"
       />
     );
   }
@@ -234,7 +234,7 @@ function renderTerminalScanMissingReportAlert(
       <Alert
         type="error"
         showIcon
-        title={`存储根扫描作业 #${scanJob.job_id} 已中断`}
+        title={`存储盘扫描作业 #${scanJob.job_id} 已中断`}
         description="扫描执行过程中断（如服务重启或后台进程退出），未生成预览报告；请重新发起扫描。"
       />
     );
@@ -244,7 +244,7 @@ function renderTerminalScanMissingReportAlert(
       <Alert
         type="error"
         showIcon
-        title={`存储根扫描作业 #${scanJob.job_id} 执行失败`}
+        title={`存储盘扫描作业 #${scanJob.job_id} 执行失败`}
         description={
           reportError != null && reportError.length > 0
             ? reportError
@@ -261,7 +261,7 @@ function renderTerminalScanMissingReportAlert(
       description={
         reportError != null && reportError.length > 0
           ? reportError
-          : `扫描作业 #${scanJob.job_id} 未产出可用预览报告，请点击上方「开始扫描存储根」重新生成。`
+          : `扫描作业 #${scanJob.job_id} 未产出可用预览报告，请点击上方「开始扫描存储盘」重新生成。`
       }
     />
   );
@@ -288,13 +288,13 @@ function ScanStatusAlerts(props: {
       <Alert
         type="info"
         showIcon
-        title="尚未执行过存储根同步扫描"
-        description="点击上方「开始扫描存储根」只读检测全部活跃数据集/混合存储根的增量变更；扫描阶段不改动任何导航层文件。"
+        title="尚未执行过存储盘同步扫描"
+        description="扫描会检查已启用的数据集盘和混合用途存储盘，列出新增、移位或缺失的数据。确认同步前不会修改目录。"
       />
     );
   }
   if (!isJobTerminal(scanJob)) {
-    return <InlineJobProgressBanner job={scanJob} labelPrefix="存储根扫描作业" />;
+    return <InlineJobProgressBanner job={scanJob} labelPrefix="存储盘扫描作业" />;
   }
   if (report) return null;
   return (
@@ -578,7 +578,7 @@ function SyncReportTopBanners(props: {
         <Alert
           type="success"
           showIcon
-          title={`本次扫描报告（#${String(report.scan_job_id)}）已应用同步；如需继续同步最新变更请重新扫描存储根。`}
+          title={`本次扫描报告（#${String(report.scan_job_id)}）已应用同步；如需继续同步最新变更请重新扫描存储盘。`}
         />
       )}
       {staleMinutes !== null && !isReportApplied && (
@@ -592,8 +592,8 @@ function SyncReportTopBanners(props: {
         <Alert
           type="warning"
           showIcon
-          title={`存在 ${String(report.offline_roots.length)} 个离线存储根（${report.offline_roots.join("、")}），本次扫描已自动跳过`}
-          description="离线存储根下的既有数据集不会被判为缺失，绝不会产生误删或误移入「已移除」。待存储根恢复在线后重新扫描即可。"
+          title={`存在 ${String(report.offline_roots.length)} 个离线存储盘（${report.offline_roots.join("、")}），本次扫描已自动跳过`}
+          description="离线存储盘下的既有数据集不会被判为缺失，绝不会产生误删或误移入「已移除」。待存储盘恢复在线后重新扫描即可。"
         />
       )}
     </>
@@ -799,7 +799,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
               }}
             />
             <Typography.Text type="secondary">
-              默认作用于所有未单独覆盖的新增数据集，可在下方逐条覆盖。
+              默认作用于所有未单独覆盖的新建数据集，可在下方逐条覆盖。
             </Typography.Text>
           </Space>
           {overrideCount > 0 && (
@@ -834,7 +834,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
         <Alert
           type="success"
           showIcon
-          title="存储根与导航层完全一致"
+          title="存储盘内容与数据集记录一致"
           description="本次扫描未发现待新增、改名、变更、迁移或疑似移除项。"
         />
       )}
@@ -847,7 +847,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
             label: (
               <div className="storage-sync-panel-header">
                 <span>
-                  1. 待新增数据集（已选 {counts.newDatasets} / 共 {counts.newDatasetsTotal}）
+                  1. 待新建数据集（已选 {counts.newDatasets} / 共 {counts.newDatasetsTotal}）
                 </span>
                 {renderSelectAllButton(
                   report.new_datasets
@@ -1002,7 +1002,7 @@ function StorageSyncReviewEditor(props: ReviewEditorProps): ReactElement {
                   label: (
                     <div className="storage-sync-panel-header">
                       <span>
-                        7. 导航层顶层未登记条目清理（已选 {counts.unregisteredNavEntries} / 共{" "}
+                        7. 整理未登记的目录和文件（已选 {counts.unregisteredNavEntries} / 共{" "}
                         {counts.unregisteredNavEntriesTotal}，默认不勾选）
                       </span>
                       {renderSelectAllButton(
@@ -1076,7 +1076,7 @@ function ApplyJobBanner({ job }: { readonly job: Job }): ReactElement {
         : "error";
   const title =
     outcome === "succeeded"
-      ? `存储同步应用完成（#${job.job_id}），数据集浏览与一致性面板已自动刷新`
+      ? `存储同步应用完成（#${job.job_id}），数据集浏览与目录体检已自动刷新`
       : `存储同步应用结束（#${job.job_id}：${jobStatusLabel(job)}）`;
   return (
     <Flex vertical gap="small">

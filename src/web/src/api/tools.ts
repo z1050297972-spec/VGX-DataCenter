@@ -90,7 +90,7 @@ export function submitToolRun(input: ToolSubmitCall<SubmitToolRunInput>): Promis
  * @param input - 客户端、作业编号与取消信号。
  * @returns ToolRunDetail；尚未开始运行时 state 为 null。
  * @throws Error 404/422/502 或网络错误交统一诊断。
- * @sideEffects 一次同源 GET /api/tools/runs/{job_id}，不触碰存储根。
+ * @sideEffects 一次同源 GET /api/tools/runs/{job_id}，不触碰存储盘。
  * @timeSemantics 最多 JOB_REQUEST_TIMEOUT_MS，无自动重试。
  */
 export function getToolRun(input: ToolJobCall): Promise<ToolRunDetail> {

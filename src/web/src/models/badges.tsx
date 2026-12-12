@@ -21,12 +21,12 @@ import {
 } from "../api/models";
 import type { StorageRoot } from "../api/storage";
 
-/** 判断存储根是否可用于绑定模型权重（仅限 model_weights / mixed 且可写）。 */
+/** 判断存储盘是否可用于绑定模型权重（仅限 model_weights / mixed 且可写）。 */
 export function isWritableWeightRoot(root: StorageRoot): boolean {
   return (root.usage_kind === "model_weights" || root.usage_kind === "mixed") && root.writable;
 }
 
-/** 判断新鲜度状态是否属于需要重检的过期态。 */
+/** 判断结果时效状态是否属于需要重检的过期态。 */
 export function isStaleFreshness(freshness: FreshnessStatus): boolean {
   return freshness === "stale_data" || freshness === "stale_spec" || freshness === "stale_both";
 }
@@ -75,7 +75,7 @@ export function AutoVerdictTag({ verdict }: { readonly verdict: AutoVerdict }): 
   return <Tag color={colorMap[verdict]}>{AUTO_VERDICT_LABELS[verdict]}</Tag>;
 }
 
-/** 渲染核验结果新鲜度 / 过期角标。 */
+/** 渲染核验结果是否需重检。 */
 export function FreshnessTag({ freshness }: { readonly freshness: FreshnessStatus }): ReactElement {
   const colorMap: Record<FreshnessStatus, string | undefined> = {
     fresh: "success",

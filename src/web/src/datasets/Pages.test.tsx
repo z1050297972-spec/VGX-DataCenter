@@ -4,9 +4,9 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { mountPage } from "../scheduling/pageTestSupport";
 import { completedJob } from "../jobs/testSupport";
 import { account } from "../accounts/testSupport";
-import { datasetFetch, taskEntry, formatEntry, panel, detail } from "./testSupport";
+import { datasetFetch, taskEntry, panel, detail } from "./testSupport";
 
-describe("数据集布局 A", () => {
+describe("数据集导览", () => {
   // 契约：一次性回填移除后，管理员工具栏也不再提供回填入口，其他管理操作保留。
   it("管理员工具栏不再提供回填数据集信息", async () => {
     const fallback = datasetFetch();
@@ -16,23 +16,22 @@ describe("数据集布局 A", () => {
         : fallback(request),
     );
     try {
-      expect(await screen.findByText("共 2 个数据集")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "管理场景/任务" })).toBeTruthy();
+      expect(await screen.findByText("匹配 2 套数据集")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "管理场景与任务" })).toBeTruthy();
       expect(screen.queryByRole("button", { name: "回填数据集信息" })).toBeNull();
     } finally {
       page.close();
     }
   });
-  // 契约：登录成员通过菜单进入，看到两棵树的入口及按永久编号去重的列表数量。
-  it("菜单进入数据集页面，显示两棵树和列表数量", async () => {
+  // 契约：登录成员通过菜单进入，看到分类导览及按永久编号去重的列表数量。
+  it("菜单进入数据集页面，显示分类导览和列表数量", async () => {
     const page = mountPage("/", datasetFetch());
     try {
       fireEvent.click(await screen.findByRole("link", { name: "数据集" }));
-      expect(await screen.findByRole("heading", { name: "数据集浏览" })).toBeTruthy();
-      // 先读布局偏好再画布局，页面标题出现时树还没出现。
-      expect(await screen.findByRole("tab", { name: "按格式" })).toBeTruthy();
-      expect(screen.getByRole("tab", { name: "按任务" })).toBeTruthy();
-      expect(await screen.findByText("共 2 个数据集")).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: "数据集" })).toBeTruthy();
+      expect(await screen.findByText("分类导览")).toBeTruthy();
+      expect(screen.queryByRole("tree")).toBeNull();
+      expect(await screen.findByText("匹配 2 套数据集")).toBeTruthy();
       expect(screen.getByRole("button", { name: "打开 libero_10" })).toBeTruthy();
       expect(screen.queryByText(/10-12 记录/)).toBeNull();
       expect(page.router.state.location.pathname).toBe("/datasets");
@@ -40,21 +39,21 @@ describe("数据集布局 A", () => {
       page.close();
     }
   });
-  // 契约：型号候选来自导航层信息，选择条件写入 URL，并由服务端筛选列表及两棵树。
+  // 契约：型号候选来自导航层信息，选择条件写入 URL，并由服务端筛选列表。
   it("机器人型号筛选写入路由并更新数量", async () => {
     const requests: Request[] = [];
     const page = mountPage("/datasets", datasetFetch(requests));
     try {
-      fireEvent.mouseDown(await screen.findByRole("combobox", { name: "机器人型号" }));
+      fireEvent.mouseDown(await screen.findByRole("combobox", { name: "机器人机型" }));
       fireEvent.click(await screen.findByRole("option", { name: "franka（1）" }));
-      expect(await screen.findByText("共 1 个数据集")).toBeTruthy();
+      expect(await screen.findByText("匹配 1 套数据集")).toBeTruthy();
       await waitFor(() => {
         expect(page.router.state.location.search).toMatchObject({ robot_model: "franka" });
       });
       expect(
         requests.some(
           (request) =>
-            new URL(request.url).pathname === "/api/datasets/trees" &&
+            new URL(request.url).pathname === "/api/datasets" &&
             new URL(request.url).searchParams.get("robot_model") === "franka",
         ),
       ).toBe(true);
@@ -68,9 +67,9 @@ describe("数据集布局 A", () => {
     const requests: Request[] = [];
     const page = mountPage("/datasets?fps=20", datasetFetch(requests));
     try {
-      expect(await screen.findByText("共 1 个数据集")).toBeTruthy();
+      expect(await screen.findByText("匹配 1 套数据集")).toBeTruthy();
       expect(screen.getByRole("button", { name: "打开 libero_10" })).toBeTruthy();
-      fireEvent.mouseDown(screen.getByRole("combobox", { name: "FPS" }));
+      fireEvent.mouseDown(screen.getByRole("combobox", { name: "帧率" }));
       fireEvent.click(await screen.findByRole("option", { name: "30（1）" }));
       expect(await screen.findByRole("button", { name: "打开 other" })).toBeTruthy();
       await waitFor(() => {
@@ -93,15 +92,15 @@ describe("数据集布局 A", () => {
       expect(
         requests.filter((request) => new URL(request.url).pathname.startsWith("/api/datasets")),
       ).toHaveLength(0);
-      fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
-      expect(await screen.findByText("共 2 个数据集")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "清空筛选" }));
+      expect(await screen.findByText("匹配 2 套数据集")).toBeTruthy();
     } finally {
       page.close();
     }
   });
 
-  // 契约：打开详情不预取子任务，跨视图定位保持永久身份与筛选，只显示平台统计值。
-  it("打开详情并跨视图跳转，保留筛选且不预取子任务", async () => {
+  // 契约：打开详情不预取子任务，关闭抽屉后保持永久身份与筛选，只显示平台统计值。
+  it("打开并关闭详情，保留筛选且不预取子任务", async () => {
     const requests: Request[] = [];
     const page = mountPage("/datasets?robot_model=franka", datasetFetch(requests));
     try {
@@ -115,24 +114,11 @@ describe("数据集布局 A", () => {
         requests.filter((request) => new URL(request.url).pathname === "/api/datasets/subtasks"),
       ).toHaveLength(0);
       expect(page.router.state.location.search).toMatchObject({ selected: taskEntry.entry_path });
-      fireEvent.click(screen.getByRole("button", { name: `跳转到 ${formatEntry.entry_path}` }));
+      fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
       await waitFor(() => {
-        expect(page.router.state.location.search).toMatchObject({
-          selected: formatEntry.entry_path,
-          tree_view: "format",
-          robot_model: "franka",
-        });
+        expect(page.router.state.location.search.selected).toBeUndefined();
       });
-      await waitFor(() => {
-        expect(
-          requests
-            .filter((request) => new URL(request.url).pathname === "/api/datasets/detail")
-            .some(
-              (request) =>
-                new URL(request.url).searchParams.get("entry_path") === formatEntry.entry_path,
-            ),
-        ).toBe(true);
-      });
+      expect(page.router.state.location.search.robot_model).toBe("franka");
     } finally {
       page.close();
     }
@@ -142,7 +128,7 @@ describe("数据集布局 A", () => {
   it("列表不重复展示型号标签列且大小无冗余后缀", async () => {
     const page = mountPage("/datasets", datasetFetch());
     try {
-      expect(await screen.findByText("共 2 个数据集")).toBeTruthy();
+      expect(await screen.findByText("匹配 2 套数据集")).toBeTruthy();
       expect(screen.queryByRole("columnheader", { name: "型号标签" })).toBeNull();
       expect(screen.getAllByText("2.05 KB").length).toBeGreaterThan(0);
       expect(screen.queryByText(/· 统计值/)).toBeNull();
@@ -151,59 +137,60 @@ describe("数据集布局 A", () => {
     }
   });
 
-  // 契约：关键词 q 写入 URL 并同时筛列表与树，清空后归一化为 undefined，重置筛选一键清空全部条件。
-  it("关键词搜索与一键重置筛选联动 URL 及列表和树", async () => {
+  // 契约：关键词 q 写入 URL 并同时筛列表与树，清空后归一化为 undefined，清空筛选一键清空全部条件。
+  it("关键词搜索与一键清空筛选联动 URL 及列表", async () => {
     const requests: Request[] = [];
     const page = mountPage("/datasets?offset=20", datasetFetch(requests));
     try {
-      const searchInput = await screen.findByPlaceholderText("搜索名称、编号、路径、型号或任务…");
-      expect(screen.queryByRole("button", { name: "重置筛选" })).toBeNull();
+      const searchInput =
+        await screen.findByPlaceholderText("搜索名称、编号、路径、机型、场景或任务");
+      expect(screen.queryByRole("button", { name: "清空筛选" })).toBeNull();
       fireEvent.change(searchInput, { target: { value: "libero" } });
       fireEvent.keyDown(searchInput, { key: "Enter" });
       await waitFor(() => {
         expect(page.router.state.location.search).toMatchObject({ q: "libero" });
         expect(page.router.state.location.search.offset).toBeUndefined();
       });
-      expect(await screen.findByText("共 1 个数据集")).toBeTruthy();
+      expect(await screen.findByText("匹配 1 套数据集")).toBeTruthy();
       expect(
         requests.some(
           (request) =>
-            new URL(request.url).pathname === "/api/datasets/trees" &&
+            new URL(request.url).pathname === "/api/datasets" &&
             new URL(request.url).searchParams.get("q") === "libero",
         ),
       ).toBe(true);
-      const reset = screen.getByRole("button", { name: "重置筛选" });
+      const reset = screen.getByRole("button", { name: "清空筛选" });
       fireEvent.click(reset);
       await waitFor(() => {
         expect(page.router.state.location.search.q).toBeUndefined();
       });
-      expect(await screen.findByText("共 2 个数据集")).toBeTruthy();
+      expect(await screen.findByText("匹配 2 套数据集")).toBeTruthy();
     } finally {
       page.close();
     }
   });
 
-  // 契约：低频采集筛选默认收起在“更多筛选”内，点击展开。
-  it("采集筛选默认折叠在更多筛选按钮下，点击后展开", async () => {
+  // 契约：低频采集筛选默认收起在“更多条件”内，点击展开。
+  it("采集筛选默认折叠在更多条件按钮下，点击后展开", async () => {
     const page = mountPage("/datasets", datasetFetch());
     try {
-      const more = await screen.findByRole("button", { name: "更多筛选" });
+      const more = await screen.findByRole("button", { name: "更多条件" });
       expect(more.getAttribute("aria-expanded")).toBe("false");
-      expect(screen.queryByRole("combobox", { name: "筛选采集状态" })).toBeNull();
+      expect(screen.queryByRole("combobox", { name: "采集状态" })).toBeNull();
       fireEvent.click(more);
       expect(more.getAttribute("aria-expanded")).toBe("true");
-      expect(screen.getByRole("combobox", { name: "筛选采集状态" })).toBeTruthy();
+      expect(screen.getByRole("combobox", { name: "采集状态" })).toBeTruthy();
     } finally {
       page.close();
     }
   });
 
   // 契约：面板仅展示存在问题的分组与级别，空分组默认隐藏；全部无问题时展示绿色摘要。
-  it("一致性面板默认隐藏 0 问题空分组，无问题时展示绿色摘要", async () => {
+  it("目录体检默认隐藏 0 问题空分组，无问题时展示绿色摘要", async () => {
     const page = mountPage("/datasets", datasetFetch());
     try {
-      fireEvent.click(await screen.findByRole("button", { name: "一致性面板" }));
-      expect(await screen.findByRole("heading", { name: "JSON 本身" })).toBeTruthy();
+      fireEvent.click(await screen.findByRole("button", { name: /目录体检/ }));
+      expect(await screen.findByRole("heading", { name: "记录文件" })).toBeTruthy();
       for (const emptyGroup of ["两个视图之间", "JSON 和磁盘之间", "存储状况"])
         expect(screen.queryByRole("heading", { name: emptyGroup })).toBeNull();
       expect(screen.getAllByText("需要处理")).toHaveLength(1);
@@ -221,8 +208,8 @@ describe("数据集布局 A", () => {
         : fallback(request),
     );
     try {
-      expect(await screen.findByText("未发现一致性问题")).toBeTruthy();
-      expect(screen.queryByRole("heading", { name: "JSON 本身" })).toBeNull();
+      expect(await screen.findByText("未发现目录问题")).toBeTruthy();
+      expect(screen.queryByRole("heading", { name: "记录文件" })).toBeNull();
     } finally {
       cleanPage.close();
     }
@@ -260,29 +247,23 @@ describe("数据集布局 A", () => {
     }
   });
   // 契约：树节点名字单行显示，放不下用省略号，悬停给全名；大小是人读单位，悬停给精确字节，保留出处标记。
-  it("树节点名字带省略号 class 和全名提示，大小换算并带精确字节提示", async () => {
+  it("名称与格式并列，实测大小可查看精确字节", async () => {
     const page = mountPage("/datasets", datasetFetch());
     try {
-      expect(await screen.findByText("共 2 个数据集")).toBeTruthy();
-      const root = document.querySelector<HTMLElement>('.dataset-tree-name[title="按格式"]');
-      expect(root).not.toBeNull();
-      expect(root?.textContent).toBe("按格式");
-      const meta = root?.parentElement?.querySelector<HTMLElement>(".dataset-tree-meta");
-      expect(meta?.textContent).toBe("1 个 · 2.05 KB");
-      expect(meta?.getAttribute("title")).toBe("2,048 B");
-      expect(document.body.textContent).not.toMatch(/2,048 B(?! )/);
+      const list = await screen.findByRole("region", { name: "数据集列表" });
+      expect(within(list).getByText("LeRobot 2.1")).toBeTruthy();
+      expect(within(list).getAllByTitle(/2,048 B/)).toHaveLength(2);
     } finally {
       page.close();
     }
   });
-  // 契约：详情页里所有表格在自己的容器里横向滚动，不撑宽整页。
   it("详情页每张表格都带横向滚动容器", async () => {
     const page = mountPage("/datasets", datasetFetch());
     try {
       fireEvent.click(await screen.findByRole("button", { name: "打开 libero_10" }));
       expect(await screen.findByRole("heading", { name: "libero_10" })).toBeTruthy();
       await screen.findByRole("region", { name: "链接状态" });
-      const main = document.querySelector("main") as HTMLElement;
+      const main = screen.getByRole("region", { name: "数据集详情" });
       const tables = main.querySelectorAll(".ant-table");
       // 数据块表已移除，详情只保留链接状态表。
       expect(tables).toHaveLength(1);
@@ -330,7 +311,7 @@ describe("数据集布局 A", () => {
       return fallback(request);
     });
     try {
-      expect(await screen.findByText("共 2 个数据集")).toBeTruthy();
+      expect(await screen.findByText("匹配 2 套数据集")).toBeTruthy();
       expect(screen.getByRole("link", { name: "开源下载" }).getAttribute("href")).toBe(
         "/downloads",
       );
@@ -363,12 +344,12 @@ describe("数据集布局 A", () => {
       });
 
       withDiagnostic = true;
-      fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+      fireEvent.click(screen.getByRole("button", { name: "编辑信息" }));
       fireEvent.click(await screen.findByRole("button", { name: "取消" }));
       expect(await screen.findByText("发现 1 项数据集检查提示")).toBeTruthy();
       expect(screen.getByText(/核对数据集信息中的 FPS/)).toBeTruthy();
 
-      fireEvent.click(screen.getByRole("button", { name: "关联作业" }));
+      fireEvent.click(screen.getByRole("button", { name: "查看关联作业" }));
       await waitFor(() => {
         expect(page.router.state.location.pathname).toBe("/jobs");
         expect(page.router.state.location.search).toMatchObject({ q: "libero_10" });
@@ -386,7 +367,8 @@ describe("数据集布局 A", () => {
       ...detail.entry,
       dataset_id: "dataset-p1",
       name: "page1_alpha",
-      canonical_entry_path: "按任务/page1_alpha",
+      canonical_entry_path: "数据集/page1_alpha",
+      formats: [],
       entries: [{ ...taskEntry, dataset_id: "dataset-p1", name: "page1_alpha" }],
       robot_model: "franka",
       storage_roots: ["dataset1"],
@@ -401,7 +383,7 @@ describe("数据集布局 A", () => {
       ...page1Item,
       dataset_id: "dataset-p2",
       name: "page2_beta",
-      canonical_entry_path: "按任务/page2_beta",
+      canonical_entry_path: "数据集/page2_beta",
       entries: [{ ...taskEntry, dataset_id: "dataset-p2", name: "page2_beta" }],
     };
     let writePolls = 0;
@@ -488,7 +470,7 @@ describe("数据集布局 A", () => {
     });
     try {
       expect(await screen.findByText("page1_alpha")).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "批量分类标注" }));
+      fireEvent.click(screen.getByRole("button", { name: "批量修改分类" }));
       const rowCheckboxP1 = screen.getAllByRole("checkbox").at(-1);
       if (!rowCheckboxP1) throw new Error("第 1 页行勾选框缺失");
       fireEvent.click(rowCheckboxP1);
@@ -504,7 +486,7 @@ describe("数据集布局 A", () => {
       fireEvent.click(screen.getByRole("button", { name: "编辑所选分类（2）" }));
 
       const modal = await screen.findByRole("dialog");
-      expect(within(modal).getByText("批量分类标注（已选 2 个数据集）")).toBeTruthy();
+      expect(within(modal).getByText("批量修改分类（已选 2 个数据集）")).toBeTruthy();
       fireEvent.mouseDown(within(modal).getByRole("combobox", { name: "批量数据来源" }));
       fireEvent.click(await screen.findByRole("option", { name: "开源下载" }));
       fireEvent.click(within(modal).getByRole("button", { name: "提交批量标注" }));

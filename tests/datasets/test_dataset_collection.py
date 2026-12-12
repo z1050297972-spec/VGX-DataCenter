@@ -21,7 +21,7 @@ from tests.support.nav_manifest import FakeNavigation
 )
 def test_collection_read_tolerates_bad_shape(fake_nav: FakeNavigation, value: object) -> None:
     """缺失和 null 无发现；坏采集字段只降级自身，保留信息文件并给提示。"""
-    path = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+    path = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
     payload = json.loads(path.read_bytes())
     payload["collection"] = value
     path.write_text(json.dumps(payload))
@@ -40,7 +40,7 @@ def test_collection_index_filters_detail_and_reference_counts(
     from tests.datasets.dataset_api_support import browser_case
     from tests.navwrite.data_origin_support import run_submitted
 
-    path = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+    path = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
     payload = json.loads(path.read_bytes())
     payload["collection"] = {
         "status": "collecting",
@@ -122,14 +122,14 @@ def test_collection_index_filters_detail_and_reference_counts(
         assert case.client.delete("/api/robots/1").status_code == 204
 
 
-def test_edit_collection_preserves_other_fields_and_syncs_replicas(
+def test_edit_collection_preserves_other_fields_and_updates_record(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
     """预览自动带出来源并同步副本，其余信息键值和顺序不变；停用引用可保留，显式来源优先。"""
     from tests.datasets.dataset_api_support import browser_case
     from tests.navwrite.data_origin_support import run_submitted
 
-    path = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+    path = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
     original = json.loads(path.read_bytes())
     original["data_origin"] = "未知"
     path.write_text(json.dumps(original))
@@ -191,14 +191,6 @@ def test_edit_collection_preserves_other_fields_and_syncs_replicas(
                 for key, value in current.items()
                 if key not in {"collection", "data_origin"}
             } == {key: value for key, value in original.items() if key != "data_origin"}
-            assert (
-                json.loads(
-                    (
-                        fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/数据集信息.json"
-                    ).read_bytes()
-                )
-                == current
-            )
             for url in (
                 "/api/robots/1",
                 "/api/collection-vocabulary/methods/1",
@@ -215,7 +207,7 @@ def test_edit_rejects_new_retired_or_missing_reference(
     from tests.datasets.dataset_api_support import browser_case
     from tests.navwrite.data_origin_support import run_submitted
 
-    path = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+    path = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
     before = path.read_bytes()
     with browser_case(tmp_path / "state", fake_nav) as case:
         case.client.post("/api/robots", json={"name": "一号", "robot_model": "R1"})
@@ -255,13 +247,13 @@ def test_clear_collection_and_unknown_terms(tmp_path: Path, fake_nav: FakeNaviga
     from tests.datasets.dataset_api_support import browser_case
     from tests.navwrite.data_origin_support import run_submitted
 
-    path = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+    path = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
     payload = json.loads(path.read_bytes())
     payload["collection"] = {"status": "done", "method_id": 999, "purpose_id": 998, "robot_ids": []}
     path.write_text(json.dumps(payload))
     with browser_case(tmp_path / "state", fake_nav) as case:
         detail = case.client.get(
-            "/api/datasets/detail", params={"entry_path": "按任务/libero_10"}
+            "/api/datasets/detail", params={"entry_path": "数据集/libero_10"}
         ).json()
         assert detail["collection"]["method"] == {
             "id": 999,
@@ -314,14 +306,8 @@ def test_clear_collection_and_unknown_terms(tmp_path: Path, fake_nav: FakeNaviga
         assert result.summary is not None and not result.summary.aborted
         assert json.loads(path.read_bytes())["collection"] is None
         assert (
-            json.loads(
-                (fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/数据集信息.json").read_bytes()
-            )["collection"]
-            is None
-        )
-        assert (
             case.client.get(
-                "/api/datasets/detail", params={"entry_path": "按任务/libero_10"}
+                "/api/datasets/detail", params={"entry_path": "数据集/libero_10"}
             ).json()["collection"]
             is None
         )

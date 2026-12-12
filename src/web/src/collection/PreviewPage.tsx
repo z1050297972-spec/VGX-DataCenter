@@ -57,7 +57,7 @@ function SecurePreviewPage(): ReactElement {
   const robot = robots.data.items.find((item) => String(item.robot_id) === robotId);
   if (!robot) return <Alert type="error" title="机器人不存在" />;
   const profile = profiles.data.items.find((item) => item.model === robot.robot_model);
-  if (!profile) return <Alert type="warning" title="该型号没有 RobotProfile" />;
+  if (!profile) return <Alert type="warning" title="这个机型还没有预览配置。请联系管理员添加。" />;
   return (
     <PreviewViewer key={`${robotId}:${robot.address ?? ""}`} robot={robot} profile={profile} />
   );
@@ -144,10 +144,7 @@ function PreviewViewer({
       {control.job.error && <DiagnosticCard failure={toFailureView(control.job.error)} />}
       {showHeaderDetails && (
         <>
-          <Alert
-            type="info"
-            title="预览要手动开启和停止，平台不会自动开启。正式采集前请先停止预览。"
-          />
+          <Alert type="info" title="请手动开启预览，并在正式采集前停止预览。" />
           <PreviewJobFeedback control={control} />
           <PreviewFacts robot={robot} profile={profile} url={url} />
         </>

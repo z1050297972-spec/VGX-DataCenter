@@ -41,19 +41,19 @@ const WORKBENCH_ENTRIES: readonly WorkbenchEntry[] = [
     to: "/datasets",
     title: "数据集浏览",
     tag: "核心数据",
-    description: "按场景与任务浏览目录树、筛选检索、查看详情及管理导航层。",
+    description: "按场景和任务查找数据集，查看分布、容量和目录体检结果。",
   },
   {
     to: "/models",
     title: "模型与权重",
     tag: "模型准入",
-    description: "管理模型架构准入规范、多版本 LeRobot 数据核验矩阵与 NAS 权重台账。",
+    description: "检查数据集能否用于训练，管理模型架构和权重文件。",
   },
   {
     to: "/downloads",
     title: "开源下载",
     tag: "终端优先",
-    description: "生成 rdp-dl 终端下载命令或一键在平台后台下载 Hugging Face 开源数据集与模型权重。",
+    description: "生成 rdp-dl 终端下载命令或在后台下载 Hugging Face 开源数据集与模型权重。",
   },
   {
     to: "/jobs",
@@ -63,9 +63,9 @@ const WORKBENCH_ENTRIES: readonly WorkbenchEntry[] = [
   },
   {
     to: "/storage-roots",
-    title: "存储根",
+    title: "存储盘",
     tag: "存储管理",
-    description: "查看挂载状态、用途与访问权限，管理员可检测挂载路径并免重启热登记存储根。",
+    description: "查看存储位置、在线状态和访问权限。管理员可在这里添加存储盘。",
   },
   {
     to: "/robots",
@@ -77,7 +77,7 @@ const WORKBENCH_ENTRIES: readonly WorkbenchEntry[] = [
     to: "/tools",
     title: "工具库",
     tag: "工具执行",
-    description: "动态扫描独立转换、清洗与验收工具清单，实时预览命令并流式查看输出。",
+    description: "选择数据转换、清洗或检查工具，预览命令并查看运行日志。",
   },
   {
     to: "/monitoring",
@@ -89,7 +89,7 @@ const WORKBENCH_ENTRIES: readonly WorkbenchEntry[] = [
     to: "/scheduling",
     title: "并发与调度",
     tag: "队列配置",
-    description: "查看后台 worker 并发上限、GPU 名额池、导航层写锁与定时任务状态。",
+    description: "查看后台作业并发上限、GPU 使用情况和定时任务。",
   },
 ];
 

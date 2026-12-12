@@ -10,7 +10,6 @@ from typing import cast, override
 from unittest.mock import Mock
 
 import pytest
-from fastapi.testclient import TestClient
 from httpx import Client
 from pydantic import SecretStr, ValidationError
 
@@ -22,6 +21,7 @@ from rdp.infra.diagnostics import DefectError
 from rdp.infra.storage import DeviceNumber, MountInspector, OfflineReason, StorageRootStatus
 from tests.accounts.account_api_support import ApiCase, add_actor, api_case
 from tests.accounts.accounts_support import NOW
+from tests.support.http_client import TestClient
 
 
 class _InconsistentInspector(MountInspector):

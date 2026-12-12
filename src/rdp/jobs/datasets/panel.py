@@ -1,6 +1,6 @@
 """一致性面板①②组（领域层，M1-01）；只比较导航快照，不探测磁盘、不修复事实来源。
 
-五段诊断和有界样例复用 infra.diagnostics；跨视图的子集规则是11 Q14业务逻辑。
+五段诊断和有界样例复用 infra.diagnostics；编号和路径问题独立报告。
 面板发现与扫描失败条目分别计数，不能因为 ERROR 展示级别就判作业失败。
 """
 
@@ -25,7 +25,6 @@ from rdp.jobs.datasets.types import (
     JsonObject,
     PanelGroup,
     PanelSeverity,
-    View,
 )
 
 
@@ -40,22 +39,16 @@ class NavigationRule(StrEnum):
     JSON_SCHEMA_VERSION = "JSON_SCHEMA_VERSION"
     DATASET_ID_MISMATCH = "DATASET_ID_MISMATCH"
     DATASET_NAME_MISMATCH = "DATASET_NAME_MISMATCH"
+    DUPLICATE_SOURCE_ID = "DUPLICATE_SOURCE_ID"
+    DUPLICATE_TASK_KEY = "DUPLICATE_TASK_KEY"
     DUPLICATE_TASK_ID = "DUPLICATE_TASK_ID"
-    CANONICAL_MISSING = "CANONICAL_MISSING"
-    FORMAT_UNREGISTERED = "FORMAT_UNREGISTERED"
     TOP_LEVEL_UNREGISTERED = "TOP_LEVEL_UNREGISTERED"
     NAV_UNSAFE_DIRECTORY = "NAV_UNSAFE_DIRECTORY"
     DERIVED_FIELD_MISMATCH = "DERIVED_FIELD_MISMATCH"
-    INFORMATION_MISMATCH = "INFORMATION_MISMATCH"
     # M1.5-15：顶层型号与原文件不同，只提示使用前核对，不修复。
     INFO_ROBOT_MODEL_DIFFERS = "INFO_ROBOT_MODEL_DIFFERS"
     # M1.5-15：顶层 FPS 与原文件取整后不同，只提示使用前核对，不修复。
     INFO_FPS_DIFFERS = "INFO_FPS_DIFFERS"
-    SOURCE_SUBSET_MISMATCH = "SOURCE_SUBSET_MISMATCH"
-    SOURCE_CONTENT_MISMATCH = "SOURCE_CONTENT_MISMATCH"
-    DATASET_HEADER_MISMATCH = "DATASET_HEADER_MISMATCH"
-    TASK_SUBSET_MISMATCH = "TASK_SUBSET_MISMATCH"
-    TASK_CONTENT_MISMATCH = "TASK_CONTENT_MISMATCH"
     PROVENANCE_MISSING = "PROVENANCE_MISSING"
     RECORDED_SIZE_MISSING = "RECORDED_SIZE_MISSING"
     DATASET_CHANGED = "DATASET_CHANGED"
@@ -72,8 +65,6 @@ def inspect_entry(entry: EntrySnapshot) -> tuple[Finding, ...]:
     Returns:
         按规则码、对象字段路径排序的发现，合法且有来源文件时可为空。
         三份可用 JSON 的 dataset_id 不同、任何已存 dataset_name 与目录名不同，
-        或 view/format/version/links.entry_path/sources.entry_path 与投影不同均为需要处理。
-        缺省 version 与 null 等价；按任务的 format/version 必须推导为 None。
         规范入口的来源.json 缺失产生一次 PROVENANCE_MISSING 提示；有文件也不猜测数据来源或解析血缘。
         scene、tasks 的词表是推荐值，可以自定义；自定义值及未填写均不产生词表提示。
         不重复加入 entry.findings，不因文件不可用连锁报告它的所有字段都不同。
@@ -117,8 +108,8 @@ def inspect_entry(entry: EntrySnapshot) -> tuple[Finding, ...]:
                     ),
                 )
             )
-    if entry.location.view is View.TASK and not entry.provenance_present:
-        # ADR0008把来源文件放在规范入口；按数据集提示一次，不要求格式切片复制血缘文件。
+    if not entry.provenance_present:
+        # ADR0008把来源文件放在规范入口，每个目录只提示一次。
         issues.append(
             difference(
                 entry,
@@ -134,26 +125,12 @@ def inspect_entry(entry: EntrySnapshot) -> tuple[Finding, ...]:
 
 
 def _derived_entry_issues(entry: EntrySnapshot) -> tuple[Finding, ...]:
-    """顶层位置与逐项入口路径分别比较，数据块format/version不当作位置字段覆盖。"""
+    """旧清单中的顶层位置字段已废弃，只校验链接与数据块路径。"""
     issues: list[Finding] = []
-    expected = {
-        "view": entry.location.view.value,
-        "format": entry.location.format,
-        "version": entry.location.version,
-    }
     for document in entry.documents:
         payload = document.payload
-        if payload is None or document.name == "数据集信息.json":
+        if payload is None:
             continue
-        for field, value in expected.items():
-            if payload.get(field) != value:
-                issues.append(
-                    difference(
-                        entry,
-                        NavigationRule.DERIVED_FIELD_MISMATCH,
-                        (document.name + "." + field, payload.get(field), value),
-                    )
-                )
         if document.name == "原始路径.json":
             issues.extend(
                 _entry_paths(
@@ -240,33 +217,7 @@ def compare_source_info(
 
 
 def inspect_views(entries: tuple[EntrySnapshot, ...]) -> tuple[Finding, ...]:
-    """按永久编号核对规范副本唯一性和格式入口的子集关系。
-
-    Args:
-        entries: 一个 dataset_id 的全部入口，路径升序；全量归组时也保留重复按任务入口。
-            无法识别编号的入口单独一组，不按同名目录冒认同一数据集。
-
-    Returns:
-        需要处理发现的确定顺序元组；只有按格式入口报 CANONICAL_MISSING。
-        多个按任务入口声明同编号报 DUPLICATE_TASK_ID，不任取一份作规范副本，也不覆盖入口。
-        唯一规范副本存在时，信息 JSON 按解析内容比较（对象键顺序和排版无关，数组顺序保留）；
-        格式 sources 按 source_id、tasks 按 task_key 对规范副本作子集检查。
-        同身份记录只排除位置字段 view/format/version（入口顶层）及 entry_path；
-        数据块自身 format/version 是数据属性，必须比较，省略 version 与 null 等价。
-        子任务引用按入选数据块作子集核对，允许 EgoProDemo 筛去数据块及相关任务引用；
-        未知非位置字段同样比较；dataset_name/dataset_roots 与规范副本不同单独报告。
-        文件不可用不执行依赖它的比较；子任务非依赖结构错误以 TASK_CONTENT_MISMATCH 报告，
-        不反过来让合法读取失效。规范副本显示优先，孤立格式入口仍可列出。
-
-    Raises:
-        DefectError: 输入重复路径、混入互不相关编号或包含未验证的快照类型。
-
-    Side Effects:
-        无；只比较快照，不重新算 source_id，不重写 original_path，不查存储根。
-
-    Time Semantics:
-        同批次的视图之间比较；空输入返回空元组，不等待规范副本出现。
-    """
+    """检查重复编号和目录内重复的数据块、子任务。"""
     from rdp.jobs.datasets._view_checks import check
 
     return check(entries)

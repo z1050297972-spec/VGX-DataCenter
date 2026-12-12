@@ -4,13 +4,13 @@ import type { components } from "./schema";
 import { requestData } from "./_request";
 import { JOB_REQUEST_TIMEOUT_MS, type Job } from "./jobs";
 
-/** 单数据集改指向输入，路径存在性由 worker 核对。 */
+/** 单修改数据集存放路径输入，路径存在性由 worker 核对。 */
 export type RepointInput = components["schemas"]["RepointParameters"];
 /** 仅引用已保存预览和用户明确确认的队列编号。 */
 export type WriteConfirmation = components["schemas"]["ConfirmCreationRequest"];
 
 /**
- * 提交只读改指向预览。
+ * 提交只读修改存放路径预览。
  * @param input - 生成的前缀输入、账号客户端及挂载取消信号。
  * @returns queued 预览作业；不代表导航写入成功。
  * @throws Error 权限、输入、网络或超时错误交统一诊断。

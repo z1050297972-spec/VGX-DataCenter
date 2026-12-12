@@ -72,8 +72,8 @@ def harness(root: Path, fake: FakeNavigation) -> Generator[Harness]:
 
 
 def modified_json(h: Harness, name: str) -> tuple[str, bytes, bytes]:
-    """EgoProDemo 按任务入口里某份 JSON：返回 (相对路径, 旧字节, 加了一个键的新字节)。"""
-    relative = f"按任务/EgoProDemo/{name}"
+    """EgoProDemo 数据集入口里某份 JSON：返回 (相对路径, 旧字节, 加了一个键的新字节)。"""
+    relative = f"数据集/EgoProDemo/{name}"
     old = (h.nav / relative).read_bytes()
     payload = read_json(h.nav, _task_location(h), name)
     payload["touched_by_test"] = True
@@ -81,7 +81,7 @@ def modified_json(h: Harness, name: str) -> tuple[str, bytes, bytes]:
 
 
 def _task_location(h: Harness):
-    """按任务入口位置。"""
+    """数据集入口位置。"""
     from tests.navwrite.navwrite_support import task_location
 
     return task_location(h.nav, "EgoProDemo")
@@ -94,10 +94,10 @@ def two_file_plan(h: Harness, *, with_link: bool = True) -> NavWritePlan:
         relative, old, new = modified_json(h, name)
         steps.append(write_step(relative, old, new))
     if with_link:
-        link = h.nav / "按任务" / "EgoProDemo" / "原始数据"
+        link = h.nav / "数据集" / "EgoProDemo" / "原始数据"
         steps.append(
             SetLinkStep(
-                path="按任务/EgoProDemo/原始数据",
+                path="数据集/EgoProDemo/原始数据",
                 before_target=str(link.readlink()),
                 after_target=str(h.nav.parent / "roots" / "dataset1"),
             )

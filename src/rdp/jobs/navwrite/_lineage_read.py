@@ -8,6 +8,7 @@ from sqlalchemy import Engine
 
 from rdp.infra.db.connection import session_scope
 from rdp.jobs.dataset_browser import _scope
+from rdp.jobs.datasets.catalog import DATASET_DIRNAME
 from rdp.jobs.datasets.models import DatasetRow
 from rdp.jobs.datasets.types import JsonObject, ProvenanceState
 from rdp.jobs.errors import JobInputError
@@ -22,7 +23,7 @@ class LineageSource:
     """同一原字节的已验证文档和保序对象。
 
     Attributes:
-        path: 按任务来源文件的导航相对路径。
+        path: 数据集来源文件的导航相对路径。
         raw: 原字节；文件不存在时为 None。
         payload: 原键值及顺序；新文件不添加废弃的 collection_task_id。
         document: 校验后的身份及记录，用于规则判断，不用于重写旧字段。
@@ -42,7 +43,7 @@ def read(
         _scope.require_dataset(session, parameters.dataset_id)
         target = session.get(DatasetRow, parameters.dataset_id)
         if target is None or target.canonical_entry_path is None:
-            raise nav_input_error("NAV_LINEAGE", "数据集必须有唯一按任务入口")
+            raise nav_input_error("NAV_LINEAGE", "数据集必须有唯一的目录")
         entry_path, name = target.canonical_entry_path, target.name
         for identifier in parameters.input_dataset_ids:
             if session.get(DatasetRow, identifier) is None:
@@ -53,7 +54,12 @@ def read(
                 )
     # 索引是服务端生成的相对路径，也做分量边界检查后才交给 O_NOFOLLOW。
     entry = Path(entry_path)
-    if entry.is_absolute() or ".." in entry.parts or entry.parts[:1] != ("按任务",):
+    if (
+        entry.is_absolute()
+        or ".." in entry.parts
+        or len(entry.parts) != 2
+        or entry.parts[0] != DATASET_DIRNAME
+    ):
         raise nav_input_error("NAV_LINEAGE", "索引中的规范入口路径非法")
     checkpoint()
     observed = read_provenance(nav_root / entry)

@@ -1,15 +1,14 @@
-// 布局无关的树、列表和大小展示（M1-04、16）；树汇总值由服务端提供，不叠加跨视图副本。
 import { useMemo, useState, type ReactElement } from "react";
 import { useRouter } from "@tanstack/react-router";
-import { Button, Space, Table, Tree } from "antd";
-import type { TreeDataNode } from "antd";
+import { Button, Space, Table, Tag } from "antd";
 import type { components } from "../api/schema";
-import type { DatasetList, DatasetTrees } from "../api/datasets";
+import type { DatasetList } from "../api/datasets";
 import { exactBytes, formatBytes } from "./formatBytes";
 import { formatDateTime } from "../time";
 
 import { useDatasetFilterOptions } from "./queries";
-import { classificationScenes, classificationTasks } from "./classificationLabels";
+import { classificationName, classificationTasks } from "./classificationLabels";
+import { useBrowserActions } from "./browserState";
 import { BatchClassificationModal } from "./BatchClassificationModal";
 
 type Size = components["schemas"]["DatasetSize"];
@@ -39,100 +38,6 @@ export function DatasetSizeLabel(props: {
     >
       {props.size.display_bytes === null ? "未统计" : formatBytes(props.size.display_bytes)}
     </span>
-  );
-}
-
-type TreeNode = DatasetTrees["nodes"][number];
-/**
- * 显示树节点的数据集数量和大小；三种布局的目录、入口行都用它，数字口径一致。
- * @param props - 服务端树节点，汇总值由服务端给出，不在前端叠加。
- * @param props.node - 树节点。
- * @returns 数量、人读大小；悬停给精确字节。
- * @throws 无。
- * @sideEffects 无。
- * @timeSemantics 沿用索引快照，不实时统计。
- */
-export function TreeNodeMeta(props: { node: TreeNode }): ReactElement {
-  const { node } = props;
-  return (
-    <span className="dataset-tree-meta" title={exactBytes(node.size.total_bytes)}>
-      {node.dataset_count} 个 ·{" "}
-      {node.size.total_bytes === null ? "大小部分未知" : formatBytes(node.size.total_bytes)}
-    </span>
-  );
-}
-
-// 节点数超过阈值时启用有界虚拟滚动高度，兼顾 500+ 节点流畅渲染与 JSDOM 无高度容器中的常规树测试。
-const TREE_VIRTUAL_NODE_THRESHOLD = 80;
-const TREE_VIRTUAL_HEIGHT_PX = 560;
-
-interface TreeProps {
-  /** 接口返回的全部树节点。 */ data: DatasetTrees;
-  /** 当前显示的视图。 */ view: components["schemas"]["DatasetTreeNode"]["view"];
-  /** 用户选择节点路径的回调。 */ onSelect: (path: string) => void;
-  /** 当前选中的入口或目录路径。 */ selected?: string;
-}
-/**
- * 展示指定视图的树及每节点数量、大小来源。
- * @param props - 平铺索引与选中回调，字段见 TreeProps。
- * @returns Ant Design 树；空视图仍保留根。
- * @throws 无。
- * @sideEffects 用户选择时调用 onSelect；不发送请求。
- * @timeSemantics 展示索引快照，不实时统计数据盘。
- */
-export function DatasetTree(props: TreeProps): ReactElement {
-  const { treeData, viewNodes } = useMemo(() => {
-    const filtered: TreeNode[] = [];
-    const byParent = new Map<string | null, TreeNode[]>();
-    for (const node of props.data.nodes) {
-      if (node.view !== props.view) continue;
-      filtered.push(node);
-      const siblings = byParent.get(node.parent_path);
-      if (siblings) siblings.push(node);
-      else byParent.set(node.parent_path, [node]);
-    }
-    function buildChildren(parent: string | null): TreeDataNode[] {
-      const level = byParent.get(parent);
-      if (!level) return [];
-      return level.map((node) => ({
-        key: node.path,
-        title: (
-          <span className="dataset-tree-node">
-            <span className="dataset-tree-name" title={node.name}>
-              {node.name}
-            </span>
-            <TreeNodeMeta node={node} />
-          </span>
-        ),
-        children: buildChildren(node.path),
-      }));
-    }
-    return { treeData: buildChildren(null), viewNodes: filtered };
-  }, [props.data.nodes, props.view]);
-
-  const selectedKeys = useMemo(
-    () =>
-      props.selected
-        ? viewNodes
-            .filter((node) => node.path === props.selected || node.entry_path === props.selected)
-            .map((node) => node.path)
-        : [],
-    [viewNodes, props.selected],
-  );
-
-  return (
-    <Tree
-      key={props.view}
-      defaultExpandAll
-      blockNode
-      height={viewNodes.length > TREE_VIRTUAL_NODE_THRESHOLD ? TREE_VIRTUAL_HEIGHT_PX : undefined}
-      treeData={treeData}
-      selectedKeys={selectedKeys}
-      onSelect={(keys) => {
-        const path = keys[0];
-        if (typeof path === "string") props.onSelect(path);
-      }}
-    />
   );
 }
 
@@ -177,6 +82,7 @@ const batchSelectionByRouter = new WeakMap<object, BatchSelectionMemory>();
 
 export function DatasetListTable(props: ListProps): ReactElement {
   const router = useRouter();
+  const { search, filter } = useBrowserActions();
   const vocabulary = useDatasetFilterOptions().data;
   const [batchMode, setBatchModeState] = useState(
     () => batchSelectionByRouter.get(router)?.batchMode ?? false,
@@ -212,7 +118,38 @@ export function DatasetListTable(props: ListProps): ReactElement {
   return (
     <section aria-label="数据集列表">
       <div className="dataset-list-toolbar">
-        <p className="dataset-list-count">共 {props.data.total} 个数据集</p>
+        <Space wrap>
+          <strong className="dataset-list-count">匹配 {props.data.total} 套数据集</strong>
+          {search.scene && (
+            <Tag
+              closable
+              onClose={() => {
+                filter({ scene: undefined });
+              }}
+            >
+              {search.scene === "unlabeled"
+                ? "待补场景分类"
+                : classificationName(
+                    search.scene,
+                    vocabulary?.scene_vocabulary,
+                    vocabulary?.scenes,
+                  )}
+            </Tag>
+          )}
+          {search.tasks?.map((task) => (
+            <Tag
+              key={task}
+              closable
+              onClose={() => {
+                filter({ tasks: search.tasks?.filter((code) => code !== task) });
+              }}
+            >
+              {task === "unlabeled"
+                ? "未标任务"
+                : classificationName(task, vocabulary?.task_vocabulary, vocabulary?.tasks)}
+            </Tag>
+          ))}
+        </Space>
         <Space size="small" wrap>
           {batchMode && selectedTargets.length > 0 && (
             <Button
@@ -235,12 +172,12 @@ export function DatasetListTable(props: ListProps): ReactElement {
               }
             }}
           >
-            {batchMode ? "退出批量标注" : "批量分类标注"}
+            {batchMode ? "退出多选" : "批量修改分类"}
           </Button>
         </Space>
       </div>
       <Table
-        scroll={{ x: "max-content" }}
+        scroll={{ x: 920 }}
         size="middle"
         rowKey={(item) => item.dataset_id ?? item.entries[0]?.entry_path ?? item.name}
         dataSource={props.data.items}
@@ -266,7 +203,8 @@ export function DatasetListTable(props: ListProps): ReactElement {
         }
         columns={[
           {
-            title: "数据集",
+            title: "数据集名称 / 格式版本",
+            width: "28%",
             key: "name",
             render: (_, item) => (
               <div className="dataset-list-cell">
@@ -282,59 +220,88 @@ export function DatasetListTable(props: ListProps): ReactElement {
                 >
                   {item.name}
                 </Button>
-                <div className="dataset-classification">
-                  <span>
-                    场景：
-                    {classificationScenes(
-                      item.scene,
-                      vocabulary?.scene_vocabulary,
-                      vocabulary?.scenes,
-                    )}
+                {!item.dataset_id && <Tag>记录损坏，缺少编号</Tag>}
+                {item.dataset_id && !item.canonical_entry_path && <Tag>编号重复</Tag>}
+                {item.formats.map((term) => (
+                  <Tag key={term.code}>{term.name}</Tag>
+                ))}
+              </div>
+            ),
+          },
+          {
+            title: "适用场景",
+            key: "scene",
+            width: "16%",
+            render: (_, item) => (
+              <div className="catalog-tags">
+                {item.scene.length ? (
+                  item.scene.map((code) => (
+                    <button
+                      type="button"
+                      className="scene-pill"
+                      key={code}
+                      onClick={() => {
+                        filter({ scene: code });
+                      }}
+                    >
+                      {classificationName(code, vocabulary?.scene_vocabulary, vocabulary?.scenes)}
+                    </button>
+                  ))
+                ) : (
+                  <span className="catalog-note">未标场景</span>
+                )}
+              </div>
+            ),
+          },
+          {
+            title: "包含任务",
+            key: "tasks",
+            width: "19%",
+            render: (_, item) => (
+              <div
+                className="catalog-tags"
+                title={classificationTasks(
+                  item.tasks,
+                  vocabulary?.task_vocabulary,
+                  vocabulary?.tasks,
+                )}
+              >
+                {item.tasks.slice(0, 3).map((code) => (
+                  <span key={code}>
+                    {classificationName(code, vocabulary?.task_vocabulary, vocabulary?.tasks)}
                   </span>
-                  <span>
-                    任务：
-                    {classificationTasks(
-                      item.tasks,
-                      vocabulary?.task_vocabulary,
-                      vocabulary?.tasks,
-                    )}
-                  </span>
-                  <span>机器人型号：{item.robot_model || "未填写"}</span>
-                  {item.storage_roots.length > 0 && (
-                    <span>存储根：{item.storage_roots.join("、")}</span>
-                  )}
+                ))}
+                {item.tasks.length > 3 && <span>+{item.tasks.length - 3}</span>}
+                {!item.tasks.length && <span className="catalog-note">未标任务</span>}
+              </div>
+            ),
+          },
+          {
+            title: "机型 / 来源与位置",
+            key: "robot",
+            render: (_, item) => (
+              <div>
+                {item.robot_model || "未填机型"}
+                <div className="catalog-note">
+                  {vocabulary?.data_origins.find((opt) => opt.value === item.data_origin)?.label ??
+                    "未知"}{" "}
+                  · {item.storage_roots.join("、") || "未登记位置"}
                 </div>
               </div>
             ),
           },
           {
-            title: "数据来源",
-            key: "origin",
-            width: 112,
-            render: (_, item) =>
-              vocabulary?.data_origins.find((opt) => opt.value === item.data_origin)?.label ??
-              (item.data_origin === "unknown" ? "未知" : item.data_origin),
-          },
-          {
-            title: "大小",
+            title: "实测体积 / 帧率",
             key: "size",
-            width: 112,
             align: "right",
+            width: "16%",
             render: (_, item) => (
-              <span className="dataset-table-metric">
+              <div className="dataset-table-metric">
                 <DatasetSizeLabel size={item.size} />
-              </span>
-            ),
-          },
-          {
-            title: "FPS",
-            key: "fps",
-            width: 92,
-            align: "right",
-            render: (_, item) => (
-              <span className="dataset-table-metric">
-                {item.fps.map((value) => value ?? "未知").join("、")}
-              </span>
+                <div className="catalog-note">
+                  {item.fps[0] ? String(item.fps[0]) + " FPS" : "未填帧率"}
+                </div>
+              </div>
             ),
           },
         ]}

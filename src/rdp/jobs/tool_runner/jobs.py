@@ -928,15 +928,13 @@ def _load_ingest_context(
     origin = "未知"
     if state.input_dataset_id is not None:
         from rdp.jobs.datasets.reading import discover_entries, read_entry
-        from rdp.jobs.datasets.types import View
 
         for loc in discover_entries(nav_write.rescan.nav_root).entries:
             checkpoint()
-            if loc.view is View.TASK:
-                snap = read_entry(nav_write.rescan.nav_root, loc, checkpoint=checkpoint)
-                if snap.dataset_id == state.input_dataset_id and snap.data_origin:
-                    origin = snap.data_origin
-                    break
+            snap = read_entry(nav_write.rescan.nav_root, loc, checkpoint=checkpoint)
+            if snap.dataset_id == state.input_dataset_id and snap.data_origin:
+                origin = snap.data_origin
+                break
     elif read_download_receipt(Path(state.staging_dir) / "out") is not None:
         origin = "开源下载"
     return actor, origin

@@ -1,6 +1,6 @@
 """暂存入库共用的 M1 创建计划适配；只接收 worker 已验证的目标事实。
 
-复用 Planning、编号分配、导航快照与副本规则；尚未改名的目标不能走只接受现存目标的公开读取入口。
+复用 Planning、编号分配、导航快照与清单规则；尚未改名的目标不能走只接受现存目标的公开读取入口。
 下载和转换各自提供身份、14项与血缘，本模块不读取存储、不移动目录。
 """
 
@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from typing import cast
 
+from rdp.jobs.datasets.catalog import DATASET_DIRNAME
 from rdp.jobs.datasets.types import EntryLocation, JsonObject, View
 from rdp.jobs.navwrite import _create_plan as plans
 from rdp.jobs.navwrite._create_read import Target
@@ -67,18 +68,17 @@ def build_creation(
     observation: CreationFacts,
     checkpoint: Callable[[], None],
 ) -> PreviewBuild:
-    """以 M1 唯一规则创建按任务入口、格式副本和血缘，不预先移动数据。"""
+    """以 M1 唯一规则创建数据集目录和血缘，不预先移动数据。"""
     target = observation.target
     name = parameters.dataset_name or ""
-    location = EntryLocation(PurePosixPath("按任务", name), View.TASK, None, None, name)
+    location = EntryLocation(PurePosixPath(DATASET_DIRNAME, name), View.DATASET, None, None, name)
     nav = dependencies.rescan.nav_root
     if os.path.lexists(nav / location.path):
-        raise nav_input_error("DOWNLOAD_INGEST", "按任务下数据集名称已被占用")
+        raise nav_input_error("DOWNLOAD_INGEST", "数据集目录下数据集名称已被占用")
     state = capture_preview_state(nav, (), str(location.path), checkpoint=checkpoint)
     canonical = plans.new_snapshot(
         location, allocate_dataset_id(nav, checkpoint=checkpoint), parameters.information
     )
-    selected = plans.format_locations(name, parameters.format_entries or ())
     fields = observation.fields
     information = plans.payload(canonical, 1)
     information["data_origin"] = parameters.data_origin
@@ -132,7 +132,6 @@ def build_creation(
     planning.write(
         str(location.path / "来源.json"), None, dump_navigation_json(dump_provenance(provenance))
     )
-    formats = planning.replicas(canonical, (), selected, link, target)
     verify_preview_state(nav, state, checkpoint=checkpoint)
     plan = NavWritePlan(
         operation=NavOperation.CREATE_DATASET,
@@ -140,7 +139,7 @@ def build_creation(
         steps=tuple(planning.steps),
         state=state,
     )
-    report = planning.report(plan, target, selected, formats)
+    report = planning.report(plan, target)
     report = report.model_copy(
         update={
             "checks": (

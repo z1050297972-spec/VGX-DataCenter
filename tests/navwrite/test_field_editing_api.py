@@ -25,7 +25,7 @@ def test_information_edit_syncs(tmp_path: Path, fake_nav: FakeNavigation, notes:
         )
         assert page.status_code == 200, page.text
         data = page.json()
-        assert data["entry_path"] == "按任务/libero_10"
+        assert data["entry_path"] == "数据集/libero_10"
         assert {
             item["path"][0]: item
             for item in data["fields"]
@@ -70,9 +70,8 @@ def test_information_edit_syncs(tmp_path: Path, fake_nav: FakeNavigation, notes:
         applied = run_submitted(case, fake_nav, apply_id)
         assert applied.summary is not None and not applied.summary.aborted
         root = fake_nav.nav_root
-        canonical = json.loads((root / "按任务/libero_10/数据集信息.json").read_bytes())
-        replica = json.loads((root / "按格式/lerobot/3.0/libero_10/数据集信息.json").read_bytes())
-        assert canonical == replica and canonical["subtask_notes"] == notes
+        canonical = json.loads((root / "数据集/libero_10/数据集信息.json").read_bytes())
+        assert canonical["subtask_notes"] == notes
         assert (
             canonical["title"] == "新的标题"
             and canonical["fields"][5]["value_markdown"] == "新的第六项"
@@ -113,12 +112,12 @@ def test_reserved_scene_is_rejected(tmp_path: Path, fake_nav: FakeNavigation) ->
 
 
 def test_paged_subtasks_and_source_annotations(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """契约：子任务按条目分页，仅提交修改项；名称、描述、数据块关系与说明同步格式副本，推导字段重建。"""
+    """契约：子任务按条目分页，仅提交修改项；名称、描述、数据块关系与说明写入数据集目录，推导字段重建。"""
     with browser_case(tmp_path / "state", fake_nav) as case:
         dataset = dataset_id_of(fake_nav, "EgoProDemo")
         root = fake_nav.nav_root
         # 人工写坏推导字段，编辑必须按目录重算，不能沿用 JSON 自称的位置。
-        path = root / "按任务/EgoProDemo/原始路径.json"
+        path = root / "数据集/EgoProDemo/原始路径.json"
         manifest = json.loads(path.read_bytes())
         manifest["view"] = "format"
         manifest["sources"][0]["entry_path"] = "错误位置"
@@ -190,14 +189,14 @@ def test_paged_subtasks_and_source_annotations(tmp_path: Path, fake_nav: FakeNav
         )
         result = run_submitted(case, fake_nav, int(response.json()["job_id"]))
         assert result.summary is not None and not result.summary.aborted
-        for entry in ("按任务/EgoProDemo", "按格式/lerobot/3.0/EgoProDemo"):
+        for entry in ("数据集/EgoProDemo",):
             tasks = json.loads((root / entry / "子任务.json").read_bytes())["tasks"]
             assert (
                 tasks[0]["display_name"] == "贴标" and tasks[0]["description"] == "人工确认的描述"
             )
             assert [item["source_id"] for item in tasks[0]["sources"]] == ["src_accf48ec594b"]
             original = json.loads((root / entry / "原始路径.json").read_bytes())
-            assert original["view"] == ("task" if entry.startswith("按任务") else "format")
+            assert not {"view", "format", "version"} & original.keys()
             assert original["sources"][0]["source_role"] == "人工核验"
             assert original["sources"][0]["validation_status"] == "reviewed_by_operator"
             assert original["sources"][0]["entry_path"].startswith(entry + "/原始数据/")
@@ -210,12 +209,12 @@ def test_read_refuses_unknown_dataset_and_bad_json_safely(
     with browser_case(tmp_path / "state", fake_nav) as case:
         dataset = dataset_id_of(fake_nav, "libero_10")
         root = fake_nav.nav_root
-        unrelated = root / "按任务/EgoProDemo/数据集信息.json"
+        unrelated = root / "数据集/EgoProDemo/数据集信息.json"
         unrelated.write_bytes(b"bad json")
         url = f"/api/datasets/{dataset}/editable-fields"
         params = {"document": "数据集信息.json"}
         assert case.client.get(url, params=params).status_code == 200
-        path = root / "按任务/libero_10/数据集信息.json"
+        path = root / "数据集/libero_10/数据集信息.json"
         path.unlink()
         missing = case.client.get(url, params=params)
         assert missing.status_code == 400, missing.text
@@ -252,7 +251,7 @@ def test_confirm_and_worker_skip_unrelated_content_verification(
         identifier = int(response.json()["job_id"])
         previewed = run_submitted(case, fake_nav, identifier)
         assert previewed.summary is not None and not previewed.summary.aborted
-        path = fake_nav.nav_root / "按任务/libero_10/子任务.json"
+        path = fake_nav.nav_root / "数据集/libero_10/子任务.json"
         raw = path.read_bytes() + b"\n"
         path.write_bytes(raw)
         response = case.client.post(f"/api/navigation/fields/previews/{identifier}/apply")
@@ -261,7 +260,7 @@ def test_confirm_and_worker_skip_unrelated_content_verification(
         applied = run_submitted(case, fake_nav, int(response.json()["job_id"]))
         assert applied.summary is not None and not applied.summary.aborted, applied.diagnostics
         assert path.read_bytes() == raw + b"\n"
-        information = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+        information = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
         assert json.loads(information.read_bytes())["robot_model"] == "新型号"
 
 
@@ -304,21 +303,21 @@ def test_invalid_field_requests_are_rejected_before_queueing(
         )
 
 
-def test_preview_explains_replica_rebuild_and_model_reference(
+def test_preview_explains_legacy_key_removal_and_model_reference(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
     """契约：型号参考来自索引的原文件事实，副本重建的推导修正和被筛引用必须可见，未知键保留。"""
     with browser_case(tmp_path / "state", fake_nav) as case:
         dataset = dataset_id_of(fake_nav, "libero_10")
-        set_meta(case, "按任务/libero_10", "franka")
+        set_meta(case, "数据集/libero_10", "franka")
         url = f"/api/datasets/{dataset}/editable-fields"
         page = case.client.get(url, params={"document": "数据集信息.json"}).json()
         assert page["original_robot_types"] == ["franka"]
-        path = fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/原始路径.json"
+        path = fake_nav.nav_root / "数据集/libero_10/原始路径.json"
         payload = json.loads(path.read_bytes())
         payload["view"] = "task"
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        info = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+        info = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
         original = json.loads(info.read_bytes())
         original["unknown_extension"] = {"保留": [1, True]}
         info.write_text(json.dumps(original, ensure_ascii=False), encoding="utf-8")
@@ -342,16 +341,16 @@ def test_preview_explains_replica_rebuild_and_model_reference(
         assert result.summary is not None and not result.summary.aborted
         report = case.client.get(f"/api/navigation/previews/{identifier}").json()["report"]
         assert any(
-            item["file"] == "按格式/lerobot/3.0/libero_10/原始路径.json"
+            item["file"] == "数据集/libero_10/原始路径.json"
             and item["json_path"] == "view"
             and item["before"] == '"task"'
-            and item["after"] == '"format"'
+            and "字段不存在" in item["after"]
             for item in report["listed_changes"]
         )
         response = case.client.post(f"/api/navigation/fields/previews/{identifier}/apply")
         applied = run_submitted(case, fake_nav, int(response.json()["job_id"]))
         assert applied.summary is not None and not applied.summary.aborted
-        for entry in ("按任务/libero_10", "按格式/lerobot/3.0/libero_10"):
+        for entry in ("数据集/libero_10",):
             assert json.loads((fake_nav.nav_root / entry / "数据集信息.json").read_bytes())[
                 "unknown_extension"
             ] == {"保留": [1, True]}
@@ -377,7 +376,7 @@ def test_ambiguous_identity_refuses_preview_and_stale_digest_is_ignored(
                 }
             ],
         }
-        path = fake_nav.nav_root / "按任务/libero_10/子任务.json"
+        path = fake_nav.nav_root / "数据集/libero_10/子任务.json"
         raw = path.read_bytes()
         corrupted = json.loads(raw)
         corrupted["dataset_id"] = "dataset-other"
@@ -392,7 +391,7 @@ def test_ambiguous_identity_refuses_preview_and_stale_digest_is_ignored(
         assert any(obj.key == "dataset_id" and obj.value == dataset for obj in diagnostic.objects)
         assert tree_state(fake_nav.nav_root) == before
         path.write_bytes(raw)
-        info = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+        info = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
         info.write_bytes(info.read_bytes() + b"\n")
         before = tree_state(fake_nav.nav_root)
         response = case.client.post("/api/navigation/fields/preview", json=payload)
@@ -459,7 +458,7 @@ def test_missing_derived_null_is_reported(tmp_path: Path, fake_nav: FakeNavigati
     """契约：L10补写显式null也是实际差异，不能与字段缺失混同而藏在文件写入中。"""
     with browser_case(tmp_path / "state", fake_nav) as case:
         dataset = dataset_id_of(fake_nav, "libero_10")
-        path = fake_nav.nav_root / "按任务/libero_10/原始路径.json"
+        path = fake_nav.nav_root / "数据集/libero_10/原始路径.json"
         payload = json.loads(path.read_bytes())
         payload.pop("version", None)
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
@@ -484,18 +483,15 @@ def test_missing_derived_null_is_reported(tmp_path: Path, fake_nav: FakeNavigati
         result = run_submitted(case, fake_nav, identifier)
         assert result.summary is not None and not result.summary.aborted
         report = case.client.get(f"/api/navigation/previews/{identifier}").json()["report"]
-        assert any(
-            item["file"] == "按任务/libero_10/原始路径.json"
-            and item["json_path"] == "version"
-            and "字段不存在" in item["before"]
-            and item["after"] == "null"
+        assert not any(
+            item["file"] == "数据集/libero_10/原始路径.json" and item["json_path"] == "version"
             for item in report["listed_changes"]
         )
 
 
 def test_size_is_automatic(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """M1.5-07：第 4 项自由文字不产生缺记录诊断，不可编辑且 HTTP 拒绝修改为 422。"""
-    path = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+    path = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
     payload = json.loads(path.read_bytes())
     payload["fields"][3]["value_markdown"] = "119.643 GB"
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")

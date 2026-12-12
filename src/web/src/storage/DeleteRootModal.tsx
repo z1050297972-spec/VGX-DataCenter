@@ -1,4 +1,4 @@
-// 解绑存储根二次确认弹窗（管理员专属）：醒目声明绝不删磁盘文件，展示实时影响并强校验手动输入根名。
+// 解绑存储盘二次确认弹窗（管理员专属）：醒目声明绝不删磁盘文件，展示实时影响并强校验手动输入根名。
 import { useState, type ReactElement } from "react";
 import { Alert, Button, Flex, Input, Modal, Space, Tag, Typography } from "antd";
 import type { DeleteStorageRootResult, StorageRoot, StorageRootImpact } from "../api/storage";
@@ -106,10 +106,10 @@ function DeleteRootBody({
 
       <div className="storage-field">
         <Typography.Text>
-          请输入存储根名称 <code>{root.name}</code> 以解锁解绑确认：
+          请输入存储盘名称 <code>{root.name}</code> 以解锁解绑确认：
         </Typography.Text>
         <Input
-          aria-label="输入存储根名称确认解绑"
+          aria-label="输入存储盘名称确认解绑"
           placeholder={`请输入 ${root.name}`}
           value={confirmName}
           disabled={blocked || deleteMutation.isPending}
@@ -139,19 +139,19 @@ function DeleteRootBody({
             );
           }}
         >
-          确认解绑存储根
+          确认解绑存储盘
         </Button>
       </Flex>
     </div>
   );
 }
 
-/** 解绑存储根弹窗壳层。 */
+/** 解绑存储盘弹窗壳层。 */
 export function DeleteRootModal(props: DeleteRootModalProps): ReactElement {
   return (
     <Modal
       open={props.root !== null}
-      title={`解绑存储根：${props.root?.name ?? ""}`}
+      title={`解绑存储盘：${props.root?.name ?? ""}`}
       footer={null}
       destroyOnHidden
       onCancel={props.onClose}

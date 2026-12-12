@@ -542,7 +542,7 @@ def test_fd_leak_guards_and_file_stream_response_error_cleanup(
     after_fds = len(list(fd_dir.iterdir()))
     assert after_fds <= before_fds + 1
 
-    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    target = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve()
     (target / "big_stream.bin").write_bytes(b"z" * (2 * 1024 * 1024))
     with browser_case(tmp_path / "viewer_state", fake_nav) as case:
         _bind_viewer(case, fake_nav)
@@ -613,7 +613,7 @@ def test_dirty_data_surrogates_bom_and_nan_resilience(tmp_path: Path) -> None:
 
     # 公开 scan_storage_roots 跳过非 UTF-8 顶层目录并写入合法 UTF-8 诊断，model_dump_json 不崩溃。
     nav_root = tmp_path / "nav_empty"
-    for view_dir in ("按任务", "按格式"):
+    for view_dir in ("数据集", "按格式"):
         (nav_root / view_dir).mkdir(parents=True)
     with job_database(tmp_path / "scan_state") as (engine, _paths):
         deps = RescanDependencies(

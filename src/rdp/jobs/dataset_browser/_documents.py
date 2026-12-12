@@ -28,6 +28,7 @@ from rdp.jobs.dataset_browser.schemas import (
 from rdp.jobs.datasets import _io, reading
 from rdp.jobs.datasets._issues import finding as navigation_finding
 from rdp.jobs.datasets._issues import input_error as navigation_input_error
+from rdp.jobs.datasets.catalog import DATASET_DIRNAME
 from rdp.jobs.datasets.models import EntryRow, LinkRow
 from rdp.jobs.datasets.types import EntryLocation, JsonDocument, ProvenanceState, View
 from rdp.jobs.navwrite.provenance import read_provenance
@@ -73,6 +74,19 @@ def checkpoint() -> None:
 def location(row: EntryRow) -> EntryLocation:
     """索引位置不经过resolve，随后由O_NOFOLLOW逐分量打开。"""
     return EntryLocation(PurePosixPath(row.path), View(row.view), row.format, row.version, row.name)
+
+
+def resolve_entry(path: str) -> str:
+    """校验原始路径后才提取旧书签中的目录名，实际读取仍只使用索引返回的单目录路径。"""
+    _listing.validate(_listing.DatasetFilters(entry_path=path))
+    parts = path.split("/")
+    if (
+        len(parts) == 1
+        or (len(parts) == 2 and parts[0] in {DATASET_DIRNAME, "按任务"})
+        or (len(parts) in {3, 4} and parts[0] == "按格式")
+    ):
+        return f"{DATASET_DIRNAME}/{parts[-1]}"
+    raise DatasetNotFoundError(invalid_field("entry_path", "有效的数据集目录").diagnostics)
 
 
 def selected(index: _index.Index, path: str) -> EntryRow:

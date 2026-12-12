@@ -1,6 +1,6 @@
 """导航字段编辑的公开参数与分页模型（M1.5-02）；不提供任意文件或任意 JSON 写入能力。
 
-复用 Pydantic 校验和标准库 JSON；字段路径只定位规范副本中的编辑项，实际白名单由编辑规则维护。
+复用 Pydantic 校验和标准库 JSON；字段路径只定位数据集记录中的编辑项，实际白名单由编辑规则维护。
 """
 
 from typing import Annotated, Literal, Self
@@ -93,11 +93,11 @@ class EditableField(FieldValueModel):
 
 
 class EditableFieldsPage(FieldValueModel):
-    """规范副本编辑页；大数组只返回请求页。
+    """数据集记录编辑页；大数组只返回请求页。
 
     Attributes:
         dataset_id: 请求的永久编号。
-        entry_path: 唯一按任务入口的导航相对路径。
+        entry_path: 唯一的目录的导航相对路径。
         document: 本次读取的 JSON 文件名。
         sha256: 本页所依据的完整文件原字节摘要。
         offset: 条目起始位置，非负；信息文件只有一组。

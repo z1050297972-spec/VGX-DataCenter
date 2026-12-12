@@ -10,7 +10,7 @@ from tests.support.nav_manifest import FakeNavigation
 
 def test_reads_information_and_ignores_legacy_origin(fake_nav: FakeNavigation) -> None:
     """读取：顶层 FPS、来源和去空白型号生效，旧来源文件只保留血缘。"""
-    entry = fake_nav.nav_root / "按任务/libero_10"
+    entry = fake_nav.nav_root / "数据集/libero_10"
     path = entry / "数据集信息.json"
     payload = json.loads(path.read_bytes())
     payload.update(fps=30, data_origin="仿真生成", robot_model=" PR2 ")
@@ -39,12 +39,12 @@ def test_filters_use_information_index(tmp_path: Path, fake_nav: FakeNavigation)
     """筛选与空白：规范信息进索引，原文件值不影响匹配，旧参数返回 422。"""
     from tests.datasets.dataset_api_support import browser_case, set_meta
 
-    path = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+    path = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
     payload = json.loads(path.read_bytes())
     payload.update(fps=30, data_origin="仿真生成", robot_model=" PR2 ")
     path.write_text(json.dumps(payload, ensure_ascii=False))
     with browser_case(tmp_path / "state", fake_nav) as case:
-        set_meta(case, "按任务/libero_10", "franka", 60, 60)
+        set_meta(case, "数据集/libero_10", "franka", 60, 60)
         for params in ({"robot_model": "PR2"}, {"fps": "30"}, {"data_origin": "simulation"}):
             response = case.client.get("/api/datasets", params=params)
             assert response.status_code == 200, response.text
@@ -70,7 +70,7 @@ def test_filters_use_information_index(tmp_path: Path, fake_nav: FakeNavigation)
         )
 
 
-def test_edit_information_syncs_replicas_and_trims_model(
+def test_edit_information_updates_record_and_trims_model(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
     """编辑与空白：FPS、来源通过同一预览写入两视图，型号保存去空白后的值。"""
@@ -109,12 +109,8 @@ def test_edit_information_syncs_replicas_and_trims_model(
         applied = run_submitted(case, fake_nav, int(response.json()["job_id"]))
         assert applied.summary is not None and not applied.summary.aborted
         canonical = json.loads(
-            (fake_nav.nav_root / "按任务/libero_10/数据集信息.json").read_bytes()
+            (fake_nav.nav_root / "数据集/libero_10/数据集信息.json").read_bytes()
         )
-        replica = json.loads(
-            (fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/数据集信息.json").read_bytes()
-        )
-        assert canonical == replica
         assert (canonical["fps"], canonical["data_origin"], canonical["robot_model"]) == (
             30,
             "仿真生成",
@@ -151,7 +147,7 @@ def test_keyword_search_matches_name_id_path_model_and_tasks(
     """关键词搜索支持不区分大小写匹配名称、编号、型号与任务，空白串视为不限。"""
     from tests.datasets.dataset_api_support import browser_case
 
-    path = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+    path = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
     payload = json.loads(path.read_bytes())
     payload.update(robot_model="UnitreeG1", tasks=["fold_clothes"])
     path.write_text(json.dumps(payload, ensure_ascii=False))

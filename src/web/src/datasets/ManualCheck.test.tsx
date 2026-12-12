@@ -33,9 +33,9 @@ it("手动排查提交全量扫描并刷新面板，说明默认折叠", async (
     const button = await screen.findByRole("button", { name: "排查" });
     const help = screen.getByRole("button", { name: "排查说明" });
     expect(help.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("heading", { name: "原理" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "检查范围" })).toBeNull();
     fireEvent.click(help);
-    for (const name of ["原理", "检查什么", "常见状况和处理"])
+    for (const name of ["检查范围", "常见状况和处理"])
       expect(await screen.findByRole("heading", { name })).toBeTruthy();
     expect(screen.getByText(/上次排查时间/).textContent).toContain(
       formatDateTime("2026-10-29T12:00:00Z"),

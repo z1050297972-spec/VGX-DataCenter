@@ -8,7 +8,7 @@ from tests.support.nav_manifest import FakeNavigation
 
 
 def entries(nav: FakeNavigation, name: str = "libero_10") -> tuple[EntrySnapshot, ...]:
-    """按目录名从公开发现接口取得两个视图快照，保留文件原样。"""
+    """按目录名从公开发现接口取得目录快照，保留文件原样。"""
     return tuple(
         read_entry(nav.nav_root, item, checkpoint=checkpoint)
         for item in discover_entries(nav.nav_root).entries

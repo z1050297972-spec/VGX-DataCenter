@@ -26,12 +26,12 @@ export type RoleInput = components["schemas"]["RoleRequest"];
 export type StatusInput = components["schemas"]["StatusRequest"];
 /** 重置密码请求，只在内存里使用。 */
 export type ResetInput = components["schemas"]["ResetPasswordRequest"];
-/** 按账号视角展示的单存储根权限条目。 */
+/** 按账号视角展示的单存储盘权限条目。 */
 export type AccountStoragePermissionEntry =
   components["schemas"]["AccountStoragePermissionEntryResponse"];
-/** 按账号视角的全量存储根权限配置。 */
+/** 按账号视角的全量存储盘权限配置。 */
 export type AccountStoragePermissions = components["schemas"]["AccountStoragePermissionsResponse"];
-/** 按账号批量更新存储根权限的请求体。 */
+/** 按账号批量更新存储盘权限的请求体。 */
 export type UpdateAccountStoragePermissionsInput =
   components["schemas"]["UpdateAccountStoragePermissionsRequest"];
 
@@ -260,7 +260,7 @@ export function deleteAccount(input: TargetAccountCall): Promise<void> {
   });
 }
 
-/** 管理员按账号视角查询指定账号对全部动态存储根的访问权限。 */
+/** 管理员按账号视角查询指定账号对全部动态存储盘的访问权限。 */
 export function getAccountStoragePermissions(
   input: TargetAccountCall,
 ): Promise<AccountStoragePermissions> {
@@ -272,7 +272,7 @@ export function getAccountStoragePermissions(
   );
 }
 
-/** 管理员按账号视角批量修改普通成员对存储根的访问权限（服务端拒绝修改管理员权限）。 */
+/** 管理员按账号视角批量修改普通成员对存储盘的访问权限（服务端拒绝修改管理员权限）。 */
 export function updateAccountStoragePermissions(
   input: TargetAccountCall<UpdateAccountStoragePermissionsInput>,
 ): Promise<AccountStoragePermissions> {

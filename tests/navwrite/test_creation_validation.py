@@ -6,7 +6,6 @@ import pytest
 from pydantic import ValidationError
 
 from rdp.jobs.navwrite.create_models import (
-    FormatEntrySelection,
     validate_data_origin,
     validate_entry_name,
 )
@@ -170,7 +169,7 @@ def test_dataset_name_uses_link_rules(tmp_path: Path, fake_nav: FakeNavigation) 
 
 
 def test_dataset_name_cannot_collide(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证契约：最后 Comment：按任务下同名目录、文件、链接或断链均拒绝。"""
+    """验证契约：最后 Comment：数据集下同名目录、文件、链接或断链均拒绝。"""
     from rdp.infra.diagnostics import InputError
     from rdp.jobs.navwrite.create_builders import build_dataset_preview
     from tests.navwrite.creation_support import creation_case, new_parameters, stamp
@@ -179,7 +178,7 @@ def test_dataset_name_cannot_collide(tmp_path: Path, fake_nav: FakeNavigation) -
     with creation_case(tmp_path, fake_nav) as h:
         for name in ("EgoProDemo", "occupied"):
             if name == "occupied":
-                (h.nav / "按任务" / name).symlink_to(tmp_path / "absent")
+                (h.nav / "数据集" / name).symlink_to(tmp_path / "absent")
             with pytest.raises(InputError):
                 build_dataset_preview(
                     h.case.scanning, new_parameters(h, dataset_name=name), stamp(), checkpoint=noop
@@ -325,19 +324,6 @@ def test_bad_meta_is_not_missing(tmp_path: Path, fake_nav: FakeNavigation) -> No
             info.write_text(raw)
             with pytest.raises(InputError):
                 build_link_preview(h.case.scanning, link_parameters(h), checkpoint=noop)
-
-
-def test_format_registry_and_version_layer() -> None:
-    """验证契约：ADR 0006：拒绝未登记格式；lerobot 必填版本，mcap/archives 不接收版本。"""
-    assert FormatEntrySelection(format="mcap").version is None
-    for values in (
-        {"format": "missing"},
-        {"format": "lerobot"},
-        {"format": "mcap", "version": "3.0"},
-    ):
-        with pytest.raises(ValidationError):
-            FormatEntrySelection.model_validate(values)
-    assert FormatEntrySelection(format="lerobot", version="3.0").version == "3.0"
 
 
 def test_format_selection_no_duplicates() -> None:

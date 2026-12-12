@@ -40,7 +40,7 @@ def test_pulsed_stall_deadline_allows_healthy_slow_listing_and_concurrent_stat(
     tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """验证契约：持续有进展的目录列举可超过单步 access_timeout_s 而不误报 502，且 >8 项并发 stat 保持原序与字段。"""
-    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    target = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve()
     many = target / "pulsed_dir"
     many.mkdir()
     for idx in range(20):
@@ -121,7 +121,7 @@ def test_stream_fd_stalled_pread_returns_502_and_releases_slot_after_kernel_unbl
     tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """验证契约：流式首块 os.pread 超时返回 502 五段诊断，内核返回前持有槽位、返回后安全关闭 fd 并归还槽位。"""
-    target = (fake_nav.nav_root / "按任务/libero_10/原始数据").resolve()
+    target = (fake_nav.nav_root / "数据集/libero_10/原始数据").resolve()
     sample = target / "stalled.mp4"
     sample.write_bytes(b"0123456789abcdef")
 

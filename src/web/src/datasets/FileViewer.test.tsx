@@ -13,7 +13,7 @@ const viewerDetail: DatasetDetail = {
       name: "原始数据",
       source_path: "/temporary/roots/data",
       source_type: "directory",
-      derived_entry_path: "按任务/libero_10/原始数据",
+      derived_entry_path: "数据集/libero_10/原始数据",
       observed_target: "/temporary/roots/data",
       storage_root_name: "dataset1",
       status: "available",
@@ -38,7 +38,7 @@ it("自动选中首条链接加载根目录，支持多链接切换、面包屑�
         ...firstLink,
         ordinal: 1,
         name: "备用链接",
-        derived_entry_path: "按任务/libero_10/备用链接",
+        derived_entry_path: "数据集/libero_10/备用链接",
       },
     ],
   };
@@ -502,8 +502,8 @@ it("原生 H.264 视频跳转直接定位 currentTime，不降级转码流", asy
   }
 });
 
-// 契约：最小化 LeRobot v3 Episode 同步查看器同屏展示双相机视频、共享时间游标与 1 条可选 state/action 曲线，支持切集与切特征。
-it("LeRobot v3 Episode 同步查看器支持双相机同步、曲线特征切换与上一集/下一集", async () => {
+// 契约：最小化 LeRobot v3 Episode 同步回放器同屏展示双相机视频、共享时间游标与 1 条可选 state/action 曲线，支持切集与切特征。
+it("LeRobot v3 Episode 同步回放器支持双相机同步、曲线特征切换与上一集/下一集", async () => {
   const episodeQueries: URLSearchParams[] = [];
   const fallback = datasetFetch([]);
   const page = mountPage(
@@ -563,9 +563,11 @@ it("LeRobot v3 Episode 同步查看器支持双相机同步、曲线特征切换
       return fallback(request);
     },
   );
+  // jsdom 没有媒体播放实现，切集时仍需向两个播放器发出暂停指令。
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
   try {
-    fireEvent.click(await screen.findByRole("button", { name: "Episode 同步查看" }));
-    const inspector = await screen.findByRole("region", { name: "LeRobot v3 Episode 同步查看器" });
+    fireEvent.click(await screen.findByRole("button", { name: "Episode 同步回放" }));
+    const inspector = await screen.findByRole("region", { name: "LeRobot v3 Episode 同步回放器" });
     expect(await within(inspector).findByText("LeRobot v3.0")).toBeTruthy();
     expect(within(inspector).getByText("任务指令：pick cup")).toBeTruthy();
     expect(within(inspector).getByLabelText("相机 A视频 observation.images.top")).toBeTruthy();
@@ -580,7 +582,9 @@ it("LeRobot v3 Episode 同步查看器支持双相机同步、曲线特征切换
     fireEvent.click(within(inspector).getByRole("button", { name: "下一集" }));
     expect(await within(inspector).findByText("任务指令：place cup")).toBeTruthy();
     expect(episodeQueries.some((params) => params.get("episode_index") === "1")).toBe(true);
+    expect(pause).toHaveBeenCalled();
   } finally {
     page.close();
+    pause.mockRestore();
   }
 });

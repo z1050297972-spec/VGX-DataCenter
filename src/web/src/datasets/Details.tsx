@@ -15,13 +15,13 @@ import { toFailureView } from "../api/problems";
 import { DatasetLineage } from "./Lineage";
 import { CollectionInformation } from "./CollectionInformation";
 import { SubtaskNotes } from "./SubtaskNotes";
+import { DatasetSizeLabel } from "./BrowserParts";
 import { DatasetSizeSummary } from "./Sizes";
 import { RepointEditor } from "./Repoint";
 import { DatasetInformation } from "./Information";
 import { DatasetLinks } from "./Entries";
 import { CreateLinkEntry } from "./CreationEntries";
 import { useDatasetDetail } from "./queries";
-import { formatDateTime } from "../time";
 import { InlineEditSession, InlineEditActions } from "./FieldEditing";
 import type { FieldEditingState } from "./fieldEditingState";
 import { DatasetModelsCard } from "../models/DatasetModelsCard";
@@ -33,8 +33,6 @@ const LazyFileViewer = lazy(() =>
 interface DetailProps {
   /** 当前相对入口路径。 */
   entryPath: string;
-  /** 跨视图时给出完整入口，布局负责更新 URL。 */
-  onJump: (entry: DatasetDetail["entry"]) => void;
   /** 返回列表，不清除筛选。 */
   onClose: () => void;
 }
@@ -57,7 +55,6 @@ export function DatasetDetails(props: DetailProps): ReactElement {
             query.data.entry.dataset_id,
           ])}
           detail={query.data}
-          onJump={props.onJump}
           onClose={props.onClose}
           refresh={() => {
             void query.refetch();
@@ -70,7 +67,6 @@ export function DatasetDetails(props: DetailProps): ReactElement {
 
 function DetailSession(props: {
   detail: DatasetDetail;
-  onJump: DetailProps["onJump"];
   onClose: () => void;
   refresh: () => void;
 }): ReactElement {
@@ -109,36 +105,36 @@ function DetailSession(props: {
                 {fileViewerMode === "files" ? "关闭原文件" : "查看原文件"}
               </Button>
               <Button
-                aria-label="Episode 同步查看"
+                aria-label="Episode 同步回放"
                 type={fileViewerMode === "episode" ? "primary" : "default"}
                 disabled={!datasetId}
                 onClick={() => {
                   setFileViewerMode((prev) => (prev === "episode" ? "closed" : "episode"));
                 }}
               >
-                {fileViewerMode === "episode" ? "关闭同步查看" : "Episode 同步查看"}
+                {fileViewerMode === "episode" ? "关闭同步查看" : "Episode 同步回放"}
               </Button>
             </Space>
           </div>
           <div className="browser-detail-header-actions">
             <Button
-              aria-label="编辑"
+              aria-label="编辑信息"
               disabled={!datasetId || !!state}
               onClick={() => {
                 setEditing(true);
               }}
             >
-              编辑
+              编辑信息
             </Button>
             <CreateLinkEntry datasetId={datasetId} />
             <RepointEditor detail={props.detail} />
             <Button
-              aria-label="关联作业"
+              aria-label="查看关联作业"
               onClick={() => {
                 void navigate({ to: "/jobs", search: { q: props.detail.entry.name } });
               }}
             >
-              关联作业
+              查看关联作业
             </Button>
           </div>
         </header>
@@ -156,7 +152,6 @@ function DetailSession(props: {
         )}
         <DetailContent
           detail={props.detail}
-          onJump={props.onJump}
           editing={state}
           rawInfoOpen={rawInfoOpen}
           onRawInfoOpenChange={setRawInfoOpen}
@@ -180,7 +175,6 @@ function DetailSession(props: {
 
 function DetailContent({
   detail,
-  onJump,
   editing,
   rawInfoOpen,
   onRawInfoOpenChange,
@@ -188,7 +182,6 @@ function DetailContent({
   onRefresh,
 }: {
   detail: DatasetDetail;
-  onJump: DetailProps["onJump"];
   editing?: FieldEditingState;
   rawInfoOpen: boolean;
   onRawInfoOpenChange: (open: boolean) => void;
@@ -208,9 +201,6 @@ function DetailContent({
     (datasetId: string, signal) => enrichDatasetMetadata({ client, payload: datasetId, signal }),
     { cardTitle: "自动补全信息" },
   );
-  const otherEntries = detail.entries.filter(
-    (entry) => entry.entry_path !== detail.entry.entry_path,
-  );
   return (
     <>
       {detail.diagnostics.length > 0 && (
@@ -219,27 +209,11 @@ function DetailContent({
             type={detail.diagnostics.some((item) => item.level === "error") ? "error" : "warning"}
             showIcon
             title={`发现 ${String(detail.diagnostics.length)} 项数据集检查提示`}
-            description="请核对以下导航层或存储检查诊断；处理完成后可点击“重新检查”刷新索引。"
+            description="请核对以下记录和存储问题。处理后点击“重新检查”更新结果。"
           />
           <DiagnosticEntries diagnostics={detail.diagnostics} />
         </div>
       )}
-      <div className="browser-detail-section">
-        <DatasetInformation
-          document={detail.canonical_information}
-          size={detail.dataset_size}
-          editing={editing}
-          rawOpen={rawInfoOpen}
-          onRawOpenChange={onRawInfoOpenChange}
-        />
-      </div>
-      <CollectionInformation collection={detail.collection} editing={editing} />
-      <DatasetLineage datasetId={detail.entry.dataset_id} lineage={detail.lineage} />
-      <DatasetModelsCard
-        datasetId={detail.entry.dataset_id}
-        entryPath={detail.entry.entry_path}
-        onOpenFileViewer={onOpenFileViewer}
-      />
       {detail.index_stale && (
         <Alert
           type="warning"
@@ -264,37 +238,21 @@ function DetailContent({
             <p className="browser-detail-mono">{detail.entry.dataset_id ?? "身份未知"}</p>
           </div>
           <div className="browser-meta-tile">
-            <span className="browser-meta-label">当前入口路径</span>
+            <span className="browser-meta-label">所在目录</span>
             <p className="browser-detail-mono">{detail.entry.entry_path}</p>
           </div>
           <div className="browser-meta-tile">
-            <span className="browser-meta-label">索引时间</span>
-            <p>索引时间：{formatDateTime(detail.indexed_at)}</p>
+            <span className="browser-meta-label">包含格式</span>
+            <p>{detail.formats.map((term) => term.name).join("、") || "未识别"}</p>
           </div>
           <div className="browser-meta-tile">
-            <span className="browser-meta-label">本次读取</span>
-            <p>本次读取：{formatDateTime(detail.observed_at)}</p>
+            <span className="browser-meta-label">实测大小</span>
+            <p>
+              <DatasetSizeLabel size={detail.dataset_size} />
+            </p>
           </div>
         </div>
       </div>
-      {otherEntries.length > 0 && (
-        <section className="browser-detail-section">
-          <Typography.Title level={5}>跨视图跳转</Typography.Title>
-          <Flex gap="small" wrap>
-            {otherEntries.map((entry) => (
-              <Button
-                key={entry.entry_path}
-                aria-label={`跳转到 ${entry.entry_path}`}
-                onClick={() => {
-                  onJump(entry);
-                }}
-              >
-                {entry.entry_path}
-              </Button>
-            ))}
-          </Flex>
-        </section>
-      )}
       <div className="browser-detail-section">
         <DatasetSizeSummary
           size={detail.dataset_size}
@@ -335,16 +293,32 @@ function DetailContent({
         {enrich.error && <DiagnosticCard failure={toFailureView(enrich.error)} />}
       </div>
       <div className="browser-detail-section">
-        <DatasetLinks links={detail.links} />
+        <DatasetInformation
+          document={detail.canonical_information ?? detail.information}
+          size={detail.dataset_size}
+          editing={editing}
+          rawOpen={rawInfoOpen}
+          onRawOpenChange={onRawInfoOpenChange}
+        />
       </div>
       <div className="browser-detail-section">
         <SubtaskNotes
           datasetId={detail.entry.dataset_id}
-          document={detail.canonical_information}
+          document={detail.canonical_information ?? detail.information}
           globalEditing={Boolean(editing)}
           onSaved={onRefresh}
         />
       </div>
+      <DatasetModelsCard
+        datasetId={detail.entry.dataset_id}
+        entryPath={detail.entry.entry_path}
+        onOpenFileViewer={onOpenFileViewer}
+      />
+      <div className="browser-detail-section">
+        <DatasetLinks links={detail.links} />
+      </div>
+      <DatasetLineage datasetId={detail.entry.dataset_id} lineage={detail.lineage} />
+      <CollectionInformation collection={detail.collection} editing={editing} />
     </>
   );
 }

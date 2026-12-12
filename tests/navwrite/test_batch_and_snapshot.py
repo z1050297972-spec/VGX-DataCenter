@@ -73,13 +73,8 @@ def test_sizing_scope_skips_entries_moved_into_removed_dir(
         (h.nav / "已移除").mkdir(exist_ok=True)
         move_steps = (
             MovePathStep(
-                path="按任务/EgoProDemo",
+                path="数据集/EgoProDemo",
                 to_path=f"已移除/{target_id}_EgoProDemo",
-                entry_kind="directory",
-            ),
-            MovePathStep(
-                path="按格式/lerobot/3.0/EgoProDemo",
-                to_path=f"已移除/{target_id}_lerobot_EgoProDemo",
                 entry_kind="directory",
             ),
         )
@@ -104,7 +99,7 @@ def test_sizing_scope_handles_mixed_removed_and_batch_new_datasets(
     with harness(tmp_path, fake_nav) as h:
         removed_id = h.dataset
         new_id = "dataset-40"
-        new_dest = "按任务/BatchNewAlpha"
+        new_dest = "数据集/BatchNewAlpha"
         state = capture_preview_state(
             h.nav, (removed_id,), None, new_destinations=(new_dest,), checkpoint=noop
         )
@@ -116,13 +111,8 @@ def test_sizing_scope_handles_mixed_removed_and_batch_new_datasets(
             sizing_dataset_ids=(removed_id, new_id),
             steps=(
                 MovePathStep(
-                    path="按任务/EgoProDemo",
+                    path="数据集/EgoProDemo",
                     to_path=f"已移除/{removed_id}_EgoProDemo",
-                    entry_kind="directory",
-                ),
-                MovePathStep(
-                    path="按格式/lerobot/3.0/EgoProDemo",
-                    to_path=f"已移除/{removed_id}_fmt_EgoProDemo",
                     entry_kind="directory",
                 ),
                 MakeDirStep(path=new_dest),
@@ -155,7 +145,7 @@ def test_sizing_scope_handles_mixed_removed_and_batch_new_datasets(
 
 def test_preview_state_supports_multiple_new_datasets(fake_nav: FakeNavigation) -> None:
     """契约：capture_preview_state 与 verify_preview_state 支持校验 new_datasets 批量目标与最大编号。"""
-    dests = ("按任务/批量新集A", "按任务/批量新集B")
+    dests = ("数据集/批量新集A", "数据集/批量新集B")
     state = capture_preview_state(
         fake_nav.nav_root, (), None, new_destinations=dests, checkpoint=noop
     )
@@ -167,13 +157,13 @@ def test_preview_state_supports_multiple_new_datasets(fake_nav: FakeNavigation) 
     verify_preview_state(fake_nav.nav_root, state, checkpoint=noop)
 
     # 任一目的路径提前出现即报 destination_exists 冲突。
-    created_b = fake_nav.nav_root / "按任务/批量新集B"
+    created_b = fake_nav.nav_root / "数据集/批量新集B"
     created_b.mkdir()
     for name in ("原始路径.json", "数据集信息.json", "子任务.json"):
         (created_b / name).write_text('{"dataset_id": "dataset-12"}', encoding="utf-8")
     diffs = diff_preview_state(fake_nav.nav_root, state, checkpoint=noop)
     assert len(diffs) == 1
-    assert diffs[0].kind == "destination_exists" and diffs[0].entry_path == "按任务/批量新集B"
+    assert diffs[0].kind == "destination_exists" and diffs[0].entry_path == "数据集/批量新集B"
     with pytest.raises(ConflictError):
         verify_preview_state(fake_nav.nav_root, state, checkpoint=noop)
 
@@ -290,7 +280,7 @@ def test_create_and_restore_nav_snapshot_no_deref_and_retention(
     external_data.mkdir(parents=True)
     sentinel_file = external_data / "sensor.parquet"
     sentinel_file.write_bytes(b"REAL-READONLY-DATA")
-    custom_link = nav / "按任务/EgoProDemo/外部软链测试"
+    custom_link = nav / "数据集/EgoProDemo/外部软链测试"
     custom_link.symlink_to(external_data)
 
     snap_dir = tmp_path / "snapshots"
@@ -307,13 +297,13 @@ def test_create_and_restore_nav_snapshot_no_deref_and_retention(
         names = [m.name for m in members]
         assert not any(name.startswith("工具") for name in names)
         assert not any("sensor.parquet" in name for name in names)
-        link_member = next(m for m in members if m.name == "按任务/EgoProDemo/外部软链测试")
+        link_member = next(m for m in members if m.name == "数据集/EgoProDemo/外部软链测试")
         assert link_member.issym() and link_member.linkname == str(external_data)
 
     # 破坏导航层：删条目、改 JSON、加垃圾目录
     before_tree = tree_state(nav)
-    (nav / "按任务/EgoProDemo/数据集信息.json").write_text('{"corrupted": true}', encoding="utf-8")
-    (nav / "按任务/误建的脏数据集").mkdir()
+    (nav / "数据集/EgoProDemo/数据集信息.json").write_text('{"corrupted": true}', encoding="utf-8")
+    (nav / "数据集/误建的脏数据集").mkdir()
     custom_link.unlink()
 
     restored_count = restore_nav_snapshot(latest, nav)
@@ -321,7 +311,7 @@ def test_create_and_restore_nav_snapshot_no_deref_and_retention(
     assert custom_link.is_symlink() and str(custom_link.readlink()) == str(external_data)
     assert sentinel_file.read_bytes() == b"REAL-READONLY-DATA"
     assert tool_marker.read_bytes() == b"TOOL-DATA-SHOULD-NOT-BE-SNAPSHOTTED"
-    assert not (nav / "按任务/误建的脏数据集").exists()
+    assert not (nav / "数据集/误建的脏数据集").exists()
     assert tree_state(nav) == before_tree
 
 
@@ -329,9 +319,9 @@ def test_create_and_restore_nav_snapshot_no_deref_and_retention(
     ("bad_name", "member_type", "linkname"),
     [
         ("/etc/passwd", tarfile.REGTYPE, ""),
-        ("按任务/../../escape.json", tarfile.REGTYPE, ""),
+        ("数据集/../../escape.json", tarfile.REGTYPE, ""),
         ("工具/evil.json", tarfile.REGTYPE, ""),
-        ("按任务/hardlink.json", tarfile.LNKTYPE, "按任务/EgoProDemo/数据集信息.json"),
+        ("数据集/hardlink.json", tarfile.LNKTYPE, "数据集/EgoProDemo/数据集信息.json"),
     ],
 )
 def test_restore_nav_snapshot_rejects_malicious_archive(
@@ -371,8 +361,8 @@ def test_cli_restore_nav_requires_worker_stopped_and_restores(tmp_path: Path) ->
     config = load_config(environ=inputs.environ, home=inputs.home).config
     paths = state_paths(config, ())
     nav = config.nav_root
-    (nav / "按任务/Demo").mkdir(parents=True, exist_ok=True)
-    info_json = nav / "按任务/Demo/数据集信息.json"
+    (nav / "数据集/Demo").mkdir(parents=True, exist_ok=True)
+    info_json = nav / "数据集/Demo/数据集信息.json"
     info_json.write_text('{"dataset_id": "dataset-01"}\n', encoding="utf-8")
 
     snap = create_nav_snapshot(nav, tmp_path / "snaps", label="ops-cli")

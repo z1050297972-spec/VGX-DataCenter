@@ -1,4 +1,4 @@
-// 子任务记事本独立局部编辑：只修改规范副本顶层 subtask_notes，不将整页切入全局编辑态。
+// 子任务记事本独立局部编辑：只修改数据集记录顶层 subtask_notes，不将整页切入全局编辑态。
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { Alert, Button, Flex, Input, Typography } from "antd";
 import { useAccountClient } from "../accounts/runtime";
@@ -13,7 +13,7 @@ import "./browser.css";
 interface Props {
   /** 数据集永久编号；存在时允许独立编辑子任务。 */
   datasetId: string | null;
-  /** 本次详情读取的规范信息文件，不用格式副本替代。 */
+  /** 本次详情读取的规范信息文件，不用其他记录替代。 */
   document: DatasetDetail["canonical_information"];
   /** 整页是否正在全局编辑会话中，避免同一文件并发编辑冲突。 */
   globalEditing?: boolean;
@@ -22,7 +22,7 @@ interface Props {
 }
 
 /**
- * 展示规范副本中的子任务纯文本，并支持在卡片内独立编辑保存（auto_apply: true）。
+ * 展示数据集记录中的子任务纯文本，并支持在卡片内独立编辑保存（auto_apply: true）。
  */
 export function SubtaskNotes(props: Props): ReactElement {
   const notes = readNotes(props.document);
@@ -131,7 +131,7 @@ export function SubtaskNotes(props: Props): ReactElement {
           <AutoApplyStatus tracker={autoTracker} />
         </Flex>
       ) : notes === null ? (
-        <Alert type="warning" title="规范副本不可用，无法展示子任务" />
+        <Alert type="warning" title="数据集记录不可用，无法展示子任务" />
       ) : (
         <Typography.Paragraph className="subtask-notes-content">
           {notes || "未填写"}
@@ -141,7 +141,7 @@ export function SubtaskNotes(props: Props): ReactElement {
   );
 }
 
-// 缺字段是旧文件的合法空值；不可读的规范副本不能伪装成未填写。
+// 缺字段是旧文件的合法空值；不可读的数据集记录不能伪装成未填写。
 function readNotes(document: Props["document"]): string | null {
   if (!document?.usable || document.content === null) return null;
   try {

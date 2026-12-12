@@ -479,7 +479,7 @@ def is_entry_visible_for_member(
     account_id: int,
     role: str | None = None,
 ) -> bool:
-    """判断单个导航入口在跨根裁剪场景下是否包含可读根内容（纯禁访侧格式入口对成员不可见）。"""
+    """判断单个导航入口在跨根裁剪场景下是否包含可读根内容（仅有禁访数据的目录对成员不可见）。"""
     if not is_acl_enforced_for_member(session, account_id=account_id, role=role):
         return True
     roots = tuple(session.scalars(select(StorageRootRow)))

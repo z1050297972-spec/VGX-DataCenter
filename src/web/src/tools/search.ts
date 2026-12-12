@@ -10,7 +10,7 @@ export interface ToolsSearch {
   toolId?: string;
   /** 预选的工具运行模式标识。 */
   mode?: string;
-  /** 预选的输入存储根绝对路径（当目标模式需要输入时自动切至路径模式）。 */
+  /** 预选的输入存储盘绝对路径（当目标模式需要输入时自动切至路径模式）。 */
   inputPath?: string;
   /** 预填的通过子集清单绝对路径（映射到参数 manifest）。 */
   manifest?: string;

@@ -10,7 +10,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 
 from rdp.collection.information import CollectionInformation
 from rdp.jobs.dataset_browser.schemas import DatasetId
-from rdp.jobs.datasets.catalog import FORMAT_DIRECTORIES, PROVENANCE_DOCUMENT, REQUIRED_DOCUMENTS
+from rdp.jobs.datasets.catalog import PROVENANCE_DOCUMENT, REQUIRED_DOCUMENTS, SOURCE_FORMATS
 from rdp.jobs.navwrite._field_rules import normalize_classification
 from rdp.jobs.navwrite.policy import DATA_ORIGINS
 
@@ -68,24 +68,8 @@ def validate_entry_name(value: str) -> str:
 
 
 def validate_registered_format(value: str) -> str:
-    """确认格式稳定键来自现有格式目录登记表。
-
-    Args:
-        value: 非空格式键，精确匹配 FORMAT_DIRECTORIES 的 format；不是磁盘目录名。
-
-    Returns:
-        原样格式键；archives 对应的实际目录名仍由登记表推导。
-
-    Raises:
-        ValueError: 值未登记，不自动猜测格式或新增目录规则。
-
-    Side Effects:
-        无。
-
-    Time Semantics:
-        仅查内存中的登记规则，无缓存过期或等待。
-    """
-    if value not in {item.format for item in FORMAT_DIRECTORIES}:
+    """仅接受已登记的兜底格式编码，数据集目录不受格式影响。"""
+    if value not in SOURCE_FORMATS:
         raise ValueError("格式未登记")
     return value
 
@@ -123,43 +107,6 @@ class CreationValue(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
 
-class FormatEntrySelection(CreationValue):
-    """要加入第一条链接的按格式入口位置，不接受任意入口路径。
-
-    Attributes:
-        format: 登记表中的格式稳定键。
-        version: 有版本层的格式必须填写安全的单层版本名；无版本层必须为 None。
-            这是视图位置，与数据块从 meta/info.json 读出的版本分别展示。
-    """
-
-    format: RegisteredFormat
-    version: EntryName | None = None
-
-    @model_validator(mode="after")
-    def validate_version(self) -> Self:
-        """核对格式登记表要求的版本层与选择值一致。
-
-        Args:
-            无。
-
-        Returns:
-            当前选择对象，format/version 不被修改。
-
-        Raises:
-            ValueError: 有版本层而未提供 version，或无版本层却提供 version。
-
-        Side Effects:
-            无。
-
-        Time Semantics:
-            模型构造时同步校验，不读取版本目录。
-        """
-        definition = next(item for item in FORMAT_DIRECTORIES if item.format == self.format)
-        if definition.has_versions != (self.version is not None):
-            raise ValueError("格式版本层与登记规则不一致")
-        return self
-
-
 class FirstLink(CreationValue):
     """一条建链参数，目标解释与元信息读取只在 worker 中发生。
 
@@ -176,36 +123,21 @@ class FirstLink(CreationValue):
 
 
 class CreationParameters(CreationValue):
-    """两种预览共用的去重格式选择，避免提交和 worker 各自维护不同规则。
+    """两种预览共用的自动写入选项。
 
     Attributes:
-        format_entries: 勾选的零到多个格式/版本位置，不能重复。
         auto_apply: 预览无冲突时是否自动提交写入并生效，默认 False。
     """
 
-    format_entries: tuple[FormatEntrySelection, ...] = ()
     auto_apply: bool | None = None
-
-    @field_validator("format_entries")
-    @classmethod
-    def _unique_selections(
-        cls, values: tuple[FormatEntrySelection, ...]
-    ) -> tuple[FormatEntrySelection, ...]:
-        """相同格式和版本只能选择一次，不静默丢弃重复项。"""
-        keys = [(item.format, item.version) for item in values]
-        if len(keys) != len(set(keys)):
-            raise ValueError("格式入口选择不能重复")
-        return values
 
 
 class LinkPreviewParameters(CreationParameters):
     """给现有数据集建链的预览参数，规范入口由永久编号查找。
 
     Attributes:
-        dataset_id: 已存在数据集的永久编号；不接受按格式入口路径冒充规范副本。
+        dataset_id: 已存在数据集的永久编号。
         link: 本次要追加的单条链接。
-        format_entries: 勾选的零到多个格式/版本位置，不能重复；每个位置放入本条链接。
-            未勾选的已有按格式入口仍由规范副本重生成，保留它们自己的 links[]（L8）。
     """
 
     dataset_id: DatasetId
@@ -267,11 +199,10 @@ class DatasetPreviewParameters(CreationParameters):
 
     Attributes:
         information: 可选文字与分类；None保持原有空骨架，不推测正文。
-        dataset_name: 安全单层数据集名；不能与按任务下任何已有对象重名，包括断链。
+        dataset_name: 安全单层数据集名；不能与数据集目录下任何已有对象重名，包括断链。
         data_origin: DATA_ORIGINS 中的必填中文值。
         link: 第一条链接，默认 None；仅计划中的采集任务可省略，此时第 2 项地址必填。
         collection: 采集信息，默认 None；编号存在性和启停状态由 worker 复用字段编辑规则校验。
-        format_entries: 零到多个去重格式位置；有链接时加入第一条链接，否则生成空格式入口。
     """
 
     dataset_name: EntryName

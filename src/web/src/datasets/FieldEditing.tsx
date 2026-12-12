@@ -173,9 +173,9 @@ function EditPreviewSection({ state }: { state: FieldEditingState }): ReactEleme
 function RecoveryStatus({ state }: { state: FieldEditingState }): ReactElement {
   if (state.allowed) return <></>;
   const message = state.block.isError
-    ? "无法核对导航层恢复状态，暂不能提交"
+    ? "无法核对目录恢复状态，暂不能提交"
     : state.block.data?.blocked
-      ? "导航层恢复失败，写操作被挡住"
-      : "正在核对导航层恢复状态";
+      ? "目录恢复失败，写入已暂停"
+      : "正在核对目录恢复状态";
   return <Alert type="warning" title={message} />;
 }

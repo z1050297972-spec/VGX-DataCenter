@@ -4,7 +4,7 @@ import type { AccountCall } from "./accounts";
 import { requestData } from "./_request";
 import { JOB_REQUEST_TIMEOUT_MS, type Job } from "./jobs";
 
-/** 一页规范副本表单及原字节摘要。 */
+/** 一页数据集记录表单及原字节摘要。 */
 export type EditablePage = components["schemas"]["EditableFieldsPage"];
 /** 只含修改项的预览输入。 */
 export type FieldEdits = components["schemas"]["FieldEditParameters"];
@@ -17,11 +17,11 @@ interface PageInput {
 }
 
 /**
- * 读取规范副本的分页编辑值。
+ * 读取数据集记录的分页编辑值。
  * @param input - 账号客户端、编号、文档、偏移及生命周期信号。
  * @returns 一页字段与该文件的原字节哈希。
  * @throws Error 认证、文件不可用或请求失败，由统一诊断展示。
- * @sideEffects 一次GET，不读取存储根，不写导航。
+ * @sideEffects 一次GET，不读取存储盘，不写导航。
  * @timeSemantics 请求最多JOB_REQUEST_TIMEOUT_MS，取消即停止等待，不重试。
  */
 export function getEditableFields(input: AccountCall<PageInput>): Promise<EditablePage> {

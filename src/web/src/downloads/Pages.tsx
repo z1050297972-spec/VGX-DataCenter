@@ -1,5 +1,5 @@
 import "./downloads.css";
-// 方案 A 开源下载工作台：实时生成零依赖 rdp-dl 终端命令，并可选通过极简工具引擎（ADR 0013）一键在平台后台执行同一 CLI。
+// 方案 A 开源下载工作台：实时生成零依赖 rdp-dl 终端命令，并可选通过极简工具引擎（ADR 0013）在后台执行同一 CLI。
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import {
   Alert,
@@ -257,8 +257,7 @@ export function DownloadPage(): ReactElement {
           </Space>
         </Flex>
         <Typography.Text type="secondary">
-          推荐复制下方 rdp-dl 命令在服务器终端或 systemd-run 后台直接下载（断网续传、流式 SHA-256
-          校验、自动生成 .download_receipt.json 血缘回执）；也可一键由平台工具引擎后台运行同一 CLI。
+          可在服务器终端运行生成的命令，也可以在平台后台下载。两种方式都支持断点续传和文件校验，并会保存下载来源。
         </Typography.Text>
       </header>
 
@@ -362,7 +361,7 @@ function pickDefaultRoot(writableRoots: readonly StorageRoot[]): string | undefi
   return (writableRoots.find((item) => item.online) ?? writableRoots[0])?.name;
 }
 
-// 按仓库类型隔离存储根用途：数据集允许 dataset/mixed，模型允许 model_weights/mixed（未带 usage_kind 的旧测试夹具兼容放行）。
+// 按仓库类型隔离存储盘用途：数据集允许 dataset/mixed，模型允许 model_weights/mixed（未带 usage_kind 的旧测试夹具兼容放行）。
 function matchesRepoUsageKind(root: StorageRoot, repoType: DownloadRepoType): boolean {
   const usage = (root as Partial<StorageRoot>).usage_kind;
   if (!usage) return true;
@@ -487,26 +486,26 @@ function DownloadConfigCard(props: {
 
         <Form.Item
           name="rootCheck"
-          label="目标可写存储根"
+          label="目标可写存储盘"
           required
           rules={[
             {
               validator: () =>
                 validationRef.current.outputRoot
                   ? Promise.resolve()
-                  : Promise.reject(new Error("请选择目标可写存储根")),
+                  : Promise.reject(new Error("请选择目标可写存储盘")),
             },
           ]}
           extra={
             props.writableRoots.length === 0 && !props.rootsLoading
-              ? "当前账号暂无可写存储根，请联系管理员在存储根页配置权限"
+              ? "当前账号暂无可写存储盘，请联系管理员在存储盘页配置权限"
               : undefined
           }
         >
           <ControlledFieldShell>
             <Select
-              aria-label="目标可写存储根"
-              placeholder="选择可写存储根"
+              aria-label="目标可写存储盘"
+              placeholder="选择可写存储盘"
               loading={props.rootsLoading}
               value={props.effectiveRootName}
               onChange={(value: string) => {
@@ -726,7 +725,7 @@ function TerminalCommandsCard(props: {
         </div>
 
         <CommandBlock
-          title="下载命令（自动断点续传 + 流式哈希校验 + 写入 .download_receipt.json）"
+          title="下载命令（支持断点续传和文件校验）"
           ariaLabel="终端下载命令"
           command={props.built.downloadCmd}
           primary
@@ -812,7 +811,7 @@ function PlatformRunCard(props: {
   const canSubmitRun = ready && Boolean(props.outputRoot) && !submitting;
   const canSubmitPreflight = ready && !submitting;
   return (
-    <Card title="3. 平台后台运行（调用同一 rdp-dl CLI）">
+    <Card title="3. 在平台后台运行">
       {!ready && !props.toolsLoading ? (
         props.tool === undefined ? (
           <Alert
@@ -845,8 +844,8 @@ function PlatformRunCard(props: {
       ) : (
         <div className="downloads-cmd-group">
           <Typography.Text type="secondary">
-            平台仅作为 CLI 调度壳，实时流式展示终端 stdout/stderr，并自动注入管理员已配置的
-            HF_TOKEN（密钥不写入日志）。
+            平台会实时显示终端运行日志，并自动使用管理员配置的 Hugging Face
+            访问令牌。令牌不会写入日志。
           </Typography.Text>
 
           {props.repoType === "dataset" ? (
@@ -857,7 +856,10 @@ function PlatformRunCard(props: {
                 props.onIngestModeChange(event.target.value as IngestMode);
               }}
               options={[
-                { value: "new_dataset", label: "下载完成后自动 O(1) 入库为新数据集（开源下载）" },
+                {
+                  value: "new_dataset",
+                  label: "下载完成后直接归档为新数据集（同盘只需改名，无需重复搬运或重算校验值）",
+                },
                 { value: "none", label: "仅下载到暂存目录（稍后手动入库或浏览）" },
               ]}
             />
@@ -865,7 +867,7 @@ function PlatformRunCard(props: {
             <Alert
               type="info"
               showIcon
-              title="模型权重将仅下载落盘，不自动登记为数据集"
+              title="模型权重会保存到指定目录，不会登记为数据集"
               description="下载完成后可前往「模型与权重」页执行一键权重扫描。"
             />
           )}

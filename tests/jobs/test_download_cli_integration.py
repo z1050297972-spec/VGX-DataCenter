@@ -17,7 +17,6 @@ from threading import Event, Lock
 from typing import Any, cast
 
 import pytest
-from fastapi.testclient import TestClient
 from httpx import Client, Response
 from sqlalchemy import select
 
@@ -74,6 +73,7 @@ from tests.jobs.scheduling.jobs_scheduling_support import (
     claim_fixture,
     resources_fixture,
 )
+from tests.support.http_client import TestClient
 from tests.support.nav_manifest import FakeNavigation
 
 
@@ -390,7 +390,7 @@ def test_rdp_dl_tool_run_injects_hf_token_and_ingests_receipt_provenance(
 
         final_dir = writable_root / "开源下载" / "svla_so101_pickplace"
         assert (final_dir / "token_probe.txt").read_text(encoding="utf-8") == "yes"
-        entry_dir = fake_nav.nav_root / "按任务" / "svla_so101_pickplace"
+        entry_dir = fake_nav.nav_root / "数据集" / "svla_so101_pickplace"
         info_doc = json.loads((entry_dir / "数据集信息.json").read_text(encoding="utf-8"))
         assert info_doc["data_origin"] == "开源下载"
         fields_map = {item["name"]: item["value_markdown"] for item in info_doc["fields"]}
@@ -404,10 +404,7 @@ def test_rdp_dl_tool_run_injects_hf_token_and_ingests_receipt_provenance(
         assert prov.document.lineage[0].parameters["repo_id"] == "lerobot/svla_so101_pickplace"
 
         format_entry = fake_nav.nav_root / "按格式" / "lerobot" / "3.0" / "svla_so101_pickplace"
-        if write_lerobot_meta:
-            assert format_entry.is_dir()
-        else:
-            assert not format_entry.exists()
+        assert not format_entry.exists()
     finally:
         engine.dispose()
 

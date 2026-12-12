@@ -19,7 +19,6 @@ from threading import Event, Lock
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from fastapi.testclient import TestClient
 from httpx import Client
 from pydantic import SecretStr
 from sqlalchemy import select
@@ -57,6 +56,7 @@ from rdp.storage_access import (
 )
 from tests.accounts.account_api_support import ApiCase, add_actor, api_case
 from tests.accounts.accounts_support import NOW
+from tests.support.http_client import TestClient
 
 UUID_W_PUB = "aaaa1111-1111-4111-8111-111111111111"
 UUID_W_SEC = "bbbb2222-2222-4222-8222-222222222222"
@@ -241,7 +241,7 @@ def _seed_dataset(
             )
             session.add(scan)
             session.flush()
-        ep = f"按任务/{dataset_id}"
+        ep = f"数据集/{dataset_id}"
         session.add(
             DatasetRow(
                 dataset_id=dataset_id,
@@ -266,7 +266,7 @@ def _seed_dataset(
                 path=ep,
                 dataset_id=dataset_id,
                 scan_id=scan.scan_id,
-                view="task",
+                view="dataset",
                 format=None,
                 version=None,
                 name=dataset_id,

@@ -60,7 +60,7 @@ def test_noatime_eperm_falls_back(
         enable_storage(case)
         result = scan(case)
         assert (
-            next(item for item in result.sources if item.entry_path == "按任务/libero_10").fps == 20
+            next(item for item in result.sources if item.entry_path == "数据集/libero_10").fps == 20
         )
     assert attempted and len(attempted) % 2 == 0
     for first, retry in zip(attempted[::2], attempted[1::2], strict=True):

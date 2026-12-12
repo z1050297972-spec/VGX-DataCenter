@@ -17,10 +17,10 @@ from rdp.jobs.datasets import _io, _json
 from rdp.jobs.datasets.catalog import MAX_ENTRY_MEMBERS
 from rdp.jobs.navwrite.errors import Advice, nav_external_error, nav_input_error
 from rdp.jobs.navwrite.policy import (
+    DATASET_DIRNAME,
     DATASET_ID_PREFIX,
     DATASET_NUMBER_MIN_DIGITS,
     REMOVED_DIRNAME,
-    TASK_VIEW_DIRNAME,
 )
 
 _ID_PATTERN = re.compile(rf"^{re.escape(DATASET_ID_PREFIX)}([0-9]+)$")
@@ -31,21 +31,21 @@ _LIGHT_ID_DOCUMENTS = ("数据集信息.json", "原始路径.json")
 
 
 def scan_max_dataset_number(nav_root: Path, *, checkpoint: Callable[[], None] | None = None) -> int:
-    """扫描 `按任务/` 与 `已移除/`，返回已用过的最大 dataset-N 里的 N。
+    """扫描 `数据集/` 与 `已移除/`，返回已用过的最大 dataset-N 里的 N。
 
     Args:
         nav_root: 导航层根目录绝对路径，路径分量不得是软链接。
         checkpoint: 可选取消/停止检查点；未传时使用空检查点。
 
     Returns:
-        `按任务/` 每个入口仅轻量提取 `数据集信息.json`（缺失或损坏时回退 `原始路径.json`）中的
+        `数据集/` 每个入口仅轻量提取 `数据集信息.json`（缺失或损坏时回退 `原始路径.json`）中的
         `dataset_id`，避免解析巨型 `子任务.json`；`已移除/` 每个子目录取目录名里 `dataset-N_` 的前缀；
         两处合并取最大 N。两处都没有时为 0。
 
     Raises:
         InputError: 有入口无法读出合法 dataset_id，或 `已移除/` 下有目录名不带编号前缀。
             此时无法保证取到的最大值不被漏掉的入口抬高，宁可拒绝也不分配（编号永不复用）。
-        ExternalError: `按任务/`、`已移除/` 或入口目录无法枚举。
+        ExternalError: `数据集/`、`已移除/` 或入口目录无法枚举。
 
     Side Effects:
         无（只读导航层，绝不跟随软链接）。
@@ -56,9 +56,9 @@ def scan_max_dataset_number(nav_root: Path, *, checkpoint: Callable[[], None] | 
     """
     cb = _no_checkpoint if checkpoint is None else checkpoint
     highest = 0
-    for name in _subdirectories(nav_root / TASK_VIEW_DIRNAME, cb):
+    for name in _subdirectories(nav_root / DATASET_DIRNAME, cb):
         cb()
-        rel_path = PurePosixPath(TASK_VIEW_DIRNAME, name)
+        rel_path = PurePosixPath(DATASET_DIRNAME, name)
         dataset_id = _read_entry_dataset_id_light(nav_root, rel_path, cb)
         if dataset_id is None:
             problem = nav_input_error(

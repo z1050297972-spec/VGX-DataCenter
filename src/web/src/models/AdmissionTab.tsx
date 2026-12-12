@@ -134,7 +134,7 @@ function buildMatrixColumns(handlers: {
       render: (_, row) => <AutoVerdictTag verdict={row.auto_verdict} />,
     },
     {
-      title: "新鲜度 / 过期角标",
+      title: "是否需重检",
       key: "freshness",
       render: (_, row) => <FreshnessTag freshness={row.freshness} />,
     },
@@ -240,7 +240,7 @@ function buildMatrixFilterPayload(state: {
 }
 
 function formatManifestExportNotice(manifest: PassedManifestExport): string {
-  return `已导出通过子集清单（${String(manifest.dataset_count)} 个数据集 / ${String(manifest.subset_count)} 个通过子集，已按当前账号存储根权限过滤并附带 data_signature 与导出时间戳）。`;
+  return `已导出通过子集清单（${String(manifest.dataset_count)} 个数据集 / ${String(manifest.subset_count)} 个通过子集，已按当前账号存储盘权限过滤并附带 data_signature 与导出时间戳）。`;
 }
 
 function useSyncedChosenArch(
@@ -310,7 +310,7 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
   const jobFeedback = useModelJobFeedback((_settled, succeeded) => {
     void queryClient.invalidateQueries({ queryKey: ["models"] });
     if (succeeded) {
-      setNotice("准入检测作业已完成，已刷新矩阵结果。");
+      setNotice("准入检查已完成，结果已更新。");
     } else {
       setNotice(null);
     }
@@ -907,7 +907,7 @@ function AdmissionBatchCard({
       title="批量检查与清单导出"
       extra={
         <Space size="small" wrap>
-          <span className="models-sub-caption">已按当前账号存储根权限自动过滤</span>
+          <span className="models-sub-caption">已按当前账号存储盘权限自动过滤</span>
           <Button
             size="small"
             type={guideOpen ? "primary" : "default"}
@@ -978,13 +978,13 @@ function AdmissionBatchCard({
                   </Button>
                 </Tooltip>
                 {uncheckedCount > 0 && (
-                  <Tooltip title="自动挑出当前列表里还没检查过的数据集，按快速抽样批量开查">
+                  <Tooltip title="自动挑出当前列表里还没检查过的数据集，按快速抽样批量检查">
                     <Button disabled={submitting} onClick={onCheckUnchecked}>
                       批量检查未检数据集 ({String(uncheckedCount)})
                     </Button>
                   </Tooltip>
                 )}
-                <Tooltip title="对已完成自动检查但仍处于「待人工审核」的数据集自动给初审结论：L1 硬门槛全过且无全维同帧拷贝的直接放行「可进管线」，其余标为「需适配」并写明原因（不会覆盖已审核记录）">
+                <Tooltip title="对已完成自动检查但仍处于「待人工审核」的数据集自动给初审结论：必过基础项（L1）全过且无全维同帧拷贝的直接放行「可进管线」，其余标为「需适配」并写明原因（不会覆盖已审核记录）">
                   <Button
                     disabled={autoReviewCount === 0 || autoReviewing || submitting}
                     loading={autoReviewing}

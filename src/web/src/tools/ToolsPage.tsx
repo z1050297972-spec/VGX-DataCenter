@@ -250,7 +250,7 @@ function ToolsCatalogGrid(props: {
   if (!props.pending && props.items.length === 0 && !props.hasError) {
     return (
       <Card>
-        <Empty description="尚未发现工具清单（请在工具目录放置 rdp-tool.toml 或在 _manifests/ 放外置清单）" />
+        <Empty description="尚未找到可用工具。请联系管理员检查工具目录下的 rdp-tool.toml 或 _manifests/ 中的配置。" />
       </Card>
     );
   }
@@ -274,7 +274,7 @@ function ToolsCatalogGrid(props: {
         <Alert
           type="info"
           showIcon
-          title={`已预选源数据集：${props.datasetIdHint}（点击任意工具卡片将自动带入该数据集）`}
+          title={`已预选源数据集：${props.datasetIdHint}（选择工具后会自动填入该数据集）`}
         />
       )}
       <div className="tools-toolbar">
@@ -282,7 +282,7 @@ function ToolsCatalogGrid(props: {
           allowClear
           className="tools-search-input"
           aria-label="搜索工具"
-          placeholder="搜索工具名、tool_id、适用数据集、机型或格式…"
+          placeholder="搜索工具名称、编号、数据集、机型或格式"
           value={props.keyword}
           onChange={(event) => {
             props.onKeywordChange(event.target.value);
@@ -906,7 +906,7 @@ function useDefaultOutputRoot(
   writableRoots: readonly { name: string }[],
 ): void {
   useEffect(() => {
-    // 存储根列表异步返回或切换模式导致原选存储根不再适用时，自动切回首个合法在线可写根。
+    // 存储盘列表异步返回或切换模式导致原选存储盘不再适用时，自动切回首个合法在线可写根。
     const current = form.getFieldsValue().output_root;
     const stillValid = Boolean(current && writableRoots.some((item) => item.name === current));
     if (defaultRoot && (!current || !stillValid)) {
@@ -993,7 +993,7 @@ function buildLivePreview(
   values: Partial<LaunchFormValues> | undefined,
 ): string | null {
   if (!tool.executable_path || activeMode.runArgs.length === 0) return null;
-  const rootPart = values?.output_root || "<可写存储根>";
+  const rootPart = values?.output_root || "<可写存储盘>";
   return buildCommandPreview({
     executable: tool.executable_path,
     toolDir: tool.tool_dir ?? "<工具目录>",
@@ -1032,7 +1032,7 @@ function ToolMetaTags(props: { tool: ToolSummary; activeMode: EffectiveModeView 
       {activeMode.usesOutputDir ? (
         <Tag>整包输出（1 个数据集）</Tag>
       ) : inPlace ? (
-        <Tag color="warning">原位修改输入（无新目录产物）</Tag>
+        <Tag color="warning">直接修改原文件，不生成新目录</Tag>
       ) : (
         <Tag>无新目录产物</Tag>
       )}
@@ -1126,7 +1126,7 @@ function ToolInputFields(props: {
           }}
           options={[
             { value: "dataset", label: "选择已登记数据集" },
-            { value: "path", label: "输入存储根绝对路径" },
+            { value: "path", label: "输入存储盘绝对路径" },
           ]}
         />
       </Form.Item>
@@ -1161,7 +1161,7 @@ function ToolInputFields(props: {
         <Form.Item
           name="input_path"
           label="源数据路径"
-          rules={[{ required: true, message: "请输入存储根内的绝对路径" }]}
+          rules={[{ required: true, message: "请输入存储盘内的绝对路径" }]}
         >
           <Input placeholder="/mnt/dataset1/..." />
         </Form.Item>
@@ -1179,7 +1179,7 @@ function ToolOutputFields(props: {
   if (!props.usesOutputDir) {
     return (
       <Typography.Paragraph type="secondary">
-        当前模式不写入新数据集输出目录，将自动复用本机工作区（tool_scratch），无需选择可写输出存储根。
+        当前模式不写入新数据集输出目录，将自动复用本机工作区（tool_scratch），无需选择可写输出存储盘。
       </Typography.Paragraph>
     );
   }
@@ -1188,11 +1188,11 @@ function ToolOutputFields(props: {
     <>
       <Form.Item
         name="output_root"
-        label="输出可写存储根"
-        rules={[{ required: true, message: "请选择可写存储根" }]}
+        label="输出可写存储盘"
+        rules={[{ required: true, message: "请选择可写存储盘" }]}
       >
         <Select
-          placeholder="选择可写存储根"
+          placeholder="选择可写存储盘"
           loading={props.rootsLoading}
           options={props.writableRoots.map((root) => ({
             value: root.name,

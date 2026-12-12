@@ -7,7 +7,6 @@ from typing import cast
 
 import pytest
 from argon2 import PasswordHasher
-from fastapi.testclient import TestClient
 from httpx import Client
 from sqlalchemy import Engine
 
@@ -27,9 +26,10 @@ from tests.accounts.account_api_support import ApiCase, Clock
 from tests.accounts.accounts_support import EXAMPLE_SECRET, NOW
 from tests.datasets.datasets_execution_support import dataset_case
 from tests.jobs.scheduling.jobs_scheduling_support import catalog_fixture
+from tests.support.http_client import TestClient
 from tests.support.nav_manifest import FakeNavigation
 
-ENTRY = "按任务/libero_10"
+ENTRY = "数据集/libero_10"
 FORMAT_ENTRY = "按格式/lerobot/3.0/libero_10"
 
 
@@ -142,5 +142,16 @@ def seed_historical_index(
                         continue
                     columns = [source.tables[table.name].c[column.name] for column in table.columns]
                     rows = [dict(row) for row in reader.execute(select(*columns)).mappings()]
+                    for row in rows:
+                        if table.name == "dataset_entries":
+                            row["view"] = "task"
+                        for key in (
+                            "path",
+                            "entry_path",
+                            "derived_entry_path",
+                            "canonical_entry_path",
+                        ):
+                            if str(row.get(key)).startswith("数据集/"):
+                                row[key] = str(row[key]).replace("数据集/", "按任务/", 1)
                     if rows:
                         writer.execute(table.insert(), rows)

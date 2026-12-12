@@ -62,7 +62,6 @@ class SizeEntry:
     """入口身份和链接的冻结副本。"""
 
     path: str
-    canonical: bool
     links: tuple[SizeLink, ...]
 
 
@@ -117,7 +116,7 @@ def snapshot(
                 )
                 for row in links_by_entry.get(entry.path, ())
             )
-            entries.append(SizeEntry(entry.path, entry.view == "task", links))
+            entries.append(SizeEntry(entry.path, links))
         result.append(
             SizeDataset(
                 ds_row.dataset_id,
@@ -293,7 +292,7 @@ def publish(
                 incomplete_count=sum(value.incomplete_count for value in selected),
             )
         )
-        if entry.canonical and sum(item.canonical for item in dataset.entries) == 1:
+        if len(dataset.entries) == 1:
             session.execute(
                 update(DatasetRow)
                 .where(DatasetRow.dataset_id == dataset.dataset_id)
@@ -314,14 +313,14 @@ def publish(
 def _incomplete(
     session: Session, dataset: SizeDataset, values: dict[tuple[str, int], SizeValue]
 ) -> None:
-    """一个数据集只按规范入口计发现，不能把两个视图重复计成两次下载。"""
+    """同编号有多个目录时不推断未完成文件属于哪一套数据。"""
     owner = "dataset:" + dataset.dataset_id
     session.execute(
         delete(FindingRow).where(
             FindingRow.owner_key == owner, FindingRow.rule == "DOWNLOAD_INCOMPLETE"
         )
     )
-    canonical = tuple(entry for entry in dataset.entries if entry.canonical)
+    canonical = dataset.entries
     if len(canonical) != 1:
         return
     selected = [values[(canonical[0].path, link.ordinal)] for link in canonical[0].links]

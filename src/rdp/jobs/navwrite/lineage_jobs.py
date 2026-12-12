@@ -142,7 +142,7 @@ def _build(
                 CheckNote(
                     name="人工转换关系",
                     scope=CheckScope.FULL,
-                    detail="只改按任务入口来源.json；核对输入存在和人工记录删除权限。新增记录的 job_id、记录人和 UTC 时刻在确认写入时由服务器填入。",
+                    detail="只改数据集目录来源.json；核对输入存在和人工记录删除权限。新增记录的 job_id、记录人和 UTC 时刻在确认写入时由服务器填入。",
                 ),
             ),
             notices=(),

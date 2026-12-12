@@ -10,11 +10,9 @@ from tests.support.nav_manifest import FakeNavigation
 def test_created_dataset_supports_origin_detail_filter_and_update(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
-    """合并契约：新建来源可被两视图详情、索引筛选及字段编辑读取，格式副本不复制来源。"""
+    """合并契约：新建来源可被详情、索引筛选及字段编辑读取。"""
     with creation_api_case(tmp_path, fake_nav) as (api, deps):
-        preview = preview_job(
-            api, deps, fake_nav, operation="dataset", format_entries=[{"format": "mcap"}]
-        )
+        preview = preview_job(api, deps, fake_nav, operation="dataset")
         view = api.client.get(f"/api/datasets/creation-previews/{preview}")
         assert view.status_code == 200, view.text
         dataset = view.json()["dataset_id"]
@@ -65,7 +63,7 @@ def test_created_dataset_supports_origin_detail_filter_and_update(
                     ]
                     == []
                 )
-            for entry in ("按任务/接口新数据集", "按格式/mcap/接口新数据集"):
+            for entry in ("数据集/接口新数据集",):
                 response = api.client.get("/api/datasets/detail", params={"entry_path": entry})
                 assert response.status_code == 200, response.text
                 provenance = response.json()["provenance"]

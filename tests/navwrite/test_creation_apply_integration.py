@@ -16,7 +16,7 @@ def test_changed_json_uses_actual_write_before_image(
 
     with creation_api_case(tmp_path, fake_nav) as (api, deps):
         identifier = preview_job(api, deps, fake_nav)
-        path = deps.rescan.nav_root / "按任务/EgoProDemo/原始路径.json"
+        path = deps.rescan.nav_root / "数据集/EgoProDemo/原始路径.json"
         value = json.loads(path.read_text())
         value["external_change"] = 1
         path.write_text(json.dumps(value))
@@ -28,9 +28,9 @@ def test_changed_json_uses_actual_write_before_image(
         record = run_queued(api, deps, submitted.json()["job_id"])
         assert record.summary is not None and not record.summary.aborted, record.diagnostics
         change = read_change_record(deps.paths, record.job_id)
-        step = next(item for item in change.steps if item.path == "按任务/EgoProDemo/原始路径.json")
+        step = next(item for item in change.steps if item.path == "数据集/EgoProDemo/原始路径.json")
         assert step.before is not None and step.before.content == actual_before.decode()
-        assert (deps.rescan.nav_root / "按任务/EgoProDemo/新增链接").is_symlink()
+        assert (deps.rescan.nav_root / "数据集/EgoProDemo/新增链接").is_symlink()
 
 
 def test_unrelated_link_and_names_do_not_block_write(
@@ -41,7 +41,7 @@ def test_unrelated_link_and_names_do_not_block_write(
 
     with creation_api_case(tmp_path, fake_nav) as (api, deps):
         identifier = preview_job(api, deps, fake_nav)
-        root = deps.rescan.nav_root / "按任务/EgoProDemo"
+        root = deps.rescan.nav_root / "数据集/EgoProDemo"
         link = root / "原始数据"
         link.unlink()
         link.symlink_to(deps.rescan.roots[0].path)
@@ -68,7 +68,7 @@ def test_new_dataset_number_and_destination_conflict(
             if mutation == "number":
                 (deps.rescan.nav_root / "已移除/dataset-60_old").mkdir(parents=True)
             else:
-                (deps.rescan.nav_root / "按任务/接口新数据集").mkdir()
+                (deps.rescan.nav_root / "数据集/接口新数据集").mkdir()
             before = tree_state(deps.rescan.nav_root)
             submitted = api.client.post(
                 "/api/datasets/creation-writes", json={"preview_job_id": identifier}
@@ -126,9 +126,7 @@ def test_apply_reindex_sizing_and_change_record(tmp_path: Path, fake_nav: FakeNa
     with creation_api_case(tmp_path, fake_nav) as (api, deps):
         from rdp.jobs.navwrite.changes import read_change_record
 
-        identifier = preview_job(
-            api, deps, fake_nav, operation="dataset", format_entries=[{"format": "mcap"}]
-        )
+        identifier = preview_job(api, deps, fake_nav, operation="dataset")
         submitted = api.client.post(
             "/api/datasets/creation-writes", json={"preview_job_id": identifier}
         )
@@ -152,7 +150,7 @@ def test_apply_reindex_sizing_and_change_record(tmp_path: Path, fake_nav: FakeNa
 
 
 def test_copy_drill_link_and_dataset_panel(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证契约：验收 1 的自动替代：临时导航样本完成建链、场景一、预计 dataset-36 和格式副本，再扫描不新增需要处理；不读真实部署或挂载数据。"""
+    """验证契约：验收 1 的自动替代：临时导航样本完成建链、场景一、预计 dataset-36，再扫描不新增需要处理；不读真实部署或挂载数据。"""
     import json
 
     from tests.navwrite.creation_support import creation_api_case, preview_job, run_queued
@@ -170,9 +168,7 @@ def test_copy_drill_link_and_dataset_panel(tmp_path: Path, fake_nav: FakeNavigat
 
         before = required()
         for operation in ("link", "dataset"):
-            identifier = preview_job(
-                api, deps, fake_nav, operation=operation, format_entries=[{"format": "mcap"}]
-            )
+            identifier = preview_job(api, deps, fake_nav, operation=operation)
             submitted = api.client.post(
                 "/api/datasets/creation-writes", json={"preview_job_id": identifier}
             )
@@ -180,5 +176,5 @@ def test_copy_drill_link_and_dataset_panel(tmp_path: Path, fake_nav: FakeNavigat
             result = run_queued(api, deps, submitted.json()["job_id"])
             assert result.summary is not None and not result.summary.aborted
         assert required() <= before
-        assert (deps.rescan.nav_root / "按任务/接口新数据集/新增链接").is_symlink()
-        assert (deps.rescan.nav_root / "按格式/mcap/接口新数据集/新增链接").is_symlink()
+        assert (deps.rescan.nav_root / "数据集/接口新数据集/新增链接").is_symlink()
+        assert not (deps.rescan.nav_root / "按格式").exists()

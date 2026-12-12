@@ -48,7 +48,7 @@ export function DatasetModelsCard({
     void summaryQuery.refetch();
     void queryClient.invalidateQueries({ queryKey: ["models"] });
     if (succeeded) {
-      setNotice("快速准入检查作业已完成，已自动刷新最新准入结论。");
+      setNotice("快速检查已完成，准入结果已更新。");
     } else {
       setNotice(null);
     }

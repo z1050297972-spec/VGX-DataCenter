@@ -1,4 +1,4 @@
-// 数据集列表多选批量分类标注弹窗：复用受控 editable-fields + auto_apply 导航写入流水线，不绕过写锁与前像校验。
+// 数据集列表多选批量修改分类弹窗：复用受控 editable-fields + auto_apply 导航写入流水线，不绕过写锁与前像校验。
 import { useRef, useState, type ReactElement } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Flex, Modal, Progress, Radio, Select, Typography } from "antd";
@@ -45,7 +45,7 @@ export interface BatchClassificationModalProps {
 
 function buildTagOptions(
   terms: DatasetFilters["scene_vocabulary"] | undefined,
-  candidates: DatasetFilters["scenes"] | undefined,
+  candidates: DatasetFilters["tasks"] | undefined,
 ): { value: string; label: string }[] {
   const map = new Map<string, { value: string; label: string }>();
   for (const term of terms ?? []) {
@@ -232,7 +232,7 @@ export function BatchClassificationModal({
   return (
     <Modal
       open={open}
-      title={`批量分类标注（已选 ${String(targets.length)} 个数据集）`}
+      title={`批量修改分类（已选 ${String(targets.length)} 个数据集）`}
       footer={null}
       width={620}
       destroyOnHidden
@@ -349,7 +349,7 @@ function BatchClassificationFormBody({
   return (
     <Flex vertical gap="middle">
       <Typography.Text type="secondary">
-        逐条经受控导航写锁更新数据集的场景、任务或数据来源，绝不触碰存储根上的原始数据文件。
+        逐条经受控导航写锁更新数据集的场景、任务或数据来源，绝不触碰存储盘上的原始数据文件。
       </Typography.Text>
 
       {failureError !== null && <DiagnosticCard failure={toFailureView(failureError)} />}

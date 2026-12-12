@@ -28,7 +28,7 @@ from rdp.jobs._process_io import run_bounded_command
 from rdp.jobs.datasets._readonly import refresh_directory_cache
 from rdp.jobs.datasets.reading import discover_entries, read_entry
 from rdp.jobs.datasets.rescan import RescanDependencies
-from rdp.jobs.datasets.types import Link, View
+from rdp.jobs.datasets.types import Link
 from rdp.jobs.errors import JobNotFoundError
 from rdp.jobs.navwrite.create_models import validate_entry_name
 from rdp.jobs.registry import StorageUse
@@ -351,7 +351,7 @@ def _resolve_dataset_input(
     writable_roots: frozenset[str] | None = None,
     require_writable_input: bool = False,
 ) -> ResolvedInput:
-    """从导航层按任务视图找到 dataset_id 对应的数据路径并校验所在存储根在线与 ACL 权限。"""
+    """从导航层数据集目录找到 dataset_id 对应的数据路径并校验所在存储根在线与 ACL 权限。"""
     from collections.abc import Callable
     from typing import cast
 
@@ -359,8 +359,6 @@ def _resolve_dataset_input(
     active_roots = _active_storage_roots(rescan)
     catalog = discover_entries(rescan.nav_root)
     for location in catalog.entries:
-        if location.view is not View.TASK:
-            continue
         snapshot = read_entry(rescan.nav_root, location, checkpoint=check_fn)
         if snapshot.dataset_id != dataset_id:
             continue
@@ -396,7 +394,7 @@ def _resolve_dataset_input(
     raise _runner_input_error(
         "TOOL_DATASET_NOT_FOUND",
         f"导航层中未找到数据集 {dataset_id}",
-        "选择已登记且在按任务视图中存在的数据集",
+        "选择已登记且在数据集目录中存在的数据集",
         status_code=404,
     )
 

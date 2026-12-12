@@ -362,8 +362,8 @@ export function NavigationDifferences(props: DifferencesProps): ReactElement {
           columns={[
             { title: "步骤路径", dataIndex: "file" },
             { title: "操作", dataIndex: "json_path" },
-            { title: "前像", dataIndex: "before" },
-            { title: "后像", dataIndex: "after" },
+            { title: "修改前", dataIndex: "before" },
+            { title: "修改后", dataIndex: "after" },
           ]}
         />
       )}

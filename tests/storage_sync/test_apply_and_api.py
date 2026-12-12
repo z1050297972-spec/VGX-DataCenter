@@ -2,7 +2,7 @@
 
 覆盖：
 1. 两阶段预览 → 勾选/覆盖 → 原子应用：新增默认 data_origin="未知"、顶部批量来源覆盖、单条覆盖、
-   同构容器 merged 与 split 两种模式、扩展格式（hdf5/zarr）仅建按任务入口、批前快照、索引重算
+   同构容器 merged 与 split 两种模式、扩展格式（hdf5/zarr）仅建数据集入口、批前快照、索引重算
    （datasets.data_signature）、定向 dataset_sizing 提交与 SYNC_STORAGE_DATASETS 审计日志；
 2. 锁内 prepare_locked 增量刷新：对既有更新、同根改名与路径迁移 100% 保留人工标注（含 14 项 Markdown、
    未知扩展键与 来源.json）、无关数据集发生大小同步不触发冲突、勾选目标客观链接漂移触发 ConflictError；
@@ -26,7 +26,6 @@ from threading import Event, Lock
 from typing import cast
 from zoneinfo import ZoneInfo
 
-from fastapi.testclient import TestClient
 from httpx import Client
 from pydantic import SecretStr
 from sqlalchemy import select
@@ -77,6 +76,7 @@ from rdp.storage_access import (
 from tests.accounts.account_api_support import ApiCase, add_actor, api_case
 from tests.jobs.scheduling.jobs_scheduling_support import claim_fixture, resources_fixture
 from tests.storage_sync.test_scanner import create_nav_dataset, make_lerobot_dir
+from tests.support.http_client import TestClient
 
 NOW = datetime(2026, 12, 5, 11, 0, tzinfo=UTC)
 
@@ -146,8 +146,7 @@ class SyncApiEnv:
 def sync_api_env(tmp_path: Path) -> Generator[SyncApiEnv]:
     """装配带 storage_sync 路由、Worker 执行依赖与临时导航层的完整测试环境。"""
     nav_root = tmp_path / "nav"
-    (nav_root / "按任务").mkdir(parents=True)
-    (nav_root / "按格式").mkdir(parents=True)
+    (nav_root / "数据集").mkdir(parents=True)
     storage_base = tmp_path / "srv_storage"
     storage_base.mkdir(parents=True)
     state_dir = tmp_path / "state"
@@ -267,11 +266,9 @@ def test_end_to_end_new_datasets_defaults_batch_override_and_split_vs_merged(
         rec1 = env.run_queued_job(int(apply_default.json()["job_id"]))
         assert rec1.summary is not None and rec1.summary.outcome is JobOutcome.SUCCEEDED
 
-        default_info = _read_json(env.nav_root / "按任务" / "default_lr" / "数据集信息.json")
+        default_info = _read_json(env.nav_root / "数据集" / "default_lr" / "数据集信息.json")
         assert default_info["data_origin"] == "未知"
-        assert (
-            env.nav_root / "按格式" / "lerobot" / "2.1" / "default_lr" / "原始路径.json"
-        ).exists()
+        assert not (env.nav_root / "按格式").exists()
 
         # 第二批应用剩余 4 项：batch_data_origin="开源下载"，单条覆盖 override_mcap，merged_suite 整合，split_suite 拆分。
         apply_batch = env.api.client.post(
@@ -308,27 +305,27 @@ def test_end_to_end_new_datasets_defaults_batch_override_and_split_vs_merged(
         rec2 = env.run_queued_job(apply_job_id)
         assert rec2.summary is not None and rec2.summary.outcome is JobOutcome.SUCCEEDED
 
-        # 1. HDF5 继承 batch_data_origin="开源下载"，仅建按任务入口（不违反按格式 CHECK 约束）。
-        hdf5_info = _read_json(env.nav_root / "按任务" / "batch_hdf5" / "数据集信息.json")
+        # 1. HDF5 继承 batch_data_origin="开源下载"，仅建数据集入口。
+        hdf5_info = _read_json(env.nav_root / "数据集" / "batch_hdf5" / "数据集信息.json")
         assert hdf5_info["data_origin"] == "开源下载"
-        hdf5_manifest = _read_json(env.nav_root / "按任务" / "batch_hdf5" / "原始路径.json")
+        hdf5_manifest = _read_json(env.nav_root / "数据集" / "batch_hdf5" / "原始路径.json")
         hdf5_sources = cast(list[dict[str, object]], hdf5_manifest["sources"])
         assert hdf5_sources[0]["format"] == "hdf5"
         assert not (env.nav_root / "按格式" / "hdf5").exists()
 
-        # 2. MCAP 单条覆盖优先生效，且同步生成 按格式/mcap/CustomMcap。
-        mcap_info = _read_json(env.nav_root / "按任务" / "CustomMcap" / "数据集信息.json")
+        # 2. MCAP 单条覆盖优先生效，格式仅保存在数据块上。
+        mcap_info = _read_json(env.nav_root / "数据集" / "CustomMcap" / "数据集信息.json")
         assert mcap_info["data_origin"] == "真机采集"
         assert mcap_info["robot_model"] == "franka"
         assert mcap_info["tasks"] == ["grasp"]
         assert mcap_info["scene"] == ["lab"]
-        assert (env.nav_root / "按格式" / "mcap" / "CustomMcap" / "原始路径.json").exists()
+        assert not (env.nav_root / "按格式").exists()
 
         # 3. merged_suite 归并为 1 个数据集且含 2 个 sources；split_suite 拆分为 2 个独立数据集。
-        merged_manifest = _read_json(env.nav_root / "按任务" / "merged_suite" / "原始路径.json")
+        merged_manifest = _read_json(env.nav_root / "数据集" / "merged_suite" / "原始路径.json")
         assert len(cast(list[object], merged_manifest["sources"])) == 2
-        assert (env.nav_root / "按任务" / "spatial" / "原始路径.json").exists()
-        assert (env.nav_root / "按任务" / "object" / "原始路径.json").exists()
+        assert (env.nav_root / "数据集" / "spatial" / "原始路径.json").exists()
+        assert (env.nav_root / "数据集" / "object" / "原始路径.json").exists()
 
         # 4. 批前快照、DB 索引 data_signature、定向 dataset_sizing 作业与审计日志均已落盘。
         snapshots_dir = env.paths.root / "nav-snapshots"
@@ -397,7 +394,6 @@ def test_existing_update_rename_migration_removal_preserve_manual_fields_and_ign
                     "source_role": "data",
                 }
             ],
-            format_entry_rel="按格式/lerobot/2.1/RoboMindV1",
         )
 
         # 3. 同根改名（dataset-0003）：libero_old 消失，同根出现 libero_old_v3（含两个同构子集）。
@@ -427,7 +423,6 @@ def test_existing_update_rename_migration_removal_preserve_manual_fields_and_ign
                     "source_role": "data",
                 },
             ],
-            format_entry_rel="按格式/lerobot/2.1/LiberoOld",
         )
         new_libero = make_lerobot_dir(root / "libero_old_v3" / "spatial", codebase_version="v3.0")
         make_lerobot_dir(root / "libero_old_v3" / "object", codebase_version="v3.0")
@@ -441,7 +436,6 @@ def test_existing_update_rename_migration_removal_preserve_manual_fields_and_ign
             dataset_id="dataset-0004",
             name="MigratedDS",
             links={"原始数据": old_mount / "mig_ds"},
-            format_entry_rel="按格式/lerobot/2.1/MigratedDS",
         )
         with session_scope(env.api.engine) as session:
             mig_row = StorageRootPathMigrationRow(
@@ -456,7 +450,7 @@ def test_existing_update_rename_migration_removal_preserve_manual_fields_and_ign
             session.flush()
             migration_id = mig_row.migration_id
 
-        # 5. 疑似整库移除（dataset-0005）：链接确认不存在，带按格式副本；盘上其余文件纹丝不动。
+        # 5. 疑似整库移除（dataset-0005）：链接确认不存在；盘上其余文件纹丝不动。
         decoy_file = root / "keep_untouched.txt"
         decoy_file.write_text("do-not-touch", encoding="utf-8")
         create_nav_dataset(
@@ -464,7 +458,6 @@ def test_existing_update_rename_migration_removal_preserve_manual_fields_and_ign
             dataset_id="dataset-0005",
             name="GoneDS",
             links={"原始数据": root / "completely_gone_dir"},
-            format_entry_rel="按格式/lerobot/2.1/GoneDS",
         )
 
         # 第一阶段：执行扫描。
@@ -477,14 +470,14 @@ def test_existing_update_rename_migration_removal_preserve_manual_fields_and_ign
 
         # 扫描后、应用前：
         # (a) 修改无关数据集（模拟 nav_size_sync 更新大小）。
-        unrel_info_path = env.nav_root / "按任务" / "UnrelatedDS" / "数据集信息.json"
+        unrel_info_path = env.nav_root / "数据集" / "UnrelatedDS" / "数据集信息.json"
         unrel_info = _read_json(unrel_info_path)
         unrel_info["size_synced_after_scan"] = "12.3 GiB"
         unrel_info_path.write_bytes(dump_navigation_json(unrel_info))
 
         # (b) 修改 3 个即将被勾选应用的既有数据集的全部人工标注、未知扩展键与 来源.json。
         for ds_name in ("RoboMindV1", "LiberoOld", "MigratedDS"):
-            info_path = env.nav_root / "按任务" / ds_name / "数据集信息.json"
+            info_path = env.nav_root / "数据集" / ds_name / "数据集信息.json"
             info_doc = _read_json(info_path)
             info_doc["robot_model"] = "custom_humanoid_v2"
             info_doc["scene"] = ["kitchen", "office"]
@@ -497,7 +490,7 @@ def test_existing_update_rename_migration_removal_preserve_manual_fields_and_ign
             fields[0]["value_markdown"] = "人工填写的第一项 Markdown"
             info_path.write_bytes(dump_navigation_json(info_doc))
 
-            prov_path = env.nav_root / "按任务" / ds_name / "来源.json"
+            prov_path = env.nav_root / "数据集" / ds_name / "来源.json"
             prov_doc = _read_json(prov_path)
             prov_doc["manual_provenance_marker"] = f"keep-{ds_name}"
             prov_path.write_bytes(dump_navigation_json(prov_doc))
@@ -521,7 +514,7 @@ def test_existing_update_rename_migration_removal_preserve_manual_fields_and_ign
 
         # 核对 3 个保留数据集的人工标注、未知扩展键与 来源.json 100% 原样保留！
         for ds_name in ("RoboMindV1", "LiberoOld", "MigratedDS"):
-            live_info = _read_json(env.nav_root / "按任务" / ds_name / "数据集信息.json")
+            live_info = _read_json(env.nav_root / "数据集" / ds_name / "数据集信息.json")
             assert live_info["robot_model"] == "custom_humanoid_v2"
             assert live_info["scene"] == ["kitchen", "office"]
             assert live_info["tasks"] == ["fold_cloth"]
@@ -531,26 +524,26 @@ def test_existing_update_rename_migration_removal_preserve_manual_fields_and_ign
             assert live_info["x_custom_ext"] == {"author": "qa", "score": 99}
             live_fields = cast(list[dict[str, object]], live_info["fields"])
             assert live_fields[0]["value_markdown"] == "人工填写的第一项 Markdown"
-            live_prov = _read_json(env.nav_root / "按任务" / ds_name / "来源.json")
+            live_prov = _read_json(env.nav_root / "数据集" / ds_name / "来源.json")
             assert live_prov["manual_provenance_marker"] == f"keep-{ds_name}"
 
         # 核对 RoboMindV1 客观 sources 已纳入 sub_b。
-        rm_manifest = _read_json(env.nav_root / "按任务" / "RoboMindV1" / "原始路径.json")
+        rm_manifest = _read_json(env.nav_root / "数据集" / "RoboMindV1" / "原始路径.json")
         rm_directs = {
             str(src["direct_path"]) for src in cast(list[dict[str, object]], rm_manifest["sources"])
         }
         assert str(container_dir / "sub_b") in rm_directs
 
         # 核对 LiberoOld 锁定原 dataset-0003 且软链改指向 libero_old_v3。
-        lib_link = env.nav_root / "按任务" / "LiberoOld" / "原始数据"
+        lib_link = env.nav_root / "数据集" / "LiberoOld" / "原始数据"
         assert str(lib_link.readlink()) == str(new_libero.parent)
-        lib_manifest = _read_json(env.nav_root / "按任务" / "LiberoOld" / "原始路径.json")
+        lib_manifest = _read_json(env.nav_root / "数据集" / "LiberoOld" / "原始路径.json")
         assert lib_manifest["dataset_id"] == "dataset-0003"
 
         # 核对 MigratedDS 软链与 direct_path 指向新位置、original_path 保持旧路径、迁移单标为 applied。
-        mig_link = env.nav_root / "按任务" / "MigratedDS" / "原始数据"
+        mig_link = env.nav_root / "数据集" / "MigratedDS" / "原始数据"
         assert str(mig_link.readlink()) == str(migrated_target)
-        mig_manifest = _read_json(env.nav_root / "按任务" / "MigratedDS" / "原始路径.json")
+        mig_manifest = _read_json(env.nav_root / "数据集" / "MigratedDS" / "原始路径.json")
         mig_src = cast(list[dict[str, object]], mig_manifest["sources"])[0]
         assert mig_src["direct_path"] == str(migrated_target)
         assert mig_src["original_path"] == str(old_mount / "mig_ds")
@@ -560,10 +553,12 @@ def test_existing_update_rename_migration_removal_preserve_manual_fields_and_ign
             assert persisted_mig.status == PathMigrationStatus.APPLIED.value
             assert persisted_mig.resolved_at is not None
 
-        # 核对 GoneDS 安全移入 已移除/dataset-0005_GoneDS（含格式副本），磁盘无损，编号不再复用且跳过大小统计。
-        assert not (env.nav_root / "按任务" / "GoneDS").exists()
+        # 核对 GoneDS 安全移入 已移除/dataset-0005_GoneDS，磁盘无损，编号不再复用且跳过大小统计。
+        assert not (env.nav_root / "数据集" / "GoneDS").exists()
         assert (env.nav_root / "已移除" / "dataset-0005_GoneDS" / "原始路径.json").exists()
-        assert (env.nav_root / "已移除" / "dataset-0005_GoneDS__格式_1" / "原始路径.json").exists()
+        assert not (
+            env.nav_root / "已移除" / "dataset-0005_GoneDS__格式_1" / "原始路径.json"
+        ).exists()
         assert decoy_file.read_text(encoding="utf-8") == "do-not-touch"
         assert scan_max_dataset_number(env.nav_root) == 5
 
@@ -598,7 +593,7 @@ def test_selected_dataset_link_drift_conflicts_and_rename_split_mode(tmp_path: P
         ren = report.renames_or_replacements[0]
 
         # 1. 扫描后人为改写已勾选数据集的客观软链目标 -> 锁内检测到客观漂移，作业失败且导航层零变更。
-        link_path = env.nav_root / "按任务" / "OldTask" / "原始数据"
+        link_path = env.nav_root / "数据集" / "OldTask" / "原始数据"
         orig_target = str(link_path.readlink())
         link_path.unlink()
         link_path.symlink_to(root / "someone_else_repointed")
@@ -614,7 +609,7 @@ def test_selected_dataset_link_drift_conflicts_and_rename_split_mode(tmp_path: P
         failed_rec = env.run_queued_job(int(bad_apply.json()["job_id"]))
         assert failed_rec.summary is not None and failed_rec.summary.outcome is JobOutcome.FAILED
         # 确认未被移入 已移除/。
-        assert (env.nav_root / "按任务" / "OldTask").exists()
+        assert (env.nav_root / "数据集" / "OldTask").exists()
 
         # 2. 恢复软链后以 split_new_and_remove 模式执行：旧库进 已移除/dataset-0001_OldTask，新库分配 dataset-02（不复用 1 号）。
         link_path.unlink()
@@ -637,7 +632,7 @@ def test_selected_dataset_link_drift_conflicts_and_rename_split_mode(tmp_path: P
         ok_rec = env.run_queued_job(int(split_apply.json()["job_id"]))
         assert ok_rec.summary is not None and ok_rec.summary.outcome is JobOutcome.SUCCEEDED
         assert (env.nav_root / "已移除" / "dataset-0001_OldTask" / "原始路径.json").exists()
-        new_manifest = _read_json(env.nav_root / "按任务" / new_task_dir.name / "原始路径.json")
+        new_manifest = _read_json(env.nav_root / "数据集" / new_task_dir.name / "原始路径.json")
         assert new_manifest["dataset_id"] == "dataset-02"
 
 
@@ -743,4 +738,4 @@ def test_http_api_admin_auth_validation_root_usage_and_worker_acl_demotion(tmp_p
 
         blocked_rec = env.run_queued_job(apply_job_id)
         assert blocked_rec.summary is not None and blocked_rec.summary.outcome is JobOutcome.FAILED
-        assert not (env.nav_root / "按任务" / "api_ds").exists()
+        assert not (env.nav_root / "数据集" / "api_ds").exists()

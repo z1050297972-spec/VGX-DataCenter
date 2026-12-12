@@ -116,14 +116,14 @@ def test_preview_options_registry(tmp_path: Path, fake_nav: FakeNavigation) -> N
         response = api.client.get("/api/datasets/creation-options")
         assert response.status_code == 200, response.text
         value = response.json()
-        assert [(item["format"], item["has_versions"]) for item in value["formats"]] == [
-            ("lerobot", True),
-            ("mcap", False),
-            ("archives", False),
-            ("pika_native", False),
+        assert [item["format"] for item in value["formats"]] == [
+            "lerobot",
+            "mcap",
+            "archives",
+            "pika_native",
+            "hdf5",
+            "agibot_native",
         ]
-        assert value["formats"][2]["directory"] == "tar、tar.gz（含分卷）"
-        assert value["formats"][3]["directory"] == "pika_native"
         assert value["data_origins"] == [
             "真机采集",
             "UMI 采集",
@@ -211,7 +211,6 @@ def test_confirm_only_references_saved_plan(tmp_path: Path, fake_nav: FakeNaviga
                 "dataset_name": "接口新数据集",
                 "data_origin": "开源下载",
                 "link": {"name": "原始数据", "target_path": str(target), "fallback_format": "mcap"},
-                "format_entries": [{"format": "mcap"}],
             },
         )
         assert response.status_code == 201, response.text
@@ -228,7 +227,7 @@ def test_confirm_only_references_saved_plan(tmp_path: Path, fake_nav: FakeNaviga
         assert submitted.json()["parameters"] == {"preview_job_id": int(preview_id)}
         result = run_queued(api, deps, submitted.json()["job_id"])
         assert result.summary is not None and not result.summary.aborted
-        assert (deps.rescan.nav_root / "按任务/接口新数据集/原始数据").is_symlink()
+        assert (deps.rescan.nav_root / "数据集/接口新数据集/原始数据").is_symlink()
 
 
 def test_queued_write_warning_requires_ack(tmp_path: Path, fake_nav: FakeNavigation) -> None:
@@ -470,7 +469,6 @@ def test_create_information_preview_and_write(tmp_path: Path, fake_nav: FakeNavi
             deps,
             fake_nav,
             operation="dataset",
-            format_entries=[{"format": "mcap"}],
             information={
                 "fields": [
                     {"number": 6, "value_markdown": "**桌面收纳**"},
@@ -486,7 +484,7 @@ def test_create_information_preview_and_write(tmp_path: Path, fake_nav: FakeNavi
         changes = {
             item["json_path"]: json.loads(item["after"])
             for item in response.json()["report"]["listed_changes"]
-            if item["file"] == "按任务/接口新数据集/数据集信息.json"
+            if item["file"] == "数据集/接口新数据集/数据集信息.json"
         }
         assert changes["fields/4/value_markdown"] == "双臂机器人"
         assert changes["fields/5/value_markdown"] == "**桌面收纳**"
@@ -499,9 +497,8 @@ def test_create_information_preview_and_write(tmp_path: Path, fake_nav: FakeNavi
         assert submitted.status_code == 201, submitted.text
         result = run_queued(api, deps, submitted.json()["job_id"])
         assert result.summary is not None and not result.summary.aborted
-        canonical = deps.rescan.nav_root / "按任务/接口新数据集/数据集信息.json"
-        replica = deps.rescan.nav_root / "按格式/mcap/接口新数据集/数据集信息.json"
-        assert canonical.read_bytes() == replica.read_bytes()
+        canonical = deps.rescan.nav_root / "数据集/接口新数据集/数据集信息.json"
+        assert not (deps.rescan.nav_root / "按格式").exists()
         info = json.loads(canonical.read_text())
         assert info["fields"][4]["value_markdown"] == "双臂机器人"
         assert info["fields"][5]["value_markdown"] == "**桌面收纳**"

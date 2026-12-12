@@ -29,11 +29,9 @@ export function SchedulingPage(): ReactElement {
         <Typography.Title level={2} className="app-page-title">
           调度
         </Typography.Title>
-        <Typography.Text type="secondary">
-          只读展示后台 worker 当前并发、资源占用与定时任务状态。
-        </Typography.Text>
+        <Typography.Text type="secondary">查看正在运行的作业、资源占用和定时任务。</Typography.Text>
       </header>
-      {!data.worker_online && <Alert type="warning" title="worker 离线，以下为最后已保存状态" />}
+      {!data.worker_online && <Alert type="warning" title="后台服务离线，以下为上次保存的状态" />}
       <Card title="并发上限与运行中">
         <Table<Scheduling["types"][number]>
           scroll={{ x: "max-content" }}
@@ -77,7 +75,7 @@ export function SchedulingPage(): ReactElement {
                   </div>
                   {card.availability === "excluded" && (
                     <>
-                      <div>修复后需重启 worker 重新核对</div>
+                      <div>修复后请重启后台服务，再次检查</div>
                       {card.checked_at && (
                         <div>
                           核对时间：
@@ -93,9 +91,9 @@ export function SchedulingPage(): ReactElement {
           </section>
         </Card>
         <Card className="scheduling-resource-card">
-          <section aria-label="导航层写锁">
+          <section aria-label="目录写入保护锁">
             <Typography.Title level={3} className="scheduling-section-title">
-              导航层写锁
+              目录写入保护锁
             </Typography.Title>
             <div className="scheduling-slot-tile">
               {data.navigation_job_id ? (
@@ -128,7 +126,7 @@ export function SchedulingPage(): ReactElement {
                   <>
                     <time dateTime={item.next_run_at}>{formatDateTime(item.next_run_at)}</time>
                     {Date.parse(item.next_run_at) <= Date.parse(data.checked_at) && (
-                      <div>已到点，等待 worker</div>
+                      <div>已到执行时间，等待后台服务</div>
                     )}
                   </>
                 ),
@@ -171,25 +169,25 @@ export function SchedulingPage(): ReactElement {
                     key: "overview",
                     label: "页面用途",
                     children:
-                      "这里只读，显示后台 worker 现在在忙什么、资源被谁占着、定时任务的运行情况。作业一直排队或显示在等待时，来这里看卡在哪。",
+                      "作业排队时，可在这里查看正在运行的作业、可用资源和定时任务的执行情况。",
                   },
                   {
                     key: "gpu",
                     label: "GPU 名额",
                     children:
-                      'worker 启动时会核对每张卡，核对不过的卡显示"已移出名额池"和原因，之后不再分配。需要 GPU 的作业领到卡才开始运行，领不到就排队。',
+                      "后台服务启动后会逐一检查 GPU。未通过检查的 GPU 会显示停用原因。需要 GPU 的作业会等待可用的设备。",
                   },
                   {
                     key: "lock",
-                    label: "导航层写锁",
+                    label: "目录写入保护锁",
                     children:
-                      '导航层同一时间只允许一个作业修改（建链、改字段、改指向）。作业显示"等待导航层写锁"时，可在此查看当前持锁作业。',
+                      '同一时间只能有一个作业修改数据集目录（建链、改字段、修改存放路径）。作业显示"等待目录写入保护锁"时，可在此查看当前持锁作业。',
                   },
                   {
                     key: "schedule",
                     label: "定时作业",
                     children:
-                      'worker 每天自动提交的作业，提交人显示为"系统"；错过时刻会在下次启动时补跑一次。',
+                      '后台服务每天自动提交的作业，提交人显示为"系统"；错过时刻会在下次启动时补跑一次。',
                   },
                 ]}
               />

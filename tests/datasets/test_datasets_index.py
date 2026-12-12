@@ -45,7 +45,7 @@ def test_atomic_rollback(tmp_path: Path, fake_nav: FakeNavigation) -> None:
                 select(DatasetScanRow.scan_id).where(DatasetScanRow.is_current.is_(True))
             )
         edit_json(
-            fake_nav.nav_root / "按任务/libero_10/子任务.json",
+            fake_nav.nav_root / "数据集/libero_10/子任务.json",
             lambda data: data.update(extra="new"),
         )
 
@@ -102,20 +102,19 @@ def test_atomic_visibility(tmp_path: Path, fake_nav: FakeNavigation) -> None:
         finally:
             event.remove(case.engine, "after_cursor_execute", read_during_write)
         assert record.summary is not None and not record.summary.aborted
-        assert observed and set(observed) == {10}
+        assert observed and set(observed) == {5}
 
 
 def test_full_removal(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """索引契约：全量删除完整发现中已消失的数据集及无编号入口；空导航可清旧索引，枚举失败保留旧索引。"""
     with dataset_case(tmp_path / "state", fake_nav) as case:
         case.run()
-        shutil.rmtree(fake_nav.nav_root / "按任务/libero_10")
-        shutil.rmtree(fake_nav.nav_root / "按格式/lerobot/3.0/libero_10")
+        shutil.rmtree(fake_nav.nav_root / "数据集/libero_10")
         record = case.run()
         assert record.summary is not None and not record.summary.aborted
         with session_scope(case.engine, read_only=True) as session:
             assert len(read_index_baseline(session, None, nav_root=fake_nav.nav_root)) == 4
-        (fake_nav.nav_root / "按任务").rename(fake_nav.nav_root / "missing-view")
+        (fake_nav.nav_root / "数据集").rename(fake_nav.nav_root / "missing-view")
         record = case.run()
         assert record.summary is not None and record.summary.aborted
         with session_scope(case.engine, read_only=True) as session:
@@ -157,21 +156,21 @@ def test_single_scope(tmp_path: Path, fake_nav: FakeNavigation) -> None:
 
 def test_broken_entry_identity(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """读取及索引契约：未知dataset_id入口以位置保存可见，不生成假编号；身份冲突和重复source_id完整保留。"""
-    path = fake_nav.nav_root / "按任务/libero_10"
+    path = fake_nav.nav_root / "数据集/libero_10"
     for file in path.glob("*.json"):
         file.write_text("{")
     with dataset_case(tmp_path / "state", fake_nav) as case:
         record = case.run()
         assert record.summary is not None and not record.summary.aborted
         with session_scope(case.engine, read_only=True) as session:
-            row = session.get(EntryRow, "按任务/libero_10")
+            row = session.get(EntryRow, "数据集/libero_10")
             assert row is not None and row.dataset_id is None
             assert row.name == "libero_10"
 
 
 def test_unreadable_document_preserves_index(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """索引契约：已有入口文件无法安全读取时保留旧索引，不因身份暂不可读删除原编号。"""
-    path = fake_nav.nav_root / "按任务/libero_10"
+    path = fake_nav.nav_root / "数据集/libero_10"
     with dataset_case(tmp_path / "state", fake_nav) as case:
         case.run()
         with session_scope(case.engine, read_only=True) as session:
@@ -184,7 +183,7 @@ def test_unreadable_document_preserves_index(tmp_path: Path, fake_nav: FakeNavig
         assert result.summary.warning_count == 1
         with session_scope(case.engine, read_only=True) as session:
             assert read_index_baseline(session, "dataset-14") == before
-            row = session.get(EntryRow, "按任务/libero_10")
+            row = session.get(EntryRow, "数据集/libero_10")
             assert row is not None and row.dataset_id == "dataset-14"
 
 
@@ -234,7 +233,7 @@ def test_transient_read_failure_preserves_known_dataset(
                         session.scalars(select(EntryRow).where(EntryRow.dataset_id == "dataset-14"))
                     )
                 )
-                == 2
+                == 1
             )
             assert (
                 session.get(FindingRow, ("global", "json", "notice", "NAV_READ_FAILED")) is not None
@@ -247,12 +246,12 @@ def test_invalid_json_updates_existing_observation(
     """索引契约：已成功读出的坏JSON是新的可观测输入，发布解析诊断，不冒充临时I/O失败。"""
     with dataset_case(tmp_path / "state", fake_nav) as case:
         case.run()
-        (fake_nav.nav_root / "按任务/libero_10/数据集信息.json").write_text("{broken")
+        (fake_nav.nav_root / "数据集/libero_10/数据集信息.json").write_text("{broken")
         result = case.run("dataset-14")
         assert result.summary is not None and not result.summary.aborted
         assert result.summary.warning_count == 0
         with session_scope(case.engine, read_only=True) as session:
-            document = session.get(DocumentRow, ("按任务/libero_10", "数据集信息.json"))
+            document = session.get(DocumentRow, ("数据集/libero_10", "数据集信息.json"))
             assert document is not None and document.payload is None
             assert (
                 session.get(
@@ -276,7 +275,7 @@ def test_preserve_sizes(tmp_path: Path, fake_nav: FakeNavigation) -> None:
             row = session.get(DatasetRow, "dataset-14")
             assert row is not None and (row.size_bytes, row.size_checked_at) == (123, NOW)
         edit_json(
-            fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+            fake_nav.nav_root / "数据集/libero_10/原始路径.json",
             lambda data: data["links"][0].update(
                 source_path=str(fake_nav.storage_roots[0].path / "changed")
             ),
@@ -292,7 +291,7 @@ def test_storage_metadata_fields(tmp_path: Path, fake_nav: FakeNavigation) -> No
     with dataset_case(tmp_path / "state", fake_nav) as case:
         case.run()
         with session_scope(case.engine) as session:
-            source = session.get(SourceRow, ("按任务/libero_10", 0))
+            source = session.get(SourceRow, ("数据集/libero_10", 0))
             assert source is not None and source.status == "unchecked" and source.fps is None
             (
                 source.robot_type,
@@ -303,7 +302,7 @@ def test_storage_metadata_fields(tmp_path: Path, fake_nav: FakeNavigation) -> No
             ) = "franka", 20.0, 20, "v3.0", NOW
         case.run("dataset-14")
         with session_scope(case.engine, read_only=True) as session:
-            source = session.get(SourceRow, ("按任务/libero_10", 0))
+            source = session.get(SourceRow, ("数据集/libero_10", 0))
             assert source is not None and (
                 source.robot_type,
                 source.fps,
@@ -353,7 +352,7 @@ def test_migration_upgrade(tmp_path: Path) -> None:
     paths = state_paths(PlatformConfig(state_dir=tmp_path), ())
     initialize_state(paths)
     result = migrate(paths, now=NOW)
-    assert result.current_revision == "0025_standalone_model_weights"
+    assert result.current_revision == "0026_single_root_datasets"
     engine = create_database_engine(paths.database)
     try:
         names = set(inspect(engine).get_table_names())
@@ -400,7 +399,7 @@ def test_read_time_document_failure_preserves_index(
         case.run()
         with session_scope(case.engine, read_only=True) as session:
             before = read_index_baseline(session, "dataset-14")
-        path = fake_nav.nav_root / "按任务/libero_10/子任务.json"
+        path = fake_nav.nav_root / "数据集/libero_10/子任务.json"
         identity = (path.stat().st_dev, path.stat().st_ino)
         original = os.read
         changed: list[bool] = []
@@ -433,14 +432,14 @@ def test_read_time_document_failure_preserves_index(
 
 def test_first_unreadable_identified_entry(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """首次扫描某文件不可读但身份仍已知时仍展示入口，只存损坏占位，不丢数据集。"""
-    path = fake_nav.nav_root / "按任务/libero_10/原始路径.json"
+    path = fake_nav.nav_root / "数据集/libero_10/原始路径.json"
     path.unlink()
     path.symlink_to("missing")
     with dataset_case(tmp_path / "state", fake_nav) as case:
         record = case.run()
         assert record.summary is not None and not record.summary.aborted
         with session_scope(case.engine, read_only=True) as session:
-            row = session.get(EntryRow, "按任务/libero_10")
+            row = session.get(EntryRow, "数据集/libero_10")
             assert row is not None and row.dataset_id == "dataset-14"
             assert (
                 tuple(session.scalars(select(LinkRow).where(LinkRow.entry_path == row.path))) == ()
@@ -455,7 +454,7 @@ def test_actual_link_change_clears_size(tmp_path: Path, fake_nav: FakeNavigation
             row = session.get(DatasetRow, "dataset-14")
             assert row is not None
             row.size_bytes, row.size_checked_at = 123, NOW
-        link = fake_nav.nav_root / "按任务/libero_10/原始数据"
+        link = fake_nav.nav_root / "数据集/libero_10/原始数据"
         link.unlink()
         link.symlink_to("new-missing-target")
         record = case.run("dataset-14")

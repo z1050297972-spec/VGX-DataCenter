@@ -50,8 +50,8 @@ def test_all_five_datasets(tmp_path: Path, fake_nav: FakeNavigation) -> None:
         with session_scope(case.engine, read_only=True) as session:
             baseline = read_index_baseline(session, None, nav_root=fake_nav.nav_root)
         assert len(baseline) == 5
-        assert sum(len(item.entry_paths) for item in baseline) == 10
-        assert result.progress is not None and result.progress.total_items == 10
+        assert sum(len(item.entry_paths) for item in baseline) == 5
+        assert result.progress is not None and result.progress.total_items == 5
 
 
 def test_single_dataset(tmp_path: Path, fake_nav: FakeNavigation) -> None:
@@ -61,7 +61,7 @@ def test_single_dataset(tmp_path: Path, fake_nav: FakeNavigation) -> None:
         with session_scope(case.engine, read_only=True) as session:
             before = read_index_baseline(session, None, nav_root=fake_nav.nav_root)
         edit_json(
-            fake_nav.nav_root / "按任务/libero_10/子任务.json",
+            fake_nav.nav_root / "数据集/libero_10/子任务.json",
             lambda data: data.update(extra="changed"),
         )
         result = case.run("dataset-14")
@@ -198,7 +198,7 @@ def test_first_stage_lock(
         assert result.summary is not None and not result.summary.aborted
     assert held and all(held)
     assert len(observations[0].datasets) == 5
-    assert sum(len(item.entries) for item in observations[0].datasets) == 10
+    assert sum(len(item.entries) for item in observations[0].datasets) == 5
     assert all(item.fingerprint.verifiable for item in observations[0].datasets)
     assert observations[0].lock_held_s >= 0
 
@@ -235,7 +235,7 @@ def test_publish_captured_navigation(tmp_path: Path, fake_nav: FakeNavigation) -
             nav = scan_navigation(context, case.scanning)
             storage = scan_storage(nav, case.scanning, checkpoint=checkpoint)
             edit_json(
-                fake_nav.nav_root / "按任务/libero_10/子任务.json",
+                fake_nav.nav_root / "数据集/libero_10/子任务.json",
                 lambda data: data.update(extra="during scan"),
             )
             result = publish_scan(context, case.scanning, nav, storage)
@@ -336,7 +336,7 @@ def test_summary_counts(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     with dataset_case(tmp_path / "state", fake_nav) as case:
         record = case.run()
         assert record.summary is not None
-        assert record.summary.total_items == 10 and record.summary.failed_items == 0
+        assert record.summary.total_items == 5 and record.summary.failed_items == 0
         assert record.summary.warning_count == 0
         assert record.progress is not None and "5数据集" in record.progress.stage_name
 
@@ -347,7 +347,9 @@ def test_parallel_isolation(tmp_path: Path, fake_nav: FakeNavigation) -> None:
 
     other = tmp_path / "other"
     other.mkdir()
-    second = expand_fake_nav(other, fixture_dir=FIXTURES_DIR / "nav")
+    from tests.conftest import single_root_fixture
+
+    second = single_root_fixture(expand_fake_nav(other, fixture_dir=FIXTURES_DIR / "nav"))
     with (
         dataset_case(tmp_path / "state1", fake_nav) as first_case,
         dataset_case(tmp_path / "state2", second) as second_case,
@@ -380,7 +382,7 @@ def test_single_navigation_read(
     with dataset_case(tmp_path / "state", fake_nav) as case:
         record = case.run()
         assert record.summary is not None and not record.summary.aborted
-        assert len(opened) == 30 and set(opened.values()) == {1}
+        assert len(opened) == 15 and set(opened.values()) == {1}
         with session_scope(case.engine, read_only=True) as session:
             assert all(document.sha256 is None for document in session.scalars(select(DocumentRow)))
             baseline = read_index_baseline(session, None, nav_root=fake_nav.nav_root)

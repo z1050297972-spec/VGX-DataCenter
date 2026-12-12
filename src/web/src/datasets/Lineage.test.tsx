@@ -9,7 +9,7 @@ const manualInput = {
   record_id: 7,
   dataset_id: "dataset-20",
   name: "原始采集",
-  entry_path: "按任务/原始采集",
+  entry_path: "数据集/原始采集",
   note: "人工登记说明",
   removable: true,
 };
@@ -20,7 +20,7 @@ const lineage = {
       ...manualInput,
       dataset_id: "dataset-21",
       name: "第二份输入",
-      entry_path: "按任务/第二份输入",
+      entry_path: "数据集/第二份输入",
     },
     {
       ...manualInput,
@@ -37,7 +37,7 @@ const lineage = {
       record_id: 3,
       dataset_id: "dataset-30",
       name: "转换产物",
-      entry_path: "按任务/转换产物",
+      entry_path: "数据集/转换产物",
       note: "转换说明",
     },
   ],
@@ -50,7 +50,7 @@ const preview = {
     ...originPreview.report,
     listed_changes: [
       {
-        file: "按任务/libero_10/来源.json",
+        file: "数据集/libero_10/来源.json",
         json_path: "lineage",
         before: "[]",
         after: "人工转换记录",
@@ -59,18 +59,12 @@ const preview = {
   },
 };
 
-const LAYOUT_MARKERS = {
-  A: ["complementary", "视图树"],
-  B: ["region", "树形表格"],
-} as const;
-
 beforeEach(() => {
   window.localStorage.clear();
 });
 
-// 契约：A/B 双布局均展示所有记录的上下游，缺失索引显示编号，人工多输入记录只提供一次整条删除。
-it.each(["A", "B"] as const)("布局 %s 展示转换关系并可跳转", async (layout) => {
-  window.localStorage.setItem("rdp.datasetLayout", layout);
+// 查看所有上下游，缺失数据集保留编号，多个来源只允许整条删除。
+it("从详情跳转到上游数据集", async () => {
   const page = mountPage(
     originUrl,
     originFetch([], {
@@ -78,8 +72,6 @@ it.each(["A", "B"] as const)("布局 %s 展示转换关系并可跳转", async (
     }),
   );
   try {
-    const [markerRole, markerName] = LAYOUT_MARKERS[layout];
-    await screen.findByRole(markerRole, { name: markerName });
     const section = within(await screen.findByRole("region", { name: "转换关系" }));
     expect(section.getByText("人工登记说明")).toBeTruthy();
     expect(section.getByText("工具生成")).toBeTruthy();
@@ -89,7 +81,7 @@ it.each(["A", "B"] as const)("布局 %s 展示转换关系并可跳转", async (
     expect(section.getByRole("link", { name: "转换产物" })).toBeTruthy();
     fireEvent.click(section.getByRole("link", { name: "原始采集" }));
     await waitFor(() => {
-      expect(page.router.state.location.search.selected).toBe("按任务/原始采集");
+      expect(page.router.state.location.search.selected).toBe("数据集/原始采集");
     });
   } finally {
     page.close();
@@ -127,8 +119,11 @@ it("登记多个来源先预览再确认并刷新详情", async () => {
   );
   try {
     fireEvent.click(await screen.findByRole("button", { name: "登记转换来源" }));
-    // antd 测试环境的 useId 固定为 test-id，与已有下拉框冲突；布局 A 只有此对话框。
-    const dialog = within(await screen.findByRole("dialog"));
+    const dialog = within(
+      (await screen.findByRole("button", { name: "生成转换关系预览" })).closest<HTMLElement>(
+        '[role="dialog"]',
+      ) as HTMLElement,
+    );
     expect(dialog.getByRole("button", { name: "生成转换关系预览" }).hasAttribute("disabled")).toBe(
       true,
     );
@@ -147,13 +142,13 @@ it("登记多个来源先预览再确认并刷新详情", async () => {
           new URL(request.url).searchParams.get("q") === "second",
       ),
     ).toBe(true);
-    fireEvent.keyDown(select, { key: "Escape" });
+    fireEvent.keyDown(select, { key: "Escape", code: "Escape", keyCode: 27, which: 27 });
     fireEvent.change(dialog.getByRole("textbox", { name: "转换说明" }), {
       target: { value: "两次采集合并" },
     });
     fireEvent.click(dialog.getByRole("button", { name: "生成转换关系预览" }));
     await dialog.findByRole("button", { name: "确认字段写入" });
-    expect(dialog.getByText("按任务/libero_10/来源.json · lineage")).toBeTruthy();
+    expect(dialog.getByText("数据集/libero_10/来源.json · lineage")).toBeTruthy();
     fireEvent.change(dialog.getByRole("textbox", { name: "转换说明" }), {
       target: { value: "修正说明" },
     });
@@ -212,8 +207,11 @@ it("删除整条人工记录经过预览确认", async () => {
   );
   try {
     fireEvent.click(await screen.findByRole("button", { name: "删除转换记录 7" }));
-    // antd 测试环境的 useId 固定为 test-id，与已有下拉框冲突；布局 A 只有此对话框。
-    const dialog = within(await screen.findByRole("dialog"));
+    const dialog = within(
+      (await screen.findByRole("button", { name: "生成转换关系预览" })).closest<HTMLElement>(
+        '[role="dialog"]',
+      ) as HTMLElement,
+    );
     fireEvent.click(dialog.getByRole("button", { name: "生成转换关系预览" }));
     const confirm = await dialog.findByRole("button", { name: "确认字段写入" });
     const posts = requests.filter((request) => request.method === "POST");
@@ -272,7 +270,11 @@ it("转换关系确认写入瞬时报错后可直接重试成功", async () => {
   );
   try {
     fireEvent.click(await screen.findByRole("button", { name: "删除转换记录 7" }));
-    const dialog = within(await screen.findByRole("dialog"));
+    const dialog = within(
+      (await screen.findByRole("button", { name: "生成转换关系预览" })).closest<HTMLElement>(
+        '[role="dialog"]',
+      ) as HTMLElement,
+    );
     fireEvent.click(dialog.getByRole("button", { name: "生成转换关系预览" }));
     const confirm = await dialog.findByRole("button", { name: "确认字段写入" });
     fireEvent.click(confirm);
@@ -326,8 +328,11 @@ it("转换关系预览拒绝后显示诊断且不能确认", async () => {
   );
   try {
     fireEvent.click(await screen.findByRole("button", { name: "删除转换记录 7" }));
-    // antd 测试环境中对话框名称可能与下拉框 ID 冲突，布局 A 只打开一个对话框。
-    const dialog = within(await screen.findByRole("dialog"));
+    const dialog = within(
+      (await screen.findByRole("button", { name: "生成转换关系预览" })).closest<HTMLElement>(
+        '[role="dialog"]',
+      ) as HTMLElement,
+    );
     fireEvent.click(dialog.getByRole("button", { name: "生成转换关系预览" }));
     expect(await dialog.findByText(/记录由 worker 写入/)).toBeTruthy();
     expect(dialog.getByText(/重新读取详情/)).toBeTruthy();
@@ -401,11 +406,13 @@ it("登记与删除转换关系支持保存并立即生效且自动关闭弹窗"
   );
   try {
     fireEvent.click(await screen.findByRole("button", { name: "登记转换来源" }));
-    const addDialog = await screen.findByRole("dialog");
+    const addDialog = (
+      await screen.findByRole("button", { name: "生成转换关系预览" })
+    ).closest<HTMLElement>('[role="dialog"]') as HTMLElement;
     const select = await within(addDialog).findByRole("combobox", { name: "来源数据集" });
     fireEvent.mouseDown(select);
     fireEvent.click(await screen.findByRole("option", { name: "other（dataset-20）" }));
-    fireEvent.keyDown(select, { key: "Escape" });
+    fireEvent.keyDown(select, { key: "Escape", code: "Escape", keyCode: 27, which: 27 });
     fireEvent.click(within(addDialog).getByRole("button", { name: "保存并立即生效" }));
     await screen.findByRole("link", { name: "原始采集" });
     await waitFor(() => {

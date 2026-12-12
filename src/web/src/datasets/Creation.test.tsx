@@ -8,9 +8,9 @@ import { creationOptions, creationFetch } from "./creationTestSupport";
 import { mountPage } from "../scheduling/pageTestSupport";
 import { screen, fireEvent, waitFor, within } from "@testing-library/react";
 
-describe("建链与新增数据集的契约行为", () => {
-  // 验证契约：建链页按 填参数→预览→明确确认→原页作业卡片 完整流转，预览不触发写入。
-  it("建链页按 填参数→预览→明确确认→原页作业卡片 完整流转，预览不触发写入", async () => {
+describe("新增软链与新建数据集的契约行为", () => {
+  // 验证契约：新增软链页按 填参数→预览→明确确认→原页作业卡片 完整流转，预览不触发写入。
+  it("新增软链页按 填参数→预览→明确确认→原页作业卡片 完整流转，预览不触发写入", async () => {
     const requests: Request[] = [];
     const page = await previewPage({}, requests);
     try {
@@ -21,14 +21,14 @@ describe("建链与新增数据集的契约行为", () => {
         ),
       ).toHaveLength(0);
       fireEvent.click(screen.getByRole("button", { name: "确认写入" }));
-      expect(await screen.findByRole("region", { name: "建链 #102" })).toBeTruthy();
+      expect(await screen.findByRole("region", { name: "新增软链 #102" })).toBeTruthy();
       expect(page.router.state.location.pathname).toBe("/datasets/links/new");
     } finally {
       page.close();
     }
   });
-  // 验证契约：新增页来源必填、首链接必填，预计编号与两个视图完整差异可见。
-  it("新增页来源必填、首链接必填，预计编号与两个视图完整差异可见", async () => {
+  // 验证契约：新增页来源必填、首链接必填，预计编号与单目录完整差异可见。
+  it("新增页来源必填、首链接必填，预计编号与单目录完整差异可见", async () => {
     const requests: Request[] = [];
     const page = mountPage("/datasets/new", creationFetch(requests));
     try {
@@ -36,7 +36,7 @@ describe("建链与新增数据集的契约行为", () => {
       expect(name.hasAttribute("required")).toBe(true);
       expect(screen.getByLabelText("数据来源").getAttribute("aria-required")).toBe("true");
       expect(document.querySelector("select")).toBeNull();
-      expect(screen.getByRole("combobox", { name: "无元信息时的格式" })).toBeTruthy();
+      expect(screen.getByRole("combobox", { name: "无法自动识别时的数据格式" })).toBeTruthy();
       // 默认勾选自动生效时主按钮文案为“创建数据集”，取消勾选切回“生成预览”。
       expect(screen.getByRole("button", { name: "创建数据集" })).toBeTruthy();
       fireEvent.click(screen.getByRole("checkbox", { name: "预览无冲突时自动生效" }));
@@ -46,8 +46,7 @@ describe("建链与新增数据集的契约行为", () => {
       await choose("数据来源", "开源下载");
       fireEvent.change(screen.getByLabelText("链接名"), { target: { value: "新链接" } });
       fireEvent.change(screen.getByLabelText("目标路径"), { target: { value: "/fake/disk/new" } });
-      await choose("无元信息时的格式", "mcap");
-      fireEvent.click(screen.getByLabelText("格式入口 mcap"));
+      await choose("无法自动识别时的数据格式", "MCAP");
       fireEvent.click(screen.getByRole("button", { name: "生成预览" }));
       expect(await screen.findByRole("heading", { name: "预览差异" })).toBeTruthy();
       expect(screen.getByText(/dataset-36/)).toBeTruthy();
@@ -57,7 +56,6 @@ describe("建链与新增数据集的契约行为", () => {
       expect(await request?.json()).toMatchObject({
         dataset_name: "接口新数据集",
         data_origin: "开源下载",
-        format_entries: [{ format: "mcap", version: null }],
       });
     } finally {
       page.close();
@@ -103,17 +101,15 @@ describe("建链与新增数据集的契约行为", () => {
       page.close();
     }
   });
-  // 验证契约：预览列文件、链接、sources、dataset_roots、所选与重生成格式入口及检查范围。
-  it("预览列文件、链接、sources、dataset_roots、所选与重生成格式入口及检查范围", async () => {
+  // 验证契约：预览列文件、链接、sources、dataset_roots及检查范围。
+  it("预览列文件、链接、sources、dataset_roots及检查范围", async () => {
     const page = await previewPage();
     try {
       for (const title of [
         "新增或更新的文件",
         "新增目录",
         "新增链接",
-        "生成的格式入口",
-        "本次勾选的格式入口",
-        "dataset_roots 新增",
+        "新增存放目录",
         "检查范围",
       ]) {
         expect(screen.getByText(title)).toBeTruthy();
@@ -149,8 +145,6 @@ describe("建链与新增数据集的契约行为", () => {
           links: [],
           sources_added: [],
           dataset_roots_added: [],
-          format_entry_paths: [],
-          selected_format_entry_paths: [],
           resolved_format: null,
           resolved_version: null,
           metadata_source: "not_checked" as const,
@@ -161,7 +155,7 @@ describe("建链与新增数据集的契约行为", () => {
       "/api/datasets/creation-previews/101": () => Response.json(preview),
     });
     try {
-      expect(screen.getByText("已经是这样了，本次不会写入")).toBeTruthy();
+      expect(screen.getByText("记录与当前内容一致，无需写入")).toBeTruthy();
       expect(screen.getByRole("button", { name: "确认写入" })).toBeTruthy();
     } finally {
       page.close();
@@ -171,21 +165,20 @@ describe("建链与新增数据集的契约行为", () => {
   it("没有 meta/info.json 时从登记选项选择格式，版本显示 null；archives 显示原目录名", async () => {
     const page = await previewPage();
     try {
-      expect(screen.getByText(/用户选择（缺少 meta\/info.json）/)).toBeTruthy();
-      expect(screen.getByText(/版本：null/)).toBeTruthy();
-      expect(screen.getByLabelText("格式入口 tar、tar.gz（含分卷）")).toBeTruthy();
+      expect(screen.getByText(/手动选择（未找到 meta\/info.json）/)).toBeTruthy();
+      expect(screen.getByText(/版本：未提供/)).toBeTruthy();
+      expect(screen.queryByText("格式入口")).toBeNull();
     } finally {
       page.close();
     }
   });
-  // 验证契约：任一表单参数修改使旧预览失去确认资格，格式多选拒绝重复和非法版本层。
-  it("任一表单参数修改使旧预览失去确认资格，格式多选拒绝重复和非法版本层", async () => {
+  // 验证契约：任一表单参数修改使旧预览失去确认资格，重新提交只带更新后的参数。
+  it("任一表单参数修改使旧预览失去确认资格，重新提交只带更新后的参数", async () => {
     const requests: Request[] = [];
     const page = await previewPage({}, requests);
     try {
-      fireEvent.click(screen.getByLabelText("格式入口 mcap"));
+      fireEvent.click(screen.getByRole("button", { name: "修改参数" }));
       expect(screen.queryByRole("button", { name: "确认写入" })).toBeNull();
-      fireEvent.click(screen.getByLabelText("格式入口 mcap"));
       fireEvent.change(screen.getByLabelText("链接名"), { target: { value: "新名字" } });
       fireEvent.click(screen.getByRole("button", { name: "生成预览" }));
       await waitFor(() => {
@@ -194,7 +187,6 @@ describe("建链与新增数据集的契约行为", () => {
       const posts = requests.filter((request) => request.method === "POST");
       expect(await posts[1]?.json()).toMatchObject({
         link: { name: "新名字" },
-        format_entries: [],
       });
     } finally {
       page.close();
@@ -266,7 +258,7 @@ describe("建链与新增数据集的契约行为", () => {
       const confirmButton = screen.getByRole("button", { name: "确认写入" });
       expect(confirmButton.hasAttribute("disabled")).toBe(false);
       fireEvent.click(confirmButton);
-      expect(await screen.findByRole("region", { name: "建链 #102" })).toBeTruthy();
+      expect(await screen.findByRole("region", { name: "新增软链 #102" })).toBeTruthy();
       const posts = requests.filter(
         (request) => new URL(request.url).pathname === "/api/datasets/creation-writes",
       );
@@ -303,7 +295,7 @@ describe("建链与新增数据集的契约行为", () => {
         expect(confirmButton.hasAttribute("disabled")).toBe(false);
       });
       fireEvent.click(confirmButton);
-      expect(await screen.findByRole("region", { name: "建链 #102" })).toBeTruthy();
+      expect(await screen.findByRole("region", { name: "新增软链 #102" })).toBeTruthy();
       expect(calls).toBe(2);
     } finally {
       page.close();
@@ -413,7 +405,7 @@ describe("建链与新增数据集的契约行为", () => {
         ),
       ).toHaveLength(1);
       finish?.(Response.json(scenario.creationWrite, { status: 201 }));
-      expect(await screen.findByRole("region", { name: "建链 #102" })).toBeTruthy();
+      expect(await screen.findByRole("region", { name: "新增软链 #102" })).toBeTruthy();
       expect(page.router.state.location.pathname).toBe("/datasets/links/new");
     } finally {
       page.close();
@@ -423,12 +415,12 @@ describe("建链与新增数据集的契约行为", () => {
   it("真实 Router 支持两个新路由、登录守卫、刷新预览定位及成员访问", async () => {
     const requests: Request[] = [];
     const page = mountPage(
-      "/datasets?robot_model=franka&q=libero&selected=" + encodeURIComponent("按任务/libero_10"),
+      "/datasets?robot_model=franka&q=libero&selected=" + encodeURIComponent("数据集/libero_10"),
       creationFetch(requests),
     );
     try {
-      fireEvent.click(await screen.findByRole("button", { name: "建链" }));
-      expect(await screen.findByRole("heading", { name: "建链" })).toBeTruthy();
+      fireEvent.click(await screen.findByRole("button", { name: "新增软链" }));
+      expect(await screen.findByRole("heading", { name: "新增软链" })).toBeTruthy();
       expect(page.router.state.location.search).toMatchObject({ dataset_id: "dataset-14" });
       fireEvent.click(screen.getByRole("button", { name: "返回数据集" }));
       await waitFor(() => {
@@ -436,11 +428,11 @@ describe("建链与新增数据集的契约行为", () => {
         expect(page.router.state.location.search).toMatchObject({
           robot_model: "franka",
           q: "libero",
-          selected: "按任务/libero_10",
+          selected: "数据集/libero_10",
         });
       });
-      fireEvent.click(await screen.findByRole("button", { name: "新增数据集" }));
-      expect(await screen.findByRole("heading", { name: "新增数据集" })).toBeTruthy();
+      fireEvent.click(await screen.findByRole("button", { name: "新建数据集" }));
+      expect(await screen.findByRole("heading", { name: "新建数据集" })).toBeTruthy();
       await page.router.navigate({
         to: "/datasets/links/new",
         search: { dataset_id: "dataset-14", preview_job_id: "101" },
@@ -481,7 +473,7 @@ describe("建链与新增数据集的契约行为", () => {
     );
     try {
       fireEvent.click(screen.getByRole("button", { name: "确认写入" }));
-      expect(await screen.findByRole("region", { name: `建链 #${maximum}` })).toBeTruthy();
+      expect(await screen.findByRole("region", { name: `新增软链 #${maximum}` })).toBeTruthy();
       expect(page.router.state.location.pathname).toBe("/datasets/links/new");
       expect(screen.getByRole("link", { name: "查看详情" }).getAttribute("href")).toBe(
         "/jobs/" + maximum,
@@ -540,7 +532,7 @@ describe("建链与新增数据集的契约行为", () => {
       vi.unstubAllGlobals();
     }
   });
-  // 验证契约：建链目标数据集支持基于后端 q 参数的远程搜索，不再提供外挂上下页按钮。
+  // 验证契约：新增软链目标数据集支持基于后端 q 参数的远程搜索，不再提供外挂上下页按钮。
   it("创建候选与数据集选择支持远程关键词搜索，不复制来源/格式词表", async () => {
     const { datasets } = await import("./testSupport");
     const first = datasets.items[0],
@@ -579,8 +571,8 @@ describe("建链与新增数据集的契约行为", () => {
       ).toBe(true);
       fireEvent.click(screen.getByRole("option", { name: "other" }));
       expect(screen.getByText("other", { selector: ".ant-select-content" })).toBeTruthy();
-      fireEvent.mouseDown(screen.getByLabelText("无元信息时的格式"));
-      expect(await screen.findByRole("option", { name: "tar、tar.gz（含分卷）" })).toBeTruthy();
+      fireEvent.mouseDown(screen.getByLabelText("无法自动识别时的数据格式"));
+      expect(await screen.findByRole("option", { name: "压缩归档 (tar/tar.gz)" })).toBeTruthy();
     } finally {
       page.close();
     }
@@ -625,7 +617,7 @@ describe("建链与新增数据集的契约行为", () => {
       await waitFor(() => {
         expect(page.router.state.location.pathname).toBe("/datasets");
         expect(page.router.state.location.search).toMatchObject({
-          selected: "按任务/libero_10",
+          selected: "数据集/libero_10",
         });
       });
     } finally {
@@ -643,8 +635,8 @@ describe("建链与新增数据集的契约行为", () => {
       page.close();
     }
   });
-  // 验证契约：成功后刷新 datasets/jobs 缓存，新数据集和链接可在两棵树及详情页查看。
-  it("成功后刷新 datasets/jobs 缓存，新数据集和链接可在两棵树及详情页查看", async () => {
+  // 验证契约：成功后刷新 datasets/jobs 缓存，新数据集和链接可在列表及详情页查看。
+  it("成功后刷新 datasets/jobs 缓存，新数据集和链接可在列表及详情页查看", async () => {
     const page = mountPage("/jobs/102", scenario.creationFetch());
     page.cache.setQueryData(["datasets", "probe"], { value: 1 });
     page.cache.setQueryData(["models", "probe"], { value: 1 });
@@ -718,7 +710,9 @@ describe("建链与新增数据集的契约行为", () => {
       );
       fireEvent.click(screen.getByRole("button", { name: "创建数据集" }));
 
-      expect(await screen.findByText(/自动写入作业 #102 排队中（等待导航层写锁）/)).toBeTruthy();
+      expect(
+        await screen.findByText(/自动写入作业 #102 排队中（等待目录写入保护锁）/),
+      ).toBeTruthy();
       expect(lookupCalls).toBeGreaterThanOrEqual(2);
       const pendingViewBtn = screen.getByRole<HTMLButtonElement>("button", {
         name: "查看数据集",
@@ -749,7 +743,7 @@ async function previewPage(
   try {
     fireEvent.change(await screen.findByLabelText("链接名"), { target: { value: "新链接" } });
     fireEvent.change(screen.getByLabelText("目标路径"), { target: { value: "/fake/disk/new" } });
-    await choose("无元信息时的格式", "mcap");
+    await choose("无法自动识别时的数据格式", "MCAP");
     // 取消默认自动生效以进入手动预览审阅阶段。
     fireEvent.click(screen.getByRole("checkbox", { name: "预览无冲突时自动生效" }));
     fireEvent.click(screen.getByRole("button", { name: "生成预览" }));

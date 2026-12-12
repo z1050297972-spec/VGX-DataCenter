@@ -2,7 +2,7 @@
 
 完全信任工具退出码 0：不跑视频解码或 Parquet 全量质检；仅检查目标路径与数据集名不冲突、
 在同一可写存储根上 O(1) 原子改名（复用 NFSv3 兼容回退），然后复用 M1 导航写入流水线
-创建按任务/按格式入口与 `来源.json` 血缘记录。
+创建数据集目录与 `来源.json` 血缘记录。
 """
 
 import json
@@ -24,7 +24,7 @@ from rdp.jobs._download_receipt import (
 )
 from rdp.jobs._staged_ingest import metadata_fields, rename_noreplace
 from rdp.jobs.datasets._readonly import refresh_directory_cache
-from rdp.jobs.datasets.catalog import FORMAT_DIRECTORIES
+from rdp.jobs.datasets.catalog import DATASET_DIRNAME
 from rdp.jobs.datasets.types import JsonObject
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite import _ingest_creation as shared
@@ -34,7 +34,6 @@ from rdp.jobs.navwrite.create_models import (
     DatasetInformation,
     DatasetPreviewParameters,
     FirstLink,
-    FormatEntrySelection,
     validate_entry_name,
 )
 from rdp.jobs.navwrite.models import NavPreview
@@ -134,7 +133,7 @@ def ingest_single_staged_item(
     safe_name = validate_entry_name(target.dataset_name)
     target_parts = validate_relative_target_dir(target.target_dir)
     final_path = root.path.joinpath(*target_parts, safe_name)
-    if os.path.lexists(deps.rescan.nav_root / "按任务" / safe_name):
+    if os.path.lexists(deps.rescan.nav_root / DATASET_DIRNAME / safe_name):
         return IngestOutcome(
             item.model_copy(
                 update={"status": "conflict", "error": f"导航层已存在同名数据集：{safe_name}"}
@@ -192,7 +191,7 @@ def ingest_single_staged_item(
                 "status": "ingested",
                 "suggested_name": safe_name,
                 "dataset_id": dataset_id,
-                "entry_path": f"按任务/{safe_name}",
+                "entry_path": f"{DATASET_DIRNAME}/{safe_name}",
                 "target_path": str(final_path),
                 "error": None,
             }
@@ -253,7 +252,7 @@ def _resolve_versions(
     has_versions: bool,
     fallback_version: str | None,
 ) -> tuple[str, str | None]:
-    """优先取顶层 meta/info.json 版本，缺失时回退清单/参数声明版本，再回退 3.0。"""
+    """优先取顶层 meta/info.json 版本，缺失时回退清单/参数声明版本，无法确定时不推测版本号。"""
     raw_version = metadata.get("codebase_version")
     if isinstance(raw_version, str) and raw_version:
         codebase_version = raw_version
@@ -262,13 +261,13 @@ def _resolve_versions(
         codebase_version = f"v{cleaned}"
     else:
         codebase_version = "unknown"
-    if not has_versions:
+    if not has_versions or codebase_version == "unknown":
         return codebase_version, None
-    candidate = codebase_version.removeprefix("v") if codebase_version != "unknown" else "3.0"
+    candidate = codebase_version.removeprefix("v")
     try:
         format_version = validate_entry_name(candidate)
     except ValueError:
-        format_version = "3.0"
+        format_version = None
     return codebase_version, format_version
 
 
@@ -284,14 +283,13 @@ def _build_nav_creation(
         "开源下载" if receipt is not None and spec.data_origin == "未知" else spec.data_origin
     )
     format_key = state.output_format
-    format_def = next(item for item in FORMAT_DIRECTORIES if item.format == format_key)
     fallback_version = (
         receipt.lerobot_version
         if receipt is not None and receipt.lerobot_version is not None
         else state.output_version
     )
     codebase_version, format_version = _resolve_versions(
-        metadata, format_def.has_versions, fallback_version
+        metadata, format_key == "lerobot", fallback_version
     )
     profile = extract_dataset_profile(
         (spec.source_path,),
@@ -321,6 +319,9 @@ def _build_nav_creation(
         "commit": state.tool.git_commit,
         "executable_sha256": state.tool.executable_sha256,
     }
+    has_confirmed_lerobot = bool(metadata) or (
+        receipt is not None and receipt.lerobot_version is not None
+    )
     if receipt is not None:
         fields["信息来源与核验日期"] = format_receipt_source_note(receipt, now_iso=now_iso)
         if not fields["数据大小"] and receipt.total_bytes > 0:
@@ -334,13 +335,7 @@ def _build_nav_creation(
             tool_trace=tool_trace,
         )
         link_name = "下载数据"
-        # 非 LeRobot 下载仓（无 meta/info.json 且回执无 LeRobot 版本）只入按任务视图，不误归类到 lerobot/3.0。
-        has_confirmed_lerobot = bool(metadata) or receipt.lerobot_version is not None
-        format_entries = (
-            (FormatEntrySelection(format=format_key, version=format_version),)
-            if format_key != "lerobot" or has_confirmed_lerobot
-            else ()
-        )
+        # 非 LeRobot 下载仓（无 meta/info.json 且回执无 LeRobot 版本）只入数据集目录，不误归类到 lerobot/3.0。
     else:
         fields["信息来源与核验日期"] = (
             f"工具 {state.tool.name} ({state.tool.version}) 转换入库，{now_iso[:10]}"
@@ -380,7 +375,7 @@ def _build_nav_creation(
             recorded_by=ActorStamp(kind="worker", account_id=None, account_name=None, at=now_iso),
         )
         link_name = "转换产物"
-        format_entries = (FormatEntrySelection(format=format_key, version=format_version),)
+    known_format = receipt is None or format_key != "lerobot" or has_confirmed_lerobot
     structured_info = (
         DatasetInformation(
             robot_model=profile.robot_model,
@@ -396,7 +391,6 @@ def _build_nav_creation(
         data_origin=data_origin,
         link=FirstLink(name=link_name, target_path=str(final_path)),
         information=structured_info,
-        format_entries=format_entries,
     )
     return shared.build_creation(
         deps,
@@ -405,8 +399,8 @@ def _build_nav_creation(
             target=Target(
                 str(final_path),
                 "directory",
-                format_key if format_entries else None,
-                format_version if format_entries else None,
+                format_key if known_format else None,
+                format_version if known_format else None,
                 "meta_info" if metadata else "selected_format",
             ),
             fields=fields,

@@ -59,8 +59,8 @@ describe("模型与权重页面（/models）", () => {
     try {
       expect(await screen.findByText("lingbot_vla_v2")).toBeTruthy();
 
-      // 验证默认权重存储根下拉过滤掉了 dataset 根与只读权重根。
-      fireEvent.mouseDown(screen.getByRole("combobox", { name: "默认权重存储根" }));
+      // 验证默认权重存储盘下拉过滤掉了 dataset 根与只读权重根。
+      fireEvent.mouseDown(screen.getByRole("combobox", { name: "默认权重存储盘" }));
       expect(await screen.findByRole("option", { name: /nas_weights/ })).toBeTruthy();
       expect(screen.getByRole("option", { name: /nas_mixed/ })).toBeTruthy();
       expect(screen.queryByRole("option", { name: /dataset1/ })).toBeNull();
@@ -100,7 +100,7 @@ describe("模型与权重页面（/models）", () => {
 
       fireEvent.click(within(modal).getByRole("button", { name: "新增清单项" }));
       expect(within(modal).getByDisplayValue("custom_check_3")).toBeTruthy();
-      fireEvent.change(within(modal).getByLabelText("稳定标识 slug"), {
+      fireEvent.change(within(modal).getByLabelText("架构标识"), {
         target: { value: "custom_vla_v3" },
       });
       fireEvent.change(within(modal).getByLabelText("架构显示名称"), {
@@ -122,11 +122,9 @@ describe("模型与权重页面（/models）", () => {
       // 管理员编辑架构：明确提示不移动物理目录、修改规则递增 spec_version，且 slug 禁用。
       fireEvent.click(firstElement(screen.getAllByRole("button", { name: "编辑" })));
       const editDialog = await screen.findByRole("dialog", { name: /编辑模型架构/ });
-      expect(within(editDialog).getByText(/不会重命名或移动磁盘物理目录/)).toBeTruthy();
-      expect(within(editDialog).getByText(/自动递增规则版本号 spec_version/)).toBeTruthy();
-      expect(within(editDialog).getByLabelText<HTMLInputElement>("稳定标识 slug").disabled).toBe(
-        true,
-      );
+      expect(within(editDialog).getByText(/修改名称不会改变磁盘目录/)).toBeTruthy();
+      expect(within(editDialog).getByText(/系统会升级规则版本/)).toBeTruthy();
+      expect(within(editDialog).getByLabelText<HTMLInputElement>("架构标识").disabled).toBe(true);
       fireEvent.click(within(editDialog).getByRole("button", { name: "保存修改" }));
       expect(await screen.findByText(/已更新模型架构/)).toBeTruthy();
     } finally {
@@ -135,14 +133,14 @@ describe("模型与权重页面（/models）", () => {
   });
 
   // 契约：普通成员在 Tab 1 只读查看默认权重配置、隐藏管理员按钮，仅对有写权的架构可见“补建目录”。
-  it("Tab 1 普通成员隐藏管理员按钮且按存储根写权控制补建目录按钮", async () => {
+  it("Tab 1 普通成员隐藏管理员按钮且按存储盘写权控制补建目录按钮", async () => {
     const page = mountPage(
       "/models?tab=architectures",
       createModelsFetch({ account: memberAccount }),
     );
     try {
       expect(await screen.findByText("LingBot-VLA v2")).toBeTruthy();
-      expect(screen.getByText("全局默认模型权重存储配置")).toBeTruthy();
+      expect(screen.getByText("默认权重存放位置")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "保存默认配置" })).toBeNull();
       expect(screen.queryByRole("button", { name: "新建架构" })).toBeNull();
       expect(screen.queryByRole("button", { name: "编辑" })).toBeNull();
@@ -154,8 +152,8 @@ describe("模型与权重页面（/models）", () => {
     }
   });
 
-  // 契约：当没有任何可写的模型权重/混合存储根时，Tab 1 默认配置卡片展示引导提示并提供直达 /storage-roots 链接。
-  it("Tab 1 无可用权重存储根时提示用途规则并可跳转至存储根页面", async () => {
+  // 契约：当没有任何可写的模型权重/混合存储盘时，Tab 1 默认配置卡片展示引导提示并提供直达 /storage-roots 链接。
+  it("Tab 1 无可用权重存储盘时提示用途规则并可跳转至存储盘页面", async () => {
     const page = mountPage(
       "/models?tab=architectures",
       createModelsFetch({
@@ -171,9 +169,9 @@ describe("模型与权重页面（/models）", () => {
       }),
     );
     try {
-      expect(await screen.findByText("当前没有可用的模型权重存储根")).toBeTruthy();
+      expect(await screen.findByText("当前没有可用的模型权重存储盘")).toBeTruthy();
       const link = screen.getByRole("link", {
-        name: "前往「存储根」查看 NAS 接入流程并登记或调整用途",
+        name: "前往「存储盘」查看 NAS 接入流程并登记或调整用途",
       });
       expect(link.getAttribute("href")).toBe("/storage-roots");
     } finally {
@@ -286,7 +284,7 @@ describe("模型与权重页面（/models）", () => {
       fireEvent.click(screen.getByRole("checkbox", { name: "仅严格通过（不含告警）" }));
       fireEvent.click(screen.getByRole("button", { name: "下载 JSON 清单" }));
       expect(
-        await screen.findByText(/已按当前账号存储根权限过滤并附带 data_signature/),
+        await screen.findByText(/已按当前账号存储盘权限过滤并附带 data_signature/),
       ).toBeTruthy();
       const manifestGetCall = calls.find(
         (c) => c.method === "GET" && c.pathname === "/api/models/architectures/1/manifest",
@@ -358,7 +356,7 @@ describe("模型与权重页面（/models）", () => {
 
       // 展开第二个离线跳过子集，确认展示离线跳过提示而非失败。
       fireEvent.click(screen.getByText("/mnt/offline_nas/libero_10_sub2"));
-      expect(await screen.findByText("存储根离线已跳过（未计为不通过）")).toBeTruthy();
+      expect(await screen.findByText("存储盘离线已跳过（未计为不通过）")).toBeTruthy();
 
       // 填写备注并保存人工审核。
       fireEvent.change(screen.getByLabelText("审核总备注"), {
@@ -470,7 +468,7 @@ describe("模型与权重页面（/models）", () => {
     );
     try {
       const region = await screen.findByRole("region", { name: "模型架构准入与关联权重" });
-      expect(within(region).getAllByText("LingBot-VLA v2").length).toBeGreaterThan(0);
+      expect((await within(region).findAllByText("LingBot-VLA v2")).length).toBeGreaterThan(0);
       expect(within(region).getByText("部分通过")).toBeTruthy();
       const weightLink = within(region).getByRole("link", { name: "LingBot-VLA v2 基座权重" });
       expect(weightLink.getAttribute("href")).toContain("/models?tab=weights");
@@ -739,7 +737,7 @@ describe("模型与权重页面（/models）", () => {
               actual: "ffprobe 探测超时",
               expected: "15 秒内返回视频编码信息",
               consequence: "本次准入检测中止",
-              next_step: "检查存储根响应后重新检测",
+              next_step: "检查存储盘响应后重新检测",
               error_chain: [],
             },
           ],
@@ -809,7 +807,7 @@ describe("模型与权重页面（/models）", () => {
     );
     try {
       const region = await screen.findByRole("region", { name: "模型架构准入与关联权重" });
-      expect(within(region).getByText("未检")).toBeTruthy();
+      expect(await within(region).findByText("未检")).toBeTruthy();
       fireEvent.click(within(region).getByRole("button", { name: "快速检查" }));
       expect(await within(region).findByText(/快速准入检查 #/)).toBeTruthy();
 
@@ -883,7 +881,7 @@ describe("模型与权重页面（/models）", () => {
               source: "weights_scan",
               objects: [],
               rule: "WEIGHTS_ROOT_OFFLINE",
-              actual: "权重存储根挂载离线",
+              actual: "权重存储盘挂载离线",
               expected: "在线",
               consequence: "未能生成候选快照",
               next_step: "恢复挂载后重试",
@@ -956,7 +954,7 @@ describe("模型与权重页面（/models）", () => {
       expect(await screen.findByText("LingBot-VLA v2 基座权重")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "扫描新权重并入账" }));
       const scanDialog = await screen.findByRole("dialog", { name: /扫描新权重并入账/ });
-      expect(await within(scanDialog).findAllByText(/权重存储根挂载离线/)).toBeTruthy();
+      expect(await within(scanDialog).findAllByText(/权重存储盘挂载离线/)).toBeTruthy();
       expect(within(scanDialog).queryByText(/尚未执行过权重扫描/)).toBeNull();
 
       // 切换为 55 项候选快照并点击刷新：首页显示 cand_01 不显示 cand_55，翻到第 2 页显示 cand_55。
@@ -1159,11 +1157,11 @@ describe("模型与权重页面（/models）", () => {
 
       // 点击卡片右上角「使用说明」展开三栏使用说明面板，并可再次收起。
       fireEvent.click(screen.getByRole("button", { name: "使用说明" }));
-      expect(await screen.findByText("一般怎么用？（4 步走）")).toBeTruthy();
+      expect(await screen.findByText("如何检查并导出数据集")).toBeTruthy();
       expect(screen.getByText(/子目录超过 32 个时均匀抽 12 个/)).toBeTruthy();
       expect(screen.getByText(/故意留空，下载后按实际配置补填/)).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "收起使用说明" }));
-      expect(screen.queryByText("一般怎么用？（4 步走）")).toBeNull();
+      expect(screen.queryByText("如何检查并导出数据集")).toBeNull();
     } finally {
       page.close();
     }

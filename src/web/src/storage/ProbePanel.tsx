@@ -35,7 +35,7 @@ const PROBE_RULES: readonly ProbeRuleDefinition[] = [
   {
     key: "exists",
     title: "1. 目录是否存在",
-    description: "检查路径是否存在且为有效目录；不存在时请先核对拼写或在宿主机终端创建目录。",
+    description: "确认路径指向已存在的目录。如果找不到，请核对路径，或先在服务器上创建目录。",
   },
   {
     key: "mount_identity",
@@ -57,7 +57,7 @@ const PROBE_RULES: readonly ProbeRuleDefinition[] = [
   {
     key: "path_conflict",
     title: "5. 路径冲突预检",
-    description: "检查是否与已有存储根重复、发生父子嵌套（禁止）或误落入 /mnt/datasets 导航层。",
+    description: "路径不能与已登记的存储位置重复或互相包含，也不能放在数据集导航目录下。",
   },
 ];
 
@@ -73,13 +73,13 @@ const STATUS_META: Record<
 };
 
 interface SharedProbeProps {
-  /** 编辑模式下排除自身存储根，避免与当前已登记路径报冲突。 */
+  /** 编辑模式下排除自身存储盘，避免与当前已登记路径报冲突。 */
   readonly excludeRootName?: string;
 }
 
 export interface StandaloneProbePanelProps extends SharedProbeProps {
   readonly mode: "standalone";
-  /** 检测通过后点击“一键带入添加存储根”的回调。 */
+  /** 检测通过后点击“一键带入添加存储盘”的回调。 */
   readonly onApplyToCreate: (prefill: ProbePrefill) => void;
 }
 
@@ -188,7 +188,7 @@ function LocalDirRiskAckAlert({
       description={
         <Space orientation="vertical" size="small">
           <Typography.Text>
-            当前路径位于系统盘本地目录，未绑定外挂盘或 NFS，缺少“未挂载即拦截”防写爆保护。
+            当前路径位于系统盘本地目录，未绑定外挂盘或 NFS，写入大量文件可能耗尽系统盘空间。
           </Typography.Text>
           <Checkbox
             checked={ackValue}
@@ -236,7 +236,7 @@ function StandaloneApplyActions({
           onApply(buildPrefill(result, writableValue, ackValue));
         }}
       >
-        一键带入添加存储根
+        一键带入添加存储盘
       </Button>
       {result.can_submit && result.requires_local_dir_ack && !ackValue && (
         <Typography.Text type="warning">请先勾选紧接下方的本地目录风险确认</Typography.Text>

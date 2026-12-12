@@ -18,11 +18,9 @@ from rdp.jobs.dataset_browser.queries import DatasetQueries, QueryAccess, Subtas
 from rdp.jobs.dataset_browser.schemas import (
     DatasetDetailResponse,
     DatasetFilterOptions,
-    DatasetFilters,
     DatasetListQuery,
     DatasetListResponse,
     DatasetPanelResponse,
-    DatasetTreesResponse,
     Layout,
     LayoutResponse,
 )
@@ -63,49 +61,19 @@ class DatasetBrowserService:
         self.queries = DatasetQueries(engine, nav_root)
         self.commands = DatasetCommands(engine, jobs)
 
-    def trees(self, request: JobRequest, filters: DatasetFilters) -> DatasetTreesResponse:
-        """从索引构造按任务、按格式与按场景的有界浏览树。
-
-        Args:
-            request: 当前账号会话、请求UTC时刻和审计来源，全部显式提供。
-            filters: 不同维度取交集；路径按完整分量前缀，非法组合不能回退全量。
-
-        Returns:
-            两个真实视图根及按场景虚拟根的平铺节点；数量按已知编号去重，大小按入口相加。
-            空树返回零，未知大小返回已知小计及未知入口数；无扫描时indexed_at=None。
-            只显示索引已有的格式/版本目录，不扫描磁盘来补空版本目录。
-
-        Raises:
-            DatasetQueryError: 非法路径前缀、负FPS、版本缺格式、task与格式筛选冲突或未标注与具体任务同选。
-            InputError: 索引损坏或超过MAX_SCAN_ENTRIES，不能截断为完整树。
-            AuthenticationError: 读事务中会话已失效或账号停用。
-            PasswordChangeRequiredError: 事务中账号被标记须改密。
-            ConflictError: 索引读锁等待超限。
-            ExternalError: 索引数据库查询失败。
-            DefectError: 返回类型或注入时刻非法。
-
-        Side Effects:
-            无（只读索引，不打开任何导航文件、挂载表或存储根）。
-
-        Time Semantics:
-            单个读事务保证本次树聚合一致；沿用BUSY_TIMEOUT_MS，不重试。
-            大小时间是原统计时间范围，不改成请求时刻；不同请求间允许扫描发布变化。
-        """
-        return self.queries.trees(_read_access(request), filters)
-
     def list(self, request: JobRequest, query: DatasetListQuery) -> DatasetListResponse:
         """按规范入口的索引信息筛选并分页返回数据集和损坏入口。
 
         Args:
-            request: 已认证身份与同请求时刻/来源，成员和管理员范围相同。
+            request: 已认证身份与同请求时刻/来源，按账号权限确定范围。
             query: 共享筛选及offset、limit；上限分别MAX_SCAN_ENTRIES和BROWSER_PAGE_LIMIT。
 
         Returns:
             按名称、dataset_id、入口路径排序；同编号只一行，无编号入口各一行。
             型号匹配规范信息去首尾空白后的文本；unlabeled 匹配未标注。
-            五个筛选值均取唯一规范入口；没有或重复规范入口时按未标注或未知处理。
+            分类取自唯一数据集目录，数据格式取自当前账号可见的数据块。
             当前筛选匹配任一入口即入选，响应entries仍含全部位置；不返回JSON正文。
-            型号、FPS、来源、场景和任务只取唯一规范副本，不从格式入口补值；场景精确匹配，任务多选取交集。
+            型号、FPS、来源、场景和任务从数据集信息读取；场景精确匹配，任务多选取交集。
             unlabeled 仅匹配无标注。
 
         Raises:
@@ -127,7 +95,7 @@ class DatasetBrowserService:
         return self.queries.list(_read_access(request), query)
 
     def filter_options(self, request: JobRequest) -> DatasetFilterOptions:
-        """返回三个布局共用的五个筛选候选及计数。
+        """返回两个视角共用的五个筛选候选及计数。
 
         Args:
             request: 当前账号的会话、唯一UTC时刻和请求来源。
@@ -192,7 +160,7 @@ class DatasetBrowserService:
         Returns:
             选中入口原始路径/信息的原文、独立规范信息、当前原文的数据块推导值与核验标签；
             原文保留未知字段和空白，解析失败仍可查看文本，缺失/非普通文件带五段诊断。
-            规范副本不可用时不静默换用格式副本；子任务仅返回请求定位，不含正文。
+            无法读取时返回文件诊断；子任务仅返回请求定位，不含正文。
             links与大小来自索引。只有本次读取的原始路径或信息文档不可用时标index_stale=True；
             不读取其他入口做内容比较，不据此保证索引与当前文件同步。
 
@@ -279,15 +247,22 @@ class DatasetBrowserService:
         """
         return self.commands.submit_rescan(request, dataset_id)
 
-    def submit_sizing(self, request: JobRequest, dataset_id: str | None) -> JobRecord:
+    def submit_sizing(
+        self,
+        request: JobRequest,
+        dataset_id: str | None = None,
+        *,
+        dataset_ids: tuple[str, ...] | None = None,
+    ) -> JobRecord:
         """向已有队列提交手动统计大小，执行类型由第02张登记。
 
         Args:
             request: 当前会话及审计来源，使用当前账号而非系统身份。
-            dataset_id: 已索引编号；None表示全量，拒绝附带存储根、IO优先级或路径。
+            dataset_id: 已索引单编号；与 dataset_ids 均省略时表示全量，拒绝附带存储根、IO优先级或路径。
+            dataset_ids: 可选批量编号元组；与 dataset_id 互斥。
 
         Returns:
-            catalog.SIZING_TYPE的新queued记录，parameters只有dataset_id；
+            catalog.SIZING_TYPE的新queued记录，parameters保持单编号或批量编号契约；
             响应使用M0作业类型，大小结果由后续worker发布，提交时不假造新大小。
 
         Raises:
@@ -307,7 +282,7 @@ class DatasetBrowserService:
         Time Semantics:
             锁与补记预算沿用JobService.submit，不等待上次统计结束、不自动重试POST。
         """
-        return self.commands.submit_sizing(request, dataset_id)
+        return self.commands.submit_sizing(request, dataset_id, dataset_ids=dataset_ids)
 
     def get_layout(self, request: JobRequest) -> LayoutResponse:
         """读取当前账号跨会话共用的最后一次布局选择。

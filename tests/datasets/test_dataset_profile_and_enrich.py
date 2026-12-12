@@ -6,7 +6,7 @@
 2. `storage_sync_apply` 在前端默认提交 `batch_data_origin="未知"` 时绝不抹除候选自身的 `开源下载` 来源
    （含子集带回执的多子集容器），并在新建时同步写入 13 项说明、`subtask_notes` 与 `来源.json` 下载血缘；
 3. `dataset_enrich_metadata` 作业对存量空白数据集执行无损补齐：保留已有人工标注与第 4 项统计大小、
-   补齐空白说明与下载血缘、字节级同步全部按格式入口副本并刷新数据库检索索引。
+   补齐空白说明与下载血缘并刷新数据库检索索引。
 全部测试均在 `tmp_path` 假目录与假导航层内执行，严禁触碰任何宿主机真实路径。
 """
 
@@ -234,7 +234,7 @@ def test_storage_sync_apply_preserves_receipt_origin_under_default_batch_unknown
         assert apply_rec.summary is not None and apply_rec.summary.outcome is JobOutcome.SUCCEEDED
 
         robodojo_info = json.loads(
-            (env.nav_root / "按任务" / "robodojo_v3" / "数据集信息.json").read_text(
+            (env.nav_root / "数据集" / "robodojo_v3" / "数据集信息.json").read_text(
                 encoding="utf-8"
             )
         )
@@ -242,7 +242,7 @@ def test_storage_sync_apply_preserves_receipt_origin_under_default_batch_unknown
 
         for ds_name in ("robodojo_v3", "dexora_real_world"):
             info = json.loads(
-                (env.nav_root / "按任务" / ds_name / "数据集信息.json").read_text(encoding="utf-8")
+                (env.nav_root / "数据集" / ds_name / "数据集信息.json").read_text(encoding="utf-8")
             )
             assert info["data_origin"] == "开源下载"
             assert info.get("robot_model")
@@ -257,17 +257,17 @@ def test_storage_sync_apply_preserves_receipt_origin_under_default_batch_unknown
             assert len(non_size_filled) == 13
 
             prov = json.loads(
-                (env.nav_root / "按任务" / ds_name / "来源.json").read_text(encoding="utf-8")
+                (env.nav_root / "数据集" / ds_name / "来源.json").read_text(encoding="utf-8")
             )
             lineage = cast(list[dict[str, object]], prov["lineage"])
             assert len(lineage) == 1
             assert lineage[0]["kind"] == "下载"
 
 
-def test_enrich_metadata_job_backfills_sparse_entries_preserves_manual_and_size_and_syncs_replicas(
+def test_enrich_metadata_job_backfills_sparse_entries_preserves_manual_and_size_and_updates_record(
     tmp_path: Path,
 ) -> None:
-    """契约：dataset_enrich_metadata 无损补齐存量空白数据集、保留人工字段与第4项大小、同步按格式副本与索引。"""
+    """契约：dataset_enrich_metadata 无损补齐存量空白数据集、保留人工字段与第4项大小、更新索引。"""
     with sync_api_env(tmp_path) as env:
         assert env.api.login().status_code == 200
         root = env.make_root("nas_platform")
@@ -284,18 +284,9 @@ def test_enrich_metadata_job_backfills_sparse_entries_preserves_manual_and_size_
             dataset_id="dataset-42",
             name="Galbot_G1_clear_table_trash_1",
             links={"原始数据": ds_dir},
-            format_entry_rel="按格式/lerobot/3.0/Galbot_G1_clear_table_trash_1",
         )
         canonical_info_path = (
-            env.nav_root / "按任务" / "Galbot_G1_clear_table_trash_1" / "数据集信息.json"
-        )
-        replica_info_path = (
-            env.nav_root
-            / "按格式"
-            / "lerobot"
-            / "3.0"
-            / "Galbot_G1_clear_table_trash_1"
-            / "数据集信息.json"
+            env.nav_root / "数据集" / "Galbot_G1_clear_table_trash_1" / "数据集信息.json"
         )
         size_text = "12.34 GB（12,340,000,000 B；LeRobot 只计 parquet、mp4 和 meta，其他格式计全部文件；统计于 2026-12-06）"
         manual_task_note = "人工核验备注：银河通用 G1 桌面垃圾清理。"
@@ -313,7 +304,6 @@ def test_enrich_metadata_job_backfills_sparse_entries_preserves_manual_and_size_
         sparse_info["scene"] = []
         encoded = json.dumps(sparse_info, ensure_ascii=False, indent=2) + "\n"
         canonical_info_path.write_text(encoded, encoding="utf-8")
-        replica_info_path.write_text(encoded, encoding="utf-8")
 
         submit_resp = env.api.client.post(
             "/api/jobs",
@@ -327,8 +317,7 @@ def test_enrich_metadata_job_backfills_sparse_entries_preserves_manual_and_size_
         assert enrich_job.summary is not None and enrich_job.summary.outcome is JobOutcome.SUCCEEDED
 
         after_canonical_raw = canonical_info_path.read_text(encoding="utf-8")
-        after_replica_raw = replica_info_path.read_text(encoding="utf-8")
-        assert after_canonical_raw == after_replica_raw
+        assert not (env.nav_root / "按格式").exists()
 
         after_info = json.loads(after_canonical_raw)
         assert after_info["robot_model"] == "Galbot G1"
@@ -345,7 +334,7 @@ def test_enrich_metadata_job_backfills_sparse_entries_preserves_manual_and_size_
             assert by_num[num].strip(), f"第 {num} 项在补全后不应为空"
 
         prov = json.loads(
-            (env.nav_root / "按任务" / "Galbot_G1_clear_table_trash_1" / "来源.json").read_text(
+            (env.nav_root / "数据集" / "Galbot_G1_clear_table_trash_1" / "来源.json").read_text(
                 encoding="utf-8"
             )
         )

@@ -64,16 +64,16 @@ def test_atomic_and_ingest_creation_never_follow_symlinks(
 ) -> None:
     """验证契约：atomic 观察步骤与 _ingest_creation 重名检查只用 lexists/lstat，绝不跟随指向外部或断链的软链接。"""
     nav_root = tmp_path / "nav_links"
-    (nav_root / "按任务").mkdir(parents=True)
+    (nav_root / "数据集").mkdir(parents=True)
     # 指向不存在路径的断链目录名：若误调 .exists() 会返回 False，lexists 必须准确识别占用。
     dangling_target = tmp_path / "offline_nfs_mount" / "ghost_dir"
-    (nav_root / "按任务" / "dangling_ds").symlink_to(dangling_target)
+    (nav_root / "数据集" / "dangling_ds").symlink_to(dangling_target)
 
     # observe_step 对 remove_path(directory) 遇到软链接必须返回 NEITHER，且不得对目标做 stat。
     real_stat = Path.stat
 
     def forbid_follow_stat(self: Path, *, follow_symlinks: bool = True) -> os.stat_result:
-        if follow_symlinks and self == nav_root / "按任务" / "dangling_ds":
+        if follow_symlinks and self == nav_root / "数据集" / "dangling_ds":
             raise AssertionError("禁止对软链接调用跟随目标的 Path.stat()")
         return real_stat(self, follow_symlinks=follow_symlinks)
 
@@ -83,15 +83,15 @@ def test_atomic_and_ingest_creation_never_follow_symlinks(
         JournalStep(
             index=0,
             op="remove_path",
-            path="按任务/dangling_ds",
+            path="数据集/dangling_ds",
             entry_kind="directory",
         ),
     )
     assert obs.disk is StepDisk.NEITHER
 
-    # _ingest_creation.build_creation 遇到按任务下的断链同名项也必须报 InputError 拒绝覆盖。
+    # _ingest_creation.build_creation 遇到数据集下的断链同名项也必须报 InputError 拒绝覆盖。
     with harness(tmp_path / "ingest_state", fake_nav) as h:
-        (h.nav / "按任务" / "taken_by_dangling").symlink_to(dangling_target)
+        (h.nav / "数据集" / "taken_by_dangling").symlink_to(dangling_target)
         facts = CreationFacts(
             target=Target(
                 path=str(h.fake.storage_roots[0].path),
@@ -149,7 +149,7 @@ def test_repoint_pulsed_stall_monitor_allows_cumulative_slow_and_catches_single_
         shutil.copytree(old_dir, new_dir)
 
         # 在 数据集信息.json 的 notes 数组加入 4 条子路径引用，使单根待检候选数 >= 5（累计 5 * 0.05s = 0.25s > 0.18s）。
-        info_path = h.nav / "按任务" / "EgoProDemo" / "数据集信息.json"
+        info_path = h.nav / "数据集" / "EgoProDemo" / "数据集信息.json"
         info_payload = json.loads(info_path.read_text(encoding="utf-8"))
         extra_notes: list[str] = []
         for idx in range(4):
@@ -302,7 +302,7 @@ def test_scan_max_dataset_number_skips_subtasks_json_and_invokes_checkpoint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """验证契约：scan_max_dataset_number 只读 数据集信息.json / 原始路径.json 提取编号，绝不打开超限 子任务.json，且支持 checkpoint。"""
-    entry_a = tmp_path / "按任务" / "alpha_like"
+    entry_a = tmp_path / "数据集" / "alpha_like"
     entry_a.mkdir(parents=True)
     (entry_a / "数据集信息.json").write_text(
         json.dumps({"schema_version": 1, "dataset_id": "dataset-42"}), encoding="utf-8"
@@ -310,7 +310,7 @@ def test_scan_max_dataset_number_skips_subtasks_json_and_invokes_checkpoint(
     # 故意把 子任务.json 写成超过 MAX_DOCUMENT_BYTES 预算（模拟大子任务文件）并拦截读取。
     (entry_a / "子任务.json").write_bytes(b"{" + b" " * (MAX_DOCUMENT_BYTES + 16))
 
-    entry_b = tmp_path / "按任务" / "fallback_manifest"
+    entry_b = tmp_path / "数据集" / "fallback_manifest"
     entry_b.mkdir(parents=True)
     # 数据集信息.json 损坏时可回退从 原始路径.json 提取最小 dataset_id。
     (entry_b / "数据集信息.json").write_text("{corrupt", encoding="utf-8")

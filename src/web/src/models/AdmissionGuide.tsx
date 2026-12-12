@@ -47,16 +47,17 @@ export function AdmissionGuidePanel(): ReactElement {
       <div className="models-stack">
         <div className="models-guide-grid">
           <div className="models-guide-col">
-            <Typography.Text strong>一般怎么用？（4 步走）</Typography.Text>
+            <Typography.Text strong>如何检查并导出数据集</Typography.Text>
             <ol className="models-guide-list">
               <li>
                 先选好上方的模型架构，点 <strong>批量检查未检数据集</strong>（或勾选几行点{" "}
-                <strong>快速抽样检查</strong>），先过一遍。
+                <strong>快速抽样检查</strong>），完成初筛。
               </li>
               <li>
-                跑完检查后点 <strong>智能初审待复核</strong>
-                ，系统会自动把 L1 硬门槛全过的数据放行「可进管线」，未过项标为「需适配」；也可点行内{" "}
-                <strong>审核抽屉</strong> 人工微调，多子集库正式导出前建议跑一次{" "}
+                检查完成后，点击 <strong>智能初审待复核</strong>
+                ，系统会自动把
+                必过基础项（L1）全过的数据放行「可进管线」，未过项标为「需适配」；也可点行内{" "}
+                <strong>审核抽屉</strong> 人工微调，多子集数据集导出前建议执行一次{" "}
                 <strong>深度全检</strong>。
               </li>
               <li>
@@ -71,7 +72,7 @@ export function AdmissionGuidePanel(): ReactElement {
           </div>
 
           <div className="models-guide-col">
-            <Typography.Text strong>第一步的检查与初审按钮怎么选？</Typography.Text>
+            <Typography.Text strong>如何选择检查方式</Typography.Text>
             <ul className="models-guide-list">
               <li>
                 <strong>快速抽样检查（默认）</strong>：查表格<strong>已勾选</strong>
@@ -83,7 +84,7 @@ export function AdmissionGuidePanel(): ReactElement {
               </li>
               <li>
                 <strong>一键重检过期 / 批量检查未检</strong>
-                ：无需勾选，自动挑出当前列表里的旧记录或未查项批量开查（超 200 条自动分批）。
+                ：无需勾选，自动挑出当前列表里的旧记录或未检查项批量检查（超 200 条自动分批）。
               </li>
               <li>
                 <strong>智能初审待复核</strong>
@@ -97,11 +98,11 @@ export function AdmissionGuidePanel(): ReactElement {
             <ul className="models-guide-list">
               <li>
                 <strong>默认过滤</strong>
-                ：只导出检查通过的数据；未检、不通过、报错、已移除及你无权访问的目录都会自动滤掉。
+                ：只导出检查通过的数据；未检、不通过、报错、已移除及你无权访问的目录都会自动排除。
               </li>
               <li>
                 <strong>推荐勾选</strong>
-                ：正式开训建议勾上 <strong>仅已审核「可进管线」</strong>
+                ：正式训练前建议勾选 <strong>仅已审核「可进管线」</strong>
                 （不勾「仅严格通过」，这样带轻微告警但 L1 合规的数据也会正常纳入）。
               </li>
               <li>

@@ -12,10 +12,11 @@ from rdp.jobs.dataset_browser.schemas import (
     DatasetListItem,
     DatasetSize,
     EntrySummary,
+    VocabularyTerm,
 )
 from rdp.jobs.datasets.models import DatasetRow, EntryRow
 from rdp.jobs.datasets.types import View
-from rdp.jobs.datasets.vocabulary import UNLABELED
+from rdp.jobs.datasets.vocabulary import UNLABELED, scene_name, task_name
 
 
 def size(row: DatasetRow | EntryRow | None) -> DatasetSize:
@@ -31,7 +32,7 @@ def size(row: DatasetRow | EntryRow | None) -> DatasetSize:
 
 
 def entry(row: EntryRow) -> EntrySummary:
-    """位置与单入口大小来自同一索引行，不把数据集总量复制到格式入口。"""
+    """位置与单入口大小来自同一索引行。"""
     return EntrySummary(
         entry_path=row.path,
         dataset_id=row.dataset_id,
@@ -45,6 +46,11 @@ def entry(row: EntryRow) -> EntrySummary:
 
 def items(index: _index.Index) -> tuple[DatasetListItem, ...]:
     """永久编号去重，未知身份按入口独立占位。"""
+    formats: dict[str, dict[str, VocabularyTerm]] = {}
+    for source in index.sources:
+        term = _classification.format_term(source.format, source.version, source.codebase_version)
+        if term:
+            formats.setdefault(source.entry_path, {})[term.code] = term
     moments = {scan.scan_id: scan.committed_at for scan in index.scans}
     # 预先按 dataset_id 分桶入口摘要，把列表合成复杂度从 O(D*E) 降为 O(D+E)。
     entries_by_dataset: dict[str, list[EntrySummary]] = {}
@@ -57,12 +63,19 @@ def items(index: _index.Index) -> tuple[DatasetListItem, ...]:
             entries_by_dataset.setdefault(row.dataset_id, []).append(summary)
     result: list[DatasetListItem] = []
     for dataset in index.datasets:
+        entries = entries_by_dataset.get(dataset.dataset_id, ())
+        if not entries:
+            continue
+        terms = {
+            code: term for row in entries for code, term in formats.get(row.entry_path, {}).items()
+        }
         result.append(
             DatasetListItem(
                 dataset_id=dataset.dataset_id,
+                formats=tuple(terms[code] for code in sorted(terms)),
                 name=dataset.name,
                 canonical_entry_path=dataset.canonical_entry_path,
-                entries=tuple(entries_by_dataset.get(dataset.dataset_id, ())),
+                entries=tuple(entries),
                 fps=(dataset.fps,),
                 data_origin=DataOrigin(dataset.data_origin),
                 scene=tuple(dataset.scene),
@@ -77,6 +90,7 @@ def items(index: _index.Index) -> tuple[DatasetListItem, ...]:
         result.append(
             DatasetListItem(
                 dataset_id=None,
+                formats=tuple(formats.get(row.path, {}).values()),
                 name=row.name,
                 canonical_entry_path=None,
                 entries=(summary,),
@@ -112,6 +126,8 @@ def _matches_keyword(item: DatasetListItem, keyword: str | None) -> bool:
         item.robot_model or "",
         *(row.entry_path for row in item.entries),
         *item.scene,
+        *(scene_name(code) or "" for code in item.scene),
+        *(task_name(code) or "" for code in item.tasks),
         *item.tasks,
         *item.storage_roots,
     ]
@@ -157,44 +173,27 @@ def matches(
         and all(task in (item.tasks or (UNLABELED,)) for task in filters.tasks)
         and (
             filters.entry_path is None
-            or not filters.entry_path.startswith("按场景/")
             or any(
-                PurePosixPath(_classification.scene_path(scene), item.name).is_relative_to(
-                    filters.entry_path
-                )
-                for scene in (item.scene or (UNLABELED,))
+                PurePosixPath(row.entry_path).is_relative_to(filters.entry_path)
+                for row in item.entries
             )
         )
-        and any(entry_matches(row, filters) for row in item.entries)
-    )
-
-
-def entry_matches(row: EntrySummary, filters: DatasetFilters) -> bool:
-    """视图/格式/版本/路径必须在同一个入口同时命中，路径按完整分量比较。"""
-    return (
-        (filters.view is None or filters.view == row.view)
-        and (filters.format is None or filters.format == row.format)
-        and (filters.version is None or filters.version == row.version)
         and (
-            filters.entry_path is None
-            or filters.entry_path == "按场景"
-            or filters.entry_path.startswith("按场景/")
-            or PurePosixPath(row.entry_path).is_relative_to(filters.entry_path)
+            filters.format is None
+            or filters.format == UNLABELED
+            and not item.formats
+            or any(
+                term.code == filters.format
+                or filters.format == "lerobot"
+                and term.code.startswith("lerobot:")
+                for term in item.formats
+            )
         )
     )
 
 
 def validate(filters: DatasetFilters) -> None:
     """跨字段组合不能默默匹配空集；拒绝路径规范化隐藏的穿越和空分量。"""
-    if (
-        filters.version is not None
-        and filters.format is None
-        or filters.view is View.TASK
-        and filters.format is not None
-    ):
-        raise DatasetQueryError(
-            invalid_field("filters", "版本必须附带格式，按任务不得指定格式").diagnostics
-        )
     if UNLABELED in filters.tasks and len(set(filters.tasks)) > 1:
         raise DatasetQueryError(invalid_field("tasks", "未标注必须单独选择").diagnostics)
     if filters.entry_path is not None:

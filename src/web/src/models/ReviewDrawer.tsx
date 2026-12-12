@@ -406,7 +406,7 @@ function ReviewDrawerContent({
 
       <div className="models-review-grid">
         <div className="models-review-column">
-          <Card size="small" title="逐子集自动检测明细（L1 硬门槛 / L2 软探测）">
+          <Card size="small" title="逐子集自动检测明细（必过基础项（L1） / 质量预警项（L2））">
             <SubsetDiagnosticsPanel
               datasetId={check.dataset_id}
               datasetLinks={check.dataset_links}
@@ -434,7 +434,7 @@ function ReviewDrawerContent({
         <div className="models-review-column">
           <Card
             size="small"
-            title="L3 证据摘要包"
+            title="人工核对清单（L3）"
             extra={
               subsetsWithEvidence.length > 1 ? (
                 <Select<number>
@@ -511,9 +511,7 @@ function ReviewHeaderCard({
           <Link
             className="models-action-link"
             to="/datasets"
-            search={
-              entryPath ? { selected: entryPath, tree_view: "task" } : { q: check.dataset_id }
-            }
+            search={entryPath ? { selected: entryPath } : { q: check.dataset_id }}
             onClick={onClose}
           >
             前往数据集详情 / 原文件查看器
@@ -603,7 +601,7 @@ function ManualChecklistCard({
   return (
     <Card
       size="small"
-      title="L3 人工复核清单与放行结论"
+      title="人工核对清单（L3）与放行结论"
       extra={
         displayChecklist.length > 0 ? (
           <Button size="small" onClick={onMarkAllPass}>
@@ -879,11 +877,11 @@ function SubsetDetailBody({
         <Alert
           type="warning"
           showIcon
-          title="存储根离线已跳过（未计为不通过）"
+          title="存储盘离线已跳过（未计为不通过）"
           description={
             subset.offlineDetail ??
             subset.offlineReason ??
-            "目标存储根当前离线，请恢复挂载后重新检查。"
+            "目标存储盘当前离线，请恢复挂载后重新检查。"
           }
         />
       )}
@@ -904,7 +902,7 @@ function SubsetDetailBody({
         </Space>
       )}
       <CheckListBlock
-        title="L1 硬门槛明细"
+        title="必过基础项（L1）明细"
         items={subset.l1Checks}
         datasetId={datasetId}
         datasetLinks={datasetLinks}
@@ -912,7 +910,7 @@ function SubsetDetailBody({
         onClose={onClose}
       />
       <CheckListBlock
-        title="L2 软探测明细"
+        title="质量预警项（L2）明细"
         items={subset.l2Checks}
         datasetId={datasetId}
         datasetLinks={datasetLinks}

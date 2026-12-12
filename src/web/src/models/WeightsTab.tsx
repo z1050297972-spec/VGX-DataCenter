@@ -237,7 +237,7 @@ function buildWeightColumns(handlers: {
             <>
               <Popconfirm
                 title={`将权重「${row.name}」归档？`}
-                description="仅修改平台台账状态为已归档，绝不删除任何磁盘权重文件。"
+                description="归档只更改登记状态，磁盘上的权重文件会保留。"
                 okText="确认归档"
                 cancelText="取消"
                 onConfirm={() => {
@@ -250,7 +250,7 @@ function buildWeightColumns(handlers: {
               </Popconfirm>
               <Popconfirm
                 title={`将权重「${row.name}」停用？`}
-                description="仅修改平台台账状态为已停用，绝不删除任何磁盘权重文件。"
+                description="停用只更改登记状态，磁盘上的权重文件会保留。"
                 okText="确认停用"
                 cancelText="取消"
                 onConfirm={() => {
@@ -428,7 +428,7 @@ export function WeightsTab({ initialArchId, onArchIdChange }: WeightsTabProps): 
   const jobFeedback = useModelJobFeedback((_settled, succeeded) => {
     void queryClient.invalidateQueries({ queryKey: ["models"] });
     if (succeeded) {
-      setNotice("权重大小与磁盘状态扫描已完成，已刷新权重台账。");
+      setNotice("扫描已完成，权重大小和存储状态已更新。");
     } else {
       setNotice(null);
     }

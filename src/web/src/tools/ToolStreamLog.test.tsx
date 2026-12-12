@@ -79,7 +79,7 @@ it("回归契约：作业状态由 queued 切到 running 再切到 completed 时
     expect(screen.getByText("输出已结束")).toBeTruthy();
   });
 
-  const logBox = screen.getByRole("log", { name: "工具流式日志" });
+  const logBox = screen.getByRole("log", { name: "工具运行日志内容" });
   expect(logBox.textContent).toBe("line-1: startline-2: stepline-3: done");
   expect(requestedOffsets.filter((v) => v === 0)).toHaveLength(1);
 });
@@ -377,7 +377,7 @@ it("验证契约：关闭自动滚底期间新输出缓冲区上限为 MAX_RENDE
   expect(screen.getByText("paused-701")).toBeTruthy();
   expect(screen.queryByText("paused-700")).toBeNull();
   expect(screen.queryByText("before-pause-1")).toBeNull();
-  const logBox = screen.getByRole("log", { name: "工具流式日志" });
+  const logBox = screen.getByRole("log", { name: "工具运行日志内容" });
   expect(logBox.children).toHaveLength(MAX_RENDERED_LINES);
 });
 
@@ -496,7 +496,7 @@ it("验证契约：工具运行失败或 preflight 结束后醒目展示阶段�
   expect(screen.getByLabelText("末尾关键输出摘要").textContent).toContain("loading dataset...");
 });
 
-it("验证契约：流式日志支持仅看 stderr/报错筛选与从 offset=0 顺序拉片下载完整日志", async () => {
+it("验证契约：流式日志支持仅看错误日志/报错筛选与从 offset=0 顺序拉片下载完整日志", async () => {
   const requestedOffsets: number[] = [];
   const fetchImpl: FetchImplementation = (request) => {
     const url = new URL(request.url);
@@ -561,12 +561,12 @@ it("验证契约：流式日志支持仅看 stderr/报错筛选与从 offset=0 �
 
   try {
     expect(await screen.findByText(/ERROR: checksum mismatch/)).toBeTruthy();
-    const logBox = screen.getByRole("log", { name: "工具流式日志" });
+    const logBox = screen.getByRole("log", { name: "工具运行日志内容" });
     expect(logBox.textContent).toContain("step 1 ok");
     expect(logBox.textContent).toContain("step 2 ok");
 
-    // 开启「仅看 stderr / 报错」后隐藏普通 stdout，仅保留 stderr 与报错关键词行。
-    fireEvent.click(screen.getByRole("switch", { name: "仅看 stderr / 报错" }));
+    // 开启「仅看错误日志」后隐藏普通 stdout，仅保留 stderr 与报错关键词行。
+    fireEvent.click(screen.getByRole("switch", { name: "仅看错误日志" }));
     expect(logBox.textContent).not.toContain("step 1 ok");
     expect(logBox.textContent).not.toContain("step 2 ok");
     expect(logBox.textContent).toContain("Traceback: bad frame 7");

@@ -35,10 +35,10 @@ export function ClassificationManagementEntry(): ReactElement {
           setOpen(true);
         }}
       >
-        管理场景/任务
+        管理场景与任务
       </Button>
       <Modal
-        title="管理场景/任务"
+        title="管理场景与任务"
         open={open}
         footer={null}
         width="min(780px, 94vw)"

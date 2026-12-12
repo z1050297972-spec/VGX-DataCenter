@@ -22,7 +22,7 @@ export interface CreationReviewProps {
 }
 
 /**
- * 展示将写文件、链接、数据块、根变化及按格式入口，并请求明确确认。
+ * 展示将写文件、链接、数据块、根变化，并请求明确确认。
  * @param props - 保存的预览、pending 和确认/编辑回调。
  * @returns 操作、预计编号、参数、完整差异路径、检查范围及 notices；noop 明确显示已经是这样了。
  * @throws 无；不合约预览禁用确认并由页面给出诊断。
@@ -47,22 +47,20 @@ export function CreationReview(props: CreationReviewProps): ReactElement {
         </p>
         <p>
           格式：{details.resolved_format ?? "未重新检查"}；版本：
-          {details.resolved_version ?? "null"}
+          {details.resolved_version ?? "未提供"}
           ；来源：
           {details.metadata_source === "meta_info"
             ? "meta/info.json"
             : details.metadata_source === "selected_format"
-              ? "用户选择（缺少 meta/info.json）"
+              ? "手动选择（未找到 meta/info.json）"
               : "已有同目标链接，未读取元信息"}
         </p>
       </div>
-      {details.noop && <Alert type="success" title="已经是这样了，本次不会写入" />}
+      {details.noop && <Alert type="success" title="记录与当前内容一致，无需写入" />}
       <div className="creation-review-grid">
         <PathList title="新增或更新的文件" items={details.file_paths} />
         <PathList title="新增目录" items={details.directory_paths} />
-        <PathList title="生成的格式入口" items={details.format_entry_paths} />
-        <PathList title="本次勾选的格式入口" items={details.selected_format_entry_paths} />
-        <PathList title="dataset_roots 新增" items={details.dataset_roots_added} />
+        <PathList title="新增存放目录" items={details.dataset_roots_added} />
         <PathList
           title="新增链接"
           items={details.links.map((item) => `${item.path} → ${item.target_path}`)}

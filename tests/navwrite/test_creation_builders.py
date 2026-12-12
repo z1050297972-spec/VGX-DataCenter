@@ -8,7 +8,6 @@ from rdp.jobs.navwrite.create_builders import build_dataset_preview, build_link_
 from rdp.jobs.navwrite.create_models import (
     DatasetPreviewParameters,
     FirstLink,
-    FormatEntrySelection,
 )
 from rdp.jobs.navwrite.provenance import ActorStamp
 from tests.navwrite.creation_support import creation_case, link_parameters, target_path
@@ -29,7 +28,7 @@ def test_link_plan_updates_manifest(tmp_path: Path, fake_nav: FakeNavigation) ->
         assert details.sources_added[0].validation_status == "path_exists_only"
         assert details.resolved_format == "mcap" and details.resolved_version is None
         assert build.report.link_count == 1
-        assert build.report.file_count == 4
+        assert build.report.file_count == 1
         assert tree_state(h.nav) == original
 
 
@@ -117,7 +116,7 @@ def test_dataset_roots_notice_and_diff(tmp_path: Path, fake_nav: FakeNavigation)
 
 
 def test_existing_different_target_rejected(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证契约：L2 场景一：已有同名不同目标拒绝，诊断提示改走改指向。"""
+    """验证契约：L2 场景一：已有同名不同目标拒绝，诊断提示修改存放路径。"""
     from rdp.infra.diagnostics import InputError
     from rdp.jobs.navwrite.create_builders import build_link_preview
     from tests.navwrite.creation_support import creation_case, link_parameters, target_path
@@ -128,11 +127,11 @@ def test_existing_different_target_rejected(tmp_path: Path, fake_nav: FakeNaviga
 
     with creation_case(tmp_path, fake_nav) as h:
         params = link_parameters(h)
-        (h.nav / "按任务/EgoProDemo" / params.link.name).symlink_to(target_path(h) / "other")
+        (h.nav / "数据集/EgoProDemo" / params.link.name).symlink_to(target_path(h) / "other")
         before = tree_state(h.nav)
         with pytest.raises(InputError) as caught:
             build_link_preview(h.case.scanning, params, checkpoint=noop)
-        assert "改走改指向" in caught.value.diagnostics[0].actual
+        assert "修改存放路径" in caught.value.diagnostics[0].actual
         assert tree_state(h.nav) == before
 
 
@@ -149,7 +148,7 @@ def test_same_target_without_registration_rejected(
 
     with creation_case(tmp_path, fake_nav) as h:
         params = link_parameters(h)
-        (h.nav / "按任务/EgoProDemo" / params.link.name).symlink_to(params.link.target_path)
+        (h.nav / "数据集/EgoProDemo" / params.link.name).symlink_to(params.link.target_path)
         with pytest.raises(InputError):
             build_link_preview(h.case.scanning, params, checkpoint=noop)
 
@@ -157,7 +156,6 @@ def test_same_target_without_registration_rejected(
 def test_registered_same_target_is_noop(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """验证契约：L2：同目标且已登记返回空步骤，即使勾新格式也不写，不强迫补选格式或读取元信息，执行结果为 noop。"""
     from rdp.jobs.navwrite.create_builders import build_link_preview
-    from rdp.jobs.navwrite.create_models import FormatEntrySelection
     from tests.navwrite.creation_support import creation_case, link_parameters
     from tests.navwrite.navwrite_support import (
         noop,
@@ -172,7 +170,6 @@ def test_registered_same_target_is_noop(tmp_path: Path, fake_nav: FakeNavigation
         params = params.model_copy(
             update={
                 "link": params.link.model_copy(update={"fallback_format": None}),
-                "format_entries": (FormatEntrySelection(format="mcap"),),
             }
         )
         before = tree_state(h.nav)
@@ -186,105 +183,8 @@ def test_registered_same_target_is_noop(tmp_path: Path, fake_nav: FakeNavigation
         assert tree_state(h.nav) == before
 
 
-def test_link_selection_and_all_replicas(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证契约：L4/L8：链接只先改规范副本；勾选入口加链接，全部已有副本按自己的 links 重生成。"""
-    import json
-
-    from rdp.jobs.navwrite.create_builders import build_link_preview
-    from rdp.jobs.navwrite.create_models import FormatEntrySelection
-    from tests.navwrite.creation_support import creation_case, link_parameters
-    from tests.navwrite.navwrite_support import (
-        noop,
-        run_committed,
-        snapshot,
-        task_location,
-    )
-
-    with creation_case(tmp_path, fake_nav) as h:
-        old = snapshot(h.nav, task_location(h.nav, "EgoProDemo"))
-        params = link_parameters(h, format_entries=(FormatEntrySelection(format="mcap"),))
-        build = build_link_preview(h.case.scanning, params, checkpoint=noop)
-        assert build.report.link_count == 2 and build.report.file_count == 7
-        assert (
-            build.report.creation is not None and len(build.report.creation.format_entry_paths) == 2
-        )
-        run_committed(h.case.paths, h.nav, build.plan, 900)
-        assert (h.nav / "按格式/mcap/EgoProDemo/新增链接").is_symlink()
-        existing = h.nav / "按格式/lerobot/3.0/EgoProDemo"
-        assert not (existing / "新增链接").exists()
-        assert (
-            json.loads((existing / "原始路径.json").read_text())["links"][0]["name"]
-            == old.links[0].name
-        )
-
-
-def test_zero_and_multiple_format_entries(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证契约：L4：零和多个勾选都可用，新入口父目录先创建；archives 使用原登记目录名。"""
-    from rdp.jobs.navwrite.create_builders import build_dataset_preview
-    from rdp.jobs.navwrite.create_models import FormatEntrySelection
-    from tests.navwrite.creation_support import creation_case, new_parameters, stamp
-    from tests.navwrite.navwrite_support import (
-        noop,
-        run_committed,
-    )
-
-    with creation_case(tmp_path, fake_nav) as h:
-        zero = build_dataset_preview(h.case.scanning, new_parameters(h), stamp(), checkpoint=noop)
-        assert zero.report.file_count == 4 and zero.report.link_count == 1
-        params = new_parameters(
-            h,
-            format_entries=(
-                FormatEntrySelection(format="mcap"),
-                FormatEntrySelection(format="archives"),
-                FormatEntrySelection(format="lerobot", version="9.9"),
-            ),
-        )
-        build = build_dataset_preview(h.case.scanning, params, stamp(), checkpoint=noop)
-        assert build.report.file_count == 13 and build.report.link_count == 4
-        run_committed(h.case.paths, h.nav, build.plan, 900)
-        assert (h.nav / "按格式/tar、tar.gz（含分卷）/新数据集/新增链接").is_symlink()
-        assert (h.nav / "按格式/lerobot/9.9/新数据集/新增链接").is_symlink()
-
-
-def test_egopro_and_alpha_replica_regression(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证契约：L8/L9：EgoProDemo 对拍正确，alpha 不可达三块只留规范副本且预览列出遗漏。"""
-    import json
-
-    from rdp.jobs.navwrite.create_builders import build_link_preview
-    from tests.navwrite.creation_support import creation_case, link_parameters
-    from tests.navwrite.navwrite_support import (
-        dataset_id_of,
-        noop,
-        run_committed,
-        snapshot,
-        task_location,
-    )
-
-    with creation_case(tmp_path, fake_nav) as h:
-        canonical = snapshot(h.nav, task_location(h.nav, "agibot_world_alpha"))
-        unreachable = {
-            source.source_id for source in canonical.sources if source.entry_path.startswith("/")
-        }
-        assert len(unreachable) == 3
-        params = link_parameters(h, dataset_id=dataset_id_of(h.fake, "agibot_world_alpha"))
-        build = build_link_preview(h.case.scanning, params, checkpoint=noop)
-        run_committed(h.case.paths, h.nav, build.plan, 900)
-        files = [
-            step
-            for step in build.plan.steps
-            if step.op == "write_file"
-            and step.path.startswith("按格式/")
-            and step.path.endswith("原始路径.json")
-        ]
-        assert files
-        for step in files:
-            ids = {item["source_id"] for item in json.loads(step.after_content)["sources"]}
-            assert ids.isdisjoint(unreachable)
-        assert any(note.code == "source_not_reachable" for note in build.report.notices)
-
-
 def test_create_dataset_full_plan(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验证契约：L5：一个计划建目录、第一链接、规范三 JSON 和来源文件，格式副本只有三 JSON。"""
+    """验证契约：L5：一个计划建目录、第一链接、规范三 JSON 和来源文件。"""
     with creation_case(tmp_path, fake_nav) as h:
         params = DatasetPreviewParameters(
             dataset_name="新数据集",
@@ -292,16 +192,14 @@ def test_create_dataset_full_plan(tmp_path: Path, fake_nav: FakeNavigation) -> N
             link=FirstLink(
                 name="原始数据", target_path=str(target_path(h)), fallback_format="mcap"
             ),
-            format_entries=(FormatEntrySelection(format="mcap"),),
         )
         stamp = ActorStamp(
             kind="人工标注", account_id=1, account_name="甲", at="2026-10-30T07:00:00Z"
         )
         build = build_dataset_preview(h.case.scanning, params, stamp, checkpoint=noop)
         assert build.plan.dataset_ids == ("dataset-36",)
-        assert build.report.file_count == 7 and build.report.link_count == 2
+        assert build.report.file_count == 4 and build.report.link_count == 1
         assert build.report.creation is not None
-        assert build.report.creation.format_entry_paths == ("按格式/mcap/新数据集",)
         assert (
             len(
                 [
@@ -312,7 +210,7 @@ def test_create_dataset_full_plan(tmp_path: Path, fake_nav: FakeNavigation) -> N
             )
             == 1
         )
-        assert not (h.nav / "按任务/新数据集").exists()
+        assert not (h.nav / "数据集/新数据集").exists()
 
 
 def test_information_and_subtask_skeletons(tmp_path: Path, fake_nav: FakeNavigation) -> None:
@@ -414,7 +312,7 @@ def test_allocation_unreadable_id_rejected(tmp_path: Path, fake_nav: FakeNavigat
 
     with creation_case(tmp_path, fake_nav) as h:
         for name in ("原始路径.json", "数据集信息.json", "子任务.json"):
-            (h.nav / "按任务/EgoProDemo" / name).write_text("{}")
+            (h.nav / "数据集/EgoProDemo" / name).write_text("{}")
         with pytest.raises(InputError):
             build_dataset_preview(h.case.scanning, new_parameters(h), stamp(), checkpoint=noop)
 
@@ -435,7 +333,7 @@ def test_preview_captures_complete_state(tmp_path: Path, fake_nav: FakeNavigatio
     with creation_case(tmp_path, fake_nav) as h:
         build = build_link_preview(h.case.scanning, link_parameters(h), checkpoint=noop)
         fingerprint = build.plan.state.datasets[0]
-        assert fingerprint.verifiable and len(fingerprint.entries) == 2
+        assert fingerprint.verifiable and len(fingerprint.entries) == 1
         for entry in fingerprint.entries:
             assert entry.json_files == ()
             assert entry.names and entry.links
@@ -464,7 +362,7 @@ def test_builder_does_not_recheck_content_fingerprints(
         checker = h.case.scanning.storage
         assert checker is not None
         original = checker.mounts.read_mountinfo
-        path = h.nav / "按任务/EgoProDemo/原始路径.json"
+        path = h.nav / "数据集/EgoProDemo/原始路径.json"
 
         def concurrent_change() -> str:
             value = json.loads(path.read_text())
@@ -480,7 +378,7 @@ def test_builder_does_not_recheck_content_fingerprints(
         )
         build = build_link_preview(deps, link_parameters(h), checkpoint=noop)
         assert build.plan.steps
-        assert not (h.nav / "按任务/EgoProDemo/新增链接").exists()
+        assert not (h.nav / "数据集/EgoProDemo/新增链接").exists()
 
 
 def test_json_unknown_keys_and_derived_fields(tmp_path: Path, fake_nav: FakeNavigation) -> None:
@@ -494,7 +392,7 @@ def test_json_unknown_keys_and_derived_fields(tmp_path: Path, fake_nav: FakeNavi
     )
 
     with creation_case(tmp_path, fake_nav) as h:
-        path = h.nav / "按任务/EgoProDemo/原始路径.json"
+        path = h.nav / "数据集/EgoProDemo/原始路径.json"
         payload = json.loads(path.read_text())
         payload["future"] = {"文字": "保留"}
         payload.pop("version", None)
@@ -503,10 +401,10 @@ def test_json_unknown_keys_and_derived_fields(tmp_path: Path, fake_nav: FakeNavi
         step = next(
             step
             for step in build.plan.steps
-            if step.op == "write_file" and step.path == "按任务/EgoProDemo/原始路径.json"
+            if step.op == "write_file" and step.path == "数据集/EgoProDemo/原始路径.json"
         )
         value = json.loads(step.after_content)
-        assert value["future"] == {"文字": "保留"} and value["version"] is None
+        assert value["future"] == {"文字": "保留"} and "version" not in value
         assert step.after_content.endswith("\n") and '  "' in step.after_content
         assert list(value).index("future") == list(payload).index("future")
 
@@ -552,17 +450,14 @@ def test_link_preview_completes_planned_collection(
             checkpoint=noop,
         )
         assert not any(
-            step.path == "按任务/EgoProDemo/数据集信息.json" for step in unchanged.plan.steps
+            step.path == "数据集/EgoProDemo/数据集信息.json" for step in unchanged.plan.steps
         )
         assert not any(
             note.code == "will_complete_planned_collection" for note in unchanged.report.notices
         )
 
         # 将 EgoProDemo 预置为 planned 采集任务，验证建链原子翻转为 done。
-        for rel in (
-            "按任务/EgoProDemo/数据集信息.json",
-            "按格式/lerobot/3.0/EgoProDemo/数据集信息.json",
-        ):
+        for rel in ("数据集/EgoProDemo/数据集信息.json",):
             info_path = h.nav / rel
             info = json.loads(info_path.read_text(encoding="utf-8"))
             info["collection"] = {
@@ -584,9 +479,6 @@ def test_link_preview_completes_planned_collection(
             note.code == "will_complete_planned_collection" for note in planned_build.report.notices
         )
         run_committed(h.case.paths, h.nav, planned_build.plan, 901)
-        for rel in (
-            "按任务/EgoProDemo/数据集信息.json",
-            "按格式/lerobot/3.0/EgoProDemo/数据集信息.json",
-        ):
+        for rel in ("数据集/EgoProDemo/数据集信息.json",):
             updated = json.loads((h.nav / rel).read_text(encoding="utf-8"))
             assert updated["collection"]["status"] == "done"

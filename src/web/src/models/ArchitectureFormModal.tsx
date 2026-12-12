@@ -94,7 +94,7 @@ function validateArchForm(
 ): string | null {
   if (!name.trim()) return "请填写架构显示名称。";
   if (mode === "create" && !SLUG_PATTERN.test(slug.trim())) {
-    return "稳定标识 slug 须以小写字母开头，仅含小写字母、数字、下划线或连字符。";
+    return "架构标识 须以小写字母开头，仅含小写字母、数字、下划线或连字符。";
   }
   if (checkSpec.allowed_versions.length === 0) {
     return "请至少指定一个允许的 LeRobot 版本号。";
@@ -239,7 +239,7 @@ function ArchitectureFormBody({
           type="info"
           showIcon
           title="编辑模型架构提示"
-          description="修改显示名称仅更新展示名，不会重命名或移动磁盘物理目录（稳定标识 slug 不可变更）；若修改准入检查规则或 L3 清单，将自动递增规则版本号 spec_version，并将已有核验记录标记为「规则已升级」。"
+          description="修改名称不会改变磁盘目录。更新检查规则或人工核对清单后，系统会升级规则版本，并将旧结果标记为“规则已升级”。"
         />
       )}
       {activeError && <DiagnosticCard failure={toFailureView(activeError)} />}
@@ -320,7 +320,7 @@ function OriginSelectorSection({
       <div className="models-panel-head">
         <div className="models-panel-title-block">
           <Typography.Text strong>创建起点</Typography.Text>
-          <span className="models-sub-caption">可套用内置模板快速起步，或从已有架构克隆配置</span>
+          <span className="models-sub-caption">使用内置模板，或复制已有架构的配置</span>
         </div>
         <Radio.Group
           optionType="button"
@@ -424,7 +424,7 @@ function BasicAndStorageSection({
       <div className="models-panel-title-block">
         <Typography.Text strong>基本信息与权重目录绑定</Typography.Text>
         <span className="models-sub-caption">
-          稳定标识 slug 创建后不可变更；权重目录可继承全局默认配置或单独指定
+          架构标识 创建后不可变更；权重目录可继承全局默认配置或单独指定
         </span>
       </div>
       <div className="models-form-grid">
@@ -446,11 +446,11 @@ function BasicAndStorageSection({
         </div>
         <div className="models-field">
           <label htmlFor="arch-slug-input" className="models-field-label">
-            稳定标识 slug（创建后不可变）
+            架构标识（创建后不可变）
           </label>
           <Input
             id="arch-slug-input"
-            aria-label="稳定标识 slug"
+            aria-label="架构标识"
             value={slug}
             disabled={busy || mode === "edit"}
             maxLength={64}
@@ -504,7 +504,7 @@ function BasicAndStorageSection({
                 }
               }}
             >
-              继承全局默认权重存储根
+              继承全局默认权重存储盘
               {settings?.default_storage_root_name
                 ? `（当前默认：${settings.default_storage_root_name} / ${settings.default_base_rel_dir ?? "<未设基础目录>"}）`
                 : "（当前未配置全局默认根，可先留空稍后绑定）"}
@@ -517,11 +517,11 @@ function BasicAndStorageSection({
         <div className="models-form-grid-three">
           <div className="models-field">
             <label htmlFor="arch-root-select" className="models-field-label">
-              绑定权重存储根（仅限可写权重/混合根）
+              绑定权重存储盘（仅限可写权重/混合根）
             </label>
             <Select<string | undefined>
               id="arch-root-select"
-              aria-label="绑定权重存储根"
+              aria-label="绑定权重存储盘"
               allowClear
               placeholder="可先留空"
               value={storageRootName ?? undefined}

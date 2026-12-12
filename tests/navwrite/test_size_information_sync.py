@@ -60,7 +60,7 @@ def test_size_text_parsing_remains_compatible() -> None:
 def test_size_sync_roundtrip(
     tmp_path: Path, fake_nav: FakeNavigation, old_text: str, legacy_parameters: bool
 ) -> None:
-    """旧文字或不同大小会更新；其他字节保留、日期按调度时区、格式副本同步、幂等并保留变更记录。"""
+    """旧文字或不同大小会更新；其他字节保留、日期按调度时区、幂等并保留变更记录。"""
     with harness(tmp_path, fake_nav) as h:
         enable_storage(h.case)
         path, original = _information(h, "libero_10", old_text)
@@ -84,16 +84,14 @@ def test_size_sync_roundtrip(
         assert path.read_bytes() == original.replace(
             json.dumps(old_text).encode(), json.dumps(new, ensure_ascii=False).encode(), 1
         )
-        assert (
-            h.nav / "按格式/lerobot/3.0/libero_10/数据集信息.json"
-        ).read_bytes() == path.read_bytes()
+        assert not (h.nav / "按格式").exists()
         _assert_automatic_audit(h, written.job_id)
         _size(h, registry, "dataset-14")
         assert len([row for row in job_rows(h) if row.type_name == "nav_size_sync"]) == 1
 
 
 def test_offline_does_not_sync(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """存储根离线时保留第4项和格式副本，且不排队任何自动写入。"""
+    """存储根离线时保留第4项，且不排队任何自动写入。"""
     with harness(tmp_path, fake_nav) as h:
         _information(h, "libero_10", "旧大小")
         enable_storage(h.case)
@@ -140,7 +138,7 @@ def test_batch_sync_does_not_recheck_content_fingerprints(
         record = read_change_record(h.case.paths, result.job_id)
         assert "dataset-14" in record.dataset_ids
         step = next(
-            item for item in record.steps if item.path == "按任务/libero_10/数据集信息.json"
+            item for item in record.steps if item.path == "数据集/libero_10/数据集信息.json"
         )
         assert step.before.content == edited_raw.decode()
 
@@ -159,10 +157,9 @@ def test_queued_sync_skips_new_index_generation(
         registry = _registry(h)
         _size(h, registry, "dataset-14")
         queued = next(row for row in job_rows(h) if row.type_name == "nav_size_sync")
-        entry = h.nav / "按任务/libero_10"
+        entry = h.nav / "数据集/libero_10"
         if removed:
             shutil.rmtree(entry)
-            shutil.rmtree(h.nav / "按格式/lerobot/3.0/libero_10")
         else:
             replacement = fake_nav.storage_roots[0].path / "replacement"
             replacement.mkdir()
@@ -194,7 +191,7 @@ def test_queued_sync_skips_new_index_generation(
 
 def _information(h: Harness, name: str, old_text: str) -> tuple[Path, bytes]:
     """非标准空白、转义和同值字符串揭露整份重序列化或全局替换。"""
-    path = h.nav / "按任务" / name / "数据集信息.json"
+    path = h.nav / "数据集" / name / "数据集信息.json"
     payload = load_navigation_json(path.read_bytes())
     payload["fields"] = [
         {"number": 4, "name": "数据大小", "value_markdown": old_text, "extra": "保留"},

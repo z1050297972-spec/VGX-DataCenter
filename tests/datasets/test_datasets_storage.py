@@ -21,8 +21,9 @@ from tests.datasets.datasets_support import edit_json
 from tests.support.nav_manifest import FakeNavigation
 
 
+@pytest.mark.parametrize("relative", [True, False])
 def test_realpath_preserves_symlink_parent_semantics(
-    tmp_path: Path, fake_nav: FakeNavigation
+    tmp_path: Path, fake_nav: FakeNavigation, relative: bool
 ) -> None:
     """L1：先展开软链接再处理其后的..，绝对和相对链接都以真实目标判定。"""
     root = fake_nav.storage_roots[0].path
@@ -32,13 +33,11 @@ def test_realpath_preserves_symlink_parent_semantics(
     alias = root / "alias"
     alias.symlink_to(root / "nested/sub")
     target = str(alias) + "/../data"
-    for name in ("按任务/libero_10", "按格式/lerobot/3.0/libero_10"):
+    for name in ("数据集/libero_10",):
         entry = fake_nav.nav_root / name
         link = entry / "原始数据"
         link.unlink()
-        link.symlink_to(
-            target if name.startswith("按任务") else os.path.relpath(alias, entry) + "/../data"
-        )
+        link.symlink_to(target if not relative else os.path.relpath(alias, entry) + "/../data")
 
         def change(data: Any) -> None:
             data["links"][0]["source_path"] = target
@@ -68,7 +67,7 @@ def test_publishes_storage_observations_without_content_recheck(
     from rdp.jobs.datasets.rescan import publish_scan, scan_navigation, scan_storage
     from rdp.jobs.execution import ExecutionContext
 
-    source = fake_nav.nav_root / "按任务/libero_10/原始路径.json"
+    source = fake_nav.nav_root / "数据集/libero_10/原始路径.json"
     edit_json(
         source,
         lambda data: data["sources"][0].update(
@@ -116,7 +115,7 @@ def test_publication_rejects_unknown_storage_entry(
             navigation = scan_navigation(context, case.scanning)
             storage = scan_storage(navigation, case.scanning, checkpoint=lambda: None)
             invalid = replace(
-                storage, links=(replace(storage.links[0], entry_path="按任务/unknown"),)
+                storage, links=(replace(storage.links[0], entry_path="数据集/unknown"),)
             )
             with pytest.raises(DefectError):
                 plan_index_replacement(
@@ -168,7 +167,7 @@ def test_offline_retains_size_and_storage_is_unlocked(
             assert row is not None and (row.size_bytes, row.size_checked_at) == (12345, NOW)
             assert (
                 session.scalar(
-                    select(LinkRow.status).where(LinkRow.entry_path == "按任务/libero_10")
+                    select(LinkRow.status).where(LinkRow.entry_path == "数据集/libero_10")
                 )
                 == "offline"
             )
@@ -176,7 +175,7 @@ def test_offline_retains_size_and_storage_is_unlocked(
 
 def test_actual_target_checked(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """验收4：磁盘链接指向JSON外的未登记目标时，既报指向不同也报实际目标越界。"""
-    link = fake_nav.nav_root / "按任务/libero_10/原始数据"
+    link = fake_nav.nav_root / "数据集/libero_10/原始数据"
     link.unlink()
     link.symlink_to(tmp_path / "unregistered")
     with dataset_case(tmp_path / "state", fake_nav) as case:
@@ -191,7 +190,7 @@ def test_actual_target_checked(tmp_path: Path, fake_nav: FakeNavigation) -> None
 
 def test_mismatched_and_extra_broken_links(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """验收4：实际目标断链，即使JSON指向不同或没有登记，也必须报告断链。"""
-    entry = fake_nav.nav_root / "按任务/libero_10"
+    entry = fake_nav.nav_root / "数据集/libero_10"
     missing = fake_nav.storage_roots[0].path / "libero_v3/libero_10/gone"
     (entry / "原始数据").unlink()
     (entry / "原始数据").symlink_to(missing)
@@ -209,22 +208,22 @@ def test_mismatched_and_extra_broken_links(tmp_path: Path, fake_nav: FakeNavigat
 def test_unregistered_source(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """数据块契约：未登记根的direct_path不访问，仍有明确unregistered观察。"""
     edit_json(
-        fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+        fake_nav.nav_root / "数据集/libero_10/原始路径.json",
         lambda data: data["sources"][0].update(direct_path=str(tmp_path / "outside")),
     )
     with dataset_case(tmp_path / "state", fake_nav) as case:
         enable_storage(case)
         result = scan(case)
-        source = next(item for item in result.sources if item.entry_path == "按任务/libero_10")
+        source = next(item for item in result.sources if item.entry_path == "数据集/libero_10")
         assert source.status is SourceStatus.UNREGISTERED and source.robot_type is None
         assert source.storage_root_name is None
         alias = fake_nav.storage_roots[0].path / "outside-alias"
         alias.symlink_to(tmp_path / "outside")
         edit_json(
-            fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+            fake_nav.nav_root / "数据集/libero_10/原始路径.json",
             lambda data: data["sources"][0].update(direct_path=str(alias)),
         )
-        source = next(item for item in scan(case).sources if item.entry_path == "按任务/libero_10")
+        source = next(item for item in scan(case).sources if item.entry_path == "数据集/libero_10")
         assert source.status is SourceStatus.UNREGISTERED and source.storage_root_name is None
 
 
@@ -232,20 +231,20 @@ def test_cross_root_symlink(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """L1/离线契约：真实目标在另一登记根时不误报越界；该根离线则标离线。"""
     alias = fake_nav.storage_roots[1].path / "alias"
     alias.symlink_to(fake_nav.storage_roots[0].path / "libero_v3/libero_10")
-    entry = fake_nav.nav_root / "按任务/libero_10"
+    entry = fake_nav.nav_root / "数据集/libero_10"
     (entry / "原始数据").unlink()
     (entry / "原始数据").symlink_to(alias)
     edit_json(entry / "原始路径.json", lambda data: data["links"][0].update(source_path=str(alias)))
     with dataset_case(tmp_path / "state", fake_nav) as case:
         enable_storage(case)
         result = scan(case)
-        link = next(item for item in result.links if item.entry_path == "按任务/libero_10")
+        link = next(item for item in result.links if item.entry_path == "数据集/libero_10")
         assert link.status.value == "available" and link.storage_root_name == "dataset1"
         enable_storage(
             case, table=f"1 0 8:2 / {fake_nav.storage_roots[1].path} rw - ext4 /dev/fake rw"
         )
         result = scan(case)
-        link = next(item for item in result.links if item.entry_path == "按任务/libero_10")
+        link = next(item for item in result.links if item.entry_path == "数据集/libero_10")
         assert link.status.value == "offline"
 
 
@@ -254,12 +253,12 @@ def test_cross_root_source_meta(tmp_path: Path, fake_nav: FakeNavigation) -> Non
     alias = fake_nav.storage_roots[1].path / "alias"
     alias.symlink_to(fake_nav.storage_roots[0].path / "libero_v3/libero_10")
     edit_json(
-        fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+        fake_nav.nav_root / "数据集/libero_10/原始路径.json",
         lambda data: data["sources"][0].update(direct_path=str(alias)),
     )
     with dataset_case(tmp_path / "state", fake_nav) as case:
         enable_storage(case)
-        source = next(item for item in scan(case).sources if item.entry_path == "按任务/libero_10")
+        source = next(item for item in scan(case).sources if item.entry_path == "数据集/libero_10")
         assert source.status is SourceStatus.AVAILABLE
         assert (source.storage_root_name, source.robot_type, source.fps) == (
             "dataset1",
@@ -275,7 +274,7 @@ def test_worker_assembly_runs_storage(tmp_path: Path, fake_nav: FakeNavigation) 
     from tests.ops.ops_support import runtime_inputs
 
     inputs = runtime_inputs(tmp_path / "runtime")
-    (inputs.home / "nav/按任务").mkdir(parents=True)
+    (inputs.home / "nav/数据集").mkdir(parents=True)
     (inputs.home / "nav/按格式").mkdir()
     runtime = prepare_service("worker", no_stderr=True, inputs=inputs)
     try:
@@ -293,7 +292,7 @@ def test_worker_assembly_runs_storage(tmp_path: Path, fake_nav: FakeNavigation) 
 
 def test_disk_results_published_and_cleared(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """索引契约：③④组、链接状态写入；修复后旧发现清除，缺来源仍每数据集一条。"""
-    entry = fake_nav.nav_root / "按任务/libero_10"
+    entry = fake_nav.nav_root / "数据集/libero_10"
     (entry / "原始数据").unlink()
     with dataset_case(tmp_path / "state", fake_nav) as case:
         enable_storage(case)
@@ -310,7 +309,7 @@ def test_disk_results_published_and_cleared(tmp_path: Path, fake_nav: FakeNaviga
             )
             assert (
                 session.scalar(
-                    select(LinkRow.status).where(LinkRow.entry_path == "按任务/libero_10")
+                    select(LinkRow.status).where(LinkRow.entry_path == "数据集/libero_10")
                 )
                 == "missing"
             )
@@ -335,7 +334,7 @@ def test_disk_results_published_and_cleared(tmp_path: Path, fake_nav: FakeNaviga
             )
             assert (
                 session.scalar(
-                    select(LinkRow.status).where(LinkRow.entry_path == "按任务/libero_10")
+                    select(LinkRow.status).where(LinkRow.entry_path == "数据集/libero_10")
                 )
                 == "available"
             )
@@ -348,7 +347,7 @@ def test_unlinked_root_content(tmp_path: Path, fake_nav: FakeNavigation) -> None
     (root / "README.md").write_text("fixture")
     (root / "excluded").mkdir()
     edit_json(
-        fake_nav.nav_root / "按任务/agibot_world_alpha/原始路径.json",
+        fake_nav.nav_root / "数据集/agibot_world_alpha/原始路径.json",
         lambda data: data["excluded_from_navigation"].append(str(root / "excluded")),
     )
     with dataset_case(tmp_path / "state", fake_nav) as case:
@@ -373,7 +372,7 @@ def test_same_rule_across_roots_aggregates(tmp_path: Path, fake_nav: FakeNavigat
     second = fake_nav.storage_roots[1].path / "agibot_world_alpha"
     (second / "unlinked").mkdir()
     edit_json(
-        fake_nav.nav_root / "按任务/agibot_world_alpha/原始路径.json",
+        fake_nav.nav_root / "数据集/agibot_world_alpha/原始路径.json",
         lambda data: data["dataset_roots"].append(str(first)),
     )
     with dataset_case(tmp_path / "state", fake_nav) as case:
@@ -399,7 +398,7 @@ def test_same_rule_across_roots_aggregates(tmp_path: Path, fake_nav: FakeNavigat
 def test_stale_references(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """验收4：排除目录、子任务、Markdown本地链接和summary失效为提示，不检查original_path。"""
     missing = str(fake_nav.storage_roots[0].path / "gone (目录)")
-    entry = fake_nav.nav_root / "按任务/libero_10"
+    entry = fake_nav.nav_root / "数据集/libero_10"
     edit_json(entry / "原始路径.json", lambda data: data.update(excluded_from_navigation=[missing]))
 
     def change_tasks(data: dict[str, Any]) -> None:
@@ -428,13 +427,13 @@ def test_stale_references(tmp_path: Path, fake_nav: FakeNavigation) -> None:
         ):
             assert rule in groups and groups[rule].severity is PanelSeverity.NOTICE
         assert groups["TASK_REFERENCE_MISSING"].diagnostics.total == 2
-        assert groups["SUMMARY_PATH_MISSING"].diagnostics.total == 2
+        assert groups["SUMMARY_PATH_MISSING"].diagnostics.total == 1
 
 
 def test_missing_dataset_root(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """验收4：dataset_roots不存在报需要处理，保留确切字段与路径。"""
     edit_json(
-        fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+        fake_nav.nav_root / "数据集/libero_10/原始路径.json",
         lambda data: data["dataset_roots"].append(str(fake_nav.storage_roots[0].path / "missing")),
     )
     with dataset_case(tmp_path / "state", fake_nav) as case:
@@ -452,7 +451,7 @@ def test_missing_dataset_root(tmp_path: Path, fake_nav: FakeNavigation) -> None:
 def test_target_outside_dataset_roots(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """验收4：存储根内但不在dataset_roots分量边界内的目标报需要处理。"""
     edit_json(
-        fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+        fake_nav.nav_root / "数据集/libero_10/原始路径.json",
         lambda data: data.update(
             dataset_roots=[str(fake_nav.storage_roots[0].path / "libero_v3/libero_1")]
         ),
@@ -468,23 +467,20 @@ def test_target_outside_dataset_roots(tmp_path: Path, fake_nav: FakeNavigation) 
         assert group.diagnostics.total == 1 and group.severity is PanelSeverity.ACTION_REQUIRED
 
 
-def test_unregistered_target(tmp_path: Path, fake_nav: FakeNavigation) -> None:
+@pytest.mark.parametrize("use_redirect", [False, True])
+def test_unregistered_target(tmp_path: Path, fake_nav: FakeNavigation, use_redirect: bool) -> None:
     """验收4/L1：词法越界和经真实路径解析后越界都报未登记，不读取越界目标。"""
     outside = tmp_path / "outside"
     outside.mkdir()
     redirect = fake_nav.storage_roots[0].path / "redirect"
     redirect.symlink_to(outside)
-    for entry, target in (
-        ("按任务/libero_10", outside),
-        ("按格式/lerobot/3.0/libero_10", redirect),
-    ):
-        directory = fake_nav.nav_root / entry
-        (directory / "原始数据").unlink()
-        (directory / "原始数据").symlink_to(target)
-        edit_json(
-            directory / "原始路径.json",
-            lambda data, target=target: data["links"][0].update(source_path=str(target)),
-        )
+    target = redirect if use_redirect else outside
+    directory = fake_nav.nav_root / "数据集/libero_10"
+    (directory / "原始数据").unlink()
+    (directory / "原始数据").symlink_to(target)
+    edit_json(
+        directory / "原始路径.json", lambda data: data["links"][0].update(source_path=str(target))
+    )
     with dataset_case(tmp_path / "state", fake_nav) as case:
         enable_storage(case)
         result = scan(case)
@@ -493,7 +489,7 @@ def test_unregistered_target(tmp_path: Path, fake_nav: FakeNavigation) -> None:
             for _, group in result.findings
             if group.diagnostics.rule == "LINK_OUTSIDE_STORAGE"
         )
-        assert group.diagnostics.total == 2 and group.severity is PanelSeverity.ACTION_REQUIRED
+        assert group.diagnostics.total == 1 and group.severity is PanelSeverity.ACTION_REQUIRED
         assert {
             item.status.value for item in result.links if item.entry_path.endswith("/libero_10")
         } == {"unregistered"}
@@ -578,7 +574,7 @@ def test_redirect_timeout_invalidates_root_observations(
     alias = fake_nav.storage_roots[1].path / "alias"
     alias.symlink_to(target)
     edit_json(
-        fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+        fake_nav.nav_root / "数据集/libero_10/原始路径.json",
         lambda data: data["sources"][0].update(direct_path=str(alias)),
     )
     release = Event()
@@ -649,7 +645,7 @@ def test_offline_roots(tmp_path: Path, fake_nav: FakeNavigation) -> None:
 
 
 def test_broken_link(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验收4：在线盘目标被删除才是断链，两个视图各一条需要处理。"""
+    """验收4：在线盘目标被删除才是断链，每个目录一条需要处理。"""
     shutil.rmtree(fake_nav.storage_roots[0].path / "libero_v3/libero_10")
     with dataset_case(tmp_path / "state", fake_nav) as case:
         enable_storage(case)
@@ -657,7 +653,7 @@ def test_broken_link(tmp_path: Path, fake_nav: FakeNavigation) -> None:
         group = next(
             group for _, group in result.findings if group.diagnostics.rule == "LINK_BROKEN"
         )
-        assert group.diagnostics.total == 2 and group.severity is PanelSeverity.ACTION_REQUIRED
+        assert group.diagnostics.total == 1 and group.severity is PanelSeverity.ACTION_REQUIRED
         assert {
             item.status.value for item in result.links if item.entry_path.endswith("/libero_10")
         } == {"broken"}
@@ -665,12 +661,16 @@ def test_broken_link(tmp_path: Path, fake_nav: FakeNavigation) -> None:
 
 def test_link_declarations(tmp_path: Path, fake_nav: FakeNavigation) -> None:
     """验收4：少链、多链及目标不同分别报告，同类合并且保留入口身份。"""
-    task = fake_nav.nav_root / "按任务/libero_10"
-    format_entry = fake_nav.nav_root / "按格式/lerobot/3.0/libero_10"
+    task = fake_nav.nav_root / "数据集/libero_10"
     (task / "原始数据").unlink()
-    (format_entry / "原始数据").unlink()
-    (format_entry / "原始数据").symlink_to(fake_nav.storage_roots[0].path / "libero_v3")
-    (format_entry / "extra").symlink_to(fake_nav.storage_roots[0].path / "libero_v3/libero_10")
+    (task / "extra").symlink_to(fake_nav.storage_roots[0].path / "libero_v3/libero_10")
+    edit_json(
+        task / "原始路径.json",
+        lambda data: data["links"].append(
+            {**data["links"][0], "name": "另一个链接", "entry_path": "数据集/libero_10/另一个链接"}
+        ),
+    )
+    (task / "另一个链接").symlink_to(fake_nav.storage_roots[0].path / "libero_v3")
     with dataset_case(tmp_path / "state", fake_nav) as case:
         enable_storage(case)
         result = scan(case)
@@ -703,12 +703,12 @@ def test_meta_version_mismatch(tmp_path: Path, fake_nav: FakeNavigation) -> None
             for item in result.findings
             if item[1].diagnostics.rule == "SOURCE_VERSION_MISMATCH"
         )
-        assert owner == "dataset:dataset-14" and group.diagnostics.total == 2
+        assert owner == "dataset:dataset-14" and group.diagnostics.total == 1
         assert group.severity is PanelSeverity.ACTION_REQUIRED
 
 
 def test_missing_sources_grouped(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """验收4：alpha两视图的三个删除副本合并六条发现，保留对象及五段内容。"""
+    """验收4：alpha的三个缺失数据块合并三条发现，保留对象及五段内容。"""
     with dataset_case(tmp_path / "state", fake_nav) as case:
         enable_storage(case)
         result = scan(case)
@@ -717,7 +717,7 @@ def test_missing_sources_grouped(tmp_path: Path, fake_nav: FakeNavigation) -> No
         )
         assert owner == "dataset:dataset-31"
         assert group.group is PanelGroup.DISK and group.severity is PanelSeverity.ACTION_REQUIRED
-        assert group.diagnostics.total == 6
+        assert group.diagnostics.total == 3
         sample = group.diagnostics.samples[0]
         assert any(obj.key == "dataset_id" and obj.value == "dataset-31" for obj in sample.objects)
         assert sample.actual and sample.expected and sample.consequence and sample.next_step
@@ -740,11 +740,11 @@ def test_meta_unknown(tmp_path: Path, fake_nav: FakeNavigation) -> None:
             else:
                 path.write_text(content)
             result = scan(case)
-            source = next(item for item in result.sources if item.entry_path == "按任务/libero_10")
+            source = next(item for item in result.sources if item.entry_path == "数据集/libero_10")
             assert (source.robot_type, source.fps, source.codebase_version) == (None, None, None)
             with session_scope(case.engine, read_only=True) as session:
                 row = session.scalar(
-                    select(SourceRow).where(SourceRow.entry_path == "按任务/libero_10")
+                    select(SourceRow).where(SourceRow.entry_path == "数据集/libero_10")
                 )
                 assert row is not None and row.robot_type is None and row.fps is None
 
@@ -758,7 +758,7 @@ def test_meta_invalid_numbers(tmp_path: Path, fake_nav: FakeNavigation) -> None:
             path.write_text('{"fps":' + value + "}")
             result = scan(case)
             assert (
-                next(item for item in result.sources if item.entry_path == "按任务/libero_10").fps
+                next(item for item in result.sources if item.entry_path == "数据集/libero_10").fps
                 is None
             )
 
@@ -769,13 +769,13 @@ def test_meta_is_indexed(tmp_path: Path, fake_nav: FakeNavigation) -> None:
         enable_storage(case)
         result = scan(case)
         assert result.stage is StorageStage.COMPLETED
-        source = next(item for item in result.sources if item.entry_path == "按任务/libero_10")
+        source = next(item for item in result.sources if item.entry_path == "数据集/libero_10")
         assert source.status is SourceStatus.AVAILABLE
         assert (source.robot_type, source.fps, source.codebase_version) == ("franka", 20, "v3.0")
         assert source.meta_checked_at is not None and source.meta_checked_at.utcoffset() is not None
         with session_scope(case.engine, read_only=True) as session:
             row = session.scalar(
-                select(SourceRow).where(SourceRow.entry_path == "按任务/libero_10")
+                select(SourceRow).where(SourceRow.entry_path == "数据集/libero_10")
             )
             assert row is not None
             assert (row.robot_type, row.fps, row.codebase_version, row.fps_rounded) == (
@@ -789,7 +789,7 @@ def test_meta_is_indexed(tmp_path: Path, fake_nav: FakeNavigation) -> None:
 def test_duplicate_source_paths_read_meta_once(
     tmp_path: Path, fake_nav: FakeNavigation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """去重契约：按任务与按格式共享同一 direct_path 时，单轮扫描只打开一次 meta/info.json。"""
+    """去重契约：数据集与按格式共享同一 direct_path 时，单轮扫描只打开一次 meta/info.json。"""
     target_meta = fake_nav.storage_roots[0].path / "libero_v3/libero_10/meta/info.json"
     original = os.open
     open_count = 0
@@ -806,7 +806,7 @@ def test_duplicate_source_paths_read_meta_once(
         enable_storage(case)
         result = scan(case)
         libero_sources = [item for item in result.sources if item.entry_path.endswith("/libero_10")]
-        assert len(libero_sources) == 2
+        assert len(libero_sources) == 1
         assert all(
             item.status is SourceStatus.AVAILABLE
             and (item.robot_type, item.fps, item.codebase_version) == ("franka", 20, "v3.0")
@@ -841,7 +841,7 @@ def test_multi_source_progress_exceeding_total_timeout_stays_online(
             }
         )
     edit_json(
-        fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+        fake_nav.nav_root / "数据集/libero_10/原始路径.json",
         lambda data: data["sources"].extend(extra_sources),
     )
 
@@ -868,7 +868,7 @@ def test_multi_source_progress_exceeding_total_timeout_stays_online(
         elapsed = time.monotonic() - started
         assert elapsed >= 0.3
         assert result.roots[0].online and result.roots[0].reason is None
-        task_sources = [item for item in result.sources if item.entry_path == "按任务/libero_10"]
+        task_sources = [item for item in result.sources if item.entry_path == "数据集/libero_10"]
         assert len(task_sources) == 9
         assert all(
             item.status is SourceStatus.AVAILABLE and item.fps is not None for item in task_sources
@@ -898,7 +898,7 @@ def test_mid_batch_single_op_stall_marks_root_timeout_and_discards_partial(
             }
         )
     edit_json(
-        fake_nav.nav_root / "按任务/libero_10/原始路径.json",
+        fake_nav.nav_root / "数据集/libero_10/原始路径.json",
         lambda data: data["sources"].extend(extra_sources),
     )
 

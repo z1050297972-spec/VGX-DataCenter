@@ -573,7 +573,7 @@ def _collect_dataset_candidates(
     ds_row: DatasetRow,
     root_paths_sorted: tuple[StorageRootConfig, ...],
 ) -> tuple[_CandidatePath, ...]:
-    """从规范按任务入口（或全部入口）的 SourceRow/LinkRow 收集去重待检物理目录列表。"""
+    """从规范数据集目录（或全部入口）的 SourceRow/LinkRow 收集去重待检物理目录列表。"""
     entry_paths: list[str] = []
     if ds_row.canonical_entry_path is not None:
         entry_paths.append(ds_row.canonical_entry_path)

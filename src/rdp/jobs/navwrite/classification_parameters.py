@@ -11,7 +11,7 @@ CLASSIFICATION_RENAME_PREVIEW_TYPE = "nav_classification_rename_preview"
 
 
 class ClassificationRemoveParameters(BaseModel):
-    """删除所有规范副本中指定的一个分类值。
+    """删除所有数据集记录中指定的一个分类值。
 
     Attributes:
         model_config: 冻结且拒绝额外字段，错误不回显原输入。

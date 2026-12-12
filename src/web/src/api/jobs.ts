@@ -28,7 +28,7 @@ export interface JobCall extends AccountCall {
 
 /** 进行中作业每 2.5 秒轮询，降低高频请求噪音；单位毫秒。 */
 export const JOB_POLL_INTERVAL_MS = 2500;
-/** 工具流式日志的增量轮询间隔，单位毫秒（ADR 0013）。 */
+/** 工具运行日志内容的增量轮询间隔，单位毫秒（ADR 0013）。 */
 export const JOB_STREAM_POLL_INTERVAL_MS = 500;
 /** 请求上限 10 秒，沿用账号页面预算；超时不能证明服务器已回滚。 */
 export const JOB_REQUEST_TIMEOUT_MS = 10000;

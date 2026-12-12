@@ -70,19 +70,26 @@ class DatasetCommands:
         self._check_scope(request, dataset_id)
         return self.jobs.submit(request, RESCAN_TYPE, {"dataset_id": dataset_id})
 
-    def submit_sizing(self, request: JobRequest, dataset_id: str | None) -> JobRecord:
+    def submit_sizing(
+        self,
+        request: JobRequest,
+        dataset_id: str | None = None,
+        *,
+        dataset_ids: tuple[str, ...] | None = None,
+    ) -> JobRecord:
         """向已有队列提交手动统计大小，执行类型由第02张登记。
 
         Args:
             request: 当前会话及审计来源，使用当前账号而非系统身份。
-            dataset_id: 已索引编号；None表示全量，拒绝附带存储根、IO优先级或路径。
+            dataset_id: 已索引单编号；与 dataset_ids 均省略时表示全量，拒绝附带存储根、IO优先级或路径。
+            dataset_ids: 可选批量编号元组；与 dataset_id 互斥，逐项校验存在性与成员存储盘可见性。
 
         Returns:
-            SIZING_TYPE的新queued记录，parameters只有dataset_id；
+            SIZING_TYPE的新queued记录，parameters保持单编号或批量编号契约；
             响应使用M0作业类型，大小结果由后续worker发布，提交时不假造新大小。
 
         Raises:
-            DatasetNotFoundError: 非空编号未入索引。
+            DatasetNotFoundError: 非空编号未入索引或成员无权访问。
             DatasetQueryError: 编号文本非法。
             JobInputError: 统计类型未登记或参数校验拒绝，不自行注册一个替代类型。
             AuthenticationError: 提交写事务中身份失效。
@@ -98,20 +105,31 @@ class DatasetCommands:
         Time Semantics:
             锁与补记预算沿用JobService.submit，不等待上次统计结束、不自动重试POST。
         """
-        self._check_scope(request, dataset_id)
-        parameters = SizingParameters(dataset_id=dataset_id)
+        if dataset_ids is not None:
+            parameters = SizingParameters(dataset_ids=dataset_ids)
+            self._check_scopes(request, parameters.dataset_ids or ())
+        else:
+            self._check_scope(request, dataset_id)
+            parameters = SizingParameters(dataset_id=dataset_id)
         return self.jobs.submit(request, SIZING_TYPE, parameters.model_dump(mode="json"))
 
     def _check_scope(self, request: JobRequest, dataset_id: str | None) -> None:
         """提交前只读检查身份、编号及成员存储根可见性，实际执行资格与导航变化仍由worker处理。"""
+        self._check_scopes(request, () if dataset_id is None else (dataset_id,))
+
+    def _check_scopes(self, request: JobRequest, dataset_ids: tuple[str, ...]) -> None:
+        """单次只读事务内校验提交人身份以及零个或多个目标数据集的存在性与存储盘可见性。"""
         with session_scope(self.engine, read_only=True) as session:
             authorize_job_actor(session, request.identity, now=request.now)
-            _scope.require_dataset(session, dataset_id)
-            if dataset_id is not None:
-                account = request.identity.account
+            if not dataset_ids:
+                _scope.require_dataset(session, None)
+                return
+            account = request.identity.account
+            for item in dataset_ids:
+                _scope.require_dataset(session, item)
                 require_dataset_visible(
                     session,
-                    dataset_id,
+                    item,
                     account_id=account.account_id,
                     role=account.role.value,
                 )

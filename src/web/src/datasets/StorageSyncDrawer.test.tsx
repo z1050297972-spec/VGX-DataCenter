@@ -1,4 +1,4 @@
-// 功能 1（存储根一键扫描与批量动态同步）前端页面契约测试：通过真实 Router、Query 与 HTTP 边界验证。
+// 功能 1（扫描存储盘与批量动态同步）前端页面契约测试：通过真实 Router、Query 与 HTTP 边界验证。
 import { beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { account } from "../accounts/testSupport";
@@ -77,15 +77,15 @@ const RUNNING_SCAN_JOB: Job = {
   ...job,
   job_id: SCAN_JOB_ID,
   type_name: "storage_sync_scan",
-  display_name: "扫描存储根同步",
+  display_name: "扫描存储盘同步",
   state: "running",
   progress: {
     stage_index: 1,
     stage_count: 2,
-    stage_name: "只读遍历存储根",
+    stage_name: "只读遍历存储盘",
     done: 1,
     total: 2,
-    unit: "个存储根",
+    unit: "个存储盘",
     total_items: 1,
     failed_items: 0,
     warning_count: 0,
@@ -97,14 +97,14 @@ const COMPLETED_SCAN_JOB: Job = {
   ...completedJob,
   job_id: SCAN_JOB_ID,
   type_name: "storage_sync_scan",
-  display_name: "扫描存储根同步",
+  display_name: "扫描存储盘同步",
 };
 
 const RUNNING_APPLY_JOB: Job = {
   ...job,
   job_id: APPLY_JOB_ID,
   type_name: "storage_sync_apply",
-  display_name: "应用存储根同步",
+  display_name: "应用存储盘同步",
   state: "running",
   progress: {
     stage_index: 1,
@@ -124,7 +124,7 @@ const COMPLETED_APPLY_JOB: Job = {
   ...completedJob,
   job_id: APPLY_JOB_ID,
   type_name: "storage_sync_apply",
-  display_name: "应用存储根同步",
+  display_name: "应用存储盘同步",
 };
 
 function makeFullReport(): StorageSyncPreviewReport {
@@ -183,8 +183,6 @@ function makeFullReport(): StorageSyncPreviewReport {
           is_complete: true,
           missing_items: [],
           has_lerobot_06_features: false,
-          nav_format_key: "lerobot",
-          nav_format_version: "2.1",
         },
         is_container: false,
         default_container_mode: "merged",
@@ -211,8 +209,6 @@ function makeFullReport(): StorageSyncPreviewReport {
           is_complete: true,
           missing_items: [],
           has_lerobot_06_features: true,
-          nav_format_key: "lerobot",
-          nav_format_version: "3.0",
         },
         is_container: true,
         default_container_mode: "merged",
@@ -233,8 +229,6 @@ function makeFullReport(): StorageSyncPreviewReport {
               is_complete: true,
               missing_items: [],
               has_lerobot_06_features: true,
-              nav_format_key: "lerobot",
-              nav_format_version: "3.0",
             },
           },
           {
@@ -253,8 +247,6 @@ function makeFullReport(): StorageSyncPreviewReport {
               is_complete: true,
               missing_items: [],
               has_lerobot_06_features: true,
-              nav_format_key: "lerobot",
-              nav_format_version: "3.0",
             },
           },
         ],
@@ -267,7 +259,7 @@ function makeFullReport(): StorageSyncPreviewReport {
         item_id: "rename-1",
         dataset_id: "dataset-14",
         existing_dataset_name: "libero_10",
-        canonical_entry_path: "按任务/libero_10",
+        canonical_entry_path: "数据集/libero_10",
         storage_root_name: "dataset1",
         old_paths: ["/mnt/dataset1/libero_10_old"],
         new_rel_path: "libero_10_v2",
@@ -284,8 +276,6 @@ function makeFullReport(): StorageSyncPreviewReport {
           is_complete: true,
           missing_items: [],
           has_lerobot_06_features: false,
-          nav_format_key: "lerobot",
-          nav_format_version: "2.1",
         },
         sub_entries: [],
         similarity_score: 0.92,
@@ -300,7 +290,7 @@ function makeFullReport(): StorageSyncPreviewReport {
         item_id: "update-1",
         dataset_id: "dataset-20",
         dataset_name: "other",
-        canonical_entry_path: "按任务/other",
+        canonical_entry_path: "数据集/other",
         storage_root_name: "dataset1",
         update_kinds: ["new_subsets", "meta_changed", "partial_missing"],
         added_subsets: [
@@ -320,8 +310,6 @@ function makeFullReport(): StorageSyncPreviewReport {
               is_complete: true,
               missing_items: [],
               has_lerobot_06_features: false,
-              nav_format_key: "lerobot",
-              nav_format_version: "2.1",
             },
           },
         ],
@@ -340,14 +328,14 @@ function makeFullReport(): StorageSyncPreviewReport {
         migration_id: 9,
         dataset_id: "dataset-31",
         dataset_name: "migrated_ds",
-        canonical_entry_path: "按任务/migrated_ds",
+        canonical_entry_path: "数据集/migrated_ds",
         storage_root_name: "nas_mixed",
         old_root_path: "/mnt/nas_old",
         new_root_path: "/mnt/nas_mixed",
         old_paths: ["/mnt/nas_old/migrated_ds"],
         new_paths: ["/mnt/nas_mixed/migrated_ds"],
         default_selected: true,
-        summary: "存储根 nas_mixed 路径迁移单 #9 自动折叠",
+        summary: "存储盘 nas_mixed 路径迁移单 #9 自动折叠",
         expected_link_targets: ["/mnt/nas_old/migrated_ds"],
       },
     ],
@@ -356,13 +344,12 @@ function makeFullReport(): StorageSyncPreviewReport {
         item_id: "remove-1",
         dataset_id: "dataset-99",
         dataset_name: "legacy_removed_ds",
-        canonical_entry_path: "按任务/legacy_removed_ds",
-        format_entry_paths: ["按格式/lerobot/2.1/legacy_removed_ds"],
+        canonical_entry_path: "数据集/legacy_removed_ds",
         storage_root_names: ["dataset1"],
         missing_paths: ["/mnt/dataset1/legacy_removed_ds"],
         removed_target_dir: "已移除/dataset-99_legacy_removed_ds/",
         default_selected: false,
-        reason: "在线存储根 dataset1 上关联路径已不存在",
+        reason: "在线存储盘 dataset1 上关联路径已不存在",
         expected_link_targets: ["/mnt/dataset1/legacy_removed_ds"],
       },
     ],
@@ -403,7 +390,7 @@ function makeFullReport(): StorageSyncPreviewReport {
         rel_path: null,
         abs_path: "/mnt/dataset2",
         layer: "storage_probe",
-        reason: "存储根当前离线（not_mounted），已安全跳过",
+        reason: "存储盘当前离线（not_mounted），已安全跳过",
         detail: null,
         missing_items: [],
       },
@@ -413,7 +400,7 @@ function makeFullReport(): StorageSyncPreviewReport {
         rel_path: "checkpoints/pi0",
         abs_path: "/mnt/nas_mixed/checkpoints/pi0",
         layer: "root_usage_policy",
-        reason: "命中混合存储根模型权重目录保护规则（checkpoints）",
+        reason: "命中混合存储盘模型权重目录保护规则（checkpoints）",
         detail: null,
         missing_items: [],
       },
@@ -602,18 +589,18 @@ function createAdminSyncHarness(options?: {
   return { fetchImpl, requests };
 }
 
-describe("存储根一键扫描与批量动态同步前端（功能 1）", () => {
+describe("扫描存储盘与批量动态同步前端（功能 1）", () => {
   beforeEach(() => {
     window.sessionStorage.clear();
   });
 
-  // 契约：权限隔离——普通成员在 /datasets 顶栏与一致性面板中均完全看不到同步入口，且不请求同步接口。
-  it("普通成员在数据集浏览顶栏与一致性面板均隐藏「一键扫描存储根」入口", async () => {
+  // 契约：权限隔离——普通成员在 /datasets 顶栏与目录体检中均完全看不到同步入口，且不请求同步接口。
+  it("普通成员在数据集浏览顶栏与目录体检均隐藏「扫描存储盘」入口", async () => {
     const requests: Request[] = [];
     const page = mountPage("/datasets?panel=true", datasetFetch(requests));
     try {
-      expect(await screen.findByRole("region", { name: "一致性面板" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "一键扫描存储根" })).toBeNull();
+      expect(await screen.findByRole("region", { name: "目录体检" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "扫描存储盘" })).toBeNull();
       expect(
         requests.some((request) => new URL(request.url).pathname.startsWith("/api/storage-sync")),
       ).toBe(false);
@@ -622,28 +609,28 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
     }
   });
 
-  // 契约：管理员在 /datasets 顶栏和一致性面板均可打开抽屉，支持筛选存储根发起扫描、自动轮询并在终态渲染报告。
-  it("管理员可在顶栏与一致性面板打开抽屉，按根发起扫描、自动轮询并展示作业链接", async () => {
+  // 契约：管理员在 /datasets 顶栏和目录体检均可打开抽屉，支持筛选存储盘发起扫描、自动轮询并在终态渲染报告。
+  it("管理员可在顶栏与目录体检打开抽屉，按根发起扫描、自动轮询并展示作业链接", async () => {
     const harness = createAdminSyncHarness({
       initialLatest: { job: null, report: null, report_available: false, report_error: null },
       scanPollsBeforeComplete: 1,
     });
     const page = mountPage("/datasets?panel=true", harness.fetchImpl);
     try {
-      const consistency = await screen.findByRole("region", { name: "一致性面板" });
-      const consistencyEntry = within(consistency).getByRole("button", { name: "一键扫描存储根" });
-      expect(screen.getAllByRole("button", { name: "一键扫描存储根" })).toHaveLength(2);
+      const consistency = await screen.findByRole("region", { name: "目录体检" });
+      const consistencyEntry = within(consistency).getByRole("button", { name: "扫描存储盘" });
+      expect(screen.getAllByRole("button", { name: "扫描存储盘" })).toHaveLength(2);
 
       fireEvent.click(consistencyEntry);
-      const drawer = await screen.findByRole("dialog", { name: "存储根一键扫描与动态同步" });
-      expect(await within(drawer).findByText("尚未执行过存储根同步扫描")).toBeTruthy();
+      const drawer = await screen.findByRole("dialog", { name: "扫描存储盘与动态同步" });
+      expect(await within(drawer).findByText("尚未执行过存储盘同步扫描")).toBeTruthy();
 
-      // 筛选指定存储根并启动扫描
-      const rootFilter = within(drawer).getByRole("combobox", { name: "筛选扫描存储根" });
+      // 筛选指定存储盘并启动扫描
+      const rootFilter = within(drawer).getByRole("combobox", { name: "筛选扫描存储盘" });
       fireEvent.mouseDown(rootFilter);
       fireEvent.click(await screen.findByRole("option", { name: /dataset1/ }));
 
-      fireEvent.click(within(drawer).getByRole("button", { name: "开始扫描存储根" }));
+      fireEvent.click(within(drawer).getByRole("button", { name: "开始扫描存储盘" }));
 
       await waitFor(() => {
         expect(
@@ -662,7 +649,7 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
         name: `查看扫描作业 #${SCAN_JOB_ID}`,
       });
       expect(scanJobLink.getAttribute("href")).toBe(`/jobs/${SCAN_JOB_ID}`);
-      expect(within(drawer).getByText(`存储根扫描作业 #${SCAN_JOB_ID}`)).toBeTruthy();
+      expect(within(drawer).getByText(`存储盘扫描作业 #${SCAN_JOB_ID}`)).toBeTruthy();
       expect(within(drawer).getByRole("button", { name: "取消任务" })).toBeTruthy();
 
       // 等待自动轮询进入终态并渲染冻结报告
@@ -680,8 +667,8 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
     const harness = createAdminSyncHarness();
     const page = mountPage("/datasets", harness.fetchImpl);
     try {
-      fireEvent.click(await screen.findByRole("button", { name: "一键扫描存储根" }));
-      const drawer = await screen.findByRole("dialog", { name: "存储根一键扫描与动态同步" });
+      fireEvent.click(await screen.findByRole("button", { name: "扫描存储盘" }));
+      const drawer = await screen.findByRole("dialog", { name: "扫描存储盘与动态同步" });
 
       // 离线根跳过与防误删警告
       expect(await within(drawer).findByText(/dataset2_offline/)).toBeTruthy();
@@ -741,8 +728,8 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
     const harness = createAdminSyncHarness();
     const page = mountPage("/datasets", harness.fetchImpl);
     try {
-      fireEvent.click(await screen.findByRole("button", { name: "一键扫描存储根" }));
-      const drawer = await screen.findByRole("dialog", { name: "存储根一键扫描与动态同步" });
+      fireEvent.click(await screen.findByRole("button", { name: "扫描存储盘" }));
+      const drawer = await screen.findByRole("dialog", { name: "扫描存储盘与动态同步" });
       await within(drawer).findByText("本次勾选影响摘要");
 
       fireEvent.click(within(drawer).getByRole("button", { name: "应用所选变更" }));
@@ -777,9 +764,9 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
     const harness = createAdminSyncHarness({ applyPollsBeforeComplete: 1 });
     const page = mountPage("/datasets", harness.fetchImpl);
     try {
-      expect(await screen.findByText("共 2 个数据集")).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "一键扫描存储根" }));
-      const drawer = await screen.findByRole("dialog", { name: "存储根一键扫描与动态同步" });
+      expect(await screen.findByText("匹配 2 套数据集")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "扫描存储盘" }));
+      const drawer = await screen.findByRole("dialog", { name: "扫描存储盘与动态同步" });
 
       // 验证批量来源默认“未知”且下拉严格仅含 6 个 DATA_ORIGINS
       const batchOriginSelect = await within(drawer).findByRole("combobox", {
@@ -827,9 +814,7 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
 
       // 记录提交前的浏览查询次数，验证终态刷新
       const listBefore = harness.requests.filter((r) => r.pathname === "/api/datasets").length;
-      const treesBefore = harness.requests.filter(
-        (r) => r.pathname === "/api/datasets/trees",
-      ).length;
+      const treesBefore = harness.requests.filter((r) => r.pathname === "/api/datasets").length;
       const filtersBefore = harness.requests.filter(
         (r) => r.pathname === "/api/datasets/filters",
       ).length;
@@ -896,7 +881,7 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
       // 等待应用作业终态并验证成功提示 + 4 类数据集缓存均自动刷新
       expect(
         await within(drawer).findByText(
-          `存储同步应用完成（#${APPLY_JOB_ID}），数据集浏览与一致性面板已自动刷新`,
+          `存储同步应用完成（#${APPLY_JOB_ID}），数据集浏览与目录体检已自动刷新`,
           {},
           { timeout: 5000 },
         ),
@@ -906,7 +891,7 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
           harness.requests.filter((r) => r.pathname === "/api/datasets").length,
         ).toBeGreaterThan(listBefore);
         expect(
-          harness.requests.filter((r) => r.pathname === "/api/datasets/trees").length,
+          harness.requests.filter((r) => r.pathname === "/api/datasets").length,
         ).toBeGreaterThan(treesBefore);
         expect(
           harness.requests.filter((r) => r.pathname === "/api/datasets/filters").length,
@@ -925,8 +910,8 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
     const harness = createAdminSyncHarness();
     const page = mountPage("/datasets", harness.fetchImpl);
     try {
-      fireEvent.click(await screen.findByRole("button", { name: "一键扫描存储根" }));
-      const drawer = await screen.findByRole("dialog", { name: "存储根一键扫描与动态同步" });
+      fireEvent.click(await screen.findByRole("button", { name: "扫描存储盘" }));
+      const drawer = await screen.findByRole("dialog", { name: "扫描存储盘与动态同步" });
 
       // 1. 新增项行内「加入忽略」自动取消勾选并写入 scan-ignores
       const singleCheckbox = await within(drawer).findByRole<HTMLInputElement>("checkbox", {
@@ -1009,8 +994,8 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
       return baseHarness.fetchImpl(request);
     });
     try {
-      fireEvent.click(await screen.findByRole("button", { name: "一键扫描存储根" }));
-      const drawer = await screen.findByRole("dialog", { name: "存储根一键扫描与动态同步" });
+      fireEvent.click(await screen.findByRole("button", { name: "扫描存储盘" }));
+      const drawer = await screen.findByRole("dialog", { name: "扫描存储盘与动态同步" });
       expect(
         await within(drawer).findByText(/报告生成于 2\d 分钟前，建议重新扫描核对最新目录状态/),
       ).toBeTruthy();
@@ -1022,7 +1007,7 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
 
       expect(
         await within(drawer).findByText(
-          `本次扫描报告（#${SCAN_JOB_ID}）已应用同步；如需继续同步最新变更请重新扫描存储根。`,
+          `本次扫描报告（#${SCAN_JOB_ID}）已应用同步；如需继续同步最新变更请重新扫描存储盘。`,
         ),
       ).toBeTruthy();
       expect(
@@ -1039,10 +1024,10 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
       await waitFor(() => {
         expect(screen.queryByRole("region", { name: "影响摘要" })).toBeNull();
       });
-      fireEvent.click(screen.getByRole("button", { name: "一键扫描存储根" }));
+      fireEvent.click(screen.getByRole("button", { name: "扫描存储盘" }));
       expect(
         await screen.findByText(
-          `本次扫描报告（#${SCAN_JOB_ID}）已应用同步；如需继续同步最新变更请重新扫描存储根。`,
+          `本次扫描报告（#${SCAN_JOB_ID}）已应用同步；如需继续同步最新变更请重新扫描存储盘。`,
         ),
       ).toBeTruthy();
       expect(screen.getByRole<HTMLButtonElement>("button", { name: "应用所选变更" }).disabled).toBe(
@@ -1066,9 +1051,9 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
 
   // 契约：无报告且无诊断的取消/中断/失败终态扫描绝不渲染空白，必须给出明确提示。
   it.each([
-    ["cancelled", `存储根扫描作业 #${SCAN_JOB_ID} 已取消`],
-    ["interrupted", `存储根扫描作业 #${SCAN_JOB_ID} 已中断`],
-    ["failed", `存储根扫描作业 #${SCAN_JOB_ID} 执行失败`],
+    ["cancelled", `存储盘扫描作业 #${SCAN_JOB_ID} 已取消`],
+    ["interrupted", `存储盘扫描作业 #${SCAN_JOB_ID} 已中断`],
+    ["failed", `存储盘扫描作业 #${SCAN_JOB_ID} 执行失败`],
   ] as const)("扫描终态 %s 且无预览报告时渲染明确提示而非空白", async (kind, expectedTitle) => {
     const baseSummary = COMPLETED_SCAN_JOB.summary;
     if (!baseSummary) throw new Error("扫描样本缺摘要");
@@ -1103,8 +1088,8 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
     });
     const view = mountPage("/datasets", harness.fetchImpl);
     try {
-      fireEvent.click(await screen.findByRole("button", { name: "一键扫描存储根" }));
-      const drawer = await screen.findByRole("dialog", { name: "存储根一键扫描与动态同步" });
+      fireEvent.click(await screen.findByRole("button", { name: "扫描存储盘" }));
+      const drawer = await screen.findByRole("dialog", { name: "扫描存储盘与动态同步" });
       expect(await within(drawer).findByText(expectedTitle)).toBeTruthy();
     } finally {
       view.close();
@@ -1137,9 +1122,9 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
       return queuedHarness.fetchImpl(request);
     });
     try {
-      fireEvent.click(await screen.findByRole("button", { name: "一键扫描存储根" }));
-      const drawer = await screen.findByRole("dialog", { name: "存储根一键扫描与动态同步" });
-      expect(await within(drawer).findByText("等待导航层写锁")).toBeTruthy();
+      fireEvent.click(await screen.findByRole("button", { name: "扫描存储盘" }));
+      const drawer = await screen.findByRole("dialog", { name: "扫描存储盘与动态同步" });
+      expect(await within(drawer).findByText("等待目录写入保护锁")).toBeTruthy();
       expect(within(drawer).queryByText(/正在执行/)).toBeNull();
       fireEvent.click(within(drawer).getByRole("button", { name: "取消任务" }));
       await waitFor(() => {
@@ -1175,8 +1160,8 @@ describe("存储根一键扫描与批量动态同步前端（功能 1）", () =>
     });
     const page = mountPage("/datasets", harness.fetchImpl);
     try {
-      fireEvent.click(await screen.findByRole("button", { name: "一键扫描存储根" }));
-      const drawer = await screen.findByRole("dialog", { name: "存储根一键扫描与动态同步" });
+      fireEvent.click(await screen.findByRole("button", { name: "扫描存储盘" }));
+      const drawer = await screen.findByRole("dialog", { name: "扫描存储盘与动态同步" });
       expect(
         await within(drawer).findByRole("checkbox", { name: "选择新增 raw_sub_0" }),
       ).toHaveProperty("checked", true);

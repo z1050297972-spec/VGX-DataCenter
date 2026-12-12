@@ -9,7 +9,7 @@ from rdp.jobs.datasets.reading import discover_entries, parse_document
 from rdp.jobs.datasets.types import EntryLocation, JsonDocument, View
 from tests.support.nav_manifest import FakeNavigation
 
-LOCATION = EntryLocation(PurePosixPath("按任务/example"), View.TASK, None, None, "example")
+LOCATION = EntryLocation(PurePosixPath("数据集/example"), View.DATASET, None, None, "example")
 
 
 def document(data: dict[str, Any], name: str = "子任务.json") -> JsonDocument:
@@ -33,7 +33,7 @@ def location(nav: FakeNavigation) -> EntryLocation:
     return next(
         item
         for item in discover_entries(nav.nav_root).entries
-        if item.dataset_name == "libero_10" and item.view is View.TASK
+        if item.dataset_name == "libero_10" and item.view is View.DATASET
     )
 
 

@@ -13,7 +13,6 @@ from uuid import UUID
 import pytest
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import RedirectResponse, StreamingResponse
-from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient, Client, Response
 from pydantic import ValidationError
 
@@ -28,6 +27,7 @@ from rdp.infra.logging import (
     request_id_context,
 )
 from tests.accounts.auth_support import authenticated_client, authenticated_context
+from tests.support.http_client import TestClient
 
 
 def _request(

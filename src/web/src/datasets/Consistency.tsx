@@ -1,4 +1,4 @@
-// 共用一致性面板（11 Q14、M1-04）；直接展示后端合并结果，不把样例数当问题总数。
+// 共用目录体检（11 Q14、M1-04）；直接展示后端合并结果，不把样例数当问题总数。
 import type { ReactElement } from "react";
 import { Alert, Button, Card, Space, Typography } from "antd";
 import { rescanAllDatasets, type DatasetPanel } from "../api/datasets";
@@ -12,9 +12,9 @@ import { ManualCheckHelp } from "./ManualCheckHelp";
 import { StorageSyncEntry } from "./StorageSyncDrawer";
 
 const GROUP_LABELS = {
-  json: "JSON 本身",
-  views: "两个视图之间",
-  disk: "JSON 和磁盘之间",
+  json: "记录文件",
+  views: "编号重复",
+  disk: "存放路径与软链接",
   storage: "存储状况",
 } as const;
 const SEVERITY_LABELS = { action_required: "需要处理", notice: "提示" } as const;
@@ -24,18 +24,19 @@ const RULE_LABELS: Record<string, string> = {
   TOP_LEVEL_UNREGISTERED: "导航层或数据盘顶层存在未登记目录",
   INFO_ROBOT_MODEL_DIFFERS: "导航型号与原文件 robot_type 不一致",
   INFO_FPS_DIFFERS: "导航帧率与原文件 fps 不一致",
-  MISSING_FORMAT_VIEW: "缺少按格式入口",
-  MISSING_SCENE_VIEW: "缺少按场景入口",
-  MISSING_TASK_VIEW: "缺少按任务规范入口",
-  FORMAT_UNREGISTERED: "按格式视图目录未登记对应格式",
+  DUPLICATE_TASK_ID: "多个目录使用了同一个数据集编号",
+  DUPLICATE_SOURCE_ID: "数据块编号重复",
+  DUPLICATE_TASK_KEY: "子任务编号重复",
+  JSON_INVALID: "记录文件损坏",
+  LINK_BROKEN: "软链接失效",
   BROKEN_LINK: "软链接目标失效",
   LINK_TARGET_MISSING: "链接指向的数据目录缺失",
   SOURCE_MISSING: "来源记录指向的源路径缺失",
   DUPLICATE_DATASET_ID: "多个规范入口使用了重复的数据集编号",
   UNREADABLE_JSON: "元数据 JSON 无法解析",
-  STORAGE_OFFLINE: "存储根离线",
+  STORAGE_OFFLINE: "存储盘离线",
   MARKDOWN_REFERENCE_MISSING: "数据集信息 Markdown 引用的本地路径不存在",
-  ROOT_CONTENT_UNLINKED: "数据集根目录下存在未建链且未登记排除的条目",
+  ROOT_CONTENT_UNLINKED: "数据集根目录下存在没有关联软链接，也未列入排除清单的条目",
   TASK_REFERENCE_MISSING: "子任务文件引用的本地路径不存在",
   EXCLUDED_PATH_MISSING: "已登记排除的路径在磁盘上已不存在",
   SUMMARY_PATH_MISSING: "摘要路径指向的文件不存在",
@@ -80,7 +81,8 @@ export function ConsistencyPanel(props: {
     }))
     .filter((entry) => entry.severities.length > 0);
   return (
-    <section aria-label="一致性面板" className="browser-consistency-panel">
+    <section aria-label="目录体检" className="browser-consistency-panel">
+      <p>排查记录文件损坏、软链接失效和磁盘上未下载完成的文件。</p>
       <div className="browser-consistency-bar">
         <p className="browser-consistency-time">
           上次排查时间：
@@ -109,8 +111,8 @@ export function ConsistencyPanel(props: {
           type="success"
           showIcon
           className="browser-consistency-ok"
-          title="未发现一致性问题"
-          description="最近一次排查未检测到导航层、视图、磁盘或存储异常。"
+          title="未发现目录问题"
+          description="最近一次检查未发现记录文件、软链接或存储盘异常。"
         />
       ) : (
         groups.map(({ group, label, severities }) => (

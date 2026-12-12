@@ -308,7 +308,7 @@ it("验证概览工作台：渲染八宫格快捷入口卡片并指向正确路�
     ["模型与权重", "/models"],
     ["开源下载", "/downloads"],
     ["作业队列", "/jobs"],
-    ["存储根", "/storage-roots"],
+    ["存储盘", "/storage-roots"],
     ["机器人与预览", "/robots"],
     ["工具库", "/tools"],
     ["网络与资源", "/monitoring"],
@@ -355,7 +355,7 @@ it("验证概览工作台：在路由环境中展示页头快捷按钮组并支�
   await router.navigate({ to: "/" });
   await screen.findByText("后端正常");
   const workbench = within(screen.getByRole("region", { name: "快捷入口" }));
-  fireEvent.click(workbench.getByRole("link", { name: /^存储根/ }));
+  fireEvent.click(workbench.getByRole("link", { name: /^存储盘/ }));
   await waitFor(() => {
     expect(router.state.location.pathname).toBe("/storage-roots");
   });

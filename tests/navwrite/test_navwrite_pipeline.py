@@ -166,13 +166,13 @@ def test_changed_target_uses_current_before_image(tmp_path: Path, fake_nav: Fake
     """契约：目标正文变化不再造成指纹冲突，实际前像写入永久变更记录。"""
     with harness(tmp_path, fake_nav) as h:
         save_preview(h, two_file_plan(h))
-        target = h.nav / "按任务/EgoProDemo/子任务.json"
+        target = h.nav / "数据集/EgoProDemo/子任务.json"
         actual_before = b'{"external_change": true}\n'
         target.write_bytes(actual_before)
         outcome = run_apply(h)
         assert outcome.error is None and outcome.result is not None
         change = read_change_record(h.case.paths, outcome.record.job_id)
-        step = next(item for item in change.steps if item.path == "按任务/EgoProDemo/子任务.json")
+        step = next(item for item in change.steps if item.path == "数据集/EgoProDemo/子任务.json")
         assert step.before.content == actual_before.decode()
         assert change.outcome is ChangeOutcome.COMMITTED
         assert list_journals(h.case.paths) == ()
@@ -184,7 +184,7 @@ def test_failure_restores_actual_content_changed_since_preview(
     """契约：取消预览摘要门禁后，中途写入失败仍恢复本次写入前的实际最新内容。"""
     with harness(tmp_path, fake_nav) as h:
         save_preview(h, two_file_plan(h))
-        target = h.nav / "按任务/EgoProDemo/子任务.json"
+        target = h.nav / "数据集/EgoProDemo/子任务.json"
         actual_before = b'{"external_change": true}\n'
         target.write_bytes(actual_before)
         before = tree_state(h.nav)
@@ -196,7 +196,7 @@ def test_failure_restores_actual_content_changed_since_preview(
         assert target.read_bytes() == actual_before
         change = read_change_record(h.case.paths, outcome.record.job_id)
         assert change.outcome is ChangeOutcome.ROLLED_BACK
-        step = next(item for item in change.steps if item.path == "按任务/EgoProDemo/子任务.json")
+        step = next(item for item in change.steps if item.path == "数据集/EgoProDemo/子任务.json")
         assert step.before.content == actual_before.decode()
 
 
@@ -210,27 +210,27 @@ def test_failure_restores_actual_link_changed_since_preview(
 
     with harness(tmp_path, fake_nav) as h:
         plan = two_file_plan(h, with_link=operation == "replace")
-        link = h.nav / "按任务/EgoProDemo/原始数据"
+        link = h.nav / "数据集/EgoProDemo/原始数据"
         if operation == "remove":
             plan = plan.model_copy(
                 update={
                     "steps": (
                         *plan.steps,
                         RemovePathStep(
-                            path="按任务/EgoProDemo/原始数据",
+                            path="数据集/EgoProDemo/原始数据",
                             entry_kind="symlink",
                             before_target=str(link.readlink()),
                         ),
                     )
                 }
             )
-        relative = "按任务/EgoProDemo/原始路径.json"
+        relative = "数据集/EgoProDemo/原始路径.json"
         raw = (h.nav / relative).read_bytes()
         plan = plan.model_copy(
             update={"steps": (*plan.steps, write_step(relative, raw, raw + b"\n"))}
         )
         save_preview(h, plan)
-        link = h.nav / "按任务/EgoProDemo/原始数据"
+        link = h.nav / "数据集/EgoProDemo/原始数据"
         actual_target = str(h.nav.parent / "external-repointed-target")
         link.unlink()
         link.symlink_to(actual_target)
@@ -243,7 +243,7 @@ def test_failure_restores_actual_link_changed_since_preview(
         assert str(link.readlink()) == actual_target
         change = read_change_record(h.case.paths, outcome.record.job_id)
         assert change.outcome is ChangeOutcome.ROLLED_BACK
-        step = next(item for item in change.steps if item.path == "按任务/EgoProDemo/原始数据")
+        step = next(item for item in change.steps if item.path == "数据集/EgoProDemo/原始数据")
         assert step.before.link_target == actual_target
 
 
@@ -265,7 +265,7 @@ def test_apply_commits_archives_and_discards_journal_inside_lock(
         assert record.outcome is ChangeOutcome.COMMITTED and record.preview_job_id == PREVIEW_JOB
         assert (record.actor_id, record.actor_name) == (7, "历史提交人")
         assert list_journals(h.case.paths) == ()
-        assert (h.nav / "按任务/EgoProDemo/数据集信息.json").read_text(encoding="utf-8").count(
+        assert (h.nav / "数据集/EgoProDemo/数据集信息.json").read_text(encoding="utf-8").count(
             "touched_by_test"
         ) == 1
 
@@ -332,7 +332,7 @@ def test_noop_plan_skips_content_verification_and_writes_nothing(
         assert tree_state(h.nav) == h.original and not any(h.case.paths.nav_changes.iterdir())
         assert outcome.result.reindexed_dataset_ids == () and outcome.result.sizing_job_ids == ()
         # 无内容写入时不比较预览后的正文变化。
-        (h.nav / "按任务" / "EgoProDemo" / "子任务.json").write_bytes(b"{}\n")
+        (h.nav / "数据集" / "EgoProDemo" / "子任务.json").write_bytes(b"{}\n")
         save_preview_id = 85
         save_preview(h, plan, save_preview_id)
         again = run_apply(h, save_preview_id)
@@ -490,7 +490,7 @@ def test_post_commit_failures_do_not_roll_back_navigation(
         assert outcome.error is None and outcome.result is not None
         assert outcome.result.outcome == "committed"
         assert outcome.result.reindexed_dataset_ids == () and outcome.result.sizing_job_ids == ()
-        assert (h.nav / "按任务/EgoProDemo/子任务.json").read_text(encoding="utf-8").count(
+        assert (h.nav / "数据集/EgoProDemo/子任务.json").read_text(encoding="utf-8").count(
             "touched_by_test"
         ) == 1
         assert (

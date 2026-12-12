@@ -1,8 +1,13 @@
 """分类候选的纯投影（M1.5-03）；词表只在 datasets.vocabulary 维护，不读取文件。"""
 
-from urllib.parse import quote
+from collections import Counter
 
-from rdp.jobs.dataset_browser.schemas import FilterOption, VocabularyTerm
+from rdp.jobs.dataset_browser.schemas import (
+    DatasetListItem,
+    FilterOption,
+    SceneOption,
+    VocabularyTerm,
+)
 from rdp.jobs.datasets import vocabulary
 
 
@@ -48,9 +53,74 @@ def terms(values: tuple[vocabulary.VocabularyTerm, ...]) -> tuple[VocabularyTerm
     return tuple(VocabularyTerm(code=term.code, name=term.name) for term in values)
 
 
-def scene_path(scene: str | None) -> str:
-    """虚拟树路径编码自定义值中的斜线，防止原值被误当成多层目录。"""
-    code = scene or vocabulary.UNLABELED
-    # quote 按 URI 标准保留点；纯点分量在目录前缀契约里有特殊含义，必须显式编码。
-    encoded = "%2E" * len(code) if code in {".", ".."} else quote(code, safe="")
-    return "按场景/" + encoded
+_FORMAT_LABELS = {
+    "mcap": "MCAP",
+    "archives": "压缩归档 (tar/tar.gz)",
+    "hdf5": "HDF5",
+    "agibot_native": "AgiBot 原生",
+    "pika_native": "Pika 原生",
+}
+
+
+def format_term(
+    fmt: str | None, version: str | None, codebase_version: str | None
+) -> VocabularyTerm | None:
+    """版本是数据块属性。只有 LeRobot 允许用元信息中的代码库版本补值。"""
+    fmt = (fmt or "").strip()
+    if not fmt:
+        return None
+    if fmt in _FORMAT_LABELS:
+        return VocabularyTerm(code=fmt, name=_FORMAT_LABELS[fmt])
+    ver = (version or "").strip()
+    label = fmt
+    if fmt == "lerobot":
+        label = "LeRobot"
+        ver = (ver or (codebase_version or "").strip()).removeprefix("v")
+    return VocabularyTerm(
+        code=f"{fmt}:{ver}" if ver else fmt, name=f"{label} {ver}" if ver else label
+    )
+
+
+def format_options(items: tuple[DatasetListItem, ...]) -> tuple[FilterOption, ...]:
+    """同一套的重复格式只计一次。无版本 LeRobot 筛选覆盖所有版本。"""
+    labels = {term.code: term.name for item in items for term in item.formats}
+    counts = Counter(term.code for item in items for term in item.formats)
+    if "lerobot" in counts:
+        counts["lerobot"] = sum(
+            any(term.code == "lerobot" or term.code.startswith("lerobot:") for term in item.formats)
+            for item in items
+        )
+    return tuple(
+        FilterOption(value=code, label=labels[code], count=counts[code]) for code in sorted(labels)
+    ) + (
+        FilterOption(
+            value=vocabulary.UNLABELED,
+            label="未识别 / 其他",
+            count=sum(not item.formats for item in items),
+        ),
+    )
+
+
+def distribution(
+    items: tuple[DatasetListItem, ...], custom: tuple[vocabulary.VocabularyTerm, ...]
+) -> tuple[tuple[SceneOption, ...], dict[str, dict[str, int]]]:
+    """在权限过滤后、分页之前汇总。稀疏表中未出现的场景和任务组合为零。"""
+    scenes = options(tuple(item.scene for item in items), vocabulary.SCENES, custom)
+    matrix: dict[str, dict[str, int]] = {scene.value: {} for scene in scenes}
+    sizes: Counter[str] = Counter()
+    for item in items:
+        for scene in set(item.scene or (vocabulary.UNLABELED,)):
+            sizes[scene] += item.size.size_bytes or 0
+            row = matrix[scene]
+            for task in set(item.tasks or (vocabulary.UNLABELED,)):
+                row[task] = row.get(task, 0) + 1
+    return tuple(
+        SceneOption(
+            value=scene.value,
+            label=scene.label,
+            count=scene.count,
+            dataset_count=scene.count,
+            known_bytes=sizes[scene.value],
+        )
+        for scene in scenes
+    ), matrix

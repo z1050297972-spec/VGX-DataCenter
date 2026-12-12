@@ -23,8 +23,7 @@ def test_stable(fake_nav: FakeNavigation) -> None:
     )
     assert first == second and first.verifiable
     assert {item.path for item in first.entries} == {
-        "按任务/libero_10",
-        "按格式/lerobot/3.0/libero_10",
+        "数据集/libero_10",
     }
     assert all(item.json_files == () for item in first.entries)
 
@@ -33,7 +32,7 @@ def test_json_bytes_change(fake_nav: FakeNavigation) -> None:
     """验收2：修改JSON原字节不产生内容指纹，兼容结构保持相同。"""
     before = fingerprint(fake_nav)
     for name in catalog.REQUIRED_DOCUMENTS:
-        path = fake_nav.nav_root / "按任务/libero_10" / name
+        path = fake_nav.nav_root / "数据集/libero_10" / name
         original = path.read_bytes()
         path.write_bytes(original + b" ")
         assert fingerprint(fake_nav) == before
@@ -43,7 +42,7 @@ def test_json_bytes_change(fake_nav: FakeNavigation) -> None:
 def test_member_add_remove(fake_nav: FakeNavigation) -> None:
     """验收2：新增或删除一个直接目录项均改变指纹，隐藏项也包含在清单中。"""
     before = fingerprint(fake_nav)
-    path = fake_nav.nav_root / "按任务/libero_10/.extra"
+    path = fake_nav.nav_root / "数据集/libero_10/.extra"
     path.touch()
     assert fingerprint(fake_nav) != before
     path.unlink()
@@ -53,7 +52,7 @@ def test_member_add_remove(fake_nav: FakeNavigation) -> None:
 def test_readlink_change(fake_nav: FakeNavigation) -> None:
     """验收2：改变一条实际链接的readlink字面目标改变指纹，断链和相对目标也不跟随。"""
     before = fingerprint(fake_nav)
-    path = fake_nav.nav_root / "按任务/libero_10/原始数据"
+    path = fake_nav.nav_root / "数据集/libero_10/原始数据"
     path.unlink()
     path.symlink_to("../different-missing")
     after = fingerprint(fake_nav)
@@ -66,7 +65,7 @@ def test_readlink_change(fake_nav: FakeNavigation) -> None:
 def test_provenance_presence_hash(fake_nav: FakeNavigation) -> None:
     """L12：来源.json只记录目录项存在性，不读取或比较其内容。"""
     before = fingerprint(fake_nav)
-    path = fake_nav.nav_root / "按任务/libero_10/来源.json"
+    path = fake_nav.nav_root / "数据集/libero_10/来源.json"
     path.write_text("not JSON")
     added = fingerprint(fake_nav)
     assert added != before and added.verifiable
@@ -76,14 +75,14 @@ def test_provenance_presence_hash(fake_nav: FakeNavigation) -> None:
     assert fingerprint(fake_nav) == before
 
 
-def test_all_format_entries(fake_nav: FakeNavigation) -> None:
-    """L12：增加第二个格式入口、删除或改名已有入口、改JSON身份后仍通过旧路径并集检出变化。"""
+def test_duplicate_dataset_entries(fake_nav: FakeNavigation) -> None:
+    """L12：增加同编号的第二个目录、删除或改名已有目录、改JSON身份后仍通过旧路径并集检出变化。"""
     before = fingerprint(fake_nav)
-    source = fake_nav.nav_root / "按格式/lerobot/3.0/libero_10"
-    added = fake_nav.nav_root / "按格式/lerobot/2.1/libero_10"
+    source = fake_nav.nav_root / "数据集/libero_10"
+    added = fake_nav.nav_root / "数据集/libero_10_duplicate"
     shutil.copytree(source, added, symlinks=True)
     after = fingerprint(fake_nav)
-    assert len(after.entries) == 3 and after != before
+    assert len(after.entries) == 2 and after != before
     known = tuple(item.path for item in after.entries)
     shutil.rmtree(added)
     removed = fingerprint_dataset(
@@ -101,7 +100,7 @@ def test_all_format_entries(fake_nav: FakeNavigation) -> None:
 def test_additional_json(fake_nav: FakeNavigation) -> None:
     """L12：额外.json只记录文件名，不读取原字节或生成摘要。"""
     before = fingerprint(fake_nav)
-    path = fake_nav.nav_root / "按任务/libero_10/extra.json"
+    path = fake_nav.nav_root / "数据集/libero_10/extra.json"
     path.write_bytes(b"")
     after = fingerprint(fake_nav)
     assert after != before
@@ -120,13 +119,13 @@ def test_roundtrip_immutable(fake_nav: FakeNavigation) -> None:
 
 def test_json_link_structure(fake_nav: FakeNavigation) -> None:
     """L12：JSON软链接只记录实际链接，不读取目标或用内容核验授权替换。"""
-    path = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
+    path = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
     path.unlink()
     path.symlink_to("absent")
     value = fingerprint_dataset(
         fake_nav.nav_root,
         "dataset-14",
-        known_entry_paths=("按任务/libero_10",),
+        known_entry_paths=("数据集/libero_10",),
         checkpoint=checkpoint,
     )
     assert value.verifiable
@@ -153,7 +152,7 @@ def test_large_navigation_fingerprint(fake_nav: FakeNavigation) -> None:
     """导航JSON累计超过128MiB时仍可观察结构，额外JSON不进行内容读取。"""
     # 每份额外JSON恰好32MiB，满足单文件契约；四份加原有元数据会超过旧累计上限。
     document_bytes = 32 * 1024 * 1024
-    entry_paths = ("按任务/libero_10", "按格式/lerobot/3.0/libero_10")
+    entry_paths = ("数据集/libero_10",)
     for entry_path in entry_paths:
         for index in range(2):
             path = fake_nav.nav_root / entry_path / f"large-{index}.json"

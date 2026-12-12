@@ -57,6 +57,11 @@ class StatePaths:
     worker_lock: Path
 
     @property
+    def backups(self) -> Path:
+        """迁移备份，和数据库使用同一受保护目录。"""
+        return self.root / "backups"
+
+    @property
     def worker_drain(self) -> Path:
         """排空标记文件 root/worker.drain 的绝对路径，只计算、不创建。"""
         return self.root / WORKER_DRAIN_FILENAME

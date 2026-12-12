@@ -27,18 +27,15 @@ from rdp.jobs.dataset_browser import (
     _panel,
     _preferences,
     _scope,
-    _trees,
 )
 from rdp.jobs.dataset_browser.preference_models import DatasetLayoutPreferenceRow
 from rdp.jobs.dataset_browser.schemas import (
     DataOrigin,
     DatasetDetailResponse,
     DatasetFilterOptions,
-    DatasetFilters,
     DatasetListQuery,
     DatasetListResponse,
     DatasetPanelResponse,
-    DatasetTreesResponse,
     FilterOption,
     Layout,
     LayoutResponse,
@@ -119,72 +116,19 @@ class DatasetQueries:
         self.engine = engine
         self.nav_root = nav_root
 
-    def trees(self, request: QueryAccess, filters: DatasetFilters) -> DatasetTreesResponse:
-        """从索引构造按任务、按格式与按场景的有界浏览树。
-
-        Args:
-            request: 当前账号会话、请求UTC时刻和审计来源，全部显式提供。
-            filters: 不同维度取交集；路径按完整分量前缀，非法组合不能回退全量。
-
-        Returns:
-            两个真实视图根及按场景虚拟根的平铺节点；数量按已知编号去重，大小按入口相加。
-            空树返回零，未知大小返回已知小计及未知入口数；无扫描时indexed_at=None。
-            只显示索引已有的格式/版本目录，不扫描磁盘来补空版本目录。
-
-        Raises:
-            DatasetQueryError: 非法路径前缀、负FPS、版本缺格式、task与格式筛选冲突或未标注与具体任务同选。
-            InputError: 索引损坏或超过MAX_SCAN_ENTRIES，不能截断为完整树。
-            AuthenticationError: 读事务中会话已失效或账号停用。
-            PasswordChangeRequiredError: 事务中账号被标记须改密。
-            ConflictError: 索引读锁等待超限。
-            ExternalError: 索引数据库查询失败。
-            DefectError: 返回类型或注入时刻非法。
-
-        Side Effects:
-            无（只读索引，不打开任何导航文件、挂载表或存储根）。
-
-        Time Semantics:
-            单个读事务保证本次树聚合一致；沿用BUSY_TIMEOUT_MS，不重试。
-            大小时间是原统计时间范围，不改成请求时刻；不同请求间允许扫描发布变化。
-        """
-        _listing.validate(filters)
-        _moment(request.now)
-        with session_scope(self.engine, read_only=True) as session:
-            account_id = request.authorize(session)
-            index = _index.filter_for_acl(
-                session, _index.load(session), account_id=account_id, role=request.role
-            )
-            items = tuple(
-                item
-                for item in _listing.items(index)
-                if _listing.matches(item, filters, index.collections.get(item.dataset_id or ""))
-            )
-            rows = tuple(
-                entry
-                for item in items
-                for entry in item.entries
-                if _listing.entry_matches(entry, filters)
-            )
-        return DatasetTreesResponse(
-            nodes=tuple(
-                sorted(_trees.nodes(rows) + _trees.scenes(items, rows), key=lambda node: node.path)
-            ),
-            indexed_at=next((scan.committed_at for scan in index.scans if scan.is_current), None),
-        )
-
     def list(self, request: QueryAccess, query: DatasetListQuery) -> DatasetListResponse:
         """按规范入口的索引信息筛选并分页返回数据集和损坏入口。
 
         Args:
-            request: 已认证身份与同请求时刻/来源，成员和管理员范围相同。
+            request: 已认证身份与同请求时刻/来源，按账号权限确定范围。
             query: 共享筛选及offset、limit；上限分别MAX_SCAN_ENTRIES和BROWSER_PAGE_LIMIT。
 
         Returns:
             按名称、dataset_id、入口路径排序；同编号只一行，无编号入口各一行。
             型号匹配规范信息去首尾空白后的文本；unlabeled 匹配未标注。
-            五个筛选值均取唯一规范入口；没有或重复规范入口时按未标注或未知处理。
+            分类取自唯一数据集目录，数据格式取自当前账号可见的数据块。
             当前筛选匹配任一入口即入选，响应entries仍含全部位置；不返回JSON正文。
-            型号、FPS、来源、场景和任务只取唯一规范副本，不从格式入口补值；场景精确匹配，任务多选取交集。
+            型号、FPS、来源、场景和任务从数据集信息读取；场景精确匹配，任务多选取交集。
             unlabeled 仅匹配无标注。
 
         Raises:
@@ -224,7 +168,7 @@ class DatasetQueries:
         )
 
     def filter_options(self, request: QueryAccess) -> DatasetFilterOptions:
-        """返回三个布局共用的标注和采集筛选候选及计数。
+        """返回两个视角共用的标注和采集筛选候选及计数。
 
         Args:
             request: 当前账号的会话、唯一UTC时刻和请求来源。
@@ -256,22 +200,22 @@ class DatasetQueries:
             )
             collection_options = _collection.options(session, index)
         custom_scenes, custom_tasks = _custom_vocab.load_custom_terms(self.engine)
+        items = _listing.items(index)
+        scenes, matrix = _classification.distribution(items, custom_scenes)
         return DatasetFilterOptions(
             **collection_options,
             robot_models=_classification.options(
-                tuple((row.robot_model,) if row.robot_model else () for row in index.datasets), ()
+                tuple((row.robot_model,) if row.robot_model else () for row in items), ()
             ),
-            storage_roots=_classification.options(
-                tuple(index.storage_roots.get(row.dataset_id, ()) for row in index.datasets), ()
-            ),
-            fps=_options([{row.fps} for row in index.datasets]),
-            scenes=_classification.options(
-                tuple(tuple(row.scene) for row in index.datasets),
-                vocabulary.SCENES,
-                custom_scenes,
-            ),
+            storage_roots=_classification.options(tuple(row.storage_roots for row in items), ()),
+            fps=_options([set(row.fps) for row in items]),
+            total_datasets=len(items),
+            total_known_bytes=sum(item.size.size_bytes or 0 for item in items),
+            formats=_classification.format_options(items),
+            scenes=scenes,
+            scene_task_counts=matrix,
             tasks=_classification.options(
-                tuple(tuple(row.tasks) for row in index.datasets),
+                tuple(tuple(row.tasks) for row in items),
                 vocabulary.TASKS,
                 custom_tasks,
             ),
@@ -281,7 +225,7 @@ class DatasetQueries:
                 FilterOption(
                     value=origin.value,
                     label=label,
-                    count=sum(row.data_origin == origin.value for row in index.datasets),
+                    count=sum(row.data_origin == origin.value for row in items),
                 )
                 for origin, label in zip(
                     DataOrigin,
@@ -368,7 +312,7 @@ class DatasetQueries:
         Returns:
             选中入口原始路径/信息的原文、独立规范信息、当前原文的数据块推导值与核验标签；
             原文保留未知字段和空白，解析失败仍可查看文本，缺失/非普通文件带五段诊断。
-            规范副本不可用时不静默换用格式副本；子任务仅返回请求定位，不含正文。
+            无法读取时返回文件诊断；子任务仅返回请求定位，不含正文。
             provenance 返回规范入口血缘文件状态，缺文件与坏文件分态表达。
             collection 返回采集索引和数据库当前名称，未知编号 name=None、status=missing。
             lineage 返回所有记录的上下游索引投影，未知数据集名称和规范入口为 None。
@@ -400,6 +344,7 @@ class DatasetQueries:
         denied_paths: tuple[Path, ...] = ()
         with session_scope(self.engine, read_only=True) as session:
             account_id = request.authorize(session)
+            entry_path = _documents.resolve_entry(entry_path)
             index = _index.load_for_entry(session, entry_path)
             row = _documents.selected(index, entry_path)
             if is_acl_enforced_for_member(session, account_id=account_id, role=request.role):
@@ -444,16 +389,7 @@ class DatasetQueries:
             )
         original, manifest = _documents.document(self.nav_root, row, "原始路径.json")
         information, _ = _documents.document(self.nav_root, row, "数据集信息.json")
-        canonical_row = next(
-            (entry for entry in index.entries if entry.path == item.canonical_entry_path), None
-        )
-        canonical = (
-            None
-            if canonical_row is None
-            else information
-            if canonical_row.path == row.path
-            else _documents.document(self.nav_root, canonical_row, "数据集信息.json")[0]
-        )
+        canonical_row = row if row.path == item.canonical_entry_path else None
         sources = _documents.project(row, manifest)
         if cropped:
             links = _documents.crop_links(
@@ -473,13 +409,8 @@ class DatasetQueries:
                 denied_paths=denied_paths,
             )
             information = _documents.redact_document(information, denied_paths=denied_paths)
-            if canonical is not None:
-                canonical = (
-                    information
-                    if canonical_row is not None and canonical_row.path == row.path
-                    else _documents.redact_document(canonical, denied_paths=denied_paths)
-                )
-        documents = (original, information) + ((canonical,) if canonical is not None else ())
+        canonical = information if canonical_row is not None else None
+        documents = (original, information)
         stale = any(not document.usable for document in documents)
         return DatasetDetailResponse(
             collection=collection,
@@ -493,6 +424,7 @@ class DatasetQueries:
             canonical_information=canonical,
             sources=sources,
             links=links,
+            formats=item.formats,
             dataset_size=item.size,
             subtasks_entry_path=row.path,
             index_stale=stale,
@@ -535,6 +467,7 @@ class DatasetQueries:
         cropped_denied_paths: tuple[Path, ...] = ()
         with session_scope(self.engine, read_only=True) as session:
             account_id = request.authorize(session)
+            entry_path = _documents.resolve_entry(entry_path)
             index = _index.load_for_entry(session, entry_path)
             row = _documents.selected(index, entry_path)
             if is_acl_enforced_for_member(session, account_id=account_id, role=request.role):

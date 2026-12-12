@@ -1,12 +1,12 @@
 import "./browser.css";
-// M1-09 详情改指向弹窗：仅打开弹窗时按需加载规范入口链接，关闭时重置全部表单状态。
+// M1-09 详情修改存放路径弹窗：仅打开弹窗时按需加载规范入口链接，关闭时重置全部表单状态。
 import { useState, type ReactElement } from "react";
 import { Alert, Button, Flex, Input, Modal, Select } from "antd";
 import type { DatasetDetail } from "../api/datasets";
 import { previewRepoint, type RepointInput } from "../api/navigationWrites";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { useJobAction } from "../jobs/_actions";
-import { useDatasetDetail } from "./queries";
+
 import { DiagnosticCard } from "../DiagnosticCard";
 import { toFailureView } from "../api/problems";
 import { NavigationConfirmation } from "../navwrites/Confirmation";
@@ -18,7 +18,7 @@ import {
   useNavigationPreview,
 } from "../navwrites/Preview";
 
-/** 改指向表单的服务端详情。 */
+/** 修改存放路径表单的服务端详情。 */
 interface RepointProps {
   /** 编号、当前入口和已有链接目标；不能由用户声明操作者。 */ detail: DatasetDetail;
 }
@@ -36,12 +36,12 @@ export function RepointEditor(props: RepointProps): ReactElement {
     setOpen(false);
   }
   return (
-    <section className="navigation-write repoint-entry" aria-label="数据集改指向">
-      <Button aria-label="改指向" disabled={!datasetId} onClick={openModal}>
-        改指向
+    <section className="navigation-write repoint-entry" aria-label="修改数据集存放路径">
+      <Button aria-label="修改存放路径" disabled={!datasetId} onClick={openModal}>
+        修改存放路径
       </Button>
       <Modal
-        title="数据集改指向"
+        title="修改数据集存放路径"
         open={open}
         onCancel={close}
         footer={null}
@@ -70,27 +70,7 @@ interface ModalLoaderProps extends RepointProps {
 }
 
 function RepointModalLoader(props: ModalLoaderProps): ReactElement {
-  const canonicalPath = props.detail.canonical_entry_path ?? props.detail.entry.entry_path;
-  const needsCanonical = canonicalPath !== props.detail.entry.entry_path;
-  const canonical = useDatasetDetail(canonicalPath, needsCanonical);
-  const links = needsCanonical ? canonical.data?.links : props.detail.links;
-  if (!links) {
-    return (
-      <div className="navigation-write repoint-modal-form">
-        {canonical.error ? (
-          <DiagnosticCard failure={toFailureView(canonical.error)} />
-        ) : (
-          <Alert type="info" title="正在读取规范入口的链接目标" />
-        )}
-        <Flex justify="end">
-          <Button aria-label="关闭" onClick={props.onClose}>
-            关闭
-          </Button>
-        </Flex>
-      </div>
-    );
-  }
-  return <RepointForm {...props} links={links} />;
+  return <RepointForm {...props} links={props.detail.links} />;
 }
 
 /** 表单的输入：当前入口详情及规范入口的链接。 */
@@ -220,7 +200,7 @@ function RepointForm({ detail, links, onClose }: FormProps): ReactElement {
   const { submit } = flow;
   const autoTracker = useAutoApplyTracker({
     previewJobId: autoJobId,
-    cardTitle: "修改指向",
+    cardTitle: "修改存放路径",
     onSuccess: onClose,
   });
   const busy = submit.isPending || autoTracker.running;
@@ -265,7 +245,7 @@ function RepointForm({ detail, links, onClose }: FormProps): ReactElement {
           保存并立即生效
         </Button>
         <Button
-          aria-label="预览改指向"
+          aria-label="预览修改存放路径"
           loading={submit.isPending && !autoMode}
           disabled={!datasetId || !old || !next || busy}
           onClick={() => {
@@ -277,7 +257,7 @@ function RepointForm({ detail, links, onClose }: FormProps): ReactElement {
             }
           }}
         >
-          预览改指向
+          预览修改存放路径
         </Button>
         <Button aria-label="取消" disabled={busy} onClick={onClose}>
           取消

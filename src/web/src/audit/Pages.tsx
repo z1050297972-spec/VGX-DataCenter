@@ -86,7 +86,7 @@ function OperationContent({ search }: { search: OperationSearch }): ReactElement
           操作日志
         </Typography.Title>
         <Typography.Text type="secondary" className="audit-header-sub">
-          记录账号变更、权限调整、数据集与作业等只读审计流水，支持多维筛选与保留期配置。
+          查询账号、权限、数据集和作业的操作记录。管理员可设置日志保留天数。
         </Typography.Text>
       </header>
       <Retention />
@@ -547,7 +547,7 @@ function Filters(props: {
           </Flex>
         </Col>
       </Row>
-      {invalid && <Alert type="error" title="日志筛选参数不合法" />}
+      {invalid && <Alert type="error" title="日志筛选条件无效" />}
     </Form>
   );
 }
@@ -647,7 +647,7 @@ function InvalidFilters(props: {
           {props.operation ? "操作日志" : "登录日志"}
         </Typography.Title>
       </header>
-      <Alert role="alert" type="error" title="日志筛选参数不合法" />
+      <Alert role="alert" type="error" title="日志筛选条件无效" />
       <Filters search={{}} operation={props.operation} invalidRoute onApply={props.onApply} />
     </section>
   );

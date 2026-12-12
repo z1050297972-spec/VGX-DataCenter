@@ -10,7 +10,6 @@ from typing import cast
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from httpx import Client
 from pydantic import SecretStr
 from sqlalchemy import Engine, event
@@ -33,6 +32,7 @@ from tests.accounts.account_api_support import ApiCase, add_actor, api_case, req
 from tests.jobs.jobs_api_support import job_api_case
 from tests.jobs.jobs_storage_support import NOW
 from tests.jobs.scheduling.jobs_scheduling_execution_support import scheduling_case
+from tests.support.http_client import TestClient
 
 
 def test_layout_independent_of_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

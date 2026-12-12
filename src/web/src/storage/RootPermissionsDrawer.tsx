@@ -1,4 +1,4 @@
-// 按盘配人抽屉（管理员专属）：针对单个存储根批量配置全体普通成员的访问权限。
+// 按盘配人抽屉（管理员专属）：针对单个存储盘批量配置全体普通成员的访问权限。
 import { useState, type ReactElement } from "react";
 import { Alert, Button, Drawer, Select, Space, Table, Tag, Typography } from "antd";
 import {
@@ -141,7 +141,7 @@ function RootPermissionsBody({ root }: { readonly root: StorageRoot }): ReactEle
   );
 }
 
-/** 按存储根视角分配成员访问权限的抽屉。 */
+/** 按存储盘视角分配成员访问权限的抽屉。 */
 export function RootPermissionsDrawer(props: RootPermissionsDrawerProps): ReactElement {
   return (
     <Drawer

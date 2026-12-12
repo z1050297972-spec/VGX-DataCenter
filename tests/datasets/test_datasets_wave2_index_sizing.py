@@ -26,7 +26,7 @@ def test_rescan_omits_dead_document_payload_and_cleans_obsolete_scan_roots(
 
         with session_scope(case.engine, read_only=True) as session:
             docs = tuple(session.scalars(select(DocumentRow)))
-            assert len(docs) == 30
+            assert len(docs) == 15
             assert all(doc.payload is None for doc in docs)
             assert all(doc.schema_version == 1 for doc in docs)
 
@@ -68,6 +68,6 @@ def test_sizing_snapshot_uses_four_bulk_selects_across_datasets(
             event.remove(case.engine, "before_cursor_execute", count_selects)
 
         assert len(all_items) == 5
-        assert sum(len(ds.entries) for ds in all_items) == 10
-        assert sum(len(entry.links) for ds in all_items for entry in ds.entries) == 18
+        assert sum(len(ds.entries) for ds in all_items) == 5
+        assert sum(len(entry.links) for ds in all_items for entry in ds.entries) == 9
         assert len(select_statements) == 4

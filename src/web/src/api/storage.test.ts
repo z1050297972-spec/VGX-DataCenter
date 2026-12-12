@@ -1,4 +1,4 @@
-// 存储根传输契约清单（10）；请求只经账号客户端与生成OpenAPI类型。
+// 存储盘传输契约清单（10）；请求只经账号客户端与生成OpenAPI类型。
 import { describe, it, expect, vi } from "vitest";
 import { createAccountClient } from "./accounts";
 import { defaultFetch, type FetchImplementation } from "./client";
@@ -23,7 +23,7 @@ import { storageRoots } from "../storage/testSupport";
 import { problemResponse } from "../accounts/testSupport";
 import apiSchema from "./openapi.json";
 
-describe("存储根传输", () => {
+describe("存储盘传输", () => {
   // 验证稳定相对接口与完整响应类型，不手写重复字段模型。
   it("getStorageRoots经openapi-fetch发送一次GET并返回生成的StorageRoots类型", async () => {
     const transport = vi.fn<FetchImplementation>().mockResolvedValue(Response.json(storageRoots));
@@ -148,8 +148,8 @@ describe("存储根传输", () => {
     expect(canWriteToStorageRoot({ writable: true })).toBe(true);
     expect(canWriteToStorageRoot({ writable: false })).toBe(false);
   });
-  // 验证功能 3 新增的存储根管理、探针、影响评估、权限、扫描忽略与迁移关闭端点全部使用正确方法与路径。
-  it("功能 3 存储根管理与权限端点发送正确的 HTTP 方法、路径、查询参数与载荷", async () => {
+  // 验证功能 3 新增的存储盘管理、探针、影响评估、权限、扫描忽略与迁移关闭端点全部使用正确方法与路径。
+  it("功能 3 存储盘管理与权限端点发送正确的 HTTP 方法、路径、查询参数与载荷", async () => {
     const calls: { method: string; url: string; body: unknown }[] = [];
     const transport = vi.fn<FetchImplementation>(async (request) => {
       const url = new URL(request.url);

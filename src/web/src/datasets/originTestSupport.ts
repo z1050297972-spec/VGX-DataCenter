@@ -4,7 +4,7 @@ import type { FetchImplementation } from "../api/client";
 import { completedJob, job } from "../jobs/testSupport";
 import { datasetFetch } from "./testSupport";
 
-export const originUrl = '/datasets?selected="按任务/libero_10"';
+export const originUrl = '/datasets?selected="数据集/libero_10"';
 export const originPreview: components["schemas"]["NavigationPreviewResponse"] = {
   preview_job_id: "301",
   created_at: "2026-10-30T07:00:00Z",
@@ -20,14 +20,14 @@ export const originPreview: components["schemas"]["NavigationPreviewResponse"] =
     field_counts: [],
     listed_changes: [
       {
-        file: "按任务/libero_10/数据集信息.json",
+        file: "数据集/libero_10/数据集信息.json",
         json_path: "data_origin",
         before: "未知",
         after: "开源下载",
       },
     ],
     listed_total: 1,
-    checks: [{ name: "来源格式", scope: "full", detail: "只改按任务入口" }],
+    checks: [{ name: "来源格式", scope: "full", detail: "只改数据集目录" }],
     notices: [],
   },
 };

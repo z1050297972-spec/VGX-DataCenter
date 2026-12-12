@@ -10,12 +10,8 @@ from tests.support.nav_manifest import FakeNavigation
 
 
 def test_robot_model_comparison(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """型号不同时只在规范入口提示，去首尾空白和大小写后相同则不提示。"""
-    canonical = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
-    edit_json(
-        fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/数据集信息.json",
-        lambda data: data.update(robot_model="格式副本不参与比对"),
-    )
+    """型号不同时只在数据集目录提示，去首尾空白和大小写后相同则不提示。"""
+    canonical = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
     edit_json(
         fake_nav.storage_roots[0].path / "libero_v3/libero_10/meta/info.json",
         lambda data: data.update(robot_type=" franka "),
@@ -37,7 +33,7 @@ def test_robot_model_comparison(tmp_path: Path, fake_nav: FakeNavigation) -> Non
         assert "PR2" in sample.actual and "franka" in sample.expected
         assert sample.consequence and sample.next_step
         assert any(
-            obj.key == "entry_path" and obj.value == "按任务/libero_10" for obj in sample.objects
+            obj.key == "entry_path" and obj.value == "数据集/libero_10" for obj in sample.objects
         )
         assert result.warning_count == 0
 
@@ -48,12 +44,8 @@ def test_robot_model_comparison(tmp_path: Path, fake_nav: FakeNavigation) -> Non
 
 
 def test_fps_comparison(tmp_path: Path, fake_nav: FakeNavigation) -> None:
-    """FPS 不同只在规范入口提示；原文件按现有半入规则取整后相同则不提示。"""
-    canonical = fake_nav.nav_root / "按任务/libero_10/数据集信息.json"
-    edit_json(
-        fake_nav.nav_root / "按格式/lerobot/3.0/libero_10/数据集信息.json",
-        lambda data: data.update(fps=60),
-    )
+    """FPS 不同只在数据集目录提示；原文件按现有半入规则取整后相同则不提示。"""
+    canonical = fake_nav.nav_root / "数据集/libero_10/数据集信息.json"
     edit_json(
         fake_nav.storage_roots[0].path / "libero_v3/libero_10/meta/info.json",
         lambda data: data.update(fps=20.5),
@@ -73,7 +65,7 @@ def test_fps_comparison(tmp_path: Path, fake_nav: FakeNavigation) -> None:
         assert "30" in sample.actual and "21" in sample.expected
         assert sample.consequence and sample.next_step
         assert any(
-            obj.key == "entry_path" and obj.value == "按任务/libero_10" for obj in sample.objects
+            obj.key == "entry_path" and obj.value == "数据集/libero_10" for obj in sample.objects
         )
         assert result.warning_count == 0
 

@@ -1,4 +1,4 @@
-// 数据集链接状态展示（M1.5-06）；只呈现登记指向与历史检查状态，不探测磁盘。
+// 数据集链接状态展示（M1.5-06）；只呈现实际存放路径与历史检查状态，不探测磁盘。
 import type { ReactElement } from "react";
 import { Table, Typography } from "antd";
 import type { DatasetDetail } from "../api/datasets";
@@ -9,9 +9,9 @@ const LINK_LABELS: Record<DatasetDetail["links"][number]["status"], string> = {
   available: "正常",
   missing: "链接缺失",
   broken: "断链",
-  offline: "存储根离线",
+  offline: "存储盘离线",
   mismatch: "指向不一致",
-  unregistered: "存储根未登记",
+  unregistered: "存储盘未登记",
 };
 interface LinksProps {
   /** 所选入口的索引链接，顺序保持服务端 ordinal。 */ links: DatasetDetail["links"];
@@ -36,9 +36,9 @@ export function DatasetLinks(props: LinksProps): ReactElement {
         pagination={{ pageSize: 20, showSizeChanger: false }}
         columns={[
           { title: "名称", dataIndex: "name" },
-          { title: "登记指向", dataIndex: "source_path" },
+          { title: "实际存放路径", dataIndex: "source_path" },
           {
-            title: "存储根",
+            title: "存储盘",
             dataIndex: "storage_root_name",
             render: (value: string | null) => value ?? "未登记",
           },

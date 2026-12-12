@@ -1,4 +1,4 @@
-// 存储根页面契约清单（10、L3）；路由行为经内存history与真实router验证。
+// 存储盘页面契约清单（10、L3）；路由行为经内存history与真实router验证。
 import { formatDateTime } from "../time";
 import { describe, it, expect, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -35,7 +35,7 @@ function transport(
     );
 }
 
-describe("存储根页面", () => {
+describe("存储盘页面", () => {
   // 验证接入说明默认收起，展开后保留宿主机 fstab 挂载示例并改为页面检测与免重启登记，不再出现旧 config.toml/重启步骤。
   it("NAS 接入流程默认收起，点开后显示 fstab 挂载指引及页面免重启登记说明", async () => {
     const page = mountPage("/storage-roots", transport());
@@ -56,7 +56,7 @@ describe("存储根页面", () => {
           { normalizer: (text) => text },
         ),
       ).toBeTruthy();
-      expect(screen.getByText("用途选择与模型权重存储根说明")).toBeTruthy();
+      expect(screen.getByText("用途选择与模型权重存储盘说明")).toBeTruthy();
       expect(screen.getByText(/免重启即时生效/)).toBeTruthy();
       expect(screen.queryByText(/config\.toml/)).toBeNull();
       expect(screen.queryByText(/systemctl --user restart/)).toBeNull();
@@ -72,8 +72,8 @@ describe("存储根页面", () => {
         transport(undefined, () => ({ ...account, role })),
       );
       try {
-        fireEvent.click(await screen.findByRole("link", { name: "存储根" }));
-        expect(await screen.findByRole("heading", { name: "存储根" })).toBeTruthy();
+        fireEvent.click(await screen.findByRole("link", { name: "存储盘" }));
+        expect(await screen.findByRole("heading", { name: "存储盘" })).toBeTruthy();
         expect(page.router.state.location.pathname).toBe("/storage-roots");
       } finally {
         page.close();
@@ -154,7 +154,7 @@ describe("存储根页面", () => {
     );
     try {
       expect(await screen.findByText("超时")).toBeTruthy();
-      expect(screen.getByText(/访问超时只能由作业检查发现/)).toBeTruthy();
+      expect(screen.getByText(/访问是否超时，请查看作业检查结果/)).toBeTruthy();
     } finally {
       page.close();
     }
@@ -271,7 +271,7 @@ describe("存储根页面", () => {
       page.close();
     }
   });
-  it("空items显示未登记存储根，初始请求显示加载状态", async () => {
+  it("空items显示未登记存储盘，初始请求显示加载状态", async () => {
     let finish: ((response: Response) => void) | undefined;
     const fallback = transport();
     const page = mountPage("/storage-roots", (request) =>
@@ -283,12 +283,12 @@ describe("存储根页面", () => {
     );
     try {
       expect(await screen.findByRole("status")).toHaveProperty("textContent", "正在检查");
-      expect(screen.queryByText("未登记存储根")).toBeNull();
+      expect(screen.queryByText("未登记存储盘")).toBeNull();
       await act(async () => {
         finish?.(Response.json({ items: [] }));
         await Promise.resolve();
       });
-      expect(await screen.findByText("未登记存储根")).toBeTruthy();
+      expect(await screen.findByText("未登记存储盘")).toBeTruthy();
       expect(screen.queryByRole("status")).toBeNull();
     } finally {
       page.close();
@@ -420,7 +420,7 @@ describe("存储根页面", () => {
       expect(screen.getByText("混合")).toBeTruthy();
       expect(screen.getByText("本地目录")).toBeTruthy();
       expect(screen.getByText("只读")).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "添加存储根" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "添加存储盘" })).toBeNull();
       expect(screen.queryByRole("button", { name: "检测挂载路径" })).toBeNull();
       expect(screen.queryByRole("button", { name: "编辑" })).toBeNull();
       expect(screen.queryByRole("button", { name: "访问权限" })).toBeNull();
@@ -544,7 +544,7 @@ describe("存储根页面", () => {
                       key: "path_conflict",
                       label: "路径冲突预检",
                       status: "fail",
-                      message: "与已有存储根 disk 发生父子嵌套",
+                      message: "与已有存储盘 disk 发生父子嵌套",
                       hint: "请改用非嵌套兄弟目录",
                     },
                   ],
@@ -626,7 +626,7 @@ describe("存储根页面", () => {
       });
       fireEvent.click(screen.getByRole("button", { name: "检测挂载路径" }));
       expect(await screen.findByText(/排查建议：若刚执行 mount 请检查挂载是否生效/)).toBeTruthy();
-      const applyBtn = screen.getByRole("button", { name: "一键带入添加存储根" });
+      const applyBtn = screen.getByRole("button", { name: "一键带入添加存储盘" });
       expect(applyBtn).toHaveProperty("disabled", true);
       fireEvent.click(screen.getByLabelText(/我已知晓系统盘本地目录风险/));
       expect(applyBtn).toHaveProperty("disabled", false);
@@ -637,8 +637,8 @@ describe("存储根页面", () => {
         target: { value: "/fake/disk/sub" },
       });
       fireEvent.click(screen.getByRole("button", { name: "检测挂载路径" }));
-      expect(await screen.findByText(/与已有存储根 disk 发生父子嵌套/)).toBeTruthy();
-      expect(screen.getByRole("button", { name: "一键带入添加存储根" })).toHaveProperty(
+      expect(await screen.findByText(/与已有存储盘 disk 发生父子嵌套/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "一键带入添加存储盘" })).toHaveProperty(
         "disabled",
         true,
       );
@@ -651,22 +651,22 @@ describe("存储根页面", () => {
       fireEvent.click(screen.getByLabelText("计划登记为可写"));
       fireEvent.click(screen.getByRole("button", { name: "检测挂载路径" }));
       expect(await screen.findByText(/具备实际写权限/)).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "一键带入添加存储根" }));
+      fireEvent.click(screen.getByRole("button", { name: "一键带入添加存储盘" }));
 
       const modal = await screen.findByRole("dialog");
-      expect(within(modal).getByLabelText<HTMLInputElement>("存储根路径").value).toBe(
+      expect(within(modal).getByLabelText<HTMLInputElement>("存储盘路径").value).toBe(
         "/mnt/nas/rdp_datasets",
       );
       expect(within(modal).getByLabelText<HTMLInputElement>("挂载点").value).toBe("/mnt/nas");
       expect(within(modal).getByLabelText<HTMLInputElement>("NFS 导出来源").value).toBe(
         "192.168.0.247:/volume1/rdp",
       );
-      fireEvent.change(within(modal).getByLabelText("存储根名称"), {
+      fireEvent.change(within(modal).getByLabelText("存储盘名称"), {
         target: { value: "nas_datasets" },
       });
-      fireEvent.click(within(modal).getByRole("button", { name: "确认添加存储根" }));
+      fireEvent.click(within(modal).getByRole("button", { name: "确认添加存储盘" }));
 
-      expect(await screen.findByText(/已自动触发重扫作业 #501/)).toBeTruthy();
+      expect(await screen.findByText(/已自动提交扫描作业 #501/)).toBeTruthy();
       expect(createBodies[0]).toMatchObject({
         name: "nas_datasets",
         path: "/mnt/nas/rdp_datasets",
@@ -682,7 +682,7 @@ describe("存储根页面", () => {
     }
   });
 
-  // 验证编辑/解绑弹窗的实时影响评估、活跃作业与模型引用阻断、可写改只读降权提醒与输入存储根名称二次确认。
+  // 验证编辑/解绑弹窗的实时影响评估、活跃作业与模型引用阻断、可写改只读降权提醒与输入存储盘名称二次确认。
   it("管理员编辑与解绑弹窗展示影响评估、活跃作业阻断、不删磁盘声明并校验手动输入根名", async () => {
     const base = storageRoots.items[0];
     if (!base) throw new Error("测试样本缺失");
@@ -762,7 +762,7 @@ describe("存储根页面", () => {
       );
       fireEvent.click(within(editDialog).getByRole("button", { name: "取消" }));
 
-      // 2) 无活跃作业但改路径触发高危二次确认：必须输入存储根名解锁。
+      // 2) 无活跃作业但改路径触发高危二次确认：必须输入存储盘名解锁。
       impactData = {
         ...impactData,
         active_jobs: [],
@@ -777,34 +777,34 @@ describe("存储根页面", () => {
         expect(within(editDialog2).queryByText(/#88/)).toBeNull();
       });
       await within(editDialog2).findByText("受影响数据集：5");
-      fireEvent.change(within(editDialog2).getByLabelText("存储根路径"), {
+      fireEvent.change(within(editDialog2).getByLabelText("存储盘路径"), {
         target: { value: "/mnt/nas_v2" },
       });
       const saveBtn = within(editDialog2).getByRole("button", { name: "保存修改" });
       expect(saveBtn).toHaveProperty("disabled", true);
-      fireEvent.change(within(editDialog2).getByLabelText("确认存储根名称"), {
+      fireEvent.change(within(editDialog2).getByLabelText("确认存储盘名称"), {
         target: { value: "nas_platform" },
       });
       await waitFor(() => {
         expect(saveBtn).toHaveProperty("disabled", false);
       });
       fireEvent.click(saveBtn);
-      expect(await screen.findByText(/已自动触发重扫作业 #602/)).toBeTruthy();
+      expect(await screen.findByText(/已自动提交扫描作业 #602/)).toBeTruthy();
       expect(patchBodies[0]).toMatchObject({
         path: "/mnt/nas_v2",
         confirm_root_name: "nas_platform",
       });
 
-      // 3) 解绑弹窗：醒目声明绝不删磁盘文件，且需输入存储根名方可确认。
+      // 3) 解绑弹窗：醒目声明绝不删磁盘文件，且需输入存储盘名方可确认。
       fireEvent.click(screen.getByRole("button", { name: "删除" }));
       const dialogs = await screen.findAllByRole("dialog");
       const delDialog = dialogs.find((el) =>
         within(el).queryByText("仅解绑平台登记，绝对不会删除磁盘上的任何真实文件"),
       );
       if (!delDialog) throw new Error("未找到解绑弹窗");
-      const delBtn = within(delDialog).getByRole("button", { name: "确认解绑存储根" });
+      const delBtn = within(delDialog).getByRole("button", { name: "确认解绑存储盘" });
       expect(delBtn).toHaveProperty("disabled", true);
-      const confirmInput = await within(delDialog).findByLabelText("输入存储根名称确认解绑");
+      const confirmInput = await within(delDialog).findByLabelText("输入存储盘名称确认解绑");
       await waitFor(() => {
         expect(confirmInput).toHaveProperty("disabled", false);
       });
@@ -813,7 +813,7 @@ describe("存储根页面", () => {
       });
       expect(delBtn).toHaveProperty("disabled", false);
       fireEvent.click(delBtn);
-      expect(await screen.findByText(/已解绑存储根 nas_platform/)).toBeTruthy();
+      expect(await screen.findByText(/已解绑存储盘 nas_platform/)).toBeTruthy();
       expect(deleteUrls).toEqual(["/api/storage-roots/nas_platform?confirm_name=nas_platform"]);
     } finally {
       page.close();
@@ -932,9 +932,9 @@ describe("存储根页面", () => {
     try {
       // 1) 路径迁移横幅与关闭提醒
       expect(await screen.findByText(/\/mnt\/nas_old → \/mnt\/nas_new/)).toBeTruthy();
-      expect(screen.getByRole("link", { name: "前往数据集改指向" }).getAttribute("href")).toBe(
-        "/datasets",
-      );
+      expect(
+        screen.getByRole("link", { name: "前往修改数据集存放路径" }).getAttribute("href"),
+      ).toBe("/datasets");
       fireEvent.click(screen.getByRole("button", { name: "关闭提醒" }));
       await waitFor(() => {
         expect(dismissed).toBe(true);
@@ -980,7 +980,7 @@ describe("存储根页面", () => {
     }
   });
 
-  it("回归契约：must_change_password 账号正常加载存储根并显示改密提醒，且解绑成功后不再对已删根请求 /impact", async () => {
+  it("回归契约：must_change_password 账号正常加载存储盘并显示改密提醒，且解绑成功后不再对已删根请求 /impact", async () => {
     const base = storageRoots.items[0];
     if (!base) throw new Error("测试样本缺失");
     let deleted = false;
@@ -1048,21 +1048,21 @@ describe("存储根页面", () => {
 
       fireEvent.click(screen.getByRole("button", { name: /删除|解绑/ }));
       const delDialog = await screen.findByRole("dialog");
-      const confirmInput = await within(delDialog).findByLabelText("输入存储根名称确认解绑");
+      const confirmInput = await within(delDialog).findByLabelText("输入存储盘名称确认解绑");
       await waitFor(() => {
         expect(confirmInput).toHaveProperty("disabled", false);
       });
       fireEvent.change(confirmInput, { target: { value: "temp_disk" } });
-      fireEvent.click(within(delDialog).getByRole("button", { name: "确认解绑存储根" }));
+      fireEvent.click(within(delDialog).getByRole("button", { name: "确认解绑存储盘" }));
 
-      expect(await screen.findByText(/已解绑存储根 temp_disk/)).toBeTruthy();
+      expect(await screen.findByText(/已解绑存储盘 temp_disk/)).toBeTruthy();
       expect(postDeleteImpact404Count).toBe(0);
     } finally {
       page.close();
     }
   });
 
-  it("存储根变更联动失效跨模块缓存、轮询后台重扫作业自动刷新 datasets，且探针挂载下拉受控与成员覆盖支持翻页加载", async () => {
+  it("存储盘变更联动失效跨模块缓存、轮询后台重扫作业自动刷新 datasets，且探针挂载下拉受控与成员覆盖支持翻页加载", async () => {
     const base = storageRoots.items[0];
     if (!base) throw new Error("测试样本缺失");
     let rescanFinished = false;
@@ -1162,7 +1162,7 @@ describe("存储根页面", () => {
 
     const invalidateSpy = vi.spyOn(page.cache, "invalidateQueries");
     try {
-      await screen.findByRole("heading", { name: "存储根" });
+      await screen.findByRole("heading", { name: "存储盘" });
 
       // 1) 验证独立探针面板的宿主机挂载盘下拉受 pathValue 控制：手改路径后下拉不再滞留旧挂载点标签。
       const mountSelect = screen.getByRole("combobox", { name: "从宿主机已挂载盘选择" });
@@ -1177,8 +1177,8 @@ describe("存储根页面", () => {
           "",
       ).not.toContain("/mnt/ext4_new");
 
-      // 2) 新建存储根弹窗内展开「成员初始权限覆盖」，验证 next_after_id 非空时展示「加载更多成员」并追加第 2 页成员。
-      fireEvent.click(screen.getByRole("button", { name: "添加存储根" }));
+      // 2) 新建存储盘弹窗内展开「成员初始权限覆盖」，验证 next_after_id 非空时展示「加载更多成员」并追加第 2 页成员。
+      fireEvent.click(screen.getByRole("button", { name: "添加存储盘" }));
       const modal = await screen.findByRole("dialog");
       fireEvent.click(within(modal).getByText(/成员初始权限覆盖/));
       expect(await within(modal).findByText("张三")).toBeTruthy();
@@ -1187,18 +1187,18 @@ describe("存储根页面", () => {
       expect(await within(modal).findByText("王五")).toBeTruthy();
       expect(requestedAfterIds).toEqual(["0", "100"]);
 
-      // 3) 提交新增存储根：立即失效 ["datasets"]、["models"]、["jobs", "list"]，并在后台重扫作业完成时再次自动失效 ["datasets"]。
-      fireEvent.change(within(modal).getByLabelText("存储根名称"), {
+      // 3) 提交新增存储盘：立即失效 ["datasets"]、["models"]、["jobs", "list"]，并在后台重扫作业完成时再次自动失效 ["datasets"]。
+      fireEvent.change(within(modal).getByLabelText("存储盘名称"), {
         target: { value: "ext4_new" },
       });
-      fireEvent.change(within(modal).getByLabelText("存储根路径"), {
+      fireEvent.change(within(modal).getByLabelText("存储盘路径"), {
         target: { value: "/mnt/ext4_new" },
       });
       fireEvent.change(within(modal).getByLabelText("磁盘 UUID"), {
         target: { value: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" },
       });
-      fireEvent.click(within(modal).getByRole("button", { name: "确认添加存储根" }));
-      expect(await screen.findByText(/已自动触发重扫作业 #888/)).toBeTruthy();
+      fireEvent.click(within(modal).getByRole("button", { name: "确认添加存储盘" }));
+      expect(await screen.findByText(/已自动提交扫描作业 #888/)).toBeTruthy();
 
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["datasets"] });
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["models"] });

@@ -14,7 +14,6 @@ from rdp.infra.diagnostics import DiagnosticObject, InputError
 from rdp.jobs import _audit
 from rdp.jobs.datasets import _io
 from rdp.jobs.datasets.models import DatasetRow, EntryRow, SourceRow
-from rdp.jobs.datasets.types import View
 from rdp.jobs.navwrite._field_rules import page_fields
 from rdp.jobs.navwrite.errors import nav_conflict_error, nav_external_error, nav_input_error
 from rdp.jobs.navwrite.field_models import (
@@ -38,7 +37,7 @@ def read_editable_fields(
     dataset_id: str,
     query: EditableFieldsQuery,
 ) -> EditableFieldsPage:
-    """读取唯一规范副本的有界表单页。
+    """读取唯一数据集记录的有界表单页。
 
     Args:
         engine: 已迁移受管引擎，用于重验当前账号。
@@ -82,11 +81,7 @@ def read_editable_fields(
                     session, account_id=account.account_id, role=account.role.value
                 )
         rows = tuple(
-            session.scalars(
-                select(EntryRow.path).where(
-                    EntryRow.dataset_id == dataset_id, EntryRow.view == View.TASK.value
-                )
-            )
+            session.scalars(select(EntryRow.path).where(EntryRow.dataset_id == dataset_id))
         )
         if len(rows) != 1:
             problem = nav_input_error(

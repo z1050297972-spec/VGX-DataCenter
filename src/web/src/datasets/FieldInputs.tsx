@@ -205,7 +205,7 @@ function ClassificationInput({
 // 按词表、平台已有值、当前草稿的顺序去重，确保内置与自定义中文名优先；筛选哨兵不是分类候选。
 function classificationOptions(
   terms: DatasetFilters["scene_vocabulary"] | undefined,
-  candidates: DatasetFilters["scenes"] | undefined,
+  candidates: DatasetFilters["tasks"] | undefined,
   selected: string[],
 ) {
   const options = new Map<string, { value: string; label: string }>();

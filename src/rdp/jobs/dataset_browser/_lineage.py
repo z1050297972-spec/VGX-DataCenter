@@ -1,4 +1,4 @@
-"""详情的血缘索引查询；名称和按任务入口取当前索引，未知编号保留为 null。"""
+"""详情的血缘索引查询；名称和数据集目录取当前索引，未知编号保留为 null。"""
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session

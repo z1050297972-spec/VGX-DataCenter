@@ -1,5 +1,5 @@
 import "./monitoring.css";
-// 网络与资源页只读取监控快照；镜像探测与存储根检查由 worker 负责。
+// 网络与资源页只读取监控快照；镜像探测与存储盘检查由 worker 负责。
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Alert, Breadcrumb, Button, Card, Typography } from "antd";
 import { useEffect, useRef, useState, type ReactElement } from "react";
@@ -104,7 +104,7 @@ function MirrorCheckButton({
       <Button aria-label="立即检查" loading={isSubmitting || waitingWorker} onClick={onTrigger}>
         立即检查
       </Button>
-      {waitingWorker && <p>镜像检查已请求，等待 worker 执行</p>}
+      {waitingWorker && <p>已提交镜像检查，等待后台服务执行</p>}
       {done && mirror.checked_at !== null && (
         <p>
           检查完成（{formatDateTime(mirror.checked_at)}）：{mirrorLabel(mirror.status)}
@@ -134,7 +134,7 @@ function WorkerResources({ worker }: { worker: Resources["worker"] }): ReactElem
   if (!worker) {
     return (
       <div className="monitoring-panel-box">
-        <p>磁盘与 GPU：等待 worker 采集</p>
+        <p>正在等待后台服务采集磁盘和 GPU 数据</p>
       </div>
     );
   }
@@ -143,7 +143,7 @@ function WorkerResources({ worker }: { worker: Resources["worker"] }): ReactElem
       <p>系统盘：{diskDescription(worker.system)}</p>
       {worker.storage.map((disk) => (
         <p key={disk.name}>
-          存储根 {disk.name}：{diskDescription(disk)}
+          存储盘 {disk.name}：{diskDescription(disk)}
         </p>
       ))}
       {worker.gpu === null ? (
@@ -253,7 +253,7 @@ function NetworkChart({ history }: { history: Resources["history"] }): ReactElem
  * 展示最近镜像、VPN 和内核资源快照。
  * @returns 网络和资源状态页面。
  * @throws Error 缺少账号客户端提供器。
- * @sideEffects 可取消地读取监控接口，手动检查请求 worker 周期线程，不在 Web 直接探测镜像或访问存储根。
+ * @sideEffects 可取消地读取监控接口，手动检查请求 worker 周期线程，不在 Web 直接探测镜像或访问存储盘。
  * @timeSemantics 资源每 2 秒刷新；镜像与 VPN 默认每 15 秒刷新，手动检查等待新 checked_at 期间临时按 2 秒轮询，失败不重试，离页取消请求。
  */
 export function MonitoringPage(): ReactElement {

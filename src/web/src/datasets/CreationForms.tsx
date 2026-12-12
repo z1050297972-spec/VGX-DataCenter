@@ -8,14 +8,13 @@ import { LinkFields } from "./CreationFields";
 import type {
   CreationOptions,
   DatasetPreviewInput,
-  FormatSelection,
   LinkPreviewInput,
 } from "../api/datasetCreation";
 import type { DatasetList } from "../api/datasets";
 
 const REMOTE_SEARCH_DEBOUNCE_MS = 200;
 
-/** 建链表单输入，数据集候选支持远程关键词搜索。 */
+/** 新增软链表单输入，数据集候选支持远程关键词搜索。 */
 export interface CreateLinkFormProps {
   /** 当前服务端请求字段；格式候选未就绪时不能提交。 */
   value: LinkPreviewInput;
@@ -25,8 +24,6 @@ export interface CreateLinkFormProps {
   datasets: DatasetList;
   /** 远程搜索加载中。 */
   datasetsLoading?: boolean;
-  /** 预览阶段服务端返回的入口候选，首次预览前为空。 */
-  entryOptions?: FormatSelection[];
   /** 预览或提交请求进行中时为 true，禁用重复点击。 */
   pending: boolean;
   /** 输入改变时调用，页面必须清空旧预览确认资格。 */
@@ -140,15 +137,6 @@ export function CreateLinkForm(props: CreateLinkFormProps): ReactElement {
           props.onChange({ ...props.value, link });
         }}
       />
-      <FormatEntryPicker
-        options={props.options.formats}
-        choices={props.entryOptions?.length ? props.entryOptions : undefined}
-        value={props.value.format_entries}
-        disabled={props.pending}
-        onChange={(format_entries) => {
-          props.onChange({ ...props.value, format_entries });
-        }}
-      />
       <Checkbox
         checked={props.value.complete_planned_collection !== false}
         disabled={props.pending}
@@ -159,7 +147,7 @@ export function CreateLinkForm(props: CreateLinkFormProps): ReactElement {
           });
         }}
       >
-        若该数据集处于「计划中」采集状态，建链时同步将状态更新为「已完成」
+        若该数据集处于「计划中」采集状态，新增软链时同步将状态更新为「已完成」
       </Checkbox>
       <Checkbox
         checked={autoApply}
@@ -186,16 +174,14 @@ export function CreateLinkForm(props: CreateLinkFormProps): ReactElement {
   );
 }
 
-/** 新增数据集受控表单。 */
+/** 新建数据集受控表单。 */
 export interface CreateDatasetFormProps {
   /** URL 指定采集任务模式，地址必填并显示采集控件。 */
   collectionMode?: boolean;
-  /** 数据集名、来源、第一链接和所选格式位置。 */
+  /** 数据集名、来源和首条链接。 */
   value: DatasetPreviewInput;
   /** 数据来源和格式唯一登记候选。 */
   options: CreationOptions;
-  /** 预览返回的入口候选；未传时使用登记表中的已有版本。 */
-  entryOptions?: FormatSelection[];
   /** 请求在途时 true，禁止重复提交。 */
   pending: boolean;
   /** 任一参数改变都清空旧预览；名称保持原样，不自动修剪重命名。 */
@@ -207,7 +193,7 @@ export interface CreateDatasetFormProps {
 /**
  * 填写新数据集信息；采集模式要求地址，计划中可省略第一条链接。
  * @param props - 服务端字段类型的受控值、候选与预览回调。
- * @returns 新数据集表单；零到多个格式选择，编号由预览提供，页面不能指定。
+ * @returns 新数据集表单；编号由预览提供，页面不能指定。
  * @throws 无；必填/名称错误显示可修正反馈，服务端拒绝由父页面展示诊断。
  * @sideEffects 只发出字段变更和预览事件；不创建入口或来源文件。
  * @timeSemantics pending 禁用按钮；不缓存未提交表单到浏览器存储。
@@ -260,7 +246,7 @@ function DatasetLinkAndFormatSection({
       {props.collectionMode && optionalLink && (
         <Flex justify="space-between" align="center" wrap="wrap" gap="small">
           <Typography.Text type="secondary">
-            当前采集状态为「计划中」，暂无需填写数据链接与格式入口；采集完成后通过详情页「建链」挂接即可。
+            当前采集状态为「计划中」，暂无需填写数据链接；采集完成后通过详情页「新增软链」挂接即可。
           </Typography.Text>
           <Button
             size="small"
@@ -270,7 +256,7 @@ function DatasetLinkAndFormatSection({
               setPlannedLinkExpanded((prev) => !prev);
             }}
           >
-            {collapsed ? "展开预填链接与格式入口" : "收起可选链接与格式入口"}
+            {collapsed ? "展开预填链接" : "收起可选链接"}
           </Button>
         </Flex>
       )}
@@ -282,15 +268,6 @@ function DatasetLinkAndFormatSection({
           disabled={props.pending}
           onChange={(nextLink) => {
             props.onChange({ ...props.value, link: nextLink });
-          }}
-        />
-        <FormatEntryPicker
-          options={props.options.formats}
-          choices={props.entryOptions?.length ? props.entryOptions : undefined}
-          value={props.value.format_entries}
-          disabled={props.pending}
-          onChange={(format_entries) => {
-            props.onChange({ ...props.value, format_entries });
           }}
         />
       </div>
@@ -408,79 +385,6 @@ export function CreateDatasetForm(props: CreateDatasetFormProps): ReactElement {
   );
 }
 
-/** 两种表单共用的按格式入口选择。 */
-export interface FormatEntryPickerProps {
-  /** 格式登记项及已有版本候选；版本层规则来自 has_versions。 */
-  options: CreationOptions["formats"];
-  /** 成功预览返回的准确候选；未传时使用登记版本候选。 */
-  choices?: FormatSelection[];
-  /** 去重的零到多个位置；允许为版本格式输入安全的新版本目录。 */
-  value: FormatSelection[];
-  /** 请求在途时禁用，避免确认旧预览期间修改参数。 */
-  disabled: boolean;
-  /** 任一选择变化后上交完整数组。 */
-  onChange: (value: FormatSelection[]) => void;
-}
-
-/**
- * 选择要加入本条链接的按格式入口。
- * @param props - 登记选项、去重受控选择及禁用状态。
- * @returns 格式/版本多选组件；archives 显示登记目录名，版本层按登记表要求填写。
- * @throws 无；非法或重复位置留在表单反馈，不悄悄去重后提交。
- * @sideEffects 只触发 onChange，不查磁盘或调用写接口。
- * @timeSemantics 同步交互，无轮询、缓存或时间推断。
- */
-export function FormatEntryPicker(props: FormatEntryPickerProps): ReactElement {
-  const choices =
-    props.choices ??
-    props.options.flatMap<FormatSelection>((item) =>
-      item.has_versions
-        ? item.versions.map((version) => ({ format: item.format, version }))
-        : [{ format: item.format, version: null }],
-    );
-  return (
-    <Card title="03 格式入口">
-      <fieldset disabled={props.disabled} className="creation-fields">
-        <legend>格式入口</legend>
-        {choices.map((item) => {
-          const selected = props.value.some(
-            (value) =>
-              value.format === item.format && (value.version ?? null) === (item.version ?? null),
-          );
-          const directory =
-            props.options.find((value) => value.format === item.format)?.directory ?? item.format;
-          const label = directory + (item.version ? "/" + item.version : "");
-          return (
-            <label className="creation-check" key={label}>
-              <input
-                type="checkbox"
-                aria-label={`格式入口 ${label}`}
-                checked={selected}
-                onChange={() => {
-                  props.onChange(
-                    selected
-                      ? props.value.filter(
-                          (value) =>
-                            !(
-                              value.format === item.format &&
-                              (value.version ?? null) === (item.version ?? null)
-                            ),
-                        )
-                      : [...props.value, item],
-                  );
-                }}
-              />
-              {label}
-            </label>
-          );
-        })}
-        {!choices.length && <p>当前没有可选格式入口，可先生成预览。</p>}
-      </fieldset>
-    </Card>
-  );
-}
-
-// 采集模式要求地址，空白不算计划目录。
 function hasRequiredAddress(props: CreateDatasetFormProps): boolean {
   if (!props.collectionMode) return true;
   return !!props.value.information?.fields

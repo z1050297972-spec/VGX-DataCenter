@@ -1,4 +1,4 @@
-// M1-04 可分享浏览状态；接口字段类型来自生成契约，布局 B/C 复用本模块。
+// M1-04 可分享浏览状态；接口字段类型来自生成契约，两个视角共用。
 import { UNLABELED_FILTER } from "./classificationLabels";
 import type { DatasetQuery } from "../api/datasets";
 
@@ -10,7 +10,7 @@ export type DatasetSearch = Pick<
   | "storage_root"
   | "offset"
   | "fps"
-  | "entry_path"
+  | "format"
   | "scene"
   | "tasks"
   | "collection_status"
@@ -19,13 +19,13 @@ export type DatasetSearch = Pick<
   | "collection_robot"
 > & {
   /** URL 错误仅作页面提示，不传 API。 */ invalidDatasetSearch?: true;
-  /** 顶栏一致性面板是否打开。 */ panel?: boolean;
-  /** 管理员从外部页面深链进入时自动展开一键扫描存储根抽屉。 */ sync?: boolean;
+  /** 顶栏目录体检是否打开。 */ panel?: boolean;
+  /** 管理员从外部页面深链进入时自动展开扫描存储盘抽屉。 */ sync?: boolean;
   /** 当前详情入口，不用于筛选。 */ selected?: string;
-  /** 仅决定树页签。 */ tree_view?: "task" | "format" | "scene";
+  view_mode?: "guide" | "matrix";
 };
 
-// 按路由实例记住最近一次有效的数据集浏览参数，供新建/建链页“返回数据集”恢复上下文，不跨实例泄漏。
+// 按路由实例记住最近一次有效的数据集浏览参数，供新建/新增软链页“返回数据集”恢复上下文，不跨实例泄漏。
 const rememberedSearches = new WeakMap<object, DatasetSearch>();
 
 export function rememberDatasetSearch(router: object, search: DatasetSearch): void {
@@ -53,9 +53,8 @@ export function validateDatasetSearch(input: Record<string, unknown>): DatasetSe
           ? true
           : undefined,
       selected: optionalText(input.selected),
-      tree_view:
-        input.tree_view === "scene" ? "scene" : input.tree_view === "task" ? "task" : "format",
-      entry_path: optionalText(input.entry_path),
+      view_mode: input.view_mode === "matrix" ? "matrix" : "guide",
+      format: optionalText(input.format),
       q: optionalKeyword(input.q),
       fps: input.fps === "unknown" ? "unknown" : optionalInteger(input.fps),
       robot_model: optionalText(input.robot_model),

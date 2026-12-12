@@ -1,6 +1,6 @@
 """字段编辑预览的 worker 入口（M1.5-02、ADR 0009）；只生成计划，不写导航层。
 
-复用既有快照、副本生成、JSON 编码及预览持久化能力，不新增依赖。
+复用既有快照、JSON 编码及预览持久化能力，不新增依赖。
 """
 
 from collections.abc import Callable
@@ -10,7 +10,7 @@ from rdp.accounts.types import Role
 from rdp.infra.diagnostics import DefectError, InputError
 from rdp.jobs.datasets.catalog import REQUIRED_DOCUMENTS
 from rdp.jobs.datasets.reading import discover_entries, scene_values
-from rdp.jobs.datasets.types import EntrySnapshot, JsonObject, View
+from rdp.jobs.datasets.types import EntrySnapshot, JsonObject
 from rdp.jobs.execution import ExecutionContext
 from rdp.jobs.navwrite import _create_plan as plans
 from rdp.jobs.navwrite import _create_read as reads
@@ -30,7 +30,6 @@ from rdp.jobs.navwrite.models import (
 from rdp.jobs.navwrite.pipeline import NavWriteDependencies
 from rdp.jobs.navwrite.preview_state import capture_preview_state, verify_preview_state
 from rdp.jobs.navwrite.previews import preview_differences
-from rdp.jobs.navwrite.replica import generate_format_entry
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import RecoveryMode
 
@@ -74,7 +73,7 @@ def _execute(dependencies: NavWriteDependencies | None, context: ExecutionContex
 def _build(
     deps: NavWriteDependencies, parameters: FieldEditParameters, checkpoint: Callable[[], None]
 ) -> PreviewBuild:
-    """从同一 L12 状态构造规范和格式副本的写入步骤。"""
+    """从同一 L12 状态构造数据集目录的写入步骤。"""
     nav = deps.rescan.nav_root
     state = capture_preview_state(nav, (parameters.dataset_id,), None, checkpoint=checkpoint)
     paths = {item.path for dataset in state.datasets for item in dataset.entries}
@@ -83,14 +82,10 @@ def _build(
         for location in discover_entries(nav).entries
         if str(location.path) in paths
     ]
-    canonical = [
-        (snapshot, raw) for snapshot, raw in snapshots if snapshot.location.view is View.TASK
-    ]
-    if len(canonical) != 1:
+    if len(snapshots) != 1:
         raise nav_input_error("NAV_FIELDS", "数据集必须有唯一规范入口")
-    current, raw = canonical[0]
-    for snapshot, _ in snapshots:
-        _check_identity(snapshot, parameters.dataset_id)
+    current, raw = snapshots[0]
+    _check_identity(current, parameters.dataset_id)
     payloads = {
         name: plans.payload(current, index) for index, name in enumerate(REQUIRED_DOCUMENTS)
     }
@@ -103,26 +98,12 @@ def _build(
         )
         for name in REQUIRED_DOCUMENTS
     )
-    updated = plans.with_documents(current, files)
     steps: list[WriteFileStep] = []
     for name, after in zip(REQUIRED_DOCUMENTS, files, strict=True):
         _write(steps, str(current.location.path / name), raw[name], after)
-    for snapshot, previous in snapshots:
-        if snapshot.location.view is not View.FORMAT:
-            continue
-        checkpoint()
-        generated = generate_format_entry(updated, snapshot)
-        for file in generated.files:
-            _write(
-                steps, str(snapshot.location.path / file.name), previous[file.name], file.content
-            )
     listed, total = preview_differences(
         steps,
-        {
-            str(snapshot.location.path / name): content
-            for snapshot, previous in snapshots
-            for name, content in previous.items()
-        },
+        {str(current.location.path / name): content for name, content in raw.items()},
         checkpoint,
     )
     verify_preview_state(nav, state, checkpoint=checkpoint)
@@ -141,9 +122,9 @@ def _build(
         listed_total=total,
         checks=(
             CheckNote(
-                name="导航层字段与副本",
+                name="数据集字段",
                 scope=CheckScope.FULL,
-                detail="读取编辑字段；先写入按任务规范入口，再自动同步重新生成全部按格式入口",
+                detail="核对数据集编号并保存修改后的字段",
             ),
         ),
         notices=(),

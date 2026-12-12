@@ -43,64 +43,24 @@ ORIGIN_CODES = {
 
 
 def discover_entries(nav_root: Path) -> NavigationCatalog:
-    """枚举登记视图的全部入口，并报告未知顶层项和格式目录。
-
-    Args:
-        nav_root: 注入的绝对导航目录，路径分量不得为软链接，必须已存在。
-
-    Returns:
-        路径升序的 NavigationCatalog；lerobot 多一层版本目录，空版本目录不产生入口。
-        非数据集登记目录只识别名字，完全不进入；未知顶层文件或目录均产生需要处理发现。
-        顶层、视图、格式、版本或入口层的软链接不跟随，记录 NAV_UNSAFE_DIRECTORY。
-
-    Raises:
-        InputError: 根非绝对路径、含 ..、项数超过 MAX_SCAN_ENTRIES 或目录结构不安全。
-        ExternalError: 根/必需视图或已登记视图目录无法枚举，不能把读取失败当空导航。
-
-    Side Effects:
-        无（只读导航目录本身；不扫描存储根，不修改登记表或目录）。
-
-    Time Semantics:
-        同步一次枚举，不等待目录出现、不重试；worker 第一段持写锁调用，Web只读调用允许观察漂移。
-    """
+    """只枚举数据集下的一级普通目录，不跟随链接。未知顶层项交给目录体检。"""
     entries: list[EntryLocation] = []
     issues: list[Finding] = []
     try:
         with _io.directory(nav_root) as descriptor:
             for name in _io.names(descriptor):
-                if name not in {"按任务", "按格式"} | catalog.NON_DATASET_DIRECTORIES:
+                if name not in {catalog.DATASET_DIRNAME} | catalog.NON_DATASET_DIRECTORIES:
                     issues.append(finding(name, "TOP_LEVEL_UNREGISTERED", "顶层条目未登记"))
-        for name in _directories(nav_root / "按任务", issues):
+        for name in _directories(nav_root / catalog.DATASET_DIRNAME, issues):
             entries.append(
-                EntryLocation(PurePosixPath("按任务", name), View.TASK, None, None, name)
-            )
-        formats = {item.directory: item for item in catalog.FORMAT_DIRECTORIES}
-        for name in _directories(nav_root / "按格式", issues):
-            if name not in formats:
-                issues.append(
-                    finding(
-                        str(PurePosixPath("按格式", name)), "FORMAT_UNREGISTERED", "格式目录未登记"
-                    )
+                EntryLocation(
+                    PurePosixPath(catalog.DATASET_DIRNAME, name), View.DATASET, None, None, name
                 )
-                continue
-            definition = formats[name]
-            base = nav_root / "按格式" / name
-            versions: tuple[str | None, ...] = (
-                _directories(base, issues) if definition.has_versions else (None,)
             )
-            for version in versions:
-                parent = base if version is None else base / version
-                for dataset in _directories(parent, issues):
-                    path = PurePosixPath((parent / dataset).relative_to(nav_root))
-                    entries.append(
-                        EntryLocation(path, View.FORMAT, definition.format, version, dataset)
-                    )
-                    _check_entry_count(nav_root, entries)
+            _check_entry_count(nav_root, entries)
     except OSError as error:
         problem = external_error(str(nav_root), "导航目录无法完整枚举")
         raise problem from error
-    if len(entries) > catalog.MAX_SCAN_ENTRIES:
-        raise input_error(str(nav_root), "入口数超过预算")
     return NavigationCatalog(tuple(sorted(entries, key=lambda item: str(item.path))), tuple(issues))
 
 
@@ -345,7 +305,7 @@ def derive_source_entry_path(
         无；只计算字符串分量，不调用 resolve/exists，不修正 original_path。
 
     Time Semantics:
-        纯函数，无时间输入；输入来自同一次入口读取，不混用两个视图的链接集合。
+        纯函数，无时间输入；输入来自同一次入口读取。
     """
     if not PurePosixPath(direct_path).is_absolute() or "\x00" in direct_path:
         problem = input_error(str(location.path), "数据块当前位置必须是绝对路径")
@@ -449,8 +409,8 @@ def _validate_location(location: EntryLocation) -> None:
     if (
         location.path.is_absolute()
         or ".." in location.path.parts
-        or not location.path.parts
-        or location.path.parts[0] not in {"按任务", "按格式"}
+        or len(location.path.parts) != 2
+        or location.path.parts[0] not in {catalog.DATASET_DIRNAME}
     ):
         problem = input_error(str(location.path), "入口位置越界")
         raise problem

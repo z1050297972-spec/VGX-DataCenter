@@ -33,7 +33,6 @@ from rdp.jobs.navwrite import _create_plan as create_plan
 from rdp.jobs.navwrite.create_models import DatasetInformation
 from rdp.jobs.navwrite.jsonio import dump_navigation_json, regenerate_derived_fields
 from rdp.jobs.navwrite.provenance import dump_provenance, new_provenance
-from rdp.jobs.navwrite.replica import generate_format_entry
 from rdp.jobs.storage_sync.models import StorageSyncScanParams
 from rdp.jobs.storage_sync.scanner import scan_storage_roots
 from rdp.models.models import ModelArchitectureRow, ModelWeightRow
@@ -105,8 +104,7 @@ class ScanEnv:
 def scan_env(tmp_path: Path) -> Generator[ScanEnv]:
     """装配只读扫描用例所需的临时状态目录、空导航布局与已迁移 SQLite。"""
     nav_root = tmp_path / "nav"
-    (nav_root / "按任务").mkdir(parents=True)
-    (nav_root / "按格式").mkdir(parents=True)
+    (nav_root / "数据集").mkdir(parents=True)
     storage_base = tmp_path / "srv_storage"
     storage_base.mkdir(parents=True)
     state_dir = tmp_path / "state"
@@ -204,10 +202,9 @@ def create_nav_dataset(
     links: dict[str, Path],
     sources: list[JsonValue] | None = None,
     data_origin: str = "开源下载",
-    format_entry_rel: str | None = None,
 ) -> Path:
-    """用生产 _create_plan 契约在假导航层创建一个规范按任务入口及可选按格式副本。"""
-    location = EntryLocation(PurePosixPath("按任务", name), View.TASK, None, None, name)
+    """用生产 _create_plan 契约在假导航层创建一个规范数据集入口。"""
+    location = EntryLocation(PurePosixPath("数据集", name), View.DATASET, None, None, name)
     entry_dir = nav_root / location.path
     entry_dir.mkdir(parents=True, exist_ok=True)
 
@@ -222,7 +219,7 @@ def create_nav_dataset(
                 "name": link_name,
                 "source_path": str(target),
                 "source_type": "directory",
-                "entry_path": f"按任务/{name}/{link_name}",
+                "entry_path": f"数据集/{name}/{link_name}",
             }
         )
         source_rows.append(
@@ -258,9 +255,6 @@ def create_nav_dataset(
     subtasks_bytes = dump_navigation_json(
         regenerate_derived_fields(create_plan.payload(canonical, 2), location)
     )
-    updated_canonical = create_plan.with_documents(
-        canonical, (manifest_bytes, info_bytes, subtasks_bytes)
-    )
     for doc_name, content in zip(
         REQUIRED_DOCUMENTS, (manifest_bytes, info_bytes, subtasks_bytes), strict=True
     ):
@@ -269,46 +263,6 @@ def create_nav_dataset(
         dump_navigation_json(dump_provenance(new_provenance(dataset_id, name)))
     )
 
-    if format_entry_rel is not None:
-        parts = PurePosixPath(format_entry_rel).parts
-        fmt_key = parts[1] if len(parts) >= 3 else "lerobot"
-        fmt_ver = parts[2] if len(parts) == 4 else None
-        fmt_loc = EntryLocation(
-            PurePosixPath(format_entry_rel), View.FORMAT, fmt_key, fmt_ver, name
-        )
-        fmt_dir = nav_root / fmt_loc.path
-        fmt_dir.mkdir(parents=True, exist_ok=True)
-        fmt_links: list[JsonValue] = []
-        for link_name, target in links.items():
-            (fmt_dir / link_name).symlink_to(target)
-            fmt_links.append(
-                {
-                    "name": link_name,
-                    "source_path": str(target),
-                    "source_type": "directory",
-                    "entry_path": f"{format_entry_rel}/{link_name}",
-                }
-            )
-        fmt_manifest = create_plan.payload(updated_canonical, 0)
-        fmt_manifest["links"] = fmt_links
-        fmt_snap = create_plan.with_documents(
-            EntryLocation(fmt_loc.path, View.FORMAT, fmt_key, fmt_ver, name)
-            and updated_canonical.__class__(
-                location=fmt_loc,
-                documents=updated_canonical.documents,
-                dataset_id=dataset_id,
-                dataset_roots=(),
-                links=(),
-                sources=(),
-                provenance_present=False,
-                recorded_size_bytes=None,
-                findings=(),
-            ),
-            (dump_navigation_json(fmt_manifest), info_bytes, subtasks_bytes),
-        )
-        generated = generate_format_entry(updated_canonical, fmt_snap)
-        for gen_file in generated.files:
-            (fmt_dir / gen_file.name).write_bytes(gen_file.content)
     return entry_dir
 
 
@@ -1025,7 +979,6 @@ def test_scanner_discovers_all_224_subsets_without_200_cap_truncation(tmp_path: 
                     dataset_id=f"dataset-{idx + 1:02d}",
                     name=f"galaxea_task_{idx:03d}",
                     links={"原始数据": sub_dir},
-                    format_entry_rel=f"按格式/lerobot/3.0/galaxea_task_{idx:03d}",
                 )
 
         # 场景 2：既有容器数据集指向含 224 个子集的目录，其中 10 个已在 sources[]，其余 214 个应全部进入 added_subsets。
@@ -1051,7 +1004,6 @@ def test_scanner_discovers_all_224_subsets_without_200_cap_truncation(tmp_path: 
             name="galaxea_container_existing",
             links={"原始数据": container_top},
             sources=existing_sources,
-            format_entry_rel="按格式/lerobot/3.0/galaxea_container_existing",
         )
 
         # 场景 3：未覆盖的多分组 224 子集目录（8 组 * 28 子集），用于拆分同步时保留完整 224 项 sub_entries。

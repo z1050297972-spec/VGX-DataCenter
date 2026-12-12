@@ -115,7 +115,30 @@ def fake_nav(tmp_path: Path) -> FakeNavigation:
     Time Semantics:
         function scope，不缓存跨测试状态，不读取真实挂载表。
     """
-    return expand_fake_nav(tmp_path, fixture_dir=FIXTURES_DIR / "nav")
+    return single_root_fixture(expand_fake_nav(tmp_path, fixture_dir=FIXTURES_DIR / "nav"))
+
+
+def single_root_fixture(nav: FakeNavigation) -> FakeNavigation:
+    """历史夹具保留原件供迁移对拍。业务用例独立构造单目录，不调用被测迁移命令。"""
+    import json
+    import shutil
+    from dataclasses import replace
+
+    (nav.nav_root / "按任务").rename(nav.nav_root / "数据集")
+    shutil.rmtree(nav.nav_root / "按格式")
+    entries = tuple(
+        entry.model_copy(update={"path": entry.path.replace("按任务/", "数据集/")})
+        for entry in nav.manifest.entries
+        if entry.path.startswith("按任务/")
+    )
+    for entry in entries:
+        for filename in ("原始路径.json", "子任务.json"):
+            path = nav.nav_root / entry.path / filename
+            payload = json.loads(path.read_text().replace("按任务/", "数据集/"))
+            for key in ("view", "format", "version"):
+                payload.pop(key, None)
+            path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    return replace(nav, manifest=nav.manifest.model_copy(update={"entries": entries}))
 
 
 @pytest.fixture(autouse=True)

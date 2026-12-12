@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from sqlalchemy import bindparam, func, select, text
+from sqlalchemy import bindparam, select, text
 from sqlalchemy.orm import Session, defer
 
 from rdp.collection.index_models import DatasetCollectionRobotRow, DatasetCollectionRow
@@ -23,6 +23,36 @@ from rdp.storage_access.models import StorageRootRow
 _ENTRY_ACL_QUERY_CHUNK_SIZE = 500
 
 
+@dataclass(frozen=True, slots=True)
+class SourceFormat:
+    """只读格式投影，按实际路径裁剪跨存储盘的数据。"""
+
+    entry_path: str
+    format: str | None
+    version: str | None
+    codebase_version: str | None
+    direct_path: str
+    storage_root_name: str | None
+
+
+def _formats(session: Session, path: str | None = None) -> tuple[SourceFormat, ...]:
+    """一次读取必要标量，避免按数据集查库或加载完整数据块。"""
+    stmt = select(
+        SourceRow.entry_path,
+        SourceRow.format,
+        SourceRow.version,
+        SourceRow.codebase_version,
+        SourceRow.direct_path,
+        SourceRow.storage_root_name,
+    )
+    if path is not None:
+        stmt = stmt.where(SourceRow.entry_path == path)
+    rows = tuple(SourceFormat(*row) for row in session.execute(stmt.limit(MAX_ENTRY_MEMBERS + 1)))
+    if len(rows) > MAX_ENTRY_MEMBERS:
+        raise invalid_field("index", "数据块数量超过索引预算")
+    return rows
+
+
 @dataclass(frozen=True)
 class Index:
     """单个事务中读取的有界行集合，关闭会话后只使用已加载标量。
@@ -37,7 +67,7 @@ class Index:
 
     datasets: tuple[DatasetRow, ...]
     entries: tuple[EntryRow, ...]
-    sources: tuple[SourceRow, ...]
+    sources: tuple[SourceFormat, ...]
     scans: tuple[DatasetScanRow, ...]
     collections: dict[str, CollectionInformation]
     storage_roots: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -45,7 +75,7 @@ class Index:
 
 def load(session: Session) -> Index:
     """索引总入口及元信息都有上界，拒绝悄悄截断统计。"""
-    # 浏览树、列表和筛选项均不读取大体积指纹 JSON 与未使用的数据块行，用 defer + COUNT 子查询省去十万级 ORM 物化。
+    # 列表与筛选摘要只用索引标量，不加载大体积指纹。
     datasets = tuple(
         session.scalars(
             select(DatasetRow).options(defer(DatasetRow.fingerprint)).limit(MAX_SCAN_ENTRIES + 1)
@@ -59,20 +89,9 @@ def load(session: Session) -> Index:
             .limit(MAX_SCAN_ENTRIES + 1)
         )
     )
-    source_count = (
-        session.scalar(
-            select(func.count()).select_from(
-                select(SourceRow.entry_path).limit(MAX_ENTRY_MEMBERS + 1).subquery()
-            )
-        )
-        or 0
-    )
+    sources = _formats(session)
     scans = tuple(session.scalars(select(DatasetScanRow).limit(MAX_SCAN_ENTRIES + 2)))
-    if (
-        len(entries) > MAX_SCAN_ENTRIES
-        or len(datasets) > MAX_SCAN_ENTRIES
-        or source_count > MAX_ENTRY_MEMBERS
-    ):
+    if len(entries) > MAX_SCAN_ENTRIES or len(datasets) > MAX_SCAN_ENTRIES:
         raise invalid_field("index", "索引查询数量不得超过既有入口/成员预算")
     collections: dict[str, CollectionInformation] = {}
     robot_ids: dict[str, list[int]] = {}
@@ -109,7 +128,7 @@ def load(session: Session) -> Index:
         if isinstance(ds_id, str) and ds_id and isinstance(root_name, str) and root_name:
             roots_map.setdefault(ds_id, set()).add(root_name)
     sorted_roots = {ds_id: tuple(sorted(names)) for ds_id, names in roots_map.items()}
-    return Index(datasets, entries, (), scans, collections, sorted_roots)
+    return Index(datasets, entries, sources, scans, collections, sorted_roots)
 
 
 def load_for_entry(session: Session, entry_path: str) -> Index:
@@ -137,7 +156,7 @@ def load_for_entry(session: Session, entry_path: str) -> Index:
         else ()
     )
     collections = _load_collections(session, target.dataset_id)
-    return Index(datasets, entries, (), scans, collections)
+    return Index(datasets, entries, _formats(session, entry_path), scans, collections)
 
 
 def _load_collections(session: Session, dataset_id: str | None) -> dict[str, CollectionInformation]:
@@ -305,7 +324,7 @@ def filter_for_acl(
     account_id: int,
     role: str | None = None,
 ) -> Index:
-    """按当前成员存储根 ACL 彻底过滤索引：隐藏禁访数据集与损坏无编号入口，跨根数据集剔除纯禁访侧格式入口。"""
+    """按当前成员存储根 ACL 彻底过滤索引：隐藏禁访数据集与损坏无编号入口，跨根数据集剔除纯禁访目录。"""
     if not is_acl_enforced_for_member(session, account_id=account_id, role=role):
         return index
     candidate_ids = tuple(
@@ -347,4 +366,32 @@ def filter_for_acl(
         for ds_id in visible_ids
         if ds_id in index.storage_roots
     }
-    return Index(datasets, entries, index.sources, index.scans, collections, filtered_roots)
+    visible_paths = {row.path for row in entries}
+    cropped = set(cropped_entry_paths)
+    # 已有权限结果包含每个数据集允许的根名，批量读取路径即可，无需再次查询权限。
+    roots = (
+        {root.name: Path(root.path) for root in session.scalars(select(StorageRootRow))}
+        if cropped
+        else {}
+    )
+    allowed = {
+        row.path: scopes[row.dataset_id].readable_roots
+        for row in entries
+        if row.dataset_id is not None and row.dataset_id in cropped_ids
+    }
+
+    def permitted(source: SourceFormat) -> bool:
+        names = allowed[source.entry_path]
+        if source.storage_root_name is not None and source.storage_root_name not in names:
+            return False
+        path = Path(source.direct_path)
+        matches = {name for name, root in roots.items() if path.is_relative_to(root)}
+        return bool(matches) and matches.issubset(names)
+
+    sources = tuple(
+        source
+        for source in index.sources
+        if source.entry_path in visible_paths
+        and (source.entry_path not in cropped or permitted(source))
+    )
+    return Index(datasets, entries, sources, index.scans, collections, filtered_roots)

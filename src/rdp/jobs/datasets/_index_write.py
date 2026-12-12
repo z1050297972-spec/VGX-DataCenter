@@ -36,7 +36,7 @@ from rdp.jobs.datasets.scan_types import (
     SourceStatus,
     StorageStage,
 )
-from rdp.jobs.datasets.types import EntrySnapshot, Finding, FindingGroup, View
+from rdp.jobs.datasets.types import EntrySnapshot, Finding, FindingGroup
 
 
 def compute_data_signature(
@@ -45,7 +45,7 @@ def compute_data_signature(
     *,
     data_revision: int | None = None,
 ) -> str:
-    """基于按任务入口的客观数据块、链接快照及原位工具修订代次计算确定性 SHA-256 签名。
+    """基于数据集目录的客观数据块、链接快照及原位工具修订代次计算确定性 SHA-256 签名。
 
     仅纳入客观数据结构、已测元信息与原位修改工具推进的 data_revision，
     不纳入主观描述或标签字段，避免编辑文本误触发模型重检。
@@ -206,7 +206,7 @@ def _dataset(
     registered_roots: tuple[StorageRootConfig, ...],
     online_root_names: frozenset[str],
 ) -> int:
-    """规范副本唯一才取其数据集属性；重复或缺失时保留全部入口供面板处理。"""
+    """数据集记录唯一才取其数据集属性；重复或缺失时保留全部入口供面板处理。"""
     if not item.entries:
         return 0
     entry_paths = [str(entry.location.path) for entry in item.entries]
@@ -230,7 +230,7 @@ def _dataset(
         *(r for group in old_sources_by_path.values() for r in group),
     ):
         session.expunge(expunged)
-    canonical = tuple(entry for entry in item.entries if entry.location.view is View.TASK)
+    canonical = item.entries
     selected = canonical[0] if len(canonical) == 1 else None
     collection_findings = ()
     if item.dataset_id is not None:
@@ -381,7 +381,7 @@ def _dataset_data_signature(
 def _replace_collection_index(
     session: Session, dataset_id: str, entry: EntrySnapshot | None
 ) -> tuple[Finding, ...]:
-    """规范副本唯一时才投影，先删除旧关联，未知编号仍保留在新索引中。"""
+    """数据集记录唯一时才投影，先删除旧关联，未知编号仍保留在新索引中。"""
     session.execute(
         delete(DatasetCollectionRow).where(DatasetCollectionRow.dataset_id == dataset_id)
     )

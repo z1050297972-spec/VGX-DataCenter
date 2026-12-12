@@ -49,7 +49,7 @@ function ConfirmedWriteCompletion({
 }
 
 /**
- * 明确确认改指向预览并提交后台写入作业；网络波动报错后允许直接重试，写入终态成功后触发完成回调。
+ * 明确确认修改存放路径预览并提交后台写入作业；网络波动报错后允许直接重试，写入终态成功后触发完成回调。
  */
 export function NavigationConfirmation(props: ConfirmationProps): ReactElement {
   const client = useAccountClient();
@@ -64,7 +64,7 @@ export function NavigationConfirmation(props: ConfirmationProps): ReactElement {
         },
         signal,
       }),
-    { cardTitle: "修改指向" },
+    { cardTitle: "修改存放路径" },
   );
   const confirmedJobId = action.data?.job_id;
   const disabled = Boolean(props.blocked) || action.isPending || action.isSuccess;

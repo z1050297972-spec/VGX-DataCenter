@@ -108,8 +108,6 @@ class DetectedFormatInfo(_SyncModel):
     is_complete: bool = True
     missing_items: tuple[str, ...] = ()
     has_lerobot_06_features: bool = False
-    nav_format_key: str | None = None
-    nav_format_version: str | None = None
 
 
 class ContainerSplitOption(_SyncModel):
@@ -191,7 +189,6 @@ class SuspectedRemovalCandidate(_SyncModel):
     dataset_id: str = Field(min_length=1, max_length=128)
     dataset_name: str = Field(min_length=1, max_length=255)
     canonical_entry_path: str = Field(min_length=1, max_length=1024)
-    format_entry_paths: tuple[str, ...] = ()
     storage_root_names: tuple[str, ...] = Field(min_length=1)
     missing_paths: tuple[str, ...] = Field(min_length=1)
     removed_target_dir: str = Field(min_length=1, max_length=1024)

@@ -16,19 +16,12 @@ export const size: Schema["DatasetSize"] = {
 };
 export const taskEntry: Schema["EntrySummary"] = {
   dataset_id: "dataset-14",
-  entry_path: "按任务/libero_10",
+  entry_path: "数据集/libero_10",
   name: "libero_10",
-  view: "task",
+  view: "dataset",
   format: null,
   version: null,
   size,
-};
-export const formatEntry: Schema["EntrySummary"] = {
-  ...taskEntry,
-  entry_path: "按格式/lerobot/2.1/libero_10",
-  view: "format",
-  format: "lerobot",
-  version: "2.1",
 };
 export const datasets: DatasetList = {
   items: [
@@ -36,7 +29,8 @@ export const datasets: DatasetList = {
       dataset_id: "dataset-14",
       name: "libero_10",
       canonical_entry_path: taskEntry.entry_path,
-      entries: [formatEntry, taskEntry],
+      entries: [taskEntry],
+      formats: [{ code: "lerobot:2.1", name: "LeRobot 2.1" }],
       robot_model: "franka",
       storage_roots: [],
       fps: [20],
@@ -49,9 +43,10 @@ export const datasets: DatasetList = {
     {
       dataset_id: "dataset-20",
       name: "other",
-      canonical_entry_path: "按任务/other",
+      formats: [],
+      canonical_entry_path: "数据集/other",
       entries: [
-        { ...taskEntry, dataset_id: "dataset-20", entry_path: "按任务/other", name: "other" },
+        { ...taskEntry, dataset_id: "dataset-20", entry_path: "数据集/other", name: "other" },
       ],
       robot_model: "g2a",
       storage_roots: [],
@@ -68,99 +63,14 @@ export const datasets: DatasetList = {
   limit: 20,
   indexed_at: "2026-10-29T12:00:00Z",
 };
-const treeSize: Schema["TreeSize"] = {
-  known_bytes: 2048,
-  total_bytes: 2048,
-  measured_entry_count: 1,
-  recorded_entry_count: 0,
-  unknown_entry_count: 0,
-  oldest_size_checked_at: "2026-11-04T12:00:00Z",
-  newest_size_checked_at: "2026-11-04T12:00:00Z",
-};
-export const trees: Schema["DatasetTreesResponse"] = {
-  indexed_at: datasets.indexed_at,
-  nodes: [
-    {
-      path: "按任务",
-      parent_path: null,
-      name: "按任务",
-      kind: "view",
-      view: "task",
-      format: null,
-      version: null,
-      dataset_id: null,
-      entry_path: null,
-      dataset_count: 2,
-      entry_count: 2,
-      size: { ...treeSize, known_bytes: 4096, total_bytes: 4096, measured_entry_count: 2 },
-    },
-    {
-      path: "按格式",
-      parent_path: null,
-      name: "按格式",
-      kind: "view",
-      view: "format",
-      format: null,
-      version: null,
-      dataset_id: null,
-      entry_path: null,
-      dataset_count: 1,
-      entry_count: 1,
-      size: treeSize,
-    },
-    ...[taskEntry, formatEntry].map((entry): Schema["DatasetTreeNode"] => ({
-      ...entry,
-      path: entry.entry_path,
-      parent_path: entry.view === "task" ? "按任务" : "按格式",
-      kind: "entry",
-      dataset_count: 1,
-      entry_count: 1,
-      size: treeSize,
-    })),
-  ],
-};
-// 虚拟树仍跳到规范入口；独立样本用一组场景验证三种布局共享同一路径契约。
-trees.nodes.push(
-  {
-    path: "按场景",
-    parent_path: null,
-    name: "按场景",
-    kind: "view",
-    view: "scene",
-    format: null,
-    version: null,
-    dataset_id: null,
-    entry_path: null,
-    dataset_count: 1,
-    entry_count: 1,
-    size: treeSize,
-  },
-  {
-    path: "按场景/tabletop",
-    parent_path: "按场景",
-    name: "桌面",
-    kind: "scene",
-    view: "scene",
-    format: null,
-    version: null,
-    dataset_id: null,
-    entry_path: null,
-    dataset_count: 1,
-    entry_count: 1,
-    size: treeSize,
-  },
-  {
-    ...taskEntry,
-    path: "按场景/tabletop/libero_10",
-    parent_path: "按场景/tabletop",
-    kind: "entry",
-    view: "scene",
-    dataset_count: 1,
-    entry_count: 1,
-    size: treeSize,
-  },
-);
 export const filters: DatasetFilters = {
+  total_datasets: 2,
+  total_known_bytes: 4096,
+  formats: [
+    { value: "lerobot:2.1", label: "LeRobot 2.1", count: 1 },
+    { value: "unlabeled", label: "未识别 / 其他", count: 1 },
+  ],
+  scene_task_counts: { tabletop: { pick_place: 1, tidy: 1 }, unlabeled: { unlabeled: 1 } },
   collection_statuses: [],
   collection_methods: [],
   collection_purposes: [],
@@ -178,8 +88,8 @@ export const filters: DatasetFilters = {
   ],
   data_origins: [{ value: "unknown", label: "未知", count: 2 }],
   scenes: [
-    { value: "tabletop", label: "桌面", count: 1 },
-    { value: "unlabeled", label: "未标注", count: 1 },
+    { value: "tabletop", label: "桌面", count: 1, dataset_count: 1, known_bytes: 2048 },
+    { value: "unlabeled", label: "未标注", count: 1, dataset_count: 1, known_bytes: 2048 },
   ],
   tasks: [
     { value: "pick_place", label: "抓取放置", count: 1 },
@@ -200,7 +110,8 @@ export const detail: DatasetDetail = {
   collection: null,
   provenance: { state: "absent" },
   entry: taskEntry,
-  entries: [taskEntry, formatEntry],
+  entries: [taskEntry],
+  formats: [{ code: "lerobot:2.1", name: "LeRobot 2.1" }],
   canonical_entry_path: taskEntry.entry_path,
   dataset_size: size,
   indexed_at: "2026-10-29T12:00:00Z",
@@ -318,20 +229,10 @@ export function datasetFetch(
         return Response.json(layout);
       });
     }
-    if (url.pathname === "/api/datasets/trees") {
-      // 与服务端一致：给了 entry_path 就只返回该路径前缀下的节点。
-      const prefix = url.searchParams.get("entry_path");
-      const nodes = prefix
-        ? trees.nodes.filter((node) => node.path === prefix || node.path.startsWith(`${prefix}/`))
-        : trees.nodes;
-      return Promise.resolve(Response.json({ ...trees, nodes }));
-    }
     if (url.pathname === "/api/datasets/detail")
       return Promise.resolve(
         Response.json({
           ...detail,
-          entry:
-            url.searchParams.get("entry_path") === formatEntry.entry_path ? formatEntry : taskEntry,
         }),
       );
     if (url.pathname.startsWith("/api/models/datasets/") && url.pathname.endsWith("/summary")) {

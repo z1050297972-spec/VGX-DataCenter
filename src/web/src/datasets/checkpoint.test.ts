@@ -12,7 +12,7 @@ const selectedUrl = `/datasets?selected=${encodeURIComponent(taskEntry.entry_pat
 const offlineLink: DatasetDetail["links"][number] = {
   name: "data",
   ordinal: 0,
-  derived_entry_path: "按任务/libero_10/data",
+  derived_entry_path: "数据集/libero_10/data",
   source_path: "/fake/disk/data",
   source_type: "directory",
   observed_target: "/fake/disk/data",
@@ -39,7 +39,7 @@ function transport(
 
 describe("数据集后半段验收", () => {
   // 验收3：离线状态由索引明确提供；旧统计值及原统计时间保留，不能误报断链。
-  it("存储根离线时顶部提示、链接标存储根离线并保留旧大小", async () => {
+  it("存储盘离线时顶部提示、链接标存储盘离线并保留旧大小", async () => {
     const page = mountPage(
       selectedUrl,
       transport({
@@ -71,11 +71,9 @@ describe("数据集后半段验收", () => {
       }),
     );
     try {
-      expect(
-        await screen.findByText("存储根 disk 离线：访问超时；其下磁盘检查已跳过"),
-      ).toBeTruthy();
+      expect(await screen.findByText("存储盘 disk 离线，已跳过磁盘检查")).toBeTruthy();
       const links = await screen.findByRole("region", { name: "链接状态" });
-      expect(within(links).getByText("存储根离线")).toBeTruthy();
+      expect(within(links).getByText("存储盘离线")).toBeTruthy();
       expect(within(links).queryByText("断链")).toBeNull();
       expect(
         screen.getByText(/统计大小：4.10 KB · LeRobot 只计 parquet、mp4 和 meta/),
@@ -135,13 +133,13 @@ describe("数据集后半段验收", () => {
       ),
     );
     try {
-      const select = await screen.findByRole("combobox", { name: "机器人型号" });
-      expect(screen.getAllByRole("combobox", { name: "机器人型号" })).toHaveLength(1);
+      const select = await screen.findByRole("combobox", { name: "机器人机型" });
+      expect(screen.getAllByRole("combobox", { name: "机器人机型" })).toHaveLength(1);
       expect(screen.queryByRole("combobox", { name: "型号标签" })).toBeNull();
-      expect(screen.getByRole("button", { name: "更多筛选" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "更多条件" })).toBeTruthy();
       expect(
         screen.queryByText(
-          "筛选以导航层的数据集信息为准，不读原数据文件。与原文件不一致的地方见一致性面板，正式使用数据集前请核对。",
+          "筛选以导航层的数据集信息为准，不读原数据文件。与原文件不一致的地方见目录体检，正式使用数据集前请核对。",
         ),
       ).toBeNull();
       for (const [label, value] of [
@@ -153,7 +151,7 @@ describe("数据集后半段验收", () => {
         await waitFor(() => {
           expect(page.router.state.location.search).toMatchObject({ robot_model: value });
           expect(page.router.state.location.search.offset).toBeUndefined();
-          for (const path of ["/api/datasets", "/api/datasets/trees"]) {
+          for (const path of ["/api/datasets"]) {
             expect(
               requests.some((request) => {
                 const url = new URL(request.url);
@@ -205,7 +203,7 @@ describe("数据集后半段验收", () => {
     try {
       fireEvent.mouseDown(await screen.findByRole("combobox", { name: "数据来源" }));
       fireEvent.click(await screen.findByRole("option", { name: "未知（2）" }));
-      await screen.findByText("共 21 个数据集");
+      await screen.findByText("匹配 21 套数据集");
       fireEvent.click(await screen.findByTitle("Next Page"));
       expect(await screen.findByRole("button", { name: "打开 item-20" })).toBeTruthy();
       await waitFor(() => {
@@ -216,18 +214,12 @@ describe("数据集后半段验收", () => {
           offset: 20,
         });
       });
-      fireEvent.click(screen.getByRole("tab", { name: "按任务" }));
-      await waitFor(() => {
-        expect(document.querySelector('.dataset-tree-name[title="按任务"]')).not.toBeNull();
-      });
-      fireEvent.click(document.querySelector('.dataset-tree-name[title="按任务"]') as Element);
       await waitFor(() => {
         expect(
           requests.some((request) => {
             const url = new URL(request.url);
             return (
               url.pathname === "/api/datasets" &&
-              url.searchParams.get("entry_path") === "按任务" &&
               url.searchParams.get("data_origin") === "unknown" &&
               url.searchParams.get("fps") === "unknown" &&
               url.searchParams.get("robot_model") === "unlabeled"
@@ -235,19 +227,18 @@ describe("数据集后半段验收", () => {
           }),
         ).toBe(true);
       });
-      expect(page.router.state.location.search.offset).toBeUndefined();
     } finally {
       page.close();
     }
   });
-  // 11 Q12：业务信息来自规范副本，Markdown只渲染；未知HTML作为文字，不解析其中的业务值。
-  it("规范副本的14项按Markdown渲染，缺失规范副本明确提示", async () => {
+  // 11 Q12：业务信息来自数据集记录，Markdown只渲染；未知HTML作为文字，不解析其中的业务值。
+  it("数据集记录的14项按Markdown渲染，缺失数据集记录明确提示", async () => {
     const fields = Array.from({ length: 14 }, (_, index) => ({
       number: index + 1,
       name: `字段${String(index + 1)}`,
       value_markdown:
         index === 0
-          ? "**规范副本**、`robot_type`\n\n[资料](https://example.invalid/data) 与 [数据路径](</fake/data>)\n\n<img src=x onerror=alert(1)>"
+          ? "**数据集记录**、`robot_type`\n\n[资料](https://example.invalid/data) 与 [数据路径](</fake/data>)\n\n<img src=x onerror=alert(1)>"
           : `原文${String(index + 1)}`,
     }));
     const page = mountPage(
@@ -273,7 +264,7 @@ describe("数据集后半段验收", () => {
       );
       const info = await screen.findByRole("region", { name: "14 项数据集信息" });
       expect(within(info).getAllByRole("row")).toHaveLength(15);
-      expect(within(info).getByText("规范副本").tagName).toBe("STRONG");
+      expect(within(info).getByText("数据集记录").tagName).toBe("STRONG");
       expect(within(info).getByText("robot_type").tagName).toBe("CODE");
       expect(within(info).getByRole("link", { name: "资料" }).getAttribute("href")).toBe(
         "https://example.invalid/data",
@@ -285,12 +276,21 @@ describe("数据集后半段验收", () => {
     } finally {
       page.close();
     }
-    const missing = mountPage(selectedUrl, datasetFetch());
+    const missing = mountPage(
+      selectedUrl,
+      transport({
+        "/api/datasets/detail": () =>
+          Response.json({
+            ...detail,
+            information: { ...detail.information, content: null, usable: false },
+          }),
+      }),
+    );
     try {
       fireEvent.click(
         await screen.findByRole("button", { name: /14 项数据集信息（原始整理说明）/ }),
       );
-      expect(await screen.findByText("规范副本不可用，无法展示14项数据集信息")).toBeTruthy();
+      expect(await screen.findByText("数据集记录不可用，无法展示14项数据集信息")).toBeTruthy();
     } finally {
       missing.close();
     }
@@ -310,7 +310,7 @@ describe("数据集后半段验收", () => {
                 source_id: "source-17",
                 original_path: "/fake/old",
                 direct_path: "/fake/current",
-                derived_entry_path: "按任务/libero_10/data",
+                derived_entry_path: "数据集/libero_10/data",
                 format: "lerobot",
                 version: "3.0",
                 validation_status: "legacy_custom",
@@ -326,7 +326,7 @@ describe("数据集后半段验收", () => {
       expect(within(links).getByText(formatDateTime("2026-10-29T12:00:00Z"))).toBeTruthy();
       expect(screen.queryByRole("region", { name: "数据块" })).toBeNull();
       expect(within(links).queryByRole("columnheader", { name: "观察到的指向" })).toBeNull();
-      for (const name of ["名称", "登记指向", "存储根", "状态", "检查时间"])
+      for (const name of ["名称", "实际存放路径", "存储盘", "状态", "检查时间"])
         expect(within(links).getByRole("columnheader", { name })).toBeTruthy();
       expect(screen.queryByRole("button", { name: "打开 数据集信息.json" })).toBeNull();
       expect(screen.queryByRole("button", { name: "打开 原始路径.json" })).toBeNull();

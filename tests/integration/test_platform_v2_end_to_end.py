@@ -26,7 +26,6 @@ from threading import Event, Lock
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from fastapi.testclient import TestClient
 from httpx import Client
 from pydantic import SecretStr
 from sqlalchemy import select
@@ -78,6 +77,7 @@ from rdp.storage_access import (
 from tests.accounts.account_api_support import ApiCase, add_actor, api_case
 from tests.jobs.scheduling.jobs_scheduling_support import claim_fixture, resources_fixture
 from tests.storage_sync.test_scanner import create_nav_dataset
+from tests.support.http_client import TestClient
 
 NOW = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
 _MEMBER_SECRET = SecretStr("member-updated-value")
@@ -391,7 +391,7 @@ def _read_json(path: Path) -> JsonObject:
 
 
 def _annotate_manual_fields(nav_root: Path, dataset_name: str) -> dict[str, Any]:
-    """向按任务规范入口写入完整人工标注字段与来源标记，用于校验同步后 100% 保留。"""
+    """向数据集规范入口写入完整人工标注字段与来源标记，用于校验同步后 100% 保留。"""
     expected: dict[str, Any] = {
         "robot_model": "autolife_dual_arm_v2",
         "scene": ["kitchen", "dining_room"],
@@ -403,7 +403,7 @@ def _annotate_manual_fields(nav_root: Path, dataset_name: str) -> dict[str, Any]
         "field0_markdown": "人工编写的第一项字段说明",
         "provenance_marker": "manual-provenance-untouched",
     }
-    info_path = nav_root / "按任务" / dataset_name / "数据集信息.json"
+    info_path = nav_root / "数据集" / dataset_name / "数据集信息.json"
     info_doc = _read_json(info_path)
     info_doc["robot_model"] = expected["robot_model"]
     info_doc["scene"] = expected["scene"]
@@ -416,7 +416,7 @@ def _annotate_manual_fields(nav_root: Path, dataset_name: str) -> dict[str, Any]
     fields[0]["value_markdown"] = expected["field0_markdown"]
     info_path.write_bytes(dump_navigation_json(info_doc))
 
-    prov_path = nav_root / "按任务" / dataset_name / "来源.json"
+    prov_path = nav_root / "数据集" / dataset_name / "来源.json"
     prov_doc = _read_json(prov_path)
     prov_doc["manual_marker"] = expected["provenance_marker"]
     prov_path.write_bytes(dump_navigation_json(prov_doc))
@@ -427,7 +427,7 @@ def _assert_manual_fields_preserved(
     nav_root: Path, dataset_name: str, expected: dict[str, Any]
 ) -> None:
     """核对同步写入后数据集信息与来源文档中的全部人工标注字段 100% 原样保留。"""
-    live_info = _read_json(nav_root / "按任务" / dataset_name / "数据集信息.json")
+    live_info = _read_json(nav_root / "数据集" / dataset_name / "数据集信息.json")
     assert live_info["robot_model"] == expected["robot_model"]
     assert live_info["scene"] == expected["scene"]
     assert live_info["tasks"] == expected["tasks"]
@@ -437,7 +437,7 @@ def _assert_manual_fields_preserved(
     assert live_info["x_custom_ext"] == expected["x_custom_ext"]
     live_fields = cast(list[dict[str, object]], live_info["fields"])
     assert live_fields[0]["value_markdown"] == expected["field0_markdown"]
-    live_prov = _read_json(nav_root / "按任务" / dataset_name / "来源.json")
+    live_prov = _read_json(nav_root / "数据集" / dataset_name / "来源.json")
     assert live_prov["manual_marker"] == expected["provenance_marker"]
 
 
@@ -445,8 +445,7 @@ def _assert_manual_fields_preserved(
 def _platform_v2_env(tmp_path: Path) -> Generator[PlatformV2Env]:
     """按生产装配拓扑构造完整 Platform v2 Web + Worker 联合测试环境。"""
     nav_root = tmp_path / "nav"
-    (nav_root / "按任务").mkdir(parents=True)
-    (nav_root / "按格式").mkdir(parents=True)
+    (nav_root / "数据集").mkdir(parents=True)
     storage_base = tmp_path / "srv_storage"
     storage_base.mkdir(parents=True)
     state_dir = tmp_path / "state"
@@ -624,12 +623,11 @@ def test_chain1_f3_path_migration_folding_and_f1_apply(tmp_path: Path) -> None:
             [{"item_id": mig_item.item_id, "kind": "path_migration"}],
         )
 
-        canon_link = env.nav_root / "按任务" / "kitchen_demo" / "原始数据"
-        fmt_link = env.nav_root / "按格式" / "lerobot" / "3.0" / "kitchen_demo" / "原始数据"
+        canon_link = env.nav_root / "数据集" / "kitchen_demo" / "原始数据"
         assert str(canon_link.readlink()) == str(path_b / "kitchen_demo")
-        assert str(fmt_link.readlink()) == str(path_b / "kitchen_demo")
+        assert not (env.nav_root / "按格式").exists()
 
-        manifest = _read_json(env.nav_root / "按任务" / "kitchen_demo" / "原始路径.json")
+        manifest = _read_json(env.nav_root / "数据集" / "kitchen_demo" / "原始路径.json")
         sources = cast(list[dict[str, object]], manifest["sources"])
         assert sources[0]["direct_path"] == str(path_b / "kitchen_demo")
         assert sources[0]["original_path"] == str(path_a / "kitchen_demo")
@@ -1002,9 +1000,9 @@ def test_chain3_f1_sync_data_signature_f2_freshness_rebuild_and_safe_removal(
         assert rem_item.default_selected is False
         env.run_sync_apply(scan3_id, [{"item_id": rem_item.item_id, "kind": "suspected_removal"}])
 
-        assert not (env.nav_root / "按任务" / "vla_suite").exists()
+        assert not (env.nav_root / "数据集" / "vla_suite").exists()
         assert (env.nav_root / "已移除" / f"{dataset_id}_vla_suite" / "原始路径.json").is_file()
-        assert (
+        assert not (
             env.nav_root / "已移除" / f"{dataset_id}_vla_suite__格式_1" / "原始路径.json"
         ).is_file()
 

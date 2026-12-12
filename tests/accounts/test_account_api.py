@@ -17,7 +17,6 @@ from argon2 import PasswordHasher
 from fastapi import APIRouter, Depends, FastAPI
 from fastapi.responses import Response
 from fastapi.routing import iter_route_contexts
-from fastapi.testclient import TestClient
 from httpx import Client
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import Connection, event, select
@@ -87,6 +86,7 @@ from tests.accounts.accounts_support import (
     account_view,
     close_workers,
 )
+from tests.support.http_client import TestClient
 
 
 def test_context_clock(tmp_path: Path) -> None:

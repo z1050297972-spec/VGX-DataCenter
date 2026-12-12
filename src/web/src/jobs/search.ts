@@ -9,7 +9,7 @@ const JOB_QUERY_MAX_CHARS = 200;
  * 校验 TanStack Router 提供的未信任筛选值。
  * @param _search - Router 已解析的键值；数字 limit 可为安全整数 number 或规范十进制字符串。
  * @returns 类型化 JobSearch；支持 state、type_name、q（空白归一化为 undefined）、limit（1-100）与 cursor（最长 512 字符）。
- * @throws Error 已知字段类型、枚举、范围、数组或游标长度非法；固定文案“作业筛选参数不合法”，不包含原值。
+ * @throws Error 已知字段类型、枚举、范围、数组或游标长度非法；固定文案“作业筛选条件无效”，不包含原值。
  */
 export function validateJobSearch(_search: Record<string, unknown>): JobSearch {
   return {
@@ -25,7 +25,7 @@ export function validateJobSearch(_search: Record<string, unknown>): JobSearch {
 function excludeSubjobsField(value: unknown): JobSearch["exclude_subjobs"] {
   if (value === undefined || value === false || value === "false") return undefined;
   if (value === true || value === "true" || value === 1 || value === "1") return true;
-  throw new Error("作业筛选参数不合法");
+  throw new Error("作业筛选条件无效");
 }
 
 function stateField(value: unknown): JobSearch["state"] {
@@ -44,7 +44,7 @@ function stateField(value: unknown): JobSearch["state"] {
     case "interrupted":
       return "interrupted";
     default:
-      throw new Error("作业筛选参数不合法");
+      throw new Error("作业筛选条件无效");
   }
 }
 
@@ -56,7 +56,7 @@ function typeNameField(value: unknown): JobSearch["type_name"] {
     value.trim() !== value ||
     value.length > JOB_TYPE_MAX_CHARS
   ) {
-    throw new Error("作业筛选参数不合法");
+    throw new Error("作业筛选条件无效");
   }
   return value;
 }
@@ -65,11 +65,11 @@ function typeNameField(value: unknown): JobSearch["type_name"] {
 function queryField(value: unknown): JobSearch["q"] {
   if (value === undefined) return undefined;
   if (typeof value !== "string") {
-    throw new Error("作业筛选参数不合法");
+    throw new Error("作业筛选条件无效");
   }
   const normalized = value.trim();
   if (normalized.length > JOB_QUERY_MAX_CHARS) {
-    throw new Error("作业筛选参数不合法");
+    throw new Error("作业筛选条件无效");
   }
   return normalized ? normalized : undefined;
 }
@@ -83,7 +83,7 @@ function limitField(value: unknown): JobSearch["limit"] {
     number < 1 ||
     number > JOB_PAGE_LIMIT
   ) {
-    throw new Error("作业筛选参数不合法");
+    throw new Error("作业筛选条件无效");
   }
   return number;
 }
@@ -91,7 +91,7 @@ function limitField(value: unknown): JobSearch["limit"] {
 function cursorField(value: unknown): JobSearch["cursor"] {
   if (value === undefined) return undefined;
   if (typeof value !== "string" || !value || value.length > JOB_CURSOR_MAX_CHARS) {
-    throw new Error("作业筛选参数不合法");
+    throw new Error("作业筛选条件无效");
   }
   return value;
 }

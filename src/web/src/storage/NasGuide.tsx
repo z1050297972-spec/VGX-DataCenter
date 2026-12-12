@@ -1,4 +1,4 @@
-// 存储根页面的静态接入说明：复用 antd 折叠展示，不执行命令或修改平台配置。
+// 存储盘页面的静态接入说明：复用 antd 折叠展示，不执行命令或修改平台配置。
 import type { ReactElement } from "react";
 import { Collapse, Typography } from "antd";
 import "./storage.css";
@@ -86,7 +86,7 @@ findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/nas_model`}</pre>
               </ul>
               <Typography.Paragraph>
                 注意：不要加 x-systemd.automount（会多一层
-                autofs，平台判为叠加挂载）；挂载点不能放在别的存储根或 /mnt/datasets 里面。
+                autofs，平台判为叠加挂载）；挂载点不能放在别的存储盘或 /mnt/datasets 里面。
               </Typography.Paragraph>
               <Typography.Title level={4}>
                 第 3 步　平台页面：检测挂载路径并登记（免重启即时生效）
@@ -104,22 +104,22 @@ findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/nas_model`}</pre>
                   项可视化检查清单（目录存在、挂载身份、挂载方式与响应、实际写入权限、路径冲突预检）。
                 </li>
                 <li>
-                  检测通过后点击「一键带入添加存储根」，自动回填路径、祖先挂载点与 UUID/NFS
+                  检测通过后点击「一键带入添加存储盘」，自动回填路径、祖先挂载点与 UUID/NFS
                   身份；确认<strong>用途</strong>、<strong>可写</strong>
                   与默认成员权限后提交即可免重启生效，并自动触发重扫。
                 </li>
               </ul>
-              <Typography.Title level={4}>用途选择与模型权重存储根说明</Typography.Title>
+              <Typography.Title level={4}>用途选择与模型权重存储盘说明</Typography.Title>
               <ul>
                 <li>
                   <strong>数据集</strong>
                   ：仅用于存放与同步数据集，不会出现在「模型与权重 → 架构与规则 →
-                  默认权重存储根」的下拉列表中。
+                  默认权重存储盘」的下拉列表中。
                 </li>
                 <li>
                   <strong>模型权重</strong>
                   ：专用于存放模型架构目录与权重文件；登记时须选择「模型权重」并勾选
-                  <strong>可写</strong>，提交后即可在「架构与规则」中设为默认权重存储根。
+                  <strong>可写</strong>，提交后即可在「架构与规则」中设为默认权重存储盘。
                 </li>
                 <li>
                   <strong>混合</strong>
@@ -131,12 +131,12 @@ findmnt -no SOURCE,FSTYPE,OPTIONS /mnt/nas_model`}</pre>
               <Typography.Title level={4}>以后要改时</Typography.Title>
               <ul>
                 <li>
-                  NAS 换了地址：先更新 /etc/fstab 并重新挂载，再回到本页点击对应存储根的「编辑」，
+                  NAS 换了地址：先更新 /etc/fstab 并重新挂载，再回到本页点击对应存储盘的「编辑」，
                   重新检测挂载路径并保存即可免重启生效。建议在路由器里给 NAS 绑定固定地址。
                 </li>
                 <li>
                   再加一个共享文件夹或兄弟子目录：完成宿主机挂载（或在已挂载盘下新建子目录）后，
-                  直接在本页检测并添加存储根。
+                  直接在本页检测并添加存储盘。
                 </li>
               </ul>
             </>

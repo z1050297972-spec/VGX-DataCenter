@@ -1,4 +1,4 @@
-// 添加与编辑存储根弹窗（管理员专属）：内嵌 5 项探针、编辑前实时影响评估与高危输入根名二次确认。
+// 添加与编辑存储盘弹窗（管理员专属）：内嵌 5 项探针、编辑前实时影响评估与高危输入根名二次确认。
 import { useState, type ReactElement } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import {
@@ -111,7 +111,7 @@ function normalizeMountPayload(identity: MountIdentityDraft): {
   return { mount_point: null, uuid: null, nfs_export: null };
 }
 
-/** 展示编辑存储根前的实时影响评估与硬阻断原因。 */
+/** 展示编辑存储盘前的实时影响评估与硬阻断原因。 */
 function EditImpactSection({
   impact,
   pathChanged,
@@ -161,7 +161,7 @@ function EditImpactSection({
         <Alert
           type="warning"
           showIcon
-          title="以下模型架构/权重正在引用此存储根"
+          title="以下模型架构/权重正在引用此存储盘"
           description={`架构：${impact.model_architectures.map((a) => `${a.name} (${a.slug})`).join("、") || "无"}；权重数：${String(impact.model_weights.length)}`}
         />
       )}
@@ -178,14 +178,14 @@ function EditImpactSection({
         <Alert
           type="info"
           showIcon
-          title={`修改路径后将记录路径迁移提醒，涉及 ${String(impact.affected_dataset_count)} 个数据集需在数据集页核对改指向`}
+          title={`修改路径后将记录路径迁移提醒，涉及 ${String(impact.affected_dataset_count)} 个数据集需在数据集页核对修改存放路径`}
         />
       )}
     </div>
   );
 }
 
-/** 新建存储根弹窗内可选折叠的成员初始权限覆盖区块。 */
+/** 新建存储盘弹窗内可选折叠的成员初始权限覆盖区块。 */
 function InitialMemberOverrides({
   writable,
   defaultPermission,
@@ -337,16 +337,16 @@ function validateRootFields(params: {
   readonly localDirAck: boolean;
 }): string | null {
   if (!params.isEdit && !ROOT_NAME_PATTERN.test(params.name.trim())) {
-    return "存储根名称须以小写字母开头，仅含小写字母、数字和下划线（长度 1-64）。";
+    return "存储盘名称须以小写字母开头，仅含小写字母、数字和下划线（长度 1-64）。";
   }
   if (!params.trimmedPath.startsWith("/")) {
     return "路径必须填写以 / 开头的绝对路径。";
   }
   if (params.mount.mountKind === "ext4" && !params.mount.uuid.trim()) {
-    return "ext4 挂载方式需填写或通过探针反查磁盘 UUID。";
+    return "ext4 挂载方式需填写或通过路径检测获取磁盘 UUID。";
   }
   if (params.mount.mountKind === "nfs" && !params.mount.nfsExport.trim()) {
-    return "NFS 挂载方式需填写或通过探针反查导出路径（如 server:/export）。";
+    return "NFS 挂载方式需填写或通过路径检测获取导出路径（如 server:/export）。";
   }
   if (params.needsLocalAck && !params.localDirAck) {
     return "使用系统盘本地目录前，请先勾选风险知情确认。";
@@ -403,7 +403,7 @@ function MountIdentityFields({
               <Typography.Text strong>磁盘 UUID</Typography.Text>
               <Input
                 aria-label="磁盘 UUID"
-                placeholder="可由上方探针自动反查填入"
+                placeholder="可由上方检测结果自动填入"
                 value={mount.uuid}
                 onChange={(event) => {
                   onChange({ ...mount, uuid: event.target.value });
@@ -464,11 +464,11 @@ function HighRiskConfirmBox({
       description={
         <Space orientation="vertical" size="small" className="storage-confirm-box">
           <Typography.Text>
-            本次修改涉及高危项（改路径 / 只读改可写 / 改用途），请手动输入存储根名称{" "}
+            本次修改涉及高危项（改路径 / 只读改可写 / 改用途），请手动输入存储盘名称{" "}
             <code>{rootName}</code> 以解锁保存：
           </Typography.Text>
           <Input
-            aria-label="确认存储根名称"
+            aria-label="确认存储盘名称"
             placeholder={`请输入 ${rootName}`}
             value={value}
             onChange={(event) => {
@@ -543,7 +543,7 @@ function EditImpactPanel({
   return (
     <>
       {impactQuery.isPending && (
-        <Typography.Text type="secondary">正在加载存储根影响评估…</Typography.Text>
+        <Typography.Text type="secondary">正在加载存储盘影响评估…</Typography.Text>
       )}
       {impactQuery.error && <DiagnosticCard failure={toFailureView(impactQuery.error)} />}
       {impactQuery.data && (
@@ -579,9 +579,9 @@ function RootBasicIdentityFields({
     <>
       <div className="storage-form-grid">
         <div className="storage-field">
-          <Typography.Text strong>存储根名称</Typography.Text>
+          <Typography.Text strong>存储盘名称</Typography.Text>
           <Input
-            aria-label="存储根名称"
+            aria-label="存储盘名称"
             disabled={isEdit}
             placeholder="例如 nas_models（小写字母开头，可含数字与下划线）"
             value={name}
@@ -597,7 +597,7 @@ function RootBasicIdentityFields({
         <div className="storage-field">
           <Typography.Text strong>绝对路径</Typography.Text>
           <Input
-            aria-label="存储根路径"
+            aria-label="存储盘路径"
             placeholder="例如 /mnt/nas_platform 或 /mnt/nas/rdp_datasets"
             value={path}
             onChange={(event) => {
@@ -972,19 +972,19 @@ function RootFormBody({
           取消
         </Button>
         <Button type="primary" disabled={submitDisabled} loading={busy} onClick={handleSubmit}>
-          {isEdit ? "保存修改" : "确认添加存储根"}
+          {isEdit ? "保存修改" : "确认添加存储盘"}
         </Button>
       </Flex>
     </div>
   );
 }
 
-/** 添加 / 编辑存储根弹窗壳层。 */
+/** 添加 / 编辑存储盘弹窗壳层。 */
 export function RootFormModal(props: RootFormModalProps): ReactElement {
   return (
     <Modal
       open={props.open}
-      title={props.mode === "edit" ? `编辑存储根：${props.root?.name ?? ""}` : "添加存储根"}
+      title={props.mode === "edit" ? `编辑存储盘：${props.root?.name ?? ""}` : "添加存储盘"}
       footer={null}
       width={720}
       destroyOnHidden

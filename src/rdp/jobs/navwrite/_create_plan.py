@@ -1,6 +1,6 @@
 """创建预览的内存计划装配（领域层，M1-08）。
 
-复用第 07 张副本生成与 JSON 编码；不执行任何写步骤，标准库负责复制和哈希。
+复用导航 JSON 编码；不执行任何写步骤，标准库负责复制和哈希。
 """
 
 import copy
@@ -10,11 +10,11 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 from rdp.jobs.datasets import _io
-from rdp.jobs.datasets.catalog import FORMAT_DIRECTORIES, REQUIRED_DOCUMENTS
+from rdp.jobs.datasets.catalog import REQUIRED_DOCUMENTS
 from rdp.jobs.datasets.reading import parse_document
-from rdp.jobs.datasets.types import EntryLocation, EntrySnapshot, JsonObject, View
+from rdp.jobs.datasets.types import EntryLocation, EntrySnapshot, JsonObject
 from rdp.jobs.navwrite._create_read import Target, present
-from rdp.jobs.navwrite.create_models import DatasetInformation, FirstLink, FormatEntrySelection
+from rdp.jobs.navwrite.create_models import DatasetInformation, FirstLink
 from rdp.jobs.navwrite.errors import nav_input_error
 from rdp.jobs.navwrite.jsonio import dump_navigation_json
 from rdp.jobs.navwrite.models import (
@@ -33,7 +33,6 @@ from rdp.jobs.navwrite.models import (
     Step,
     WriteFileStep,
 )
-from rdp.jobs.navwrite.replica import generate_format_entry
 
 _RULE = "NAV_CREATE"
 
@@ -43,28 +42,11 @@ def under(path: str, parent: str) -> bool:
     return path == parent or path.startswith(parent.rstrip("/") + "/")
 
 
-def format_locations(
-    name: str, selections: tuple[FormatEntrySelection, ...]
-) -> tuple[EntryLocation, ...]:
-    """用唯一登记表推导勾选入口，不接受自由磁盘路径。"""
-    keys = [(item.format, item.version) for item in selections]
-    if len(keys) != len(set(keys)):
-        raise nav_input_error(_RULE, "格式入口选择不能重复")
-    result: list[EntryLocation] = []
-    for item in selections:
-        definition = next(value for value in FORMAT_DIRECTORIES if value.format == item.format)
-        path = PurePosixPath("按格式", definition.directory)
-        if item.version is not None:
-            path /= item.version
-        result.append(EntryLocation(path / name, View.FORMAT, item.format, item.version, name))
-    return tuple(sorted(result, key=lambda value: str(value.path)))
-
-
 def payload(snapshot: EntrySnapshot, index: int) -> JsonObject:
     """只接受已有解析器确认可用的文档，保留未知键的插入顺序。"""
     value = snapshot.documents[index].payload
     if value is None:
-        raise nav_input_error(_RULE, "规范副本 JSON 不可用")
+        raise nav_input_error(_RULE, "数据集记录 JSON 不可用")
     return copy.deepcopy(value)
 
 
@@ -78,7 +60,7 @@ def image(raw: bytes | None) -> FileImage:
 
 
 def with_documents(snapshot: EntrySnapshot, files: tuple[bytes, ...]) -> EntrySnapshot:
-    """以新文档替换快照正文，供同一份副本生成规则使用。"""
+    """以新文档替换快照正文，供后续计划继续使用。"""
     docs = tuple(
         parse_document(snapshot.location, name, raw)
         for name, raw in zip(REQUIRED_DOCUMENTS, files, strict=True)
@@ -92,7 +74,7 @@ class Planning:
     """一个计划的步骤与报告累积器，只存在于一次 builder 调用。"""
 
     def __init__(self, root: Path, canonical: EntrySnapshot) -> None:
-        """保存导航根和规范副本，不读写文件。"""
+        """保存导航根和数据集记录，不读写文件。"""
         self.root = root
         self.canonical = canonical
         self.steps: list[Step] = []
@@ -133,7 +115,7 @@ class Planning:
     def link(
         self, location: EntryLocation, link: FirstLink, target: Target, manifest: JsonObject
     ) -> None:
-        """只追加不存在的链接；已有副本同目标并已登记则保留。"""
+        """只追加不存在的链接；已存在的同目标链接并已登记则保留。"""
         path = str(location.path / link.name)
         links = cast(list[JsonObject], manifest["links"])
         old = next((item for item in links if item.get("name") == link.name), None)
@@ -145,7 +127,11 @@ class Planning:
                 and str((self.root / path).readlink()) == target.path
             ):
                 return
-            raise nav_input_error(_RULE, "目的路径已存在，请改走改指向", objects=(("path", path),))
+            raise nav_input_error(
+                _RULE,
+                "该位置已有文件或链接。要更新现有链接，请选择“修改存放路径”",
+                objects=(("path", path),),
+            )
         if old is not None:
             raise nav_input_error(_RULE, "清单登记与实际链接不一致，请先处理")
         self.steps.append(SetLinkStep(path=path, before_target=None, after_target=target.path))
@@ -183,7 +169,7 @@ class Planning:
             self.notices.append(
                 PreviewNotice(
                     code="will_add_dataset_root",
-                    message=f"将把 {target.path} 加进 dataset_roots",
+                    message=f"将 {target.path} 添加到数据集的存放目录",
                     objects=(("path", target.path),),
                 )
             )
@@ -201,61 +187,10 @@ class Planning:
                     )
                 )
 
-    def replicas(
-        self,
-        canonical: EntrySnapshot,
-        existing: tuple[tuple[EntrySnapshot, dict[str, bytes]], ...],
-        selected: tuple[EntryLocation, ...],
-        link: FirstLink | None,
-        target: Target | None,
-    ) -> tuple[str, ...]:
-        """全部副本重生成；只在勾选入口增加本条链接，来源文件不复制。"""
-        known = {str(item.location.path): (item, raw) for item, raw in existing}
-        locations = {key: value[0].location for key, value in known.items()} | {
-            str(item.path): item for item in selected
-        }
-        selected_paths = {str(item.path) for item in selected}
-        for path, location in sorted(locations.items()):
-            if path in known:
-                current, raw = known[path]
-                manifest = payload(current, 0)
-            else:
-                if present(self.root / path):
-                    raise nav_input_error(_RULE, "按格式入口目的已被其他对象占用")
-                self.ensure_directory(location.path)
-                current, raw = replace(canonical, location=location), {}
-                manifest = payload(canonical, 0)
-                manifest["links"] = []
-            if path in selected_paths and link is not None and target is not None:
-                self.link(location, link, target, manifest)
-            files = tuple(
-                dump_navigation_json(manifest)
-                if index == 0
-                else dump_navigation_json(payload(current, index))
-                for index in range(3)
-            )
-            generated = generate_format_entry(canonical, with_documents(current, files))
-            for file in generated.files:
-                self.write(str(location.path / file.name), raw.get(file.name), file.content)
-            if generated.omitted_source_ids:
-                self.notices.append(
-                    PreviewNotice(
-                        code="source_not_reachable",
-                        message=f"按格式入口不收录 {len(generated.omitted_source_ids)} 个链接不可达数据块",
-                        objects=(
-                            ("entry_path", path),
-                            ("source_ids", ",".join(generated.omitted_source_ids)),
-                        ),
-                    )
-                )
-        return tuple(sorted(locations))
-
     def report(
         self,
         plan: NavWritePlan,
         target: Target | None,
-        selected: tuple[EntryLocation, ...],
-        formats: tuple[str, ...],
         *,
         noop: bool = False,
     ) -> PlanReport:
@@ -269,10 +204,6 @@ class Planning:
         directories = tuple(item.path for item in plan.steps if isinstance(item, MakeDirStep))
         details = CreationDetails(
             canonical_entry_path=str(self.canonical.location.path),
-            format_entry_paths=formats,
-            selected_format_entry_paths=tuple(str(item.path) for item in selected)
-            if not noop
-            else (),
             file_paths=files,
             directory_paths=directories,
             links=links,
@@ -321,9 +252,6 @@ def new_snapshot(
         "dataset_id": dataset_id,
         "dataset_name": location.dataset_name,
         "dataset_roots": [],
-        "view": "task",
-        "format": None,
-        "version": None,
         "links": [],
         "sources": [],
     }
@@ -352,9 +280,6 @@ def new_snapshot(
         "schema_version": 1,
         "dataset_id": dataset_id,
         "dataset_name": location.dataset_name,
-        "view": "task",
-        "format": None,
-        "version": None,
         "task_count": 0,
         "tasks": [],
     }

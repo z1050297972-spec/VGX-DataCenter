@@ -1060,7 +1060,7 @@ export interface paths {
          *         query: 共享筛选加offset和limit，默认0及100，单页1至100项。
          *
          *     Returns:
-         *         200，items/total/offset/limit/indexed_at；同编号去重，entries提供全部跨视图跳转位置。
+         *         200，items/total/offset/limit/indexed_at；同编号去重，entries提供对应的目录位置。
          *
          *     Raises:
          *         DatasetQueryError: 分页/筛选不合法，422，不静默忽略条件。
@@ -1125,12 +1125,12 @@ export interface paths {
          *         context: 当前账号和最小查询依赖，无管理员限制。
          *
          *     Returns:
-         *         200，formats 含登记目录、版本层标记与索引版本候选；data_origins 为全部合法中文值。
+         *         200，formats 为无法自动识别时可选的数据格式；data_origins 为全部合法中文值。
          *
          *     Raises:
          *         AuthenticationError: 会话失效，401。
          *         PasswordChangeRequiredError: 未完成改密，403。
-         *         InputError: 版本索引损坏，400。
+         *         InputError: 格式候选不可用，400。
          *         ConflictError: 候选查询竞争，409。
          *         ExternalError: 候选读取或装配失败，502。
          *         DefectError: 依赖、时刻或展示映射违约，500。
@@ -1165,7 +1165,7 @@ export interface paths {
          *
          *     Args:
          *         context: 当前成员/管理员的会话及服务端审计来源。
-         *         body: dataset_name、data_origin、link、information、collection 和 format_entries；
+         *         body: dataset_name、data_origin、link、information、collection；
          *             来源必填，编号不允许传入。link 默认 null，仅计划中采集任务且第 2 项地址非空时允许。
          *
          *     Returns:
@@ -1211,7 +1211,7 @@ export interface paths {
          *
          *     Returns:
          *         200，预览身份、UTC 时刻、操作、参数、PlanReport 和当前 queued_jobs；
-         *         report.creation 明确列文件/链接/数据块/根及按格式入口，不传完整执行计划。
+         *         report.creation 明确列文件/链接/数据块/根，不传完整执行计划。
          *
          *     Raises:
          *         JobNotFoundError: 作业编号不存在，404。
@@ -1348,7 +1348,7 @@ export interface paths {
          *         context: 全局安全检查通过的账号上下文与浏览服务。
          *
          *     Returns:
-         *         200，robot_models、fps、data_origins、scenes、tasks 和四个 collection_* 候选及计数。
+         *         200，返回当前账号可见的全库套数、实测大小、场景与任务交叉计数，以及格式、机型等筛选项。
          *         scene_vocabulary/task_vocabulary 提供编辑器用的受控编码与中文名。
          *         型号未标注使用 unlabeled，FPS 未标注使用 unknown；零计数的未标注项仍保留。
          *
@@ -1457,7 +1457,7 @@ export interface paths {
          *
          *     Args:
          *         context: 服务器认证身份、UTC 时刻和审计上下文。
-         *         body: dataset_id、link{name,target_path,fallback_format}、format_entries[{format,version}]。
+         *         body: dataset_id、link{name,target_path,fallback_format}。
          *             非法名称/额外字段按统一 422 拒绝，不回显不可信值。
          *
          *     Returns:
@@ -1667,48 +1667,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/datasets/trees": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Dataset Trees
-         * @description 返回共用筛选条件的按任务、按格式和按场景三棵树。
-         *
-         *     Args:
-         *         context: 当前已登录且完成改密的账号及浏览服务。
-         *         filters: 型号文本、正整数FPS/unknown、来源、场景、任务交集和视图路径筛选；未提供表示不限。
-         *
-         *     Returns:
-         *         200，nodes平铺节点及indexed_at；每节点含数量、大小来源计数和原统计时间范围。
-         *
-         *     Raises:
-         *         DatasetQueryError: 路径、FPS或筛选组合非法，422。
-         *         InputError: 索引损坏或树超过扫描预算，400。
-         *         AuthenticationError: 读事务重验失败，401。
-         *         PasswordChangeRequiredError: 账号须改密，403。
-         *         ConflictError: 树读取锁超时，409。
-         *         ExternalError: 索引数据库不可读，502。
-         *         DefectError: 聚合或响应模型非法，500；状态映射以规范6.2为准。
-         *
-         *     Side Effects:
-         *         只调用service.trees，不读导航或挂载表，不在请求中测量大小。
-         *
-         *     Time Semantics:
-         *         同步查询在工作线程；单次事务快照，数据库等待使用BUSY_TIMEOUT_MS。
-         */
-        get: operations["get_dataset_trees"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/datasets/{dataset_id}/editable-fields": {
         parameters: {
             query?: never;
@@ -1718,7 +1676,7 @@ export interface paths {
         };
         /**
          * Get Editable Fields
-         * @description 读取规范副本的编辑表单页。
+         * @description 读取数据集记录的编辑表单页。
          *
          *     Args:
          *         context: 已认证数据集服务上下文。
@@ -3195,7 +3153,7 @@ export interface paths {
          *         DefectError: 服务装配或响应映射错误，500。
          *
          *     Side Effects:
-         *         只读导航规范副本；成功时新增预览作业及提交日志，不写导航层。
+         *         只读数据集记录；成功时新增预览作业及提交日志，不写导航层。
          *
          *     Time Semantics:
          *         使用请求唯一 UTC 时刻；worker 会重新核对范围，响应不等待预览完成。
@@ -5168,7 +5126,7 @@ export interface components {
         };
         /**
          * ClassificationRemoveParameters
-         * @description 删除所有规范副本中指定的一个分类值。
+         * @description 删除所有数据集记录中指定的一个分类值。
          *
          *     Attributes:
          *         model_config: 冻结且拒绝额外字段，错误不回显原输入。
@@ -5472,8 +5430,6 @@ export interface components {
             directory_paths: string[];
             /** File Paths */
             file_paths: string[];
-            /** Format Entry Paths */
-            format_entry_paths: string[];
             /** Links */
             links: components["schemas"]["LinkAddition"][];
             /**
@@ -5487,37 +5443,23 @@ export interface components {
             resolved_format: string | null;
             /** Resolved Version */
             resolved_version: string | null;
-            /** Selected Format Entry Paths */
-            selected_format_entry_paths: string[];
             /** Sources Added */
             sources_added: components["schemas"]["SourceAddition"][];
         };
         /**
          * CreationFormatOption
-         * @description 格式登记表的一项，前端不复制目录映射。
-         *
-         *     Attributes:
-         *         format: 格式稳定键，来自 FORMAT_DIRECTORIES。
-         *         directory: 原样磁盘目录名，archives 的显示名也由这里提供。
-         *         has_versions: 是否要求输入单层版本目录。
-         *         versions: 索引中已有版本候选，去重排序；允许用户输入新的安全单层版本名。
+         * @description 元信息缺失时可手动选择的格式。
          */
         CreationFormatOption: {
-            /** Directory */
-            directory: string;
             /** Format */
             format: string;
-            /** Has Versions */
-            has_versions: boolean;
-            /** Versions */
-            versions: string[];
         };
         /**
          * CreationOptions
          * @description 创建表单共享候选，不通过访问存储根推测格式。
          *
          *     Attributes:
-         *         formats: FORMAT_DIRECTORIES 的全部项，保持登记顺序。
+         *         formats: SOURCE_FORMATS 的全部项，保持登记顺序。
          *         data_origins: DATA_ORIGINS 的全部中文值，保持登记顺序；未知也是可显式选择的值。
          */
         CreationOptions: {
@@ -5539,7 +5481,6 @@ export interface components {
          *         parameters: 原样回显已校验参数，不能在确认时覆盖。
          *         report: 第 07 张报告，creation 必须非空；差异、计数、检查范围与提示来自同一计划。
          *         queued_jobs: 当前数据库里同编号的排队写作业，升序，完整且有上界；仅作提醒。
-         *         format_entry_options: 预览阶段可勾选的登记格式入口，含已索引及本目标元信息中的版本。
          */
         CreationPreviewView: {
             /**
@@ -5551,11 +5492,6 @@ export interface components {
             dataset_id: string;
             /** Dataset Name */
             dataset_name: string;
-            /**
-             * Format Entry Options
-             * @default []
-             */
-            format_entry_options: components["schemas"]["FormatEntrySelection"][];
             /**
              * Operation
              * @enum {string}
@@ -5668,7 +5604,7 @@ export interface components {
         };
         /**
          * DatasetArchLinkView
-         * @description 数据集规范按任务入口下的单条可见导航链接（供审核抽屉区分直连子集与容器内部子路径）。
+         * @description 数据集规范数据集目录下的单条可见导航链接（供审核抽屉区分直连子集与容器内部子路径）。
          */
         DatasetArchLinkView: {
             /** Name */
@@ -5694,7 +5630,7 @@ export interface components {
         DatasetDetailResponse: {
             /** Canonical Entry Path */
             canonical_entry_path: string | null;
-            /** @description 14项业务展示以此规范副本为准；缺失/重复规范入口为null，不将格式副本冒充规范副本 */
+            /** @description 目录唯一时返回数据集信息，保留旧客户端兼容 */
             canonical_information: components["schemas"]["NavigationDocument"] | null;
             /** @description 采集索引中的编号及数据库当前名称；无有效采集信息为 null */
             collection?: components["schemas"]["DatasetCollection"] | null;
@@ -5704,6 +5640,8 @@ export interface components {
             /** Entries */
             entries: components["schemas"]["EntrySummary"][];
             entry: components["schemas"]["EntrySummary"];
+            /** Formats */
+            formats: components["schemas"]["VocabularyTerm"][];
             /**
              * Index Stale
              * @description 本次读取的原始路径或信息文档不可用时为true；不比较历史指纹，不保证索引同步
@@ -5714,7 +5652,7 @@ export interface components {
              * Format: date-time
              */
             indexed_at: string;
-            /** @description 当前入口原文，布局C查看所选文件时使用 */
+            /** @description 当前目录信息原文 */
             information: components["schemas"]["NavigationDocument"];
             /** @description 来源文件的索引投影；上游按记录输入展开，下游从其他记录反查 */
             lineage: components["schemas"]["DatasetLineage"];
@@ -5757,6 +5695,8 @@ export interface components {
             collection_statuses: components["schemas"]["FilterOption"][];
             /** Data Origins */
             data_origins: components["schemas"]["FilterOption"][];
+            /** Formats */
+            formats: components["schemas"]["FilterOption"][];
             /**
              * Fps
              * @description value 为整数十进制文本或 unknown；已知按数值排序
@@ -5764,10 +5704,16 @@ export interface components {
             fps: components["schemas"]["FilterOption"][];
             /** Robot Models */
             robot_models: components["schemas"]["FilterOption"][];
+            /** Scene Task Counts */
+            scene_task_counts: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
             /** Scene Vocabulary */
             scene_vocabulary: components["schemas"]["VocabularyTerm"][];
             /** Scenes */
-            scenes: components["schemas"]["FilterOption"][];
+            scenes: components["schemas"]["SceneOption"][];
             /**
              * Storage Roots
              * @default []
@@ -5777,6 +5723,10 @@ export interface components {
             task_vocabulary: components["schemas"]["VocabularyTerm"][];
             /** Tasks */
             tasks: components["schemas"]["FilterOption"][];
+            /** Total Datasets */
+            total_datasets: number;
+            /** Total Known Bytes */
+            total_known_bytes: number;
         };
         /**
          * DatasetInformation
@@ -5825,7 +5775,7 @@ export interface components {
         };
         /**
          * DatasetLineage
-         * @description 来源索引的双向关联，两个视图共享，空数组表示无有效关系。
+         * @description 来源索引的双向关联，空数组表示无有效关系。
          */
         DatasetLineage: {
             /** Downstream */
@@ -5876,9 +5826,11 @@ export interface components {
             dataset_id: string | null;
             /**
              * Entries
-             * @description 全部关联入口按路径排序，供跨视图跳转；无身份时恰好一项
+             * @description 全部关联入口按路径排序，用于定位重复编号；无身份时恰好一项
              */
             entries: components["schemas"]["EntrySummary"][];
+            /** Formats */
+            formats: components["schemas"]["VocabularyTerm"][];
             /** Fps */
             fps: (number | null)[];
             /**
@@ -5895,7 +5847,7 @@ export interface components {
              * @default []
              */
             scene: string[];
-            /** @description 数据集取按任务入口；无唯一规范入口时未知，不叠加格式副本 */
+            /** @description 数据集实测大小，目录不唯一时未知 */
             size: components["schemas"]["DatasetSize"];
             /**
              * Storage Roots
@@ -5910,7 +5862,7 @@ export interface components {
         };
         /**
          * DatasetListResponse
-         * @description 单次索引事务的一页；筛选只决定是否入选，entries 保留完整跨视图位置。
+         * @description 单次索引事务的一页；筛选只决定是否入选，entries 保留对应目录。
          */
         DatasetListResponse: {
             /**
@@ -5960,11 +5912,10 @@ export interface components {
          *
          *     Attributes:
          *         information: 可选文字与分类；None保持原有空骨架，不推测正文。
-         *         dataset_name: 安全单层数据集名；不能与按任务下任何已有对象重名，包括断链。
+         *         dataset_name: 安全单层数据集名；不能与数据集目录下任何已有对象重名，包括断链。
          *         data_origin: DATA_ORIGINS 中的必填中文值。
          *         link: 第一条链接，默认 None；仅计划中的采集任务可省略，此时第 2 项地址必填。
          *         collection: 采集信息，默认 None；编号存在性和启停状态由 worker 复用字段编辑规则校验。
-         *         format_entries: 零到多个去重格式位置；有链接时加入第一条链接，否则生成空格式入口。
          */
         DatasetPreviewParameters: {
             /** Auto Apply */
@@ -5974,11 +5925,6 @@ export interface components {
             data_origin: string;
             /** Dataset Name */
             dataset_name: string;
-            /**
-             * Format Entries
-             * @default []
-             */
-            format_entries: components["schemas"]["FormatEntrySelection"][];
             information?: components["schemas"]["DatasetInformation"] | null;
             link?: components["schemas"]["FirstLink"] | null;
         };
@@ -5991,7 +5937,7 @@ export interface components {
         };
         /**
          * DatasetSize
-         * @description 单入口/数据集的按格式统计大小；未统计为未知，旧记录字段仅保留兼容。
+         * @description 数据集的实测大小；未统计为未知，旧记录字段仅保留兼容。
          */
         DatasetSize: {
             /** Display Bytes */
@@ -6048,59 +5994,6 @@ export interface components {
             version: string | null;
         };
         /**
-         * DatasetTreeNode
-         * @description 平铺树节点，parent_path 用于三栏树、大表和逐级目录；按路径排序。
-         */
-        DatasetTreeNode: {
-            /**
-             * Dataset Count
-             * @description 节点下已知永久编号去重数；未知身份不虚构编号
-             */
-            dataset_count: number;
-            /** Dataset Id */
-            dataset_id: string | null;
-            /**
-             * Entry Count
-             * @description 含损坏入口；与dataset_count不同，大小按此口径求和
-             */
-            entry_count: number;
-            /**
-             * Entry Path
-             * @description 仅入口节点非空，可直接请求详情
-             */
-            entry_path: string | null;
-            /** Format */
-            format: string | null;
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "view" | "format" | "version" | "scene" | "entry";
-            /** Name */
-            name: string;
-            /** Parent Path */
-            parent_path: string | null;
-            /** Path */
-            path: string;
-            size: components["schemas"]["TreeSize"];
-            /** Version */
-            version: string | null;
-            /** View */
-            view: components["schemas"]["View"] | "scene";
-        };
-        /**
-         * DatasetTreesResponse
-         * @description 按任务、按格式及按场景各保留一个根，空索引仍可浏览。
-         *
-         *     真实入口受 MAX_SCAN_ENTRIES 预算约束；场景叶只引用规范入口，不增加扫描。
-         */
-        DatasetTreesResponse: {
-            /** Indexed At */
-            indexed_at: string | null;
-            /** Nodes */
-            nodes: components["schemas"]["DatasetTreeNode"][];
-        };
-        /**
          * DeleteModelArchitectureResult
          * @description 删除无关联权重的模型架构后的返回摘要（仅删除平台记录，绝不删除磁盘目录与文件）。
          */
@@ -6155,10 +6048,6 @@ export interface components {
              * @default []
              */
             missing_items: string[];
-            /** Nav Format Key */
-            nav_format_key?: string | null;
-            /** Nav Format Version */
-            nav_format_version?: string | null;
             /** Normalized Version */
             normalized_version?: string | null;
             /** Robot Type */
@@ -6316,11 +6205,11 @@ export interface components {
         };
         /**
          * EditableFieldsPage
-         * @description 规范副本编辑页；大数组只返回请求页。
+         * @description 数据集记录编辑页；大数组只返回请求页。
          *
          *     Attributes:
          *         dataset_id: 请求的永久编号。
-         *         entry_path: 唯一按任务入口的导航相对路径。
+         *         entry_path: 唯一的目录的导航相对路径。
          *         document: 本次读取的 JSON 文件名。
          *         sha256: 本页所依据的完整文件原字节摘要。
          *         offset: 条目起始位置，非负；信息文件只有一组。
@@ -6359,7 +6248,7 @@ export interface components {
         };
         /**
          * EntrySummary
-         * @description 跨视图定位及列表大小；路径只作导航标识，不能由浏览器直接打开存储根。
+         * @description 目录定位及列表大小；路径只作导航标识，不能由浏览器直接打开存储根。
          */
         EntrySummary: {
             /** Dataset Id */
@@ -6653,7 +6542,7 @@ export interface components {
         };
         /**
          * FilterOption
-         * @description 筛选值及中文标签；count 是全索引中匹配的数据集数，不重复计跨视图副本。
+         * @description 筛选值及中文标签；count 是全索引中匹配的数据集数，每套只计一次。
          */
         FilterOption: {
             /** Count */
@@ -6694,21 +6583,6 @@ export interface components {
             name: string;
             /** Target Path */
             target_path: string;
-        };
-        /**
-         * FormatEntrySelection
-         * @description 要加入第一条链接的按格式入口位置，不接受任意入口路径。
-         *
-         *     Attributes:
-         *         format: 登记表中的格式稳定键。
-         *         version: 有版本层的格式必须填写安全的单层版本名；无版本层必须为 None。
-         *             这是视图位置，与数据块从 meta/info.json 读出的版本分别展示。
-         */
-        FormatEntrySelection: {
-            /** Format */
-            format: string;
-            /** Version */
-            version?: string | null;
         };
         /**
          * GpuAvailability
@@ -7157,7 +7031,7 @@ export interface components {
         };
         /**
          * LineageDownstream
-         * @description 血缘中的关联数据集；名称和按任务路径取索引，查不到时为 null。
+         * @description 血缘中的关联数据集；名称和目录路径取索引，查不到时为 null。
          */
         LineageDownstream: {
             /** Dataset Id */
@@ -7236,10 +7110,8 @@ export interface components {
          * @description 给现有数据集建链的预览参数，规范入口由永久编号查找。
          *
          *     Attributes:
-         *         dataset_id: 已存在数据集的永久编号；不接受按格式入口路径冒充规范副本。
+         *         dataset_id: 已存在数据集的永久编号。
          *         link: 本次要追加的单条链接。
-         *         format_entries: 勾选的零到多个格式/版本位置，不能重复；每个位置放入本条链接。
-         *             未勾选的已有按格式入口仍由规范副本重生成，保留它们自己的 links[]（L8）。
          */
         LinkPreviewParameters: {
             /** Auto Apply */
@@ -7248,11 +7120,6 @@ export interface components {
             complete_planned_collection?: boolean | null;
             /** Dataset Id */
             dataset_id: string;
-            /**
-             * Format Entries
-             * @default []
-             */
-            format_entries: components["schemas"]["FormatEntrySelection"][];
             link: components["schemas"]["FirstLink"];
         };
         /**
@@ -9149,6 +9016,22 @@ export interface components {
             usage_kind: string;
         };
         /**
+         * SceneOption
+         * @description 每个场景按数据集去重计量，同一套可以出现在多个场景中。
+         */
+        SceneOption: {
+            /** Count */
+            count: number;
+            /** Dataset Count */
+            dataset_count: number;
+            /** Known Bytes */
+            known_bytes: number;
+            /** Label */
+            label: string;
+            /** Value */
+            value: string;
+        };
+        /**
          * ScheduleResponse
          * @description 每日计划及最近一次提交的结果。
          *
@@ -9231,7 +9114,7 @@ export interface components {
         };
         /**
          * SourceAddition
-         * @description 规范副本 sources[] 新增的数据块；已有 source_id 永不重算。
+         * @description 数据集记录 sources[] 新增的数据块；已有 source_id 永不重算。
          */
         SourceAddition: {
             /** Direct Path */
@@ -9270,7 +9153,7 @@ export interface components {
          *         suggested_name: 默认入库数据集名。
          *         status: pending（待入库）、ingested（已入库）、conflict（重名冲突）、failed（入库失败）。
          *         dataset_id: 已入库后的永久数据集编号，未入库为 None。
-         *         entry_path: 已入库后的按任务入口相对路径（如 `按任务/xxx`），未入库为 None。
+         *         entry_path: 已入库后的数据集目录相对路径（如 `数据集/xxx`），未入库为 None。
          *         target_path: 移入正式区后的绝对路径，未入库为 None。
          *         error: conflict 或 failed 时的中文原因说明。
          *         subdir_count: 输出根目录内一级可见子目录数量（便于多任务产物概览，不递归扫描）。
@@ -9827,11 +9710,6 @@ export interface components {
              * @default []
              */
             expected_link_targets: string[];
-            /**
-             * Format Entry Paths
-             * @default []
-             */
-            format_entry_paths: string[];
             /** Item Id */
             item_id: string;
             /** Missing Paths */
@@ -10062,7 +9940,7 @@ export interface components {
          *         output_root: 可写存储根名称。
          *         target_dir: 正式入库相对目录。
          *         output_format: 登记的产物格式键。
-         *         output_version: 可选解析后的产物格式版本号（如 `2.1`），供无顶层 info.json 时建按格式入口。
+         *         output_version: 可选解析后的产物格式版本号（如 `2.1`），供无顶层 info.json 时标注数据块。
          *         output_layout: 兼容历史状态文件的布局字段。
          *         ingest_mode: 本次运行选定的完成后登记方式（new_dataset 或 none）。
          *         staging_dir: 暂存根目录绝对路径（其下 `out/` 传给工具）。
@@ -10305,32 +10183,6 @@ export interface components {
             version: string;
         };
         /**
-         * TreeSize
-         * @description 按入口求和的树大小；部分未知时不把已知小计冒充总量。
-         */
-        TreeSize: {
-            /**
-             * Known Bytes
-             * @description 有统计值取统计值、否则取记录值后的已知小计，字节
-             */
-            known_bytes: number;
-            /** Measured Entry Count */
-            measured_entry_count: number;
-            /** Newest Size Checked At */
-            newest_size_checked_at: string | null;
-            /** Oldest Size Checked At */
-            oldest_size_checked_at: string | null;
-            /** Recorded Entry Count */
-            recorded_entry_count: number;
-            /**
-             * Total Bytes
-             * @description unknown_entry_count>0 时为null；空树为0
-             */
-            total_bytes: number | null;
-            /** Unknown Entry Count */
-            unknown_entry_count: number;
-        };
-        /**
          * TypeUsageResponse
          * @description 一类作业的生效上限与数据库运行数。
          *
@@ -10498,10 +10350,10 @@ export interface components {
         };
         /**
          * View
-         * @description 由位置推导的两个视图，不能由 JSON 内字段决定。
+         * @description 由位置推导的数据集入口，不能由 JSON 内字段决定。
          * @enum {string}
          */
-        View: "task" | "format";
+        View: "dataset";
         /**
          * VocabularyResponse
          * @description 两个词表独立按编号升序排列，包含停用项。
@@ -13787,12 +13639,9 @@ export interface operations {
                 /** @description 重复 tasks 参数；全部任务取交集；unlabeled 必须单独使用 */
                 tasks?: string[];
                 data_origin?: components["schemas"]["DataOrigin"] | null;
-                view?: components["schemas"]["View"] | null;
-                /** @description 格式稳定键，如 lerobot；与 view=task 同用时422 */
+                /** @description 数据格式，如 lerobot:3.0、mcap、unlabeled，lerobot 匹配全部版本 */
                 format?: string | null;
-                /** @description 格式版本；提供时必须同时给 format */
-                version?: string | null;
-                /** @description 树选中节点的相对路径，按完整路径分量前缀筛选 */
+                /** @description 数据集目录的相对路径，按完整路径分量前缀筛选 */
                 entry_path?: string | null;
                 offset?: number;
                 limit?: number;
@@ -15505,141 +15354,6 @@ export interface operations {
                 };
                 content: {
                     "text/plain": string;
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Request Entity Too Large */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Too Many Requests */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Bad Gateway */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-        };
-    };
-    get_dataset_trees: {
-        parameters: {
-            query?: {
-                /** @description 关键词搜索：不区分大小写匹配数据集名称、编号、路径、型号、场景或任务 */
-                q?: string | null;
-                /** @description 机器人型号文本；unlabeled 表示未标注 */
-                robot_model?: string | null;
-                /** @description 所属存储根名称；unlabeled 表示无链接或未归属存储根 */
-                storage_root?: string | null;
-                /** @description 导航信息顶层正整数帧/秒或 unknown */
-                fps?: number | "unknown" | null;
-                /** @description 场景原编码；unlabeled 表示未标注 */
-                scene?: string | null;
-                collection_status?: components["schemas"]["CollectionStatus"] | "unlabeled" | null;
-                collection_method?: string | null;
-                collection_purpose?: string | null;
-                collection_robot?: string | null;
-                /** @description 重复 tasks 参数；全部任务取交集；unlabeled 必须单独使用 */
-                tasks?: string[];
-                data_origin?: components["schemas"]["DataOrigin"] | null;
-                view?: components["schemas"]["View"] | null;
-                /** @description 格式稳定键，如 lerobot；与 view=task 同用时422 */
-                format?: string | null;
-                /** @description 格式版本；提供时必须同时给 format */
-                version?: string | null;
-                /** @description 树选中节点的相对路径，按完整路径分量前缀筛选 */
-                entry_path?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DatasetTreesResponse"];
                 };
             };
             /** @description Bad Request */

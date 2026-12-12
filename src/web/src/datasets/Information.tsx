@@ -1,4 +1,4 @@
-// 规范副本的顶部结构化信息与可折叠的 14 项原始整理说明（第4项显示平台统计快照）。
+// 数据集记录的顶部结构化信息与可折叠的 14 项原始整理说明（第4项显示平台统计快照）。
 import { useMemo, useState, type ReactElement } from "react";
 import { Alert, Collapse, Flex, Table, Typography } from "antd";
 import type { DatasetDetail } from "../api/datasets";
@@ -19,8 +19,8 @@ interface Field {
 }
 interface Props {
   /** 已打开的整页编辑会话；未提供时只读。 */ editing?: FieldEditingState;
-  /** 按任务入口统计字节和UTC统计时刻；未统计为null。 */ size: DatasetDetail["dataset_size"];
-  /** 按任务入口规范副本；null 不可用，不能用格式副本替代。 */ document: DatasetDetail["canonical_information"];
+  /** 数据集目录统计字节和UTC统计时刻；未统计为null。 */ size: DatasetDetail["dataset_size"];
+  /** 数据集记录；null 不可用，不能用其他记录替代。 */ document: DatasetDetail["canonical_information"];
   /** 受控折叠状态，进入或退出整页编辑态时保持用户展开选择。 */
   rawOpen?: boolean;
   /** 更新 14 项面板展开状态。 */
@@ -56,7 +56,7 @@ export function DatasetInformation(props: Props): ReactElement {
                 {fields ? (
                   <>
                     <Typography.Paragraph>
-                      来自按任务入口规范副本；数据大小由平台统计，并自动写进第 4 项
+                      平台会自动统计数据大小，并更新第 4 项。
                     </Typography.Paragraph>
                     <Table
                       scroll={{ x: "max-content" }}
@@ -95,7 +95,7 @@ export function DatasetInformation(props: Props): ReactElement {
                 ) : props.editing?.information.isPending ? (
                   <p role="status">正在读取编辑项…</p>
                 ) : (
-                  <Alert type="warning" title="规范副本不可用，无法展示14项数据集信息" />
+                  <Alert type="warning" title="数据集记录不可用，无法展示14项数据集信息" />
                 )}
               </section>
             ),

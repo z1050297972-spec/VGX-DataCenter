@@ -392,15 +392,15 @@ function ScanControlsBar({
           <div className="models-form-grid">
             <div className="models-field">
               <label htmlFor="scan-standalone-root" className="models-field-label">
-                权重存储根
+                权重存储盘
               </label>
               <Select<string>
                 id="scan-standalone-root"
-                aria-label="独立模型扫描存储根"
+                aria-label="独立模型扫描存储盘"
                 className="models-full-width"
                 virtual={false}
                 value={standaloneRoot ?? undefined}
-                placeholder="选择模型权重存储根"
+                placeholder="选择模型权重存储盘"
                 options={weightRoots.map((root) => ({
                   value: root.name,
                   label: `${root.name} (${root.path})`,
@@ -418,7 +418,7 @@ function ScanControlsBar({
                 id="scan-standalone-subdir"
                 aria-label="独立模型扫描子目录"
                 value={standaloneRelDir}
-                placeholder="例如 qwen（留空则扫描存储根顶层）"
+                placeholder="例如 qwen（留空则扫描存储盘顶层）"
                 onChange={(event) => {
                   onStandaloneRelDirChange(event.target.value);
                 }}
@@ -474,7 +474,7 @@ function ScanSnapshotSection({
           </span>
           <Space wrap size="small">
             <Tag color={snapshot.root_online ? "success" : "error"}>
-              {snapshot.root_online ? "存储根在线" : "存储根离线"}
+              {snapshot.root_online ? "存储盘在线" : "存储盘离线"}
             </Tag>
             <Tag color={snapshot.dir_exists ? "success" : "warning"}>
               {snapshot.dir_exists ? "权重目录存在" : "权重目录缺失"}
@@ -508,7 +508,7 @@ function ScanSnapshotSection({
         <Alert
           type="warning"
           showIcon
-          title="存储根当前离线，已保留既有权重体积与文件数，未误判为缺失。"
+          title="存储盘当前离线，已保留既有权重体积与文件数，未误判为缺失。"
         />
       )}
 

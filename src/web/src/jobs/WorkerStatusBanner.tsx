@@ -13,7 +13,7 @@ export function WorkerStatusBanner(): ReactElement {
       <Alert
         type="warning"
         showIcon
-        title="无法获取后台 worker 状态"
+        title="暂时无法获取后台服务状态"
         description={detail}
         action={
           <Button
@@ -34,8 +34,8 @@ export function WorkerStatusBanner(): ReactElement {
       <Alert
         type="warning"
         showIcon
-        title="worker 没在运行"
-        description="后台执行进程未运行，新提交的下载、扫描、清洗与入库作业将排队等待，请在服务端启动 rdp worker。"
+        title="后台服务未运行"
+        description="新作业会排队等待。请联系管理员在服务器上启动 rdp worker。"
         action={
           <Button
             size="small"

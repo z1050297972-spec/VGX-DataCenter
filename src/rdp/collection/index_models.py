@@ -11,7 +11,7 @@ from rdp.infra.db.models import Base
 
 
 class DatasetCollectionRow(Base):
-    """唯一规范副本的有效采集投影；无采集信息时没有行。
+    """唯一数据集记录的有效采集投影；无采集信息时没有行。
 
     Attributes:
         dataset_id: 数据集永久编号，删除数据集索引时级联清除。

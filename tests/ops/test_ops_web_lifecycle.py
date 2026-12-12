@@ -7,7 +7,6 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from httpx import Client
 from sqlalchemy import event
 
@@ -15,6 +14,7 @@ from rdp.api.production import UvicornOptions, WebRuntime, start_web
 from rdp.infra.diagnostics import DefectError
 from rdp.ops.runtime import prepare_service
 from tests.ops.ops_support import runtime_inputs
+from tests.support.http_client import TestClient
 
 
 def _runtime(root: Path) -> WebRuntime:

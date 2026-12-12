@@ -40,6 +40,7 @@ SCENES: Final = (
     VocabularyTerm("logistics", "物流仓储"),
     VocabularyTerm("industrial", "工业"),
     VocabularyTerm("public_space", "公共与商业空间"),
+    VocabularyTerm("lab", "实验室"),
     VocabularyTerm("mixed", "多场景混合"),
     VocabularyTerm("unknown", "未知"),
 )
@@ -55,6 +56,7 @@ TASKS: Final = (
     VocabularyTerm("bimanual", "双臂协作"),
     VocabularyTerm("human_demo", "人体演示"),
     VocabularyTerm("long_horizon", "长程多步"),
+    VocabularyTerm("multi_task", "多任务合集"),
     VocabularyTerm("unknown", "未知"),
 )
 
