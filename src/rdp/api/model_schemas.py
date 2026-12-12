@@ -98,6 +98,14 @@ class SaveManualReviewRequest(BaseModel):
     decision_note: str | None = Field(default=None, max_length=4000)
 
 
+class AutoReviewChecksRequest(BaseModel):
+    """对已完成自动检测的「待人工审核」数据集批量执行智能初审请求体。"""
+
+    model_config = _REQUEST_CONFIG
+
+    dataset_ids: tuple[str, ...] = Field(default=(), max_length=500)
+
+
 class CreateWeightRequest(BaseModel):
     """手动登记或占位模型权重请求体（严格精简：5 核心字段 + weight_kind + dataset_ids）。"""
 

@@ -13,6 +13,7 @@ import { getJob, type Job } from "../api/jobs";
 import { isJobSucceeded } from "../jobs/InlineJobProgressBanner";
 import { isJobTerminal } from "../jobs/progress";
 import {
+  autoReviewDatasetArchChecks,
   createModelArchitecture,
   createModelWeight,
   ensureModelArchitectureDir,
@@ -41,6 +42,8 @@ import {
   updateModelWeight,
   type AdmissionMatrixQuery,
   type AdmissionMatrixResult,
+  type AutoReviewInput,
+  type AutoReviewResult,
   type CreateArchitectureInput,
   type CreateWeightInput,
   type DatasetArchCheck,
@@ -511,6 +514,30 @@ export function useSubmitDatasetArchChecks(): UseMutationResult<
       await queryClient.invalidateQueries({ queryKey: ["jobs"] });
       await queryClient.invalidateQueries({ queryKey: ["scheduling"] });
       await queryClient.invalidateQueries({ queryKey: ["models"] });
+    },
+    retry: false,
+  });
+}
+
+/** 批量对已完成自动检测的「待人工审核」数据集执行智能初审。 */
+export function useAutoReviewDatasetArchChecks(): UseMutationResult<
+  AutoReviewResult,
+  Error,
+  { readonly archId: number; readonly payload: AutoReviewInput }
+> {
+  const client = useAccountClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ archId, payload }) =>
+      autoReviewDatasetArchChecks({
+        client,
+        archId,
+        payload,
+        signal: new AbortController().signal,
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["models"] });
+      await queryClient.invalidateQueries({ queryKey: ["audit"] });
     },
     retry: false,
   });

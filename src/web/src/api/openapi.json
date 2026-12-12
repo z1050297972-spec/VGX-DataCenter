@@ -1096,6 +1096,66 @@
         "title": "AuditValues",
         "type": "object"
       },
+      "AutoReviewChecksRequest": {
+        "additionalProperties": false,
+        "description": "对已完成自动检测的「待人工审核」数据集批量执行智能初审请求体。",
+        "properties": {
+          "dataset_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "title": "Dataset Ids",
+            "type": "array"
+          }
+        },
+        "title": "AutoReviewChecksRequest",
+        "type": "object"
+      },
+      "AutoReviewResult": {
+        "additionalProperties": false,
+        "description": "对已完成自动检测的「待人工审核」数据集批量执行智能初审后的汇总响应。",
+        "properties": {
+          "arch_id": {
+            "title": "Arch Id",
+            "type": "integer"
+          },
+          "needs_adaptation_count": {
+            "title": "Needs Adaptation Count",
+            "type": "integer"
+          },
+          "ready_count": {
+            "title": "Ready Count",
+            "type": "integer"
+          },
+          "reviewed_count": {
+            "title": "Reviewed Count",
+            "type": "integer"
+          },
+          "sampled_subset_dataset_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Sampled Subset Dataset Ids",
+            "type": "array"
+          },
+          "skipped_count": {
+            "title": "Skipped Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "arch_id",
+          "reviewed_count",
+          "ready_count",
+          "needs_adaptation_count",
+          "skipped_count"
+        ],
+        "title": "AutoReviewResult",
+        "type": "object"
+      },
       "BatchCancelRequest": {
         "additionalProperties": false,
         "description": "批量取消作业请求，只接受去重后的正整数作业编号列表。\n\nAttributes:\n    job_ids: 1 至 200 个规范十进制作业编号文本。",
@@ -25402,6 +25462,161 @@
           }
         ],
         "summary": "Post Dataset Arch Checks",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/models/architectures/{arch_id}/checks/auto-review": {
+      "post": {
+        "description": "对当前账号可见且处于「待人工审核」的已检数据集按 L1/L2 规则批量执行智能初审。",
+        "operationId": "auto_review_dataset_arch_checks",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "arch_id",
+            "required": true,
+            "schema": {
+              "title": "Arch Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AutoReviewChecksRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoReviewResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Post Auto Review Dataset Arch Checks",
         "tags": [
           "models"
         ]

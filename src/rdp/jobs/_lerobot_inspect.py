@@ -110,12 +110,15 @@ _STATS_MATH_REL_TOL = 1e-5
 _STATS_CONST_STD_EPS = 1e-7
 # 报告 evidence 中同类异常样例上限，避免大规模违规导致报告 JSON 失控膨胀（规范 2.7 / 6.6）。
 _MAX_ANOMALY_SAMPLES = 20
-# 明确放行的合法数据集隐藏元数据文件名（契约 C4/C5），绝不误报为传输残留。
+# 明确放行的合法数据集隐藏元数据文件名（契约 C4/C5 及其分片回执），绝不误报为传输残留。
 _ALLOWED_HIDDEN_META_FILES: frozenset[str] = frozenset(
     {
         ".download_receipt.json",
+        ".download_files.jsonl",
         ".lingbot_adapted.json",
         ".dataset_seal.json",
+        ".gitattributes",
+        ".gitignore",
     }
 )
 # 传输/编辑未完成残留精准名与后缀集合（契约 C5）。
@@ -435,6 +438,10 @@ class _SameFramePairStats:
     comparable_frames: int = 0
     same_overall_frames: int = 0
     same_dim_counts: list[int] = field(default_factory=list)
+    moving_dim_counts: list[int] = field(default_factory=list)
+    moving_same_dim_counts: list[int] = field(default_factory=list)
+    last_ep_idx: int | None = None
+    prev_state_vec: list[float] | None = None
 
 
 @dataclass(frozen=True)
@@ -468,6 +475,10 @@ class _DataScanStats:
     comparable_frames: int = 0
     same_overall_frames: int = 0
     same_dim_counts: list[int] = field(default_factory=list)
+    moving_dim_counts: list[int] = field(default_factory=list)
+    moving_same_dim_counts: list[int] = field(default_factory=list)
+    last_same_ep_idx: int | None = None
+    prev_state_vals: list[float] | None = None
     split_same_frame_pairs: dict[str, _SameFramePairStats] = field(default_factory=dict)
     state_dims: list[_DimAccumulator] = field(default_factory=list)
     action_dims: list[_DimAccumulator] = field(default_factory=list)
@@ -1756,8 +1767,36 @@ def _update_episode_timeline(
     return loc_frame
 
 
+def _record_same_frame_vectors(
+    s_vec: Sequence[float],
+    a_vec: Sequence[float],
+    *,
+    same_ep_prev: Sequence[float] | None,
+    same_dim_counts: list[int],
+    moving_dim_counts: list[int],
+    moving_same_dim_counts: list[int],
+) -> bool:
+    """累计单行全维相等标记，并仅在同集相邻帧发生真实运动时累计分维同帧拷贝计数。"""
+    use_prev = (
+        same_ep_prev if (same_ep_prev is not None and len(same_ep_prev) == len(s_vec)) else None
+    )
+    all_same = True
+    for dim_idx, (s_val, a_val) in enumerate(zip(s_vec, a_vec, strict=True)):
+        is_eq = abs(a_val - s_val) <= _SAME_FRAME_EPS
+        if is_eq:
+            same_dim_counts[dim_idx] += 1
+        else:
+            all_same = False
+        if use_prev is not None and abs(s_val - use_prev[dim_idx]) > _SAME_FRAME_EPS:
+            moving_dim_counts[dim_idx] += 1
+            if is_eq:
+                moving_same_dim_counts[dim_idx] += 1
+    return all_same
+
+
 def _accumulate_same_frame_pair(
     pair: _SameFramePairStats,
+    ep_idx: int,
     raw_state: object,
     raw_action: object,
 ) -> None:
@@ -1769,17 +1808,24 @@ def _accumulate_same_frame_pair(
     dim_count = len(s_vec)
     if not pair.same_dim_counts:
         pair.same_dim_counts = [0] * dim_count
+        pair.moving_dim_counts = [0] * dim_count
+        pair.moving_same_dim_counts = [0] * dim_count
     if len(pair.same_dim_counts) != dim_count:
         return
     pair.comparable_frames += 1
-    all_same = True
-    for dim_idx, (s_val, a_val) in enumerate(zip(s_vec, a_vec, strict=True)):
-        if abs(a_val - s_val) <= _SAME_FRAME_EPS:
-            pair.same_dim_counts[dim_idx] += 1
-        else:
-            all_same = False
+    same_ep_prev = pair.prev_state_vec if pair.last_ep_idx == ep_idx else None
+    all_same = _record_same_frame_vectors(
+        s_vec,
+        a_vec,
+        same_ep_prev=same_ep_prev,
+        same_dim_counts=pair.same_dim_counts,
+        moving_dim_counts=pair.moving_dim_counts,
+        moving_same_dim_counts=pair.moving_same_dim_counts,
+    )
     if all_same:
         pair.same_overall_frames += 1
+    pair.last_ep_idx = ep_idx
+    pair.prev_state_vec = list(s_vec)
 
 
 @dataclass(frozen=True)
@@ -1881,16 +1927,23 @@ def _scan_parquet_batch(
         )
         if state_vals is not None and action_vals is not None and state_dim == action_dim:
             stats.comparable_frames += 1
-            all_same = True
-            for dim_idx, (s_val, a_val) in enumerate(zip(state_vals, action_vals, strict=True)):
-                if abs(a_val - s_val) <= _SAME_FRAME_EPS:
-                    stats.same_dim_counts[dim_idx] += 1
-                else:
-                    all_same = False
+            same_ep_prev = stats.prev_state_vals if stats.last_same_ep_idx == ep_idx else None
+            all_same = _record_same_frame_vectors(
+                state_vals,
+                action_vals,
+                same_ep_prev=same_ep_prev,
+                same_dim_counts=stats.same_dim_counts,
+                moving_dim_counts=stats.moving_dim_counts,
+                moving_same_dim_counts=stats.moving_same_dim_counts,
+            )
             if all_same:
                 stats.same_overall_frames += 1
+            stats.last_same_ep_idx = ep_idx
+            stats.prev_state_vals = list(state_vals)
         for pair_stats, s_split_col, a_split_col in split_cols:
-            _accumulate_same_frame_pair(pair_stats, s_split_col[row_idx], a_split_col[row_idx])
+            _accumulate_same_frame_pair(
+                pair_stats, ep_idx, s_split_col[row_idx], a_split_col[row_idx]
+            )
 
 
 @dataclass(frozen=True)
@@ -1922,6 +1975,8 @@ def _scan_parquet_content(
         state_dims=[_DimAccumulator() for _ in range(state_dim)],
         action_dims=[_DimAccumulator() for _ in range(action_dim)],
         same_dim_counts=[0] * state_dim if state_dim == action_dim else [],
+        moving_dim_counts=[0] * state_dim if state_dim == action_dim else [],
+        moving_same_dim_counts=[0] * state_dim if state_dim == action_dim else [],
     )
     for path in target_files:
         checkpoint()
@@ -3050,10 +3105,20 @@ def _check_stats_validity(
     )
 
 
+def _is_allowed_hidden_meta_file(name: str) -> bool:
+    """判断文件名是否属于合法的上游封条、适配回执或分片下载清单隐藏文件。"""
+    lower = name.lower()
+    if lower in _ALLOWED_HIDDEN_META_FILES:
+        return True
+    if lower.startswith(".download_receipt_") and lower.endswith(".json"):
+        return True
+    return lower.startswith(".download_files_") and lower.endswith(".jsonl")
+
+
 def _is_residual_artifact(name: str) -> bool:
     """判断文件名/目录名是否命中未完成传输或编辑残留，同时严格放行合法隐藏元数据文件。"""
     lower = name.lower()
-    if lower in _ALLOWED_HIDDEN_META_FILES:
+    if _is_allowed_hidden_meta_file(lower):
         return False
     if lower in _RESIDUAL_EXACT_NAMES or lower.endswith(_RESIDUAL_SUFFIXES):
         return True
@@ -3098,7 +3163,7 @@ def _scan_incomplete_dir_entries(
                     return
                 if entry.is_symlink() or is_staging_dir(entry.name):
                     continue
-                if entry.name.lower() in _ALLOWED_HIDDEN_META_FILES:
+                if _is_allowed_hidden_meta_file(entry.name):
                     continue
                 child = current / entry.name
                 rel = _relative_posix_label(directory, child)
@@ -3230,13 +3295,26 @@ def _evaluate_same_frame_pair(
     same_overall_frames: int,
     same_dim_counts: Sequence[int],
     spec: SubsetInspectSpec,
+    *,
+    moving_dim_counts: Sequence[int] = (),
+    moving_same_dim_counts: Sequence[int] = (),
 ) -> tuple[bool, float, list[int], dict[str, JsonValue]]:
-    """评估单组 state/action 配对的整体与分维同帧复制比例。"""
+    """评估单组 state/action 配对的整体与分维同帧复制比例（过滤静止维与低频开合夹爪维的假阳性）。"""
     overall_ratio = same_overall_frames / comparable_frames
     copied_dims: list[int] = []
     dim_ratios: dict[str, JsonValue] = {}
+    has_motion_stats = len(moving_dim_counts) == len(same_dim_counts) and len(
+        moving_same_dim_counts
+    ) == len(same_dim_counts)
+    min_moving_frames = min(max(4, comparable_frames // 50), max(1, comparable_frames // 2))
     for idx, count in enumerate(same_dim_counts):
-        ratio = count / comparable_frames
+        if has_motion_stats:
+            mov_total = moving_dim_counts[idx]
+            if mov_total < min_moving_frames:
+                continue
+            ratio = moving_same_dim_counts[idx] / mov_total
+        else:
+            ratio = count / comparable_frames
         if ratio > spec.same_frame_dim_threshold:
             copied_dims.append(idx)
             dim_ratios[str(idx)] = round(ratio, 4)
@@ -3309,6 +3387,8 @@ def _build_same_frame_copy_check(
             data_stats.same_overall_frames,
             data_stats.same_dim_counts,
             spec,
+            moving_dim_counts=data_stats.moving_dim_counts,
+            moving_same_dim_counts=data_stats.moving_same_dim_counts,
         )
     copied_subgroups: list[dict[str, JsonValue]] = []
     checked_subgroups: list[str] = []
@@ -3319,6 +3399,8 @@ def _build_same_frame_copy_check(
             pair.same_overall_frames,
             pair.same_dim_counts,
             spec,
+            moving_dim_counts=pair.moving_dim_counts,
+            moving_same_dim_counts=pair.moving_same_dim_counts,
         )
         if sub_trig:
             copied_subgroups.append(
@@ -4644,6 +4726,7 @@ def _check_single_camera_video_alignment(
     )
     tol_s = 0.5 / fps + _VIDEO_SEGMENT_TIMEBASE_MARGIN_S
     expected_n_dur = ep_frames / fps
+    expected_last_ts_dur = (ep_frames - 1) / fps if ep_frames >= 2 else expected_n_dur
     vpath = _resolve_episode_video_path(
         ctx.directory, ctx.payload, ctx.shallow.normalized_version, cam.key, ep
     )
@@ -4684,7 +4767,8 @@ def _check_single_camera_video_alignment(
             return True
         seg_dur = to_ts - from_ts
         failed = False
-        if abs(seg_dur - expected_n_dur) > tol_s:
+        # LeRobot v3 既可能按半开区间末帧结束时刻 N/f 记录 to_timestamp，也可能按末帧起始时刻 (N-1)/f 记录。
+        if abs(seg_dur - expected_n_dur) > tol_s and abs(seg_dur - expected_last_ts_dur) > tol_s:
             _append_bounded(
                 issues,
                 f"episode={ep_idx} {cam.key} 视频段长 {seg_dur:.4f}s 与 N/f={expected_n_dur:.4f}s 偏差超限",

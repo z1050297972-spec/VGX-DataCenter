@@ -56,6 +56,10 @@ export type RunArchChecksInput = components["schemas"]["RunArchChecksRequest"];
 export type DatasetArchCheck = components["schemas"]["DatasetArchCheckView"];
 /** 保存人工审核请求体。 */
 export type SaveManualReviewInput = components["schemas"]["SaveManualReviewRequest"];
+/** 批量智能初审请求体。 */
+export type AutoReviewInput = components["schemas"]["AutoReviewChecksRequest"];
+/** 批量智能初审响应结果。 */
+export type AutoReviewResult = components["schemas"]["AutoReviewResult"];
 /** 导出通过子集清单查询参数（支持 include_warn、only_ready、exclude_stale）。 */
 export type ExportManifestQuery = NonNullable<
   operations["export_model_passed_manifest"]["parameters"]["query"]
@@ -348,6 +352,19 @@ export function saveDatasetArchReview(
   return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
     input.client.PUT("/api/models/architectures/{arch_id}/checks/{dataset_id}/review", {
       params: { path: { arch_id: input.archId, dataset_id: input.datasetId } },
+      body: input.payload,
+      signal,
+    }),
+  );
+}
+
+/** 对当前账号可见且处于「待人工审核」的已检数据集批量执行智能初审。 */
+export function autoReviewDatasetArchChecks(
+  input: ArchCall<AutoReviewInput>,
+): Promise<AutoReviewResult> {
+  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/models/architectures/{arch_id}/checks/auto-review", {
+      params: { path: { arch_id: input.archId } },
       body: input.payload,
       signal,
     }),

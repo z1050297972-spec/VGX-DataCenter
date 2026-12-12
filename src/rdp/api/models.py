@@ -33,6 +33,7 @@ from rdp.api.account_auth import (
 )
 from rdp.api.job_schemas import JobResponse
 from rdp.api.model_schemas import (
+    AutoReviewChecksRequest,
     CreateArchitectureRequest,
     CreateWeightRequest,
     ExportManifestQuery,
@@ -73,6 +74,7 @@ from rdp.models.errors import model_input_error, model_not_found
 from rdp.models.models import ModelArchitectureRow
 from rdp.models.schemas import (
     AdmissionMatrixResult,
+    AutoReviewResult,
     AutoVerdict,
     DatasetArchCheckView,
     DatasetModelSummary,
@@ -98,6 +100,7 @@ from rdp.models.service import (
     UpdateWeightInput,
     WeightFilter,
     WriteContext,
+    auto_review_pending_checks,
     create_architecture,
     create_weight,
     export_passed_manifest,
@@ -544,6 +547,37 @@ def put_dataset_arch_review(
                 pipeline_decision=body.pipeline_decision,
                 decision_note=body.decision_note,
             ),
+            ctx=ctx,
+        )
+
+
+@router.post(
+    "/architectures/{arch_id}/checks/auto-review",
+    response_model=AutoReviewResult,
+    operation_id="auto_review_dataset_arch_checks",
+)
+def post_auto_review_dataset_arch_checks(
+    arch_id: int,
+    request: Request,
+    context: AuthenticatedContext,
+    body: AutoReviewChecksRequest | None = None,
+) -> AutoReviewResult:
+    """对当前账号可见且处于「待人工审核」的已检数据集按 L1/L2 规则批量执行智能初审。"""
+    _validate_positive_id(arch_id, "arch_id")
+    payload = AutoReviewChecksRequest() if body is None else body
+    engine = _require_engine(request)
+    with session_scope(engine) as session:
+        actor_row = authorize(session, identity(context), context.now, admin=False)
+        ctx = WriteContext(
+            actor=ActorRef(actor_row.account_id, actor_row.display_name),
+            audit=context.audit,
+            now=context.now,
+            role=actor_row.role,
+        )
+        return auto_review_pending_checks(
+            session,
+            arch_id,
+            dataset_ids=payload.dataset_ids,
             ctx=ctx,
         )
 

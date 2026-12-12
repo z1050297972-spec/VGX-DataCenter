@@ -1646,6 +1646,8 @@ def test_truncation_eacces_incomplete_blocks_pass_and_residual_whitelist(
     (ds_clean / ".dataset_seal.json").write_text('{"schema_version": 1}', encoding="utf-8")
     (ds_clean / ".lingbot_adapted.json").write_text('{"version": 1}', encoding="utf-8")
     (ds_clean / ".download_receipt.json").write_text('{"schema_version": 1}', encoding="utf-8")
+    (ds_clean / ".download_receipt_part1.json").write_text('{"part": 1}', encoding="utf-8")
+    (ds_clean / ".download_files_part1.jsonl").write_text('{"file": "a"}\n', encoding="utf-8")
     res_ok = inspect_lerobot_subset(ds_clean, SubsetInspectSpec(), deep=True, ffprobe_bin=ffprobe)
     assert res_ok.verdict == "pass"
     assert res_ok.coverage == "full"
@@ -1710,3 +1712,56 @@ def test_truncation_eacces_incomplete_blocks_pass_and_residual_whitelist(
         ].status == "incomplete"
     finally:
         locked_dir.chmod(0o755)
+
+
+def test_stationary_gripper_not_flagged_as_same_frame_copy_and_v3_last_frame_ts_accepted(
+    tmp_path: Path,
+) -> None:
+    """回归：静止/零方差夹爪或底盘维不误触发 same_frame_copy；v3 视频段长兼容 (N-1)/fps 末帧时刻口径。"""
+    ffprobe = _make_fake_ffprobe(tmp_path, width=640, height=480, has_b_frames=0, duration_s=2.0)
+    ds_static = _build_v21_dataset(
+        tmp_path / "static_gripper_ok",
+        _V21Options(num_episodes=2, frames_per_ep=60, state_dim=8, action_dim=8),
+    )
+    for ep in range(2):
+        states: list[list[float]] = []
+        actions: list[list[float]] = []
+        for f in range(60):
+            base = math.sin((ep * 60 + f) * 0.15)
+            s_vec = [base + 0.1 * d for d in range(6)] + [0.0, 0.04]
+            a_vec = [base + 0.35 + 0.1 * d for d in range(6)] + [0.0, 0.04]
+            states.append(s_vec)
+            actions.append(a_vec)
+        _write_parquet(
+            ds_static / f"data/chunk-000/episode_{ep:06d}.parquet",
+            {
+                "episode_index": [ep] * 60,
+                "frame_index": list(range(60)),
+                "timestamp": [f / 30.0 for f in range(60)],
+                "task_index": [ep % 2] * 60,
+                "observation.state": states,
+                "action": actions,
+            },
+        )
+    res_static = inspect_lerobot_subset(
+        ds_static, SubsetInspectSpec(), deep=True, ffprobe_bin=ffprobe
+    )
+    assert {c.code: c for c in res_static.l2_checks}["same_frame_copy"].status == "pass"
+
+    # v3 (N-1)/fps 段长（如 31 帧 @ 15.5fps -> N/f=2.0s, (N-1)/f=30/15.5≈1.9355s）应通过 L1 episode_timeline。
+    nm1_dur = 30.0 / 15.5
+    ds_v3_nm1 = build_real_v3_dataset(
+        tmp_path / "v3_nm1_segment",
+        RealV3Options(
+            num_episodes=2,
+            frames_per_ep=31,
+            fps=Fraction(31, 2),
+            ep_override_segments={0: (0.0, nm1_dur), 1: (nm1_dur, nm1_dur * 2)},
+            num_cameras=1,
+        ),
+    )
+    res_nm1 = inspect_lerobot_subset(
+        ds_v3_nm1, SubsetInspectSpec(min_cameras_warn=0, min_episode_frames_warn=1), deep=True
+    )
+    assert {c.code: c for c in res_nm1.l1_checks}["episode_timeline"].status == "pass"
+    assert res_nm1.verdict == "pass"

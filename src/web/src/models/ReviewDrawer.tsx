@@ -194,6 +194,28 @@ function buildInitialAnswers(
   return byKey;
 }
 
+function SampledSubsetsBanner({
+  autoReport,
+  subsetTotal,
+}: {
+  readonly autoReport: unknown;
+  readonly subsetTotal: number;
+}): ReactElement | null {
+  if (!autoReport || typeof autoReport !== "object") return null;
+  const raw = autoReport as Record<string, unknown>;
+  if (raw["sampled_subsets"] !== true) return null;
+  const discovered = typeof raw["discovered_total"] === "number" ? raw["discovered_total"] : null;
+  const suffix = discovered !== null ? ` / 已发现至少 ${String(discovered)} 个` : "";
+  return (
+    <Alert
+      type="warning"
+      showIcon
+      title={`当前为快速抽样检测（仅抽检 ${String(subsetTotal)} 个子集${suffix}）`}
+      description="导出训练清单仅包含已检测子集；正式导出全量子集清单前，请点击右上方「深度全检」覆盖全部子集。"
+    />
+  );
+}
+
 function ReviewDrawerContent({
   check,
   checklistDefs,
@@ -376,6 +398,8 @@ function ReviewDrawerContent({
         onClose={onClose}
         onRunCheck={handleRunCheck}
       />
+
+      <SampledSubsetsBanner autoReport={check.auto_report} subsetTotal={check.subset_total} />
 
       {notice && <Alert type="success" showIcon title={notice} />}
       {actionError && <DiagnosticCard failure={toFailureView(actionError)} />}

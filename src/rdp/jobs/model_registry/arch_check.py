@@ -44,12 +44,12 @@ from rdp.models.models import DatasetArchitectureCheckRow, ModelArchitectureRow
 from rdp.models.schemas import AutoVerdict, CheckSpec
 from rdp.storage_access.reserved import HIDDEN_OR_TRASH_PREFIXES, is_staging_dir
 
-# 在多子集容器目录下广度优先探测 meta/info.json 的最大子层深度与目录条目预算，避免穿透巨型非 LeRobot 目录树。
-_MAX_SUBSET_DISCOVER_DEPTH = 2
+# 在多子集容器目录下广度优先探测 meta/info.json 的最大子层深度与目录条目预算（对齐 storage_sync 6 层深度，覆盖第 3~6 层深层嵌套 LeRobot 容器）。
+_MAX_SUBSET_DISCOVER_DEPTH = 6
 _MAX_ENTRIES_PER_DIR = 48
 _MAX_ENTRIES_PER_DIR_DEEP = 2_048
-_MAX_SUBSET_DISCOVER_ENTRIES = 160
-_MAX_SUBSET_DISCOVER_ENTRIES_DEEP = 5_000
+_MAX_SUBSET_DISCOVER_ENTRIES = 800
+_MAX_SUBSET_DISCOVER_ENTRIES_DEEP = 20_000
 _HOMOGENEOUS_SUBSET_THRESHOLD = 32
 _HOMOGENEOUS_SUBSET_SAMPLE_COUNT = 12
 _MAX_RAW_DIR_NAMES_SCAN = 5_000
@@ -641,48 +641,41 @@ def _scan_bounded_child_dirs(
     remaining_total: int,
     checkpoint: Callable[[], None],
 ) -> tuple[list[Path], int, bool]:
-    """先经 READDIR 零 stat 收集非隐藏名称并均匀抽选至有界预算，再核验真实子目录，消除万级目录逐项 GETATTR。"""
+    """经 READDIR 收集真实非软链子目录名（排除普通文件占满预算饿死兄弟子目录），再均匀抽选至有界预算。"""
     budget = min(per_dir_limit, remaining_total)
     if budget <= 0:
         return [], 0, True
-    raw_names: list[str] = []
+    raw_dir_names: list[str] = []
     capped = False
     try:
         with scan_directory(current) as entries:
             for idx, entry in enumerate(entries, start=1):
-                if idx % 64 == 0:
+                if idx % 16 == 0:
                     checkpoint()
                 if idx > _MAX_RAW_DIR_NAMES_SCAN:
                     capped = True
                     break
-                if not is_staging_dir(entry.name) and not entry.name.startswith(
-                    HIDDEN_OR_TRASH_PREFIXES
-                ):
-                    raw_names.append(entry.name)
+                if is_staging_dir(entry.name) or entry.name.startswith(HIDDEN_OR_TRASH_PREFIXES):
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        raw_dir_names.append(entry.name)
+                except OSError:
+                    continue
     except OSError:
         return [], 0, False
 
-    raw_names.sort()
-    if len(raw_names) > budget:
+    raw_dir_names.sort()
+    if len(raw_dir_names) > budget:
         capped = True
-        step = (len(raw_names) - 1) / max(1, budget - 1)
+        step = (len(raw_dir_names) - 1) / max(1, budget - 1)
         picked_indices = sorted({round(i * step) for i in range(budget)})
-        candidate_names = [raw_names[i] for i in picked_indices]
+        candidate_names = [raw_dir_names[i] for i in picked_indices]
     else:
-        candidate_names = raw_names
+        candidate_names = raw_dir_names
 
-    child_dirs: list[Path] = []
-    for idx, name in enumerate(candidate_names, start=1):
-        if idx % 16 == 0:
-            checkpoint()
-        child = current / name
-        try:
-            st = child.lstat()
-        except OSError:
-            continue
-        if stat.S_ISDIR(st.st_mode):
-            child_dirs.append(child)
-    return child_dirs, len(candidate_names), capped
+    child_dirs = [current / name for name in candidate_names]
+    return child_dirs, len(child_dirs), capped
 
 
 def discover_lerobot_subsets(

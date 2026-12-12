@@ -2638,6 +2638,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/models/architectures/{arch_id}/checks/auto-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Auto Review Dataset Arch Checks
+         * @description 对当前账号可见且处于「待人工审核」的已检数据集按 L1/L2 规则批量执行智能初审。
+         */
+        post: operations["auto_review_dataset_arch_checks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/models/architectures/{arch_id}/checks/{dataset_id}": {
         parameters: {
             query?: never;
@@ -4870,6 +4890,38 @@ export interface components {
             storage_writable?: boolean | null;
             /** Weight Kind */
             weight_kind?: ("base" | "pretrain" | "posttrain" | "teacher" | "other") | null;
+        };
+        /**
+         * AutoReviewChecksRequest
+         * @description 对已完成自动检测的「待人工审核」数据集批量执行智能初审请求体。
+         */
+        AutoReviewChecksRequest: {
+            /**
+             * Dataset Ids
+             * @default []
+             */
+            dataset_ids: string[];
+        };
+        /**
+         * AutoReviewResult
+         * @description 对已完成自动检测的「待人工审核」数据集批量执行智能初审后的汇总响应。
+         */
+        AutoReviewResult: {
+            /** Arch Id */
+            arch_id: number;
+            /** Needs Adaptation Count */
+            needs_adaptation_count: number;
+            /** Ready Count */
+            ready_count: number;
+            /** Reviewed Count */
+            reviewed_count: number;
+            /**
+             * Sampled Subset Dataset Ids
+             * @default []
+             */
+            sampled_subset_dataset_ids: string[];
+            /** Skipped Count */
+            skipped_count: number;
         };
         /**
          * BatchCancelRequest
@@ -18706,6 +18758,122 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    auto_review_dataset_arch_checks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                arch_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AutoReviewChecksRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoReviewResult"];
                 };
             };
             /** @description Bad Request */

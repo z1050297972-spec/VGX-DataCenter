@@ -397,3 +397,16 @@ class DatasetModelSummary(BaseModel):
     dataset_id: str
     checks: tuple[DatasetArchCheckView, ...]
     weights: tuple[ModelWeightView, ...]
+
+
+class AutoReviewResult(BaseModel):
+    """对已完成自动检测的「待人工审核」数据集批量执行智能初审后的汇总响应。"""
+
+    model_config = _VIEW_MODEL
+
+    arch_id: int
+    reviewed_count: int
+    ready_count: int
+    needs_adaptation_count: int
+    skipped_count: int
+    sampled_subset_dataset_ids: tuple[str, ...] = ()

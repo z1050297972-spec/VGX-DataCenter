@@ -80,6 +80,17 @@ def test_discover_subsets_bfs_resists_huge_non_lerobot_sibling_and_samples_over_
     assert fast_disc.subsets[-1].name == "sub_35"
     assert pulses >= 1
 
+    # 验证第 5 层深层嵌套 LeRobot 容器（如 pretrain/atomic/Task/Date/lerobot）可正常发现子集。
+    deep_container = tmp_path / "deep_5_container"
+    for idx in range(3):
+        leaf = deep_container / "pretrain" / "atomic" / f"task_{idx}" / "20250714" / "lerobot"
+        (leaf / "meta").mkdir(parents=True)
+        (leaf / "meta/info.json").write_text("{}", encoding="utf-8")
+    deep5_disc = discover_lerobot_subsets(deep_container, deep=False, checkpoint=pulse)
+    assert deep5_disc.discovered_total == 3
+    assert len(deep5_disc.subsets) == 3
+    assert all(p.name == "lerobot" for p in deep5_disc.subsets)
+
 
 def test_fast_inspect_samples_parquet_footers_and_caps_incomplete_scan(
     tmp_path: Path, monkeypatch: Any

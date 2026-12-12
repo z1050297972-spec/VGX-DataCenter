@@ -45,6 +45,7 @@ from rdp.models.schemas import (
     AdmissionMatrixResult,
     ArchDirStatus,
     ArchStatus,
+    AutoReviewResult,
     AutoVerdict,
     CheckSpec,
     DatasetArchCheckView,
@@ -1424,6 +1425,215 @@ def save_manual_review(
     scope = ActorScope(ctx.actor.account_id, ctx.role) if ctx.actor.account_id is not None else None
     return _build_check_view(
         session, arch=arch, ds_meta=ds_meta, check=row, access=access_scope, scope=scope
+    )
+
+
+_L2_HINT_LABELS: Final[dict[str, str]] = {
+    "high_state_dim": "维度超 32 维需配切片映射",
+    "camera_count_low": "单/双目相机数提示",
+    "depth_camera_present": "含深度图通道",
+    "same_frame_copy": "局部通道同帧提醒",
+    "range_jump": "量程跨度差异提醒",
+}
+
+
+def _extract_l2_review_signals(
+    report: dict[str, object] | None,
+    *,
+    full_copy_threshold: float,
+) -> tuple[float, list[str]]:
+    """从自动检测报告提取全维同帧复制峰值与去重后的中文 L2 提醒标签。"""
+    if not isinstance(report, dict):
+        return 0.0, []
+    raw_subsets = report.get("subsets")
+    if not isinstance(raw_subsets, list):
+        return 0.0, []
+    max_overall_copy = 0.0
+    hints: list[str] = []
+    seen_codes: set[str] = set()
+    for raw_sub in cast(list[object], raw_subsets):
+        if not isinstance(raw_sub, dict):
+            continue
+        sub = cast(dict[str, object], raw_sub)
+        l2_raw = sub.get("l2_checks")
+        if not isinstance(l2_raw, list):
+            continue
+        for raw_chk in cast(list[object], l2_raw):
+            if not isinstance(raw_chk, dict):
+                continue
+            chk = cast(dict[str, object], raw_chk)
+            if chk.get("status") != "warn":
+                continue
+            code = str(chk.get("code") or "")
+            if code == "same_frame_copy":
+                ev = chk.get("evidence")
+                if isinstance(ev, dict):
+                    raw_ratio = cast(dict[str, object], ev).get("overall_ratio")
+                    if isinstance(raw_ratio, (int, float)) and not isinstance(raw_ratio, bool):
+                        max_overall_copy = max(max_overall_copy, float(raw_ratio))
+            if code in _L2_HINT_LABELS and code not in seen_codes:
+                if code == "same_frame_copy" and max_overall_copy > full_copy_threshold:
+                    continue
+                seen_codes.add(code)
+                hints.append(_L2_HINT_LABELS[code])
+    return max_overall_copy, hints
+
+
+def _extract_first_l1_failure(report: dict[str, object] | None) -> str:
+    """从自动检测报告提取首个未通过的 L1 硬门槛摘要，供智能初审备注定位。"""
+    if not isinstance(report, dict):
+        return "L1 检测未通过"
+    raw_subsets = report.get("subsets")
+    if not isinstance(raw_subsets, list):
+        return "L1 检测未通过"
+    for raw_sub in cast(list[object], raw_subsets):
+        if not isinstance(raw_sub, dict):
+            continue
+        sub = cast(dict[str, object], raw_sub)
+        l1_raw = sub.get("l1_checks")
+        if not isinstance(l1_raw, list):
+            continue
+        for raw_chk in cast(list[object], l1_raw):
+            if not isinstance(raw_chk, dict):
+                continue
+            chk = cast(dict[str, object], raw_chk)
+            if chk.get("status") in {"fail", "incomplete"}:
+                title = str(chk.get("title") or chk.get("code") or "L1 检查")
+                detail = str(chk.get("detail") or "").strip()
+                return f"{title}：{detail[:120]}" if detail else title
+    return "存在未通过的检测项"
+
+
+def _derive_auto_review_decision(
+    row: DatasetArchitectureCheckRow,
+    check_spec: CheckSpec,
+) -> tuple[PipelineDecision, str, bool]:
+    """按 L1 硬门槛与全维同帧拷贝规则推导待审记录的智能初审结论与中文备注。"""
+    report = row.auto_report_json if isinstance(row.auto_report_json, dict) else None
+    is_sampled = bool(report and report.get("sampled_subsets") is True)
+    if row.auto_verdict in {"pass", "warning"}:
+        max_copy, l2_hints = _extract_l2_review_signals(
+            report, full_copy_threshold=check_spec.same_frame_overall_threshold
+        )
+        if max_copy > check_spec.same_frame_overall_threshold:
+            note = (
+                f"智能初审：L1 硬门槛全部通过，但检出全维 action==state 同帧相等（占比 {max_copy:.1%}）；"
+                "若训练端已统一做 +1 帧动作偏移可手动改为「可进管线」，否则请先做动作时间偏移。"
+            )
+            return "needs_adaptation", note, is_sampled
+        parts = ["智能初审：L1 硬门槛全部通过，放行可进管线"]
+        if l2_hints:
+            parts.append(f"（L2 提醒：{'、'.join(l2_hints)}）")
+        if is_sampled:
+            parts.append("；当前为快速抽样 12 子集，正式导出完整清单前请执行一次深度全检")
+        return "ready", "".join(parts) + "。", is_sampled
+
+    first_l1 = _extract_first_l1_failure(report)
+    if row.auto_verdict == "partial_pass":
+        usable = row.subset_passed + row.subset_warned
+        note = (
+            f"智能初审：部分子集通过（可用 {usable}/{row.subset_total}，未过 {row.subset_failed}）；"
+            f"首个未过原因：{first_l1}。"
+        )
+        return "needs_adaptation", note, is_sampled
+    return (
+        "needs_adaptation",
+        f"智能初审：存在 L1 硬门槛未通过（{first_l1}），需转换或修复后重检。",
+        is_sampled,
+    )
+
+
+def auto_review_pending_checks(
+    session: Session,
+    arch_id: int,
+    *,
+    dataset_ids: Sequence[str] = (),
+    ctx: WriteContext,
+) -> AutoReviewResult:
+    """对当前账号可见且处于「待人工审核」的已检数据集批量执行智能初审，绝不覆写既有人工结论。"""
+    utc_now = _utc_moment(ctx.now)
+    arch = _require_arch_row(session, arch_id, stage="批量智能初审")
+    check_spec = CheckSpec.model_validate(arch.check_spec_json)
+    datasets = _load_indexed_datasets(session)
+    ds_by_id = {item.dataset_id: item for item in datasets}
+    access_map = (
+        resolve_dataset_access(
+            session, ds_by_id.keys(), account_id=ctx.actor.account_id, role=ctx.role
+        )
+        if ctx.actor.account_id is not None
+        else None
+    )
+    selected_ids = _normalize_selected_values(dataset_ids)
+    query = select(DatasetArchitectureCheckRow).where(
+        DatasetArchitectureCheckRow.arch_id == arch_id,
+        DatasetArchitectureCheckRow.pipeline_decision == "pending_review",
+    )
+    if selected_ids:
+        query = query.where(DatasetArchitectureCheckRow.dataset_id.in_(frozenset(selected_ids)))
+    rows = tuple(session.scalars(query.order_by(DatasetArchitectureCheckRow.dataset_id)))
+
+    ready_count = 0
+    needs_adaptation_count = 0
+    skipped_count = 0
+    sampled_ids: list[str] = []
+
+    for row in rows:
+        ds_meta = ds_by_id.get(row.dataset_id)
+        if ds_meta is None or (access_map is not None and not access_map[row.dataset_id].visible):
+            skipped_count += 1
+            continue
+        if (
+            row.auto_verdict not in {"pass", "warning", "fail", "partial_pass"}
+            or row.subset_skipped_offline > 0
+        ):
+            skipped_count += 1
+            continue
+
+        decision, raw_note, is_sampled = _derive_auto_review_decision(row, check_spec)
+        row.pipeline_decision = decision
+        row.decision_note = _clip(raw_note, _MAX_DECISION_NOTE_CHARS)
+        row.reviewed_by_id = ctx.actor.account_id
+        row.reviewed_by_name = ctx.actor.name
+        row.reviewed_at = utc_now
+        if decision == "ready":
+            ready_count += 1
+        else:
+            needs_adaptation_count += 1
+        if is_sampled:
+            sampled_ids.append(row.dataset_id)
+
+        object_id = _clip(f"{row.dataset_id}:{arch_id}", 64)
+        append_operation(
+            session,
+            OperationEvent(
+                occurred_at=utc_now,
+                actor=ctx.actor,
+                operation=OperationType.REVIEW_DATASET_ARCHITECTURE,
+                target=ObjectRef(
+                    "dataset_arch_check", object_id, _clip(f"{ds_meta.name} / {arch.name}", 64)
+                ),
+                result=OperationResult.SUCCESS,
+                failure_category=None,
+                context=ctx.audit,
+                details=OperationDetails(
+                    before=AuditValues(pipeline_decision="pending_review"),
+                    after=AuditValues(
+                        arch_slug=arch.slug,
+                        pipeline_decision=decision,
+                        spec_version=arch.spec_version,
+                    ),
+                ),
+            ),
+        )
+
+    session.flush()
+    return AutoReviewResult(
+        arch_id=arch_id,
+        reviewed_count=ready_count + needs_adaptation_count,
+        ready_count=ready_count,
+        needs_adaptation_count=needs_adaptation_count,
+        skipped_count=skipped_count,
+        sampled_subset_dataset_ids=tuple(sampled_ids),
     )
 
 

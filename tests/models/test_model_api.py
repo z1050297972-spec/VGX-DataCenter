@@ -984,6 +984,9 @@ def test_model_api_manifest_enhanced_fields_save_acl_and_prune(tmp_path: Path) -
             for s in d["passed_subsets"]
         ] == ["data_pub"]
 
+        # 3b. 成员调用 POST /checks/auto-review：仅初审可见且仍处于 pending_review 的 ds_mixed。
+        _assert_member_auto_review(env, arch_id)
+
         # 4. 历史导出文件超过 50 个时按修改时间自动清理最旧文件，始终保留最新文件。
         manifests_dir = env.paths.root / "model-manifests"
         oldest = manifests_dir / "legacy-20250101T000000Z-00000000.json"
@@ -1070,6 +1073,24 @@ def test_model_api_manifest_enhanced_fields_save_acl_and_prune(tmp_path: Path) -
         member_weights = env.case.client.get("/api/models/weights").json()["items"]
         assert member_weights[0]["dataset_ids"] == ["ds_pub"]
         assert member_weights[0]["dataset_names"] == {"ds_pub": "ds_pub"}
+
+
+def _assert_member_auto_review(env: Any, arch_id: int) -> None:
+    """验证成员调用智能初审严格遵守存储根 ACL 且不覆盖既有人工审核备注。"""
+    auto_rev = env.case.client.post(
+        f"/api/models/architectures/{arch_id}/checks/auto-review", json={}
+    )
+    assert auto_rev.status_code == 200, auto_rev.text
+    auto_body = auto_rev.json()
+    assert auto_body["reviewed_count"] == 1
+    assert auto_body["ready_count"] == 1
+    assert auto_body["needs_adaptation_count"] == 0
+    pub_detail = env.case.client.get(f"/api/models/architectures/{arch_id}/checks/ds_pub").json()
+    assert pub_detail["decision_note"] == "可入训"
+    mixed_detail = env.case.client.get(
+        f"/api/models/architectures/{arch_id}/checks/ds_mixed"
+    ).json()
+    assert mixed_detail["pipeline_decision"] == "ready"
 
 
 def test_save_manifest_state_dir_fallback_and_unconfigured_error(tmp_path: Path) -> None:

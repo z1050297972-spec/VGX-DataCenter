@@ -34,6 +34,7 @@ import { toFailureView } from "../api/problems";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { InlineJobProgressBanner } from "../jobs/InlineJobProgressBanner";
 import {
+  useAutoReviewDatasetArchChecks,
   useExportModelPassedManifest,
   useModelAdmissionMatrix,
   useModelArchitectures,
@@ -207,6 +208,21 @@ function collectUncheckedDatasetIds(items: readonly AdmissionMatrixItem[]): stri
     .map((item) => item.dataset_id);
 }
 
+function collectAutoReviewableDatasetIds(items: readonly AdmissionMatrixItem[]): string[] {
+  return items
+    .filter(
+      (item) =>
+        !item.dataset_removed &&
+        item.pipeline_decision === "pending_review" &&
+        item.subset_skipped_offline === 0 &&
+        (item.auto_verdict === "pass" ||
+          item.auto_verdict === "warning" ||
+          item.auto_verdict === "fail" ||
+          item.auto_verdict === "partial_pass"),
+    )
+    .map((item) => item.dataset_id);
+}
+
 function buildMatrixFilterPayload(state: {
   readonly onlyStale: boolean;
   readonly autoVerdict: AutoVerdict | undefined;
@@ -314,12 +330,14 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
   );
 
   const submitChecks = useSubmitDatasetArchChecks();
+  const autoReviewChecks = useAutoReviewDatasetArchChecks();
   const exportManifest = useExportModelPassedManifest();
   const saveManifest = useSaveModelPassedManifest();
 
   const items = matrixQuery.data?.items ?? [];
   const staleDatasetIds = collectStaleDatasetIds(items);
   const uncheckedDatasetIds = collectUncheckedDatasetIds(items);
+  const autoReviewableIds = collectAutoReviewableDatasetIds(items);
   const selectedDatasetIds = selectedRowKeys.map(String);
   const exportDatasetIds =
     selectedDatasetIds.length > 0 && manifestOnlySelected ? selectedDatasetIds : undefined;
@@ -461,6 +479,29 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
     });
   }
 
+  function handleAutoReview(): void {
+    if (effectiveArchId === null) return;
+    setNotice(null);
+    const targetIds = selectedDatasetIds.length > 0 ? selectedDatasetIds : autoReviewableIds;
+    autoReviewChecks.mutate(
+      {
+        archId: effectiveArchId,
+        payload: { dataset_ids: targetIds },
+      },
+      {
+        onSuccess: (res) => {
+          const sampledHint =
+            res.sampled_subset_dataset_ids.length > 0
+              ? `；其中 ${String(res.sampled_subset_dataset_ids.length)} 个多子集容器当前为 12 子集快速抽样，正式导出全量清单前建议勾选执行一次「深度全检」`
+              : "";
+          setNotice(
+            `已完成智能初审：共审 ${String(res.reviewed_count)} 个（放行「可进管线」 ${String(res.ready_count)} 个、标记「需适配」 ${String(res.needs_adaptation_count)} 个）${sampledHint}。`,
+          );
+        },
+      },
+    );
+  }
+
   const columns = buildMatrixColumns({
     busy: submittingChecks,
     onReview: setReviewDatasetId,
@@ -473,6 +514,7 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
     archQuery.error ??
     matrixQuery.error ??
     submitChecks.error ??
+    autoReviewChecks.error ??
     exportManifest.error ??
     saveManifest.error;
   const isEmptyArchs = architectures.length === 0 && !archQuery.isPending;
@@ -516,7 +558,9 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
             selectedCount={selectedDatasetIds.length}
             staleCount={staleDatasetIds.length}
             uncheckedCount={uncheckedDatasetIds.length}
+            autoReviewCount={autoReviewableIds.length}
             submitting={submittingChecks}
+            autoReviewing={autoReviewChecks.isPending}
             exporting={exportManifest.isPending}
             savingManifest={saveManifest.isPending}
             hasArch={effectiveArchId !== null}
@@ -538,6 +582,7 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
             onCheckUnchecked={() => {
               void triggerChecks(uncheckedDatasetIds, false, "批量检查未检数据集");
             }}
+            onAutoReview={handleAutoReview}
             onManifestOnlyReadyChange={setManifestOnlyReady}
             onManifestExcludeStaleChange={setManifestExcludeStale}
             onManifestPassOnlyChange={setManifestPassOnly}
@@ -792,7 +837,9 @@ function AdmissionBatchCard({
   selectedCount,
   staleCount,
   uncheckedCount,
+  autoReviewCount,
   submitting,
+  autoReviewing,
   exporting,
   savingManifest,
   hasArch,
@@ -806,6 +853,7 @@ function AdmissionBatchCard({
   onDeepBatch,
   onRecheckStale,
   onCheckUnchecked,
+  onAutoReview,
   onManifestOnlyReadyChange,
   onManifestExcludeStaleChange,
   onManifestPassOnlyChange,
@@ -818,7 +866,9 @@ function AdmissionBatchCard({
   readonly selectedCount: number;
   readonly staleCount: number;
   readonly uncheckedCount: number;
+  readonly autoReviewCount: number;
   readonly submitting: boolean;
+  readonly autoReviewing: boolean;
   readonly exporting: boolean;
   readonly savingManifest: boolean;
   readonly hasArch: boolean;
@@ -832,6 +882,7 @@ function AdmissionBatchCard({
   readonly onDeepBatch: () => void;
   readonly onRecheckStale: () => void;
   readonly onCheckUnchecked: () => void;
+  readonly onAutoReview: () => void;
   readonly onManifestOnlyReadyChange: (val: boolean) => void;
   readonly onManifestExcludeStaleChange: (val: boolean) => void;
   readonly onManifestPassOnlyChange: (val: boolean) => void;
@@ -933,6 +984,15 @@ function AdmissionBatchCard({
                     </Button>
                   </Tooltip>
                 )}
+                <Tooltip title="对已完成自动检查但仍处于「待人工审核」的数据集自动给初审结论：L1 硬门槛全过且无全维同帧拷贝的直接放行「可进管线」，其余标为「需适配」并写明原因（不会覆盖已审核记录）">
+                  <Button
+                    disabled={autoReviewCount === 0 || autoReviewing || submitting}
+                    loading={autoReviewing}
+                    onClick={onAutoReview}
+                  >
+                    智能初审待复核{autoReviewCount > 0 ? ` (${String(autoReviewCount)})` : ""}
+                  </Button>
+                </Tooltip>
               </Space>
             </div>
           </section>
