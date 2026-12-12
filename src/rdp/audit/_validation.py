@@ -169,9 +169,10 @@ def operation_shape(value: OperationEvent, checked: OperationDetails) -> None:
     creating = value.operation in {OperationType.CREATE_ACCOUNT, OperationType.CREATE_FIRST_ADMIN}
     if creating and checked.before.model_dump(exclude_none=True):
         raise invalid("before")
-    if value.operation is OperationType.DELETE_ACCOUNT and checked.after.model_dump(
-        exclude_none=True
-    ):
+    if value.operation in {
+        OperationType.DELETE_ACCOUNT,
+        OperationType.DELETE_MODEL_ARCHITECTURE,
+    } and checked.after.model_dump(exclude_none=True):
         raise invalid("after")
     if (value.operation is OperationType.SET_RETENTION) != (value.target.kind == "audit_settings"):
         raise invalid("target")
@@ -224,6 +225,7 @@ def _platform_v2_target(value: OperationEvent) -> None:
                 OperationType.UPDATE_MODEL_ARCHITECTURE,
                 OperationType.RETIRE_MODEL_ARCHITECTURE,
                 OperationType.RESTORE_MODEL_ARCHITECTURE,
+                OperationType.DELETE_MODEL_ARCHITECTURE,
                 OperationType.UPDATE_MODEL_SETTINGS,
             },
             "model_architecture",

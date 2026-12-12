@@ -757,6 +757,15 @@ function handleArchDetailOrPatch(
   archId: number,
   arch: ModelArchitecture,
 ): Response {
+  if (ctx.method === "DELETE") {
+    ctx.setArchList(ctx.getArchList().filter((a) => a.arch_id !== archId));
+    return Response.json({
+      arch_id: archId,
+      slug: arch.slug,
+      name: arch.name,
+      deleted_check_count: 0,
+    });
+  }
   if (ctx.method !== "PATCH") return Response.json(arch);
   const patch = ctx.body as { name?: string; check_spec?: CheckSpec };
   const updated: ModelArchitecture = {
@@ -813,47 +822,107 @@ function handleCheckDetailRoute(ctx: ArchRouteCtx, suffix: string): Response {
   return Response.json(ctx.getCheckDetail());
 }
 
-function handleWeightRoutes(ctx: {
+interface WeightRouteCtx {
   readonly method: string;
   readonly url: URL;
   readonly body: unknown;
+  readonly getArchList: () => ModelArchitecture[];
   readonly getWeightList: () => ModelWeight[];
   readonly setWeightList: (next: ModelWeight[]) => void;
-}): Response | null {
-  const { pathname } = ctx.url;
-  if (pathname === "/api/models/weights") {
-    if (ctx.method === "POST") {
-      const input = ctx.body as {
-        arch_id: number;
-        name: string;
-        storage_rel_path: string;
-        weight_kind: ModelWeight["weight_kind"];
-        dataset_ids: string[];
-        description?: string | null;
-      };
-      const created: ModelWeight = {
-        ...sampleWeight,
-        weight_id: ctx.getWeightList().length + 200,
-        arch_id: input.arch_id,
-        name: input.name,
-        storage_rel_path: input.storage_rel_path,
-        full_disk_path: `/mnt/nas_weights/models/lingbot_vla_v2/weights/${input.storage_rel_path}`,
-        weight_kind: input.weight_kind,
-        dataset_ids: input.dataset_ids,
-        description: input.description ?? null,
-        disk_status: "unchecked",
-        size_bytes: null,
-        file_count: null,
-      };
-      ctx.setWeightList([...ctx.getWeightList(), created]);
-      return Response.json(created, { status: 201 });
-    }
-    const items = ctx.getWeightList();
-    const totalSize = items.reduce((acc, item) => acc + (item.size_bytes ?? 0), 0);
-    return Response.json({ items, total_count: items.length, total_size_bytes: totalSize });
-  }
+  readonly scanSnapshot: WeightsScanSnapshot | null;
+}
 
-  const weightMatch = /^\/api\/models\/weights\/(\d+)(\/status)?$/u.exec(pathname);
+function handleWeightRoutes(ctx: WeightRouteCtx): Response | null {
+  const { pathname } = ctx.url;
+  if (pathname === "/api/models/weights/scan" && ctx.method === "POST") {
+    return Response.json({ ...completedJob, job_id: "502" }, { status: 202 });
+  }
+  if (pathname === "/api/models/weights/scan/latest" && ctx.method === "GET") {
+    return handleStandaloneScanLatestRoute(ctx);
+  }
+  if (pathname === "/api/models/weights") {
+    return handleWeightsCollectionRoute(ctx);
+  }
+  return handleSingleWeightRoute(ctx);
+}
+
+function handleStandaloneScanLatestRoute(ctx: WeightRouteCtx): Response {
+  const rootName = ctx.url.searchParams.get("storage_root_name") ?? "nas_weights";
+  const baseRelDir = ctx.url.searchParams.get("base_rel_dir") ?? "";
+  return Response.json({
+    arch_id: null,
+    storage_root_name: rootName,
+    base_rel_dir: baseRelDir,
+    job: ctx.scanSnapshot ? { ...completedJob, job_id: "77" } : null,
+    snapshot: ctx.scanSnapshot
+      ? {
+          ...ctx.scanSnapshot,
+          arch_id: null,
+          arch_slug: "standalone",
+          storage_root_name: rootName,
+          weights_base_rel_dir: baseRelDir,
+        }
+      : null,
+  });
+}
+
+function handleWeightsCollectionRoute(ctx: WeightRouteCtx): Response {
+  if (ctx.method === "POST") {
+    const input = ctx.body as {
+      arch_id?: number | null;
+      storage_root_name?: string | null;
+      base_rel_dir?: string | null;
+      name: string;
+      storage_rel_path: string;
+      weight_kind: ModelWeight["weight_kind"];
+      dataset_ids: string[];
+      description?: string | null;
+    };
+    const arch =
+      input.arch_id != null
+        ? (ctx.getArchList().find((a) => a.arch_id === input.arch_id) ?? sampleArchitecture)
+        : null;
+    const rootName = arch?.storage_root_name ?? input.storage_root_name ?? "nas_weights";
+    const baseRelDir = arch
+      ? (arch.effective_weights_rel_dir ?? arch.base_rel_dir ?? "")
+      : (input.base_rel_dir ?? "");
+    const relCombined = baseRelDir
+      ? `${baseRelDir}/${input.storage_rel_path}`
+      : input.storage_rel_path;
+    const created: ModelWeight = {
+      ...sampleWeight,
+      weight_id: ctx.getWeightList().length + 200,
+      arch_id: arch ? arch.arch_id : null,
+      arch_slug: arch ? arch.slug : null,
+      arch_name: arch ? arch.name : null,
+      storage_root_name: rootName,
+      base_rel_dir: baseRelDir,
+      name: input.name,
+      storage_rel_path: input.storage_rel_path,
+      full_disk_path: `/mnt/${rootName}/${relCombined}`,
+      weight_kind: input.weight_kind,
+      dataset_ids: input.dataset_ids,
+      description: input.description ?? null,
+      disk_status: "unchecked",
+      size_bytes: null,
+      file_count: null,
+    };
+    ctx.setWeightList([...ctx.getWeightList(), created]);
+    return Response.json(created, { status: 201 });
+  }
+  const standaloneOnly = ctx.url.searchParams.get("standalone_only") === "true";
+  const archParam = ctx.url.searchParams.get("arch_id");
+  const items = ctx.getWeightList().filter((item) => {
+    if (standaloneOnly) return item.arch_id == null;
+    if (archParam !== null) return item.arch_id === Number(archParam);
+    return true;
+  });
+  const totalSize = items.reduce((acc, item) => acc + (item.size_bytes ?? 0), 0);
+  return Response.json({ items, total_count: items.length, total_size_bytes: totalSize });
+}
+
+function handleSingleWeightRoute(ctx: WeightRouteCtx): Response | null {
+  const weightMatch = /^\/api\/models\/weights\/(\d+)(\/status)?$/u.exec(ctx.url.pathname);
   if (!weightMatch) return null;
   const weightId = Number(weightMatch[1]);
   const isStatus = Boolean(weightMatch[2]);
@@ -867,9 +936,27 @@ function handleWeightRoutes(ctx: {
   }
   if (!isStatus && ctx.method === "PATCH") {
     const input = ctx.body as Partial<ModelWeight>;
-    const updated: ModelWeight = { ...existing, ...input };
+    const archPatch = resolveWeightArchPatch(ctx.getArchList(), existing, input);
+    const updated: ModelWeight = { ...existing, ...input, ...archPatch };
     ctx.setWeightList(ctx.getWeightList().map((w) => (w.weight_id === weightId ? updated : w)));
     return Response.json(updated);
   }
   return Response.json(existing);
+}
+
+function resolveWeightArchPatch(
+  archList: readonly ModelArchitecture[],
+  existing: ModelWeight,
+  input: Partial<ModelWeight>,
+): Partial<ModelWeight> {
+  if (!("arch_id" in input)) return {};
+  if (input.arch_id == null) {
+    return { arch_id: null, arch_name: null, arch_slug: null };
+  }
+  const targetArch = archList.find((a) => a.arch_id === input.arch_id);
+  return {
+    arch_id: input.arch_id,
+    arch_name: targetArch?.name ?? existing.arch_name,
+    arch_slug: targetArch?.slug ?? existing.arch_slug,
+  };
 }

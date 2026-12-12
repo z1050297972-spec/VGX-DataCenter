@@ -67,11 +67,15 @@ from rdp.jobs.model_registry.dependencies import (
 )
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import ExecutionMode, JobProgress, RecoveryMode
-from rdp.models.models import ModelArchitectureRow, ModelWeightRow
+from rdp.models.models import ModelArchitectureRow, ModelSettingsRow, ModelWeightRow
 from rdp.models.schemas import WeightKind
 from rdp.models.service import resolve_arch_weights_rel_dir
 from rdp.storage_access.models import StorageRootRow, StorageUsageKind
-from rdp.storage_access.reserved import HIDDEN_OR_TRASH_PREFIXES, is_in_progress_marker
+from rdp.storage_access.reserved import (
+    HIDDEN_OR_TRASH_PREFIXES,
+    is_in_progress_marker,
+    normalize_ignore_rel_path,
+)
 
 _WEIGHT_USAGES = frozenset({StorageUsageKind.MODEL_WEIGHTS.value, StorageUsageKind.MIXED.value})
 # 跳过 NAS 与系统保留目录，不把回收站或缓存误识别为模型权重。
@@ -108,11 +112,13 @@ def _sanitize_utf8(value: str) -> str:
 
 
 class ScanModelWeightsParameters(BaseModel):
-    """模型权重一层扫描作业参数。"""
+    """模型权重一层扫描作业参数（支持按 arch_id 扫描架构目录或按存储根/子目录扫描独立模型）。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
-    arch_id: int = Field(strict=True, ge=1)
+    arch_id: int | None = Field(default=None, strict=True, ge=1)
+    storage_root_name: str | None = Field(default=None, min_length=1, max_length=64)
+    base_rel_dir: str | None = Field(default=None, max_length=512)
     auto_register: bool = False
     default_weight_kind: WeightKind = "other"
 
@@ -137,8 +143,8 @@ class WeightsScanSnapshot(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     job_id: int
-    arch_id: int
-    arch_slug: str
+    arch_id: int | None = None
+    arch_slug: str = "standalone"
     storage_root_name: str
     weights_base_rel_dir: str
     scanned_at: AwareDatetime
@@ -167,14 +173,29 @@ class DirObservation:
 
 @dataclass(frozen=True)
 class _ScanTarget:
-    """从数据库读取并校验通过的权重扫描目标配置。"""
+    """从数据库读取并校验通过的权重扫描目标配置（支持架构目录或独立模型目录）。"""
 
-    arch_slug: str
+    arch_id: int | None
+    arch_slug: str | None
     arch_name: str
-    spec_version: int
+    spec_version: int | None
     root_name: str
     root_path: Path
     weights_rel: str
+
+
+def _arch_weight_clause(arch_id: int | None):
+    """构造按架构编号或独立模型（arch_id IS NULL）匹配的 SQLAlchemy 条件。"""
+    return (
+        ModelWeightRow.arch_id.is_(None) if arch_id is None else ModelWeightRow.arch_id == arch_id
+    )
+
+
+def _scan_target_diag_object(arch_id: int | None, root_name: str) -> DiagnosticObject:
+    """构造权重扫描诊断的目标对象引用。"""
+    if arch_id is not None:
+        return DiagnosticObject(key="arch_id", value=str(arch_id))
+    return DiagnosticObject(key="storage_root", value=root_name)
 
 
 @dataclass(frozen=True)
@@ -239,7 +260,7 @@ class ScanModelWeightsExecutor:
                 context=context,
                 deps=deps,
                 params=params,
-                arch_slug=target.arch_slug,
+                arch_slug=target.arch_slug or "standalone",
                 root_name=target.root_name,
                 weights_rel=target.weights_rel,
                 scanned_at=scanned_at,
@@ -303,6 +324,7 @@ class ScanModelWeightsExecutor:
         _report_scan_completion(
             context=context,
             arch_id=params.arch_id,
+            root_name=target.root_name,
             total_dirs=len(top_dirs),
             snapshot=snapshot,
             invalid_utf8_dirs=invalid_utf8_dirs,
@@ -320,7 +342,7 @@ class ScanModelWeightsExecutor:
         mid_scan_counts: tuple[int, int] | None = None,
     ) -> None:
         """存储根离线时仅标记 offline 并保留既有大小与文件数，绝不误判为缺失。"""
-        arch_slug = target.arch_slug
+        arch_slug = target.arch_slug or "standalone"
         root_name = target.root_name
         weights_rel = target.weights_rel
         snapshot = WeightsScanSnapshot(
@@ -340,16 +362,18 @@ class ScanModelWeightsExecutor:
         )
 
         def _commit_offline(session: Session) -> None:
-            arch_row = session.get(ModelArchitectureRow, params.arch_id)
-            if arch_row is not None:
-                arch_row.dir_status = "offline"
-                arch_row.dir_checked_at = scanned_at
-            for row in session.scalars(
-                select(ModelWeightRow).where(
-                    ModelWeightRow.arch_id == params.arch_id,
-                    ModelWeightRow.storage_root_name == root_name,
-                )
-            ):
+            if params.arch_id is not None:
+                arch_row = session.get(ModelArchitectureRow, params.arch_id)
+                if arch_row is not None:
+                    arch_row.dir_status = "offline"
+                    arch_row.dir_checked_at = scanned_at
+            stmt = select(ModelWeightRow).where(
+                _arch_weight_clause(params.arch_id),
+                ModelWeightRow.storage_root_name == root_name,
+            )
+            if params.arch_id is None:
+                stmt = stmt.where(ModelWeightRow.base_rel_dir == weights_rel)
+            for row in session.scalars(stmt):
                 row.disk_status = "offline"
                 row.updated_at = scanned_at
 
@@ -417,7 +441,7 @@ class ScanModelWeightsExecutor:
                 tuple(
                     session.scalars(
                         select(ModelWeightRow.weight_id).where(
-                            ModelWeightRow.arch_id == params.arch_id,
+                            _arch_weight_clause(params.arch_id),
                             ModelWeightRow.storage_root_name == root_name,
                             ModelWeightRow.base_rel_dir == weights_rel,
                         )
@@ -441,13 +465,14 @@ class ScanModelWeightsExecutor:
         )
 
         def _commit_missing(session: Session) -> None:
-            arch_row = session.get(ModelArchitectureRow, params.arch_id)
-            if arch_row is not None:
-                arch_row.dir_status = "missing"
-                arch_row.dir_checked_at = scanned_at
+            if params.arch_id is not None:
+                arch_row = session.get(ModelArchitectureRow, params.arch_id)
+                if arch_row is not None:
+                    arch_row.dir_status = "missing"
+                    arch_row.dir_checked_at = scanned_at
             for row in session.scalars(
                 select(ModelWeightRow).where(
-                    ModelWeightRow.arch_id == params.arch_id,
+                    _arch_weight_clause(params.arch_id),
                     ModelWeightRow.storage_root_name == root_name,
                     ModelWeightRow.base_rel_dir == weights_rel,
                 )
@@ -465,12 +490,12 @@ class ScanModelWeightsExecutor:
                 category=DiagnosticCategory.INPUT,
                 stage="扫描模型权重",
                 source="平台",
-                objects=(DiagnosticObject(key="arch_id", value=str(params.arch_id)),),
+                objects=(_scan_target_diag_object(params.arch_id, root_name),),
                 rule="model_weights.dir_missing",
-                actual=f"架构权重目录尚不存在：{weights_rel}",
-                expected="先执行创建架构目录作业或在存储根创建对应目录",
+                actual=f"权重目录尚不存在：{weights_rel or '/'}",
+                expected="先创建目标目录或放入一级权重目录后再执行扫描",
                 consequence="本次扫描未发现一级权重目录",
-                next_step="点击「准备目录」创建目录后再执行扫描",
+                next_step="确认存储根与相对目录存在后再执行扫描",
             )
         )
         context.reporter.report(
@@ -488,33 +513,80 @@ class ScanModelWeightsExecutor:
         )
 
 
+def _normalize_standalone_scan_rel_dir(raw: str | None) -> str:
+    """规范化独立模型扫描相对子目录；空串表示直接扫描存储根顶层。"""
+    if raw is None:
+        return ""
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    try:
+        return normalize_ignore_rel_path(cleaned)
+    except Exception as error:
+        raise job_input_error(
+            stage="扫描模型权重",
+            field="base_rel_dir",
+            actual=f"独立模型扫描子目录路径非法：{raw}",
+            expected="不含前导 /、.. 或控制字符的规范相对路径",
+        ) from error
+
+
 def _load_scan_target(
     deps: ModelRegistryDependencies, params: ScanModelWeightsParameters
 ) -> _ScanTarget:
-    """校验架构与绑定存储根配置并返回不可变扫描目标。"""
+    """校验架构或独立模型存储根配置并返回不可变扫描目标。"""
     with session_scope(deps.engine, read_only=True) as session:
-        arch = session.get(ModelArchitectureRow, params.arch_id)
-        if arch is None:
-            raise job_input_error(
-                stage="扫描模型权重",
-                field="arch_id",
-                actual=f"模型架构 #{params.arch_id} 不存在",
-                expected="已登记的模型架构编号",
+        if params.arch_id is not None:
+            arch = session.get(ModelArchitectureRow, params.arch_id)
+            if arch is None:
+                raise job_input_error(
+                    stage="扫描模型权重",
+                    field="arch_id",
+                    actual=f"模型架构 #{params.arch_id} 不存在",
+                    expected="已登记的模型架构编号",
+                )
+            weights_rel = resolve_arch_weights_rel_dir(arch.base_rel_dir, arch.weights_rel_dir)
+            if not arch.storage_root_name or not weights_rel:
+                raise job_input_error(
+                    stage="扫描模型权重",
+                    field="storage_root_name",
+                    actual=f"模型架构「{arch.name}」尚未绑定权重存储根与基础目录",
+                    expected="已配置权重存储根与目录的模型架构",
+                )
+            target_root_name = arch.storage_root_name
+            arch_slug: str | None = arch.slug
+            arch_name = arch.name
+            spec_version: int | None = arch.spec_version
+        else:
+            settings = session.get(ModelSettingsRow, 1)
+            raw_root = params.storage_root_name.strip() if params.storage_root_name else None
+            target_root_name = raw_root or (
+                settings.default_storage_root_name if settings is not None else None
             )
-        weights_rel = resolve_arch_weights_rel_dir(arch.base_rel_dir, arch.weights_rel_dir)
-        if not arch.storage_root_name or not weights_rel:
-            raise job_input_error(
-                stage="扫描模型权重",
-                field="storage_root_name",
-                actual=f"模型架构「{arch.name}」尚未绑定权重存储根与基础目录",
-                expected="已配置权重存储根与目录的模型架构",
+            if not target_root_name:
+                raise job_input_error(
+                    stage="扫描模型权重",
+                    field="storage_root_name",
+                    actual="独立模型扫描未指定权重存储根，且尚未配置全局默认权重存储根",
+                    expected="指定有效的模型权重存储根名称",
+                )
+            weights_rel = (
+                _normalize_standalone_scan_rel_dir(params.base_rel_dir)
+                if params.base_rel_dir is not None
+                else _normalize_standalone_scan_rel_dir(
+                    settings.default_base_rel_dir if settings is not None else None
+                )
             )
-        root = session.get(StorageRootRow, arch.storage_root_name)
+            arch_slug = None
+            arch_name = "独立模型"
+            spec_version = None
+
+        root = session.get(StorageRootRow, target_root_name)
         if root is None:
             raise job_input_error(
                 stage="扫描模型权重",
                 field="storage_root_name",
-                actual=f"存储根「{arch.storage_root_name}」不存在",
+                actual=f"存储根「{target_root_name}」不存在",
                 expected="已登记的动态存储根",
             )
         if root.usage_kind not in _WEIGHT_USAGES:
@@ -532,9 +604,10 @@ def _load_scan_target(
                 expected="writable=True 的权重存储根或关闭 auto_register",
             )
         return _ScanTarget(
-            arch_slug=arch.slug,
-            arch_name=arch.name,
-            spec_version=arch.spec_version,
+            arch_id=params.arch_id,
+            arch_slug=arch_slug,
+            arch_name=arch_name,
+            spec_version=spec_version,
             root_name=root.name,
             root_path=Path(root.path),
             weights_rel=weights_rel,
@@ -611,11 +684,13 @@ def _probe_and_list_weights_dir(
 ) -> tuple[bool, list[Path], int, tuple[str, ...]]:
     """在停滞监控线程内安全解析权重根目录并枚举第 1 层子目录（不再做全目录无条件 stat 刷新）。"""
     pulse()
-    weights_dir = safe_resolve_subdir(
-        root_path, weights_rel, create_missing=False, stage="扫描模型权重"
+    weights_dir = (
+        root_path
+        if weights_rel == ""
+        else safe_resolve_subdir(root_path, weights_rel, create_missing=False, stage="扫描模型权重")
     )
     pulse()
-    if not os.path.lexists(weights_dir) or not weights_dir.is_dir():
+    if weights_dir.is_symlink() or not os.path.lexists(weights_dir) or not weights_dir.is_dir():
         return False, [], 0, ()
     invalid_utf8: list[str] = []
     top_dirs, bare_file_count = _list_first_level_dirs(
@@ -688,6 +763,36 @@ def _scan_first_level_dirs(
     return observations
 
 
+def _collect_occupied_child_dirs(session: Session, root_name: str, weights_rel: str) -> set[str]:
+    """收集目标目录下一级已被其他架构或分类子目录占用的子目录名，避免在顶层扫描时误判为单个权重。"""
+    occupied: set[str] = set()
+    prefix = f"{weights_rel}/" if weights_rel else ""
+    for row in session.scalars(
+        select(ModelWeightRow).where(ModelWeightRow.storage_root_name == root_name)
+    ):
+        if row.base_rel_dir == weights_rel:
+            occupied.add(row.storage_rel_path)
+        elif row.base_rel_dir.startswith(prefix):
+            rest = row.base_rel_dir[len(prefix) :]
+            first_seg = rest.split("/", 1)[0]
+            if first_seg:
+                occupied.add(first_seg)
+    for arch in session.scalars(
+        select(ModelArchitectureRow).where(ModelArchitectureRow.storage_root_name == root_name)
+    ):
+        eff = resolve_arch_weights_rel_dir(arch.base_rel_dir, arch.weights_rel_dir)
+        for rel in (arch.base_rel_dir, eff):
+            if not rel:
+                continue
+            if not prefix:
+                occupied.add(rel.split("/", 1)[0])
+            elif rel.startswith(prefix):
+                first_seg = rel[len(prefix) :].split("/", 1)[0]
+                if first_seg:
+                    occupied.add(first_seg)
+    return occupied
+
+
 def _build_scan_snapshot(
     *,
     deps: ModelRegistryDependencies,
@@ -705,18 +810,23 @@ def _build_scan_snapshot(
             row.storage_rel_path
             for row in session.scalars(
                 select(ModelWeightRow).where(
-                    ModelWeightRow.arch_id == params.arch_id,
+                    _arch_weight_clause(params.arch_id),
                     ModelWeightRow.storage_root_name == target.root_name,
                     ModelWeightRow.base_rel_dir == target.weights_rel,
                 )
             )
         }
+        occupied_dirs = (
+            _collect_occupied_child_dirs(session, target.root_name, target.weights_rel)
+            if params.arch_id is None
+            else existing_rels
+        )
     existing_updated = sum(1 for rel in existing_rels if rel in obs_by_rel)
     missing_marked = len(existing_rels) - existing_updated
     auto_registered = 0
     unregistered: list[WeightsScanCandidate] = []
     for obs in observations:
-        if obs.rel_name in existing_rels:
+        if obs.rel_name in existing_rels or obs.rel_name in occupied_dirs:
             continue
         if params.auto_register:
             auto_registered += 1
@@ -735,7 +845,7 @@ def _build_scan_snapshot(
     return WeightsScanSnapshot(
         job_id=job_id,
         arch_id=params.arch_id,
-        arch_slug=target.arch_slug,
+        arch_slug=target.arch_slug or "standalone",
         storage_root_name=target.root_name,
         weights_base_rel_dir=target.weights_rel,
         scanned_at=scanned_at,
@@ -763,14 +873,15 @@ def _build_commit_scan_callback(
 
     def _commit_scan(session: Session) -> None:
         actor = resolve_job_actor(session, job_id)
-        arch_row = session.get(ModelArchitectureRow, params.arch_id)
-        if arch_row is not None:
-            arch_row.dir_status = "ready"
-            arch_row.dir_checked_at = scanned_at
+        if params.arch_id is not None:
+            arch_row = session.get(ModelArchitectureRow, params.arch_id)
+            if arch_row is not None:
+                arch_row.dir_status = "ready"
+                arch_row.dir_checked_at = scanned_at
         existing_rows = tuple(
             session.scalars(
                 select(ModelWeightRow).where(
-                    ModelWeightRow.arch_id == params.arch_id,
+                    _arch_weight_clause(params.arch_id),
                     ModelWeightRow.storage_root_name == target.root_name,
                     ModelWeightRow.base_rel_dir == target.weights_rel,
                 )
@@ -780,9 +891,14 @@ def _build_commit_scan_callback(
         used_names = {
             row.name
             for row in session.scalars(
-                select(ModelWeightRow).where(ModelWeightRow.arch_id == params.arch_id)
+                select(ModelWeightRow).where(_arch_weight_clause(params.arch_id))
             )
         }
+        occupied_dirs = (
+            _collect_occupied_child_dirs(session, target.root_name, target.weights_rel)
+            if params.arch_id is None
+            else set(by_rel)
+        )
         for rel, row in by_rel.items():
             obs_item = obs_by_rel.get(rel)
             if obs_item is not None:
@@ -796,7 +912,7 @@ def _build_commit_scan_callback(
 
         if params.auto_register:
             for obs_item in observations:
-                if obs_item.rel_name in by_rel:
+                if obs_item.rel_name in by_rel or obs_item.rel_name in occupied_dirs:
                     continue
                 unique_name = _pick_unique_weight_name(obs_item.rel_name, used_names)
                 used_names.add(unique_name)
@@ -823,6 +939,11 @@ def _build_commit_scan_callback(
                 )
                 session.add(new_row)
                 session.flush()
+                storage_path = (
+                    f"{target.weights_rel}/{obs_item.rel_name}"
+                    if target.weights_rel
+                    else obs_item.rel_name
+                )
                 append_operation(
                     session,
                     OperationEvent(
@@ -838,7 +959,7 @@ def _build_commit_scan_callback(
                             after=AuditValues(
                                 arch_slug=target.arch_slug,
                                 storage_root_name=target.root_name,
-                                storage_path=f"{target.weights_rel}/{obs_item.rel_name}"[:512],
+                                storage_path=storage_path[:512],
                                 weight_kind=params.default_weight_kind,
                                 dataset_count=0,
                             ),
@@ -846,29 +967,32 @@ def _build_commit_scan_callback(
                     ),
                 )
 
-        append_operation(
-            session,
-            OperationEvent(
-                occurred_at=scanned_at,
-                actor=actor,
-                operation=OperationType.UPDATE_MODEL_ARCHITECTURE,
-                target=ObjectRef("model_architecture", str(params.arch_id), target.arch_name[:64]),
-                result=OperationResult.SUCCESS,
-                failure_category=None,
-                context=OPS_AUDIT_CONTEXT,
-                details=OperationDetails(
-                    before=AuditValues(
-                        arch_slug=target.arch_slug, storage_root_name=target.root_name
+        if params.arch_id is not None and target.arch_slug is not None:
+            append_operation(
+                session,
+                OperationEvent(
+                    occurred_at=scanned_at,
+                    actor=actor,
+                    operation=OperationType.UPDATE_MODEL_ARCHITECTURE,
+                    target=ObjectRef(
+                        "model_architecture", str(params.arch_id), target.arch_name[:64]
                     ),
-                    after=AuditValues(
-                        arch_slug=target.arch_slug,
-                        storage_root_name=target.root_name,
-                        storage_path=target.weights_rel[:512],
-                        spec_version=target.spec_version,
+                    result=OperationResult.SUCCESS,
+                    failure_category=None,
+                    context=OPS_AUDIT_CONTEXT,
+                    details=OperationDetails(
+                        before=AuditValues(
+                            arch_slug=target.arch_slug, storage_root_name=target.root_name
+                        ),
+                        after=AuditValues(
+                            arch_slug=target.arch_slug,
+                            storage_root_name=target.root_name,
+                            storage_path=target.weights_rel[:512] if target.weights_rel else None,
+                            spec_version=target.spec_version,
+                        ),
                     ),
                 ),
-            ),
-        )
+            )
 
     return _commit_scan
 
@@ -876,7 +1000,8 @@ def _build_commit_scan_callback(
 def _report_scan_completion(
     *,
     context: ExecutionContext,
-    arch_id: int,
+    arch_id: int | None,
+    root_name: str,
     total_dirs: int,
     snapshot: WeightsScanSnapshot,
     invalid_utf8_dirs: Sequence[str] = (),
@@ -887,6 +1012,7 @@ def _report_scan_completion(
         + (1 if snapshot.bare_file_count > 0 else 0)
         + (1 if invalid_utf8_dirs else 0)
     )
+    target_obj = _scan_target_diag_object(arch_id, root_name)
     if invalid_utf8_dirs:
         context.reporter.diagnostic(
             Diagnostic(
@@ -895,7 +1021,7 @@ def _report_scan_completion(
                 stage="扫描模型权重",
                 source="平台",
                 objects=(
-                    DiagnosticObject(key="arch_id", value=str(arch_id)),
+                    target_obj,
                     DiagnosticObject(key="sample_dir", value=invalid_utf8_dirs[0]),
                 ),
                 rule="model_weights.invalid_utf8_ignored",
@@ -915,7 +1041,7 @@ def _report_scan_completion(
                 category=DiagnosticCategory.INPUT,
                 stage="扫描模型权重",
                 source="平台",
-                objects=(DiagnosticObject(key="arch_id", value=str(arch_id)),),
+                objects=(target_obj,),
                 rule="model_weights.bare_files_ignored",
                 actual=f"权重根目录下存在 {snapshot.bare_file_count} 个未归入子目录的裸文件，已按规范忽略",
                 expected="每个独立权重应放置在权重目录的第 1 层一级子目录内",

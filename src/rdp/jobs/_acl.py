@@ -347,15 +347,19 @@ def _collect_model_job_roots(
     if type_name not in {"model_arch_ensure_dir", "model_weights_scan"}:
         return
     arch_id = _parse_job_ref(parameters.get("arch_id"))
-    if arch_id is None:
-        return
-    if snapshot is not None and arch_id in snapshot.arch_roots:
-        root_name = snapshot.arch_roots[arch_id]
+    if arch_id is not None:
+        if snapshot is not None and arch_id in snapshot.arch_roots:
+            root_name = snapshot.arch_roots[arch_id]
+        else:
+            arch = session.get(ModelArchitectureRow, arch_id)
+            root_name = arch.storage_root_name if arch is not None else None
+            if snapshot is not None:
+                snapshot.arch_roots[arch_id] = root_name
+    elif type_name == "model_weights_scan":
+        raw_root = parameters.get("storage_root_name")
+        root_name = raw_root.strip() if isinstance(raw_root, str) and raw_root.strip() else None
     else:
-        arch = session.get(ModelArchitectureRow, arch_id)
-        root_name = arch.storage_root_name if arch is not None else None
-        if snapshot is not None:
-            snapshot.arch_roots[arch_id] = root_name
+        return
     if not root_name:
         return
     if type_name == "model_arch_ensure_dir" or parameters.get("auto_register") is True:

@@ -5,6 +5,7 @@ import {
   Button,
   Empty,
   Flex,
+  Input,
   Modal,
   Pagination,
   Select,
@@ -13,21 +14,40 @@ import {
   Typography,
 } from "antd";
 import type { Job } from "../api/jobs";
-import type { ModelArchitecture, WeightsScanCandidate, WeightsScanSnapshot } from "../api/models";
+import type {
+  ModelArchitecture,
+  ModelSettings,
+  WeightsScanCandidate,
+  WeightsScanSnapshot,
+} from "../api/models";
+import type { StorageRoot } from "../api/storage";
 import { toFailureView } from "../api/problems";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { formatBytes } from "../datasets/formatBytes";
 import { InlineJobProgressBanner, isJobSucceeded } from "../jobs/InlineJobProgressBanner";
 import { formatDateTime } from "../time";
 import { isJobTerminal, jobStatusLabel } from "../jobs/progress";
-import { useLatestWeightsScan, useScanModelWeights, useTrackedModelJob } from "./queries";
+import {
+  useLatestStandaloneWeightsScan,
+  useLatestWeightsScan,
+  useScanModelWeights,
+  useScanStandaloneModelWeights,
+  useTrackedModelJob,
+} from "./queries";
 import { WeightDiskStatusTag } from "./badges";
 import type { WeightCreatePrefill } from "./WeightFormModal";
+
+const STANDALONE_SCAN_TARGET = "standalone" as const;
+type ScanTargetValue = number | typeof STANDALONE_SCAN_TARGET;
 
 export interface WeightsScanModalProps {
   readonly open: boolean;
   readonly initialArchId: number | null;
+  readonly initialStandalone?: boolean;
   readonly architectures: readonly ModelArchitecture[];
+  readonly storageRoots?: readonly StorageRoot[];
+  readonly settings?: ModelSettings;
+  readonly knownStandaloneDirs?: readonly string[];
   readonly onClose: () => void;
   readonly onPrefillRegister: (prefill: WeightCreatePrefill) => void;
 }
@@ -105,36 +125,130 @@ function ScanJobStatusSection({
   );
 }
 
-/** 发起架构权重一级目录扫描，自动轮询结果快照，并对干净候选提供一键预填登记。 */
+function resolveEffectiveScanTarget(params: {
+  readonly scannableArchs: readonly ModelArchitecture[];
+  readonly weightRoots: readonly StorageRoot[];
+  readonly selectedTarget: ScanTargetValue | null;
+  readonly initialArchId: number | null;
+  readonly initialStandalone: boolean;
+}): ScanTargetValue | null {
+  if (params.selectedTarget === STANDALONE_SCAN_TARGET) return STANDALONE_SCAN_TARGET;
+  if (typeof params.selectedTarget === "number") {
+    const found = params.scannableArchs.find((item) => item.arch_id === params.selectedTarget);
+    if (found) return found.arch_id;
+  }
+  if (params.initialStandalone) return STANDALONE_SCAN_TARGET;
+  const fallbackArch = pickScannableArchId(params.scannableArchs, null, params.initialArchId);
+  if (fallbackArch !== null) return fallbackArch;
+  return params.weightRoots.length > 0 ? STANDALONE_SCAN_TARGET : null;
+}
+
+function useStandaloneTargetDefaults(
+  storageRoots: readonly StorageRoot[],
+  settings: ModelSettings | undefined,
+  knownStandaloneDirs: readonly string[],
+) {
+  const weightRoots = storageRoots.filter(
+    (root) => root.usage_kind === "model_weights" || root.usage_kind === "mixed",
+  );
+  const defaultRoot = settings?.default_storage_root_name ?? weightRoots[0]?.name ?? null;
+  const defaultRelDir = knownStandaloneDirs[0] ?? settings?.default_base_rel_dir ?? "";
+  return { weightRoots, defaultRoot, defaultRelDir };
+}
+
+function useScanModalQueries(params: {
+  readonly open: boolean;
+  readonly isStandalone: boolean;
+  readonly effectiveArchId: number | null;
+  readonly effectiveRootName: string | null;
+  readonly standaloneRelDir: string;
+}) {
+  const archLatestQuery = useLatestWeightsScan(
+    params.effectiveArchId,
+    params.open && !params.isStandalone,
+  );
+  const standaloneLatestQuery = useLatestStandaloneWeightsScan(
+    {
+      storage_root_name: params.effectiveRootName ?? undefined,
+      base_rel_dir: params.standaloneRelDir.trim(),
+    },
+    params.open && params.isStandalone && Boolean(params.effectiveRootName),
+  );
+  const latestQuery = params.isStandalone ? standaloneLatestQuery : archLatestQuery;
+  const scanArchMutation = useScanModelWeights();
+  const scanStandaloneMutation = useScanStandaloneModelWeights();
+  const starting = scanArchMutation.isPending || scanStandaloneMutation.isPending;
+  const activeError = scanArchMutation.error ?? scanStandaloneMutation.error ?? latestQuery.error;
+  return { latestQuery, scanArchMutation, scanStandaloneMutation, starting, activeError };
+}
+
+/** 发起架构或独立模型权重一级目录扫描，自动轮询结果快照，并对干净候选提供一键预填登记。 */
 export function WeightsScanModal({
   open,
   initialArchId,
+  initialStandalone = false,
   architectures,
+  storageRoots = [],
+  settings,
+  knownStandaloneDirs = [],
   onClose,
   onPrefillRegister,
 }: WeightsScanModalProps): ReactElement {
   const scannableArchs = architectures.filter((item) =>
     Boolean(item.storage_root_name && item.base_rel_dir),
   );
-  const [selectedArchId, setSelectedArchId] = useState<number | null>(initialArchId);
-  const effectiveArchId = pickScannableArchId(scannableArchs, selectedArchId, initialArchId);
+  const { weightRoots, defaultRoot, defaultRelDir } = useStandaloneTargetDefaults(
+    storageRoots,
+    settings,
+    knownStandaloneDirs,
+  );
+  const [selectedTarget, setSelectedTarget] = useState<ScanTargetValue | null>(
+    initialStandalone ? STANDALONE_SCAN_TARGET : initialArchId,
+  );
+  const [standaloneRoot, setStandaloneRoot] = useState<string | null>(defaultRoot);
+  const [standaloneRelDir, setStandaloneRelDir] = useState<string>(defaultRelDir);
 
-  const latestQuery = useLatestWeightsScan(effectiveArchId, open);
-  const scanMutation = useScanModelWeights();
+  const effectiveTarget = resolveEffectiveScanTarget({
+    scannableArchs,
+    weightRoots,
+    selectedTarget,
+    initialArchId,
+    initialStandalone,
+  });
+  const isStandalone = effectiveTarget === STANDALONE_SCAN_TARGET;
+  const effectiveArchId = typeof effectiveTarget === "number" ? effectiveTarget : null;
+  const effectiveRootName = standaloneRoot ?? weightRoots[0]?.name ?? null;
+
+  const { latestQuery, scanArchMutation, scanStandaloneMutation, starting, activeError } =
+    useScanModalQueries({
+      open,
+      isStandalone,
+      effectiveArchId,
+      effectiveRootName,
+      standaloneRelDir,
+    });
 
   const latestJob = useLiveScanJob(open, latestQuery.data?.job ?? null, () => {
     void latestQuery.refetch();
   });
   const snapshot = latestQuery.data?.snapshot ?? null;
   const { jobRunning, jobLabel } = resolveScanJobStatus(latestJob);
-  const activeError = scanMutation.error ?? latestQuery.error;
+  const canStartScan = isStandalone ? Boolean(effectiveRootName) : effectiveArchId !== null;
 
   function handleStartScan(): void {
-    if (effectiveArchId === null) return;
-    scanMutation.mutate({
-      archId: effectiveArchId,
-      payload: { auto_register: false, default_weight_kind: "other" },
-    });
+    if (isStandalone && effectiveRootName) {
+      scanStandaloneMutation.mutate({
+        storage_root_name: effectiveRootName,
+        base_rel_dir: standaloneRelDir.trim() || null,
+        auto_register: false,
+        default_weight_kind: "other",
+      });
+    } else if (effectiveArchId !== null) {
+      scanArchMutation.mutate({
+        archId: effectiveArchId,
+        payload: { auto_register: false, default_weight_kind: "other" },
+      });
+    }
   }
 
   return (
@@ -150,7 +264,7 @@ export function WeightsScanModal({
         <Alert
           type="info"
           showIcon
-          title="仅扫描架构权重目录的第 1 层直接子目录"
+          title="仅扫描目标权重目录的第 1 层直接子目录"
           description="系统会自动刷新 NFS 目录缓存并统计每个一级子目录体积与文件数，绝不拆分内部 checkpoint 子目录；若发现 *.tmp/*.part/.rsync-partial 或近 60 秒写入活动，将标为「传输中」防呆拦截。"
         />
 
@@ -158,11 +272,18 @@ export function WeightsScanModal({
 
         <ScanControlsBar
           scannableArchs={scannableArchs}
-          effectiveArchId={effectiveArchId}
-          starting={scanMutation.isPending}
+          weightRoots={weightRoots}
+          knownStandaloneDirs={knownStandaloneDirs}
+          effectiveTarget={effectiveTarget}
+          standaloneRoot={effectiveRootName}
+          standaloneRelDir={standaloneRelDir}
+          canStartScan={canStartScan}
+          starting={starting}
           jobRunning={jobRunning}
           refreshing={latestQuery.isFetching}
-          onArchChange={setSelectedArchId}
+          onTargetChange={setSelectedTarget}
+          onStandaloneRootChange={setStandaloneRoot}
+          onStandaloneRelDirChange={setStandaloneRelDir}
           onStartScan={handleStartScan}
           onRefresh={() => {
             void latestQuery.refetch();
@@ -173,7 +294,7 @@ export function WeightsScanModal({
 
         {snapshot ? (
           <ScanSnapshotSection
-            key={`${String(snapshot.arch_id)}-${String(snapshot.job_id)}`}
+            key={`${String(snapshot.arch_id ?? "standalone")}-${String(snapshot.job_id)}`}
             snapshot={snapshot}
             onRegister={(prefill) => {
               onClose();
@@ -182,7 +303,9 @@ export function WeightsScanModal({
           />
         ) : (
           !latestQuery.isPending &&
-          !latestJob && <Empty description="该架构尚未执行过权重扫描，请点击“发起一级目录扫描”。" />
+          !latestJob && (
+            <Empty description="当前目标目录尚未执行过权重扫描，请点击“发起一级目录扫描”。" />
+          )
         )}
       </div>
     </Modal>
@@ -191,56 +314,135 @@ export function WeightsScanModal({
 
 function ScanControlsBar({
   scannableArchs,
-  effectiveArchId,
+  weightRoots,
+  knownStandaloneDirs,
+  effectiveTarget,
+  standaloneRoot,
+  standaloneRelDir,
+  canStartScan,
   starting,
   jobRunning,
   refreshing,
-  onArchChange,
+  onTargetChange,
+  onStandaloneRootChange,
+  onStandaloneRelDirChange,
   onStartScan,
   onRefresh,
 }: {
   readonly scannableArchs: readonly ModelArchitecture[];
-  readonly effectiveArchId: number | null;
+  readonly weightRoots: readonly StorageRoot[];
+  readonly knownStandaloneDirs: readonly string[];
+  readonly effectiveTarget: ScanTargetValue | null;
+  readonly standaloneRoot: string | null;
+  readonly standaloneRelDir: string;
+  readonly canStartScan: boolean;
   readonly starting: boolean;
   readonly jobRunning: boolean;
   readonly refreshing: boolean;
-  readonly onArchChange: (id: number) => void;
+  readonly onTargetChange: (target: ScanTargetValue) => void;
+  readonly onStandaloneRootChange: (rootName: string | null) => void;
+  readonly onStandaloneRelDirChange: (relDir: string) => void;
   readonly onStartScan: () => void;
   readonly onRefresh: () => void;
 }): ReactElement {
   return (
     <div className="models-soft-panel">
-      <div className="models-scan-controls">
-        <div className="models-field">
-          <label htmlFor="scan-arch-select" className="models-field-label">
-            选择目标模型架构
-          </label>
-          <Select<number>
-            id="scan-arch-select"
-            aria-label="扫描目标模型架构"
-            className="models-full-width"
-            value={effectiveArchId ?? undefined}
-            placeholder="选择已绑定权重存储根的架构"
-            options={scannableArchs.map((arch) => ({
-              value: arch.arch_id,
-              label: `${arch.name} (${arch.storage_root_name ?? ""}:${arch.effective_weights_rel_dir ?? ""})`,
-            }))}
-            onChange={onArchChange}
-          />
+      <div className="models-stack">
+        <div className="models-scan-controls">
+          <div className="models-field">
+            <label htmlFor="scan-arch-select" className="models-field-label">
+              选择扫描目标
+            </label>
+            <Select<ScanTargetValue>
+              id="scan-arch-select"
+              aria-label="扫描目标模型架构"
+              className="models-full-width"
+              virtual={false}
+              value={effectiveTarget ?? undefined}
+              placeholder="选择模型架构或独立模型目录"
+              options={[
+                {
+                  value: STANDALONE_SCAN_TARGET,
+                  label: "独立模型目录（不绑定架构，如 qwen / flux / sam）",
+                },
+                ...scannableArchs.map((arch) => ({
+                  value: arch.arch_id,
+                  label: `${arch.name} (${arch.storage_root_name ?? ""}:${arch.effective_weights_rel_dir ?? ""})`,
+                })),
+              ]}
+              onChange={onTargetChange}
+            />
+          </div>
+          <Space wrap size="small">
+            <Button
+              type="primary"
+              disabled={!canStartScan || starting || jobRunning}
+              loading={starting || jobRunning}
+              onClick={onStartScan}
+            >
+              {jobRunning ? "正在扫描中…" : "发起一级目录扫描"}
+            </Button>
+            <Button loading={refreshing} disabled={!canStartScan} onClick={onRefresh}>
+              刷新扫描结果
+            </Button>
+          </Space>
         </div>
-        <Space wrap size="small">
-          <Button
-            type="primary"
-            disabled={effectiveArchId === null || starting || jobRunning}
-            loading={starting || jobRunning}
-            onClick={onStartScan}
-          >
-            {jobRunning ? "正在扫描中…" : "发起一级目录扫描"}
-          </Button>
-          <Button loading={refreshing} disabled={effectiveArchId === null} onClick={onRefresh}>
-            刷新扫描结果
-          </Button>
-        </Space>
+
+        {effectiveTarget === STANDALONE_SCAN_TARGET && (
+          <div className="models-form-grid">
+            <div className="models-field">
+              <label htmlFor="scan-standalone-root" className="models-field-label">
+                权重存储根
+              </label>
+              <Select<string>
+                id="scan-standalone-root"
+                aria-label="独立模型扫描存储根"
+                className="models-full-width"
+                virtual={false}
+                value={standaloneRoot ?? undefined}
+                placeholder="选择模型权重存储根"
+                options={weightRoots.map((root) => ({
+                  value: root.name,
+                  label: `${root.name} (${root.path})`,
+                }))}
+                onChange={(next) => {
+                  onStandaloneRootChange(next);
+                }}
+              />
+            </div>
+            <div className="models-field">
+              <label htmlFor="scan-standalone-subdir" className="models-field-label">
+                分类子目录（如 qwen、flux、sam）
+              </label>
+              <Input
+                id="scan-standalone-subdir"
+                aria-label="独立模型扫描子目录"
+                value={standaloneRelDir}
+                placeholder="例如 qwen（留空则扫描存储根顶层）"
+                onChange={(event) => {
+                  onStandaloneRelDirChange(event.target.value);
+                }}
+              />
+              {knownStandaloneDirs.length > 0 && (
+                <Space size={4} wrap>
+                  <span className="models-sub-caption">快捷目录：</span>
+                  {knownStandaloneDirs.map((dir) => (
+                    <Tag
+                      key={dir}
+                      className="models-mono"
+                      style={{ cursor: "pointer" }}
+                      onClick={() => {
+                        onStandaloneRelDirChange(dir);
+                      }}
+                    >
+                      {dir}
+                    </Tag>
+                  ))}
+                </Space>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -325,7 +527,7 @@ function ScanSnapshotSection({
             {visibleCandidates.map((candidate) => (
               <ScanCandidateRow
                 key={candidate.storage_rel_path}
-                archId={snapshot.arch_id}
+                snapshot={snapshot}
                 candidate={candidate}
                 onRegister={onRegister}
               />
@@ -353,11 +555,11 @@ function ScanSnapshotSection({
 }
 
 function ScanCandidateRow({
-  archId,
+  snapshot,
   candidate,
   onRegister,
 }: {
-  readonly archId: number;
+  readonly snapshot: WeightsScanSnapshot;
   readonly candidate: WeightsScanCandidate;
   readonly onRegister: (prefill: WeightCreatePrefill) => void;
 }): ReactElement {
@@ -384,8 +586,18 @@ function ScanCandidateRow({
           type="primary"
           disabled={isTransferring}
           onClick={() => {
+            if (snapshot.arch_id == null) {
+              onRegister({
+                standalone: true,
+                storageRootName: snapshot.storage_root_name,
+                baseRelDir: snapshot.weights_base_rel_dir,
+                storageRelPath: candidate.storage_rel_path,
+                name: candidate.storage_rel_path,
+              });
+              return;
+            }
             onRegister({
-              archId,
+              archId: snapshot.arch_id,
               storageRelPath: candidate.storage_rel_path,
               name: candidate.storage_rel_path,
             });

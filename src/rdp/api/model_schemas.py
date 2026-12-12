@@ -16,6 +16,7 @@ from rdp.models.schemas import (
     ModelTemplate,
     PassedManifestExport,
     PipelineDecision,
+    WeightDiskStatus,
     WeightKind,
     WeightStatus,
 )
@@ -106,12 +107,28 @@ class AutoReviewChecksRequest(BaseModel):
     dataset_ids: tuple[str, ...] = Field(default=(), max_length=500)
 
 
-class CreateWeightRequest(BaseModel):
-    """手动登记或占位模型权重请求体（严格精简：5 核心字段 + weight_kind + dataset_ids）。"""
+class ListWeightsQuery(BaseModel):
+    """权重台账列表 GET 查询参数模型。"""
 
     model_config = _REQUEST_CONFIG
 
-    arch_id: int = Field(strict=True, ge=1)
+    arch_id: int | None = Field(default=None, ge=1)
+    standalone_only: bool = False
+    weight_kind: WeightKind | None = None
+    disk_status: WeightDiskStatus | None = None
+    status: WeightStatus | None = None
+    storage_root_name: str | None = Field(default=None, max_length=64)
+    search: str | None = Field(default=None, max_length=128)
+
+
+class CreateWeightRequest(BaseModel):
+    """手动登记或占位模型权重请求体（支持绑定准入架构或 arch_id=None 的独立通用模型）。"""
+
+    model_config = _REQUEST_CONFIG
+
+    arch_id: int | None = Field(default=None, strict=True, ge=1)
+    storage_root_name: str | None = Field(default=None, max_length=64)
+    base_rel_dir: str | None = Field(default=None, max_length=512)
     name: str = Field(min_length=1, max_length=64)
     storage_rel_path: str = Field(min_length=1, max_length=240)
     description: str | None = Field(default=None, max_length=2000)
@@ -120,10 +137,11 @@ class CreateWeightRequest(BaseModel):
 
 
 class UpdateWeightRequest(BaseModel):
-    """编辑模型权重元数据请求体；未传字段保持原值。"""
+    """编辑模型权重元数据请求体；未传字段保持原值，显式传 arch_id=null 可解绑为独立模型。"""
 
     model_config = _REQUEST_CONFIG
 
+    arch_id: int | None = Field(default=None, strict=True, ge=1)
     name: str | None = Field(default=None, min_length=1, max_length=64)
     description: str | None = Field(default=None, max_length=2000)
     weight_kind: WeightKind | None = None
@@ -148,12 +166,25 @@ class ScanModelWeightsRequest(BaseModel):
     default_weight_kind: WeightKind = "other"
 
 
+class ScanStandaloneWeightsRequest(BaseModel):
+    """发起独立通用模型（不绑定准入架构）一级权重目录扫描作业请求体。"""
+
+    model_config = _REQUEST_CONFIG
+
+    storage_root_name: str | None = Field(default=None, max_length=64)
+    base_rel_dir: str | None = Field(default=None, max_length=512)
+    auto_register: bool = False
+    default_weight_kind: WeightKind = "other"
+
+
 class LatestWeightsScanResponse(BaseModel):
-    """某模型架构最近一次权重扫描作业与未登记一级候选目录快照响应。"""
+    """最近一次架构或独立模型目录权重扫描作业与未登记一级候选目录快照响应。"""
 
     model_config = _RESPONSE_CONFIG
 
-    arch_id: int
+    arch_id: int | None = None
+    storage_root_name: str | None = None
+    base_rel_dir: str | None = None
     job: JobResponse | None = None
     snapshot: WeightsScanSnapshot | None = None
 

@@ -2122,12 +2122,31 @@
       },
       "CreateWeightRequest": {
         "additionalProperties": false,
-        "description": "手动登记或占位模型权重请求体（严格精简：5 核心字段 + weight_kind + dataset_ids）。",
+        "description": "手动登记或占位模型权重请求体（支持绑定准入架构或 arch_id=None 的独立通用模型）。",
         "properties": {
           "arch_id": {
-            "minimum": 1.0,
-            "title": "Arch Id",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arch Id"
+          },
+          "base_rel_dir": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Rel Dir"
           },
           "dataset_ids": {
             "default": [],
@@ -2161,6 +2180,18 @@
             "title": "Storage Rel Path",
             "type": "string"
           },
+          "storage_root_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Root Name"
+          },
           "weight_kind": {
             "default": "other",
             "enum": [
@@ -2175,7 +2206,6 @@
           }
         },
         "required": [
-          "arch_id",
           "name",
           "storage_rel_path"
         ],
@@ -3898,6 +3928,36 @@
           "indexed_at"
         ],
         "title": "DatasetTreesResponse",
+        "type": "object"
+      },
+      "DeleteModelArchitectureResult": {
+        "additionalProperties": false,
+        "description": "删除无关联权重的模型架构后的返回摘要（仅删除平台记录，绝不删除磁盘目录与文件）。",
+        "properties": {
+          "arch_id": {
+            "title": "Arch Id",
+            "type": "integer"
+          },
+          "deleted_check_count": {
+            "default": 0,
+            "title": "Deleted Check Count",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "arch_id",
+          "slug",
+          "name"
+        ],
+        "title": "DeleteModelArchitectureResult",
         "type": "object"
       },
       "DeleteStorageRootResponse": {
@@ -6139,11 +6199,29 @@
       "JsonValue": {},
       "LatestWeightsScanResponse": {
         "additionalProperties": false,
-        "description": "某模型架构最近一次权重扫描作业与未登记一级候选目录快照响应。",
+        "description": "最近一次架构或独立模型目录权重扫描作业与未登记一级候选目录快照响应。",
         "properties": {
           "arch_id": {
-            "title": "Arch Id",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arch Id"
+          },
+          "base_rel_dir": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Rel Dir"
           },
           "job": {
             "anyOf": [
@@ -6164,11 +6242,19 @@
                 "type": "null"
               }
             ]
+          },
+          "storage_root_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Root Name"
           }
         },
-        "required": [
-          "arch_id"
-        ],
         "title": "LatestWeightsScanResponse",
         "type": "object"
       },
@@ -7488,11 +7574,18 @@
       },
       "ModelWeightRefResponse": {
         "additionalProperties": false,
-        "description": "引用存储根的模型权重摘要。",
+        "description": "引用存储根的模型权重摘要（独立模型 arch_id 为 None）。",
         "properties": {
           "arch_id": {
-            "title": "Arch Id",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arch Id"
           },
           "name": {
             "title": "Name",
@@ -7509,7 +7602,6 @@
         },
         "required": [
           "weight_id",
-          "arch_id",
           "name",
           "status"
         ],
@@ -7518,19 +7610,40 @@
       },
       "ModelWeightView": {
         "additionalProperties": false,
-        "description": "精简模型权重资产视图（5 核心字段 + weight_kind + dataset_ids + 磁盘观测与审计）。",
+        "description": "精简模型权重资产视图（支持绑定准入架构或 arch_id=None 的独立通用模型）。",
         "properties": {
           "arch_id": {
-            "title": "Arch Id",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arch Id"
           },
           "arch_name": {
-            "title": "Arch Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arch Name"
           },
           "arch_slug": {
-            "title": "Arch Slug",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arch Slug"
           },
           "base_rel_dir": {
             "title": "Base Rel Dir",
@@ -7696,9 +7809,6 @@
         },
         "required": [
           "weight_id",
-          "arch_id",
-          "arch_slug",
-          "arch_name",
           "name",
           "storage_root_name",
           "base_rel_dir",
@@ -8240,6 +8350,7 @@
           "update_model_architecture",
           "retire_model_architecture",
           "restore_model_architecture",
+          "delete_model_architecture",
           "create_model_weight",
           "update_model_weight",
           "retire_model_weight",
@@ -10682,6 +10793,55 @@
           }
         },
         "title": "ScanModelWeightsRequest",
+        "type": "object"
+      },
+      "ScanStandaloneWeightsRequest": {
+        "additionalProperties": false,
+        "description": "发起独立通用模型（不绑定准入架构）一级权重目录扫描作业请求体。",
+        "properties": {
+          "auto_register": {
+            "default": false,
+            "title": "Auto Register",
+            "type": "boolean"
+          },
+          "base_rel_dir": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Rel Dir"
+          },
+          "default_weight_kind": {
+            "default": "other",
+            "enum": [
+              "base",
+              "pretrain",
+              "posttrain",
+              "teacher",
+              "other"
+            ],
+            "title": "Default Weight Kind",
+            "type": "string"
+          },
+          "storage_root_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Root Name"
+          }
+        },
+        "title": "ScanStandaloneWeightsRequest",
         "type": "object"
       },
       "ScannedRootSummary": {
@@ -13530,8 +13690,20 @@
       },
       "UpdateWeightRequest": {
         "additionalProperties": false,
-        "description": "编辑模型权重元数据请求体；未传字段保持原值。",
+        "description": "编辑模型权重元数据请求体；未传字段保持原值，显式传 arch_id=null 可解绑为独立模型。",
         "properties": {
+          "arch_id": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arch Id"
+          },
           "dataset_ids": {
             "anyOf": [
               {
@@ -13863,10 +14035,18 @@
         "description": "最近一次权重扫描作业输出的结构化快照（保存于状态目录供前端预览一键入账）。",
         "properties": {
           "arch_id": {
-            "title": "Arch Id",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arch Id"
           },
           "arch_slug": {
+            "default": "standalone",
             "title": "Arch Slug",
             "type": "string"
           },
@@ -13932,8 +14112,6 @@
         },
         "required": [
           "job_id",
-          "arch_id",
-          "arch_slug",
           "storage_root_name",
           "weights_base_rel_dir",
           "scanned_at",
@@ -24815,6 +24993,142 @@
       }
     },
     "/api/models/architectures/{arch_id}": {
+      "delete": {
+        "description": "管理员删除无关联权重且无活跃作业的模型架构记录（绝不删除磁盘物理目录与权重文件）。",
+        "operationId": "delete_model_architecture",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "arch_id",
+            "required": true,
+            "schema": {
+              "title": "Arch Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteModelArchitectureResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Delete Model Architecture Endpoint",
+        "tags": [
+          "models"
+        ]
+      },
       "get": {
         "description": "读取单个模型架构详情。",
         "operationId": "get_model_architecture",
@@ -27545,7 +27859,7 @@
     },
     "/api/models/weights": {
       "get": {
-        "description": "列出当前账号有权读取的权重台账及总计数/总字节数（ACL 过滤）。",
+        "description": "列出当前账号有权读取的权重台账及总计数/总字节数（ACL 过滤，支持筛选独立通用模型）。",
         "operationId": "list_model_weights",
         "parameters": [
           {
@@ -27563,6 +27877,16 @@
                 }
               ],
               "title": "Arch Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "standalone_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Standalone Only",
+              "type": "boolean"
             }
           },
           {
@@ -27920,6 +28244,313 @@
           }
         ],
         "summary": "Post Model Weight",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/models/weights/scan": {
+      "post": {
+        "description": "提交独立通用模型（不绑定准入架构）一级权重目录扫描作业。",
+        "operationId": "scan_standalone_model_weights",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ScanStandaloneWeightsRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Post Scan Standalone Weights",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/api/models/weights/scan/latest": {
+      "get": {
+        "description": "返回指定存储根与分类子目录下最近一次独立模型权重扫描作业状态及候选快照。",
+        "operationId": "get_latest_standalone_weights_scan",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "storage_root_name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Storage Root Name"
+            }
+          },
+          {
+            "in": "query",
+            "name": "base_rel_dir",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Base Rel Dir"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LatestWeightsScanResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "summary": "Get Latest Standalone Weights Scan",
         "tags": [
           "models"
         ]

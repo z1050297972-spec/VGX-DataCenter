@@ -2588,7 +2588,11 @@ export interface paths {
         get: operations["get_model_architecture"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Model Architecture Endpoint
+         * @description 管理员删除无关联权重且无活跃作业的模型架构记录（绝不删除磁盘物理目录与权重文件）。
+         */
+        delete: operations["delete_model_architecture"];
         options?: never;
         head?: never;
         /**
@@ -2911,7 +2915,7 @@ export interface paths {
         };
         /**
          * Get Model Weights
-         * @description 列出当前账号有权读取的权重台账及总计数/总字节数（ACL 过滤）。
+         * @description 列出当前账号有权读取的权重台账及总计数/总字节数（ACL 过滤，支持筛选独立通用模型）。
          */
         get: operations["list_model_weights"];
         put?: never;
@@ -2920,6 +2924,46 @@ export interface paths {
          * @description 手动登记或占位模型权重并返回完整落盘路径（若命中最近一次扫描快照则直接带入就绪体积与文件数）。
          */
         post: operations["create_model_weight"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/weights/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Scan Standalone Weights
+         * @description 提交独立通用模型（不绑定准入架构）一级权重目录扫描作业。
+         */
+        post: operations["scan_standalone_model_weights"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/weights/scan/latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Latest Standalone Weights Scan
+         * @description 返回指定存储根与分类子目录下最近一次独立模型权重扫描作业状态及候选快照。
+         */
+        get: operations["get_latest_standalone_weights_scan"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5388,11 +5432,13 @@ export interface components {
         };
         /**
          * CreateWeightRequest
-         * @description 手动登记或占位模型权重请求体（严格精简：5 核心字段 + weight_kind + dataset_ids）。
+         * @description 手动登记或占位模型权重请求体（支持绑定准入架构或 arch_id=None 的独立通用模型）。
          */
         CreateWeightRequest: {
             /** Arch Id */
-            arch_id: number;
+            arch_id?: number | null;
+            /** Base Rel Dir */
+            base_rel_dir?: string | null;
             /**
              * Dataset Ids
              * @default []
@@ -5404,6 +5450,8 @@ export interface components {
             name: string;
             /** Storage Rel Path */
             storage_rel_path: string;
+            /** Storage Root Name */
+            storage_root_name?: string | null;
             /**
              * Weight Kind
              * @default other
@@ -6051,6 +6099,23 @@ export interface components {
             indexed_at: string | null;
             /** Nodes */
             nodes: components["schemas"]["DatasetTreeNode"][];
+        };
+        /**
+         * DeleteModelArchitectureResult
+         * @description 删除无关联权重的模型架构后的返回摘要（仅删除平台记录，绝不删除磁盘目录与文件）。
+         */
+        DeleteModelArchitectureResult: {
+            /** Arch Id */
+            arch_id: number;
+            /**
+             * Deleted Check Count
+             * @default 0
+             */
+            deleted_check_count: number;
+            /** Name */
+            name: string;
+            /** Slug */
+            slug: string;
         };
         /**
          * DeleteStorageRootResponse
@@ -7054,13 +7119,17 @@ export interface components {
         JsonValue: unknown;
         /**
          * LatestWeightsScanResponse
-         * @description 某模型架构最近一次权重扫描作业与未登记一级候选目录快照响应。
+         * @description 最近一次架构或独立模型目录权重扫描作业与未登记一级候选目录快照响应。
          */
         LatestWeightsScanResponse: {
             /** Arch Id */
-            arch_id: number;
+            arch_id?: number | null;
+            /** Base Rel Dir */
+            base_rel_dir?: string | null;
             job?: components["schemas"]["JobResponse"] | null;
             snapshot?: components["schemas"]["WeightsScanSnapshot"] | null;
+            /** Storage Root Name */
+            storage_root_name?: string | null;
         };
         /**
          * LayoutRequest
@@ -7650,11 +7719,11 @@ export interface components {
         };
         /**
          * ModelWeightRefResponse
-         * @description 引用存储根的模型权重摘要。
+         * @description 引用存储根的模型权重摘要（独立模型 arch_id 为 None）。
          */
         ModelWeightRefResponse: {
             /** Arch Id */
-            arch_id: number;
+            arch_id?: number | null;
             /** Name */
             name: string;
             /** Status */
@@ -7664,15 +7733,15 @@ export interface components {
         };
         /**
          * ModelWeightView
-         * @description 精简模型权重资产视图（5 核心字段 + weight_kind + dataset_ids + 磁盘观测与审计）。
+         * @description 精简模型权重资产视图（支持绑定准入架构或 arch_id=None 的独立通用模型）。
          */
         ModelWeightView: {
             /** Arch Id */
-            arch_id: number;
+            arch_id?: number | null;
             /** Arch Name */
-            arch_name: string;
+            arch_name?: string | null;
             /** Arch Slug */
-            arch_slug: string;
+            arch_slug?: string | null;
             /** Base Rel Dir */
             base_rel_dir: string;
             /**
@@ -7994,7 +8063,7 @@ export interface components {
          * @description 稳定的操作码；新增操作用新增枚举值，不改历史值（第 8 张可增加作业操作）。
          * @enum {string}
          */
-        OperationType: "create_robot" | "update_robot" | "retire_robot" | "restore_robot" | "delete_robot" | "create_collection_term" | "update_collection_term" | "retire_collection_term" | "restore_collection_term" | "delete_collection_term" | "create_account" | "set_role" | "disable_account" | "enable_account" | "reset_password" | "reset_password_from_ops" | "delete_account" | "change_password" | "create_first_admin" | "set_retention" | "set_download_token" | "clear_download_token" | "submit_job" | "cancel_job" | "rebuild_index" | "create_link" | "create_dataset" | "repoint_dataset" | "edit_dataset_fields" | "consolidate_task_datasets" | "set_data_origin" | "revert_change" | "rollback_navigation_write" | "confirm_navigation_recovery" | "sync_storage_datasets" | "create_storage_root" | "update_storage_root" | "delete_storage_root" | "set_storage_root_permissions" | "add_storage_scan_ignore" | "remove_storage_scan_ignore" | "dismiss_storage_path_migration" | "create_model_architecture" | "update_model_architecture" | "retire_model_architecture" | "restore_model_architecture" | "create_model_weight" | "update_model_weight" | "retire_model_weight" | "restore_model_weight" | "review_dataset_architecture" | "update_model_settings";
+        OperationType: "create_robot" | "update_robot" | "retire_robot" | "restore_robot" | "delete_robot" | "create_collection_term" | "update_collection_term" | "retire_collection_term" | "restore_collection_term" | "delete_collection_term" | "create_account" | "set_role" | "disable_account" | "enable_account" | "reset_password" | "reset_password_from_ops" | "delete_account" | "change_password" | "create_first_admin" | "set_retention" | "set_download_token" | "clear_download_token" | "submit_job" | "cancel_job" | "rebuild_index" | "create_link" | "create_dataset" | "repoint_dataset" | "edit_dataset_fields" | "consolidate_task_datasets" | "set_data_origin" | "revert_change" | "rollback_navigation_write" | "confirm_navigation_recovery" | "sync_storage_datasets" | "create_storage_root" | "update_storage_root" | "delete_storage_root" | "set_storage_root_permissions" | "add_storage_scan_ignore" | "remove_storage_scan_ignore" | "dismiss_storage_path_migration" | "create_model_architecture" | "update_model_architecture" | "retire_model_architecture" | "restore_model_architecture" | "delete_model_architecture" | "create_model_weight" | "update_model_weight" | "retire_model_weight" | "restore_model_weight" | "review_dataset_architecture" | "update_model_settings";
         /**
          * PanelGroup
          * @description 面板四组；存储相关两组由扫描第二段提供。
@@ -9034,6 +9103,27 @@ export interface components {
              * @enum {string}
              */
             default_weight_kind: "base" | "pretrain" | "posttrain" | "teacher" | "other";
+        };
+        /**
+         * ScanStandaloneWeightsRequest
+         * @description 发起独立通用模型（不绑定准入架构）一级权重目录扫描作业请求体。
+         */
+        ScanStandaloneWeightsRequest: {
+            /**
+             * Auto Register
+             * @default false
+             */
+            auto_register: boolean;
+            /** Base Rel Dir */
+            base_rel_dir?: string | null;
+            /**
+             * Default Weight Kind
+             * @default other
+             * @enum {string}
+             */
+            default_weight_kind: "base" | "pretrain" | "posttrain" | "teacher" | "other";
+            /** Storage Root Name */
+            storage_root_name?: string | null;
         };
         /**
          * ScannedRootSummary
@@ -10356,9 +10446,11 @@ export interface components {
         };
         /**
          * UpdateWeightRequest
-         * @description 编辑模型权重元数据请求体；未传字段保持原值。
+         * @description 编辑模型权重元数据请求体；未传字段保持原值，显式传 arch_id=null 可解绑为独立模型。
          */
         UpdateWeightRequest: {
+            /** Arch Id */
+            arch_id?: number | null;
             /** Dataset Ids */
             dataset_ids?: string[] | null;
             /** Description */
@@ -10494,8 +10586,11 @@ export interface components {
          */
         WeightsScanSnapshot: {
             /** Arch Id */
-            arch_id: number;
-            /** Arch Slug */
+            arch_id?: number | null;
+            /**
+             * Arch Slug
+             * @default standalone
+             */
             arch_slug: string;
             /** Auto Registered Count */
             auto_registered_count: number;
@@ -18502,6 +18597,118 @@ export interface operations {
             };
         };
     };
+    delete_model_architecture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                arch_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteModelArchitectureResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
     update_model_architecture: {
         parameters: {
             query?: never;
@@ -20448,6 +20655,7 @@ export interface operations {
         parameters: {
             query?: {
                 arch_id?: number | null;
+                standalone_only?: boolean;
                 weight_kind?: ("base" | "pretrain" | "posttrain" | "teacher" | "other") | null;
                 disk_status?: ("unchecked" | "present" | "missing" | "offline" | "transferring") | null;
                 status?: ("active" | "archived" | "retired") | null;
@@ -20581,6 +20789,233 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelWeightView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    scan_standalone_model_weights: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ScanStandaloneWeightsRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    get_latest_standalone_weights_scan: {
+        parameters: {
+            query?: {
+                storage_root_name?: string | null;
+                base_rel_dir?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LatestWeightsScanResponse"];
                 };
             };
             /** @description Bad Request */

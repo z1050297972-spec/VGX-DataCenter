@@ -27,6 +27,7 @@ import { formatBytes } from "../datasets/formatBytes";
 import { InlineJobProgressBanner } from "../jobs/InlineJobProgressBanner";
 import { useStorageRoots } from "../storage/queries";
 import {
+  useDeleteModelArchitecture,
   useEnsureModelArchitectureDir,
   useModelArchitectures,
   useModelJobFeedback,
@@ -226,10 +227,12 @@ function buildArchitectureColumns(params: {
   readonly ensureDir: ReturnType<typeof useEnsureModelArchitectureDir>;
   readonly retireMutation: ReturnType<typeof useRetireModelArchitecture>;
   readonly reactivateMutation: ReturnType<typeof useReactivateModelArchitecture>;
+  readonly deleteMutation: ReturnType<typeof useDeleteModelArchitecture>;
   readonly onEnsureDir: (arch: ModelArchitecture) => void;
   readonly onEdit: (arch: ModelArchitecture) => void;
   readonly onRetire: (arch: ModelArchitecture) => void;
   readonly onReactivate: (arch: ModelArchitecture) => void;
+  readonly onDelete: (arch: ModelArchitecture) => void;
 }): ColumnsType<ModelArchitecture> {
   const columns: ColumnsType<ModelArchitecture> = [
     {
@@ -372,6 +375,35 @@ function buildArchitectureColumns(params: {
               恢复
             </Button>
           )}
+          {arch.weight_count > 0 ? (
+            <Tooltip title="该架构下仍有关联权重，请先到「权重仓库」编辑对应权重、改选为「独立模型（不绑定架构）」后再删除">
+              <Button aria-label={`删除 ${arch.name}`} size="small" danger disabled>
+                删除
+              </Button>
+            </Tooltip>
+          ) : (
+            <Popconfirm
+              title={`确认删除架构「${arch.name}」？`}
+              description="仅从平台移除该架构及准入核验记录，绝不会删除磁盘上的任何目录与权重文件。"
+              okText="确认删除"
+              cancelText="取消"
+              onConfirm={() => {
+                params.onDelete(arch);
+              }}
+            >
+              <Button
+                aria-label={`删除 ${arch.name}`}
+                size="small"
+                danger
+                loading={
+                  params.deleteMutation.isPending &&
+                  params.deleteMutation.variables === arch.arch_id
+                }
+              >
+                删除
+              </Button>
+            </Popconfirm>
+          )}
         </Space>
       ),
     });
@@ -421,6 +453,7 @@ export function ArchitectureTab(): ReactElement {
   const ensureDir = useEnsureModelArchitectureDir();
   const retireMutation = useRetireModelArchitecture();
   const reactivateMutation = useReactivateModelArchitecture();
+  const deleteMutation = useDeleteModelArchitecture();
 
   const jobFeedback = useModelJobFeedback((_settled, succeeded) => {
     void queryClient.invalidateQueries({ queryKey: ["models"] });
@@ -463,6 +496,7 @@ export function ArchitectureTab(): ReactElement {
     ensureDir,
     retireMutation,
     reactivateMutation,
+    deleteMutation,
     onEnsureDir: (arch) => {
       setNotice(null);
       ensureDir.mutate(arch.arch_id, {
@@ -491,12 +525,37 @@ export function ArchitectureTab(): ReactElement {
         },
       });
     },
+    onDelete: (arch) => {
+      setNotice(null);
+      deleteMutation.mutate(arch.arch_id, {
+        onSuccess: () => {
+          setNotice(`已删除架构「${arch.name}」（磁盘物理目录与权重文件未受任何影响）。`);
+        },
+      });
+    },
   });
 
-  const actionError = ensureDir.error ?? retireMutation.error ?? reactivateMutation.error;
+  const actionError =
+    ensureDir.error ?? retireMutation.error ?? reactivateMutation.error ?? deleteMutation.error;
 
   return (
     <div className="models-tab-body">
+      <Alert
+        type="info"
+        showIcon
+        title="这里只登记「机器人训练准入架构」，通用模型请直接放进「权重仓库」"
+        description={
+          <span>
+            「架构与规则」专用于需要对数据集做兼容性检查、进入「数据准入矩阵」的机器人策略架构（例如
+            LingBot-VLA、Pi0、ACT 等）。像 <strong>Qwen、FLUX、SAM</strong>{" "}
+            这类通用多模态基座、图像生成或分割组件模型不属于数据准入架构，无需在此新建架构，请直接切到{" "}
+            <Link to="/models" search={{ tab: "weights" }}>
+              「权重仓库」
+            </Link>{" "}
+            按「独立模型（不绑定架构）」登记即可。
+          </span>
+        }
+      />
       {settingsQuery.error && <DiagnosticCard failure={toFailureView(settingsQuery.error)} />}
       <GlobalWeightSettingsCard
         isAdmin={isAdmin}

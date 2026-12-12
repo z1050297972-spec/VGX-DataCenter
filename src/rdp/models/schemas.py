@@ -195,15 +195,26 @@ class ModelArchitectureView(BaseModel):
     updated_at: AwareDatetime
 
 
+class DeleteModelArchitectureResult(BaseModel):
+    """删除无关联权重的模型架构后的返回摘要（仅删除平台记录，绝不删除磁盘目录与文件）。"""
+
+    model_config = _VIEW_MODEL
+
+    arch_id: int
+    slug: str
+    name: str
+    deleted_check_count: int = 0
+
+
 class ModelWeightView(BaseModel):
-    """精简模型权重资产视图（5 核心字段 + weight_kind + dataset_ids + 磁盘观测与审计）。"""
+    """精简模型权重资产视图（支持绑定准入架构或 arch_id=None 的独立通用模型）。"""
 
     model_config = _VIEW_MODEL
 
     weight_id: int
-    arch_id: int
-    arch_slug: str
-    arch_name: str
+    arch_id: int | None = None
+    arch_slug: str | None = None
+    arch_name: str | None = None
     name: str
     storage_root_name: str
     base_rel_dir: str

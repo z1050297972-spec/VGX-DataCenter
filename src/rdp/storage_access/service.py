@@ -113,10 +113,10 @@ class ModelArchitectureRef:
 
 @dataclass(frozen=True)
 class ModelWeightRef:
-    """引用指定存储根的模型权重摘要。"""
+    """引用指定存储根的模型权重摘要（独立模型 arch_id 为 None）。"""
 
     weight_id: int
-    arch_id: int
+    arch_id: int | None
     name: str
     status: str
 

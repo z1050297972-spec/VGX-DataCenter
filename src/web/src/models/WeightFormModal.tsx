@@ -8,15 +8,17 @@ import {
   WEIGHT_KIND_LABELS,
   WEIGHT_STATUS_LABELS,
   type ModelArchitecture,
+  type ModelSettings,
   type ModelWeight,
   type WeightKind,
   type WeightStatus,
 } from "../api/models";
+import type { StorageRoot } from "../api/storage";
 import { toFailureView } from "../api/problems";
 import { DiagnosticCard } from "../DiagnosticCard";
 import { formatBytes } from "../datasets/formatBytes";
 import { useCreateModelWeight, useUpdateModelWeight } from "./queries";
-import { copyTextToClipboard, WeightDiskStatusTag } from "./badges";
+import { copyTextToClipboard, isWritableWeightRoot, WeightDiskStatusTag } from "./badges";
 
 const WEIGHT_KIND_OPTIONS = (Object.keys(WEIGHT_KIND_LABELS) as WeightKind[]).map((value) => ({
   value,
@@ -30,8 +32,14 @@ const WEIGHT_STATUS_OPTIONS = (Object.keys(WEIGHT_STATUS_LABELS) as WeightStatus
   }),
 );
 
+const STANDALONE_ARCH_VALUE = "standalone" as const;
+type ArchSelectValue = number | typeof STANDALONE_ARCH_VALUE;
+
 export interface WeightCreatePrefill {
   readonly archId?: number;
+  readonly standalone?: boolean;
+  readonly storageRootName?: string;
+  readonly baseRelDir?: string;
   readonly storageRelPath?: string;
   readonly name?: string;
 }
@@ -43,6 +51,8 @@ export interface WeightFormModalProps {
   readonly weight: ModelWeight | null;
   readonly prefill: WeightCreatePrefill | null;
   readonly architectures: readonly ModelArchitecture[];
+  readonly storageRoots?: readonly StorageRoot[];
+  readonly settings?: ModelSettings;
   readonly onClose: () => void;
   readonly onSaved: (weight: ModelWeight, action: "create" | "edit") => void;
 }
@@ -74,6 +84,8 @@ export function WeightFormModal(props: WeightFormModalProps): ReactElement {
 
 interface InitialWeightDraft {
   readonly archId: number | null;
+  readonly storageRootName: string | null;
+  readonly baseRelDir: string;
   readonly name: string;
   readonly storageRelPath: string;
   readonly weightKind: WeightKind;
@@ -82,35 +94,81 @@ interface InitialWeightDraft {
   readonly status: WeightStatus;
 }
 
+function resolveDefaultCreateArchId(
+  prefill: WeightCreatePrefill | null,
+  architectures: readonly ModelArchitecture[],
+): number | null {
+  if (prefill?.standalone) return null;
+  if (prefill?.archId !== undefined) return prefill.archId;
+  const eligible = architectures.find(
+    (arch) => arch.status === "active" && Boolean(arch.storage_root_name && arch.base_rel_dir),
+  );
+  return eligible?.arch_id ?? architectures[0]?.arch_id ?? null;
+}
+
+function resolveDefaultStandaloneRoot(
+  prefill: WeightCreatePrefill | null,
+  settings: ModelSettings | undefined,
+  writableRoots: readonly StorageRoot[],
+): string | null {
+  if (prefill?.storageRootName) return prefill.storageRootName;
+  if (settings?.default_storage_root_name) return settings.default_storage_root_name;
+  return writableRoots[0]?.name ?? null;
+}
+
+function buildEditWeightDraft(weight: ModelWeight): InitialWeightDraft {
+  return {
+    archId: weight.arch_id ?? null,
+    storageRootName: weight.storage_root_name,
+    baseRelDir: weight.base_rel_dir,
+    name: weight.name,
+    storageRelPath: weight.storage_rel_path,
+    weightKind: weight.weight_kind,
+    datasetIds: [...weight.dataset_ids],
+    description: weight.description ?? "",
+    status: weight.status,
+  };
+}
+
 function buildInitialWeightDraft(
   mode: "create" | "edit",
   weight: ModelWeight | null,
   prefill: WeightCreatePrefill | null,
   architectures: readonly ModelArchitecture[],
+  writableRoots: readonly StorageRoot[],
+  settings: ModelSettings | undefined,
 ): InitialWeightDraft {
   if (mode === "edit" && weight) {
-    return {
-      archId: weight.arch_id,
-      name: weight.name,
-      storageRelPath: weight.storage_rel_path,
-      weightKind: weight.weight_kind,
-      datasetIds: [...weight.dataset_ids],
-      description: weight.description ?? "",
-      status: weight.status,
-    };
+    return buildEditWeightDraft(weight);
   }
-  const eligible = architectures.filter(
-    (arch) => arch.status === "active" && Boolean(arch.storage_root_name && arch.base_rel_dir),
-  );
+  const relPath = prefill?.storageRelPath ?? "";
   return {
-    archId: prefill?.archId ?? eligible[0]?.arch_id ?? architectures[0]?.arch_id ?? null,
-    name: prefill?.name ?? prefill?.storageRelPath ?? "",
-    storageRelPath: prefill?.storageRelPath ?? "",
+    archId: resolveDefaultCreateArchId(prefill, architectures),
+    storageRootName: resolveDefaultStandaloneRoot(prefill, settings, writableRoots),
+    baseRelDir: prefill?.baseRelDir ?? settings?.default_base_rel_dir ?? "",
+    name: prefill?.name ?? relPath,
+    storageRelPath: relPath,
     weightKind: "other",
     datasetIds: [],
     description: "",
     status: "active",
   };
+}
+
+function validateCreateWeightDraft(params: {
+  readonly name: string;
+  readonly archId: number | null;
+  readonly storageRootName: string | null;
+  readonly storageRelPath: string;
+}): string | null {
+  if (!params.name.trim()) return "请填写权重名称。";
+  if (params.archId === null && !params.storageRootName) {
+    return "请选择独立模型的权重存储根。";
+  }
+  if (!params.storageRelPath.trim()) {
+    return "请填写一级权重相对目录名（例如 Qwen3-VL-4B-Instruct 或 ckpt_v2_20261205）。";
+  }
+  return null;
 }
 
 const DATASET_SEARCH_LIMIT = 50;
@@ -257,6 +315,8 @@ function WeightFormBody({
   weight,
   prefill,
   architectures,
+  storageRoots = [],
+  settings,
   onClose,
   onSaved,
 }: WeightFormModalProps): ReactElement {
@@ -264,9 +324,19 @@ function WeightFormBody({
   const updateMutation = useUpdateModelWeight();
   const busy = createMutation.isPending || updateMutation.isPending;
   const activeError = mode === "create" ? createMutation.error : updateMutation.error;
+  const writableRoots = storageRoots.filter(isWritableWeightRoot);
 
-  const initial = buildInitialWeightDraft(mode, weight, prefill, architectures);
+  const initial = buildInitialWeightDraft(
+    mode,
+    weight,
+    prefill,
+    architectures,
+    writableRoots,
+    settings,
+  );
   const [archId, setArchId] = useState<number | null>(initial.archId);
+  const [storageRootName, setStorageRootName] = useState<string | null>(initial.storageRootName);
+  const [baseRelDir, setBaseRelDir] = useState<string>(initial.baseRelDir);
   const [name, setName] = useState<string>(initial.name);
   const [storageRelPath, setStorageRelPath] = useState<string>(initial.storageRelPath);
   const [weightKind, setWeightKind] = useState<WeightKind>(initial.weightKind);
@@ -288,36 +358,40 @@ function WeightFormBody({
   }
 
   function handleSubmit(): void {
-    if (!name.trim()) {
-      setValidationError("请填写权重名称。");
+    if (mode === "create") {
+      const err = validateCreateWeightDraft({ name, archId, storageRootName, storageRelPath });
+      setValidationError(err);
+      if (err) return;
+      const payload =
+        archId === null
+          ? {
+              arch_id: null,
+              storage_root_name: storageRootName,
+              base_rel_dir: baseRelDir.trim() || null,
+              name: name.trim(),
+              storage_rel_path: storageRelPath.trim(),
+              weight_kind: weightKind,
+              dataset_ids: datasetIds,
+              description: description.trim() || null,
+            }
+          : {
+              arch_id: archId,
+              name: name.trim(),
+              storage_rel_path: storageRelPath.trim(),
+              weight_kind: weightKind,
+              dataset_ids: datasetIds,
+              description: description.trim() || null,
+            };
+      createMutation.mutate(payload, {
+        onSuccess: (created) => {
+          setCreatedWeight(created);
+          onSaved(created, "create");
+        },
+      });
       return;
     }
-    if (mode === "create") {
-      if (archId === null) {
-        setValidationError("请选择已绑定权重存储根的模型架构。");
-        return;
-      }
-      if (!storageRelPath.trim()) {
-        setValidationError("请填写一级权重相对目录名（例如 ckpt_v2_20261205）。");
-        return;
-      }
-      setValidationError(null);
-      createMutation.mutate(
-        {
-          arch_id: archId,
-          name: name.trim(),
-          storage_rel_path: storageRelPath.trim(),
-          weight_kind: weightKind,
-          dataset_ids: datasetIds,
-          description: description.trim() || null,
-        },
-        {
-          onSuccess: (created) => {
-            setCreatedWeight(created);
-            onSaved(created, "create");
-          },
-        },
-      );
+    if (!name.trim()) {
+      setValidationError("请填写权重名称。");
       return;
     }
     if (!weight) return;
@@ -326,6 +400,7 @@ function WeightFormBody({
       {
         weightId: weight.weight_id,
         payload: {
+          arch_id: archId,
           name: name.trim(),
           weight_kind: weightKind,
           dataset_ids: datasetIds,
@@ -365,12 +440,17 @@ function WeightFormBody({
         weight={weight}
         prefill={prefill}
         architectures={architectures}
+        writableRoots={writableRoots}
         archId={archId}
+        storageRootName={storageRootName}
+        baseRelDir={baseRelDir}
         storageRelPath={storageRelPath}
         selectedArch={selectedArch}
         busy={busy}
         copiedPath={copiedPath}
         onArchChange={setArchId}
+        onStorageRootChange={setStorageRootName}
+        onBaseRelDirChange={setBaseRelDir}
         onRelPathChange={setStorageRelPath}
         onCopy={(pathText) => {
           void handleCopyPath(pathText);
@@ -502,9 +582,10 @@ function WeightCreatedCallout({
   readonly onCopy: (pathText: string) => void;
   readonly onClose: () => void;
 }): ReactElement {
-  const fullPath =
-    createdWeight.full_disk_path ??
-    `${createdWeight.storage_root_name}:${createdWeight.base_rel_dir}/${createdWeight.storage_rel_path}`;
+  const relPath = createdWeight.base_rel_dir
+    ? `${createdWeight.base_rel_dir}/${createdWeight.storage_rel_path}`
+    : createdWeight.storage_rel_path;
+  const fullPath = createdWeight.full_disk_path ?? `${createdWeight.storage_root_name}:${relPath}`;
   const isAlreadyPresent = createdWeight.disk_status === "present";
   return (
     <div className="models-stack">
@@ -549,86 +630,260 @@ function WeightCreatedCallout({
   );
 }
 
-function WeightLocationSection({
-  mode,
-  weight,
-  prefill,
-  architectures,
-  archId,
-  storageRelPath,
-  selectedArch,
-  busy,
-  copiedPath,
-  onArchChange,
-  onRelPathChange,
-  onCopy,
-}: {
+function WeightLocationSection(props: {
   readonly mode: "create" | "edit";
   readonly weight: ModelWeight | null;
   readonly prefill: WeightCreatePrefill | null;
   readonly architectures: readonly ModelArchitecture[];
+  readonly writableRoots: readonly StorageRoot[];
   readonly archId: number | null;
+  readonly storageRootName: string | null;
+  readonly baseRelDir: string;
   readonly storageRelPath: string;
   readonly selectedArch: ModelArchitecture | null;
   readonly busy: boolean;
   readonly copiedPath: boolean;
-  readonly onArchChange: (id: number) => void;
+  readonly onArchChange: (id: number | null) => void;
+  readonly onStorageRootChange: (rootName: string | null) => void;
+  readonly onBaseRelDirChange: (baseDir: string) => void;
   readonly onRelPathChange: (relPath: string) => void;
   readonly onCopy: (pathText: string) => void;
 }): ReactElement {
-  if (mode === "edit" && weight) {
+  if (props.mode === "edit" && props.weight) {
     return (
-      <div className="models-soft-panel">
-        <div className="models-panel-head">
-          <Typography.Text strong>位置与磁盘状态</Typography.Text>
-          <Space wrap size="small">
-            <Tag className="models-mono">{weight.arch_name}</Tag>
-            <WeightDiskStatusTag status={weight.disk_status} />
-            <Tag className="models-mono">大小：{formatBytes(weight.size_bytes)}</Tag>
-          </Space>
-        </div>
-        {weight.full_disk_path && (
-          <div className="models-sub-card">
-            <Flex justify="space-between" align="center" gap="small" wrap>
-              <span className="models-mono">{weight.full_disk_path}</span>
-              <Button
-                size="small"
-                onClick={() => {
-                  onCopy(weight.full_disk_path ?? "");
-                }}
-              >
-                {copiedPath ? "已复制" : "复制路径"}
-              </Button>
-            </Flex>
-          </div>
-        )}
-      </div>
+      <WeightEditLocationSection
+        weight={props.weight}
+        architectures={props.architectures}
+        archId={props.archId}
+        busy={props.busy}
+        copiedPath={props.copiedPath}
+        onArchChange={props.onArchChange}
+        onCopy={props.onCopy}
+      />
     );
   }
+  return <WeightCreateLocationSection {...props} />;
+}
+
+function WeightEditLocationSection({
+  weight,
+  architectures,
+  archId,
+  busy,
+  copiedPath,
+  onArchChange,
+  onCopy,
+}: {
+  readonly weight: ModelWeight;
+  readonly architectures: readonly ModelArchitecture[];
+  readonly archId: number | null;
+  readonly busy: boolean;
+  readonly copiedPath: boolean;
+  readonly onArchChange: (id: number | null) => void;
+  readonly onCopy: (pathText: string) => void;
+}): ReactElement {
+  return (
+    <div className="models-soft-panel">
+      <div className="models-panel-head">
+        <Typography.Text strong>位置、归属与磁盘状态</Typography.Text>
+        <Space wrap size="small">
+          <Tag className="models-mono">{weight.arch_name ?? "独立模型（不绑定架构）"}</Tag>
+          <WeightDiskStatusTag status={weight.disk_status} />
+          <Tag className="models-mono">大小：{formatBytes(weight.size_bytes)}</Tag>
+        </Space>
+      </div>
+      {weight.full_disk_path && (
+        <div className="models-sub-card">
+          <Flex justify="space-between" align="center" gap="small" wrap>
+            <span className="models-mono">{weight.full_disk_path}</span>
+            <Button
+              size="small"
+              onClick={() => {
+                onCopy(weight.full_disk_path ?? "");
+              }}
+            >
+              {copiedPath ? "已复制" : "复制路径"}
+            </Button>
+          </Flex>
+        </div>
+      )}
+      <div className="models-field">
+        <label htmlFor="weight-arch-select" className="models-field-label">
+          归属模型架构（仅修改台账归属分类，绝不移动磁盘实际目录）
+        </label>
+        <Select<ArchSelectValue>
+          id="weight-arch-select"
+          aria-label="所属模型架构"
+          virtual={false}
+          value={archId === null ? STANDALONE_ARCH_VALUE : archId}
+          disabled={busy}
+          options={[
+            {
+              value: STANDALONE_ARCH_VALUE,
+              label: "独立模型（不绑定架构，如 Qwen / FLUX / SAM）",
+            },
+            ...architectures.map((arch) => ({
+              value: arch.arch_id,
+              label: `${arch.name} (${arch.slug})`,
+              disabled: arch.status !== "active" && arch.arch_id !== weight.arch_id,
+            })),
+          ]}
+          onChange={(next) => {
+            onArchChange(next === STANDALONE_ARCH_VALUE ? null : next);
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function computeCreateParentPath(params: {
+  readonly archId: number | null;
+  readonly writableRoots: readonly StorageRoot[];
+  readonly storageRootName: string | null;
+  readonly baseRelDir: string;
+  readonly selectedArch: ModelArchitecture | null;
+}): string | null {
+  if (params.archId !== null) {
+    return params.selectedArch?.full_weights_path ?? null;
+  }
+  const selectedRoot = params.writableRoots.find((root) => root.name === params.storageRootName);
+  if (!selectedRoot) return null;
+  const trimmedBase = params.baseRelDir.trim();
+  return trimmedBase ? `${selectedRoot.path}/${trimmedBase}` : selectedRoot.path;
+}
+
+function StandaloneCreateFields({
+  prefill,
+  writableRoots,
+  storageRootName,
+  baseRelDir,
+  busy,
+  onStorageRootChange,
+  onBaseRelDirChange,
+}: {
+  readonly prefill: WeightCreatePrefill | null;
+  readonly writableRoots: readonly StorageRoot[];
+  readonly storageRootName: string | null;
+  readonly baseRelDir: string;
+  readonly busy: boolean;
+  readonly onStorageRootChange: (rootName: string | null) => void;
+  readonly onBaseRelDirChange: (baseDir: string) => void;
+}): ReactElement {
+  return (
+    <div className="models-form-grid">
+      <div className="models-field">
+        <label htmlFor="weight-standalone-root" className="models-field-label">
+          权重存储根
+        </label>
+        <Select<string>
+          id="weight-standalone-root"
+          aria-label="独立模型权重存储根"
+          virtual={false}
+          value={storageRootName ?? undefined}
+          disabled={busy || Boolean(prefill?.storageRootName)}
+          placeholder="选择可写权重存储根"
+          options={writableRoots.map((root) => ({
+            value: root.name,
+            label: `${root.name} (${root.path})`,
+          }))}
+          onChange={(next) => {
+            onStorageRootChange(next);
+          }}
+        />
+      </div>
+      <div className="models-field">
+        <label htmlFor="weight-standalone-basedir" className="models-field-label">
+          分类子目录（可选）
+        </label>
+        <Input
+          id="weight-standalone-basedir"
+          aria-label="分类子目录"
+          value={baseRelDir}
+          disabled={busy || prefill?.baseRelDir !== undefined}
+          maxLength={512}
+          placeholder="例如 qwen、flux、sam（留空表示存放在存储根顶层）"
+          onChange={(event) => {
+            onBaseRelDirChange(event.target.value);
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function WeightCreateLocationSection({
+  prefill,
+  architectures,
+  writableRoots,
+  archId,
+  storageRootName,
+  baseRelDir,
+  storageRelPath,
+  selectedArch,
+  busy,
+  onArchChange,
+  onStorageRootChange,
+  onBaseRelDirChange,
+  onRelPathChange,
+}: {
+  readonly prefill: WeightCreatePrefill | null;
+  readonly architectures: readonly ModelArchitecture[];
+  readonly writableRoots: readonly StorageRoot[];
+  readonly archId: number | null;
+  readonly storageRootName: string | null;
+  readonly baseRelDir: string;
+  readonly storageRelPath: string;
+  readonly selectedArch: ModelArchitecture | null;
+  readonly busy: boolean;
+  readonly onArchChange: (id: number | null) => void;
+  readonly onStorageRootChange: (rootName: string | null) => void;
+  readonly onBaseRelDirChange: (baseDir: string) => void;
+  readonly onRelPathChange: (relPath: string) => void;
+}): ReactElement {
+  const parentPath = computeCreateParentPath({
+    archId,
+    writableRoots,
+    storageRootName,
+    baseRelDir,
+    selectedArch,
+  });
+  const archDisabled = busy || Boolean(prefill?.archId) || Boolean(prefill?.standalone);
+
   return (
     <div className="models-soft-panel">
       <div className="models-panel-title-block">
         <Typography.Text strong>位置与架构归属</Typography.Text>
         <span className="models-sub-caption">
-          选定所属架构与权重目录名，提交后可一键复制完整路径
+          机器人训练权重请选择对应架构；Qwen、FLUX、SAM
+          等通用或工具模型请选择「独立模型（不绑定架构）」
         </span>
       </div>
       <div className="models-form-grid">
         <div className="models-field">
           <label htmlFor="weight-arch-select" className="models-field-label">
-            所属模型架构
+            所属模型架构 / 归属方式
           </label>
-          <Select<number>
+          <Select<ArchSelectValue>
             id="weight-arch-select"
             aria-label="所属模型架构"
-            value={archId ?? undefined}
-            disabled={busy || Boolean(prefill?.archId)}
-            options={architectures.map((arch) => ({
-              value: arch.arch_id,
-              label: `${arch.name} (${arch.slug})`,
-              disabled: !arch.storage_root_name || !arch.base_rel_dir,
-            }))}
-            onChange={onArchChange}
+            virtual={false}
+            value={archId === null ? STANDALONE_ARCH_VALUE : archId}
+            disabled={archDisabled}
+            options={[
+              {
+                value: STANDALONE_ARCH_VALUE,
+                label: "独立模型（不绑定架构，如 Qwen / FLUX / SAM）",
+              },
+              ...architectures.map((arch) => ({
+                value: arch.arch_id,
+                label: `${arch.name} (${arch.slug})`,
+                disabled: !arch.storage_root_name || !arch.base_rel_dir,
+              })),
+            ]}
+            onChange={(next) => {
+              onArchChange(next === STANDALONE_ARCH_VALUE ? null : next);
+            }}
           />
         </div>
         <div className="models-field">
@@ -641,17 +896,32 @@ function WeightLocationSection({
             value={storageRelPath}
             disabled={busy || Boolean(prefill?.storageRelPath)}
             maxLength={240}
-            placeholder="例如 lingbot_v2_pretrain_001"
+            placeholder={
+              archId === null ? "例如 Qwen3-VL-4B-Instruct" : "例如 lingbot_v2_pretrain_001"
+            }
             onChange={(event) => {
               onRelPathChange(event.target.value);
             }}
           />
         </div>
       </div>
-      {selectedArch?.full_weights_path && (
+
+      {archId === null && (
+        <StandaloneCreateFields
+          prefill={prefill}
+          writableRoots={writableRoots}
+          storageRootName={storageRootName}
+          baseRelDir={baseRelDir}
+          busy={busy}
+          onStorageRootChange={onStorageRootChange}
+          onBaseRelDirChange={onBaseRelDirChange}
+        />
+      )}
+
+      {parentPath && (
         <div className="models-sub-card">
           <span className="models-kv-label">目标父目录</span>
-          <span className="models-mono">{selectedArch.full_weights_path}</span>
+          <span className="models-mono">{parentPath}</span>
         </div>
       )}
     </div>

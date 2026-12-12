@@ -16,11 +16,13 @@ import {
   autoReviewDatasetArchChecks,
   createModelArchitecture,
   createModelWeight,
+  deleteModelArchitecture,
   ensureModelArchitectureDir,
   exportModelPassedManifest,
   getDatasetArchCheck,
   getDatasetModelSummary,
   getLatestModelWeightsScan,
+  getLatestStandaloneWeightsScan,
   getModelAdmissionMatrix,
   getModelArchitecture,
   getModelSettings,
@@ -35,6 +37,7 @@ import {
   saveDatasetArchReview,
   saveModelPassedManifest,
   scanModelArchitectureWeights,
+  scanStandaloneModelWeights,
   setModelWeightStatus,
   submitDatasetArchChecks,
   updateModelArchitecture,
@@ -48,6 +51,7 @@ import {
   type CreateWeightInput,
   type DatasetArchCheck,
   type DatasetModelSummary,
+  type DeleteModelArchitectureResult,
   type ExportManifestQuery,
   type LatestWeightsScan,
   type ModelArchitecture,
@@ -63,7 +67,9 @@ import {
   type SaveManualReviewInput,
   type SavedManifestResult,
   type ScanModelWeightsInput,
+  type ScanStandaloneWeightsInput,
   type SetWeightStatusInput,
+  type StandaloneWeightsScanQuery,
   type UpdateArchitectureInput,
   type UpdateModelSettingsInput,
   type UpdateWeightInput,
@@ -276,6 +282,59 @@ export function useLatestWeightsScan(
 }
 
 /**
+ * 读取指定存储根与分类子目录下最近一次独立模型权重扫描作业与候选快照；
+ * 作业活跃期间自动轮询，终态后刷新权重列表缓存。
+ */
+export function useLatestStandaloneWeightsScan(
+  params: StandaloneWeightsScanQuery,
+  enabled = true,
+): UseQueryResult<LatestWeightsScan> {
+  const client = useAccountClient();
+  const identity = useCurrentAccount();
+  const queryClient = useQueryClient();
+  const rootName = params.storage_root_name?.trim() ?? "";
+  const baseRelDir = params.base_rel_dir?.trim() ?? "";
+  const query = useQuery({
+    queryKey: [
+      "models",
+      identity.data?.account_id,
+      "weights-scan-standalone-latest",
+      rootName,
+      baseRelDir,
+    ],
+    enabled: enabled && Boolean(rootName) && !!identity.data,
+    queryFn: ({ signal }) =>
+      getLatestStandaloneWeightsScan({
+        client,
+        payload: { storage_root_name: rootName, base_rel_dir: baseRelDir },
+        signal,
+      }),
+    staleTime: 0,
+    gcTime: MODEL_GC_TIME_MS,
+    refetchInterval: (current) => {
+      const job = current.state.data?.job;
+      return job && !safeIsTerminal(job) ? MODEL_POLL_INTERVAL_MS : false;
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+
+  const settledJobIdRef = useRef<string | null>(null);
+  const job = query.data?.job;
+  const terminal = safeIsTerminal(job);
+  useEffect(() => {
+    if (!job || !terminal) return;
+    if (settledJobIdRef.current === job.job_id) return;
+    settledJobIdRef.current = job.job_id;
+    void queryClient.invalidateQueries({
+      queryKey: ["models", identity.data?.account_id, "weights"],
+    });
+  }, [job, terminal, queryClient, identity.data?.account_id]);
+
+  return query;
+}
+
+/**
  * 追踪一个由模型页面提交的异步作业（如补建目录或批量准入检测），
  * 运行期间自动轮询，抵达终态后回调刷新相关模型缓存。
  */
@@ -478,6 +537,30 @@ export function useReactivateModelArchitecture(): UseMutationResult<
   });
 }
 
+/** 管理员删除无关联权重的模型架构记录（绝不删除磁盘物理目录与权重文件）。 */
+export function useDeleteModelArchitecture(): UseMutationResult<
+  DeleteModelArchitectureResult,
+  Error,
+  number
+> {
+  const client = useAccountClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (archId) =>
+      deleteModelArchitecture({
+        client,
+        archId,
+        payload: undefined,
+        signal: new AbortController().signal,
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["models"] });
+      await queryClient.invalidateQueries({ queryKey: ["audit"] });
+    },
+    retry: false,
+  });
+}
+
 /** 提交模型架构物理目录补建作业。 */
 export function useEnsureModelArchitectureDir(): UseMutationResult<Job, Error, number> {
   const client = useAccountClient();
@@ -668,6 +751,30 @@ export function useScanModelWeights(): UseMutationResult<
       scanModelArchitectureWeights({
         client,
         archId,
+        payload,
+        signal: new AbortController().signal,
+      }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["jobs"] });
+      await queryClient.invalidateQueries({ queryKey: ["scheduling"] });
+      await queryClient.invalidateQueries({ queryKey: ["models"] });
+    },
+    retry: false,
+  });
+}
+
+/** 发起独立通用模型（不绑定准入架构）一级权重目录扫描作业。 */
+export function useScanStandaloneModelWeights(): UseMutationResult<
+  Job,
+  Error,
+  ScanStandaloneWeightsInput
+> {
+  const client = useAccountClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (payload) =>
+      scanStandaloneModelWeights({
+        client,
         payload,
         signal: new AbortController().signal,
       }),

@@ -156,11 +156,11 @@ class ModelArchitectureRefResponse(BaseModel):
 
 
 class ModelWeightRefResponse(BaseModel):
-    """引用存储根的模型权重摘要。"""
+    """引用存储根的模型权重摘要（独立模型 arch_id 为 None）。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     weight_id: int
-    arch_id: int
+    arch_id: int | None = None
     name: str
     status: str
 

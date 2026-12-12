@@ -1204,4 +1204,90 @@ describe("模型与权重页面（/models）", () => {
       page.close();
     }
   });
+
+  // 契约：区分机器人训练架构与独立通用模型（Qwen/FLUX/SAM），支持权重解绑为独立模型、免绑架构登记以及安全删除空架构。
+  it("支持将通用模型权重解绑或登记为独立模型，并安全删除无关联权重的误建架构", async () => {
+    const calls: RecordedCall[] = [];
+    const emptyMistakenArch = {
+      ...readonlyRootArchitecture,
+      arch_id: 3,
+      slug: "qwen",
+      name: "Qwen 系列",
+      weight_count: 0,
+      total_weight_size_bytes: 0,
+    };
+    const page = mountPage(
+      "/models?tab=architectures",
+      createModelsFetch({
+        calls,
+        architectures: [sampleArchitecture, emptyMistakenArch],
+      }),
+    );
+    try {
+      expect(await screen.findByText(/这里只登记「机器人训练准入架构」/)).toBeTruthy();
+      expect(screen.getByText(/Qwen、FLUX、SAM/)).toBeTruthy();
+
+      // 有权重的架构禁用删除按钮；无关联权重的误建架构可安全删除且不删物理文件。
+      const disabledDeleteBtn = await screen.findByRole("button", {
+        name: "删除 LingBot-VLA v2",
+      });
+      expect(disabledDeleteBtn.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "删除 Qwen 系列" }));
+      fireEvent.click(await screen.findByRole("button", { name: "确认删除" }));
+      expect(await screen.findByText(/已删除架构「Qwen 系列」/)).toBeTruthy();
+      expect(
+        calls.some((c) => c.method === "DELETE" && c.pathname === "/api/models/architectures/3"),
+      ).toBe(true);
+
+      // 切换到权重仓库，新增一条独立通用模型（如 Qwen3-VL-4B-Instruct），不绑定任何训练架构。
+      fireEvent.click(screen.getByRole("tab", { name: "权重仓库" }));
+      expect(await screen.findByText("LingBot-VLA v2 基座权重")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "手动登记 / 占位" }));
+      const createDialog = await screen.findByRole("dialog", { name: "手动登记 / 占位模型权重" });
+      fireEvent.mouseDown(within(createDialog).getByRole("combobox", { name: "所属模型架构" }));
+      fireEvent.click(
+        await screen.findByRole("option", {
+          name: /独立模型（不绑定架构，如 Qwen \/ FLUX \/ SAM）/,
+        }),
+      );
+      fireEvent.change(within(createDialog).getByLabelText("分类子目录"), {
+        target: { value: "qwen" },
+      });
+      fireEvent.change(within(createDialog).getByLabelText("一级权重目录名"), {
+        target: { value: "Qwen3-VL-4B-Instruct" },
+      });
+      fireEvent.change(within(createDialog).getByLabelText("权重名称"), {
+        target: { value: "Qwen3-VL-4B-Instruct" },
+      });
+      fireEvent.click(within(createDialog).getByRole("button", { name: "提交登记 / 占位" }));
+      expect(await within(createDialog).findByText(/已登记占位/)).toBeTruthy();
+      fireEvent.click(within(createDialog).getByRole("button", { name: /完\s*成/ }));
+
+      const createStandaloneCall = calls.find(
+        (c) => c.method === "POST" && c.pathname === "/api/models/weights",
+      );
+      expect(createStandaloneCall?.body).toMatchObject({
+        arch_id: null,
+        storage_root_name: "nas_weights",
+        base_rel_dir: "qwen",
+        name: "Qwen3-VL-4B-Instruct",
+        storage_rel_path: "Qwen3-VL-4B-Instruct",
+      });
+
+      // 按「独立模型（不绑定架构）」筛选，仅显示刚刚登记的独立模型，不混入架构权重。
+      fireEvent.mouseDown(screen.getByRole("combobox", { name: "按架构筛选权重" }));
+      fireEvent.click(
+        await screen.findByRole("option", {
+          name: /独立模型（不绑定架构，如 Qwen \/ FLUX \/ SAM）/,
+        }),
+      );
+      expect((await screen.findAllByText("Qwen3-VL-4B-Instruct")).length).toBeGreaterThan(0);
+      expect(screen.getByText("独立模型（不绑定架构）")).toBeTruthy();
+      await waitFor(() => {
+        expect(screen.queryByText("LingBot-VLA v2 基座权重")).toBeNull();
+      });
+    } finally {
+      page.close();
+    }
+  });
 });

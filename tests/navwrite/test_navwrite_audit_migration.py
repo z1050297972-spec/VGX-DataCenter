@@ -128,6 +128,7 @@ def test_new_operation_codes_are_stable_strings() -> None:
         "update_model_architecture",
         "retire_model_architecture",
         "restore_model_architecture",
+        "delete_model_architecture",
         "create_model_weight",
         "update_model_weight",
         "retire_model_weight",
@@ -265,7 +266,7 @@ def test_old_rows_unchanged_by_0010(tmp_path: Path, monkeypatch: pytest.MonkeyPa
                 }
             result = migrate(paths, now=NOW)
             assert result.previous_revision == "0009_rebuild_index_audit"
-            assert result.current_revision == "0024_job_gpu_indices"
+            assert result.current_revision == "0025_standalone_model_weights"
             with session_scope(engine, read_only=True) as session:
                 after = query_operations(
                     session, OperationQuery(LogQuery()), lambda _s, _i: frozenset()

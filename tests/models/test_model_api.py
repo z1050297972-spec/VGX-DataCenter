@@ -1144,3 +1144,129 @@ def test_save_manifest_state_dir_fallback_and_unconfigured_error(tmp_path: Path)
             saved_file = Path(str(save_ok.json()["file_path"]))
             assert saved_file.parent == paths.root / "model-manifests"
             assert saved_file.is_file()
+
+
+def test_standalone_weights_arch_detach_scan_and_arch_delete(tmp_path: Path) -> None:
+    """契约：独立通用模型（Qwen/FLUX/SAM 等）可不绑定架构登记与扫描；误建架构须先解绑权重方可安全删除且绝不删盘。"""
+    with _model_api_env(tmp_path) as env:
+        assert env.case.login().status_code == 200
+
+        # 1. 模拟历史误建的「Qwen 系列」占位架构及关联权重，物理文件已存在于 weights_pub/qwen/...
+        qwen_vl_dir = env.weights_pub / "qwen" / "Qwen3-VL-4B-Instruct"
+        qwen_vl_dir.mkdir(parents=True, exist_ok=True)
+        weight_bin = qwen_vl_dir / "model.safetensors"
+        weight_bin.write_bytes(b"qwen-weights-payload")
+
+        qwen_edit_dir = env.weights_pub / "qwen" / "Qwen-Image-Edit-2511"
+        qwen_edit_dir.mkdir(parents=True, exist_ok=True)
+        (qwen_edit_dir / "config.json").write_text('{"model_type":"qwen_edit"}', encoding="utf-8")
+        os.utime(weight_bin, (1_700_000_000, 1_700_000_000))
+        os.utime(qwen_vl_dir, (1_700_000_000, 1_700_000_000))
+        os.utime(qwen_edit_dir / "config.json", (1_700_000_000, 1_700_000_000))
+        os.utime(qwen_edit_dir, (1_700_000_000, 1_700_000_000))
+
+        fake_arch = env.case.client.post(
+            "/api/models/architectures",
+            json={
+                "slug": "qwen",
+                "name": "Qwen 系列",
+                "storage_root_name": "weights_pub",
+                "base_rel_dir": "qwen",
+            },
+        )
+        assert fake_arch.status_code == 201
+        fake_arch_id = int(fake_arch.json()["arch_id"])
+
+        bound_w = env.case.client.post(
+            "/api/models/weights",
+            json={
+                "arch_id": fake_arch_id,
+                "name": "Qwen3-VL-4B-Instruct",
+                "storage_rel_path": "Qwen3-VL-4B-Instruct",
+                "weight_kind": "base",
+            },
+        )
+        assert bound_w.status_code == 201
+        w_id = int(bound_w.json()["weight_id"])
+
+        # 2. 仍有关联权重时删除架构必须返回 409 Conflict，防止孤儿或级联误删。
+        blocked_del = env.case.client.delete(f"/api/models/architectures/{fake_arch_id}")
+        assert blocked_del.status_code == 409
+        assert (
+            blocked_del.json()["diagnostics"][0]["rule"] == "model_architecture.has_bound_weights"
+        )
+
+        # 3. 将权重解绑为独立模型（arch_id=None），物理路径保持不变；随后安全删除误建架构且磁盘文件完好。
+        detached = env.case.client.patch(
+            f"/api/models/weights/{w_id}",
+            json={"arch_id": None, "description": "VLM 通用基座模型"},
+        )
+        assert detached.status_code == 200, detached.text
+        detached_body = detached.json()
+        assert detached_body["arch_id"] is None
+        assert detached_body["arch_name"] is None
+        assert detached_body["arch_slug"] is None
+        assert detached_body["full_disk_path"] == str(qwen_vl_dir)
+
+        del_ok = env.case.client.delete(f"/api/models/architectures/{fake_arch_id}")
+        assert del_ok.status_code == 200, del_ok.text
+        assert del_ok.json()["slug"] == "qwen"
+        assert weight_bin.is_file()
+        assert env.case.client.get(f"/api/models/architectures/{fake_arch_id}").status_code == 404
+
+        # 4. 独立模型目录一级扫描：自动刷新已解绑权重大小，并发现未登记的 Qwen-Image-Edit-2511 供一键预填登记。
+        scan_resp = env.case.client.post(
+            "/api/models/weights/scan",
+            json={"storage_root_name": "weights_pub", "base_rel_dir": "qwen"},
+        )
+        assert scan_resp.status_code == 202, scan_resp.text
+        assert env.run_job(scan_resp.json()["job_id"]) == JobOutcome.SUCCEEDED
+
+        latest_scan = env.case.client.get(
+            "/api/models/weights/scan/latest",
+            params={"storage_root_name": "weights_pub", "base_rel_dir": "qwen"},
+        )
+        assert latest_scan.status_code == 200
+        snap = latest_scan.json()["snapshot"]
+        assert snap["arch_id"] is None
+        assert snap["existing_updated"] == 1
+        assert [c["storage_rel_path"] for c in snap["unregistered_candidates"]] == [
+            "Qwen-Image-Edit-2511"
+        ]
+
+        created_standalone = env.case.client.post(
+            "/api/models/weights",
+            json={
+                "arch_id": None,
+                "storage_root_name": "weights_pub",
+                "base_rel_dir": "qwen",
+                "name": "Qwen-Image-Edit-2511",
+                "storage_rel_path": "Qwen-Image-Edit-2511",
+                "weight_kind": "base",
+            },
+        )
+        assert created_standalone.status_code == 201, created_standalone.text
+        assert created_standalone.json()["disk_status"] == "present"
+        assert created_standalone.json()["arch_id"] is None
+
+        # 5. 独立模型重名拦截（409）与 standalone_only=true 筛选。
+        dup_standalone = env.case.client.post(
+            "/api/models/weights",
+            json={
+                "arch_id": None,
+                "storage_root_name": "weights_pub",
+                "base_rel_dir": "sam",
+                "name": "Qwen3-VL-4B-Instruct",
+                "storage_rel_path": "sam2_tiny",
+            },
+        )
+        assert dup_standalone.status_code == 409
+
+        standalone_list = env.case.client.get(
+            "/api/models/weights", params={"standalone_only": "true"}
+        )
+        assert standalone_list.status_code == 200
+        assert {item["name"] for item in standalone_list.json()["items"]} == {
+            "Qwen3-VL-4B-Instruct",
+            "Qwen-Image-Edit-2511",
+        }

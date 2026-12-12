@@ -122,8 +122,8 @@ def test_configure_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert source is not None
     package = tmp_path / "newer_code"
     shutil.copytree(source, package / "migrations")
-    (package / "migrations" / "versions" / "v0025_test.py").write_text(
-        "revision = '0025_test'\ndown_revision = '0024_job_gpu_indices'\n"
+    (package / "migrations" / "versions" / "v0026_test.py").write_text(
+        "revision = '0026_test'\ndown_revision = '0025_standalone_model_weights'\n"
     )
     for case in ("missing", "unversioned", "behind", "future_or_unknown"):
         paths = state_paths(PlatformConfig(state_dir=tmp_path / case), ())

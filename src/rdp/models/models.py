@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -109,12 +110,18 @@ class ModelWeightRow(Base):
         ),
         Index("ix_model_weights_arch_id", "arch_id"),
         Index("ix_model_weights_storage_root_name", "storage_root_name"),
+        Index(
+            "uq_model_weights_standalone_name",
+            "name",
+            unique=True,
+            sqlite_where=text("arch_id IS NULL"),
+        ),
         {"sqlite_autoincrement": True},
     )
 
     weight_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    arch_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("model_architectures.arch_id", ondelete="RESTRICT"), nullable=False
+    arch_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("model_architectures.arch_id", ondelete="RESTRICT"), nullable=True
     )
     name: Mapped[str] = mapped_column(String(64), nullable=False)
     storage_root_name: Mapped[str] = mapped_column(

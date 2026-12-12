@@ -33,6 +33,8 @@ export type ModelArchitecturesResponse = components["schemas"]["ModelArchitectur
 export type CreateArchitectureInput = components["schemas"]["CreateArchitectureRequest"];
 /** 管理员更新模型架构请求体。 */
 export type UpdateArchitectureInput = components["schemas"]["UpdateArchitectureRequest"];
+/** 管理员删除无关联权重的模型架构响应。 */
+export type DeleteModelArchitectureResult = components["schemas"]["DeleteModelArchitectureResult"];
 
 /** 数据集准入自动检测结论枚举。 */
 export type AutoVerdict = components["schemas"]["DatasetArchCheckView"]["auto_verdict"];
@@ -93,6 +95,12 @@ export type UpdateWeightInput = components["schemas"]["UpdateWeightRequest"];
 export type SetWeightStatusInput = components["schemas"]["SetWeightStatusRequest"];
 /** 发起权重一级目录扫描作业请求体。 */
 export type ScanModelWeightsInput = components["schemas"]["ScanModelWeightsRequest"];
+/** 发起独立模型权重目录扫描作业请求体。 */
+export type ScanStandaloneWeightsInput = components["schemas"]["ScanStandaloneWeightsRequest"];
+/** 查询最近一次独立模型权重目录扫描结果的查询参数。 */
+export type StandaloneWeightsScanQuery = NonNullable<
+  operations["get_latest_standalone_weights_scan"]["parameters"]["query"]
+>;
 /** 未登记一级目录权重候选。 */
 export type WeightsScanCandidate = components["schemas"]["WeightsScanCandidate"];
 /** 最近一次权重扫描结构化快照。 */
@@ -299,6 +307,16 @@ export function reactivateModelArchitecture(input: ArchCall): Promise<ModelArchi
   );
 }
 
+/** 管理员删除无关联权重的模型架构台账记录（绝不删除磁盘物理目录与权重文件）。 */
+export function deleteModelArchitecture(input: ArchCall): Promise<DeleteModelArchitectureResult> {
+  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.DELETE("/api/models/architectures/{arch_id}", {
+      params: { path: { arch_id: input.archId } },
+      signal,
+    }),
+  );
+}
+
 /** 提交模型架构物理目录补建作业（需目标权重根读写权限或管理员角色）。 */
 export function ensureModelArchitectureDir(input: ArchCall): Promise<Job> {
   return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
@@ -481,6 +499,30 @@ export function getLatestModelWeightsScan(input: ArchCall): Promise<LatestWeight
   );
 }
 
+/** 发起独立通用模型（不绑定准入架构）一级权重目录只读扫描作业。 */
+export function scanStandaloneModelWeights(
+  input: AccountCall<ScanStandaloneWeightsInput>,
+): Promise<Job> {
+  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/models/weights/scan", {
+      body: input.payload,
+      signal,
+    }),
+  );
+}
+
+/** 读取指定存储根与分类子目录下最近一次独立模型权重扫描结果快照。 */
+export function getLatestStandaloneWeightsScan(
+  input: AccountCall<StandaloneWeightsScanQuery>,
+): Promise<LatestWeightsScan> {
+  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/models/weights/scan/latest", {
+      params: { query: cleanStandaloneScanQuery(input.payload) },
+      signal,
+    }),
+  );
+}
+
 // 仅传递显式指定的清单过滤参数与非空勾选切片，避免把空数组或 undefined 序列化到查询串中。
 function cleanExportManifestQuery(query: ExportManifestQuery): ExportManifestQuery {
   const result: ExportManifestQuery = {};
@@ -532,11 +574,20 @@ function cleanMatrixQuery(query: AdmissionMatrixQuery): AdmissionMatrixQuery {
 function cleanWeightQuery(query: ModelWeightQuery): ModelWeightQuery {
   const result: ModelWeightQuery = {};
   if (typeof query.arch_id === "number") result.arch_id = query.arch_id;
+  if (query.standalone_only) result.standalone_only = true;
   if (query.weight_kind) result.weight_kind = query.weight_kind;
   if (query.disk_status) result.disk_status = query.disk_status;
   if (query.status) result.status = query.status;
   if (query.storage_root_name) result.storage_root_name = query.storage_root_name;
   const trimmed = query.search?.trim();
   if (trimmed) result.search = trimmed;
+  return result;
+}
+
+function cleanStandaloneScanQuery(query: StandaloneWeightsScanQuery): StandaloneWeightsScanQuery {
+  const result: StandaloneWeightsScanQuery = {};
+  const root = query.storage_root_name?.trim();
+  if (root) result.storage_root_name = root;
+  if (typeof query.base_rel_dir === "string") result.base_rel_dir = query.base_rel_dir.trim();
   return result;
 }

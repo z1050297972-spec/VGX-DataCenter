@@ -31,9 +31,11 @@ import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { formatBytes } from "../datasets/formatBytes";
 import { InlineJobProgressBanner } from "../jobs/InlineJobProgressBanner";
 import { formatDateTime } from "../time";
+import { useStorageRoots } from "../storage/queries";
 import {
   useModelArchitectures,
   useModelJobFeedback,
+  useModelSettings,
   useModelWeights,
   useScanModelWeights,
   useSetModelWeightStatus,
@@ -104,12 +106,22 @@ function buildWeightColumns(handlers: {
     {
       title: "所属架构",
       key: "arch",
-      render: (_, row) => (
-        <Flex vertical gap={2}>
-          <span>{row.arch_name}</span>
-          <span className="models-sub-caption models-mono">{row.arch_slug}</span>
-        </Flex>
-      ),
+      render: (_, row) =>
+        row.arch_id == null ? (
+          <Flex vertical gap={2}>
+            <Tag>独立模型（不绑定架构）</Tag>
+            <span className="models-sub-caption models-mono">
+              {row.base_rel_dir
+                ? `${row.storage_root_name}:${row.base_rel_dir}`
+                : row.storage_root_name}
+            </span>
+          </Flex>
+        ) : (
+          <Flex vertical gap={2}>
+            <span>{row.arch_name}</span>
+            <span className="models-sub-caption models-mono">{row.arch_slug}</span>
+          </Flex>
+        ),
     },
     {
       title: "类型",
@@ -267,15 +279,18 @@ function buildWeightColumns(handlers: {
   ];
 }
 
+export type WeightArchFilterValue = number | "standalone";
+
 function buildWeightFilterQuery(state: {
-  readonly archFilter: number | undefined;
+  readonly archFilter: WeightArchFilterValue | undefined;
   readonly kindFilter: WeightKind | undefined;
   readonly diskStatusFilter: WeightDiskStatus | undefined;
   readonly statusFilter: WeightStatus | undefined;
   readonly searchText: string;
 }) {
   return {
-    arch_id: state.archFilter ?? null,
+    arch_id: typeof state.archFilter === "number" ? state.archFilter : null,
+    standalone_only: state.archFilter === "standalone" ? true : undefined,
     weight_kind: state.kindFilter ?? null,
     disk_status: state.diskStatusFilter ?? null,
     status: state.statusFilter ?? null,
@@ -328,9 +343,9 @@ export interface WeightsTabProps {
 
 function useSyncedArchFilter(
   initialArchId: number | undefined,
-): [number | undefined, (next: number | undefined) => void] {
+): [WeightArchFilterValue | undefined, (next: WeightArchFilterValue | undefined) => void] {
   const [syncedPropArchId, setSyncedPropArchId] = useState<number | undefined>(initialArchId);
-  const [archFilter, setArchFilter] = useState<number | undefined>(initialArchId);
+  const [archFilter, setArchFilter] = useState<WeightArchFilterValue | undefined>(initialArchId);
   if (syncedPropArchId !== initialArchId) {
     setSyncedPropArchId(initialArchId);
     setArchFilter(initialArchId);
@@ -344,9 +359,10 @@ function resolveRefreshScanArchId(
     storage_root_name: string | null;
     base_rel_dir: string | null;
   }[],
-  archFilter: number | undefined,
+  archFilter: WeightArchFilterValue | undefined,
 ): number | undefined {
-  if (archFilter !== undefined) return archFilter;
+  if (archFilter === "standalone") return undefined;
+  if (typeof archFilter === "number") return archFilter;
   const scannable = architectures.filter((item) =>
     Boolean(item.storage_root_name && item.base_rel_dir),
   );
@@ -391,7 +407,10 @@ export function WeightsTab({ initialArchId, onArchIdChange }: WeightsTabProps): 
   const [expandedWeightIds, setExpandedWeightIds] = useState<ReadonlySet<number>>(() => new Set());
 
   const archQuery = useModelArchitectures(true);
+  const settingsQuery = useModelSettings();
+  const rootsQuery = useStorageRoots();
   const architectures = archQuery.data?.items ?? [];
+  const storageRoots = rootsQuery.data?.items ?? [];
 
   const weightsQuery = useModelWeights(
     buildWeightFilterQuery({
@@ -475,7 +494,10 @@ export function WeightsTab({ initialArchId, onArchIdChange }: WeightsTabProps): 
   }
 
   async function handleCopyWeightPath(weight: ModelWeight): Promise<void> {
-    const target = weight.full_disk_path ?? `${weight.base_rel_dir}/${weight.storage_rel_path}`;
+    const rel = weight.base_rel_dir
+      ? `${weight.base_rel_dir}/${weight.storage_rel_path}`
+      : weight.storage_rel_path;
+    const target = weight.full_disk_path ?? rel;
     await copyTextToClipboard(target);
     setCopiedId(weight.weight_id);
   }
@@ -514,23 +536,29 @@ export function WeightsTab({ initialArchId, onArchIdChange }: WeightsTabProps): 
           <div className="models-weights-filters">
             <div className="models-field">
               <label htmlFor="weights-arch-filter" className="models-field-label">
-                模型架构
+                架构 / 归属
               </label>
-              <Select<number>
+              <Select<WeightArchFilterValue>
                 id="weights-arch-filter"
                 aria-label="按架构筛选权重"
                 className="models-full-width"
                 virtual={false}
                 allowClear
-                placeholder="全部模型架构"
+                placeholder="全部架构与独立模型"
                 value={archFilter}
-                options={architectures.map((arch) => ({
-                  value: arch.arch_id,
-                  label: `${arch.name} (${arch.slug})`,
-                }))}
-                onChange={(next: number | undefined) => {
+                options={[
+                  {
+                    value: "standalone",
+                    label: "独立模型（不绑定架构，如 Qwen / FLUX / SAM）",
+                  },
+                  ...architectures.map((arch) => ({
+                    value: arch.arch_id,
+                    label: `${arch.name} (${arch.slug})`,
+                  })),
+                ]}
+                onChange={(next: WeightArchFilterValue | undefined) => {
                   setArchFilter(next);
-                  onArchIdChange?.(next);
+                  onArchIdChange?.(typeof next === "number" ? next : undefined);
                 }}
               />
             </div>
@@ -611,11 +639,17 @@ export function WeightsTab({ initialArchId, onArchIdChange }: WeightsTabProps): 
 
           <div className="models-toolbar-footer">
             <Space wrap size="small">
-              <Tooltip title="手动登记已有权重，或提前占位生成目标路径方便复制后同步文件">
+              <Tooltip title="手动登记已有权重（含 Qwen/FLUX/SAM 等独立模型），或提前占位生成目标路径方便同步文件">
                 <Button
                   type="primary"
                   onClick={() => {
-                    openCreate(archFilter !== undefined ? { archId: archFilter } : null);
+                    if (archFilter === "standalone") {
+                      openCreate({ standalone: true });
+                    } else if (typeof archFilter === "number") {
+                      openCreate({ archId: archFilter });
+                    } else {
+                      openCreate(null);
+                    }
                   }}
                 >
                   手动登记 / 占位
@@ -662,6 +696,8 @@ export function WeightsTab({ initialArchId, onArchIdChange }: WeightsTabProps): 
           weight={modalState.weight}
           prefill={modalState.prefill}
           architectures={architectures}
+          storageRoots={storageRoots}
+          settings={settingsQuery.data}
           onClose={() => {
             setModalState((prev) => ({ ...prev, open: false }));
           }}
@@ -678,8 +714,18 @@ export function WeightsTab({ initialArchId, onArchIdChange }: WeightsTabProps): 
       {scanOpen && (
         <WeightsScanModal
           open={scanOpen}
-          initialArchId={archFilter ?? null}
+          initialArchId={typeof archFilter === "number" ? archFilter : null}
+          initialStandalone={archFilter === "standalone"}
           architectures={architectures}
+          storageRoots={storageRoots}
+          settings={settingsQuery.data}
+          knownStandaloneDirs={Array.from(
+            new Set(
+              items
+                .filter((w) => w.arch_id == null && Boolean(w.base_rel_dir))
+                .map((w) => w.base_rel_dir),
+            ),
+          )}
           onClose={() => {
             setScanOpen(false);
           }}

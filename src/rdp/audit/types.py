@@ -77,6 +77,7 @@ class OperationType(StrEnum):
     UPDATE_MODEL_ARCHITECTURE = "update_model_architecture"
     RETIRE_MODEL_ARCHITECTURE = "retire_model_architecture"
     RESTORE_MODEL_ARCHITECTURE = "restore_model_architecture"
+    DELETE_MODEL_ARCHITECTURE = "delete_model_architecture"
     CREATE_MODEL_WEIGHT = "create_model_weight"
     UPDATE_MODEL_WEIGHT = "update_model_weight"
     RETIRE_MODEL_WEIGHT = "retire_model_weight"
@@ -301,6 +302,7 @@ OPERATION_DETAIL_FIELDS.update(
         OperationType.UPDATE_MODEL_ARCHITECTURE: _MODEL_ARCH_DETAIL_FIELDS,
         OperationType.RETIRE_MODEL_ARCHITECTURE: _MODEL_ARCH_DETAIL_FIELDS,
         OperationType.RESTORE_MODEL_ARCHITECTURE: _MODEL_ARCH_DETAIL_FIELDS,
+        OperationType.DELETE_MODEL_ARCHITECTURE: _MODEL_ARCH_DETAIL_FIELDS,
         OperationType.CREATE_MODEL_WEIGHT: _MODEL_WEIGHT_DETAIL_FIELDS,
         OperationType.UPDATE_MODEL_WEIGHT: _MODEL_WEIGHT_DETAIL_FIELDS,
         OperationType.RETIRE_MODEL_WEIGHT: _MODEL_WEIGHT_DETAIL_FIELDS,

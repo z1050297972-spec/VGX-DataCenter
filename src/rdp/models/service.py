@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Final, Literal, cast
 
 from pydantic import JsonValue, ValidationError
-from sqlalchemy import bindparam, func, select, text
+from sqlalchemy import bindparam, delete, func, select, text
 from sqlalchemy.orm import Session, defer
 
 from rdp.audit.records import append_operation
@@ -51,6 +51,7 @@ from rdp.models.schemas import (
     DatasetArchCheckView,
     DatasetArchLinkView,
     DatasetModelSummary,
+    DeleteModelArchitectureResult,
     FreshnessStatus,
     ManifestExportFilters,
     ManualChecklistAnswer,
@@ -152,25 +153,28 @@ class UpdateArchitectureInput:
 
 @dataclass(frozen=True)
 class CreateWeightInput:
-    """手动登记或占位模型权重的领域输入契约（严格仅含 5 核心字段 + weight_kind + dataset_ids）。"""
+    """手动登记或占位模型权重的领域输入契约（支持绑定准入架构或 arch_id=None 的独立通用模型）。"""
 
-    arch_id: int
+    arch_id: int | None
     name: str
     storage_rel_path: str
     description: str | None = None
     weight_kind: WeightKind = "other"
     dataset_ids: tuple[str, ...] = ()
+    storage_root_name: str | None = None
+    base_rel_dir: str | None = None
 
 
 @dataclass(frozen=True)
 class UpdateWeightInput:
-    """编辑模型权重元数据的领域输入契约；不修改物理磁盘路径。"""
+    """编辑模型权重元数据的领域输入契约（支持解绑或切换所属架构，绝不修改物理磁盘路径）。"""
 
     name: str | _UnsetType = UNSET
     description: str | None | _UnsetType = UNSET
     weight_kind: WeightKind | _UnsetType = UNSET
     dataset_ids: tuple[str, ...] | _UnsetType = UNSET
     status: WeightStatus | _UnsetType = UNSET
+    arch_id: int | None | _UnsetType = UNSET
 
 
 @dataclass(frozen=True)
@@ -178,6 +182,7 @@ class WeightFilter:
     """权重台账列表筛选条件。"""
 
     arch_id: int | None = None
+    standalone_only: bool = False
     weight_kind: WeightKind | None = None
     disk_status: WeightDiskStatus | None = None
     status: WeightStatus | None = None
@@ -661,6 +666,77 @@ def reactivate_architecture(
     return _set_architecture_status(session, arch_id, target_status="active", ctx=ctx)
 
 
+def delete_architecture(
+    session: Session, arch_id: int, *, ctx: WriteContext
+) -> DeleteModelArchitectureResult:
+    """删除无关联权重的模型架构及其核验记录（仅删除平台数据库记录，绝不删除磁盘物理目录与文件）。"""
+    utc_now = _utc_moment(ctx.now)
+    row = _require_arch_row(session, arch_id, stage="删除模型架构")
+    bound_count = int(
+        session.scalar(
+            select(func.count(ModelWeightRow.weight_id)).where(ModelWeightRow.arch_id == arch_id)
+        )
+        or 0
+    )
+    if bound_count > 0:
+        raise model_conflict(
+            stage="删除模型架构",
+            key="arch_id",
+            value=str(arch_id),
+            rule="model_architecture.has_bound_weights",
+            actual=f"模型架构「{row.name}」仍关联 {bound_count} 条权重记录，禁止直接删除",
+            expected="先在权重仓库中将关联权重的所属架构改为「独立模型（不绑定架构）」或迁移至其他架构",
+        )
+
+    before_slug = row.slug
+    before_name = row.name
+    before_root = row.storage_root_name
+    before_path = resolve_arch_weights_rel_dir(row.base_rel_dir, row.weights_rel_dir)
+    before_spec_version = row.spec_version
+
+    deleted_checks = int(
+        session.scalar(
+            select(func.count(DatasetArchitectureCheckRow.check_id)).where(
+                DatasetArchitectureCheckRow.arch_id == arch_id
+            )
+        )
+        or 0
+    )
+    session.execute(
+        delete(DatasetArchitectureCheckRow).where(DatasetArchitectureCheckRow.arch_id == arch_id)
+    )
+    session.delete(row)
+    session.flush()
+
+    append_operation(
+        session,
+        OperationEvent(
+            occurred_at=utc_now,
+            actor=ctx.actor,
+            operation=OperationType.DELETE_MODEL_ARCHITECTURE,
+            target=ObjectRef("model_architecture", str(arch_id), _clip(before_name, 64)),
+            result=OperationResult.SUCCESS,
+            failure_category=None,
+            context=ctx.audit,
+            details=OperationDetails(
+                before=AuditValues(
+                    arch_slug=before_slug,
+                    storage_root_name=before_root,
+                    storage_path=_clip_opt(before_path, 512),
+                    spec_version=before_spec_version,
+                ),
+                after=AuditValues(),
+            ),
+        ),
+    )
+    return DeleteModelArchitectureResult(
+        arch_id=arch_id,
+        slug=before_slug,
+        name=before_name,
+        deleted_check_count=deleted_checks,
+    )
+
+
 def _set_architecture_status(
     session: Session,
     arch_id: int,
@@ -741,7 +817,11 @@ def list_weights(
     )
     if readable is not None:
         stmt = stmt.where(ModelWeightRow.storage_root_name.in_(sorted(readable)))
-    if effective.arch_id is not None:
+    if effective.standalone_only:
+        if effective.arch_id is not None:
+            return ModelWeightListResult(items=(), total_count=0, total_size_bytes=0)
+        stmt = stmt.where(ModelWeightRow.arch_id.is_(None))
+    elif effective.arch_id is not None:
         stmt = stmt.where(ModelWeightRow.arch_id == effective.arch_id)
     if effective.weight_kind is not None:
         stmt = stmt.where(ModelWeightRow.weight_kind == effective.weight_kind)
@@ -759,6 +839,7 @@ def list_weights(
             row
             for row in rows
             if needle in row.name.casefold()
+            or needle in row.base_rel_dir.casefold()
             or needle in row.storage_rel_path.casefold()
             or (row.description is not None and needle in row.description.casefold())
         )
@@ -776,6 +857,88 @@ def get_weight(session: Session, weight_id: int, *, scope: ActorScope) -> ModelW
     return _build_weight_views(session, (row,), scope=scope)[0]
 
 
+def _join_weight_rel_path(base_rel_dir: str, storage_rel_path: str) -> str:
+    """拼接权重相对目录与一级子目录名（兼容独立模型 base_rel_dir 为空的顶层存放）。"""
+    return f"{base_rel_dir}/{storage_rel_path}" if base_rel_dir else storage_rel_path
+
+
+def _resolve_create_weight_location(
+    session: Session, data: CreateWeightInput
+) -> tuple[ModelArchitectureRow | None, StorageRootRow, str]:
+    """解析手动登记权重的归属架构、可写存储根与基础相对目录（支持绑定架构或独立通用模型）。"""
+    if data.arch_id is not None:
+        if (data.storage_root_name and data.storage_root_name.strip()) or (
+            data.base_rel_dir and data.base_rel_dir.strip()
+        ):
+            raise model_input_error(
+                stage="登记模型权重",
+                field="storage_root_name",
+                actual="绑定模型架构时存储位置由架构自动派生，不允许额外指定存储根或基础目录",
+                expected="清空 storage_root_name/base_rel_dir，或将 arch_id 设为 null 按独立模型登记",
+                rule="model_weight.arch_location_override_forbidden",
+            )
+        arch = _require_arch_row(session, data.arch_id, stage="登记模型权重")
+        if arch.status != "active":
+            raise model_conflict(
+                stage="登记模型权重",
+                key="arch_id",
+                value=str(data.arch_id),
+                rule="model_weight.arch_retired",
+                actual="目标模型架构已停用，禁止新增权重登记",
+                expected="处于 active 状态的模型架构",
+            )
+        base_rel_dir = resolve_arch_weights_rel_dir(arch.base_rel_dir, arch.weights_rel_dir)
+        if arch.storage_root_name is None or base_rel_dir is None:
+            raise model_input_error(
+                stage="登记模型权重",
+                field="arch_id",
+                actual="目标模型架构尚未绑定权重存储根与相对目录",
+                expected="先为模型架构配置权重存储根与基础目录",
+                rule="model_weight.arch_storage_unbound",
+            )
+        root = _require_weight_storage_root(
+            session,
+            arch.storage_root_name,
+            stage="登记模型权重",
+            field="storage_root_name",
+            require_writable=True,
+        )
+        return arch, root, base_rel_dir
+
+    settings = session.get(ModelSettingsRow, 1)
+    raw_root = data.storage_root_name.strip() if data.storage_root_name else None
+    root_name = raw_root or (settings.default_storage_root_name if settings is not None else None)
+    if not root_name:
+        raise model_input_error(
+            stage="登记模型权重",
+            field="storage_root_name",
+            actual="登记独立模型时未指定权重存储根，且尚未配置全局默认权重存储根",
+            expected="选择可写的模型权重/混合存储根，或先配置全局默认权重存储根",
+            rule="model_weight.standalone_storage_unbound",
+        )
+    root = _require_weight_storage_root(
+        session,
+        root_name,
+        stage="登记模型权重",
+        field="storage_root_name",
+        require_writable=True,
+    )
+    if data.base_rel_dir is not None:
+        base_rel_dir = (
+            _normalize_optional_rel_dir(
+                data.base_rel_dir, stage="登记模型权重", field="base_rel_dir"
+            )
+            or ""
+        )
+    else:
+        base_rel_dir = (
+            settings.default_base_rel_dir
+            if settings is not None and settings.default_base_rel_dir
+            else ""
+        )
+    return None, root, base_rel_dir
+
+
 def create_weight(
     session: Session,
     data: CreateWeightInput,
@@ -785,32 +948,7 @@ def create_weight(
 ) -> ModelWeightView:
     """手动登记或占位一条模型权重，校验一级目录名、写权限与唯一性并返回完整落盘路径。"""
     utc_now = _utc_moment(ctx.now)
-    arch = _require_arch_row(session, data.arch_id, stage="登记模型权重")
-    if arch.status != "active":
-        raise model_conflict(
-            stage="登记模型权重",
-            key="arch_id",
-            value=str(data.arch_id),
-            rule="model_weight.arch_retired",
-            actual="目标模型架构已停用，禁止新增权重登记",
-            expected="处于 active 状态的模型架构",
-        )
-    base_rel_dir = resolve_arch_weights_rel_dir(arch.base_rel_dir, arch.weights_rel_dir)
-    if arch.storage_root_name is None or base_rel_dir is None:
-        raise model_input_error(
-            stage="登记模型权重",
-            field="arch_id",
-            actual="目标模型架构尚未绑定权重存储根与相对目录",
-            expected="先为模型架构配置权重存储根与基础目录",
-            rule="model_weight.arch_storage_unbound",
-        )
-    root = _require_weight_storage_root(
-        session,
-        arch.storage_root_name,
-        stage="登记模型权重",
-        field="storage_root_name",
-        require_writable=True,
-    )
+    arch, root, base_rel_dir = _resolve_create_weight_location(session, data)
     if ctx.actor.account_id is not None:
         require_root_writable(session, root.name, account_id=ctx.actor.account_id, role=ctx.role)
 
@@ -831,9 +969,10 @@ def create_weight(
         role=ctx.role,
     )
 
+    effective_arch_id = arch.arch_id if arch is not None else None
     _check_weight_uniqueness(
         session,
-        arch_id=arch.arch_id,
+        arch_id=effective_arch_id,
         name=name,
         storage_root_name=root.name,
         base_rel_dir=base_rel_dir,
@@ -845,7 +984,7 @@ def create_weight(
         initial_scan if initial_scan is not None else ("unchecked", None, None, None)
     )
     row = ModelWeightRow(
-        arch_id=arch.arch_id,
+        arch_id=effective_arch_id,
         name=name,
         storage_root_name=root.name,
         base_rel_dir=base_rel_dir,
@@ -881,9 +1020,9 @@ def create_weight(
             details=OperationDetails(
                 before=AuditValues(),
                 after=AuditValues(
-                    arch_slug=arch.slug,
+                    arch_slug=arch.slug if arch is not None else None,
                     storage_root_name=root.name,
-                    storage_path=_clip(f"{base_rel_dir}/{rel_path}", 512),
+                    storage_path=_clip(_join_weight_rel_path(base_rel_dir, rel_path), 512),
                     weight_kind=weight_kind,
                     dataset_ids=dataset_ids[:20] if dataset_ids else None,
                     dataset_count=len(dataset_ids),
@@ -902,10 +1041,14 @@ def update_weight(
     *,
     ctx: WriteContext,
 ) -> ModelWeightView:
-    """编辑权重元数据（name/description/weight_kind/dataset_ids/status），绝不改动磁盘文件。"""
+    """编辑权重元数据（含解绑为独立模型或切换所属架构），绝不改动磁盘文件。"""
     utc_now = _utc_moment(ctx.now)
     row = _require_weight_row(session, weight_id, stage="更新模型权重")
-    arch = _require_arch_row(session, row.arch_id, stage="更新模型权重")
+    before_arch = (
+        _require_arch_row(session, row.arch_id, stage="更新模型权重")
+        if row.arch_id is not None
+        else None
+    )
     if ctx.actor.account_id is not None:
         require_root_writable(
             session, row.storage_root_name, account_id=ctx.actor.account_id, role=ctx.role
@@ -914,15 +1057,32 @@ def update_weight(
     before_kind = cast(WeightKind, row.weight_kind)
     before_ds = tuple(row.dataset_ids_json)
 
+    if isinstance(data.arch_id, _UnsetType):
+        new_arch = before_arch
+    elif data.arch_id is None:
+        new_arch = None
+    else:
+        new_arch = _require_arch_row(session, data.arch_id, stage="更新模型权重")
+        if new_arch.status != "active" and data.arch_id != row.arch_id:
+            raise model_conflict(
+                stage="更新模型权重",
+                key="arch_id",
+                value=str(data.arch_id),
+                rule="model_weight.arch_retired",
+                actual="目标模型架构已停用，无法将权重绑定到该架构",
+                expected="处于 active 状态的模型架构，或选择独立模型（不绑定架构）",
+            )
+    new_arch_id = new_arch.arch_id if new_arch is not None else None
+
     new_name = (
         row.name
         if isinstance(data.name, _UnsetType)
         else _validate_name(data.name, stage="更新模型权重", field="name")
     )
-    if new_name != row.name:
+    if new_name != row.name or new_arch_id != row.arch_id:
         _check_weight_uniqueness(
             session,
-            arch_id=row.arch_id,
+            arch_id=new_arch_id,
             name=new_name,
             storage_root_name=row.storage_root_name,
             base_rel_dir=row.base_rel_dir,
@@ -962,6 +1122,7 @@ def update_weight(
         else _validate_weight_status(data.status, stage="更新模型权重")
     )
 
+    row.arch_id = new_arch_id
     row.name = new_name
     row.description = new_desc
     row.weight_kind = new_kind
@@ -972,7 +1133,7 @@ def update_weight(
     row.updated_at = utc_now
     session.flush()
 
-    storage_path = _clip(f"{row.base_rel_dir}/{row.storage_rel_path}", 512)
+    storage_path = _clip(_join_weight_rel_path(row.base_rel_dir, row.storage_rel_path), 512)
     append_operation(
         session,
         OperationEvent(
@@ -985,7 +1146,7 @@ def update_weight(
             context=ctx.audit,
             details=OperationDetails(
                 before=AuditValues(
-                    arch_slug=arch.slug,
+                    arch_slug=before_arch.slug if before_arch is not None else None,
                     storage_root_name=row.storage_root_name,
                     storage_path=storage_path,
                     weight_kind=before_kind,
@@ -993,7 +1154,7 @@ def update_weight(
                     dataset_count=len(before_ds),
                 ),
                 after=AuditValues(
-                    arch_slug=arch.slug,
+                    arch_slug=new_arch.slug if new_arch is not None else None,
                     storage_root_name=row.storage_root_name,
                     storage_path=storage_path,
                     weight_kind=new_kind,
@@ -1018,7 +1179,11 @@ def set_weight_status(
     utc_now = _utc_moment(ctx.now)
     target_status = _validate_weight_status(status, stage="变更权重状态")
     row = _require_weight_row(session, weight_id, stage="变更权重状态")
-    arch = _require_arch_row(session, row.arch_id, stage="变更权重状态")
+    arch = (
+        _require_arch_row(session, row.arch_id, stage="变更权重状态")
+        if row.arch_id is not None
+        else None
+    )
     if ctx.actor.account_id is not None:
         require_root_writable(
             session, row.storage_root_name, account_id=ctx.actor.account_id, role=ctx.role
@@ -1043,7 +1208,8 @@ def set_weight_status(
         if target_status == "active"
         else OperationType.RETIRE_MODEL_WEIGHT
     )
-    storage_path = _clip(f"{row.base_rel_dir}/{row.storage_rel_path}", 512)
+    storage_path = _clip(_join_weight_rel_path(row.base_rel_dir, row.storage_rel_path), 512)
+    arch_slug = arch.slug if arch is not None else None
     ds_tuple = tuple(row.dataset_ids_json)
     append_operation(
         session,
@@ -1057,13 +1223,13 @@ def set_weight_status(
             context=ctx.audit,
             details=OperationDetails(
                 before=AuditValues(
-                    arch_slug=arch.slug,
+                    arch_slug=arch_slug,
                     storage_root_name=row.storage_root_name,
                     storage_path=storage_path,
                     weight_kind=cast(WeightKind, row.weight_kind),
                 ),
                 after=AuditValues(
-                    arch_slug=arch.slug,
+                    arch_slug=arch_slug,
                     storage_root_name=row.storage_root_name,
                     storage_path=storage_path,
                     weight_kind=cast(WeightKind, row.weight_kind),
@@ -2276,13 +2442,17 @@ def _build_weight_views(
     """批量将 ModelWeightRow 转为包含架构名称、完整路径与 ACL 过滤数据集名称映射的视图。"""
     if not rows:
         return ()
-    arch_ids = {row.arch_id for row in rows}
-    arches = {
-        row.arch_id: row
-        for row in session.scalars(
-            select(ModelArchitectureRow).where(ModelArchitectureRow.arch_id.in_(arch_ids))
-        )
-    }
+    arch_ids = {row.arch_id for row in rows if row.arch_id is not None}
+    arches = (
+        {
+            row.arch_id: row
+            for row in session.scalars(
+                select(ModelArchitectureRow).where(ModelArchitectureRow.arch_id.in_(arch_ids))
+            )
+        }
+        if arch_ids
+        else {}
+    )
     roots = _storage_roots_map(session)
     enforced = scope is not None and is_acl_enforced_for_member(
         session, account_id=scope.account_id, role=scope.role
@@ -2304,13 +2474,10 @@ def _build_weight_views(
 
     views: list[ModelWeightView] = []
     for row in rows:
-        arch = arches.get(row.arch_id)
+        arch = arches.get(row.arch_id) if row.arch_id is not None else None
         root = roots.get(row.storage_root_name)
-        full_disk = (
-            str(Path(root.path) / row.base_rel_dir / row.storage_rel_path)
-            if root is not None
-            else None
-        )
+        rel_combined = _join_weight_rel_path(row.base_rel_dir, row.storage_rel_path)
+        full_disk = str(Path(root.path) / rel_combined) if root is not None else None
         ds_ids = tuple(
             ds_id for ds_id in row.dataset_ids_json if visible_ds is None or ds_id in visible_ds
         )
@@ -2319,8 +2486,8 @@ def _build_weight_views(
             ModelWeightView(
                 weight_id=row.weight_id,
                 arch_id=row.arch_id,
-                arch_slug=arch.slug if arch is not None else "",
-                arch_name=arch.name if arch is not None else "",
+                arch_slug=arch.slug if arch is not None else None,
+                arch_name=arch.name if arch is not None else None,
                 name=row.name,
                 storage_root_name=row.storage_root_name,
                 base_rel_dir=row.base_rel_dir,
@@ -2420,11 +2587,15 @@ def _weight_stats_by_arch(
     """按架构统计当前账号可见的权重数量与已知总字节数。"""
     if readable_roots is not None and not readable_roots:
         return {}
-    stmt = select(
-        ModelWeightRow.arch_id,
-        func.count(ModelWeightRow.weight_id),
-        func.coalesce(func.sum(ModelWeightRow.size_bytes), 0),
-    ).group_by(ModelWeightRow.arch_id)
+    stmt = (
+        select(
+            ModelWeightRow.arch_id,
+            func.count(ModelWeightRow.weight_id),
+            func.coalesce(func.sum(ModelWeightRow.size_bytes), 0),
+        )
+        .where(ModelWeightRow.arch_id.is_not(None))
+        .group_by(ModelWeightRow.arch_id)
+    )
     if readable_roots is not None:
         stmt = stmt.where(ModelWeightRow.storage_root_name.in_(sorted(readable_roots)))
     if arch_id is not None:
@@ -2432,6 +2603,7 @@ def _weight_stats_by_arch(
     return {
         int(aid): (int(cnt), int(total_size or 0))
         for aid, cnt, total_size in session.execute(stmt).all()
+        if aid is not None
     }
 
 
@@ -2712,18 +2884,19 @@ def _check_arch_dir_overlap(
 def _check_weight_uniqueness(
     session: Session,
     *,
-    arch_id: int,
+    arch_id: int | None,
     name: str,
     storage_root_name: str,
     base_rel_dir: str,
     storage_rel_path: str,
     exclude_weight_id: int | None,
 ) -> None:
-    """校验同架构下权重名唯一、同物理位置唯一。"""
+    """校验同架构（或独立模型范围）下权重名唯一、同物理位置唯一。"""
+    arch_cond = (
+        ModelWeightRow.arch_id.is_(None) if arch_id is None else ModelWeightRow.arch_id == arch_id
+    )
     dup_name = session.scalar(
-        select(ModelWeightRow.weight_id).where(
-            ModelWeightRow.arch_id == arch_id, ModelWeightRow.name == name
-        )
+        select(ModelWeightRow.weight_id).where(arch_cond, ModelWeightRow.name == name)
     )
     if dup_name is not None and dup_name != exclude_weight_id:
         raise model_conflict(
@@ -2731,8 +2904,14 @@ def _check_weight_uniqueness(
             key="name",
             value=name,
             rule="model_weight.duplicate_name",
-            actual=f"该模型架构下已存在名为「{name}」的权重记录",
-            expected="同架构下唯一的权重名称",
+            actual=(
+                f"独立模型中已存在名为「{name}」的权重记录"
+                if arch_id is None
+                else f"该模型架构下已存在名为「{name}」的权重记录"
+            ),
+            expected="独立模型范围内唯一的权重名称"
+            if arch_id is None
+            else "同架构下唯一的权重名称",
         )
     dup_loc = session.scalar(
         select(ModelWeightRow.weight_id).where(
@@ -2742,12 +2921,13 @@ def _check_weight_uniqueness(
         )
     )
     if dup_loc is not None and dup_loc != exclude_weight_id:
+        loc_text = _join_weight_rel_path(base_rel_dir, storage_rel_path)
         raise model_conflict(
             stage="权重唯一性校验",
             key="storage_rel_path",
             value=storage_rel_path,
             rule="model_weight.duplicate_location",
-            actual=f"物理位置「{storage_root_name}:{base_rel_dir}/{storage_rel_path}」已登记过权重",
+            actual=f"物理位置「{storage_root_name}:{loc_text}」已登记过权重",
             expected="尚未登记的独立一级权重目录",
         )
 

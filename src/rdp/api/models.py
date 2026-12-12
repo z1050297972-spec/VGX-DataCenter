@@ -38,6 +38,7 @@ from rdp.api.model_schemas import (
     CreateWeightRequest,
     ExportManifestQuery,
     LatestWeightsScanResponse,
+    ListWeightsQuery,
     ModelArchitecturesResponse,
     ModelTemplatesResponse,
     RunArchChecksRequest,
@@ -45,6 +46,7 @@ from rdp.api.model_schemas import (
     SaveManifestRequest,
     SaveManualReviewRequest,
     ScanModelWeightsRequest,
+    ScanStandaloneWeightsRequest,
     SetWeightStatusRequest,
     UpdateArchitectureRequest,
     UpdateModelSettingsRequest,
@@ -70,23 +72,21 @@ from rdp.jobs.model_registry.weights_scan import read_weights_scan_snapshot
 from rdp.jobs.models import JobRow
 from rdp.jobs.records import find_job
 from rdp.jobs.service import JobRequest, JobService
-from rdp.models.errors import model_input_error, model_not_found
-from rdp.models.models import ModelArchitectureRow
+from rdp.models.errors import model_conflict, model_input_error, model_not_found
+from rdp.models.models import ModelArchitectureRow, ModelSettingsRow
 from rdp.models.schemas import (
     AdmissionMatrixResult,
     AutoReviewResult,
     AutoVerdict,
     DatasetArchCheckView,
     DatasetModelSummary,
+    DeleteModelArchitectureResult,
     ModelArchitectureView,
     ModelSettingsView,
     ModelWeightListResult,
     ModelWeightView,
     PassedManifestExport,
     PipelineDecision,
-    WeightDiskStatus,
-    WeightKind,
-    WeightStatus,
 )
 from rdp.models.service import (
     UNSET,
@@ -103,6 +103,7 @@ from rdp.models.service import (
     auto_review_pending_checks,
     create_architecture,
     create_weight,
+    delete_architecture,
     export_passed_manifest,
     get_architecture,
     get_dataset_arch_check,
@@ -128,6 +129,7 @@ from rdp.storage_access.acl import (
     require_root_writable,
 )
 from rdp.storage_access.models import StorageRootRow, StorageUsageKind
+from rdp.storage_access.reserved import normalize_ignore_rel_path
 
 router = APIRouter(prefix="/api/models", tags=["models"])
 AuthenticatedContext = Annotated[AccountRequestContext, Depends(get_authenticated_context)]
@@ -384,6 +386,53 @@ def post_reactivate_model_architecture(
             role=actor_row.role,
         )
         return reactivate_architecture(session, arch_id, ctx=ctx)
+
+
+@router.delete(
+    "/architectures/{arch_id}",
+    response_model=DeleteModelArchitectureResult,
+    operation_id="delete_model_architecture",
+)
+def delete_model_architecture_endpoint(
+    arch_id: int, request: Request, context: AdminContext
+) -> DeleteModelArchitectureResult:
+    """管理员删除无关联权重且无活跃作业的模型架构记录（绝不删除磁盘物理目录与权重文件）。"""
+    _validate_positive_id(arch_id, "arch_id")
+    engine = _require_engine(request)
+    with session_scope(engine) as session:
+        actor_row = authorize(session, identity(context), context.now, admin=True)
+        active_job_id = session.scalar(
+            select(JobRow.job_id)
+            .where(
+                JobRow.state.in_(("queued", "running", "cancelling")),
+                JobRow.type_name.in_(
+                    (
+                        MODEL_ARCH_ENSURE_DIR_TYPE,
+                        MODEL_WEIGHTS_SCAN_TYPE,
+                        DATASET_ARCH_CHECK_TYPE,
+                    )
+                ),
+                func.json_extract(JobRow.parameters, "$.arch_id") == arch_id,
+            )
+            .order_by(JobRow.job_id.desc())
+            .limit(1)
+        )
+        if active_job_id is not None:
+            raise model_conflict(
+                stage="删除模型架构",
+                key="arch_id",
+                value=str(arch_id),
+                rule="model_architecture.active_job_in_progress",
+                actual=f"该架构仍有后台作业 #{active_job_id} 正在排队或运行中",
+                expected="等待相关检测或扫描作业结束后再删除架构",
+            )
+        ctx = WriteContext(
+            actor=ActorRef(actor_row.account_id, actor_row.display_name),
+            audit=context.audit,
+            now=context.now,
+            role=actor_row.role,
+        )
+        return delete_architecture(session, arch_id, ctx=ctx)
 
 
 @router.post(
@@ -693,14 +742,9 @@ def get_dataset_model_summary_endpoint(
 def get_model_weights(
     request: Request,
     context: AuthenticatedContext,
-    arch_id: Annotated[int | None, Query(ge=1)] = None,
-    weight_kind: Annotated[WeightKind | None, Query()] = None,
-    disk_status: Annotated[WeightDiskStatus | None, Query()] = None,
-    status: Annotated[WeightStatus | None, Query()] = None,
-    storage_root_name: Annotated[str | None, Query(max_length=64)] = None,
-    search: Annotated[str | None, Query(max_length=128)] = None,
+    query: Annotated[ListWeightsQuery, Query()],
 ) -> ModelWeightListResult:
-    """列出当前账号有权读取的权重台账及总计数/总字节数（ACL 过滤）。"""
+    """列出当前账号有权读取的权重台账及总计数/总字节数（ACL 过滤，支持筛选独立通用模型）。"""
     engine = _require_engine(request)
     scope = _actor_scope(context)
     with session_scope(engine, read_only=True) as session:
@@ -708,14 +752,181 @@ def get_model_weights(
             session,
             scope=scope,
             filters=WeightFilter(
-                arch_id=arch_id,
-                weight_kind=weight_kind,
-                disk_status=disk_status,
-                status=status,
-                storage_root_name=storage_root_name,
-                search=search,
+                arch_id=query.arch_id,
+                standalone_only=query.standalone_only,
+                weight_kind=query.weight_kind,
+                disk_status=query.disk_status,
+                status=query.status,
+                storage_root_name=query.storage_root_name,
+                search=query.search,
             ),
         )
+
+
+def _resolve_standalone_scan_location(
+    session: object,
+    raw_root_name: str | None,
+    raw_base_rel_dir: str | None,
+    *,
+    stage: str,
+) -> tuple[StorageRootRow, str]:
+    """解析并校验独立模型目录扫描所使用的存储根与规范相对目录。"""
+    from sqlalchemy.orm import Session
+
+    if not isinstance(session, Session):
+        raise DefectError()
+    settings = session.get(ModelSettingsRow, 1)
+    cleaned_root = raw_root_name.strip() if raw_root_name else None
+    root_name = cleaned_root or (
+        settings.default_storage_root_name if settings is not None else None
+    )
+    if not root_name:
+        raise model_input_error(
+            stage=stage,
+            field="storage_root_name",
+            actual="未指定权重存储根，且尚未配置全局默认权重存储根",
+            expected="选择用途为 model_weights 或 mixed 的存储根",
+        )
+    root = session.get(StorageRootRow, root_name)
+    if root is None or root.usage_kind not in _WEIGHT_USAGES:
+        raise model_input_error(
+            stage=stage,
+            field="storage_root_name",
+            actual="目标权重存储根不存在或用途不支持权重扫描",
+            expected="usage_kind 为 model_weights 或 mixed 的存储根",
+        )
+    raw_rel = (
+        raw_base_rel_dir
+        if raw_base_rel_dir is not None
+        else (settings.default_base_rel_dir if settings is not None else None)
+    )
+    if raw_rel is None or not raw_rel.strip():
+        norm_rel = ""
+    else:
+        try:
+            norm_rel = normalize_ignore_rel_path(raw_rel.strip())
+        except Exception as error:
+            raise model_input_error(
+                stage=stage,
+                field="base_rel_dir",
+                actual="独立模型分类子目录路径非法",
+                expected="不含前导 /、.. 或控制字符的规范相对路径",
+            ) from error
+    return root, norm_rel
+
+
+@router.post(
+    "/weights/scan",
+    response_model=JobResponse,
+    status_code=202,
+    operation_id="scan_standalone_model_weights",
+)
+def post_scan_standalone_weights(
+    request: Request,
+    context: AuthenticatedContext,
+    body: Annotated[ScanStandaloneWeightsRequest | None, Body()] = None,
+) -> JobResponse:
+    """提交独立通用模型（不绑定准入架构）一级权重目录扫描作业。"""
+    payload = body or ScanStandaloneWeightsRequest()
+    engine = _require_engine(request)
+    job_service = _require_job_service(request)
+    actor_identity = identity(context)
+    scope = _actor_scope(context)
+
+    with session_scope(engine, read_only=True) as session:
+        root, norm_rel = _resolve_standalone_scan_location(
+            session,
+            payload.storage_root_name,
+            payload.base_rel_dir,
+            stage="扫描独立模型权重",
+        )
+        if payload.auto_register:
+            if not root.writable:
+                raise model_input_error(
+                    stage="扫描独立模型权重",
+                    field="auto_register",
+                    actual="只读存储根不允许开启 auto_register 自动入账",
+                    expected="可写存储根或关闭 auto_register",
+                )
+            require_root_writable(session, root.name, account_id=scope.account_id, role=scope.role)
+        else:
+            require_root_readable(session, root.name, account_id=scope.account_id, role=scope.role)
+        resolved_root_name = root.name
+
+    record = job_service.submit(
+        JobRequest(actor_identity, context.now, context.audit),
+        MODEL_WEIGHTS_SCAN_TYPE,
+        {
+            "arch_id": None,
+            "storage_root_name": resolved_root_name,
+            "base_rel_dir": norm_rel,
+            "auto_register": payload.auto_register,
+            "default_weight_kind": payload.default_weight_kind,
+        },
+    )
+    return _job_response(record, role=actor_identity.account.role)
+
+
+@router.get(
+    "/weights/scan/latest",
+    response_model=LatestWeightsScanResponse,
+    operation_id="get_latest_standalone_weights_scan",
+)
+def get_latest_standalone_weights_scan(
+    request: Request,
+    context: AuthenticatedContext,
+    storage_root_name: Annotated[str | None, Query(max_length=64)] = None,
+    base_rel_dir: Annotated[str | None, Query(max_length=512)] = None,
+) -> LatestWeightsScanResponse:
+    """返回指定存储根与分类子目录下最近一次独立模型权重扫描作业状态及候选快照。"""
+    engine = _require_engine(request)
+    paths = _optional_paths(request)
+    actor_identity = identity(context)
+    scope = _actor_scope(context)
+
+    latest_record = None
+    with session_scope(engine, read_only=True) as session:
+        root, norm_rel = _resolve_standalone_scan_location(
+            session,
+            storage_root_name,
+            base_rel_dir,
+            stage="读取独立模型扫描结果",
+        )
+        require_root_readable(session, root.name, account_id=scope.account_id, role=scope.role)
+        resolved_root_name = root.name
+        matched_job_id = session.scalar(
+            select(JobRow.job_id)
+            .where(
+                JobRow.type_name == MODEL_WEIGHTS_SCAN_TYPE,
+                func.json_extract(JobRow.parameters, "$.arch_id").is_(None),
+                func.json_extract(JobRow.parameters, "$.storage_root_name") == resolved_root_name,
+                func.coalesce(func.json_extract(JobRow.parameters, "$.base_rel_dir"), "")
+                == norm_rel,
+            )
+            .order_by(JobRow.job_id.desc())
+            .limit(1)
+        )
+        if matched_job_id is not None:
+            latest_record = find_job(session, matched_job_id)
+
+    if latest_record is None:
+        return LatestWeightsScanResponse(
+            arch_id=None,
+            storage_root_name=resolved_root_name,
+            base_rel_dir=norm_rel,
+            job=None,
+            snapshot=None,
+        )
+    snapshot = (
+        read_weights_scan_snapshot(paths, latest_record.job_id) if paths is not None else None
+    )
+    return LatestWeightsScanResponse(
+        arch_id=None,
+        storage_root_name=resolved_root_name,
+        base_rel_dir=norm_rel,
+        job=_job_response(latest_record, role=Role(actor_identity.account.role)),
+        snapshot=snapshot,
+    )
 
 
 @router.get(
@@ -748,7 +959,12 @@ def post_model_weight(
     paths = _optional_paths(request)
     # 在进入 BEGIN IMMEDIATE 排他写事务前先完成扫描作业查询与磁盘快照读取，避免文件 I/O 期间长持写锁。
     initial_scan = _lookup_scanned_weight_candidate(
-        engine, paths, body.arch_id, body.storage_rel_path
+        engine,
+        paths,
+        body.arch_id,
+        body.storage_rel_path,
+        storage_root_name=body.storage_root_name,
+        base_rel_dir=body.base_rel_dir,
     )
     with session_scope(engine) as session:
         actor_row = authorize(session, identity(context), context.now, admin=False)
@@ -767,6 +983,8 @@ def post_model_weight(
                 description=body.description,
                 weight_kind=body.weight_kind,
                 dataset_ids=body.dataset_ids,
+                storage_root_name=body.storage_root_name,
+                base_rel_dir=body.base_rel_dir,
             ),
             ctx=ctx,
             initial_scan=initial_scan,
@@ -776,8 +994,11 @@ def post_model_weight(
 def _lookup_scanned_weight_candidate(
     engine: Engine,
     paths: StatePaths | None,
-    arch_id: int,
+    arch_id: int | None,
     raw_rel_path: str,
+    *,
+    storage_root_name: str | None = None,
+    base_rel_dir: str | None = None,
 ) -> tuple[Literal["present"], int | None, int | None, datetime | None] | None:
     """在写事务外先按只读查询定位最近一次权重扫描作业编号，再于无事务状态读取快照候选。"""
     if paths is None:
@@ -786,15 +1007,46 @@ def _lookup_scanned_weight_candidate(
     if not cleaned:
         return None
     with session_scope(engine, read_only=True) as session:
-        matched_job_id = session.scalar(
-            select(JobRow.job_id)
-            .where(
-                JobRow.type_name == MODEL_WEIGHTS_SCAN_TYPE,
-                func.json_extract(JobRow.parameters, "$.arch_id") == arch_id,
+        if arch_id is not None:
+            matched_job_id = session.scalar(
+                select(JobRow.job_id)
+                .where(
+                    JobRow.type_name == MODEL_WEIGHTS_SCAN_TYPE,
+                    func.json_extract(JobRow.parameters, "$.arch_id") == arch_id,
+                )
+                .order_by(JobRow.job_id.desc())
+                .limit(1)
             )
-            .order_by(JobRow.job_id.desc())
-            .limit(1)
-        )
+        else:
+            settings = session.get(ModelSettingsRow, 1)
+            eff_root = (storage_root_name.strip() if storage_root_name else None) or (
+                settings.default_storage_root_name if settings is not None else None
+            )
+            if not eff_root:
+                return None
+            raw_base = (
+                base_rel_dir
+                if base_rel_dir is not None
+                else (settings.default_base_rel_dir if settings is not None else None)
+            )
+            eff_base = ""
+            if raw_base and raw_base.strip():
+                try:
+                    eff_base = normalize_ignore_rel_path(raw_base.strip())
+                except Exception:
+                    return None
+            matched_job_id = session.scalar(
+                select(JobRow.job_id)
+                .where(
+                    JobRow.type_name == MODEL_WEIGHTS_SCAN_TYPE,
+                    func.json_extract(JobRow.parameters, "$.arch_id").is_(None),
+                    func.json_extract(JobRow.parameters, "$.storage_root_name") == eff_root,
+                    func.coalesce(func.json_extract(JobRow.parameters, "$.base_rel_dir"), "")
+                    == eff_base,
+                )
+                .order_by(JobRow.job_id.desc())
+                .limit(1)
+            )
     if matched_job_id is None:
         return None
     snapshot = read_weights_scan_snapshot(paths, matched_job_id)
@@ -868,6 +1120,7 @@ def patch_model_weight(
                     else UNSET
                 ),
                 status=body.status if "status" in fields and body.status is not None else UNSET,
+                arch_id=body.arch_id if "arch_id" in fields else UNSET,
             ),
             ctx=ctx,
         )

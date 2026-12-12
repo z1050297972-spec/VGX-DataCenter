@@ -227,7 +227,14 @@ function ArchitectureFormBody({
 
   return (
     <div className="models-stack">
-      {mode === "edit" && (
+      {mode === "create" ? (
+        <Alert
+          type="info"
+          showIcon
+          title="请确认新建的是「机器人训练准入架构」"
+          description="此处创建的架构会自动进入「数据准入矩阵」用于核验机器人数据集。若仅需登记 Qwen、FLUX、SAM 等通用视觉/多模态基座或工具模型权重，请关闭此窗口，前往「权重仓库 → 手动登记 / 占位」选择「独立模型（不绑定架构）」。"
+        />
+      ) : (
         <Alert
           type="info"
           showIcon

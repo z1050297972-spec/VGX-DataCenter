@@ -88,6 +88,7 @@ export const OPERATION_LABELS = {
   update_model_architecture: "修改模型架构",
   retire_model_architecture: "停用模型架构",
   restore_model_architecture: "恢复模型架构",
+  delete_model_architecture: "删除模型架构",
   create_model_weight: "登记模型权重",
   update_model_weight: "修改模型权重",
   retire_model_weight: "停用模型权重",
