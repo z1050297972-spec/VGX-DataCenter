@@ -101,8 +101,195 @@
   color: var(--rdp-muted);
 }
 
+.downloads-preflight-note {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-1);
+  padding: var(--rdp-space-2) var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-page);
+  font-size: var(--rdp-font-caption);
+  line-height: 1.6;
+  min-width: 0;
+}
+
+.downloads-guide-collapse {
+  background: var(--rdp-surface);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-card);
+}
+
+.downloads-guide-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.downloads-guide-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rdp-space-2);
+}
+
+.downloads-guide-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--rdp-space-2);
+  border-radius: var(--rdp-radius-pill);
+  border: var(--rdp-line) solid var(--rdp-accent-border);
+  background: var(--rdp-accent-soft);
+  color: var(--rdp-accent-on-soft);
+  font-size: var(--rdp-font-table);
+  font-weight: 500;
+}
+
+.downloads-guide-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  min-width: 0;
+}
+
+.downloads-guide-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+
+.downloads-guide-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-2);
+}
+
+.downloads-guide-lead {
+  margin: 0;
+  font-size: var(--rdp-font-caption);
+  line-height: 1.65;
+  color: var(--rdp-text);
+}
+
+.downloads-flow-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--rdp-space-3);
+  align-items: stretch;
+  min-width: 0;
+}
+
+.downloads-flow-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.downloads-flow-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.downloads-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--rdp-radius-pill);
+  border: var(--rdp-line) solid var(--rdp-accent-border);
+  background: var(--rdp-accent-soft);
+  color: var(--rdp-accent-on-soft);
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-label);
+  font-weight: 600;
+}
+
+.downloads-flow-badge {
+  align-self: flex-start;
+  padding: 1px var(--rdp-space-2);
+  border-radius: var(--rdp-radius-pill);
+  border: var(--rdp-line) solid var(--rdp-accent-border);
+  background: var(--rdp-accent-soft);
+  color: var(--rdp-accent-on-soft);
+  font-size: var(--rdp-font-table);
+  font-weight: 500;
+}
+
+.downloads-flow-desc {
+  margin: 0;
+  font-size: var(--rdp-font-caption);
+  line-height: 1.6;
+  color: var(--rdp-text);
+}
+
+.downloads-guide-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  align-items: stretch;
+  min-width: 0;
+}
+
+.downloads-guide-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+
+.downloads-guide-panel-accent {
+  border-color: var(--rdp-accent-border);
+}
+
+.downloads-guide-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  margin: 0;
+  padding-left: var(--rdp-space-4);
+  font-size: var(--rdp-font-caption);
+  line-height: 1.65;
+  color: var(--rdp-text);
+}
+
+@media (max-width: 1120px) {
+  .downloads-flow-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 980px) {
-  .downloads-workbench {
+  .downloads-workbench,
+  .downloads-guide-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .downloads-flow-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

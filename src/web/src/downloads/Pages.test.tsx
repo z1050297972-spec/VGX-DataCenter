@@ -624,3 +624,56 @@ it("验证契约：/downloads 预检前执行仓库格式校验、提交时联�
   expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["jobs"] });
   expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["scheduling"] });
 });
+
+it("展示下载工具原理、6 项防呆措施与「平台在线预检」展开式说明及行内提示", async () => {
+  const fetchImpl: FetchImplementation = (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api/auth/me") return Promise.resolve(Response.json(account));
+    if (pathname === "/api/worker/status") return Promise.resolve(Response.json(onlineWorker));
+    if (pathname === "/api/version") return Promise.resolve(Response.json({ version: "0.1.0" }));
+    if (pathname === "/api/navigation/recovery") {
+      return Promise.resolve(
+        Response.json({ blocked: false, job_id: null, failed_at: null, summary: null }),
+      );
+    }
+    if (pathname === "/api/downloads/token") {
+      return Promise.resolve(Response.json({ configured: true }));
+    }
+    if (pathname === "/api/tools") {
+      return Promise.resolve(
+        Response.json({ tools_dir: "/mnt/datasets/工具", items: [RDP_DL_TOOL] }),
+      );
+    }
+    if (pathname === "/api/storage-roots") {
+      return Promise.resolve(Response.json({ items: [] }));
+    }
+    return Promise.resolve(Response.json({}));
+  };
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/downloads"] }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  // 卡片 3 按钮下方默认展示「平台在线预检」简明解释。
+  expect(await screen.findByText("「平台在线预检」做什么？")).toBeTruthy();
+
+  // 点击顶部折叠说明栏可展开完整的 4 步原理、6 项措施与预检详解。
+  fireEvent.click(screen.getByText("下载工具原理、防呆措施与「平台在线预检」说明"));
+  expect(
+    await screen.findByText("一、平台的下载工具是什么原理？（终端优先、平台轻调度）"),
+  ).toBeTruthy();
+  expect(screen.getByText("解析固定版本与清单")).toBeTruthy();
+  expect(screen.getByText("写血缘回执与秒级入库")).toBeTruthy();
+  expect(screen.getByText(".part 临时文件隔离与断点续传")).toBeTruthy();
+  expect(screen.getByText("三、「平台在线预检（inspect）」是什么意思？")).toBeTruthy();
+  expect(screen.getByText("验受限仓 Token 授权")).toBeTruthy();
+});

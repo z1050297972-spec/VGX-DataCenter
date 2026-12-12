@@ -35,6 +35,7 @@ import {
   type DownloadRepoType,
   type RdpDlCommandInput,
 } from "./commandBuilder";
+import { DownloadGuide } from "./DownloadGuide";
 
 const RouteLinkButton = createLink(Button);
 const downloadsRoute = getRouteApi("/downloads");
@@ -267,6 +268,8 @@ export function DownloadPage(): ReactElement {
         isAdmin={isAdmin}
         tokenConfigured={tokenQuery.data?.configured}
       />
+
+      <DownloadGuide />
 
       {roots.isError && <DiagnosticCard failure={toFailureView(roots.error)} />}
       {tools.isError && <DiagnosticCard failure={toFailureView(tools.error)} />}
@@ -884,6 +887,16 @@ function PlatformRunCard(props: {
               平台在线预检（inspect）
             </Button>
           </Flex>
+
+          <div className="downloads-preflight-note">
+            <Typography.Text strong>「平台在线预检」做什么？</Typography.Text>
+            <Typography.Text type="secondary">
+              后台只读运行 <code>rdp-dl inspect</code> 提前探路（
+              <strong>不下载大文件、不占存储盘空间</strong>
+              ）：核对镜像连通性、受限仓 Token 授权、仓库总体积以及 LeRobot
+              相机与子目录结构，确认无误再正式下载。
+            </Typography.Text>
+          </div>
 
           {props.runMutation.isError && (
             <DiagnosticCard failure={toFailureView(props.runMutation.error)} />
