@@ -21,6 +21,8 @@ import statistics
 import subprocess
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path, PurePosixPath
@@ -1056,6 +1058,59 @@ def _select_v3_episode_columns(schema_names: Sequence[str]) -> list[str]:
     return selected
 
 
+_PARQUET_IO_WORKERS = 16
+
+
+def _parallel_map_files[TResult](
+    files: Sequence[Path],
+    reader: Callable[[Path], TResult],
+    *,
+    checkpoint: Callable[[], None],
+) -> list[TResult]:
+    """大于等于 8 个分片时并发读取以重叠 NFSv3 RTT，并以 50ms 粒度脉冲检查点支持即时取消。"""
+    if len(files) < 8:
+        inline_out: list[TResult] = []
+        for path in files:
+            checkpoint()
+            inline_out.append(reader(path))
+        return inline_out
+
+    pool = ThreadPoolExecutor(
+        max_workers=min(_PARQUET_IO_WORKERS, len(files)),
+        thread_name_prefix="lerobot-pq-io",
+    )
+    ok = False
+    try:
+        futures: list[Future[TResult]] = [pool.submit(reader, path) for path in files]
+        results: list[TResult] = []
+        for fut in futures:
+            checkpoint()
+            while True:
+                try:
+                    results.append(fut.result(timeout=0.05))
+                    break
+                except FutureTimeoutError:
+                    checkpoint()
+        ok = True
+        return results
+    finally:
+        pool.shutdown(wait=ok, cancel_futures=not ok)
+
+
+def _read_single_v3_episode_parquet(parquet: Any, path: Path) -> list[dict[str, Any]]:
+    """只读窄列投影解析单个 v3 meta/episodes/*.parquet 分片。"""
+    rows: list[dict[str, Any]] = []
+    with open_file(path) as stream:
+        pf = parquet.ParquetFile(stream)
+        projected = _select_v3_episode_columns(list(pf.schema_arrow.names))
+        for batch in pf.iter_batches(
+            batch_size=_PARQUET_BATCH_ROWS,
+            columns=projected if projected else None,
+        ):
+            rows.extend(batch.to_pylist())
+    return rows
+
+
 def _load_episodes_metadata(
     directory: Path,
     normalized_version: str | None,
@@ -1063,7 +1118,7 @@ def _load_episodes_metadata(
     *,
     checkpoint: Callable[[], None] = lambda: None,
 ) -> tuple[list[dict[str, Any]], str | None, bool]:
-    """按版本流式读取全部 episode 元数据记录（v3 窄列投影）；返回 (episodes, error, incomplete)。"""
+    """按版本流式读取全部 episode 元数据记录（v3 窄列投影 + 多小文件并发重叠 NFS RTT）；返回 (episodes, error, incomplete)。"""
     episodes: list[dict[str, Any]] = []
     try:
         if normalized_version is not None and normalized_version.startswith("3."):
@@ -1080,17 +1135,13 @@ def _load_episodes_metadata(
                     True,
                 )
             parquet = import_module("pyarrow.parquet")
-            for path in files:
-                checkpoint()
-                with open_file(path) as stream:
-                    pf = parquet.ParquetFile(stream)
-                    projected = _select_v3_episode_columns(list(pf.schema_arrow.names))
-                    for batch in pf.iter_batches(
-                        batch_size=_PARQUET_BATCH_ROWS,
-                        columns=projected if projected else None,
-                    ):
-                        checkpoint()
-                        episodes.extend(batch.to_pylist())
+            chunks = _parallel_map_files(
+                files,
+                lambda p: _read_single_v3_episode_parquet(parquet, p),
+                checkpoint=checkpoint,
+            )
+            for chunk in chunks:
+                episodes.extend(chunk)
         else:
             ep_file = _safe_subpath(directory, "meta/episodes.jsonl")
             line_idx = 0
@@ -1475,22 +1526,28 @@ def _resolve_episode_video_path(
         return None
 
 
+def _read_parquet_num_rows(parquet: Any, path: Path) -> int:
+    """只读打开单个 parquet 文件并返回 footer 元数据中的总行数。"""
+    with open_file(path) as stream:
+        return int(parquet.ParquetFile(stream).metadata.num_rows)
+
+
 def _count_parquet_rows(
     data_files: Sequence[Path],
     *,
     checkpoint: Callable[[], None] = lambda: None,
 ) -> tuple[int, str | None]:
-    """只读 data parquet footer 统计总行数，避免全量加载数据页。"""
+    """只读 data parquet footer 统计总行数（多分片并发重叠 NFS RTT），避免全量加载数据页。"""
     parquet = import_module("pyarrow.parquet")
-    total_rows = 0
-    for path in data_files:
-        checkpoint()
-        try:
-            with open_file(path) as stream:
-                total_rows += int(parquet.ParquetFile(stream).metadata.num_rows)
-        except Exception as error:
-            return 0, _sanitize_utf8(f"读取 {path.name} parquet footer 失败：{error}")
-    return total_rows, None
+    try:
+        counts = _parallel_map_files(
+            data_files,
+            lambda p: (p, _read_parquet_num_rows(parquet, p)),
+            checkpoint=checkpoint,
+        )
+    except Exception as error:
+        return 0, _sanitize_utf8(f"读取 parquet footer 失败：{error}")
+    return sum(n for _, n in counts), None
 
 
 def _consume_vector(
@@ -4200,20 +4257,22 @@ def _sample_parquet_counts_check(
 
     parquet = import_module("pyarrow.parquet")
     sampled_rows = 0
-    for sample_path in sample_files:
-        checkpoint()
+    try:
+        footer_pairs = _parallel_map_files(
+            sample_files,
+            lambda p: (p, _read_parquet_num_rows(parquet, p)),
+            checkpoint=checkpoint,
+        )
+    except Exception as error:
+        return InspectCheckItem(
+            layer="L1",
+            code="counts_consistency",
+            status="fail",
+            title="元数据与数据行数一致性",
+            detail=_sanitize_utf8(f"读取 parquet footer 失败：{error}"),
+        )
+    for sample_path, actual_rows in footer_pairs:
         safe_sname = _sanitize_utf8(sample_path.name)
-        try:
-            with open_file(sample_path) as stream:
-                actual_rows = int(parquet.ParquetFile(stream).metadata.num_rows)
-        except Exception as error:
-            return InspectCheckItem(
-                layer="L1",
-                code="counts_consistency",
-                status="fail",
-                title="元数据与数据行数一致性",
-                detail=_sanitize_utf8(f"读取 {safe_sname} parquet footer 失败：{error}"),
-            )
         expected_rows = expected_by_file.get(sample_path)
         if expected_rows is not None and actual_rows != expected_rows:
             return InspectCheckItem(
