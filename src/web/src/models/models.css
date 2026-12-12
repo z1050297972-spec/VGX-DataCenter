@@ -495,6 +495,77 @@
   border-top: var(--rdp-line) solid var(--rdp-border);
 }
 
+.models-export-footnote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-1);
+  min-width: 0;
+}
+
+.models-delivery-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  padding-top: var(--rdp-space-4);
+  border-top: var(--rdp-line) solid var(--rdp-border);
+  min-width: 0;
+}
+
+.models-delivery-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.models-delivery-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--rdp-space-3);
+  align-items: stretch;
+  min-width: 0;
+}
+
+.models-delivery-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.models-delivery-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.models-delivery-badge {
+  align-self: flex-start;
+  padding: 1px var(--rdp-space-2);
+  border-radius: var(--rdp-radius-pill);
+  border: var(--rdp-line) solid var(--rdp-accent-border);
+  background: var(--rdp-accent-soft);
+  color: var(--rdp-accent-on-soft);
+  font-size: var(--rdp-font-table);
+  font-weight: 500;
+}
+
+.models-delivery-desc {
+  margin: 0;
+  font-size: var(--rdp-font-caption);
+  line-height: 1.6;
+  color: var(--rdp-text);
+}
+
 .models-guide-panel {
   padding: var(--rdp-space-4);
   border: var(--rdp-line) solid var(--rdp-border);
@@ -725,7 +796,8 @@
 }
 
 @media (max-width: 1120px) {
-  .models-weights-filters {
+  .models-weights-filters,
+  .models-delivery-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -750,7 +822,8 @@
   .models-form-grid,
   .models-form-grid-three,
   .models-toggle-grid,
-  .models-weights-filters {
+  .models-weights-filters,
+  .models-delivery-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

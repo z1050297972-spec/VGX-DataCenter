@@ -1103,7 +1103,7 @@ function AdmissionBatchCard({
             </div>
 
             <div className="models-step-footer">
-              <Tooltip title="直接把清单存到服务器上并显示路径，方便复制给训练脚本，或一键跳转到工具箱做后续验收、统计与导出">
+              <Tooltip title="把筛选通过的 JSON 清单存到当前 8601 工作站（仅完成第 1 步，不会自动往远端训练集群传数据），并在下方弹出工具箱 L4 快捷入口">
                 <Button
                   type="primary"
                   ghost
@@ -1119,12 +1119,18 @@ function AdmissionBatchCard({
                   下载 JSON 清单
                 </Button>
               </Tooltip>
-              <Tooltip title="下载 5 列表格到你电脑本地，用于数据打包发布（robot_config 列故意留空，下载后按实际配置补填）">
+              <Tooltip title="下载 5 列表格到你电脑本地，用于数据打包发布上训练集群（robot_config 列故意留空，下载后按实际配置补填）">
                 <Button loading={exporting} disabled={!hasArch} onClick={onExportReleaseTsv}>
                   下载 release-input.tsv
                 </Button>
               </Tooltip>
             </div>
+            <ExportClusterFootnote
+              guideOpen={guideOpen}
+              onToggle={() => {
+                setGuideOpen((prev) => !prev);
+              }}
+            />
           </section>
         </div>
 
@@ -1139,6 +1145,25 @@ function AdmissionBatchCard({
         )}
       </div>
     </Card>
+  );
+}
+
+function ExportClusterFootnote({
+  guideOpen,
+  onToggle,
+}: {
+  readonly guideOpen: boolean;
+  readonly onToggle: () => void;
+}): ReactElement {
+  return (
+    <div className="models-export-footnote">
+      <span className="models-sub-caption">
+        注：「保存至服务器」仅将清单落盘到当前工作站（第 1 步），不会自动推送数据到远端训练集群。
+      </span>
+      <Button type="link" size="small" onClick={onToggle}>
+        {guideOpen ? "收起上集群 5 步流程" : "查看上集群 5 步流程"}
+      </Button>
+    </div>
   );
 }
 
@@ -1170,6 +1195,10 @@ function SavedManifestCallout({
         </Button>
       </Flex>
       <pre className="models-path-code">{result.file_path}</pre>
+      <span className="models-sub-caption">
+        已完成第 1 步（清单已存于当前 8601 工作站，尚未传往远端训练集群）→ 下一步请跳至工具箱跑封版
+        / 统计 / 真链路验收，验收通过后再打包发版并传集群：
+      </span>
       <Space wrap size="small">
         <Typography.Text type="secondary">一键送往 L4 工具：</Typography.Text>
         {L4_MANIFEST_TOOL_LINKS.map((entry) => (

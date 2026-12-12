@@ -336,6 +336,13 @@ describe("模型与权重页面（/models）", () => {
         expect(parsed.searchParams.get("excludeStale")).toBe("true");
       }
 
+      // 点击「查看上集群 5 步流程」展开完整 5 步交付流程说明。
+      fireEvent.click(screen.getByRole("button", { name: "查看上集群 5 步流程" }));
+      expect(
+        await screen.findByText("从本页导出到传上远端 GPU 训练集群：完整 5 步交付流程"),
+      ).toBeTruthy();
+      expect(screen.getByText("构建发布并传训练集群")).toBeTruthy();
+
       // 打开审核抽屉：验证左栏 L1/L2 与离线跳过，右栏 L3 证据、原文件直达链接与人工审核保存。
       fireEvent.click(firstElement(screen.getAllByRole("button", { name: "审核抽屉" })));
       expect(await screen.findByText("LeRobot 版本允许")).toBeTruthy();
