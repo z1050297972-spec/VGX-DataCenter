@@ -14,17 +14,17 @@ from tests.support.nav_manifest import FakeNavigation
 |---|---|
 | [`accounts/`](accounts/) | 账号管理、鉴权、会话与角色权限 |
 | [`audit/`](audit/) | 操作日志、登录日志查询与迁移 |
-| [`datasets/`](datasets/) | 数据集浏览、扫描、索引、大小统计与原文件查看 |
-| [`navwrite/`](navwrite/) | 新建数据集、改指向、字段编辑、血缘写入与失败恢复 |
+| [`datasets/`](datasets/) | 单目录数据集索引、分类统计、多格式筛选、大小统计、原文件查看与 Episode 同步回放 |
+| [`navwrite/`](navwrite/) | 新建数据集、改指向、字段与批量分类编辑、血缘写入、`migrate-nav` 离线迁移与失败恢复 |
 | [`collection/`](collection/) | 采集任务与受控词表、[机器人连接](collection/robots/)、[实时预览与 ROS 转发](collection/preview/) |
 | [`jobs/`](jobs/) | 作业生命周期、进度、资源分配、worker、[调度](jobs/scheduling/)、纯 CLI 工具及 `rdp-dl` 回执集成 |
 | [`tools/`](tools/) | 动态工具清单（`rdp-tool.toml` / `_manifests/*.toml`）、参数组装与流式执行 |
 | [`storage/`](storage/) | 存储根配置、挂载识别、5 项只读探针与访问判定 |
 | [`storage_access/`](storage_access/) | 动态存储根 SQLite 存储、三层动态排除与用户级 ACL 隔离 |
 | [`storage_sync/`](storage_sync/) | 管理员一键扫描存储根、路径迁移折叠与两阶段批量同步 |
-| [`models/`](models/) | 模型架构模板、零 `lerobot` 依赖多版本准入检测与放法 1 权重仓库 |
+| [`models/`](models/) | 模型架构模板、零 `lerobot` 依赖多版本准入检测、架构关联权重与独立模型权重仓库 |
 | [`monitoring/`](monitoring/) | 网络连通性、系统资源与自包含镜像监控 |
-| [`ops/`](ops/) | 运维子命令、`status` 摘要、`drain`、`rebuild-index`、`restore-nav`、安装与升级 |
+| [`ops/`](ops/) | 运维子命令、`status` 摘要、`drain`、`rebuild-index`、`migrate-nav`、`restore-nav`、`inspect-lerobot`、安装与升级 |
 | [`api/`](api/) | 应用装配、HTTP 错误响应、HF Token、数据库接入与 OpenAPI 导出 |
 | [`infra/`](infra/) | 配置、日志、诊断、状态目录、时间处理与[数据库迁移](infra/db/) |
 | [`integration/`](integration/) | Platform v2 跨模块端到端联调与权限隔离集成测试 |
