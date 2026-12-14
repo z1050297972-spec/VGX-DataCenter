@@ -1,0 +1,18 @@
+schema_version = 1
+id = "lerobot_validator"
+name = "LeRobot 统一 11 项校验"
+version = "1.0.0"
+description = "校验一个 LeRobot v2/v3 子集的目录、分片、索引、任务、列结构、划分和时序，在子集根目录写入或更新 report.json。"
+category = "检验工具"
+tool_dir = "."
+executable = "bin/lerobot_validator"
+formats = ["lerobot"]
+requires_gpu = false
+requires_input = true
+allow_network = false
+modifies_input = true
+default_ingest_mode = "none"
+timeout_s = 604800
+
+[run]
+args = ["{input_path}", "--report", "{input_path}/report.json"]
