@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+unset PYTHONPATH
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+python_bin="/home/shawn/miniconda3/envs/lingbotvla/bin/python"
+if [[ -x "$root/.venv/bin/python" ]]; then
+  python_bin="$root/.venv/bin/python"
+fi
+exec "${LEROBOT_VALIDATOR_PYTHON:-$python_bin}" -u -B "$root/validator.py" "$@"
