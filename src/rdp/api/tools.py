@@ -9,23 +9,42 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI, Request
+from sqlalchemy import Engine
 
+from rdp.accounts._sessions import authorize
 from rdp.accounts.types import Role
 from rdp.api._account_context import identity
 from rdp.api._job_views import response as _raw_job_response
-from rdp.api.account_auth import AccountRequestContext, get_authenticated_context
+from rdp.api.account_auth import (
+    AccountRequestContext,
+    get_admin_context,
+    get_authenticated_context,
+)
 from rdp.api.job_schemas import JobResponse
 from rdp.api.jobs import JobApiContext, get_job_context
 from rdp.api.tool_schemas import (
     SubmitToolIngestPayload,
     SubmitToolPreflightPayload,
     SubmitToolRunPayload,
+    ToolConflictResponse,
     ToolListResponse,
     ToolModeResponse,
     ToolParamResponse,
     ToolRunDetailResponse,
     ToolSummaryResponse,
+    UpdateToolCategoryPayload,
 )
+from rdp.audit.records import append_operation
+from rdp.audit.types import (
+    AuditValues,
+    ObjectRef,
+    OperationDetails,
+    OperationEvent,
+    OperationResult,
+    OperationType,
+)
+from rdp.infra.actors import ActorRef
+from rdp.infra.db.connection import session_scope
 from rdp.infra.db.validation import invalid_field
 from rdp.infra.diagnostics import (
     ConflictError,
@@ -34,6 +53,7 @@ from rdp.infra.diagnostics import (
     DiagnosticCategory,
     DiagnosticLevel,
     ExternalError,
+    InputError,
 )
 from rdp.infra.ids import MAX_SQLITE_INTEGER
 from rdp.jobs.errors import JobInputError
@@ -45,21 +65,25 @@ from rdp.jobs.tool_runner import (
     TOOL_RUN_GPU_TYPE,
     TOOL_RUN_TYPE,
     DiscoveredTool,
+    DuplicateToolConflict,
     IngestMode,
     ToolManifest,
     ToolRunParameters,
-    discover_tools,
     find_tool,
     normalize_params,
     read_run_state,
     resolve_tool_mode,
+    scan_tools,
     tools_library_root,
+    update_tool_category,
 )
+from rdp.jobs.tool_runner.manifest import TOOL_ID_PATTERN
 from rdp.jobs.tool_runner.state import ToolRunState
 from rdp.jobs.types import JobRecord, JobState
 
 router = APIRouter(prefix="/api/tools", tags=["tools"])
 AuthenticatedContext = Annotated[AccountRequestContext, Depends(get_authenticated_context)]
+AdminContext = Annotated[AccountRequestContext, Depends(get_admin_context)]
 JobContext = Annotated[JobApiContext, Depends(get_job_context)]
 _TERMINAL_STATES = frozenset({JobState.COMPLETED, JobState.CANCELLED, JobState.INTERRUPTED})
 
@@ -114,9 +138,88 @@ def list_tools(request: Request, _account: AuthenticatedContext) -> ToolListResp
     """
     nav_root = _require_nav_root(request)
     is_admin = identity(_account).account.role is Role.ADMINISTRATOR
-    items = tuple(_to_summary(item, is_admin=is_admin) for item in discover_tools(nav_root))
-    tools_dir_display = str(tools_library_root(nav_root)) if is_admin else "工具/"
-    return ToolListResponse(tools_dir=tools_dir_display, items=items)
+    library_root = tools_library_root(nav_root)
+    scan = scan_tools(nav_root)
+    items = tuple(_to_summary(item, is_admin=is_admin) for item in scan.items)
+    conflicts = tuple(
+        _to_conflict(conflict, library_root=library_root, is_admin=is_admin)
+        for conflict in scan.conflicts
+    )
+    tools_dir_display = str(library_root) if is_admin else "工具/"
+    return ToolListResponse(tools_dir=tools_dir_display, items=items, conflicts=conflicts)
+
+
+@router.put(
+    "/{tool_id}/category",
+    response_model=ToolSummaryResponse,
+    operation_id="update_tool_category",
+)
+def update_tool_category_route(
+    request: Request,
+    context: AdminContext,
+    tool_id: str,
+    body: UpdateToolCategoryPayload,
+) -> ToolSummaryResponse:
+    """管理员修改工具单分类并自动迁移工具目录（不支持修改 tool_id）。
+
+    Args:
+        request: 当前 HTTP 请求。
+        context: 管理员上下文（非管理员已在全局边界返回 403）。
+        tool_id: 目标工具标识。
+        body: 目标分类名称与是否覆盖同名冲突目录。
+
+    Returns:
+        更新并迁移完成后的 ToolSummaryResponse。
+
+    Raises:
+        AuthorizationError: 非管理员或事务内权限失效（403）。
+        JobInputError: tool_id 或 category 格式非法（422）。
+        JobNotFoundError: 工具不存在（404）。
+        ConflictError: 目标分类下存在同名目录且未允许覆盖，或存在重复 tool_id（409）。
+        ExternalError: 工具服务未装配或目录迁移失败（502）。
+
+    Side Effects:
+        持跨进程工具目录写锁修改 `<nav_root>/工具/` 下的分类目录与 `rdp-tool.toml`，
+        自动清理空旧分类目录并替换 `.venv` 内纯文本路径前缀；同步记录操作审计日志。
+
+    Time Semantics:
+        同步原子迁移并在写事务中记录审计；若中途出错自动尽力回滚目录。
+    """
+    nav_root = _require_nav_root(request)
+    if re.fullmatch(TOOL_ID_PATTERN, tool_id) is None:
+        raise JobInputError(invalid_field("tool_id", "合法的工具标识").diagnostics)
+    engine = getattr(request.app.state, "database_engine", None)
+    if isinstance(engine, Engine):
+        with session_scope(engine, read_only=True) as session:
+            authorize(session, identity(context), context.now, admin=True)
+    try:
+        result = update_tool_category(
+            nav_root,
+            tool_id,
+            body.category,
+            overwrite=body.overwrite,
+        )
+    except (InputError, ConflictError, ExternalError) as error:
+        if isinstance(engine, Engine):
+            _record_category_audit(
+                engine,
+                context,
+                result_kind=OperationResult.FAILURE,
+                failure_category=error.category,
+                before_path=None,
+                after_path=None,
+            )
+        raise
+    if isinstance(engine, Engine):
+        _record_category_audit(
+            engine,
+            context,
+            result_kind=OperationResult.SUCCESS,
+            failure_category=None,
+            before_path=result.old_relative_path,
+            after_path=result.new_relative_path,
+        )
+    return _to_summary(result.tool, is_admin=True)
 
 
 @router.post(
@@ -492,6 +595,70 @@ def _mode_responses(manifest: ToolManifest) -> tuple[ToolModeResponse, ...]:
             )
         )
     return tuple(responses)
+
+
+def _to_conflict(
+    conflict: DuplicateToolConflict, *, library_root: Path, is_admin: bool
+) -> ToolConflictResponse:
+    """将重复 tool_id 扫描冲突投影为 HTTP 响应；普通成员仅见工具库相对路径。"""
+
+    def display_path(path: Path) -> str:
+        if is_admin:
+            return str(path)
+        try:
+            return f"工具/{path.relative_to(library_root).as_posix()}"
+        except ValueError:
+            return f"工具/{path.parent.name}/{path.name}"
+
+    selected_display = display_path(conflict.selected_manifest_path)
+    all_displays = tuple(display_path(path) for path in conflict.manifest_paths)
+    return ToolConflictResponse(
+        tool_id=conflict.tool_id,
+        selected_manifest_path=selected_display,
+        manifest_paths=all_displays,
+        message=(
+            f"发现 {len(all_displays)} 份清单声明了相同的 tool_id「{conflict.tool_id}」，"
+            f"当前优先使用：{selected_display}；请清理重复清单避免歧义。"
+        ),
+    )
+
+
+def _record_category_audit(
+    engine: Engine,
+    context: AccountRequestContext,
+    *,
+    result_kind: OperationResult,
+    failure_category: DiagnosticCategory | None,
+    before_path: str | None,
+    after_path: str | None,
+) -> None:
+    """在写事务中重验管理员身份并记录工具分类变更审计日志。"""
+    try:
+        with session_scope(engine) as session:
+            actor_row = authorize(session, identity(context), context.now, admin=True)
+            actor = ActorRef(actor_row.account_id, actor_row.display_name)
+            before = AuditValues(storage_path=before_path) if before_path else AuditValues()
+            after = (
+                AuditValues(storage_path=after_path)
+                if result_kind is OperationResult.SUCCESS and after_path
+                else AuditValues()
+            )
+            append_operation(
+                session,
+                OperationEvent(
+                    occurred_at=context.now,
+                    actor=actor,
+                    operation=OperationType.UPDATE_TOOL_CATEGORY,
+                    target=ObjectRef("account", str(actor_row.account_id), actor_row.display_name),
+                    result=result_kind,
+                    failure_category=failure_category,
+                    context=context.audit,
+                    details=OperationDetails(before=before, after=after),
+                ),
+            )
+    except Exception:
+        if result_kind is OperationResult.SUCCESS:
+            raise
 
 
 def _to_summary(item: DiscoveredTool, *, is_admin: bool = True) -> ToolSummaryResponse:

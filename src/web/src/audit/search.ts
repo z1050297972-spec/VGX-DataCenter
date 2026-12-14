@@ -95,6 +95,7 @@ export const OPERATION_LABELS = {
   restore_model_weight: "恢复模型权重",
   review_dataset_architecture: "审核数据集架构准入",
   update_model_settings: "更新模型默认配置",
+  update_tool_category: "修改工具分类",
 } satisfies Record<NonNullable<OperationSearch["operation"]>, string>;
 /** 操作结果筛选和展示使用同一字典。 */
 export const OPERATION_RESULTS = { success: "成功", failure: "失败" };

@@ -4222,6 +4222,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tools/{tool_id}/category": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Tool Category Route
+         * @description 管理员修改工具单分类并自动迁移工具目录（不支持修改 tool_id）。
+         *
+         *     Args:
+         *         request: 当前 HTTP 请求。
+         *         context: 管理员上下文（非管理员已在全局边界返回 403）。
+         *         tool_id: 目标工具标识。
+         *         body: 目标分类名称与是否覆盖同名冲突目录。
+         *
+         *     Returns:
+         *         更新并迁移完成后的 ToolSummaryResponse。
+         *
+         *     Raises:
+         *         AuthorizationError: 非管理员或事务内权限失效（403）。
+         *         JobInputError: tool_id 或 category 格式非法（422）。
+         *         JobNotFoundError: 工具不存在（404）。
+         *         ConflictError: 目标分类下存在同名目录且未允许覆盖，或存在重复 tool_id（409）。
+         *         ExternalError: 工具服务未装配或目录迁移失败（502）。
+         *
+         *     Side Effects:
+         *         持跨进程工具目录写锁修改 `<nav_root>/工具/` 下的分类目录与 `rdp-tool.toml`，
+         *         自动清理空旧分类目录并替换 `.venv` 内纯文本路径前缀；同步记录操作审计日志。
+         *
+         *     Time Semantics:
+         *         同步原子迁移并在写事务中记录审计；若中途出错自动尽力回滚目录。
+         */
+        put: operations["update_tool_category"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tools/{tool_id}/preflight": {
         parameters: {
             query?: never;
@@ -7544,7 +7587,7 @@ export interface components {
          * @description 稳定的操作码；新增操作用新增枚举值，不改历史值（第 8 张可增加作业操作）。
          * @enum {string}
          */
-        OperationType: "create_robot" | "update_robot" | "retire_robot" | "restore_robot" | "delete_robot" | "create_collection_term" | "update_collection_term" | "retire_collection_term" | "restore_collection_term" | "delete_collection_term" | "create_account" | "set_role" | "disable_account" | "enable_account" | "reset_password" | "reset_password_from_ops" | "delete_account" | "change_password" | "create_first_admin" | "set_retention" | "set_download_token" | "clear_download_token" | "submit_job" | "cancel_job" | "rebuild_index" | "create_link" | "create_dataset" | "repoint_dataset" | "edit_dataset_fields" | "consolidate_task_datasets" | "set_data_origin" | "revert_change" | "rollback_navigation_write" | "confirm_navigation_recovery" | "sync_storage_datasets" | "create_storage_root" | "update_storage_root" | "delete_storage_root" | "set_storage_root_permissions" | "add_storage_scan_ignore" | "remove_storage_scan_ignore" | "dismiss_storage_path_migration" | "create_model_architecture" | "update_model_architecture" | "retire_model_architecture" | "restore_model_architecture" | "delete_model_architecture" | "create_model_weight" | "update_model_weight" | "retire_model_weight" | "restore_model_weight" | "review_dataset_architecture" | "update_model_settings";
+        OperationType: "create_robot" | "update_robot" | "retire_robot" | "restore_robot" | "delete_robot" | "create_collection_term" | "update_collection_term" | "retire_collection_term" | "restore_collection_term" | "delete_collection_term" | "create_account" | "set_role" | "disable_account" | "enable_account" | "reset_password" | "reset_password_from_ops" | "delete_account" | "change_password" | "create_first_admin" | "set_retention" | "set_download_token" | "clear_download_token" | "submit_job" | "cancel_job" | "rebuild_index" | "create_link" | "create_dataset" | "repoint_dataset" | "edit_dataset_fields" | "consolidate_task_datasets" | "set_data_origin" | "revert_change" | "rollback_navigation_write" | "confirm_navigation_recovery" | "sync_storage_datasets" | "create_storage_root" | "update_storage_root" | "delete_storage_root" | "set_storage_root_permissions" | "add_storage_scan_ignore" | "remove_storage_scan_ignore" | "dismiss_storage_path_migration" | "create_model_architecture" | "update_model_architecture" | "retire_model_architecture" | "restore_model_architecture" | "delete_model_architecture" | "create_model_weight" | "update_model_weight" | "retire_model_weight" | "restore_model_weight" | "review_dataset_architecture" | "update_model_settings" | "update_tool_category";
         /**
          * PanelGroup
          * @description 面板四组；存储相关两组由扫描第二段提供。
@@ -9186,8 +9229,26 @@ export interface components {
             /** Configured */
             configured: boolean;
         };
-        /** @enum {string} */
-        ToolCategory: "native_ingest" | "format_convert" | "cleaning_adapt" | "l4_download" | "archive";
+        /**
+         * ToolConflictResponse
+         * @description 递归扫描发现重复 `tool_id` 时的冲突提示。
+         *
+         *     Attributes:
+         *         tool_id: 发生重复声明的工具标识。
+         *         selected_manifest_path: 当前优先选用并生效的清单路径（成员脱敏为工具库相对路径）。
+         *         manifest_paths: 所有声明该 tool_id 的清单路径元组。
+         *         message: 中文冲突说明。
+         */
+        ToolConflictResponse: {
+            /** Manifest Paths */
+            manifest_paths: string[];
+            /** Message */
+            message: string;
+            /** Selected Manifest Path */
+            selected_manifest_path: string;
+            /** Tool Id */
+            tool_id: string;
+        };
         /**
          * ToolIngestItem
          * @description 手动/部分入库时选中并可选改名的一项暂存产物。
@@ -9209,8 +9270,14 @@ export interface components {
          *     Attributes:
          *         tools_dir: 扫描的导航层工具库目录绝对路径。
          *         items: 按 tool_id 升序排列的工具摘要元组。
+         *         conflicts: 递归扫描发现的重复 tool_id 冲突明细元组。
          */
         ToolListResponse: {
+            /**
+             * Conflicts
+             * @default []
+             */
+            conflicts: components["schemas"]["ToolConflictResponse"][];
             /** Items */
             items: components["schemas"]["ToolSummaryResponse"][];
             /** Tools Dir */
@@ -9487,7 +9554,8 @@ export interface components {
              * @default false
              */
             allow_network: boolean;
-            category?: components["schemas"]["ToolCategory"] | null;
+            /** Category */
+            category?: string | null;
             /** @default new_dataset */
             default_ingest_mode: components["schemas"]["IngestMode"];
             /**
@@ -9738,6 +9806,23 @@ export interface components {
             uuid?: string | null;
             /** Writable */
             writable?: boolean | null;
+        };
+        /**
+         * UpdateToolCategoryPayload
+         * @description 管理员修改工具分类并迁移目录的请求体（不支持修改 tool_id）。
+         *
+         *     Attributes:
+         *         category: 目标单分类名称（非空、去首尾空白、禁止保留名与路径越界符）。
+         *         overwrite: 目标分类下已存在同名目录时是否覆盖，默认 False。
+         */
+        UpdateToolCategoryPayload: {
+            /** Category */
+            category: string;
+            /**
+             * Overwrite
+             * @default false
+             */
+            overwrite: boolean;
         };
         /**
          * UpdateWeightRequest
@@ -24981,6 +25066,122 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    update_tool_category: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tool_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateToolCategoryPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolSummaryResponse"];
                 };
             };
             /** @description Bad Request */

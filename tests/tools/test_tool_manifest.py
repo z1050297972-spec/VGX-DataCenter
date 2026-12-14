@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from rdp.infra.diagnostics import InputError
+from rdp.infra.diagnostics import ConflictError, InputError
+from rdp.jobs.errors import JobInputError, JobNotFoundError
 from rdp.jobs.tool_runner import (
     DiscoveredTool,
     ToolContext,
@@ -17,6 +18,10 @@ from rdp.jobs.tool_runner import (
     normalize_params,
     resolve_output_version,
     resolve_tool_mode,
+    scan_tools,
+    set_toml_top_level_category,
+    update_tool_category,
+    validate_tool_category,
 )
 
 
@@ -28,16 +33,19 @@ def _make_executable(path: Path, body: str = "#!/bin/sh\necho ok\n") -> Path:
     return path
 
 
-def test_discover_in_dir_external_and_invalid_manifests(tmp_path: Path) -> None:
-    """验证契约：动态扫描目录内 rdp-tool.toml 与 _manifests/*.toml，坏清单与缺程序互相隔离。"""
+def test_discover_in_dir_recursive_strict_manifest_and_exclusions(tmp_path: Path) -> None:
+    """验证契约：仅递归扫描 rdp-tool.toml，忽略实验/隐藏/构建/软链目录，且不使用父目录名作默认分类。"""
     tools_root = tmp_path / "工具"
-    _make_executable(tools_root / "alpha" / "bin" / "run.sh")
-    (tools_root / "alpha" / "rdp-tool.toml").write_text(
+    # 1. 位于多层分类目录中的合规自包含清单。
+    alpha_dir = tools_root / "数据集处理" / "alpha"
+    _make_executable(alpha_dir / "bin" / "run.sh")
+    (alpha_dir / "rdp-tool.toml").write_text(
         """
 schema_version = 1
 id = "alpha"
 name = "Alpha 工具"
 version = "0.4.0"
+category = "数据集处理"
 executable = "bin/run.sh"
 output_layout = "multi_subdir"
 target_datasets = ["agibot_world_2026", "agibot_world_alpha"]
@@ -47,16 +55,20 @@ args = ["stream", "--in", "{input_path}", "--out", "{output_dir}"]
 """,
         encoding="utf-8",
     )
-    # 外置清单用于不改动原目录的第三方工具。
-    _make_executable(tools_root / "third_party" / "cli")
-    ext_dir = tools_root / "_manifests"
-    ext_dir.mkdir(parents=True, exist_ok=True)
-    (ext_dir / "third_party.toml").write_text(
+    # 同一工具目录下的其他 .toml 文件（如 Cargo.toml / configs/*.toml）不得被当作工具清单扫描。
+    (alpha_dir / "Cargo.toml").write_text('[package]\nname = "alpha"\n', encoding="utf-8")
+    (alpha_dir / "configs").mkdir()
+    (alpha_dir / "configs" / "preset.toml").write_text("schema_version = 1\n", encoding="utf-8")
+
+    # 2. 所在父目录名为“下载工具”，但清单未填 category（或仅空白）：禁止退回父目录名作默认分类。
+    uncat_dir = tools_root / "下载工具" / "uncategorized_tool"
+    _make_executable(uncat_dir / "cli")
+    (uncat_dir / "rdp-tool.toml").write_text(
         """
 schema_version = 1
-id = "third_party"
-name = "第三方工具"
-tool_dir = "../third_party"
+id = "uncategorized_tool"
+name = "未填分类工具"
+category = "   "
 executable = "cli"
 
 [run]
@@ -64,13 +76,16 @@ args = ["{input_path}", "{output_dir}"]
 """,
         encoding="utf-8",
     )
-    # 缺失可执行文件的工具不会影响其他工具。
-    (tools_root / "missing" / "rdp-tool.toml").parent.mkdir(parents=True, exist_ok=True)
-    (tools_root / "missing" / "rdp-tool.toml").write_text(
+
+    # 3. 缺失可执行文件的工具与损坏清单分别隔离报错。
+    missing_dir = tools_root / "检验工具" / "missing"
+    missing_dir.mkdir(parents=True, exist_ok=True)
+    (missing_dir / "rdp-tool.toml").write_text(
         """
 schema_version = 1
 id = "missing"
 name = "缺程序工具"
+category = "检验工具"
 executable = "bin/not_here"
 
 [run]
@@ -78,21 +93,59 @@ args = ["{input_path}"]
 """,
         encoding="utf-8",
     )
-    # 损坏 TOML 仅隔离报错。
-    (ext_dir / "broken.toml").write_text("schema_version = [invalid\n", encoding="utf-8")
+    broken_dir = tools_root / "预训练与发布" / "broken"
+    broken_dir.mkdir(parents=True, exist_ok=True)
+    (broken_dir / "rdp-tool.toml").write_text("schema_version = [invalid\n", encoding="utf-8")
 
+    # 4. 下列目录或软链中的清单必须全部跳过（含 _manifests、实验、隐藏目录、tests、软链）。
+    for skipped_dir, tool_id in (
+        (tools_root / "_manifests", "ignored_legacy_manifests"),
+        (tools_root / "实验" / "exp_demo", "ignored_experiment"),
+        (tools_root / ".git" / "hook_tool", "ignored_git"),
+        (alpha_dir / ".venv" / "pkg_tool", "ignored_venv"),
+        (tools_root / "数据集处理" / ".ruff_cache" / "c", "ignored_ruff"),
+        (tools_root / "数据集处理" / "__pycache__" / "p", "ignored_pycache"),
+        (tools_root / "数据集处理" / "node_modules" / "n", "ignored_node"),
+        (tools_root / "数据集处理" / "target" / "t", "ignored_target"),
+        (alpha_dir / "tests" / "fixture_tool", "ignored_tests"),
+    ):
+        _make_executable(skipped_dir / "run.sh")
+        (skipped_dir / "rdp-tool.toml").write_text(
+            f'schema_version = 1\nid = "{tool_id}"\nname = "{tool_id}"\nexecutable = "run.sh"\n[run]\nargs = ["run"]\n',
+            encoding="utf-8",
+        )
+    # 兼容 _manifests/*.toml 旧命名也不再作为清单被加载。
+    (tools_root / "_manifests" / "legacy.toml").write_text(
+        'schema_version = 1\nid = "legacy_ext"\nname = "Legacy"\nexecutable = "run.sh"\n[run]\nargs = ["run"]\n',
+        encoding="utf-8",
+    )
+    # 软链目录与软链 rdp-tool.toml 一律跳过。
+    symlink_target = tmp_path / "external_real_tool"
+    _make_executable(symlink_target / "run.sh")
+    (symlink_target / "rdp-tool.toml").write_text(
+        'schema_version = 1\nid = "symlinked_dir_tool"\nname = "Sym"\nexecutable = "run.sh"\n[run]\nargs = ["run"]\n',
+        encoding="utf-8",
+    )
+    (tools_root / "数据集处理" / "sym_dir").symlink_to(symlink_target, target_is_directory=True)
+    sym_manifest_dir = tools_root / "数据集处理" / "sym_manifest"
+    _make_executable(sym_manifest_dir / "run.sh")
+    (sym_manifest_dir / "rdp-tool.toml").symlink_to(alpha_dir / "rdp-tool.toml")
+
+    scan = scan_tools(tmp_path)
     discovered = {item.tool_id: item for item in discover_tools(tmp_path)}
-    assert set(discovered) == {"alpha", "broken", "missing", "third_party"}
+    assert scan.conflicts == ()
+    assert set(discovered) == {"alpha", "broken", "missing", "uncategorized_tool"}
     assert discovered["alpha"].status == "ready"
     assert discovered["alpha"].manifest is not None
+    assert discovered["alpha"].manifest.category == "数据集处理"
     assert discovered["alpha"].manifest.target_datasets == (
         "agibot_world_2026",
         "agibot_world_alpha",
     )
-    assert discovered["third_party"].status == "ready"
-    assert discovered["third_party"].manifest is not None
-    assert discovered["third_party"].manifest.target_datasets == ()
-    assert discovered["third_party"].tool_dir == (tools_root / "third_party").resolve()
+    assert discovered["uncategorized_tool"].status == "ready"
+    assert discovered["uncategorized_tool"].manifest is not None
+    assert discovered["uncategorized_tool"].manifest.category is None
+    assert discovered["uncategorized_tool"].tool_dir == uncat_dir.resolve()
     assert discovered["missing"].status == "missing_executable"
     assert discovered["broken"].status == "invalid"
 
@@ -491,13 +544,13 @@ def test_contract_c1_category_and_gpu_count_optional_and_override() -> None:
     )
     assert resolve_tool_mode(legacy_gpu).gpu_count == 1
 
-    # 2. 新清单带 category 与工具/模式级 gpu_count 覆盖。
+    # 2. 新清单支持任意合法动态单分类名称（自动裁剪首尾空白，空白视为 None）与 gpu_count 覆盖。
     multi = ToolManifest.model_validate(
         {
             "id": "multi_gpu_tool",
             "name": "多卡清洗工具",
             "executable": "run.sh",
-            "category": "cleaning_adapt",
+            "category": "  数据集处理  ",
             "requires_gpu": True,
             "gpu_count": 2,
             "modes": [
@@ -512,24 +565,60 @@ def test_contract_c1_category_and_gpu_count_optional_and_override() -> None:
             ],
         }
     )
-    assert multi.category == "cleaning_adapt"
+    assert multi.category == "数据集处理"
     assert resolve_tool_mode(multi, "default_2gpu").gpu_count == 2
     assert resolve_tool_mode(multi, "heavy_4gpu").gpu_count == 4
     assert resolve_tool_mode(multi, "cpu_check").gpu_count is None
+    custom_cat = ToolManifest.model_validate(
+        {
+            "id": "custom_cat_tool",
+            "name": "自定义分类工具",
+            "executable": "run.sh",
+            "category": "自定义工具集_v2",
+            "run": {"args": ["a"]},
+        }
+    )
+    assert custom_cat.category == "自定义工具集_v2"
+    empty_cat = ToolManifest.model_validate(
+        {
+            "id": "empty_cat_tool",
+            "name": "空白分类转空",
+            "executable": "run.sh",
+            "category": "   ",
+            "run": {"args": ["a"]},
+        }
+    )
+    assert empty_cat.category is None
 
-    # 3. 越界 gpu_count 与未知 category 被 Pydantic 拒绝。
+    # 3. 越界 gpu_count 与非法/保留 category 被 Pydantic 及校验器拒绝。
     from pydantic import ValidationError
 
-    with pytest.raises(ValidationError):
-        ToolManifest.model_validate(
-            {
-                "id": "bad_cat",
-                "name": "非法分类",
-                "executable": "run.sh",
-                "category": "unknown_cat",
-                "run": {"args": ["a"]},
-            }
-        )
+    for bad_category in (
+        "bad/cat",
+        "bad\\cat",
+        "bad..cat",
+        ".hidden",
+        "bad\x00cat",
+        "实验",
+        "_manifests",
+        "未分类",
+        "ALL",
+        "全部",
+        "__pycache__",
+        "tests",
+    ):
+        with pytest.raises(ValueError):
+            validate_tool_category(bad_category)
+        with pytest.raises(ValidationError):
+            ToolManifest.model_validate(
+                {
+                    "id": "bad_cat",
+                    "name": "非法分类",
+                    "executable": "run.sh",
+                    "category": bad_category,
+                    "run": {"args": ["a"]},
+                }
+            )
     with pytest.raises(ValidationError):
         ToolManifest.model_validate(
             {
@@ -541,3 +630,199 @@ def test_contract_c1_category_and_gpu_count_optional_and_override() -> None:
                 "run": {"args": ["a"]},
             }
         )
+
+
+def test_scan_tools_reports_duplicate_tool_ids_and_preserves_builtin_lookup(
+    tmp_path: Path,
+) -> None:
+    """验证契约：递归扫描发现重复 tool_id 时上报冲突详情，并优先保留 ready 条目且不破坏内置查找。"""
+    tools_root = tmp_path / "工具"
+    dup_bad = tools_root / "a_first" / "dup_tool"
+    dup_bad.mkdir(parents=True)
+    (dup_bad / "rdp-tool.toml").write_text(
+        'schema_version = 1\nid = "dup_tool"\nname = "坏复制"\ncategory = "旧分类"\nexecutable = "missing.sh"\n[run]\nargs = ["run"]\n',
+        encoding="utf-8",
+    )
+    dup_good = tools_root / "z_second" / "dup_tool"
+    _make_executable(dup_good / "run.sh")
+    (dup_good / "rdp-tool.toml").write_text(
+        'schema_version = 1\nid = "dup_tool"\nname = "好复制"\ncategory = "数据集处理"\nexecutable = "run.sh"\n[run]\nargs = ["run"]\n',
+        encoding="utf-8",
+    )
+
+    validator_dir = tools_root / "检验工具" / "lerobot_validator"
+    _make_executable(validator_dir / "run.sh")
+    (validator_dir / "rdp-tool.toml").write_text(
+        'schema_version = 1\nid = "lerobot_validator"\nname = "校验"\ncategory = "检验工具"\nexecutable = "run.sh"\n[run]\nargs = ["run"]\n',
+        encoding="utf-8",
+    )
+    dl_dir = tools_root / "下载工具" / "rdp-dl"
+    _make_executable(dl_dir / "bin" / "rdp-dl")
+    (dl_dir / "rdp-tool.toml").write_text(
+        'schema_version = 1\nid = "rdp-dl"\nname = "下载"\ncategory = "下载工具"\nexecutable = "bin/rdp-dl"\n[run]\nargs = ["run"]\n',
+        encoding="utf-8",
+    )
+
+    scan = scan_tools(tmp_path)
+    assert len(scan.conflicts) == 1
+    conflict = scan.conflicts[0]
+    assert conflict.tool_id == "dup_tool"
+    assert conflict.selected_manifest_path == (dup_good / "rdp-tool.toml").resolve()
+    assert conflict.manifest_paths == (
+        (dup_bad / "rdp-tool.toml").resolve(),
+        (dup_good / "rdp-tool.toml").resolve(),
+    )
+    by_id = {item.tool_id: item for item in scan.items}
+    assert by_id["dup_tool"].status == "ready"
+    assert find_tool(tmp_path, "lerobot_validator") is not None
+    assert find_tool(tmp_path, "rdp-dl") is not None
+
+
+def test_set_toml_top_level_category_preserves_comments_and_nested_sections() -> None:
+    """验证契约：局部改写顶层 category 保留注释/结构，不误改 [params]/[modes] 下的同名键。"""
+    source = """# 顶部说明注释
+schema_version = 1
+id = "demo"
+name = "Demo 工具"
+# 旧分类注释
+category = "数据集处理"  # 行尾注释
+executable = "bin/run"
+
+[params.category]
+type = "string"
+default = "keep_me"
+
+[run]
+args = ["{input_path}"]
+"""
+    updated = set_toml_top_level_category(source, "自定义分类")
+    assert "# 顶部说明注释" in updated
+    assert "# 行尾注释" in updated
+    assert 'category = "自定义分类"  # 行尾注释' in updated
+    loaded = tomllib.loads(updated)
+    assert loaded["category"] == "自定义分类"
+    assert loaded["params"]["category"]["default"] == "keep_me"
+
+    missing_cat = 'schema_version = 1\nid = "demo"\nname = "Demo"\nexecutable = "run"\n\n[run]\nargs = ["run"]\n'
+    inserted = set_toml_top_level_category(missing_cat, "新建分类")
+    assert tomllib.loads(inserted)["category"] == "新建分类"
+    assert inserted.index('category = "新建分类"') < inserted.index("[run]")
+
+
+def test_update_tool_category_moves_dir_rewrites_venv_deletes_empty_parent_and_handles_conflict(
+    tmp_path: Path,
+) -> None:
+    """验证契约：修改分类原子移动目录、重写 .venv 纯文本路径、删空旧父目录，并处理碰撞与覆盖。"""
+    tools_root = tmp_path / "工具"
+    old_parent = tools_root / "旧分类"
+    old_dir = old_parent / "agibot_demo"
+    _make_executable(old_dir / "bin" / "run.sh")
+    old_dir_resolved = str(old_dir.resolve())
+    venv_dir = old_dir / ".venv"
+    venv_dir.mkdir(parents=True)
+    pyvenv = venv_dir / "pyvenv.cfg"
+    pyvenv.write_text(
+        f"home = /usr/bin\nprompt = agibot\ncommand = {old_dir_resolved}/.venv\n",
+        encoding="utf-8",
+    )
+    pip_script = _make_executable(
+        venv_dir / "bin" / "pip",
+        f"#!{old_dir_resolved}/.venv/bin/python\nprint('pip')\n",
+    )
+    binary_file = venv_dir / "lib" / "native.so"
+    binary_file.parent.mkdir(parents=True)
+    binary_bytes = b"\x00\x01ELF" + old_dir_resolved.encode("utf-8") + b"\x00"
+    binary_file.write_bytes(binary_bytes)
+    (old_dir / "rdp-tool.toml").write_text(
+        """# 保留头注释
+schema_version = 1
+id = "agibot_demo"
+name = "Agibot Demo"
+category = "旧分类"
+tool_dir = "."
+executable = "bin/run.sh"
+
+[run]
+args = ["{input_path}"]
+""",
+        encoding="utf-8",
+    )
+    # 同时保留「实验」目录（必须永不被清理）。
+    (tools_root / "实验").mkdir(parents=True, exist_ok=True)
+
+    result = update_tool_category(tmp_path, "agibot_demo", "  新自定义分类  ")
+    new_dir = (tools_root / "新自定义分类" / "agibot_demo").resolve()
+    assert result.old_category == "旧分类"
+    assert result.new_category == "新自定义分类"
+    assert result.old_relative_path == "旧分类/agibot_demo"
+    assert result.new_relative_path == "新自定义分类/agibot_demo"
+    assert result.moved is True
+    assert result.tool.tool_dir == new_dir
+    assert not old_parent.exists()
+    assert (tools_root / "实验").is_dir()
+    assert "新自定义分类" in (new_dir / "rdp-tool.toml").read_text(encoding="utf-8")
+    assert "# 保留头注释" in (new_dir / "rdp-tool.toml").read_text(encoding="utf-8")
+    assert str(new_dir) in (new_dir / ".venv" / "pyvenv.cfg").read_text(encoding="utf-8")
+    assert old_dir_resolved not in (new_dir / ".venv" / "pyvenv.cfg").read_text(encoding="utf-8")
+    new_pip = new_dir / ".venv" / "bin" / "pip"
+    assert new_pip.read_text(encoding="utf-8").startswith(f"#!{new_dir}/.venv/bin/python")
+    assert bool(new_pip.stat().st_mode & stat.S_IXUSR)
+    assert (new_dir / ".venv" / "lib" / "native.so").read_bytes() == binary_bytes
+
+    # 目标分类下存在同名目录：overwrite=False 报 409 冲突且保留双方目录，overwrite=True 覆盖成功。
+    conflict_dir = tools_root / "冲突分类" / "agibot_demo"
+    conflict_dir.mkdir(parents=True)
+    (conflict_dir / "stale.txt").write_text("stale", encoding="utf-8")
+    with pytest.raises(ConflictError) as conflict_err:
+        update_tool_category(tmp_path, "agibot_demo", "冲突分类", overwrite=False)
+    assert conflict_err.value.diagnostics[0].rule == "TOOL_CATEGORY_TARGET_EXISTS"
+    assert new_dir.is_dir()
+    assert (conflict_dir / "stale.txt").is_file()
+
+    overwritten = update_tool_category(tmp_path, "agibot_demo", "冲突分类", overwrite=True)
+    final_dir = conflict_dir.resolve()
+    assert overwritten.tool.tool_dir == final_dir
+    assert overwritten.moved is True
+    assert not (tools_root / "新自定义分类").exists()
+    assert not (final_dir / "stale.txt").exists()
+    assert (final_dir / "rdp-tool.toml").is_file()
+
+    # 工具本身位于工具库顶层且目录名等于目标分类名时，安全暂存移动不报错。
+    same_name_dir = tools_root / "同名分类"
+    _make_executable(same_name_dir / "run.sh")
+    (same_name_dir / "rdp-tool.toml").write_text(
+        'schema_version = 1\nid = "same_name_tool"\nname = "同名"\nexecutable = "run.sh"\n[run]\nargs = ["run"]\n',
+        encoding="utf-8",
+    )
+    same_res = update_tool_category(tmp_path, "same_name_tool", "同名分类")
+    assert same_res.tool.tool_dir == (tools_root / "同名分类" / "同名分类").resolve()
+    assert (tools_root / "同名分类" / "同名分类" / "rdp-tool.toml").is_file()
+
+    # 校验错误路径：不存在的工具、非法分类、外置目录、重复 tool_id。
+    with pytest.raises(JobNotFoundError):
+        update_tool_category(tmp_path, "not_exists", "新分类")
+    with pytest.raises(JobInputError):
+        update_tool_category(tmp_path, "same_name_tool", "未分类")
+
+    ext_tool_dir = tools_root / "杂项" / "ext_wrapper"
+    ext_target = tmp_path / "outside_tool"
+    _make_executable(ext_target / "run.sh")
+    ext_tool_dir.mkdir(parents=True)
+    (ext_tool_dir / "rdp-tool.toml").write_text(
+        f'schema_version = 1\nid = "ext_wrapper"\nname = "外置"\ntool_dir = "{ext_target}"\nexecutable = "run.sh"\n[run]\nargs = ["run"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(InputError) as ext_err:
+        update_tool_category(tmp_path, "ext_wrapper", "下载工具")
+    assert ext_err.value.diagnostics[0].rule == "TOOL_EXTERNAL_DIR_UNSUPPORTED"
+
+    dup_copy = tools_root / "重复" / "same_name_tool_dup"
+    _make_executable(dup_copy / "run.sh")
+    (dup_copy / "rdp-tool.toml").write_text(
+        'schema_version = 1\nid = "same_name_tool"\nname = "重复"\nexecutable = "run.sh"\n[run]\nargs = ["run"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ConflictError) as dup_err:
+        update_tool_category(tmp_path, "same_name_tool", "下载工具")
+    assert dup_err.value.diagnostics[0].rule == "TOOL_DUPLICATE_ID"
+    assert pip_script.name == "pip"

@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { account } from "../accounts/testSupport";
+import { account, problemResponse } from "../accounts/testSupport";
 import type { FetchImplementation } from "../api/client";
 import type { Job } from "../api/jobs";
 import { createAppRouter } from "../router";
@@ -985,19 +985,23 @@ it("验证契约：/tools 支持远端关键词搜索与超百位初始 datasetI
   });
 });
 
-it("验证契约：/tools 9 宫格卡片网格支持四层信息展示、搜索、分类胶囊、归档后置排序、<=9 隐藏分页、进出详情与一键复制命令", async () => {
+it("验证契约：/tools 动态分类胶囊、按类分组 9 宫格、四层卡片、搜索、进出详情与一键复制命令", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: { writeText },
   });
 
+  const mcapTool = {
+    ...SAMPLE_TOOL,
+    category: "数据集处理",
+  };
   const archiveTool = {
     ...SAMPLE_TOOL,
     tool_id: "aa_archive_only",
     name: "[专项归档] 老项目历史转换",
     description: "仅用于历史批次归档复现",
-    category: "archive" as const,
+    category: "专项归档",
     requires_gpu: false,
     gpu_count: null,
     target_datasets: ["legacy_ds"],
@@ -1013,7 +1017,7 @@ it("验证契约：/tools 9 宫格卡片网格支持四层信息展示、搜索�
     tool_id: "lerobot_lingbot_adapters",
     name: "[原位清洗] LeRobot 适配器",
     description: "原位修复 shape:[1] 标量列与 tasks.parquet 索引",
-    category: null,
+    category: "数据集处理",
     requires_gpu: true,
     gpu_count: 2,
     modifies_input: true,
@@ -1059,7 +1063,8 @@ it("验证契约：/tools 9 宫格卡片网格支持四层信息展示、搜索�
       return Promise.resolve(
         Response.json({
           tools_dir: "/mnt/datasets/工具",
-          items: [archiveTool, SAMPLE_TOOL, inplaceTool, genericDownloadTool],
+          items: [archiveTool, mcapTool, inplaceTool, genericDownloadTool],
+          conflicts: [],
         }),
       );
     }
@@ -1082,14 +1087,23 @@ it("验证契约：/tools 9 宫格卡片网格支持四层信息展示、搜索�
     </QueryClientProvider>,
   );
 
-  // 1. 默认排序：通用高频工具排在前，archive 排在最后；总数 <= 9 自动隐藏分页条。
+  // 1. 动态分类胶囊仅渲染实际在用的分类（空分类不显示），全局按分类顺序分组渲染；<=9 隐藏分页条。
   const grid = await screen.findByRole("list", { name: "工具清单列表" });
   await waitFor(() => {
     expect(within(grid).getAllByRole("button")).toHaveLength(4);
   });
+  const tabs = screen.getAllByRole("tab").map((el) => el.textContent.trim());
+  expect(tabs).toEqual(["全部", "数据集处理", "专项归档", "未分类"]);
+  expect(screen.queryByRole("tab", { name: "检验工具" })).toBeNull();
+  const groupSections = grid.querySelectorAll("section.tools-group");
+  expect([...groupSections].map((section) => section.getAttribute("aria-label"))).toEqual([
+    "数据集处理",
+    "专项归档",
+    "未分类",
+  ]);
   const cards = within(grid).getAllByRole("button");
-  expect(cards[0]?.textContent).toContain("rdp-dl");
-  expect(cards[cards.length - 1]?.textContent).toContain("aa_archive_only");
+  expect(cards[0]?.textContent).toContain("lerobot_lingbot_adapters");
+  expect(cards[cards.length - 1]?.textContent).toContain("rdp-dl");
   expect(document.querySelector(".tools-pagination")).toBeNull();
 
   // 2. 四层卡片内容：顶行含 2×GPU 与 原位徽标，第 3 层最多 3 个标签 + +N，底行 tool_id · v版本 · N 种模式。
@@ -1100,18 +1114,17 @@ it("验证契约：/tools 9 宫格卡片网格支持四层信息展示、搜索�
   expect(adapterCard.textContent).toContain("+3");
   expect(adapterCard.textContent).toContain("lerobot_lingbot_adapters · v0.1.0 · 1 种模式");
 
-  // 3. 分类胶囊筛选（含未填 category 时的自动推导）。
-  fireEvent.click(screen.getByRole("tab", { name: "清洗与适配" }));
-  expect(within(grid).getAllByRole("button")).toHaveLength(1);
-  expect(within(grid).getByRole("button").textContent).toContain("lerobot_lingbot_adapters");
-
-  fireEvent.click(screen.getByRole("tab", { name: "L4 与下载" }));
-  expect(within(grid).getAllByRole("button")).toHaveLength(1);
-  expect(within(grid).getByRole("button").textContent).toContain("rdp-dl");
+  // 3. 动态分类胶囊筛选（包含未分类与自定义分类）。
+  fireEvent.click(screen.getByRole("tab", { name: "数据集处理" }));
+  expect(within(grid).getAllByRole("button")).toHaveLength(2);
 
   fireEvent.click(screen.getByRole("tab", { name: "专项归档" }));
   expect(within(grid).getAllByRole("button")).toHaveLength(1);
   expect(within(grid).getByRole("button").textContent).toContain("aa_archive_only");
+
+  fireEvent.click(screen.getByRole("tab", { name: "未分类" }));
+  expect(within(grid).getAllByRole("button")).toHaveLength(1);
+  expect(within(grid).getByRole("button").textContent).toContain("rdp-dl");
 
   // 4. 搜索框实时匹配 robot_models / formats / target_datasets / tool_id。
   fireEvent.click(screen.getByRole("tab", { name: "全部" }));
@@ -1480,4 +1493,258 @@ it("验证契约：uses_output_dir=false 的无输出工具免选可写存储盘
     ingest_mode: "none",
     auto_ingest: false,
   });
+});
+
+it("验证契约：跨分类全局每页 9 张分页后仍按当前页所属分类分组，并展示重复 tool_id 冲突提示", async () => {
+  const multiCatTools = Array.from({ length: 12 }, (_, idx) => ({
+    ...SAMPLE_TOOL,
+    tool_id: `paged_tool_${String(idx + 1).padStart(2, "0")}`,
+    name: `分页工具 ${String(idx + 1)}`,
+    category: idx < 6 ? "数据集处理" : "下载工具",
+  }));
+  const fetchImpl: FetchImplementation = (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/tools") {
+      return Promise.resolve(
+        Response.json({
+          tools_dir: "/mnt/datasets/工具",
+          items: multiCatTools,
+          conflicts: [
+            {
+              tool_id: "dup_tool",
+              selected_manifest_path: "工具/数据集处理/dup_tool/rdp-tool.toml",
+              manifest_paths: [
+                "工具/数据集处理/dup_tool/rdp-tool.toml",
+                "工具/下载工具/dup_tool/rdp-tool.toml",
+              ],
+              message:
+                "发现重复 tool_id「dup_tool」的 rdp-tool.toml，当前优先选用工具/数据集处理/dup_tool/rdp-tool.toml",
+            },
+          ],
+        }),
+      );
+    }
+    if (Object.hasOwn(STATIC_JSON_RESPONSES, url.pathname)) {
+      return Promise.resolve(Response.json(STATIC_JSON_RESPONSES[url.pathname]));
+    }
+    return Promise.resolve(Response.json({ detail: "Not Found" }, { status: 404 }));
+  };
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/tools"] }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  expect(await screen.findByText("发现 1 个重复 tool_id 冲突")).toBeTruthy();
+  const grid = await screen.findByRole("list", { name: "工具清单列表" });
+  expect(within(grid).getAllByRole("button")).toHaveLength(9);
+  const page1Groups = [...grid.querySelectorAll("section.tools-group")];
+  expect(page1Groups.map((el) => el.getAttribute("aria-label"))).toEqual([
+    "数据集处理",
+    "下载工具",
+  ]);
+  expect(within(page1Groups[0] as HTMLElement).getAllByRole("button")).toHaveLength(6);
+  expect(within(page1Groups[1] as HTMLElement).getAllByRole("button")).toHaveLength(3);
+
+  fireEvent.click(screen.getByTitle("2"));
+  await waitFor(() => {
+    expect(within(grid).getAllByRole("button")).toHaveLength(3);
+  });
+  const page2Groups = [...grid.querySelectorAll("section.tools-group")];
+  expect(page2Groups.map((el) => el.getAttribute("aria-label"))).toEqual(["下载工具"]);
+});
+
+it("验证契约：详情页最顶部第一行仅对管理员显示类别管理栏（含 ready 与非 ready），普通成员完全隐藏", async () => {
+  const unreadyTool = {
+    ...SAMPLE_TOOL,
+    tool_id: "broken_tool",
+    name: "缺失程序工具",
+    category: "检验工具",
+    status: "missing_executable" as const,
+    error: "可执行文件不存在",
+    modes: [],
+  };
+  let role: "administrator" | "member" = "member";
+  const fetchImpl: FetchImplementation = (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/auth/me") {
+      return Promise.resolve(Response.json({ ...account, role }));
+    }
+    if (url.pathname === "/api/tools") {
+      return Promise.resolve(
+        Response.json({
+          tools_dir: "/mnt/datasets/工具",
+          items: [SAMPLE_TOOL, unreadyTool],
+          conflicts: [],
+        }),
+      );
+    }
+    if (Object.hasOwn(STATIC_JSON_RESPONSES, url.pathname)) {
+      return Promise.resolve(Response.json(STATIC_JSON_RESPONSES[url.pathname]));
+    }
+    return Promise.resolve(Response.json({ detail: "Not Found" }, { status: 404 }));
+  };
+
+  // 1. 普通成员查看 ready 与非 ready 卡片，整行完全隐藏。
+  for (const toolId of ["mcap2lerobot", "broken_tool"]) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createAppRouter({
+      queryClient,
+      fetchImpl,
+      history: createMemoryHistory({ initialEntries: [`/tools?toolId=${toolId}`] }),
+    });
+    await router.load();
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByLabelText("工具适用说明")).toBeTruthy();
+    expect(screen.queryByLabelText("工具分类管理")).toBeNull();
+    view.unmount();
+  }
+
+  // 2. 管理员查看 ready 与非 ready 卡片，第一行均显示且位于 ToolScopeSummary 之前。
+  role = "administrator";
+  for (const toolId of ["mcap2lerobot", "broken_tool"]) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createAppRouter({
+      queryClient,
+      fetchImpl,
+      history: createMemoryHistory({ initialEntries: [`/tools?toolId=${toolId}`] }),
+    });
+    await router.load();
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    const bar = await screen.findByLabelText("工具分类管理");
+    const scopeSummary = await screen.findByLabelText("工具适用说明");
+    expect(
+      Boolean(bar.compareDocumentPosition(scopeSummary) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    view.unmount();
+  }
+});
+
+it("验证契约：管理员修改分类遇到 409 目标目录碰撞可取消或确认覆盖，保存后自动重扫并移除空分类胶囊", async () => {
+  const initialMcapTool = {
+    ...SAMPLE_TOOL,
+    tool_id: "mcap2lerobot",
+    name: "mcap2lerobot",
+    category: "旧分类",
+  };
+  const validatorTool = {
+    ...SAMPLE_TOOL,
+    tool_id: "validator_tool",
+    name: "校验器",
+    category: "检验工具",
+    requires_input: false,
+    uses_output_dir: false,
+  };
+  let currentTools = [initialMcapTool, validatorTool];
+  const putRequests: { category: string; overwrite: boolean }[] = [];
+
+  const fetchImpl: FetchImplementation = async (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === "/api/tools") {
+      return Response.json({
+        tools_dir: "/mnt/datasets/工具",
+        items: currentTools,
+        conflicts: [],
+      });
+    }
+    if (url.pathname === "/api/tools/mcap2lerobot/category" && request.method === "PUT") {
+      const payload = (await request.json()) as { category: string; overwrite: boolean };
+      putRequests.push(payload);
+      if (!payload.overwrite) {
+        const baseProblem = (await problemResponse(409).json()) as Record<string, unknown>;
+        return Response.json(
+          {
+            ...baseProblem,
+            detail: "目标分类下已存在同名工具目录",
+            diagnostics: [
+              {
+                level: "error",
+                category: "conflict",
+                stage: "修改工具分类",
+                source: "平台",
+                objects: [{ key: "tool_id", value: "mcap2lerobot" }],
+                rule: "TOOL_CATEGORY_TARGET_EXISTS",
+                actual: `目标分类「${payload.category}」下已存在同名目录 mcap2lerobot`,
+                expected: "目标路径不存在同名目录，或管理员确认覆盖",
+                consequence: "原工具目录与分类保持不变",
+                next_step: "确认是否覆盖",
+              },
+            ],
+          },
+          { status: 409, headers: { "Content-Type": "application/problem+json" } },
+        );
+      }
+      const updated = { ...initialMcapTool, category: payload.category };
+      currentTools = [updated, validatorTool];
+      return Response.json(updated);
+    }
+    if (Object.hasOwn(STATIC_JSON_RESPONSES, url.pathname)) {
+      return Response.json(STATIC_JSON_RESPONSES[url.pathname]);
+    }
+    return Response.json({ detail: "Not Found" }, { status: 404 });
+  };
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createAppRouter({
+    queryClient,
+    fetchImpl,
+    history: createMemoryHistory({ initialEntries: ["/tools?toolId=mcap2lerobot"] }),
+  });
+  await router.load();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+
+  const categoryInput = await screen.findByLabelText("工具所属分类");
+  fireEvent.change(categoryInput, { target: { value: "新自定义分类" } });
+  fireEvent.click(screen.getByRole("button", { name: /^保\s*存$/ }));
+
+  // 1. 遇到目标碰撞弹出确认框，点「不覆盖」留在当前页不发第二次请求。
+  expect(await screen.findByText("目标分类下已存在同名工具目录")).toBeTruthy();
+  expect(putRequests).toEqual([{ category: "新自定义分类", overwrite: false }]);
+  fireEvent.click(screen.getByRole("button", { name: "不覆盖" }));
+  await waitFor(() => {
+    // jsdom 不触发 CSS 退场动画结束事件，带 leave 类或无 dialog 即视为弹窗已关闭。
+    const dialog = screen.queryByRole("dialog");
+    expect(dialog === null || dialog.className.includes("ant-zoom-leave")).toBe(true);
+  });
+  expect(putRequests).toHaveLength(1);
+  expect(router.state.location.search).toMatchObject({ toolId: "mcap2lerobot" });
+
+  // 2. 再次保存并点「覆盖」，触发 overwrite: true 并刷新清单，返回首页后空分类「旧分类」已消失。
+  fireEvent.click(screen.getByRole("button", { name: /^保\s*存$/ }));
+  const reopenedDialog = await screen.findByRole("dialog");
+  expect(within(reopenedDialog).getByText("目标分类下已存在同名工具目录")).toBeTruthy();
+  fireEvent.click(within(reopenedDialog).getByRole("button", { name: /^覆\s*盖$/ }));
+
+  expect(await screen.findByText("已保存分类「新自定义分类」")).toBeTruthy();
+  expect(putRequests).toEqual([
+    { category: "新自定义分类", overwrite: false },
+    { category: "新自定义分类", overwrite: false },
+    { category: "新自定义分类", overwrite: true },
+  ]);
+
+  fireEvent.click(screen.getByRole("button", { name: "返回工具库" }));
+  const grid = await screen.findByRole("list", { name: "工具清单列表" });
+  expect(within(grid).getAllByRole("button")).toHaveLength(2);
+  expect(screen.queryByRole("tab", { name: "旧分类" })).toBeNull();
+  expect(screen.getByRole("tab", { name: "新自定义分类" })).toBeTruthy();
 });

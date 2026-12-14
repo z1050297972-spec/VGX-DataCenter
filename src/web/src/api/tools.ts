@@ -6,8 +6,12 @@ import type { components } from "./schema";
 
 /** 动态扫描到的工具库清单响应。 */
 export type ToolList = components["schemas"]["ToolListResponse"];
+/** 扫描到的重复 tool_id 冲突明细。 */
+export type ToolConflict = components["schemas"]["ToolConflictResponse"];
 /** 单个工具清单摘要。 */
 export type ToolSummary = components["schemas"]["ToolSummaryResponse"];
+/** 修改工具分类请求体。 */
+export type UpdateToolCategoryInput = components["schemas"]["UpdateToolCategoryPayload"];
 /** 多模式工具的单个模式摘要。 */
 export type ToolMode = components["schemas"]["ToolModeResponse"];
 /** 清单中声明的一条参数定义。 */
@@ -149,6 +153,26 @@ export function cleanupToolRun(input: ToolJobCall): Promise<Job> {
   return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
     input.client.POST("/api/tools/runs/{job_id}/cleanup", {
       params: { path: { job_id: input.jobId } },
+      signal,
+    }),
+  );
+}
+
+/**
+ * 管理员修改工具单分类并迁移工具目录（不支持修改 tool_id）。
+ * @param input - 客户端、toolId、目标分类与覆盖选项及取消信号。
+ * @returns 更新并重新扫描后的 ToolSummary。
+ * @throws Error 403/404/409/422/502 或网络错误交统一诊断；409 冲突由调用方决定是否覆盖。
+ * @sideEffects 一次同源 PUT /api/tools/{tool_id}/category。
+ * @timeSemantics 最多 JOB_REQUEST_TIMEOUT_MS，不自动重试。
+ */
+export function updateToolCategory(
+  input: ToolSubmitCall<UpdateToolCategoryInput>,
+): Promise<ToolSummary> {
+  return requestData(input.signal, JOB_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.PUT("/api/tools/{tool_id}/category", {
+      params: { path: { tool_id: input.toolId } },
+      body: input.payload,
       signal,
     }),
   );

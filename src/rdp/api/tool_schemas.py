@@ -161,16 +161,46 @@ class ToolSummaryResponse(_ToolApiModel):
     params: tuple[ToolParamResponse, ...] = ()
 
 
+class ToolConflictResponse(_ToolApiModel):
+    """递归扫描发现重复 `tool_id` 时的冲突提示。
+
+    Attributes:
+        tool_id: 发生重复声明的工具标识。
+        selected_manifest_path: 当前优先选用并生效的清单路径（成员脱敏为工具库相对路径）。
+        manifest_paths: 所有声明该 tool_id 的清单路径元组。
+        message: 中文冲突说明。
+    """
+
+    tool_id: str
+    selected_manifest_path: str
+    manifest_paths: tuple[str, ...]
+    message: str
+
+
 class ToolListResponse(_ToolApiModel):
     """工具库动态扫描响应。
 
     Attributes:
         tools_dir: 扫描的导航层工具库目录绝对路径。
         items: 按 tool_id 升序排列的工具摘要元组。
+        conflicts: 递归扫描发现的重复 tool_id 冲突明细元组。
     """
 
     tools_dir: str
     items: tuple[ToolSummaryResponse, ...]
+    conflicts: tuple[ToolConflictResponse, ...] = ()
+
+
+class UpdateToolCategoryPayload(_ToolApiModel):
+    """管理员修改工具分类并迁移目录的请求体（不支持修改 tool_id）。
+
+    Attributes:
+        category: 目标单分类名称（非空、去首尾空白、禁止保留名与路径越界符）。
+        overwrite: 目标分类下已存在同名目录时是否覆盖，默认 False。
+    """
+
+    category: ToolCategory
+    overwrite: bool = False
 
 
 class SubmitToolPreflightPayload(_ToolApiModel):

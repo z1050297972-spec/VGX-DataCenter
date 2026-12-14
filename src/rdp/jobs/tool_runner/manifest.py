@@ -1,7 +1,8 @@
 """工具自描述清单 `rdp-tool.toml` 的动态发现与命令组装（领域层，ADR 0012 / ADR 0013）。
 
-只读扫描 `<nav_root>/工具/<工具名>/rdp-tool.toml` 及外置目录 `<nav_root>/工具/_manifests/*.toml`，
-不修改任何工具文件、不校验硬编码指纹；TOML 解析直接使用标准库 tomllib，校验使用 Pydantic。
+递归只读扫描 `<nav_root>/工具/` 下所有文件名严格为 `rdp-tool.toml` 的清单，
+跳过隐藏目录、构建缓存目录、所有软链接及 `实验/` 目录，不修改任何工具文件、不校验硬编码指纹；
+TOML 解析直接使用标准库 tomllib，校验使用 Pydantic。
 """
 
 import os
@@ -11,9 +12,17 @@ import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Self, cast
+from typing import Annotated, Literal, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from rdp.infra.diagnostics import (
     DefectError,
@@ -31,6 +40,34 @@ from rdp.jobs.errors import JobInputError, JobNotFoundError
 TOOLS_SUBDIR = "工具"
 EXTERNAL_MANIFESTS_DIR = "_manifests"
 MANIFEST_FILENAME = "rdp-tool.toml"
+# 递归扫描默认跳过的目录名：实验目录、历史外置清单目录及常见语言缓存/依赖/测试目录。
+IGNORED_TOOL_SCAN_DIRS = frozenset(
+    {
+        "__pycache__",
+        "node_modules",
+        "target",
+        "tests",
+        "实验",
+        EXTERNAL_MANIFESTS_DIR,
+    }
+)
+# 单分类保留名：避免与实验目录、历史保留目录、扫描跳过目录或前端「全部/未分类」胶囊冲突。
+RESERVED_TOOL_CATEGORIES = frozenset(
+    {
+        "实验",
+        EXTERNAL_MANIFESTS_DIR,
+        "未分类",
+        "all",
+        "全部",
+        "__pycache__",
+        "node_modules",
+        "target",
+        "tests",
+    }
+)
+# 递归扫描最大目录深度，防止极端目录结构造成无界遍历（规范 2.7）。
+MAX_TOOL_SCAN_DEPTH = 16
+MAX_TOOL_CATEGORY_CHARS = 64
 # 单份清单上限 256 KiB，防止误读超大文件拖慢请求。
 MAX_MANIFEST_BYTES = 256 * 1024
 # 默认超时 24 小时，上限 7 天，覆盖大规模数据集（如 36 任务流式转换）。
@@ -45,12 +82,49 @@ _FROZEN = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 type ParamValue = str | int | float | bool
 type ParamKind = Literal["string", "text", "select", "int", "float", "bool", "tokens"]
 type IngestMode = Literal["new_dataset", "none"]
-type ToolCategory = Literal[
-    "native_ingest",
-    "format_convert",
-    "cleaning_adapt",
-    "l4_download",
-    "archive",
+
+
+def validate_tool_category(raw: str) -> str:
+    """校验单分类名称：去首尾空白后非空、单层安全目录名，且不得使用保留名。
+
+    Args:
+        raw: 原始分类名称文本。
+
+    Returns:
+        去除首尾空白后的合法单分类名称。
+
+    Raises:
+        ValueError: 分类为空、超长、含路径分隔符/控制字符/`..`/`.` 开头或命中保留名。
+
+    Side Effects:
+        无。
+
+    Time Semantics:
+        同步纯校验。
+    """
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError("分类名称不能为空")
+    if len(cleaned) > MAX_TOOL_CATEGORY_CHARS:
+        raise ValueError(f"分类名称长度不能超过 {MAX_TOOL_CATEGORY_CHARS} 个字符")
+    if (
+        "\0" in cleaned
+        or "/" in cleaned
+        or "\\" in cleaned
+        or ".." in cleaned
+        or cleaned.startswith(".")
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned)
+    ):
+        raise ValueError("分类名称不能包含路径分隔符、..、控制字符或以 . 开头")
+    if cleaned in RESERVED_TOOL_CATEGORIES or cleaned.casefold() in RESERVED_TOOL_CATEGORIES:
+        raise ValueError(f"分类名称 {cleaned!r} 为平台保留名，请改用其他名称")
+    return cleaned
+
+
+ToolCategory = Annotated[
+    str,
+    Field(strict=True, min_length=1, max_length=MAX_TOOL_CATEGORY_CHARS),
+    AfterValidator(validate_tool_category),
 ]
 
 
@@ -236,6 +310,16 @@ class ToolManifest(BaseModel):
     modes: tuple[ToolModeSpec, ...] = ()
     params: tuple[ToolParamSpec, ...] = ()
 
+    @field_validator("category", mode="before")
+    @classmethod
+    def _normalize_optional_category(cls, value: object) -> object:
+        """清单未填或为空白字符串时统一视作未分类（None），不将旧清单判为无效。"""
+        if value is None:
+            return None
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @model_validator(mode="after")
     def validate_manifest(self) -> Self:
         """核对参数键唯一性、模式引用关系、命令段及输出格式已登记。
@@ -295,6 +379,34 @@ class DiscoveredTool:
     status: Literal["ready", "missing_executable", "invalid"]
     error: str | None
     manifest: ToolManifest | None
+
+
+@dataclass(frozen=True)
+class DuplicateToolConflict:
+    """递归扫描发现多个 `rdp-tool.toml` 声明相同 `tool_id` 时的冲突记录。
+
+    Attributes:
+        tool_id: 发生重复声明的工具标识。
+        selected_manifest_path: 平台优先选用并保留的清单绝对路径。
+        manifest_paths: 声明该 tool_id 的全部清单绝对路径元组（按路径排序）。
+    """
+
+    tool_id: str
+    selected_manifest_path: Path
+    manifest_paths: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class ToolDiscoveryResult:
+    """工具库动态扫描结果，同时返回去重后的工具清单与重复 `tool_id` 冲突明细。
+
+    Attributes:
+        items: 按 tool_id 升序排列的去重后工具摘要元组。
+        conflicts: 按 tool_id 升序排列的重复工具标识冲突元组。
+    """
+
+    items: tuple[DiscoveredTool, ...]
+    conflicts: tuple[DuplicateToolConflict, ...]
 
 
 @dataclass(frozen=True)
@@ -378,6 +490,66 @@ def tools_library_root(nav_root: Path) -> Path:
     return nav_root / TOOLS_SUBDIR
 
 
+def scan_tools(nav_root: Path) -> ToolDiscoveryResult:
+    """递归只读扫描 `<nav_root>/工具/` 下的全部 `rdp-tool.toml`，并报告重复 `tool_id` 冲突。
+
+    Args:
+        nav_root: 导航层根目录绝对路径；`<nav_root>/工具` 不存在时返回空结果。
+
+    Returns:
+        ToolDiscoveryResult，包含去重后的工具元组及重复 tool_id 冲突明细；
+        存在重复声明时优先保留状态可用（ready > missing_executable > invalid）的清单，
+        确保内置依赖按 tool_id 查找仍可正常工作，同时在 conflicts 中完整保留冲突提示。
+
+    Raises:
+        无（单份清单损坏只在该项标记 status="invalid"，不阻断其他工具）。
+
+    Side Effects:
+        无（只读目录与不超过 MAX_MANIFEST_BYTES 的清单文件，跳过软链接与忽略目录）。
+
+    Time Semantics:
+        每次调用现场扫描文件系统，新增、修改或移动清单立即生效，无需重启服务。
+    """
+    library = tools_library_root(nav_root)
+    if library.is_symlink() or not library.is_dir():
+        return ToolDiscoveryResult(items=(), conflicts=())
+    candidates = _collect_manifest_paths(library)
+    grouped: dict[str, list[DiscoveredTool]] = {}
+    for manifest_path, fallback_id in candidates:
+        item = _load_one(manifest_path, fallback_id)
+        grouped.setdefault(item.tool_id, []).append(item)
+
+    items: list[DiscoveredTool] = []
+    conflicts: list[DuplicateToolConflict] = []
+    status_rank = {"ready": 0, "missing_executable": 1, "invalid": 2}
+    for tool_id in sorted(grouped):
+        group = grouped[tool_id]
+        ordered = sorted(
+            group,
+            key=lambda candidate: (
+                status_rank[candidate.status],
+                len(candidate.manifest_path.parts),
+                candidate.manifest_path.as_posix(),
+            ),
+        )
+        selected = ordered[0]
+        items.append(selected)
+        if len(group) > 1:
+            conflicts.append(
+                DuplicateToolConflict(
+                    tool_id=tool_id,
+                    selected_manifest_path=selected.manifest_path,
+                    manifest_paths=tuple(
+                        sorted(
+                            (candidate.manifest_path for candidate in group),
+                            key=lambda path: path.as_posix(),
+                        )
+                    ),
+                )
+            )
+    return ToolDiscoveryResult(items=tuple(items), conflicts=tuple(conflicts))
+
+
 def discover_tools(nav_root: Path) -> tuple[DiscoveredTool, ...]:
     """动态只读扫描导航层工具库下的全部自描述清单。
 
@@ -385,8 +557,7 @@ def discover_tools(nav_root: Path) -> tuple[DiscoveredTool, ...]:
         nav_root: 导航层根目录绝对路径；`<nav_root>/工具` 不存在时返回空元组。
 
     Returns:
-        按 tool_id 升序排列的 DiscoveredTool 元组；先扫 `<工具>/<名>/rdp-tool.toml`，
-        再扫 `<工具>/_manifests/*.toml`（若与目录内清单同 id，以目录内清单为准）。
+        按 tool_id 升序排列的 DiscoveredTool 元组；递归扫描 `<nav_root>/工具/` 下所有 `rdp-tool.toml`。
 
     Raises:
         无（单份清单损坏只在该项标记 status="invalid"，不阻断其他工具）。
@@ -397,16 +568,7 @@ def discover_tools(nav_root: Path) -> tuple[DiscoveredTool, ...]:
     Time Semantics:
         每次调用现场扫描文件系统，新增或修改清单立即生效，无需重启服务。
     """
-    library = tools_library_root(nav_root)
-    if not library.is_dir():
-        return ()
-    candidates = _collect_manifest_paths(library)
-    discovered: dict[str, DiscoveredTool] = {}
-    for manifest_path, fallback_id in candidates:
-        item = _load_one(manifest_path, fallback_id)
-        if item.tool_id not in discovered:
-            discovered[item.tool_id] = item
-    return tuple(discovered[key] for key in sorted(discovered))
+    return scan_tools(nav_root).items
 
 
 def find_tool(nav_root: Path, tool_id: str) -> DiscoveredTool:
@@ -433,7 +595,7 @@ def find_tool(nav_root: Path, tool_id: str) -> DiscoveredTool:
         failure = _tool_input_error(
             "TOOL_NOT_FOUND",
             f"工具库中未找到工具 {tool_id}",
-            expected="在 <导航层>/工具/<工具名>/rdp-tool.toml 或 _manifests/ 中提供清单",
+            expected="在 <导航层>/工具/ 下的工具目录中提供 rdp-tool.toml 清单",
             tool_id=tool_id,
             status_code=404,
         )
@@ -712,28 +874,35 @@ def build_command_argv(
 
 
 def _collect_manifest_paths(library: Path) -> list[tuple[Path, str]]:
-    """枚举工具目录内置清单与 _manifests 外置清单，跳过软链接与隐藏项。"""
+    """递归枚举 `<工具>/` 下全部 `rdp-tool.toml` 清单，跳过软链接、隐藏目录及忽略目录。"""
     results: list[tuple[Path, str]] = []
-    try:
-        entries = sorted(library.iterdir(), key=lambda item: item.name)
-    except OSError:
-        return results
-    for entry in entries:
-        if entry.name.startswith(".") or entry.name == EXTERNAL_MANIFESTS_DIR:
-            continue
-        if entry.is_dir():
-            candidate = entry / MANIFEST_FILENAME
-            if candidate.is_file():
-                results.append((candidate, entry.name))
-    external_dir = library / EXTERNAL_MANIFESTS_DIR
-    if external_dir.is_dir():
+    stack: list[tuple[Path, int]] = [(library, 0)]
+    while stack:
+        current, depth = stack.pop()
         try:
-            ext_entries = sorted(external_dir.iterdir(), key=lambda item: item.name)
+            with os.scandir(current) as scanner:
+                entries = sorted(scanner, key=lambda item: item.name)
         except OSError:
-            ext_entries = []
-        for entry in ext_entries:
-            if entry.suffix == ".toml" and entry.is_file():
-                results.append((entry, entry.stem))
+            continue
+        subdirs: list[Path] = []
+        for entry in entries:
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.name == MANIFEST_FILENAME:
+                    if entry.is_file(follow_symlinks=False):
+                        results.append((Path(entry.path), current.name))
+                    continue
+                if entry.name.startswith(".") or entry.name in IGNORED_TOOL_SCAN_DIRS:
+                    continue
+                if depth < MAX_TOOL_SCAN_DEPTH and entry.is_dir(follow_symlinks=False):
+                    subdirs.append(Path(entry.path))
+            except OSError:
+                continue
+        # 逆序压栈使出栈遍历保持字典序稳定。
+        for subdir in reversed(subdirs):
+            stack.append((subdir, depth + 1))
+    results.sort(key=lambda item: item[0].as_posix())
     return results
 
 

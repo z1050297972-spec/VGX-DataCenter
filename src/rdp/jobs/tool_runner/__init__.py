@@ -5,14 +5,21 @@
 严禁在本包内重写任何独立工具的清洗、裁剪、对齐或质检算法，严禁设硬编码指纹准入锁。
 """
 
+from rdp.jobs.tool_runner.category import (
+    ToolCategoryUpdateResult,
+    set_toml_top_level_category,
+    update_tool_category,
+)
 from rdp.jobs.tool_runner.manifest import (
     DEFAULT_TOOL_TIMEOUT_S,
     DiscoveredTool,
+    DuplicateToolConflict,
     IngestMode,
     ResolvedToolMode,
     ToolCategory,
     ToolCommandSpec,
     ToolContext,
+    ToolDiscoveryResult,
     ToolManifest,
     ToolModeSpec,
     ToolParamSpec,
@@ -22,7 +29,9 @@ from rdp.jobs.tool_runner.manifest import (
     normalize_params,
     resolve_output_version,
     resolve_tool_mode,
+    scan_tools,
     tools_library_root,
+    validate_tool_category,
 )
 from rdp.jobs.tool_runner.parameters import (
     TOOL_CLEANUP_TYPE,
@@ -52,13 +61,16 @@ __all__ = [
     "TOOL_RUN_GPU_TYPE",
     "TOOL_RUN_TYPE",
     "DiscoveredTool",
+    "DuplicateToolConflict",
     "IngestMode",
     "ResolvedToolMode",
     "StagedItem",
     "ToolCategory",
+    "ToolCategoryUpdateResult",
     "ToolCleanupParameters",
     "ToolCommandSpec",
     "ToolContext",
+    "ToolDiscoveryResult",
     "ToolIngestItem",
     "ToolIngestParameters",
     "ToolManifest",
@@ -75,6 +87,10 @@ __all__ = [
     "read_run_state",
     "resolve_output_version",
     "resolve_tool_mode",
+    "scan_tools",
+    "set_toml_top_level_category",
     "tools_library_root",
+    "update_tool_category",
+    "validate_tool_category",
     "write_run_state",
 ]

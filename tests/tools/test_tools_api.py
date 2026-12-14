@@ -75,6 +75,35 @@ def _login(client: Client) -> None:
     assert resp.status_code == 200
 
 
+def _create_member_and_login(client: Client, login_name: str = "member_user") -> None:
+    """用管理员创建普通成员，再切换会话登录并完成首次改密。"""
+    _login(client)
+    created = client.post(
+        "/api/accounts",
+        json={
+            "login_name": login_name,
+            "display_name": "普通成员",
+            "role": "member",
+            "password": EXAMPLE_SECRET.get_secret_value(),
+        },
+    )
+    assert created.status_code == 201
+    assert client.post("/api/auth/logout").status_code == 204
+    logged = client.post(
+        "/api/auth/login",
+        json={"login_name": login_name, "password": EXAMPLE_SECRET.get_secret_value()},
+    )
+    assert logged.status_code == 200
+    changed = client.post(
+        "/api/auth/password",
+        json={
+            "current_password": EXAMPLE_SECRET.get_secret_value(),
+            "new_password": f"{EXAMPLE_SECRET.get_secret_value()}_next",
+        },
+    )
+    assert changed.status_code == 200
+
+
 def _body(resp: Response) -> dict[str, Any]:
     """把测试 HTTP 响应体收敛为 JSON 对象字典，便于严格类型检查。"""
     return cast(dict[str, Any], resp.json())
@@ -457,5 +486,177 @@ args = ["inspect", "{input_path}"]
                 json={"mode": "fast", "input_path": sample_input},
             )
             assert fast_missing_root.status_code == 422
+    finally:
+        engine.dispose()
+
+
+def test_tools_api_duplicate_id_conflicts_redacted_for_members(tmp_path: Path) -> None:
+    """验证契约：GET /api/tools 上报重复 tool_id 冲突，成员视角脱敏为工具库相对路径。"""
+    nav_root = tmp_path / "nav"
+    tools_root = nav_root / "工具"
+    dup_bad = tools_root / "a_first" / "dup_tool"
+    dup_bad.mkdir(parents=True)
+    (dup_bad / "rdp-tool.toml").write_text(
+        'schema_version = 1\nid = "dup_tool"\nname = "坏"\nexecutable = "missing.sh"\n[run]\nargs = ["run"]\n',
+        encoding="utf-8",
+    )
+    dup_good = tools_root / "z_second" / "dup_tool"
+    dup_good.mkdir(parents=True)
+    exe = dup_good / "run.sh"
+    exe.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    (dup_good / "rdp-tool.toml").write_text(
+        'schema_version = 1\nid = "dup_tool"\nname = "好"\ncategory = "数据集处理"\nexecutable = "run.sh"\n[run]\nargs = ["run"]\n',
+        encoding="utf-8",
+    )
+
+    client, _paths, engine = _build_client(tmp_path, nav_root)
+    try:
+        with client:
+            _create_member_and_login(client, "member_conflicts")
+            member_resp = _body(client.get("/api/tools"))
+            assert [item["tool_id"] for item in member_resp["items"]] == ["dup_tool"]
+            assert member_resp["items"][0]["status"] == "ready"
+            assert len(member_resp["conflicts"]) == 1
+            member_conflict = member_resp["conflicts"][0]
+            assert member_conflict["tool_id"] == "dup_tool"
+            assert (
+                member_conflict["selected_manifest_path"] == "工具/z_second/dup_tool/rdp-tool.toml"
+            )
+            assert member_conflict["manifest_paths"] == [
+                "工具/a_first/dup_tool/rdp-tool.toml",
+                "工具/z_second/dup_tool/rdp-tool.toml",
+            ]
+            assert str(tmp_path) not in member_conflict["message"]
+
+            assert client.post("/api/auth/logout").status_code == 204
+            _login(client)
+            admin_resp = _body(client.get("/api/tools"))
+            admin_conflict = admin_resp["conflicts"][0]
+            assert admin_conflict["selected_manifest_path"] == str(
+                (dup_good / "rdp-tool.toml").resolve()
+            )
+    finally:
+        engine.dispose()
+
+
+def test_tools_api_update_category_rbac_move_conflict_and_audit(tmp_path: Path) -> None:
+    """验证契约：PUT /api/tools/{tool_id}/category 拒绝成员(403)与 tool_id 篡改(422)，移动目录并记录审计。"""
+    nav_root = tmp_path / "nav"
+    tools_root = nav_root / "工具"
+    old_parent = tools_root / "旧分类"
+    old_dir = old_parent / "demo_tool"
+    old_dir.mkdir(parents=True)
+    (tools_root / "实验").mkdir(parents=True, exist_ok=True)
+    exe = old_dir / "run.sh"
+    exe.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+
+    resolved_old = str(old_dir.resolve())
+    venv_dir = old_dir / ".venv"
+    venv_dir.mkdir()
+    (venv_dir / "pyvenv.cfg").write_text(f"command = {resolved_old}/.venv\n", encoding="utf-8")
+    (venv_dir / "bin").mkdir()
+    pip_file = venv_dir / "bin" / "pip"
+    pip_file.write_text(f"#!{resolved_old}/.venv/bin/python\n", encoding="utf-8")
+    pip_file.chmod(pip_file.stat().st_mode | stat.S_IXUSR)
+
+    (old_dir / "rdp-tool.toml").write_text(
+        """schema_version = 1
+id = "demo_tool"
+name = "演示工具"
+category = "旧分类"
+tool_dir = "."
+executable = "run.sh"
+
+[run]
+args = ["{input_path}"]
+""",
+        encoding="utf-8",
+    )
+
+    client, _paths, engine = _build_client(tmp_path, nav_root)
+    try:
+        with client:
+            # 1. 普通成员禁止调用，返回 403，目录未变化。
+            _create_member_and_login(client, "member_tools")
+            forbidden = client.put(
+                "/api/tools/demo_tool/category",
+                json={"category": "自定义分类"},
+            )
+            assert forbidden.status_code == 403
+            assert old_dir.is_dir()
+
+            # 2. 切回管理员：非法参数/额外 tool_id 返 422，不存在的工具返 404。
+            assert client.post("/api/auth/logout").status_code == 204
+            _login(client)
+            assert (
+                client.put("/api/tools/demo_tool/category", json={"category": "未分类"}).status_code
+                == 422
+            )
+            assert (
+                client.put(
+                    "/api/tools/demo_tool/category",
+                    json={"category": "新分类", "tool_id": "hijacked"},
+                ).status_code
+                == 422
+            )
+            assert (
+                client.put(
+                    "/api/tools/missing_tool/category", json={"category": "新分类"}
+                ).status_code
+                == 404
+            )
+
+            # 3. 管理员正常修改分类：移动目录、重写 .venv、删空旧父目录、保留「实验」并写入审计日志。
+            moved = client.put(
+                "/api/tools/demo_tool/category",
+                json={"category": "  自定义分类  "},
+            )
+            assert moved.status_code == 200
+            moved_body = _body(moved)
+            assert moved_body["tool_id"] == "demo_tool"
+            assert moved_body["category"] == "自定义分类"
+            new_dir = (tools_root / "自定义分类" / "demo_tool").resolve()
+            assert new_dir.is_dir()
+            assert not old_parent.exists()
+            assert (tools_root / "实验").is_dir()
+            assert str(new_dir) in (new_dir / ".venv" / "bin" / "pip").read_text(encoding="utf-8")
+            assert bool((new_dir / ".venv" / "bin" / "pip").stat().st_mode & stat.S_IXUSR)
+
+            # 4. 目标目录碰撞：默认返回 409 且保留双方；带 overwrite=true 覆盖成功并删除空旧分类目录。
+            conflict_dir = tools_root / "冲突分类" / "demo_tool"
+            conflict_dir.mkdir(parents=True)
+            (conflict_dir / "old_file.txt").write_text("old", encoding="utf-8")
+            blocked = client.put(
+                "/api/tools/demo_tool/category",
+                json={"category": "冲突分类"},
+            )
+            assert blocked.status_code == 409
+            assert _body(blocked)["diagnostics"][0]["rule"] == "TOOL_CATEGORY_TARGET_EXISTS"
+            assert new_dir.is_dir()
+            assert (conflict_dir / "old_file.txt").is_file()
+
+            overwritten = client.put(
+                "/api/tools/demo_tool/category",
+                json={"category": "冲突分类", "overwrite": True},
+            )
+            assert overwritten.status_code == 200
+            assert _body(overwritten)["category"] == "冲突分类"
+            assert not (tools_root / "自定义分类").exists()
+            assert not (conflict_dir / "old_file.txt").exists()
+
+            # 5. 审计日志中可检索 update_tool_category 的成功与失败记录（最新一条为覆盖成功，最旧一条为 404 失败）。
+            audit_resp = _body(
+                client.get("/api/audit/operations", params={"operation": "update_tool_category"})
+            )
+            results = [entry["result"] for entry in audit_resp["items"]]
+            assert results == ["success", "failure", "success", "failure"]
+            assert "自定义分类/demo_tool" in (
+                audit_resp["items"][0]["details"]["before"].get("storage_path") or ""
+            )
+            assert "冲突分类/demo_tool" in (
+                audit_resp["items"][0]["details"]["after"].get("storage_path") or ""
+            )
     finally:
         engine.dispose()

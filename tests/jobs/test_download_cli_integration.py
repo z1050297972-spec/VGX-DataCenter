@@ -78,8 +78,8 @@ from tests.support.nav_manifest import FakeNavigation
 
 
 def _install_fake_rdp_dl(nav_root: Path, *, write_lerobot_meta: bool = True) -> Path:
-    """在临时导航工具目录安装一个零外网的模拟 rdp-dl 可执行脚本和清单。"""
-    tool_dir = nav_root / "工具" / "rdp-dl"
+    """在临时导航工具目录安装一个零外网的模拟 rdp-dl 可执行脚本和目录内自包含清单。"""
+    tool_dir = nav_root / "工具" / "下载工具" / "rdp-dl"
     bin_dir = tool_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     script = bin_dir / "rdp-dl"
@@ -144,12 +144,13 @@ def _install_fake_rdp_dl(nav_root: Path, *, write_lerobot_meta: bool = True) -> 
         encoding="utf-8",
     )
     script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    manifests_dir = nav_root / "工具" / "_manifests"
-    manifests_dir.mkdir(parents=True, exist_ok=True)
     example_toml = (REPO_ROOT / "docs" / "tools" / "examples" / "rdp-dl.toml").read_text(
         encoding="utf-8"
     )
-    (manifests_dir / "rdp-dl.toml").write_text(example_toml, encoding="utf-8")
+    (tool_dir / "rdp-tool.toml").write_text(
+        example_toml.replace('tool_dir = "../rdp-dl"', 'tool_dir = "."'),
+        encoding="utf-8",
+    )
     return script
 
 

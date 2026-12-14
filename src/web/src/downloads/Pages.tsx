@@ -818,7 +818,7 @@ function PlatformRunCard(props: {
             type="info"
             showIcon
             title="平台未启用 rdp-dl 工具清单"
-            description="您仍可直接复制上方终端命令下载；如需在平台后台一键触发，请将 docs/tools/examples/rdp-dl.toml 放入 /mnt/datasets/工具/_manifests/rdp-dl.toml 并刷新。"
+            description="您仍可直接复制上方终端命令下载；如需在平台后台一键触发，请在 /mnt/datasets/工具/下载工具/rdp-dl/rdp-tool.toml 放入 rdp-dl 清单并刷新。"
           />
         ) : props.tool.status === "missing_executable" ? (
           <Alert
@@ -836,8 +836,7 @@ function PlatformRunCard(props: {
             showIcon
             title="rdp-dl 工具清单校验未通过"
             description={
-              props.tool.error ??
-              "请修正 /mnt/datasets/工具/_manifests/rdp-dl.toml 清单语法或字段配置后刷新。"
+              props.tool.error ?? "请修正 rdp-dl 目录下的 rdp-tool.toml 清单语法或字段配置后刷新。"
             }
           />
         )

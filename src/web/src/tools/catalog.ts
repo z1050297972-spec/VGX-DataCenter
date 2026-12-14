@@ -1,126 +1,102 @@
-// 工具库 3×3 卡片目录的分类推导、默认排序、本地搜索与徽标提取纯函数（ADR 0013 / Contract C1）。
+// 工具库 3×3 卡片目录的动态单分类解析、分组排序、本地搜索与徽标提取纯函数（ADR 0013）。
 import type { ToolSummary } from "../api/tools";
 
-/** Contract C1 定义的 5 个工具分类键。 */
-export type ToolCategory =
-  "native_ingest" | "format_convert" | "cleaning_adapt" | "l4_download" | "archive";
+/** 工具单分类字符串类型；未声明或空白的清单在界面归入「未分类」。 */
+export type ToolCategory = string;
 
-/** 顶部分类胶囊筛选键（含「全部」）。 */
-export type ToolCategoryFilter = "all" | ToolCategory;
+/** 顶部分类胶囊筛选键（"all" 表示全部，其余为具体分类名）。 */
+export type ToolCategoryFilter = string;
 
-/** 每页固定展示 3×3 = 9 张工具信息卡片。 */
+/** 清单未填或为空时的兜底展示分类名。 */
+export const UNCATEGORIZED_TOOL_CATEGORY = "未分类";
+
+/** 每页固定展示最多 3×3 = 9 张工具信息卡片。 */
 export const TOOLS_PAGE_SIZE = 9;
 
-/** 顶部极简分类胶囊配置，顺序与平台工作流一致。 */
-export const TOOL_CATEGORY_PILLS: readonly {
+/** 顶部分类胶囊条目。 */
+export interface ToolCategoryPill {
+  /** 筛选键值（"all" 或具体分类名）。 */
   readonly key: ToolCategoryFilter;
+  /** 胶囊展示中文文本。 */
   readonly label: string;
-}[] = [
-  { key: "all", label: "全部" },
-  { key: "native_ingest", label: "原生入库" },
-  { key: "format_convert", label: "格式转换" },
-  { key: "cleaning_adapt", label: "清洗与适配" },
-  { key: "l4_download", label: "L4 与下载" },
-  { key: "archive", label: "专项归档" },
-];
+}
 
-const CATEGORY_ORDER: Readonly<Record<ToolCategory, number>> = {
-  l4_download: 0,
-  cleaning_adapt: 1,
-  native_ingest: 2,
-  format_convert: 3,
-  archive: 4,
+/** 分组渲染时的单个分类段落。 */
+export interface ToolCategoryGroup {
+  /** 分类标题。 */
+  readonly category: string;
+  /** 属于该分类的当前页工具卡片列表。 */
+  readonly items: readonly ToolSummary[];
+}
+
+const STANDARD_CATEGORY_ORDER: Readonly<Record<string, number>> = {
+  数据集处理: 0,
+  检验工具: 1,
+  预训练与发布: 2,
+  下载工具: 3,
 };
 
-const VALID_CATEGORIES = new Set<string>([
-  "native_ingest",
-  "format_convert",
-  "cleaning_adapt",
-  "l4_download",
-  "archive",
-]);
-
-function isArchiveTool(name: string, idLower: string): boolean {
-  return (
-    name.startsWith("[专项归档]") ||
-    name.startsWith("[归档]") ||
-    idLower.includes("archive") ||
-    idLower.includes("legacy")
-  );
-}
-
-function isL4OrDownloadTool(tool: ToolSummary, name: string, idLower: string): boolean {
-  return (
-    idLower === "rdp-dl" ||
-    tool.allow_network ||
-    tool.default_target_dir.trim() === "开源下载" ||
-    name.startsWith("[L4") ||
-    name.includes("预训练") ||
-    name.includes("下载")
-  );
-}
-
-function isCleaningOrAdaptTool(tool: ToolSummary, name: string, idLower: string): boolean {
-  return (
-    name.startsWith("[原位清洗]") ||
-    name.startsWith("[清洗") ||
-    name.startsWith("[适配") ||
-    name.startsWith("[重打包]") ||
-    isToolInPlace(tool) ||
-    /(cleaner|adapter|adapt|repack|repair|fix)/u.test(idLower)
-  );
-}
-
-function isNativeIngestTool(formats: ReadonlySet<string>, name: string, idLower: string): boolean {
-  return (
-    name.startsWith("[原生入库]") ||
-    name.startsWith("[入库]") ||
-    formats.has("mcap") ||
-    formats.has("archives") ||
-    formats.has("hdf5") ||
-    formats.has("rosbag") ||
-    /(mcap|egopro|agibot)/u.test(idLower)
-  );
-}
-
-function isFormatConvertTool(formats: ReadonlySet<string>, name: string, idLower: string): boolean {
-  return (
-    name.startsWith("[格式转换]") ||
-    name.startsWith("[转换]") ||
-    formats.has("lerobot") ||
-    /(v21_to_v30|2lerobot|to_lingbot|to_25hz|convert)/u.test(idLower)
-  );
-}
-
 /**
- * 解析工具所属分类：优先使用清单显式声明的 category，未填时按名称前缀、目标目录、格式与标识推导默认值。
+ * 比较两个工具分类的固定展示顺序：内置四类优先、自定义分类按本地语言序、未分类固定置于最后。
  */
-export function resolveToolCategory(tool: ToolSummary): ToolCategory {
-  if (tool.category && VALID_CATEGORIES.has(tool.category)) {
-    return tool.category;
-  }
-  const name = tool.name.trim();
-  const idLower = tool.tool_id.toLowerCase();
-  const formats = new Set(tool.formats.map((item) => item.toLowerCase()));
-
-  if (isArchiveTool(name, idLower)) return "archive";
-  if (isL4OrDownloadTool(tool, name, idLower)) return "l4_download";
-  if (isCleaningOrAdaptTool(tool, name, idLower)) return "cleaning_adapt";
-  if (isNativeIngestTool(formats, name, idLower)) return "native_ingest";
-  if (isFormatConvertTool(formats, name, idLower)) return "format_convert";
-  return tool.target_datasets.length > 0 ? "archive" : "format_convert";
+export function compareToolCategories(left: string, right: string): number {
+  if (left === right) return 0;
+  if (left === UNCATEGORIZED_TOOL_CATEGORY) return 1;
+  if (right === UNCATEGORIZED_TOOL_CATEGORY) return -1;
+  const leftRank = STANDARD_CATEGORY_ORDER[left];
+  const rightRank = STANDARD_CATEGORY_ORDER[right];
+  if (leftRank !== undefined && rightRank !== undefined) return leftRank - rightRank;
+  if (leftRank !== undefined) return -1;
+  if (rightRank !== undefined) return 1;
+  return left.localeCompare(right, "zh-Hans-CN");
 }
 
 /**
- * 默认目录排序：高频通用工具排在前、专项归档（archive）排在后，同优先级按 tool_id 升序保持稳定。
+ * 解析工具所属单分类：严格以清单 `category` 字段为准，缺失或空白归入「未分类」（不使用父目录兜底）。
+ */
+export function resolveToolCategory(tool: ToolSummary): string {
+  const trimmed = tool.category?.trim();
+  return trimmed ? trimmed : UNCATEGORIZED_TOOL_CATEGORY;
+}
+
+/**
+ * 按已发现工具实际在用的分类动态生成顶部分类胶囊（不显示空分类）。
+ */
+export function buildToolCategoryPills(items: readonly ToolSummary[]): readonly ToolCategoryPill[] {
+  const used = new Set<string>();
+  for (const item of items) {
+    used.add(resolveToolCategory(item));
+  }
+  const sortedCategories = [...used].sort(compareToolCategories);
+  return [
+    { key: "all", label: "全部" },
+    ...sortedCategories.map((category) => ({ key: category, label: category })),
+  ];
+}
+
+/**
+ * 提取管理员详情页可选的现有有效分类列表（不含「未分类」占位名）。
+ */
+export function listEditableToolCategories(items: readonly ToolSummary[]): string[] {
+  const used = new Set<string>();
+  for (const item of items) {
+    const trimmed = item.category?.trim();
+    if (trimmed && trimmed !== UNCATEGORIZED_TOOL_CATEGORY) {
+      used.add(trimmed);
+    }
+  }
+  return [...used].sort(compareToolCategories);
+}
+
+/**
+ * 目录全局排序：先按分类顺序聚合，再按就绪状态、通用优先及 tool_id 升序保持稳定分页。
  */
 export function sortToolsForCatalog(items: readonly ToolSummary[]): ToolSummary[] {
   return [...items].sort((left, right) => {
     const leftCat = resolveToolCategory(left);
     const rightCat = resolveToolCategory(right);
-    const leftArchive = leftCat === "archive" ? 1 : 0;
-    const rightArchive = rightCat === "archive" ? 1 : 0;
-    if (leftArchive !== rightArchive) return leftArchive - rightArchive;
+    const catDiff = compareToolCategories(leftCat, rightCat);
+    if (catDiff !== 0) return catDiff;
 
     const leftReady = left.status === "ready" ? 0 : 1;
     const rightReady = right.status === "ready" ? 0 : 1;
@@ -130,15 +106,31 @@ export function sortToolsForCatalog(items: readonly ToolSummary[]): ToolSummary[
     const rightSpecific = right.target_datasets.length > 0 ? 1 : 0;
     if (leftSpecific !== rightSpecific) return leftSpecific - rightSpecific;
 
-    const catDiff = CATEGORY_ORDER[leftCat] - CATEGORY_ORDER[rightCat];
-    if (catDiff !== 0) return catDiff;
-
     return left.tool_id.localeCompare(right.tool_id);
   });
 }
 
 /**
- * 前端本地实时关键词匹配：覆盖 name、tool_id、target_datasets、robot_models 与 formats。
+ * 将当前页（<= 9 张）已排序的工具按所属分类分组渲染。
+ */
+export function groupPageToolsByCategory(
+  pageItems: readonly ToolSummary[],
+): readonly ToolCategoryGroup[] {
+  const groups: { category: string; items: ToolSummary[] }[] = [];
+  for (const tool of pageItems) {
+    const category = resolveToolCategory(tool);
+    const lastGroup = groups[groups.length - 1];
+    if (lastGroup?.category === category) {
+      lastGroup.items.push(tool);
+    } else {
+      groups.push({ category, items: [tool] });
+    }
+  }
+  return groups;
+}
+
+/**
+ * 前端本地实时关键词匹配：覆盖 name、tool_id、category、target_datasets、robot_models 与 formats。
  */
 export function matchesToolSearch(tool: ToolSummary, rawKeyword: string): boolean {
   const keyword = rawKeyword.trim().toLowerCase();
@@ -146,6 +138,7 @@ export function matchesToolSearch(tool: ToolSummary, rawKeyword: string): boolea
   const fields: readonly string[] = [
     tool.name,
     tool.tool_id,
+    resolveToolCategory(tool),
     ...tool.target_datasets,
     ...tool.robot_models,
     ...tool.formats,

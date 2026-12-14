@@ -139,7 +139,7 @@ def test_new_operation_codes_are_stable_strings() -> None:
     assert (
         new
         == NAV_CODES
-        | {"set_download_token", "clear_download_token"}
+        | {"set_download_token", "clear_download_token", "update_tool_category"}
         | collection_codes
         | platform_v2_codes
     )

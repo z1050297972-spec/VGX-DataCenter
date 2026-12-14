@@ -84,6 +84,7 @@ class OperationType(StrEnum):
     RESTORE_MODEL_WEIGHT = "restore_model_weight"
     REVIEW_DATASET_ARCHITECTURE = "review_dataset_architecture"
     UPDATE_MODEL_SETTINGS = "update_model_settings"
+    UPDATE_TOOL_CATEGORY = "update_tool_category"
 
 
 class OperationResult(StrEnum):
@@ -311,6 +312,7 @@ OPERATION_DETAIL_FIELDS.update(
             {"arch_slug", "pipeline_decision", "spec_version"}
         ),
         OperationType.UPDATE_MODEL_SETTINGS: frozenset({"storage_root_name", "storage_path"}),
+        OperationType.UPDATE_TOOL_CATEGORY: frozenset({"storage_path"}),
     }
 )
 

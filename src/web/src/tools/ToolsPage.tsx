@@ -3,6 +3,7 @@ import "./tools.css";
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import {
   Alert,
+  AutoComplete,
   Breadcrumb,
   Button,
   Card,
@@ -12,6 +13,7 @@ import {
   Form,
   Input,
   InputNumber,
+  Modal,
   Pagination,
   Radio,
   Select,
@@ -23,11 +25,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useAccountClient, useCurrentAccount } from "../accounts/runtime";
 import { listDatasets } from "../api/datasets";
-import { toFailureView } from "../api/problems";
+import { toFailureView, type RequestFailureView } from "../api/problems";
 import {
   listTools,
   submitToolPreflight,
   submitToolRun,
+  updateToolCategory,
+  type ToolConflict,
   type ToolMode,
   type ToolParam,
   type ToolSummary,
@@ -36,13 +40,15 @@ import { DiagnosticCard } from "../DiagnosticCard";
 import { canWriteToStorageRoot, type StorageRoot } from "../api/storage";
 import { useStorageRoots } from "../storage/queries";
 import {
+  buildToolCategoryPills,
   extractToolScopeTags,
   getToolGpuBadge,
+  groupPageToolsByCategory,
   isToolInPlace,
+  listEditableToolCategories,
   matchesToolSearch,
   resolveToolCategory,
   sortToolsForCatalog,
-  TOOL_CATEGORY_PILLS,
   TOOLS_PAGE_SIZE,
   type ToolCategoryFilter,
 } from "./catalog";
@@ -66,6 +72,8 @@ export function ToolsPage(): ReactElement {
   const client = useAccountClient();
   const account = useCurrentAccount();
   const accountId = account.data?.account_id;
+  const isAdmin = account.data?.role === "administrator";
+  const queryClient = useQueryClient();
   const [keyword, setKeyword] = useState("");
   const [category, setCategory] = useState<ToolCategoryFilter>("all");
   const [page, setPage] = useState(1);
@@ -79,11 +87,18 @@ export function ToolsPage(): ReactElement {
     gcTime: 0,
   });
   const items = toolsQuery.data?.items ?? [];
+  const conflicts = toolsQuery.data?.conflicts ?? [];
+  const editableCategories = listEditableToolCategories(items);
   const requestedToolId = search.toolId;
   const activeTool = requestedToolId
     ? items.find((item) => item.tool_id === requestedToolId)
     : undefined;
   const isDetailView = Boolean(requestedToolId);
+
+  const handleCategorySaved = async (): Promise<void> => {
+    await queryClient.invalidateQueries({ queryKey: ["tools"] });
+    await toolsQuery.refetch();
+  };
 
   const handleOpenTool = (toolId: string): void => {
     // 保留从数据集页携带的 datasetId（及可选 linkName），点击任意卡片后进入独立详情/运行视图。
@@ -99,47 +114,19 @@ export function ToolsPage(): ReactElement {
 
   return (
     <section className="tools-page">
-      <header className="tools-header">
-        <Breadcrumb
-          items={
-            isDetailView
-              ? [
-                  {
-                    title: (
-                      <button type="button" className="tools-crumb-back" onClick={handleBackToGrid}>
-                        工具库
-                      </button>
-                    ),
-                  },
-                  { title: activeTool?.name ?? requestedToolId },
-                ]
-              : [{ title: "工具库" }]
-          }
-        />
-        <Flex align="center" justify="space-between" wrap gap="middle">
-          <Typography.Title level={2} className="tools-title">
-            {isDetailView ? (activeTool?.name ?? requestedToolId) : "工具库"}
-          </Typography.Title>
-          <Flex align="center" gap="small" wrap>
-            {isDetailView && <Button onClick={handleBackToGrid}>返回工具库</Button>}
-            <Button
-              loading={toolsQuery.isFetching}
-              onClick={() => {
-                void toolsQuery.refetch();
-              }}
-            >
-              重新扫描工具清单
-            </Button>
-          </Flex>
-        </Flex>
-        {!isDetailView && toolsQuery.data && (
-          <Typography.Text type="secondary">
-            扫描目录：{toolsQuery.data.tools_dir}（支持 &lt;工具名&gt;/rdp-tool.toml 与
-            _manifests/*.toml，无需重启服务）
-          </Typography.Text>
-        )}
-      </header>
+      <ToolsPageHeader
+        isDetailView={isDetailView}
+        requestedToolId={requestedToolId}
+        activeToolName={activeTool?.name}
+        toolsDir={toolsQuery.data?.tools_dir}
+        isFetching={toolsQuery.isFetching}
+        onBack={handleBackToGrid}
+        onRefresh={() => {
+          void toolsQuery.refetch();
+        }}
+      />
       {toolsQuery.isError && <DiagnosticCard failure={toFailureView(toolsQuery.error)} />}
+      {conflicts.length > 0 && <ToolConflictsAlert conflicts={conflicts} />}
       {isDetailView ? (
         <ToolDetailView
           pending={toolsQuery.isPending}
@@ -147,6 +134,9 @@ export function ToolsPage(): ReactElement {
           requestedToolId={requestedToolId ?? ""}
           tool={activeTool}
           prefill={search}
+          isAdmin={isAdmin}
+          existingCategories={editableCategories}
+          onCategorySaved={handleCategorySaved}
           onBack={handleBackToGrid}
         />
       ) : (
@@ -190,12 +180,35 @@ function buildLaunchCardKey(toolId: string, search: ToolsSearch): string {
   ]);
 }
 
+function ToolConflictsAlert(props: { conflicts: readonly ToolConflict[] }): ReactElement {
+  return (
+    <Alert
+      type="warning"
+      showIcon
+      title={`发现 ${String(props.conflicts.length)} 个重复 tool_id 冲突`}
+      description={
+        <ul className="tools-conflict-list">
+          {props.conflicts.map((conflict) => (
+            <li key={conflict.tool_id}>
+              <Typography.Text strong>{conflict.tool_id}</Typography.Text>：{conflict.message}
+              （冲突清单：{conflict.manifest_paths.join("、")}）
+            </li>
+          ))}
+        </ul>
+      }
+    />
+  );
+}
+
 function ToolDetailView(props: {
   pending: boolean;
   hasError: boolean;
   requestedToolId: string;
   tool: ToolSummary | undefined;
   prefill: ToolsSearch;
+  isAdmin: boolean;
+  existingCategories: readonly string[];
+  onCategorySaved: () => Promise<void>;
   onBack: () => void;
 }): ReactElement {
   if (props.pending) {
@@ -229,6 +242,9 @@ function ToolDetailView(props: {
         key={buildLaunchCardKey(props.tool.tool_id, props.prefill)}
         tool={props.tool}
         prefill={props.prefill}
+        isAdmin={props.isAdmin}
+        existingCategories={props.existingCategories}
+        onCategorySaved={props.onCategorySaved}
       />
     </div>
   );
@@ -250,14 +266,18 @@ function ToolsCatalogGrid(props: {
   if (!props.pending && props.items.length === 0 && !props.hasError) {
     return (
       <Card>
-        <Empty description="尚未找到可用工具。请联系管理员检查工具目录下的 rdp-tool.toml 或 _manifests/ 中的配置。" />
+        <Empty description="尚未找到可用工具。请联系管理员检查工具库子目录下的 rdp-tool.toml 配置。" />
       </Card>
     );
   }
 
+  const pills = buildToolCategoryPills(props.items);
+  const effectiveCategory: ToolCategoryFilter = pills.some((pill) => pill.key === props.category)
+    ? props.category
+    : "all";
   const ordered = sortToolsForCatalog(props.items);
   const filtered = ordered.filter((tool) => {
-    if (props.category !== "all" && resolveToolCategory(tool) !== props.category) {
+    if (effectiveCategory !== "all" && resolveToolCategory(tool) !== effectiveCategory) {
       return false;
     }
     return matchesToolSearch(tool, props.keyword);
@@ -266,7 +286,8 @@ function ToolsCatalogGrid(props: {
   const safePage = Math.min(props.page, totalPages);
   const pageStart = (safePage - 1) * TOOLS_PAGE_SIZE;
   const pageItems = filtered.slice(pageStart, pageStart + TOOLS_PAGE_SIZE);
-  const hasFilters = props.keyword.trim().length > 0 || props.category !== "all";
+  const pageGroups = groupPageToolsByCategory(pageItems);
+  const hasFilters = props.keyword.trim().length > 0 || effectiveCategory !== "all";
 
   return (
     <div className="tools-detail-wrap">
@@ -282,15 +303,15 @@ function ToolsCatalogGrid(props: {
           allowClear
           className="tools-search-input"
           aria-label="搜索工具"
-          placeholder="搜索工具名称、编号、数据集、机型或格式"
+          placeholder="搜索工具名称、编号、分类、数据集、机型或格式"
           value={props.keyword}
           onChange={(event) => {
             props.onKeywordChange(event.target.value);
           }}
         />
         <div className="tools-category-pills" role="tablist" aria-label="工具分类筛选">
-          {TOOL_CATEGORY_PILLS.map((pill) => {
-            const active = props.category === pill.key;
+          {pills.map((pill) => {
+            const active = effectiveCategory === pill.key;
             return (
               <button
                 key={pill.key}
@@ -329,15 +350,27 @@ function ToolsCatalogGrid(props: {
         </Card>
       ) : (
         <>
-          <div className="tools-grid" role="list" aria-label="工具清单列表">
-            {pageItems.map((tool) => (
-              <ToolGridCard
-                key={tool.tool_id}
-                tool={tool}
-                onSelect={() => {
-                  props.onSelect(tool.tool_id);
-                }}
-              />
+          <div className="tools-groups" role="list" aria-label="工具清单列表">
+            {pageGroups.map((group) => (
+              <section key={group.category} className="tools-group" aria-label={group.category}>
+                <div className="tools-group-head">
+                  <Typography.Title level={4} className="tools-group-title">
+                    {group.category}
+                  </Typography.Title>
+                  <Tag>{String(group.items.length)}</Tag>
+                </div>
+                <div className="tools-grid">
+                  {group.items.map((tool) => (
+                    <ToolGridCard
+                      key={tool.tool_id}
+                      tool={tool}
+                      onSelect={() => {
+                        props.onSelect(tool.tool_id);
+                      }}
+                    />
+                  ))}
+                </div>
+              </section>
             ))}
           </div>
           {filtered.length > TOOLS_PAGE_SIZE && (
@@ -467,6 +500,57 @@ interface EffectiveModeView {
   runArgs: readonly string[];
 }
 
+function ToolsPageHeader(props: {
+  isDetailView: boolean;
+  requestedToolId: string | undefined;
+  activeToolName: string | undefined;
+  toolsDir: string | undefined;
+  isFetching: boolean;
+  onBack: () => void;
+  onRefresh: () => void;
+}): ReactElement {
+  const { isDetailView, requestedToolId, activeToolName, toolsDir, isFetching, onBack, onRefresh } =
+    props;
+  const pageTitle = isDetailView ? (activeToolName ?? requestedToolId) : "工具库";
+  return (
+    <header className="tools-header">
+      <Breadcrumb
+        items={
+          isDetailView
+            ? [
+                {
+                  title: (
+                    <button type="button" className="tools-crumb-back" onClick={onBack}>
+                      工具库
+                    </button>
+                  ),
+                },
+                { title: pageTitle },
+              ]
+            : [{ title: "工具库" }]
+        }
+      />
+      <Flex align="center" justify="space-between" wrap gap="middle">
+        <Typography.Title level={2} className="tools-title">
+          {pageTitle}
+        </Typography.Title>
+        <Flex align="center" gap="small" wrap>
+          {isDetailView && <Button onClick={onBack}>返回工具库</Button>}
+          <Button loading={isFetching} onClick={onRefresh}>
+            重新扫描工具清单
+          </Button>
+        </Flex>
+      </Flex>
+      {!isDetailView && toolsDir && (
+        <Typography.Text type="secondary">
+          扫描目录：{toolsDir}（递归扫描子目录中的
+          rdp-tool.toml，自动忽略「实验」与隐藏目录，无需重启服务）
+        </Typography.Text>
+      )}
+    </header>
+  );
+}
+
 function resolveActiveMode(tool: ToolSummary, selectedModeId?: string): EffectiveModeView {
   const matched = tool.modes.find((item) => item.id === selectedModeId) ?? tool.modes[0];
   if (matched) return fromModeSummary(tool, matched);
@@ -512,12 +596,210 @@ function resolveInitialModeId(tool: ToolSummary, requestedMode?: string): string
   return tool.modes[0]?.id;
 }
 
-function ToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch }): ReactElement {
-  const { tool, prefill } = props;
+function isTargetDirectoryConflict(failure: RequestFailureView): boolean {
+  if (failure.kind !== "problem" || failure.problem.status !== 409) return false;
+  const rules = failure.problem.diagnostics.map((item) => item.rule);
+  if (rules.length === 0) return true;
+  return rules.includes("TOOL_CATEGORY_TARGET_EXISTS");
+}
+
+type CategoryFeedback =
+  | { readonly toolId: string; readonly kind: "saved"; readonly message: string }
+  | { readonly toolId: string; readonly kind: "validation"; readonly message: string }
+  | {
+      readonly toolId: string;
+      readonly kind: "conflict";
+      readonly category: string;
+      readonly message: string;
+    }
+  | { readonly toolId: string; readonly kind: "error"; readonly failure: RequestFailureView };
+
+function buildCategoryErrorFeedback(
+  toolId: string,
+  targetCategory: string,
+  error: unknown,
+): CategoryFeedback {
+  const failure = toFailureView(error);
+  if (isTargetDirectoryConflict(failure)) {
+    const message =
+      failure.kind === "problem"
+        ? (failure.problem.diagnostics[0]?.actual ?? failure.problem.detail)
+        : "目标分类目录下已存在同名工具目录";
+    return { toolId, kind: "conflict", category: targetCategory, message };
+  }
+  return { toolId, kind: "error", failure };
+}
+
+function CategoryOverwriteModal(props: {
+  conflict: Extract<CategoryFeedback, { readonly kind: "conflict" }> | null;
+  confirmLoading: boolean;
+  onCancel: () => void;
+  onConfirm: (category: string) => void;
+}): ReactElement {
+  return (
+    <Modal
+      open={props.conflict !== null}
+      title="目标分类下已存在同名工具目录"
+      okText="覆盖"
+      cancelText="不覆盖"
+      okButtonProps={{ danger: true }}
+      confirmLoading={props.confirmLoading}
+      destroyOnHidden
+      onCancel={props.onCancel}
+      onOk={() => {
+        if (props.conflict) props.onConfirm(props.conflict.category);
+      }}
+    >
+      <Typography.Paragraph>{props.conflict?.message}</Typography.Paragraph>
+      <Typography.Paragraph type="secondary">
+        选择「覆盖」将替换目标分类「{props.conflict?.category}
+        」下的同名目录；选择「不覆盖」将留在当前页面，可重新选择或输入其他分类。
+      </Typography.Paragraph>
+    </Modal>
+  );
+}
+
+function ToolCategoryManagerBar(props: {
+  tool: ToolSummary;
+  existingCategories: readonly string[];
+  onCategorySaved: () => Promise<void>;
+}): ReactElement {
+  const client = useAccountClient();
+  const initialCategory = props.tool.category?.trim() ?? "";
+  const [draftOverride, setDraftOverride] = useState<{
+    readonly toolId: string;
+    readonly baseCategory: string;
+    readonly value: string;
+  } | null>(null);
+  const [feedback, setFeedback] = useState<CategoryFeedback | null>(null);
+
+  const isSameDraftBase =
+    draftOverride?.toolId === props.tool.tool_id && draftOverride.baseCategory === initialCategory;
+  const draftCategory = isSameDraftBase ? draftOverride.value : initialCategory;
+  const activeFeedback = feedback?.toolId === props.tool.tool_id ? feedback : null;
+  const conflict = activeFeedback?.kind === "conflict" ? activeFeedback : null;
+
+  const saveMutation = useMutation({
+    mutationFn: (variables: { readonly category: string; readonly overwrite: boolean }) =>
+      updateToolCategory({
+        client,
+        toolId: props.tool.tool_id,
+        payload: { category: variables.category, overwrite: variables.overwrite },
+        signal: new AbortController().signal,
+      }),
+    onMutate: () => {
+      setFeedback(null);
+    },
+    onSuccess: async (updated, variables) => {
+      await props.onCategorySaved();
+      setFeedback({
+        toolId: props.tool.tool_id,
+        kind: "saved",
+        message: `已保存分类「${updated.category ?? variables.category}」`,
+      });
+    },
+    onError: (error, variables) => {
+      setFeedback(buildCategoryErrorFeedback(props.tool.tool_id, variables.category, error));
+    },
+  });
+
+  const handleSave = (): void => {
+    const trimmed = draftCategory.trim();
+    if (!trimmed) {
+      setFeedback({
+        toolId: props.tool.tool_id,
+        kind: "validation",
+        message: "请输入或选择有效的分类名称",
+      });
+      return;
+    }
+    saveMutation.mutate({ category: trimmed, overwrite: false });
+  };
+
+  return (
+    <div className="tools-category-bar" aria-label="工具分类管理">
+      <Flex align="center" justify="space-between" wrap gap="small">
+        <Flex align="center" gap="small" wrap className="tools-category-controls">
+          <Typography.Text strong>所属分类</Typography.Text>
+          <AutoComplete
+            aria-label="工具所属分类"
+            className="tools-category-input"
+            allowClear
+            value={draftCategory}
+            options={props.existingCategories.map((item) => ({ value: item }))}
+            showSearch={{
+              filterOption: (inputValue, option) => {
+                const query = inputValue.trim().toLowerCase();
+                if (!query || query === initialCategory.toLowerCase()) return true;
+                return (option?.value ?? "").toLowerCase().includes(query);
+              },
+            }}
+            placeholder="选择现有分类或输入自定义分类"
+            onChange={(next: string) => {
+              setDraftOverride({
+                toolId: props.tool.tool_id,
+                baseCategory: initialCategory,
+                value: next,
+              });
+              setFeedback(null);
+            }}
+          />
+          <Button type="primary" loading={saveMutation.isPending} onClick={handleSave}>
+            保存
+          </Button>
+          {!initialCategory && <Tag>当前：未分类</Tag>}
+        </Flex>
+        {activeFeedback?.kind === "saved" && (
+          <Typography.Text type="success">{activeFeedback.message}</Typography.Text>
+        )}
+      </Flex>
+      {activeFeedback?.kind === "validation" && (
+        <Alert
+          type="warning"
+          showIcon
+          title={activeFeedback.message}
+          className="tools-category-feedback"
+        />
+      )}
+      {activeFeedback?.kind === "error" && (
+        <div className="tools-category-feedback">
+          <DiagnosticCard failure={activeFeedback.failure} />
+        </div>
+      )}
+      <CategoryOverwriteModal
+        conflict={conflict}
+        confirmLoading={saveMutation.isPending}
+        onCancel={() => {
+          setFeedback(null);
+        }}
+        onConfirm={(targetCategory) => {
+          saveMutation.mutate({ category: targetCategory, overwrite: true });
+        }}
+      />
+    </div>
+  );
+}
+
+function ToolLaunchCard(props: {
+  tool: ToolSummary;
+  prefill: ToolsSearch;
+  isAdmin: boolean;
+  existingCategories: readonly string[];
+  onCategorySaved: () => Promise<void>;
+}): ReactElement {
+  const { tool, prefill, isAdmin, existingCategories, onCategorySaved } = props;
+  const categoryBar = isAdmin ? (
+    <ToolCategoryManagerBar
+      tool={tool}
+      existingCategories={existingCategories}
+      onCategorySaved={onCategorySaved}
+    />
+  ) : null;
   if (tool.status !== "ready") {
     const previewMode = resolveActiveMode(tool, resolveInitialModeId(tool, prefill.mode));
     return (
       <Card title={`${tool.name}（${tool.tool_id}）`}>
+        {categoryBar}
         <div className="tools-unready-stack">
           <ToolScopeSummary tool={tool} />
           {tool.status !== "invalid" && <ToolMetaTags tool={tool} activeMode={previewMode} />}
@@ -530,7 +812,7 @@ function ToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch }): Rea
       </Card>
     );
   }
-  return <ReadyToolLaunchCard tool={tool} prefill={prefill} />;
+  return <ReadyToolLaunchCard tool={tool} prefill={prefill} categoryBar={categoryBar} />;
 }
 
 const TOOL_DATASET_SEARCH_LIMIT = 50;
@@ -732,8 +1014,12 @@ function isRdpDlModelDownload(
   );
 }
 
-function ReadyToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch }): ReactElement {
-  const { tool, prefill } = props;
+function ReadyToolLaunchCard(props: {
+  tool: ToolSummary;
+  prefill: ToolsSearch;
+  categoryBar: ReactElement | null;
+}): ReactElement {
+  const { tool, prefill, categoryBar } = props;
   const client = useAccountClient();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -816,6 +1102,7 @@ function ReadyToolLaunchCard(props: { tool: ToolSummary; prefill: ToolsSearch })
   };
   return (
     <Card title={`${tool.name}（${tool.tool_id}）`}>
+      {categoryBar}
       <Form<LaunchFormValues>
         form={form}
         layout="vertical"
