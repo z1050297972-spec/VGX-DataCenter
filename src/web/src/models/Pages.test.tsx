@@ -39,6 +39,11 @@ describe("模型与权重页面（/models）", () => {
         expect(page.router.state.location.search).toMatchObject({ tab: "admission" });
       });
       expect(await screen.findByRole("button", { name: "开始检查" })).toBeTruthy();
+      expect(screen.getByText("一、你需要做什么")).toBeTruthy();
+      expect(screen.getByText("二、都会检查哪些内容（LeRobot 11 项）")).toBeTruthy();
+      expect(screen.getByText("三、你要注意什么")).toBeTruthy();
+      expect(screen.getByText(/rdp inspect-lerobot --deep/)).toBeTruthy();
+      expect(screen.getByText(/RDP_CONFIG/)).toBeTruthy();
 
       fireEvent.click(screen.getByRole("tab", { name: "权重仓库" }));
       await waitFor(() => {
@@ -683,6 +688,39 @@ describe("模型与权重页面（/models）", () => {
       expect(screen.getByText("独立模型（不绑定架构）")).toBeTruthy();
       await waitFor(() => {
         expect(screen.queryByText("LingBot-VLA v2 基座权重")).toBeNull();
+      });
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：进入数据集检查页签默认展开引导卡片，完整交代 11 项校验、三步操作与可写/只读盘约束，且支持折叠收起。
+  it("进入数据集检查页默认展开 11 项校验与只读盘命令行引导并支持收起", async () => {
+    const page = mountPage("/models?tab=admission", createModelsFetch());
+    try {
+      expect(await screen.findByText("数据集检查说明：LeRobot 11 项校验与注意事项")).toBeTruthy();
+      expect(screen.getByText("一、你需要做什么")).toBeTruthy();
+      expect(screen.getByText("选择要检查的数据集")).toBeTruthy();
+      expect(screen.getByText("点击「开始检查」")).toBeTruthy();
+      expect(screen.getByText("切换路径查看原样报告")).toBeTruthy();
+
+      expect(screen.getByText("二、都会检查哪些内容（LeRobot 11 项）")).toBeTruthy();
+      expect(screen.getByText("目录与核心文件")).toBeTruthy();
+      expect(screen.getByText("Parquet 分片与 MP4 逐流解码帧数比对")).toBeTruthy();
+      expect(screen.getByText("步长 1/fps 与视频帧率对齐")).toBeTruthy();
+
+      expect(screen.getByText("三、你要注意什么")).toBeTruthy();
+      expect(screen.getByText(/nas_platform/)).toBeTruthy();
+      expect(screen.getByText(/dataset1/)).toBeTruthy();
+      expect(screen.getByText(/rdp inspect-lerobot --deep <数据集目录>/)).toBeTruthy();
+      expect(screen.getByText(/RDP_CONFIG/)).toBeTruthy();
+      expect(screen.getByText(/单子集失败不覆盖旧报告/)).toBeTruthy();
+
+      // 支持按需折叠与重新展开。
+      fireEvent.click(screen.getByText("数据集检查说明：LeRobot 11 项校验与注意事项"));
+      await waitFor(() => {
+        const panel = document.querySelector(".models-guide-collapse .ant-collapse-item");
+        expect(panel?.classList.contains("ant-collapse-item-active")).toBe(false);
       });
     } finally {
       page.close();

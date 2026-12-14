@@ -50,6 +50,7 @@ from rdp.storage_access import (
 from tests.accounts.account_api_support import ApiCase, add_actor, api_case
 from tests.accounts.accounts_support import NOW
 from tests.jobs.validator_support import install_validator
+from tests.models.test_model_jobs import insert_indexed_ds
 from tests.support.http_client import TestClient
 
 UUID_W_PUB = "aaaa1111-1111-4111-8111-111111111111"
@@ -627,3 +628,75 @@ def test_standalone_weights_arch_detach_scan_and_arch_delete(tmp_path: Path) -> 
             "Qwen3-VL-4B-Instruct",
             "Qwen-Image-Edit-2511",
         }
+
+
+def test_dataset_validation_readonly_root_vs_member_acl_errors(tmp_path: Path) -> None:
+    """验证契约：只读盘提交或执行检查均给出终端/迁移引导，可写盘缺读写权仍引导管理员授权。"""
+    with _model_api_env(tmp_path) as env:
+        alice = add_actor(env.case, name="alice")
+        alice_id = alice.identity.account.account_id
+
+        ro_dir = env.data_pub / "libero_object"
+        (ro_dir / "meta").mkdir(parents=True)
+        (ro_dir / "data").mkdir()
+        (ro_dir / "meta/info.json").write_text("{}", encoding="utf-8")
+        insert_indexed_ds(
+            env.case.engine,
+            dataset_id="dataset-ro",
+            name="libero_object",
+            data_signature="sig-ro-api",
+            sources=(("原始数据", "data_pub", ro_dir),),
+        )
+
+        # 构造挂在可写存储根（weights_pub，member 默认只有 read）上的数据集。
+        rw_dir = env.weights_pub / "lerobot_writable_root"
+        (rw_dir / "meta").mkdir(parents=True)
+        (rw_dir / "data").mkdir()
+        (rw_dir / "meta/info.json").write_text("{}", encoding="utf-8")
+        insert_indexed_ds(
+            env.case.engine,
+            dataset_id="dataset-rw",
+            name="lerobot_writable_root",
+            data_signature="sig-rw-api",
+            sources=(("原始数据", "weights_pub", rw_dir),),
+        )
+
+        # 1. 普通成员对只读存储盘提交检查：同步 403 且明确提示只读盘无法写入，给出终端与迁移引导。
+        assert env.case.login("alice", _MEMBER_SECRET).status_code == 200
+        member_ro_resp = env.case.client.post(
+            "/api/jobs",
+            json={"type_name": "dataset_validation", "parameters": {"dataset_id": "dataset-ro"}},
+        )
+        assert member_ro_resp.status_code == 403
+        member_ro_diag = member_ro_resp.json()["diagnostics"][0]
+        assert member_ro_diag["rule"] == "dataset_validation.readonly_root"
+        assert "只读" in member_ro_diag["actual"]
+        assert f"rdp inspect-lerobot --deep {ro_dir}" in member_ro_diag["next_step"]
+        assert "nas_platform" in member_ro_diag["next_step"]
+        assert "联系管理员" not in member_ro_diag["next_step"]
+
+        # 2. 普通成员对可写盘但自身仅 read 权限的数据集提交检查：保留联系管理员授权引导。
+        member_rw_resp = env.case.client.post(
+            "/api/jobs",
+            json={"type_name": "dataset_validation", "parameters": {"dataset_id": "dataset-rw"}},
+        )
+        assert member_rw_resp.status_code == 403
+        member_rw_diag = member_rw_resp.json()["diagnostics"][0]
+        assert member_rw_diag["rule"] == "STORAGE_ROOT_ACL"
+        assert "请联系管理员在存储根或账号权限页面授权" in member_rw_diag["next_step"]
+
+        # 3. 管理员对只读盘提交并运行作业：作业失败诊断同样明确给出只读原因与终端/迁移引导。
+        assert env.case.login().status_code == 200
+        admin_ro_resp = env.case.client.post(
+            "/api/jobs",
+            json={"type_name": "dataset_validation", "parameters": {"dataset_id": "dataset-ro"}},
+        )
+        assert admin_ro_resp.status_code == 201
+        job_id = admin_ro_resp.json()["job_id"]
+        assert env.run_job(job_id) == JobOutcome.FAILED
+        job_detail = env.case.client.get(f"/api/jobs/{job_id}").json()
+        admin_diag = job_detail["diagnostics"][0]["samples"][0]
+        assert admin_diag["rule"] == "dataset_validation.readonly_root"
+        assert f"rdp inspect-lerobot --deep {ro_dir}" in admin_diag["next_step"]
+        assert "联系管理员" not in admin_diag["next_step"]
+        assert alice_id > 0

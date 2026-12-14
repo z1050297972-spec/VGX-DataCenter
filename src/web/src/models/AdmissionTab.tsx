@@ -11,6 +11,7 @@ import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
 import { InlineJobProgressBanner } from "../jobs/InlineJobProgressBanner";
 import { isJobTerminal } from "../jobs/progress";
 import { useRemoteDatasetSelectOptions } from "./datasetOptions";
+import { AdmissionGuide } from "./AdmissionGuide";
 import { useTrackedModelJob } from "./queries";
 
 const route = getRouteApi("/models");
@@ -69,6 +70,7 @@ export function AdmissionTab(): ReactElement {
       {datasetId && job?.state === "completed" && !submit.isPending && (
         <Reports key={job.job_id} datasetId={datasetId} jobId={job.job_id} />
       )}
+      <AdmissionGuide />
     </div>
   );
 }

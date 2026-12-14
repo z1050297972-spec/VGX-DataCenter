@@ -46,7 +46,7 @@ from rdp.jobs.model_registry import (
 )
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.progress import ExecutionMonitor, ExecutionSignals
-from rdp.jobs.records import NewJob, StateChange, claim_job, insert_job, transition_job
+from rdp.jobs.records import NewJob, StateChange, claim_job, find_job, insert_job, transition_job
 from rdp.jobs.registry import production_registry
 from rdp.jobs.root_usage import active_jobs_using_root
 from rdp.jobs.types import ExecutionMode, JobClock, JobState
@@ -935,3 +935,99 @@ def test_validation_partial_failure_only_lists_current_reports(tmp_path: Path) -
         assert report_locations(paths, job_id, frozenset({"ds_root_1"})) == ["suite/b/report.json"]
     finally:
         engine.dispose()
+
+
+def test_validation_distinguishes_readonly_root_from_missing_member_permission(
+    tmp_path: Path,
+) -> None:
+    """验证契约：存储盘登记为只读时明确提示改用终端或迁移，仅在可写盘无权时引导联系管理员授权。"""
+    # 1. 存储盘本身只读（writable=False）：管理员执行也无法写 report.json，不得引导联系管理员授权。
+    engine_ro, paths_ro, clock_ro, deps_ro, roots_ro = setup_worker_env(
+        tmp_path / "ro", writable_data=False
+    )
+    try:
+        ro_dir = roots_ro["ds_root_1"] / "libero_object"
+        (ro_dir / "meta").mkdir(parents=True)
+        (ro_dir / "data").mkdir()
+        (ro_dir / "meta/info.json").write_bytes(b"{}")
+        insert_indexed_ds(
+            engine_ro,
+            dataset_id="ds-ro",
+            name="libero_object",
+            data_signature="sig-ro",
+            sources=(("原始数据", "ds_root_1", ro_dir),),
+        )
+        ro_job_id, ro_outcome = run_model_job(
+            engine_ro,
+            paths_ro,
+            clock_ro,
+            deps_ro,
+            type_name=DATASET_VALIDATION_TYPE,
+            parameters={"dataset_id": "ds-ro"},
+            actor=ADMIN,
+        )
+        assert ro_outcome == JobOutcome.FAILED
+        with session_scope(engine_ro, read_only=True) as session:
+            ro_job = find_job(session, ro_job_id)
+        assert ro_job is not None and ro_job.diagnostics
+        ro_diag = ro_job.diagnostics[0].samples[0]
+        assert ro_diag.rule == "dataset_validation.readonly_root"
+        assert "只读" in ro_diag.actual and "report.json" in ro_diag.actual
+        assert f"rdp inspect-lerobot --deep {ro_dir}" in ro_diag.next_step
+        assert "RDP_CONFIG" in ro_diag.next_step
+        assert "nas_platform" in ro_diag.next_step
+        assert "联系管理员" not in ro_diag.next_step
+    finally:
+        engine_ro.dispose()
+
+    # 2. 存储盘可写（writable=True）但普通成员仅 read 权限：保留原有的权限不足与授权引导。
+    engine_rw, paths_rw, clock_rw, deps_rw, roots_rw = setup_worker_env(
+        tmp_path / "rw", writable_data=True
+    )
+    try:
+        rw_dir_writable = roots_rw["ds_root_2"] / "libero_rw_writable"
+        rw_dir_readonly_perm = roots_rw["ds_root_1"] / "libero_rw_perm"
+        for d in (rw_dir_writable, rw_dir_readonly_perm):
+            (d / "meta").mkdir(parents=True)
+            (d / "data").mkdir()
+            (d / "meta/info.json").write_bytes(b"{}")
+        # 赋予成员对 ds_root_2 的读写权，使其通过作业级 ACL 入口并在执行器中触达仅 read 的 ds_root_1 链接。
+        with session_scope(engine_rw) as session:
+            session.add(
+                StorageRootPermissionRow(
+                    account_id=2,
+                    storage_root_name="ds_root_2",
+                    permission=StoragePermission.READ_WRITE.value,
+                    updated_at=T1,
+                    updated_by_account_id=1,
+                )
+            )
+        insert_indexed_ds(
+            engine_rw,
+            dataset_id="ds-rw",
+            name="libero_rw",
+            data_signature="sig-rw",
+            sources=(
+                ("可写链接", "ds_root_2", rw_dir_writable),
+                ("原始数据", "ds_root_1", rw_dir_readonly_perm),
+            ),
+        )
+        rw_job_id, rw_outcome = run_model_job(
+            engine_rw,
+            paths_rw,
+            clock_rw,
+            deps_rw,
+            type_name=DATASET_VALIDATION_TYPE,
+            parameters={"dataset_id": "ds-rw"},
+            actor=MEMBER,
+        )
+        assert rw_outcome == JobOutcome.FAILED
+        with session_scope(engine_rw, read_only=True) as session:
+            rw_job = find_job(session, rw_job_id)
+        assert rw_job is not None and rw_job.diagnostics
+        rw_diag = rw_job.diagnostics[0].samples[0]
+        assert rw_diag.rule == "STORAGE_ROOT_ACL"
+        assert "数据链接 原始数据 不可写" in rw_diag.actual
+        assert "请联系管理员在存储根或账号权限页面授权" in rw_diag.next_step
+    finally:
+        engine_rw.dispose()

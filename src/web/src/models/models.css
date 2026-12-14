@@ -440,3 +440,167 @@
   overflow-wrap: anywhere;
   font-family: var(--rdp-mono);
 }
+
+/* 数据集检查页面默认展开的引导与注意事项面板，风格与开源下载引导保持一致。 */
+.models-guide-collapse {
+  background: var(--rdp-surface);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-card);
+}
+
+.models-guide-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.models-guide-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rdp-space-2);
+}
+
+.models-guide-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--rdp-space-2);
+  border-radius: var(--rdp-radius-pill);
+  border: var(--rdp-line) solid var(--rdp-accent-border);
+  background: var(--rdp-accent-soft);
+  color: var(--rdp-accent-on-soft);
+  font-size: var(--rdp-font-table);
+  font-weight: 500;
+}
+
+.models-guide-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  min-width: 0;
+}
+
+.models-guide-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-3);
+  padding: var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+
+.models-guide-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--rdp-space-2);
+}
+
+.models-guide-flow-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--rdp-space-3);
+  align-items: stretch;
+  min-width: 0;
+}
+
+.models-guide-flow-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-3);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-small);
+  background: var(--rdp-surface);
+  min-width: 0;
+}
+
+.models-guide-flow-head {
+  display: flex;
+  align-items: center;
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.models-guide-flow-badge {
+  align-self: flex-start;
+  padding: 1px var(--rdp-space-2);
+  border-radius: var(--rdp-radius-pill);
+  border: var(--rdp-line) solid var(--rdp-accent-border);
+  background: var(--rdp-accent-soft);
+  color: var(--rdp-accent-on-soft);
+  font-size: var(--rdp-font-table);
+  font-weight: 500;
+}
+
+.models-guide-flow-desc {
+  margin: 0;
+  font-size: var(--rdp-font-caption);
+  line-height: 1.6;
+  color: var(--rdp-text);
+}
+
+.models-guide-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: var(--rdp-space-4);
+  align-items: stretch;
+  min-width: 0;
+}
+
+.models-guide-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--rdp-space-2);
+  padding: var(--rdp-space-4);
+  border: var(--rdp-line) solid var(--rdp-border);
+  border-radius: var(--rdp-radius-control);
+  background: var(--rdp-page);
+  min-width: 0;
+}
+
+.models-guide-panel-accent {
+  border-color: var(--rdp-accent-border);
+}
+
+.models-guide-lead {
+  margin: 0;
+  font-size: var(--rdp-font-caption);
+  line-height: 1.65;
+  color: var(--rdp-text);
+}
+
+.models-guide-checks,
+.models-guide-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--rdp-space-2);
+  margin: 0;
+  padding-left: var(--rdp-space-4);
+  font-size: var(--rdp-font-caption);
+  line-height: 1.65;
+  color: var(--rdp-text);
+}
+
+.models-guide-inline-code {
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-caption);
+}
+
+.models-guide-cmd {
+  margin-top: var(--rdp-space-2);
+  margin-bottom: var(--rdp-space-1);
+}
+
+@media (max-width: 960px) {
+  .models-guide-flow-grid,
+  .models-guide-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

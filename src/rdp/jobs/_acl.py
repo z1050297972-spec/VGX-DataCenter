@@ -25,8 +25,9 @@ from rdp.infra.diagnostics import (
     DiagnosticObject,
 )
 from rdp.infra.state import StatePaths
+from rdp.jobs._readonly_validation import readonly_validation_diagnostic
 from rdp.jobs.datasets.lineage_models import DatasetLineageRow
-from rdp.jobs.datasets.models import DatasetRow
+from rdp.jobs.datasets.models import DatasetRow, LinkRow, SourceRow
 from rdp.jobs.models import JobRow
 from rdp.jobs.navwrite.models import SetLinkStep
 from rdp.jobs.navwrite.previews import read_preview
@@ -574,6 +575,13 @@ def require_job_submittable(
             scopes = resolve_dataset_access(session, existing_mut, account_id=account_id, role=role)
             for ds_id in existing_mut:
                 if not (scopes[ds_id].readable_roots & writable):
+                    if type_name == "dataset_validation":
+                        _raise_if_validation_roots_readonly(
+                            session,
+                            dataset_id=ds_id,
+                            readable_roots=scopes[ds_id].readable_roots,
+                            stage="作业权限校验",
+                        )
                     raise storage_access_denied(
                         "原位修改模式需要目标数据集所在存储根具备写入权限（read_write）",
                         stage="作业权限校验",
@@ -722,9 +730,86 @@ def _verify_member_requirements(
             )
             for ds_id in existing_mut:
                 if not (scopes[ds_id].readable_roots & writable):
+                    if record.type_name == "dataset_validation":
+                        _raise_if_validation_roots_readonly(
+                            session,
+                            dataset_id=ds_id,
+                            readable_roots=scopes[ds_id].readable_roots,
+                            stage="作业执行前权限复验",
+                        )
                     raise _worker_acl_denied(
                         record, f"提交人对原位修改目标数据集 {ds_id} 所在存储根已无写入权限"
                     )
+
+
+def _raise_if_validation_roots_readonly(
+    session: Session,
+    *,
+    dataset_id: str,
+    readable_roots: frozenset[str],
+    stage: str,
+) -> None:
+    """若数据集检查涉及的可读存储根全部本身登记为只读，则抛出只读盘专属诊断（保留 403 边界）。"""
+    if not readable_roots:
+        return
+    roots_rows = tuple(
+        session.scalars(
+            select(StorageRootRow)
+            .where(StorageRootRow.name.in_(readable_roots))
+            .order_by(StorageRootRow.name)
+        )
+    )
+    if not roots_rows or any(row.writable for row in roots_rows):
+        return
+    link_name, directory = _find_readonly_validation_target(session, dataset_id, roots_rows)
+    raise AuthorizationError(
+        (
+            readonly_validation_diagnostic(
+                stage=stage,
+                root_names=tuple(row.name for row in roots_rows),
+                dataset_id=dataset_id,
+                link_name=link_name,
+                directory=directory,
+            ),
+        )
+    )
+
+
+def _find_readonly_validation_target(
+    session: Session,
+    dataset_id: str,
+    roots_rows: tuple[StorageRootRow, ...],
+) -> tuple[str | None, Path | None]:
+    """在不越出可读根的前提下提取代表性 LeRobot 链接名与路径，用于给出可执行的终端命令。"""
+    entry = session.scalar(
+        select(DatasetRow.canonical_entry_path).where(DatasetRow.dataset_id == dataset_id)
+    )
+    if not entry:
+        return None, None
+    links = session.execute(
+        select(LinkRow.name, LinkRow.source_path)
+        .where(LinkRow.entry_path == entry)
+        .order_by(LinkRow.ordinal)
+    ).all()
+    formats = {
+        row.direct_path: row.format
+        for row in session.scalars(select(SourceRow).where(SourceRow.entry_path == entry))
+    }
+    ordered_roots = sorted(
+        (Path(row.path) for row in roots_rows), key=lambda p: len(p.parts), reverse=True
+    )
+    matched: list[tuple[str, Path]] = []
+    for name, source in links:
+        if formats.get(source) not in (None, "lerobot"):
+            continue
+        directory = Path(source)
+        if ".." in directory.parts:
+            continue
+        if any(directory.is_relative_to(root_path) for root_path in ordered_roots):
+            matched.append((name, directory))
+    if len(matched) == 1:
+        return matched[0]
+    return None, None
 
 
 def _worker_acl_denied(record: JobRecord, actual: str) -> AuthorizationError:

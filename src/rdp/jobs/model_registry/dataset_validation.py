@@ -14,6 +14,7 @@ from rdp.infra.db.connection import session_scope
 from rdp.infra.diagnostics import DefectError, ExternalError, InputError
 from rdp.infra.fs_readonly import scan_directory
 from rdp.infra.state import StatePaths
+from rdp.jobs._readonly_validation import readonly_validation_diagnostic
 from rdp.jobs._staged_ingest import atomic_bytes, atomic_json, open_directory
 from rdp.jobs.dataset_browser.schemas import DatasetId
 from rdp.jobs.datasets.models import DatasetRow, LinkRow, SourceRow
@@ -34,6 +35,7 @@ from rdp.storage_access.acl import (
     storage_access_denied,
     writable_root_names,
 )
+from rdp.storage_access.models import StorageRootRow
 from rdp.storage_access.reserved import HIDDEN_OR_TRASH_PREFIXES
 
 
@@ -120,7 +122,22 @@ class DatasetValidationExecutor:
             root = next((r for r in roots if directory.is_relative_to(r.path)), None)
             if root is None or root.name not in readable:
                 continue
-            if root.name not in writable or ".." in directory.parts:
+            if ".." in directory.parts:
+                raise storage_access_denied(f"数据链接 {name} 不可写，无法保存 report.json")
+            # 区分「存储根本身登记为只读」与「可写存储根但当前账号缺乏读写权限」，避免误导联系管理员授权。
+            if not root.writable:
+                raise InputError(
+                    (
+                        readonly_validation_diagnostic(
+                            stage=DATASET_VALIDATION_NAME,
+                            root_names=(root.name,),
+                            dataset_id=params.dataset_id,
+                            link_name=name,
+                            directory=directory,
+                        ),
+                    )
+                )
+            if root.name not in writable:
                 raise storage_access_denied(f"数据链接 {name} 不可写，无法保存 report.json")
             check_storage_before_job(
                 (StorageUse(root.name, write=True),), checker=deps.storage, checkpoint=checkpoint
@@ -154,6 +171,19 @@ class DatasetValidationExecutor:
                 # 检查可能耗时数小时。发布时再次确认写权限，并锁定目录描述符，避免跟随被替换的软链。
                 with session_scope(deps.engine, read_only=True) as session:
                     if root_name not in writable_root_names(session, account_id=actor.account_id):
+                        root_row = session.get(StorageRootRow, root_name)
+                        if root_row is not None and not root_row.writable:
+                            raise InputError(
+                                (
+                                    readonly_validation_diagnostic(
+                                        stage=DATASET_VALIDATION_NAME,
+                                        root_names=(root_name,),
+                                        dataset_id=params.dataset_id,
+                                        link_name=Path(location).parts[0],
+                                        directory=subset,
+                                    ),
+                                )
+                            )
                         raise storage_access_denied("存储根写权限已撤销，无法保存报告")
                 with open_directory(root_path, subset.relative_to(root_path).parts) as fd:
                     atomic_bytes(Path(f"/proc/self/fd/{fd}/report.json"), content)
