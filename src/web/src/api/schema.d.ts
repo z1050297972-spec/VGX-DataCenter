@@ -2611,7 +2611,7 @@ export interface paths {
         put?: never;
         /**
          * Post Auto Review Dataset Arch Checks
-         * @description 对当前账号可见且处于「待人工审核」的已检数据集按 L1/L2 规则批量执行智能初审。
+         * @description 对当前账号可见且处于「待人工审核」的已检数据集按统一校验结果批量执行智能初审。
          */
         post: operations["auto_review_dataset_arch_checks"];
         delete?: never;
@@ -2629,7 +2629,7 @@ export interface paths {
         };
         /**
          * Get Dataset Arch Check Detail
-         * @description 获取单数据集在指定模型架构下的完整自动检测报告（L1/L2/L3）与人工审核状态。
+         * @description 获取单数据集在指定模型架构下的自动检测报告与人工审核状态。
          */
         get: operations["get_dataset_arch_check"];
         put?: never;
@@ -5014,9 +5014,7 @@ export interface components {
         CheckScope: "full" | "sampled" | "after_execution";
         /**
          * CheckSpec
-         * @description 模型架构三层准入检测规范（持久化于 model_architectures.check_spec_json）。
-         *
-         *     L1/L2 阈值字段与 rdp.jobs._lerobot_inspect.SubsetInspectSpec 保持严格一一对应。
+         * @description 模型架构的人工复核清单及历史兼容字段。旧版阈值不参与自动校验。
          */
         CheckSpec: {
             /**

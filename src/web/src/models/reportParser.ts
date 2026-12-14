@@ -2,7 +2,7 @@
 // 为什么独立成模块：后端该两列存储版本化 JSON 快照，集中防御字段缺失与类型异常可避免 UI 渲染崩溃。
 import type { ManualCheckStatus, ManualChecklistAnswer } from "../api/models";
 
-export type CheckItemStatus = "pass" | "warn" | "fail" | "skipped";
+export type CheckItemStatus = "pass" | "warn" | "fail" | "skipped" | "incomplete";
 
 export interface CheckRepairTarget {
   readonly toolId: string;
@@ -122,7 +122,14 @@ function asNumberArray(value: unknown): number[] {
 }
 
 function parseCheckStatus(raw: unknown): CheckItemStatus {
-  if (raw === "pass" || raw === "warn" || raw === "fail" || raw === "skipped") return raw;
+  if (
+    raw === "pass" ||
+    raw === "warn" ||
+    raw === "fail" ||
+    raw === "incomplete" ||
+    raw === "skipped"
+  )
+    return raw;
   return "skipped";
 }
 

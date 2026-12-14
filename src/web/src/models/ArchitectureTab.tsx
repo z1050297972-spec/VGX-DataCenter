@@ -19,7 +19,7 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useCurrentAccount } from "../accounts/runtime";
-import { LEROBOT_PROFILE_LABELS, type ModelArchitecture, type ModelSettings } from "../api/models";
+import type { ModelArchitecture, ModelSettings } from "../api/models";
 import { canWriteToStorageRoot, type StorageRoot } from "../api/storage";
 import { toFailureView } from "../api/problems";
 import { DiagnosticCard, JobDiagnosticCard } from "../DiagnosticCard";
@@ -253,13 +253,13 @@ function buildArchitectureColumns(params: {
       ),
     },
     {
-      title: "LeRobot 兼容档位",
+      title: "数据校验",
       key: "profile",
       render: (_, arch) => (
         <Flex vertical gap={2}>
-          <Tag>{LEROBOT_PROFILE_LABELS[arch.check_spec.lerobot_profile]}</Tag>
+          <Tag>统一 11 项</Tag>
           <span className="models-sub-caption">
-            版本：{arch.check_spec.allowed_versions.join(" / ")} · L3 清单{" "}
+            人工清单
             {String(arch.check_spec.manual_checklist.length)} 项
           </span>
         </Flex>

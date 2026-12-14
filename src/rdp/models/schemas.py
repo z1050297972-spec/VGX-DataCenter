@@ -1,12 +1,9 @@
 """模型架构、权重仓库、准入矩阵与清单导出的领域模型（领域层，Platform v2 M2-B）。
 
 严格遵守 import-linter 分层边界：不依赖 rdp.jobs、rdp.infra.storage 或 Web 框架。
-CheckSpec 中的全部 L1/L2 阈值参数与 rdp.jobs._lerobot_inspect.SubsetInspectSpec 字段一一对应，
-保证配置校验在领域层即可闭环，Worker 执行时无损映射。
+CheckSpec 保留历史配置与人工清单，自动校验由独立工具统一执行。
 """
 
-import hashlib
-import json
 from typing import Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -44,14 +41,6 @@ ARCH_SLUG_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
 CHECKLIST_KEY_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 
 
-def normalize_lerobot_version(raw: str) -> str:
-    """规范化版本号文本（去首尾空白与可选前导 v/V），例如 'v2.1' -> '2.1'。"""
-    cleaned = raw.strip()
-    if len(cleaned) > 1 and cleaned[0] in ("v", "V"):
-        return cleaned[1:]
-    return cleaned
-
-
 class ManualChecklistItemDef(BaseModel):
     """架构模板定义的一条 L3 人工复核清单条目。"""
 
@@ -64,10 +53,7 @@ class ManualChecklistItemDef(BaseModel):
 
 
 class CheckSpec(BaseModel):
-    """模型架构三层准入检测规范（持久化于 model_architectures.check_spec_json）。
-
-    L1/L2 阈值字段与 rdp.jobs._lerobot_inspect.SubsetInspectSpec 保持严格一一对应。
-    """
+    """模型架构的人工复核清单及历史兼容字段。旧版阈值不参与自动校验。"""
 
     model_config = _FROZEN_MODEL
 
@@ -93,24 +79,8 @@ class CheckSpec(BaseModel):
     manual_checklist: tuple[ManualChecklistItemDef, ...] = ()
 
     @model_validator(mode="after")
-    def _validate_consistency(self) -> Self:
-        """规范化允许版本列表并校验人工核对项 key 唯一性及帧率上下限。"""
-        if not self.allowed_versions:
-            raise ValueError("allowed_versions 至少需要指定一个允许的 LeRobot 版本")
-        normalized: list[str] = []
-        seen_versions: set[str] = set()
-        for item in self.allowed_versions:
-            ver = normalize_lerobot_version(item)
-            if not ver or len(ver) > 32 or any(ch.isspace() for ch in ver):
-                raise ValueError(f"非法版本声明：{item!r}")
-            if ver not in seen_versions:
-                seen_versions.add(ver)
-                normalized.append(ver)
-        object.__setattr__(self, "allowed_versions", tuple(normalized))
-
-        if self.max_fps_warn is not None and self.max_fps_warn < self.min_fps:
-            raise ValueError("max_fps_warn 不得小于 min_fps")
-
+    def _validate_checklist_keys(self) -> Self:
+        """人工核对答案按 key 保存，同一架构内必须唯一。"""
         seen_keys: set[str] = set()
         for checklist_item in self.manual_checklist:
             if checklist_item.key in seen_keys:
@@ -121,13 +91,6 @@ class CheckSpec(BaseModel):
     def to_storage_dict(self) -> dict[str, object]:
         """导出用于持久化进 check_spec_json 的确定性 JSON 字典。"""
         return self.model_dump(mode="json")
-
-    def canonical_sha256(self) -> str:
-        """计算规范化 JSON 摘要，用于判断编辑架构时检测规则是否真正变化。"""
-        encoded = json.dumps(
-            self.to_storage_dict(), ensure_ascii=False, separators=(",", ":"), sort_keys=True
-        )
-        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 class ManualChecklistAnswer(BaseModel):

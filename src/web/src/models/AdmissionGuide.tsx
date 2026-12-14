@@ -55,8 +55,8 @@ export function AdmissionGuidePanel(): ReactElement {
               </li>
               <li>
                 检查完成后，点击 <strong>智能初审待复核</strong>
-                ，系统会自动把
-                必过基础项（L1）全过的数据放行「可进管线」，未过项标为「需适配」；也可点行内{" "}
+                ，系统按 11
+                项校验结论放行或标为「需适配」。抽样、离线、异常及旧版报告保留待审。也可点行内{" "}
                 <strong>审核抽屉</strong> 人工微调，多子集数据集导出前建议执行一次{" "}
                 <strong>深度全检</strong>。
               </li>
@@ -76,11 +76,11 @@ export function AdmissionGuidePanel(): ReactElement {
             <ul className="models-guide-list">
               <li>
                 <strong>快速抽样检查（默认）</strong>：查表格<strong>已勾选</strong>
-                项；子目录超过 32 个时均匀抽 12 个、每个子目录抽首中尾几段，速度快，适合初筛。
+                项。发现超过 32 个子集时，从已发现的子集中抽取 12 个。每个选中的子集都完整校验。
               </li>
               <li>
                 <strong>深度全检</strong>：查表格<strong>已勾选</strong>
-                项；全量扫完所有子目录和每一段数据，正式导出全量子集清单前建议跑一次。
+                项。逐个校验发现的子集，发现范围受限时会在报告中提示。
               </li>
               <li>
                 <strong>一键重检过期 / 批量检查未检</strong>
@@ -103,7 +103,7 @@ export function AdmissionGuidePanel(): ReactElement {
               <li>
                 <strong>推荐勾选</strong>
                 ：正式训练前建议勾选 <strong>仅已审核「可进管线」</strong>
-                （不勾「仅严格通过」，这样带轻微告警但 L1 合规的数据也会正常纳入）。
+                。历史报告的告警可用「仅严格通过」过滤。
               </li>
               <li>
                 <strong>保存至服务器 / 送往 L4 工具</strong>

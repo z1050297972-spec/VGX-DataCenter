@@ -57,7 +57,11 @@ import {
   useSubmitDatasetArchChecks,
 } from "./queries";
 import { AutoVerdictTag, FreshnessTag, PipelineDecisionTag } from "./badges";
-import { downloadManifestJson, downloadReleaseInputTsv } from "./manifestExport";
+import {
+  downloadManifestJson,
+  downloadReleaseInputTsv,
+  downloadValidationReport,
+} from "./manifestExport";
 
 const DECISION_OPTIONS = (Object.keys(PIPELINE_DECISION_LABELS) as PipelineDecision[]).map(
   (value) => ({
@@ -203,6 +207,15 @@ function SampledSubsetsBanner({
 }): ReactElement | null {
   if (!autoReport || typeof autoReport !== "object") return null;
   const raw = autoReport as Record<string, unknown>;
+  if (raw["discovery_capped"] === true && raw["sampled_subsets"] !== true)
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        title="子集发现未完成"
+        description="本次只覆盖已发现的子集，无法确认整库通过。"
+      />
+    );
   if (raw["sampled_subsets"] !== true) return null;
   const discovered = typeof raw["discovered_total"] === "number" ? raw["discovered_total"] : null;
   const suffix = discovered !== null ? ` / 已发现至少 ${String(discovered)} 个` : "";
@@ -214,6 +227,11 @@ function SampledSubsetsBanner({
       description="导出训练清单仅包含已检测子集；正式导出全量子集清单前，请点击右上方「深度全检」覆盖全部子集。"
     />
   );
+}
+
+function reportTitle(version: number | undefined): string {
+  if (version === undefined) return "逐子集校验明细";
+  return version === 2 ? "逐子集校验明细 · 统一 11 项" : "历史检测报告 · 复检后使用统一 11 项";
 }
 
 function ReviewDrawerContent({
@@ -406,7 +424,7 @@ function ReviewDrawerContent({
 
       <div className="models-review-grid">
         <div className="models-review-column">
-          <Card size="small" title="逐子集自动检测明细（必过基础项（L1） / 质量预警项（L2））">
+          <Card size="small" title={reportTitle(report?.version)}>
             <SubsetDiagnosticsPanel
               datasetId={check.dataset_id}
               datasetLinks={check.dataset_links}
@@ -432,30 +450,28 @@ function ReviewDrawerContent({
         </div>
 
         <div className="models-review-column">
-          <Card
-            size="small"
-            title="人工核对清单（L3）"
-            extra={
-              subsetsWithEvidence.length > 1 ? (
-                <Select<number>
-                  size="small"
-                  aria-label="切换 L3 证据子集"
-                  value={Math.min(selectedEvidenceIdx, subsetsWithEvidence.length - 1)}
-                  options={subsetsWithEvidence.map((sub, idx) => ({
-                    value: idx,
-                    label: sub.subsetPath || `子集 ${String(idx + 1)}`,
-                  }))}
-                  onChange={setSelectedEvidenceIdx}
-                />
-              ) : null
-            }
-          >
-            {activeEvidenceSubset?.evidence ? (
+          {activeEvidenceSubset?.evidence && (
+            <Card
+              size="small"
+              title="历史检测证据"
+              extra={
+                subsetsWithEvidence.length > 1 ? (
+                  <Select<number>
+                    size="small"
+                    aria-label="切换 L3 证据子集"
+                    value={Math.min(selectedEvidenceIdx, subsetsWithEvidence.length - 1)}
+                    options={subsetsWithEvidence.map((sub, idx) => ({
+                      value: idx,
+                      label: sub.subsetPath || `子集 ${String(idx + 1)}`,
+                    }))}
+                    onChange={setSelectedEvidenceIdx}
+                  />
+                ) : null
+              }
+            >
               <EvidenceCard evidence={activeEvidenceSubset.evidence} />
-            ) : (
-              <Empty description="暂无 L3 证据数据，请先执行一次准入检测。" />
-            )}
-          </Card>
+            </Card>
+          )}
 
           <ManualChecklistCard
             displayChecklist={displayChecklist}
@@ -549,6 +565,15 @@ function ReviewHeaderCard({
           <Button size="small" loading={refreshing} onClick={onRefreshReport}>
             刷新报告
           </Button>
+          <Button
+            size="small"
+            disabled={!check.auto_report || refreshing}
+            onClick={() => {
+              downloadValidationReport(check);
+            }}
+          >
+            下载校验报告 JSON
+          </Button>
         </Space>
       </Flex>
       <div className="models-drawer-metrics">
@@ -601,7 +626,7 @@ function ManualChecklistCard({
   return (
     <Card
       size="small"
-      title="人工核对清单（L3）与放行结论"
+      title="人工核对清单与放行结论"
       extra={
         displayChecklist.length > 0 ? (
           <Button size="small" onClick={onMarkAllPass}>
@@ -614,7 +639,7 @@ function ManualChecklistCard({
         {displayChecklist.length === 0 ? (
           <div className="models-soft-panel">
             <Typography.Text type="secondary">
-              当前架构未配置 L3 人工清单项，可直接给出放行结论。
+              当前架构未配置人工清单项，可直接给出放行结论。
             </Typography.Text>
           </div>
         ) : (
@@ -886,7 +911,7 @@ function SubsetDetailBody({
         />
       )}
       {subset.error && (
-        <Alert type="error" showIcon title="子集读取异常" description={subset.error} />
+        <Alert type="error" showIcon title="子集校验执行异常" description={subset.error} />
       )}
       {subset.shallow && (
         <Space wrap size="small">
@@ -902,7 +927,7 @@ function SubsetDetailBody({
         </Space>
       )}
       <CheckListBlock
-        title="必过基础项（L1）明细"
+        title="检查结果与证据"
         items={subset.l1Checks}
         datasetId={datasetId}
         datasetLinks={datasetLinks}
@@ -927,6 +952,7 @@ function CheckItemStatusTag({
   readonly status: ParsedCheckItem["status"];
 }): ReactElement {
   if (status === "pass") return <Tag color="success">通过</Tag>;
+  if (status === "incomplete") return <Tag color="warning">未完成</Tag>;
   if (status === "warn") return <Tag color="warning">告警</Tag>;
   if (status === "fail") return <Tag color="error">不通过</Tag>;
   return <Tag color="default">跳过</Tag>;

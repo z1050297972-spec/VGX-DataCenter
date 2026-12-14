@@ -86,18 +86,10 @@ function buildInitialDraft(
   };
 }
 
-function validateArchForm(
-  mode: "create" | "edit",
-  name: string,
-  slug: string,
-  checkSpec: CheckSpec,
-): string | null {
+function validateArchForm(mode: "create" | "edit", name: string, slug: string): string | null {
   if (!name.trim()) return "请填写架构显示名称。";
   if (mode === "create" && !SLUG_PATTERN.test(slug.trim())) {
     return "架构标识 须以小写字母开头，仅含小写字母、数字、下划线或连字符。";
-  }
-  if (checkSpec.allowed_versions.length === 0) {
-    return "请至少指定一个允许的 LeRobot 版本号。";
   }
   return null;
 }
@@ -174,7 +166,7 @@ function ArchitectureFormBody({
   }
 
   function handleSubmit(): void {
-    const err = validateArchForm(mode, name, slug, checkSpec);
+    const err = validateArchForm(mode, name, slug);
     setValidationError(err);
     if (err) return;
 
@@ -239,7 +231,7 @@ function ArchitectureFormBody({
           type="info"
           showIcon
           title="编辑模型架构提示"
-          description="修改名称不会改变磁盘目录。更新检查规则或人工核对清单后，系统会升级规则版本，并将旧结果标记为“规则已升级”。"
+          description="修改名称不会改变磁盘目录。更新人工核对清单后，系统会升级规则版本，并将旧结果标记为“规则已升级”。"
         />
       )}
       {activeError && <DiagnosticCard failure={toFailureView(activeError)} />}

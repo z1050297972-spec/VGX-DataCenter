@@ -13,8 +13,7 @@
 import json
 import math
 import os
-import stat
-import sys
+import shlex
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from pathlib import Path
@@ -48,7 +47,7 @@ from rdp.jobs.model_registry import (
     ModelRegistryDependencies,
     read_weights_scan_snapshot,
 )
-from rdp.jobs.model_registry.arch_check import to_subset_inspect_spec
+from rdp.jobs.models import JobRow
 from rdp.jobs.outcome import JobOutcome
 from rdp.jobs.progress import ExecutionMonitor, ExecutionSignals
 from rdp.jobs.records import NewJob, StateChange, claim_job, insert_job, transition_job
@@ -65,6 +64,7 @@ from rdp.models import (
     ModelArchitectureRow,
     ModelWeightRow,
     WriteContext,
+    auto_review_pending_checks,
     create_architecture,
     create_weight,
     save_manual_review,
@@ -76,6 +76,7 @@ from rdp.storage_access import (
     StorageRootRow,
     StorageUsageKind,
 )
+from tests.jobs.validator_support import install_validator, tiny_mp4
 
 T1 = datetime(2026, 12, 5, 11, 0, 0, tzinfo=UTC)
 AUDIT = AuditContext(source_ip="127.0.0.1", request_id="223e4567e89b42d3a456426614174000")
@@ -114,25 +115,6 @@ def _write_parquet(path: Path, columns: dict[str, list[Any]]) -> None:
     pq.write_table(pa.table(columns), path)
 
 
-def _make_fake_ffprobe(tmp_path: Path) -> str:
-    """构造无外部依赖的模拟 ffprobe 可执行脚本，按 v2 单集/v3 合片路径返回匹配时长。"""
-    script = tmp_path / "fake_ffprobe.py"
-    script.write_text(
-        f"#!{sys.executable}\n"
-        "import json, sys\n"
-        "path = sys.argv[-1]\n"
-        "dur = '6.0' if 'file-000.mp4' in path else '2.0'\n"
-        "payload = {\n"
-        "    'streams': [{'codec_name': 'h264', 'width': 640, 'height': 480, 'has_b_frames': 0, 'duration': dur}],\n"
-        "    'format': {'duration': dur},\n"
-        "}\n"
-        "print(json.dumps(payload))\n",
-        encoding="utf-8",
-    )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return str(script)
-
-
 def _build_lerobot_v2(
     root: Path,
     *,
@@ -160,6 +142,7 @@ def _build_lerobot_v2(
         "fps": 30.0,
         "total_episodes": num_episodes,
         "total_frames": num_episodes * frames_per_ep,
+        "splits": {"train": f"0:{num_episodes}"},
         "total_tasks": 1,
         "chunks_size": 1000,
         "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
@@ -190,6 +173,7 @@ def _build_lerobot_v2(
             {
                 "episode_index": [ep] * frames_per_ep,
                 "frame_index": list(range(frames_per_ep)),
+                "index": list(range(ep * frames_per_ep, (ep + 1) * frames_per_ep)),
                 "timestamp": [frame / 30.0 for frame in range(frames_per_ep)],
                 "task_index": [0] * frames_per_ep,
                 "observation.state": states,
@@ -199,7 +183,7 @@ def _build_lerobot_v2(
         for idx in range(3):
             vf = root / f"videos/chunk-000/observation.images.cam_{idx}/episode_{ep:06d}.mp4"
             vf.parent.mkdir(parents=True, exist_ok=True)
-            vf.write_bytes(b"mp4")
+            vf.write_bytes(tiny_mp4())
     (root / "meta/episodes.jsonl").write_text("\n".join(ep_lines) + "\n", encoding="utf-8")
     (root / "meta/stats.json").write_text(json.dumps({"action": {"mean": [0.0]}}), encoding="utf-8")
     return root
@@ -229,6 +213,7 @@ def _build_lerobot_v3(root: Path, *, with_06_language: bool = False) -> Path:
         "fps": 30.0,
         "total_episodes": num_episodes,
         "total_frames": num_episodes * frames_per_ep,
+        "splits": {"train": f"0:{num_episodes}"},
         "total_tasks": 1,
         "chunks_size": 1000,
         "data_path": "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet",
@@ -298,6 +283,7 @@ def _build_lerobot_v3(root: Path, *, with_06_language: bool = False) -> Path:
         {
             "episode_index": ep_col,
             "frame_index": frame_col,
+            "index": list(range(len(frame_col))),
             "timestamp": ts_col,
             "task_index": task_col,
             "observation.state": states,
@@ -307,7 +293,7 @@ def _build_lerobot_v3(root: Path, *, with_06_language: bool = False) -> Path:
     for idx in range(3):
         vf = root / f"videos/observation.images.cam_{idx}/chunk-000/file-000.mp4"
         vf.parent.mkdir(parents=True, exist_ok=True)
-        vf.write_bytes(b"v3-mp4")
+        vf.write_bytes(tiny_mp4())
     return root
 
 
@@ -440,13 +426,12 @@ def _setup_worker_env(
         read_storage_root,
         roots_provider=provider.to_config_roots,
     )
-    ffprobe_bin = _make_fake_ffprobe(tmp_path)
     model_deps = ModelRegistryDependencies(
         engine=engine,
         storage=checker,
         paths=paths,
         transferring_grace_s=transferring_grace_s,
-        ffprobe_bin=ffprobe_bin,
+        nav_root=install_validator(tmp_path / "nav"),
     )
     return engine, paths, clock, model_deps, root_dirs
 
@@ -492,7 +477,6 @@ def _run_model_job(
 
 
 build_lerobot_v2 = _build_lerobot_v2
-make_fake_ffprobe = _make_fake_ffprobe
 setup_worker_env = _setup_worker_env
 run_model_job = _run_model_job
 
@@ -862,15 +846,16 @@ def test_dataset_arch_check_multiversion_partial_pass_offline_and_preserves_revi
         ds1 = root_dirs["ds_root_1"]
         ds2 = root_dirs["ds_root_2"]
 
-        # 构造 4 个 LeRobot 版本夹具 + 1 个含 NaN 故障的子集。
+        # 构造 4 个 LeRobot 版本夹具 + 1 个有传输残留的子集。
         dir_v20 = _build_lerobot_v2(ds1 / "ds_v20", codebase_version="v2.0")
         dir_v21 = _build_lerobot_v2(ds1 / "ds_v21", codebase_version="v2.1")
         dir_v30 = _build_lerobot_v3(ds1 / "ds_v30", with_06_language=False)
         dir_06 = _build_lerobot_v3(ds1 / "ds_06", with_06_language=True)
-        # 多子集容器目录：1 个通过 + 1 个 NaN 失败 -> partial_pass！
+        # 多子集容器目录：1 个通过 + 1 个有残留失败 -> partial_pass！
         container = ds1 / "ds_multi"
         _build_lerobot_v2(container / "subset_good", codebase_version="v2.1")
         _build_lerobot_v2(container / "subset_bad", codebase_version="v2.1", nan_frame=True)
+        (container / "subset_bad" / "copy.part").write_bytes(b"x")
         # 跨根数据集：子集 A 在 ds_root_1，子集 B 在 ds_root_2（后续离线测试）。
         cross_a = _build_lerobot_v2(ds1 / "cross_a", codebase_version="v2.1")
         cross_b = _build_lerobot_v2(ds2 / "cross_b", codebase_version="v2.1")
@@ -933,7 +918,7 @@ def test_dataset_arch_check_multiversion_partial_pass_offline_and_preserves_revi
             )
 
         # 1. 一次批量检测全部 6 个数据集（全部存储根在线）。
-        _, outcome = _run_model_job(
+        job_id, outcome = _run_model_job(
             engine,
             paths,
             clock,
@@ -948,6 +933,18 @@ def test_dataset_arch_check_multiversion_partial_pass_offline_and_preserves_revi
         assert outcome in {JobOutcome.SUCCEEDED, JobOutcome.SUCCEEDED_WITH_WARNINGS}
 
         with session_scope(engine) as session:
+            # 同一作业仅记录一份溯源，逐子集命令可以独立复制，不依赖已经回收的临时目录。
+            job = session.get(JobRow, job_id)
+            assert job and job.log_path
+            log = (paths.root / job.log_path).read_text()
+            assert log.count("executable_sha256") == 1
+            commands = [
+                shlex.split(line.split("执行命令：", 1)[1])
+                for line in log.splitlines()
+                if "执行命令：" in line
+            ]
+            assert len(commands) == 8
+            assert all(len(command) == 2 and Path(command[1]).is_dir() for command in commands)
             for ok_id in ("id-v20", "id-v21", "id-v30", "id-cross"):
                 row = session.scalar(
                     select(DatasetArchitectureCheckRow).where(
@@ -960,25 +957,21 @@ def test_dataset_arch_check_multiversion_partial_pass_offline_and_preserves_revi
                 assert row.subset_failed == 0
                 assert row.subset_skipped_offline == 0
 
-            # 验证 0.6.x 特征被正确识别进报告并产生 L2 提示告警（warning，非 fail）。
+            # 0.6.x 特征保留在摘要中，不改变结论。
             r06 = session.scalar(
                 select(DatasetArchitectureCheckRow).where(
                     DatasetArchitectureCheckRow.dataset_id == "id-06"
                 )
             )
             assert r06 is not None and r06.auto_report_json is not None
-            assert r06.auto_verdict == "warning"
+            assert r06.auto_verdict == "pass"
             assert r06.subset_failed == 0
-            assert r06.subset_warned == 1
+            assert r06.subset_warned == 0
             subsets06 = cast(list[dict[str, Any]], r06.auto_report_json["subsets"])
             first_sub = subsets06[0]
             shallow06 = cast(dict[str, Any], first_sub["shallow"])
             assert shallow06["has_lerobot_06_features"] is True
-            l2_checks06 = cast(list[dict[str, Any]], first_sub["l2_checks"])
-            assert any(
-                item.get("code") == "lerobot_06_features" and item.get("status") == "warn"
-                for item in l2_checks06
-            )
+            assert first_sub["l2_checks"] == []
 
             # 多子集容器 -> partial_pass（1 pass + 1 fail）。
             rmulti = session.scalar(
@@ -1162,91 +1155,147 @@ def test_worker_acl_recheck_and_root_usage_blocking(tmp_path: Path) -> None:
         engine.dispose()
 
 
-def test_arch_check_forwards_new_l1_switches_for_lingbot_vla_v2(tmp_path: Path) -> None:
-    """契约：to_subset_inspect_spec 透传双 L1 开关；lingbot_vla_v2 作业拦截未索引 v3 tasks.parquet，合规子集放行。"""
-    spec = CheckSpec(require_scalar_columns_unwrapped=True, require_v3_tasks_string_index=True)
-    inspect_spec = to_subset_inspect_spec(spec)
-    assert inspect_spec.require_scalar_columns_unwrapped is True
-    assert inspect_spec.require_v3_tasks_string_index is True
+def test_same_result_across_architectures_and_failed_recheck(tmp_path: Path) -> None:
+    """两种架构使用同一 11 项报告，重检时缺失或崩溃的工具必须留下 error，与不合格区分。"""
 
-    online: set[str] = {"weights_root", "ds_root_1", "ds_root_2"}
-    engine, paths, clock, model_deps, root_dirs = _setup_worker_env(tmp_path, online_roots=online)
+    engine, paths, clock, deps, roots = _setup_worker_env(tmp_path)
     try:
-        ds1 = root_dirs["ds_root_1"]
-        # v3.0 非规范 tasks.parquet（仅普通 task 列）-> lingbot_vla_v2 模板必须判 fail。
-        bad_v3 = _build_lerobot_v3(ds1 / "v3_bad_tasks")
-        # v3.0 规范字符串索引 __index_level_0__ -> lingbot_vla_v2 模板必须判 pass。
-        good_v3 = _build_lerobot_v3(ds1 / "v3_good_tasks")
-        _write_parquet(
-            good_v3 / "meta/tasks.parquet",
-            {"__index_level_0__": ["fold cloth"], "task_index": [0]},
-        )
-
+        subset = _build_lerobot_v3(roots["ds_root_1"] / "no action")
         _insert_indexed_ds(
             engine,
-            dataset_id="id-v3-bad",
-            name="v3_bad",
-            data_signature="sig-bad",
-            sources=(("sb", "ds_root_1", bad_v3),),
+            dataset_id="ds",
+            name="common",
+            data_signature="v1",
+            sources=(("source", "ds_root_1", subset),),
         )
+        ctx = WriteContext(actor=ADMIN, audit=AUDIT, now=T1, role="administrator")
+        with session_scope(engine) as session:
+            arches = [
+                create_architecture(
+                    session,
+                    CreateArchitectureInput(
+                        slug=name, name=name, template_id=name, inherit_default_storage=False
+                    ),
+                    ctx=ctx,
+                )
+                for name in ("lingbot_vla_v2", "lerobot_0_3")
+            ]
+
+        def run(arch_id: int) -> DatasetArchitectureCheckRow:
+            _run_model_job(
+                engine,
+                paths,
+                clock,
+                deps,
+                type_name=DATASET_ARCH_CHECK_TYPE,
+                parameters={"arch_id": arch_id, "dataset_ids": ["ds"]},
+            )
+            with session_scope(engine, read_only=True) as session:
+                row = session.scalar(
+                    select(DatasetArchitectureCheckRow).where(
+                        DatasetArchitectureCheckRow.arch_id == arch_id
+                    )
+                )
+                assert row and row.auto_report_json
+                session.expunge(row)
+                return row
+
+        reports: list[object] = []
+        for arch in arches:
+            row = run(arch.arch_id)
+            assert row.auto_verdict == "pass" and row.auto_report_json
+            reports.append(row.auto_report_json["subsets"])
+        # 加入旧版同帧告警不应改变统一结果，初审也不再打开数据目录。
+        with session_scope(engine) as session:
+            first = session.scalar(
+                select(DatasetArchitectureCheckRow).where(
+                    DatasetArchitectureCheckRow.arch_id == arches[0].arch_id
+                )
+            )
+            assert first and first.auto_report_json
+            report = dict(first.auto_report_json)
+            subsets = cast(list[dict[str, object]], report["subsets"])
+            report["subsets"] = [
+                {
+                    **subsets[0],
+                    "l2_checks": [
+                        {
+                            "code": "same_frame_copy",
+                            "status": "warn",
+                            "evidence": {"overall_ratio": 1.0},
+                        }
+                    ],
+                }
+            ]
+            first.auto_report_json = report
+            session.flush()
+            assert auto_review_pending_checks(session, arches[0].arch_id, ctx=ctx).ready_count == 1
+        assert reports[0] == reports[1]
+        executable = deps.nav_root / "工具/lerobot_validator/bin/lerobot_validator"
+        for body in ("exit 7", "echo '{' > \"$3\"", None):
+            if body is None:
+                executable.unlink()
+            else:
+                executable.write_text(f"#!/bin/sh\n{body}\n")
+            result = run(arches[1].arch_id)
+            assert result.auto_verdict == "error" and result.subset_failed == 0
+            assert "lerobot_validator" in str(result.auto_report_json)
+        with session_scope(engine) as session:
+            assert (
+                auto_review_pending_checks(session, arches[1].arch_id, ctx=ctx).skipped_count == 1
+            )
+    finally:
+        engine.dispose()
+
+
+def test_sampled_and_offline_datasets_are_not_cleared(tmp_path: Path) -> None:
+    """抽样全部成功也只算部分通过，整库离线时不启动工具，初审继续保留待审。"""
+    online = {"ds_root_1"}
+    engine, paths, clock, deps, roots = _setup_worker_env(tmp_path, online_roots=online)
+    try:
+        folder = roots["ds_root_1"] / "many"
+        for i in range(33):
+            _build_lerobot_v2(folder / f"subset-{i:02d}", num_episodes=1, frames_per_ep=2)
         _insert_indexed_ds(
             engine,
-            dataset_id="id-v3-good",
-            name="v3_good",
-            data_signature="sig-good",
-            sources=(("sg", "ds_root_1", good_v3),),
+            dataset_id="many",
+            name="many",
+            data_signature="v1",
+            sources=(("s", "ds_root_1", folder),),
         )
-
-        admin_ctx = WriteContext(actor=ADMIN, audit=AUDIT, now=T1, role="administrator")
+        ctx = WriteContext(actor=ADMIN, audit=AUDIT, now=T1, role="administrator")
         with session_scope(engine) as session:
             arch = create_architecture(
                 session,
                 CreateArchitectureInput(
-                    slug="lingbot_l1_job",
-                    name="LingBot L1 Check",
-                    template_id="lingbot_vla_v2",
-                    inherit_default_storage=False,
+                    slug="sample", name="sample", inherit_default_storage=False
                 ),
-                ctx=admin_ctx,
+                ctx=ctx,
             )
-
-        _, outcome = _run_model_job(
-            engine,
-            paths,
-            clock,
-            model_deps,
-            type_name=DATASET_ARCH_CHECK_TYPE,
-            parameters={
-                "arch_id": arch.arch_id,
-                "dataset_ids": ["id-v3-bad", "id-v3-good"],
-                "deep": False,
-            },
-        )
-        assert outcome in {JobOutcome.SUCCEEDED, JobOutcome.SUCCEEDED_WITH_WARNINGS}
-
-        with session_scope(engine, read_only=True) as session:
-            bad_row = session.scalar(
-                select(DatasetArchitectureCheckRow).where(
-                    DatasetArchitectureCheckRow.dataset_id == "id-v3-bad",
-                    DatasetArchitectureCheckRow.arch_id == arch.arch_id,
-                )
+        for expected in ("partial_pass", "error"):
+            job_id, _ = _run_model_job(
+                engine,
+                paths,
+                clock,
+                deps,
+                type_name=DATASET_ARCH_CHECK_TYPE,
+                parameters={"arch_id": arch.arch_id, "dataset_ids": ["many"]},
             )
-            good_row = session.scalar(
-                select(DatasetArchitectureCheckRow).where(
-                    DatasetArchitectureCheckRow.dataset_id == "id-v3-good",
-                    DatasetArchitectureCheckRow.arch_id == arch.arch_id,
-                )
-            )
-            assert bad_row is not None and bad_row.auto_report_json is not None
-            assert bad_row.auto_verdict == "fail"
-            bad_subsets = cast(list[dict[str, Any]], bad_row.auto_report_json["subsets"])
-            bad_l1 = {
-                str(item["code"]): item
-                for item in cast(list[dict[str, Any]], bad_subsets[0]["l1_checks"])
-            }
-            assert bad_l1["l1_v3_tasks_parquet_index"]["status"] == "fail"
-            assert bad_l1["l1_scalar_column_list_type"]["status"] == "pass"
-
-            assert good_row is not None and good_row.auto_verdict == "pass"
+            with session_scope(engine) as session:
+                check = session.scalar(select(DatasetArchitectureCheckRow))
+                assert check and check.auto_report_json and check.auto_verdict == expected
+                result = auto_review_pending_checks(session, arch.arch_id, ctx=ctx)
+                assert result.skipped_count == 1 and check.pipeline_decision == "pending_review"
+                if online:
+                    assert check.subset_passed == 12 and check.auto_report_json["sampled_subsets"]
+                    assert check.auto_report_json["coverage"] == "sampled"
+                    assert result.sampled_subset_dataset_ids == ("many",)
+                else:
+                    assert check.auto_report_json["coverage"] == "incomplete"
+                    assert check.subset_skipped_offline == 1
+                    job = session.get(JobRow, job_id)
+                    assert job and job.log_path
+                    assert "executable_sha256" not in (paths.root / job.log_path).read_text()
+            online.clear()
     finally:
         engine.dispose()

@@ -37,14 +37,12 @@ from rdp.infra.diagnostics import (
 from rdp.infra.state import StatePaths, initialize_state, state_paths
 from rdp.infra.timeutil import ensure_utc
 from rdp.infra.version import read_platform_version
-from rdp.jobs._lerobot_inspect import SubsetInspectSpec, inspect_lerobot_subset
 from rdp.jobs._storage import heartbeat_is_online
-from rdp.jobs.model_registry.arch_check import to_subset_inspect_spec
+from rdp.jobs.lerobot_validator import ValidatorRun
 from rdp.jobs.navwrite.single_root_migration import migrate_nav
 from rdp.jobs.navwrite.snapshot import restore_nav_snapshot
 from rdp.jobs.types import WorkerHeartbeat
 from rdp.jobs.worker import worker_lock
-from rdp.models.templates import get_template, lingbot_vla_v2_spec, list_templates
 from rdp.ops.accounts import create_first_admin, reset_account_password
 from rdp.ops.lichtblick import install_lichtblick
 from rdp.ops.lifecycle import start_worker
@@ -104,6 +102,7 @@ class Command:
     inspect_deep: bool = True
     inspect_arch: str = "lingbot_vla_v2"
     ffprobe_bin: str | None = None
+    inspect_report: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -177,6 +176,7 @@ def parse_command(argv: Sequence[str], *, console: Console) -> Command:
         True if raw_inspect_deep is None else bool(raw_inspect_deep),
         getattr(arguments, "inspect_arch", "lingbot_vla_v2"),
         getattr(arguments, "ffprobe_bin", None),
+        getattr(arguments, "inspect_report", None),
     )
 
 
@@ -371,12 +371,19 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _add_inspect_lerobot_arguments(child: _Parser) -> None:
-    """声明 inspect-lerobot 本地路径直检参数（默认深度全检 + lingbot_vla_v2 模板）。"""
+    """声明 inspect-lerobot 本地路径直检参数（每个目录统一执行 11 项）。"""
     child.epilog = (
-        "输出结构化 JSON；退出码 0：pass 或 warn；2：fail、incomplete、参数或路径错误。"
+        "输出结构化 JSON；通过返回 0，数据不合格或参数错误返回 2，工具执行或报告异常返回 1。"
         "直接只读本地目录，无需登记数据集或连接数据库。"
     )
     child.add_argument("inspect_dir", metavar="dir", help="本地 LeRobot 数据集目录路径")
+    child.add_argument(
+        "--report",
+        dest="inspect_report",
+        type=Path,
+        metavar="FILE",
+        help="另存本次 11 项校验 JSON，路径须在数据集外且文件尚不存在",
+    )
     mode_group = child.add_mutually_exclusive_group(required=False)
     mode_group.add_argument(
         "--deep",
@@ -389,19 +396,19 @@ def _add_inspect_lerobot_arguments(child: _Parser) -> None:
         "--quick",
         dest="inspect_deep",
         action="store_false",
-        help="执行首/中/末均匀抽样快速检查",
+        help="兼容旧命令，单个目录仍完整执行 11 项",
     )
     child.add_argument(
         "--arch",
         dest="inspect_arch",
         default="lingbot_vla_v2",
-        help="内置模型架构模板标识（默认 lingbot_vla_v2）",
+        help="仅作为报告标签，不影响校验内容",
     )
     child.add_argument(
         "--ffprobe-bin",
         dest="ffprobe_bin",
         default=None,
-        help="可选指定 ffprobe 回退可执行路径（默认自动检索 PATH）",
+        help="兼容旧命令，独立工具使用 PyAV，此参数不再生效",
     )
 
 
@@ -502,45 +509,33 @@ def _parser(console: Console) -> _Parser:
     return parser
 
 
-def _resolve_inspect_arch(arch_name: str) -> tuple[str, SubsetInspectSpec] | None:
-    """按内置模板 template_id 或 slug 解析架构检查规范；默认 lingbot_vla_v2 复用 lingbot_vla_v2_spec()。"""
-    cleaned = arch_name.strip()
-    if not cleaned:
-        return None
-    if cleaned == "lingbot_vla_v2":
-        return "lingbot_vla_v2", to_subset_inspect_spec(lingbot_vla_v2_spec())
-    tpl = get_template(cleaned)
-    if tpl is None:
-        tpl = next((item for item in list_templates() if item.slug == cleaned), None)
-    if tpl is None:
-        return None
-    return tpl.template_id, to_subset_inspect_spec(tpl.check_spec)
-
-
 def _inspect_lerobot(command: Command, inputs: RuntimeInputs, *, console: Console) -> int:
-    """直读本地 LeRobot 目录并复用与 Web /models 作业完全相同的检查内核输出 JSON，不连接数据库。"""
+    """与 Worker 使用同一工具库和单子集报告，架构参数仅保留为历史标签。"""
     if command.inspect_dir is None:
         raise DefectError
     target = Path(command.inspect_dir)
-    if not target.exists() or not target.is_dir():
-        console.stderr.write(f"目标路径不存在或不是目录：{target}\n")
+    report = command.inspect_report
+    if report is not None and report.resolve().is_relative_to(target.resolve()):
+        console.stderr.write("校验报告须保存在数据集目录之外。\n")
         return 2
-    resolved = _resolve_inspect_arch(command.inspect_arch)
-    if resolved is None:
-        available = ", ".join(item.template_id for item in list_templates())
-        console.stderr.write(f"未知模型架构模板：{command.inspect_arch}（可选：{available}）\n")
+    if report is not None and report.exists():
+        console.stderr.write(f"报告文件已存在，请另选文件名。{report}\n")
         return 2
-    arch_id, inspect_spec = resolved
-    ffprobe_bin = command.ffprobe_bin or inputs.which("ffprobe") or "ffprobe"
-    result = inspect_lerobot_subset(
-        target,
-        inspect_spec,
-        deep=command.inspect_deep,
-        ffprobe_bin=ffprobe_bin,
-    )
-    payload: dict[str, object] = {"arch": arch_id, **result.model_dump(mode="json")}
-    console.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-    return 0 if result.verdict in ("pass", "warn") else 2
+    nav_root = load_config(environ=inputs.environ, home=inputs.home).config.nav_root
+    try:
+        result = ValidatorRun(nav_root).inspect(target)
+    except (InputError, ExternalError) as error:
+        for item in error.diagnostics:
+            console.stderr.write(render_diagnostic(item) + "\n")
+        return 1
+    payload = {"arch": command.inspect_arch, **result.model_dump(mode="json")}
+    # 只导出本次已解析的报告，数据不合格也要保留失败证据。
+    content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    if report is not None:
+        with report.open("x", encoding="utf-8") as stream:
+            stream.write(content)
+    console.stdout.write(content)
+    return 0 if result.verdict == "pass" else 2
 
 
 def _failure_text(error: Exception) -> str:

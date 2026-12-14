@@ -76,27 +76,13 @@ describe("模型与权重页面（/models）", () => {
       fireEvent.click(firstElement(screen.getAllByRole("button", { name: "补建目录" })));
       expect(await screen.findByText(/物理目录补建作业（#501）/)).toBeTruthy();
 
-      // 管理员新建架构：验证模板带入、两项纯 pyarrow L1 开关展示与切换、增删 L3 人工清单项并提交 POST。
+      // 管理员新建架构：验证模板仅编辑人工清单，不再展示架构阈值。
       fireEvent.click(screen.getByRole("button", { name: "新建架构" }));
       const modal = await screen.findByRole("dialog", { name: "新建模型架构" });
       expect(within(modal).getByDisplayValue("lingbot_vla_v2")).toBeTruthy();
-      expect(
-        within(modal).getByText(/拦截 shape:\[1\] 标量列在 Parquet 中存为 list\/fixed_size_list/),
-      ).toBeTruthy();
-      expect(
-        within(modal).getByText(/拦截 v3\.0 meta\/tasks\.parquet 缺少字符串索引/),
-      ).toBeTruthy();
-      const scalarSwitch = within(modal).getByRole("switch", {
-        name: "校验标量列未包裹为 list",
-      });
-      const tasksSwitch = within(modal).getByRole("switch", {
-        name: "校验 v3.0 tasks.parquet 字符串索引",
-      });
-      expect(scalarSwitch.getAttribute("aria-checked")).toBe("true");
-      expect(tasksSwitch.getAttribute("aria-checked")).toBe("true");
-      // 关闭第一项开关以验证提交载荷准确透传两个新布尔字段。
-      fireEvent.click(scalarSwitch);
-      expect(scalarSwitch.getAttribute("aria-checked")).toBe("false");
+      expect(within(modal).getByText(/所有架构统一执行 LeRobot 11 项校验/)).toBeTruthy();
+      expect(within(modal).queryByLabelText("校验标量列未包裹为 list")).toBeNull();
+      expect(within(modal).queryByLabelText(/action==state/)).toBeNull();
 
       fireEvent.click(within(modal).getByRole("button", { name: "新增清单项" }));
       expect(within(modal).getByDisplayValue("custom_check_3")).toBeTruthy();
@@ -113,11 +99,11 @@ describe("模型与权重页面（/models）", () => {
       );
       expect(createCall?.body).toMatchObject({
         slug: "custom_vla_v3",
-        check_spec: {
-          require_scalar_columns_unwrapped: false,
-          require_v3_tasks_string_index: true,
-        },
       });
+      expect(createCall?.body).toHaveProperty(
+        "check_spec.manual_checklist.2.key",
+        "custom_check_3",
+      );
 
       // 管理员编辑架构：明确提示不移动物理目录、修改规则递增 spec_version，且 slug 禁用。
       fireEvent.click(firstElement(screen.getAllByRole("button", { name: "编辑" })));
@@ -481,6 +467,87 @@ describe("模型与权重页面（/models）", () => {
       fireEvent.click(within(region).getByRole("button", { name: "审核抽屉" }));
       expect(await screen.findByText("LeRobot 版本允许")).toBeTruthy();
     } finally {
+      page.close();
+    }
+  });
+
+  // 新版报告直接展示工具的项号和定位，抽样不显示为整库完成，也不提示补跑旧的证据卡。
+  it("展示统一校验的失败证据和未覆盖范围", async () => {
+    const checkDetail = {
+      ...sampleCheckDetail,
+      auto_verdict: "fail" as const,
+      auto_report: {
+        version: 2,
+        coverage: "sampled",
+        sampled_subsets: true,
+        discovered_total: 42,
+        subsets: [
+          {
+            subset_path: "/fake/part",
+            verdict: "fail",
+            l1_checks: [
+              {
+                number: 6,
+                code: "lerobot_06",
+                status: "fail",
+                title: "6. 帧编号、全局索引与分片",
+                detail: "data/file-003.parquet 行 5，index=7，期望 5",
+              },
+              {
+                number: 11,
+                code: "lerobot_11",
+                status: "incomplete",
+                title: "11. 时间步长与视频帧率",
+                detail: "视频流损坏，无法读取帧率",
+              },
+            ],
+          },
+        ],
+      },
+    };
+    let downloaded: Blob | undefined;
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, {
+        createObjectURL: (blob: Blob) => {
+          downloaded = blob;
+          return "blob:validation";
+        },
+        revokeObjectURL: vi.fn(),
+      }),
+    );
+    let filename = "";
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      filename = this.download;
+    });
+    const page = mountPage("/models?tab=admission", createModelsFetch({ checkDetail }));
+    try {
+      expect(await screen.findByText("libero_10")).toBeTruthy();
+      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "审核抽屉" })));
+      expect(await screen.findByText("6. 帧编号、全局索引与分片")).toBeTruthy();
+      expect(screen.getByText(/file-003.parquet 行 5/)).toBeTruthy();
+      expect(screen.getByText("未完成")).toBeTruthy();
+      expect(screen.getByText("视频流损坏，无法读取帧率")).toBeTruthy();
+      expect(screen.getByText(/已发现至少 42 个/)).toBeTruthy();
+      expect(screen.queryByText(/暂无 L3/)).toBeNull();
+      // 下载保留失败项和覆盖度，不能误用仅含通过子集的训练清单。
+      fireEvent.click(screen.getByRole("button", { name: "下载校验报告 JSON" }));
+      expect(filename).toBe("dataset-14-validation-88.json");
+      if (!downloaded) throw new Error("未下载校验报告");
+      expect(downloaded.type).toContain("application/json");
+      expect(JSON.parse(await downloaded.text()) as unknown).toEqual({
+        ...checkDetail.auto_report,
+        dataset_id: checkDetail.dataset_id,
+        dataset_name: checkDetail.dataset_name,
+        arch_slug: checkDetail.arch_slug,
+        job_id: checkDetail.last_job_id,
+        verdict: "fail",
+      });
+    } finally {
+      click.mockRestore();
+      vi.unstubAllGlobals();
       page.close();
     }
   });
@@ -1158,7 +1225,9 @@ describe("模型与权重页面（/models）", () => {
       // 点击卡片右上角「使用说明」展开三栏使用说明面板，并可再次收起。
       fireEvent.click(screen.getByRole("button", { name: "使用说明" }));
       expect(await screen.findByText("如何检查并导出数据集")).toBeTruthy();
-      expect(screen.getByText(/子目录超过 32 个时均匀抽 12 个/)).toBeTruthy();
+      expect(
+        screen.getByText(/超过 32 个子集时.*抽取 12 个.*每个选中的子集都完整校验/),
+      ).toBeTruthy();
       expect(screen.getByText(/故意留空，下载后按实际配置补填/)).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "收起使用说明" }));
       expect(screen.queryByText("如何检查并导出数据集")).toBeNull();

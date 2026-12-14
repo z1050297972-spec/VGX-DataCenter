@@ -14,8 +14,6 @@ from __future__ import annotations
 import json
 import math
 import shutil
-import stat
-import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -76,6 +74,7 @@ from rdp.storage_access import (
 )
 from tests.accounts.account_api_support import ApiCase, add_actor, api_case
 from tests.jobs.scheduling.jobs_scheduling_support import claim_fixture, resources_fixture
+from tests.jobs.validator_support import install_validator, tiny_mp4
 from tests.storage_sync.test_scanner import create_nav_dataset
 from tests.support.http_client import TestClient
 
@@ -243,29 +242,6 @@ class PlatformV2Env:
         return rec
 
 
-def _make_fake_ffprobe(tmp_path: Path) -> str:
-    """构造返回 0 B-frames h264 640x480 视频流信息的测试用模拟 ffprobe。"""
-    script = tmp_path / "fake_ffprobe_e2e.py"
-    payload = {
-        "streams": [
-            {
-                "codec_name": "h264",
-                "width": 640,
-                "height": 480,
-                "has_b_frames": 0,
-                "duration": "6.0",
-            }
-        ],
-        "format": {"duration": "6.0"},
-    }
-    script.write_text(
-        f"#!{sys.executable}\nimport json\nprint(json.dumps({payload!r}))\n",
-        encoding="utf-8",
-    )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return str(script)
-
-
 def _write_parquet(path: Path, columns: dict[str, list[Any]]) -> None:
     """用项目已批准的 pyarrow 写出测试用 parquet 文件。"""
     pa = import_module("pyarrow")
@@ -301,6 +277,7 @@ def _build_lerobot_v3_subset(
         "fps": 30.0,
         "total_episodes": num_episodes,
         "total_frames": num_episodes * frames_per_ep,
+        "splits": {"train": f"0:{num_episodes}"},
         "total_tasks": 1,
         "chunks_size": 1000,
         "data_path": "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet",
@@ -372,6 +349,7 @@ def _build_lerobot_v3_subset(
         {
             "episode_index": ep_col,
             "frame_index": frame_col,
+            "index": list(range(len(frame_col))),
             "timestamp": ts_col,
             "task_index": task_col,
             "observation.state": states,
@@ -381,7 +359,7 @@ def _build_lerobot_v3_subset(
     for cam_idx in range(3):
         video_file = target_dir / f"videos/observation.images.cam_{cam_idx}/chunk-000/file-000.mp4"
         video_file.parent.mkdir(parents=True, exist_ok=True)
-        video_file.write_bytes(b"v3-mp4-stream")
+        video_file.write_bytes(tiny_mp4())
     return target_dir
 
 
@@ -450,7 +428,6 @@ def _platform_v2_env(tmp_path: Path) -> Generator[PlatformV2Env]:
     storage_base.mkdir(parents=True)
     state_dir = tmp_path / "state"
     config = PlatformConfig(state_dir=state_dir, nav_root=nav_root)
-    ffprobe_bin = _make_fake_ffprobe(tmp_path)
 
     mount_lines: list[str] = []
     device_uuids: dict[DeviceNumber, str] = {}
@@ -486,7 +463,7 @@ def _platform_v2_env(tmp_path: Path) -> Generator[PlatformV2Env]:
             engine=base.engine,
             storage=checker,
             paths=paths,
-            ffprobe_bin=ffprobe_bin,
+            nav_root=install_validator(nav_root),
             transferring_grace_s=60.0,
         )
         worker_registry = production_registry(
@@ -965,7 +942,7 @@ def test_chain3_f1_sync_data_signature_f2_freshness_rebuild_and_safe_removal(
 
         # 4. 修改架构 check_spec（spec_version 1 -> 2），验证 freshness 推导为 stale_both。
         updated_spec = dict(arch_data["check_spec"])
-        updated_spec["min_cameras_warn"] = 4
+        updated_spec["manual_checklist"] = []
         patch_arch = env.api.client.patch(
             f"/api/models/architectures/{arch_id}",
             json={"check_spec": updated_spec},

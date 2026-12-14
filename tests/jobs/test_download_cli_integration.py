@@ -506,9 +506,10 @@ def test_storage_sync_scanner_recognizes_download_receipt_origin(
 def test_large_receipt_over_2mib_and_dataset_meta_and_rdp_dl_incomplete_markers(
     tmp_path: Path,
 ) -> None:
-    """契约：>2 MiB 含大 files 列表的回执流式解析顶层头部并读取 dataset_meta.codebase_version；半截文件拒绝；.part/.rdp-dl-verified.json 被 L2 与保留标记识别。"""
-    from rdp.jobs._lerobot_inspect import SubsetInspectSpec, inspect_lerobot_subset
+    """契约：>2 MiB 含大 files 列表的回执流式解析顶层头部并读取 dataset_meta.codebase_version；半截文件拒绝；.part/.rdp-dl-verified.json 被第 2 项与保留标记识别。"""
+    from rdp.jobs.lerobot_validator import ValidatorRun
     from rdp.storage_access.reserved import is_in_progress_marker
+    from tests.jobs.validator_support import install_validator
 
     assert is_in_progress_marker(".rdp-dl-verified.json") is True
     assert is_in_progress_marker("episode_000001.parquet.part") is True
@@ -567,10 +568,9 @@ def test_large_receipt_over_2mib_and_dataset_meta_and_rdp_dl_incomplete_markers(
     (broken_dir / DOWNLOAD_RECEIPT_FILENAME).write_text(raw_text[:-500], encoding="utf-8")
     assert read_download_receipt(broken_dir) is None
 
-    # 验证 L2 incomplete_artifacts 同时捕获 .part 与 .rdp-dl-verified.json。
+    # 验证第 2 项 同时捕获 .part 与 .rdp-dl-verified.json。
     (ds_dir / ".rdp-dl-verified.json").write_text("{}", encoding="utf-8")
     (ds_dir / "ep0.mp4.part").write_bytes(b"part")
-    report = inspect_lerobot_subset(ds_dir, SubsetInspectSpec())
-    l2_by_code = {item.code: item for item in report.l2_checks}
-    assert l2_by_code["incomplete_artifacts"].status == "warn"
-    assert l2_by_code["incomplete_artifacts"].evidence["count"] == 2
+    report = ValidatorRun(install_validator(tmp_path / "nav")).inspect(ds_dir)
+    assert report.l1_checks[1].status == "fail"
+    assert report.l1_checks[1].evidence["count"] == 2

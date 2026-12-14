@@ -1,5 +1,5 @@
 // 通过子集清单导出辅助：JSON 下载、5 列 release-input.tsv 按需生成（不猜测 robot_config）与 200 条分批重检切片。
-import type { PassedManifestExport } from "../api/models";
+import type { DatasetArchCheck, PassedManifestExport } from "../api/models";
 
 /** 后端 POST /checks 单次提交数据集编号上限；前端按此上限顺序分批提交，避免 422 拒收。 */
 export const ARCH_CHECK_BATCH_LIMIT = 200;
@@ -20,6 +20,25 @@ function triggerTextDownload(filename: string, content: string, mimeType: string
   if (typeof URL.revokeObjectURL === "function") {
     URL.revokeObjectURL(href);
   }
+}
+
+/** 只导出已按当前账号权限裁剪的自动报告，保留所有可见子集及失败、抽样和离线信息。 */
+export function downloadValidationReport(check: DatasetArchCheck): void {
+  if (!check.auto_report) return;
+  const report = {
+    ...check.auto_report,
+    dataset_id: check.dataset_id,
+    dataset_name: check.dataset_name,
+    arch_slug: check.arch_slug,
+    job_id: check.last_job_id,
+    verdict: check.auto_verdict,
+  };
+  const id = check.dataset_id.replace(/[^A-Za-z0-9._-]/gu, "_");
+  triggerTextDownload(
+    `${id}-validation-${String(check.last_job_id ?? check.check_id)}.json`,
+    JSON.stringify(report, null, 2),
+    "application/json;charset=utf-8",
+  );
 }
 
 /** 将后端返回的 PassedManifestExport 下载为格式化 JSON 文件。 */

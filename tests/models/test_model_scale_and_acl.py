@@ -1,7 +1,6 @@
 """模型准入与权重扫描规模化及零 N+1 ACL 裁剪契约测试。"""
 
 import json
-import os
 import time
 from pathlib import Path
 from typing import Any
@@ -11,7 +10,7 @@ from sqlalchemy import event
 from rdp.infra.config import StorageConfig
 from rdp.infra.db.connection import session_scope
 from rdp.infra.storage import StorageAccessChecker, read_storage_root
-from rdp.jobs._lerobot_inspect import SubsetInspectSpec, inspect_lerobot_subset
+from rdp.jobs.lerobot_validator import ValidatorRun
 from rdp.jobs.model_registry import (
     DATASET_ARCH_CHECK_TYPE,
     MODEL_WEIGHTS_SCAN_TYPE,
@@ -39,13 +38,13 @@ from rdp.storage_access import (
     StorageRootPermissionRow,
     StorageRootProvider,
 )
+from tests.jobs.validator_support import install_validator
 from tests.models.test_model_jobs import (
     ADMIN,
     AUDIT,
     T1,
     build_lerobot_v2,
     insert_indexed_ds,
-    make_fake_ffprobe,
     run_model_job,
     setup_worker_env,
 )
@@ -92,44 +91,19 @@ def test_discover_subsets_bfs_resists_huge_non_lerobot_sibling_and_samples_over_
     assert all(p.name == "lerobot" for p in deep5_disc.subsets)
 
 
-def test_fast_inspect_samples_parquet_footers_and_caps_incomplete_scan(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """验证契约：快速模式在 >64 个 parquet 分片时仅抽检 32 个 footer + 抽样内容，并按单目录 256 项封顶残留扫描。"""
-    subset = build_lerobot_v2(tmp_path / "large_ep_subset", num_episodes=70, frames_per_ep=60)
-    images_dir = subset / "images/cam_0"
-    images_dir.mkdir(parents=True)
+def test_validator_checks_late_shard_and_residue(tmp_path: Path) -> None:
+    """大目录的后段残留和非抽样分片也必须被检出。"""
+    subset = build_lerobot_v2(tmp_path / "large", num_episodes=70, frames_per_ep=2)
+    images = subset / "images"
+    images.mkdir()
     for idx in range(400):
-        (images_dir / f"img_{idx:04d}.png").write_bytes(b"img")
-
-    opened_parquets: list[str] = []
-    orig_open_fd = os.open
-
-    def track_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
-        if isinstance(path, (str, Path)) and str(path).endswith(".parquet"):
-            opened_parquets.append(Path(path).name)
-        return orig_open_fd(path, flags, *args, **kwargs)
-
-    pulses = 0
-
-    def pulse() -> None:
-        nonlocal pulses
-        pulses += 1
-
-    ffprobe_bin = make_fake_ffprobe(tmp_path)
-    monkeypatch.setattr(os, "open", track_open)
-    res = inspect_lerobot_subset(
-        subset,
-        SubsetInspectSpec(sample_episodes=3),
-        deep=False,
-        ffprobe_bin=ffprobe_bin,
-        checkpoint=pulse,
-    )
-
-    assert res.verdict == "pass", res.l1_checks
-    # 32 个 footer 抽检 + 3 个内容抽样分片 << 70 全量分片。
-    assert len(opened_parquets) <= 36
-    assert pulses >= 10
+        (images / f"frame{idx}").write_bytes(b"x")
+    (images / "last.tmp").write_bytes(b"x")
+    (subset / "data/chunk-000/episode_000059.parquet").write_bytes(b"truncated")
+    res = ValidatorRun(install_validator(tmp_path / "nav")).inspect(subset)
+    assert res.verdict == "fail"
+    assert "last.tmp" in res.l1_checks[1].detail
+    assert "000059" in res.l1_checks[2].detail
 
 
 def test_weights_scan_depth_cap_empty_dir_pulse_and_mid_scan_stall_offline(
@@ -201,7 +175,7 @@ def test_weights_scan_depth_cap_empty_dir_pulse_and_mid_scan_stall_offline(
             storage=fast_checker,
             paths=paths,
             transferring_grace_s=60.0,
-            ffprobe_bin=model_deps.ffprobe_bin,
+            nav_root=model_deps.nav_root,
         )
 
         from rdp.jobs.model_registry import weights_scan as ws_mod
@@ -343,3 +317,14 @@ def test_arch_check_single_dataset_progress_and_zero_n_plus_one_acl_queries(
         assert sql_queries < 45
     finally:
         engine.dispose()
+
+
+def test_discover_incomplete_layout_and_skip_staging(tmp_path: Path) -> None:
+    """混合容器不能静默漏掉丢失 info 的同级子集，仍跳过隐藏的归档暂存目录。"""
+    for name in ("normal", "missing", ".incoming-copy", ".rdp-staging"):
+        (tmp_path / name / "meta").mkdir(parents=True)
+        (tmp_path / name / "data").mkdir()
+        if name != "missing":
+            (tmp_path / name / "meta/info.json").write_text("{}")
+    found = discover_lerobot_subsets(tmp_path, deep=True, checkpoint=lambda: None)
+    assert {p.name for p in found.subsets} == {"normal", "missing"}

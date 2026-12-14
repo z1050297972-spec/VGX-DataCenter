@@ -34,14 +34,11 @@ from rdp.infra.storage import DeviceNumber, MountInspector
 from rdp.jobs import _file_video
 from rdp.jobs import logs as logs_mod
 from rdp.jobs._download_receipt import DOWNLOAD_RECEIPT_FILENAME, read_download_receipt
-from rdp.jobs._lerobot_inspect import (
-    SubsetInspectSpec,
-    inspect_lerobot_shallow,
-    inspect_lerobot_subset,
-)
+from rdp.jobs._lerobot_inspect import inspect_lerobot_shallow
 from rdp.jobs._process_io import reap_process_in_background, run_bounded_command
 from rdp.jobs.datasets.rescan import RescanDependencies
 from rdp.jobs.file_viewer import AccessSlot, FileViewerService, stat_dir_entry
+from rdp.jobs.lerobot_validator import ValidatorRun
 from rdp.jobs.logs import JobLog, JobLogMetadata
 from rdp.jobs.maintenance import MaintenanceService
 from rdp.jobs.model_registry.weights_scan import (
@@ -71,6 +68,7 @@ from rdp.jobs.types import JobProgress, JobState, JobSummary, RecoveryMode
 from tests.accounts.accounts_support import NOW as ACCOUNT_NOW
 from tests.datasets.dataset_api_support import browser_case
 from tests.jobs.jobs_storage_support import job_database, job_row
+from tests.jobs.validator_support import install_validator
 from tests.support.nav_manifest import FakeNavigation
 
 _BASE_NOW = datetime(2026, 12, 6, 8, 0, 0, tzinfo=UTC)
@@ -655,6 +653,7 @@ def test_dirty_data_surrogates_bom_and_nan_resilience(tmp_path: Path) -> None:
         "fps": 30,
         "total_episodes": 1,
         "total_frames": 2,
+        "splits": {"train": "0:1"},
         "total_tasks": 1,
         "features": {
             "observation.state": {"dtype": "float32", "shape": [2]},
@@ -682,6 +681,7 @@ def test_dirty_data_surrogates_bom_and_nan_resilience(tmp_path: Path) -> None:
             "action": [[0.5, 0.6], [0.8, 0.9]],
             "episode_index": [0, 0],
             "frame_index": [0, 1],
+            "index": [0, 1],
             "timestamp": [0.0, 1.0 / 30.0],
             "task_index": [0, 0],
         }
@@ -693,8 +693,8 @@ def test_dirty_data_surrogates_bom_and_nan_resilience(tmp_path: Path) -> None:
 
     shallow_ok = inspect_lerobot_shallow(ds_dir)
     assert shallow_ok.is_complete is True and shallow_ok.robot_type == "aloha"
-    relaxed_spec = SubsetInspectSpec(min_episode_frames_warn=1, min_cameras_warn=0)
-    subset_ok = inspect_lerobot_subset(ds_dir, relaxed_spec)
+    nav_root = install_validator(tmp_path / "nav_validator")
+    subset_ok = ValidatorRun(nav_root).inspect(ds_dir)
     assert subset_ok.verdict == "pass"
     subset_ok.model_dump_json().encode("utf-8")
 
@@ -703,13 +703,10 @@ def test_dirty_data_surrogates_bom_and_nan_resilience(tmp_path: Path) -> None:
         b'{"episode_index": "bad_idx", "length": null}\n'
     )
     (ds_dir / "meta" / "stats.json").write_bytes(b'{"action": {"min": [NaN]}}\n')
-    subset_dirty = inspect_lerobot_subset(ds_dir, SubsetInspectSpec())
+    subset_dirty = ValidatorRun(nav_root).inspect(ds_dir)
     assert subset_dirty.verdict == "fail"
-    by_code = {
-        item.code: item.status for item in (*subset_dirty.l1_checks, *subset_dirty.l2_checks)
-    }
-    assert by_code["counts_consistency"] == "fail"
-    assert by_code["stats_validity"] == "warn"
+    assert subset_dirty.l1_checks[3].status == "fail"
+    assert subset_dirty.l1_checks[4].status == "fail"
     subset_dirty.model_dump_json().encode("utf-8")
 
     # info.json 含 NaN 时浅层检查记录 parse_error 而不崩溃。

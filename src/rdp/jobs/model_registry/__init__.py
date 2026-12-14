@@ -7,7 +7,6 @@ from rdp.jobs.model_registry.arch_check import (
     DatasetArchCheckExecutor,
     DatasetArchCheckParameters,
     build_arch_check_definition,
-    to_subset_inspect_spec,
 )
 from rdp.jobs.model_registry.dependencies import (
     DATASET_ARCH_CHECK_NAME,
@@ -58,7 +57,6 @@ __all__ = [
     "build_model_registry_definitions",
     "build_weights_scan_definition",
     "read_weights_scan_snapshot",
-    "to_subset_inspect_spec",
     "weights_scan_snapshot_path",
     "write_weights_scan_snapshot",
 ]

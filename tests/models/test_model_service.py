@@ -385,23 +385,32 @@ def test_templates_include_lingbot_vla_v2_and_lerobot_profiles() -> None:
     assert lingbot is not None
     assert lingbot.slug == "lingbot_vla_v2"
     assert lingbot.name == "LingBot-VLA v2"
-    assert lingbot.check_spec.allowed_versions == ("2.1", "3.0")
-    assert lingbot.check_spec.forbid_path_whitespace is True
-    assert lingbot.check_spec.require_zero_b_frames is True
-    assert lingbot.check_spec.require_scalar_columns_unwrapped is True
-    assert lingbot.check_spec.require_v3_tasks_string_index is True
-    assert lingbot.check_spec.min_cameras_warn == 3
     assert len(lingbot.check_spec.manual_checklist) == 5
-
-    # 其他通用模板默认关闭这两项可选 L1 开关，且老版 check_spec_json 缺省字段自动向后兼容为 False。
-    for other_id in ("lerobot_0_3", "lerobot_0_4", "lerobot_0_5", "lerobot_0_6_plus", "blank"):
-        tpl = get_template(other_id)
-        assert tpl is not None
-        assert tpl.check_spec.require_scalar_columns_unwrapped is False
-        assert tpl.check_spec.require_v3_tasks_string_index is False
+    # 模板只按架构提供人工清单与档位标签。自动校验配置不再区分架构。
+    for template in templates:
+        assert template.check_spec.model_dump(
+            exclude={"manual_checklist", "lerobot_profile"}
+        ) == CheckSpec().model_dump(exclude={"manual_checklist", "lerobot_profile"})
     legacy_spec = CheckSpec.model_validate({})
     assert legacy_spec.require_scalar_columns_unwrapped is False
     assert legacy_spec.require_v3_tasks_string_index is False
+
+
+@pytest.mark.parametrize("versions", [[], [" v2.1 ", "V3.0", "V3.0", "custom tag"]])
+def test_legacy_check_spec_preserves_unused_settings(versions: list[str]) -> None:
+    """旧版本标签和互相冲突的历史帧率提示原样读写，不影响架构使用。"""
+    spec = CheckSpec.model_validate(
+        {"allowed_versions": versions, "min_fps": 60, "max_fps_warn": 30}
+    )
+    assert spec.to_storage_dict()["allowed_versions"] == versions
+    assert spec.min_fps == 60 and spec.max_fps_warn == 30
+
+
+def test_duplicate_manual_keys_are_rejected() -> None:
+    """同一架构的两个人工核对项不能共用答案键。"""
+    item = {"key": "pose", "title": "姿态"}
+    with pytest.raises(ValueError, match="重复 key"):
+        CheckSpec.model_validate({"manual_checklist": [item, item]})
 
 
 def test_settings_architecture_crud_spec_version_and_overlap(tmp_path: Path) -> None:
@@ -510,8 +519,16 @@ def test_settings_architecture_crud_spec_version_and_overlap(tmp_path: Path) -> 
             assert renamed.spec_version == 1
             assert renamed.dir_status == "ready"
 
-            # 6. 修改 check_spec 自动 spec_version += 1；改目录重置 pending_create。
+            # 6. 旧阈值不再使报告过期，修改人工清单才递增版本。
             updated_spec = arch1.check_spec.model_copy(update={"min_cameras_warn": 2})
+            unchanged = update_architecture(
+                session,
+                arch1.arch_id,
+                UpdateArchitectureInput(check_spec=updated_spec),
+                ctx=admin_ctx,
+            )
+            assert unchanged.spec_version == 1
+            updated_spec = arch1.check_spec.model_copy(update={"manual_checklist": ()})
             bumped = update_architecture(
                 session,
                 arch1.arch_id,
@@ -870,7 +887,7 @@ def test_freshness_rebuild_index_persistence_and_cross_root_manifest_cropping(
                 session,
                 arch.arch_id,
                 UpdateArchitectureInput(
-                    check_spec=arch.check_spec.model_copy(update={"min_episode_frames_warn": 80})
+                    check_spec=arch.check_spec.model_copy(update={"manual_checklist": ()})
                 ),
                 ctx=admin_ctx,
             )

@@ -740,14 +740,11 @@ def test_drain_cli_parse_and_execution(tmp_path: Path) -> None:
 def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
     """验证契约（C5 回归 5）：rdp inspect-lerobot 直读本地目录无需数据库，与平台作业产出一致结论，fail/incomplete 退非零。"""
     import json
-    from fractions import Fraction
 
     from sqlalchemy import select
 
     from rdp.infra.db.connection import session_scope
-    from rdp.jobs._lerobot_inspect import inspect_lerobot_subset
     from rdp.jobs.model_registry import DATASET_ARCH_CHECK_TYPE
-    from rdp.jobs.model_registry.arch_check import to_subset_inspect_spec
     from rdp.models import (
         CreateArchitectureInput,
         DatasetArchitectureCheckRow,
@@ -755,11 +752,11 @@ def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
         create_architecture,
     )
     from rdp.models.templates import lingbot_vla_v2_spec
-    from tests.jobs.test_lerobot_inspect import RealV3Options, build_real_v3_dataset
     from tests.models.test_model_jobs import (
         ADMIN,
         AUDIT,
         T1,
+        build_lerobot_v2,
         insert_indexed_ds,
         run_model_job,
         setup_worker_env,
@@ -790,57 +787,12 @@ def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
     assert parsed_quick.inspect_deep is False
     assert parsed_quick.inspect_arch == "lerobot_0_5"
 
-    # 未初始化环境：不建 state 目录、不连数据库；不存在路径或未知架构退出 2。
-    inputs = runtime_inputs(tmp_path / "no_db_env", migrated=False)
-    for bad_cli in (
-        ["inspect-lerobot", str(tmp_path / "does_not_exist")],
-        ["inspect-lerobot", "--arch", "no_such_arch", str(tmp_path)],
-    ):
-        err_c = _console()
-        assert (
-            run_cli(
-                bad_cli, inputs=inputs, console=err_c, web=Mock(), signals=lambda _: nullcontext()
-            )
-            == 2
-        )
-        assert cast(io.StringIO, err_c.stderr).getvalue()
-    assert not (inputs.home / "state").exists()
-
-    # 2. 合法 v3 数据集（符合 lingbot_vla_v2）：CLI 退 0，且与直接内核和平台 dataset_arch_check 作业结论完全一致。
-    ds_ok = build_real_v3_dataset(
-        tmp_path / "cli_v3_ok",
-        RealV3Options(num_episodes=2, frames_per_ep=60, fps=Fraction(30, 1), num_cameras=3),
-    )
-    ok_console = _console()
-    code_ok = run_cli(
-        ["inspect-lerobot", "--deep", str(ds_ok)],
-        inputs=inputs,
-        console=ok_console,
-        web=Mock(),
-        signals=lambda _: nullcontext(),
-    )
-    assert code_ok == 0
-    assert not (inputs.home / "state").exists()
-    cli_report = json.loads(cast(io.StringIO, ok_console.stdout).getvalue())
-    assert cli_report["arch"] == "lingbot_vla_v2"
-    assert cli_report["verdict"] == "pass"
-    assert cli_report["coverage"] == "full"
-
-    direct_result = inspect_lerobot_subset(
-        ds_ok, to_subset_inspect_spec(lingbot_vla_v2_spec()), deep=True
-    )
-    assert cli_report["verdict"] == direct_result.verdict
-    assert cli_report["coverage"] == direct_result.coverage
-    assert [(c["code"], c["status"], c["coverage"]) for c in cli_report["l1_checks"]] == [
-        (c.code, c.status, c.coverage) for c in direct_result.l1_checks
-    ]
-
-    # 与平台 dataset_arch_check 作业对照同一 fixture（并验证 incomplete 子集在平台作业中聚合为 error 阻断放行）。
     engine, paths, clock, model_deps, root_dirs = setup_worker_env(tmp_path / "platform_job")
     try:
-        ds_job_dir = build_real_v3_dataset(
-            root_dirs["ds_root_1"] / "cli_job_parity",
-            RealV3Options(num_episodes=2, frames_per_ep=60, fps=Fraction(30, 1), num_cameras=3),
+        inputs = runtime_inputs(tmp_path / "no_db_env", migrated=False)
+        (inputs.home / "nav").symlink_to(model_deps.nav_root, target_is_directory=True)
+        ds_job_dir = build_lerobot_v2(
+            root_dirs["ds_root_1"] / "cli job parity", codebase_version="v2.0", nan_frame=True
         )
         with session_scope(engine) as session:
             arch = create_architecture(
@@ -875,10 +827,11 @@ def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
             )
             assert row is not None and row.auto_report_json is not None
             job_subset = cast(list[dict[str, object]], row.auto_report_json["subsets"])[0]
+        report_file = tmp_path / "check.json"
         cli_parity_console = _console()
         assert (
             run_cli(
-                ["inspect-lerobot", "--deep", str(ds_job_dir)],
+                ["inspect-lerobot", "--deep", str(ds_job_dir), "--report", str(report_file)],
                 inputs=inputs,
                 console=cli_parity_console,
                 web=Mock(),
@@ -887,91 +840,171 @@ def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
             == 0
         )
         cli_parity = json.loads(cast(io.StringIO, cli_parity_console.stdout).getvalue())
+        assert json.loads(report_file.read_text()) == cli_parity
         assert job_subset["verdict"] == cli_parity["verdict"] == "pass"
         assert job_subset["coverage"] == cli_parity["coverage"] == "full"
-        assert [
-            (c["code"], c["status"], c["coverage"])
-            for c in cast(list[dict[str, object]], job_subset["l1_checks"])
-        ] == [(c["code"], c["status"], c["coverage"]) for c in cli_parity["l1_checks"]]
-
-        # 3. warn（单目 <3 相机）-> 退出 0。
-        ds_warn = build_real_v3_dataset(
-            tmp_path / "cli_v3_warn",
-            RealV3Options(num_episodes=1, frames_per_ep=60, fps=Fraction(30, 1), num_cameras=1),
-        )
-        warn_console = _console()
+        assert len(cli_parity["l1_checks"]) == 11
+        frame_counts = cli_parity["l1_checks"][2]["evidence"]["video_frames"]
+        assert frame_counts["declared_frames"] == frame_counts["decoded_frames"] == 36
+        assert frame_counts["compared_streams"] == 9
+        assert job_subset["l1_checks"] == cli_parity["l1_checks"]
+        assert not (inputs.home / "state").exists()
+        # 在同一份数据中添加残留，复检和 CLI 都要实际重跑并返回新的失败证据。
+        (ds_job_dir / "after.part").write_bytes(b"x")
+        failed = _console()
+        failed_file = tmp_path / "failed.json"
         assert (
             run_cli(
-                ["inspect-lerobot", "--deep", str(ds_warn)],
+                [
+                    "inspect-lerobot",
+                    "--quick",
+                    "--arch",
+                    "custom",
+                    str(ds_job_dir),
+                    "--report",
+                    str(failed_file),
+                ],
                 inputs=inputs,
-                console=warn_console,
-                web=Mock(),
-                signals=lambda _: nullcontext(),
-            )
-            == 0
-        )
-        assert json.loads(cast(io.StringIO, warn_console.stdout).getvalue())["verdict"] == "warn"
-
-        # 4. fail（4x 错钟）-> 退出 2（非零）。
-        ds_fail = build_real_v3_dataset(
-            tmp_path / "cli_v3_fail",
-            RealV3Options(
-                num_episodes=2,
-                frames_per_ep=60,
-                fps=Fraction(30, 1),
-                bad_clock_episode=1,
-                bad_clock_hz=120.0,
-                num_cameras=3,
-            ),
-        )
-        fail_console = _console()
-        assert (
-            run_cli(
-                ["inspect-lerobot", "--deep", str(ds_fail)],
-                inputs=inputs,
-                console=fail_console,
+                console=failed,
                 web=Mock(),
                 signals=lambda _: nullcontext(),
             )
             == 2
         )
-        assert json.loads(cast(io.StringIO, fail_console.stdout).getvalue())["verdict"] == "fail"
-
-        # 5. incomplete（EACCES 不可读子目录）-> CLI 退出 2，平台作业聚合为 error（绝不返回 pass）。
-        locked = ds_job_dir / "locked_subdir"
-        locked.mkdir()
-        locked.chmod(0o000)
-        try:
-            inc_console = _console()
-            code_inc = run_cli(
-                ["inspect-lerobot", "--deep", str(ds_job_dir)],
-                inputs=inputs,
-                console=inc_console,
-                web=Mock(),
-                signals=lambda _: nullcontext(),
+        current = json.loads(cast(io.StringIO, failed.stdout).getvalue())
+        assert json.loads(failed_file.read_text()) == current
+        assert current["verdict"] == "fail" and current["deep"] is True
+        assert "after.part" in current["l1_checks"][1]["detail"]
+        run_model_job(
+            engine,
+            paths,
+            clock,
+            model_deps,
+            type_name=DATASET_ARCH_CHECK_TYPE,
+            parameters={"arch_id": arch.arch_id, "dataset_ids": ["ds-parity"]},
+        )
+        with session_scope(engine, read_only=True) as session:
+            row = session.scalar(select(DatasetArchitectureCheckRow))
+            assert row and row.auto_verdict == "fail" and row.auto_report_json
+            assert (
+                cast(list[dict[str, object]], row.auto_report_json["subsets"])[0]["l1_checks"]
+                == current["l1_checks"]
             )
-            assert code_inc == 2
-            inc_report = json.loads(cast(io.StringIO, inc_console.stdout).getvalue())
-            assert inc_report["verdict"] == "incomplete"
-            assert inc_report["coverage"] == "incomplete"
-
-            run_model_job(
-                engine,
-                paths,
-                clock,
-                model_deps,
-                type_name=DATASET_ARCH_CHECK_TYPE,
-                parameters={"arch_id": arch.arch_id, "dataset_ids": ["ds-parity"], "deep": True},
-            )
-            with session_scope(engine, read_only=True) as session:
-                inc_row = session.scalar(
-                    select(DatasetArchitectureCheckRow).where(
-                        DatasetArchitectureCheckRow.dataset_id == "ds-parity"
-                    )
-                )
-                assert inc_row is not None
-                assert inc_row.auto_verdict == "error"
-        finally:
-            locked.chmod(0o755)
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("inside", [True, False])
+def test_inspect_report_is_new_and_outside_input(tmp_path: Path, inside: bool) -> None:
+    """报告不能回写输入数据集，也不能覆盖已保存的文件。"""
+    from tests.jobs.validator_support import install_validator
+    from tests.models.test_model_jobs import build_lerobot_v2
+
+    inputs = runtime_inputs(tmp_path / "runtime", migrated=False)
+    install_validator(inputs.home / "nav")
+    root = build_lerobot_v2(tmp_path / "data")
+    path = (root if inside else tmp_path) / "report.json"
+    if not inside:
+        path.write_text("previous")
+    console = _console()
+    code = run_cli(
+        ["inspect-lerobot", str(root), "--report", str(path)],
+        inputs=inputs,
+        console=console,
+        web=Mock(),
+        signals=lambda _: nullcontext(),
+    )
+    assert code != 0 and not cast(io.StringIO, console.stdout).getvalue()
+    if inside:
+        assert not path.exists()
+    else:
+        assert path.read_text() == "previous"
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "missing",
+        "crash",
+        "empty",
+        "invalid",
+        "incomplete",
+        "wrong_path",
+        "duplicate",
+        "conflict",
+        "incomplete_item",
+        "unknown_verdict",
+        "failed_report",
+    ],
+)
+def test_inspect_tool_report_contract(tmp_path: Path, scenario: str) -> None:
+    """无效报告或执行异常返回 1，工具明确判定的数据失败保留原始计数并返回 2。"""
+    import json
+
+    from tests.jobs.validator_support import install_validator
+
+    inputs = runtime_inputs(tmp_path / "runtime", migrated=False)
+    target = tmp_path / "data"
+    target.mkdir()
+    if scenario != "missing":
+        tool = install_validator(inputs.home / "nav") / "工具/lerobot_validator"
+        entry = tool / "bin/lerobot_validator"
+        checks = [
+            dict(number=n, code=str(n), status="pass", title="测试", detail="通过", evidence={})
+            for n in range(1, 12)
+        ]
+        payload = dict(
+            schema_version=1,
+            directory=str(target),
+            deep=True,
+            coverage="full",
+            verdict="pass",
+            shallow={},
+            l1_checks=checks,
+            l1_fail_count=0,
+            incomplete_count=0,
+            counts={},
+        )
+        if scenario == "incomplete":
+            payload["coverage"] = "incomplete"
+        if scenario == "incomplete_item":
+            checks[0]["status"] = "incomplete"
+        if scenario == "unknown_verdict":
+            payload["verdict"] = "incomplete"
+        if scenario == "wrong_path":
+            payload["directory"] = "/different"
+        if scenario == "duplicate":
+            checks[-1]["number"] = 1
+        if scenario == "conflict":
+            checks[0]["status"] = "fail"
+        if scenario == "failed_report":
+            # 失败计数由工具提供。平台不按明细重算，也不将失败改判为执行错误。
+            checks[2]["status"] = "fail"
+            checks[10]["status"] = "incomplete"
+            payload.update(
+                verdict="fail", coverage="incomplete", l1_fail_count=3, incomplete_count=1
+            )
+        raw = "{" if scenario == "invalid" else json.dumps(payload)
+        body = f"from pathlib import Path\nimport sys\nPath(sys.argv[-1]).write_text({raw!r})"
+        if scenario == "crash":
+            body += "\nsys.exit(7)"
+        if scenario == "empty":
+            body = "pass"
+        entry.write_text(f"#!{sys.executable}\n{body}\n")
+    console = _console()
+    code = run_cli(
+        ["inspect-lerobot", str(target)],
+        inputs=inputs,
+        console=console,
+        web=Mock(),
+        signals=lambda _: nullcontext(),
+    )
+    stdout = cast(io.StringIO, console.stdout).getvalue()
+    if scenario == "failed_report":
+        assert code == 2
+        report = json.loads(stdout)
+        assert report["verdict"] == "fail" and report["coverage"] == "incomplete"
+        assert report["l1_fail_count"] == 3 and report["l1_checks"][10]["status"] == "incomplete"
+    else:
+        assert code == 1 and not stdout
+        assert "lerobot_validator" in cast(io.StringIO, console.stderr).getvalue()

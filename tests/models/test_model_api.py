@@ -7,8 +7,6 @@
 import json
 import math
 import os
-import stat
-import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -56,6 +54,7 @@ from rdp.storage_access import (
 )
 from tests.accounts.account_api_support import ApiCase, add_actor, api_case
 from tests.accounts.accounts_support import NOW
+from tests.jobs.validator_support import install_validator, tiny_mp4
 from tests.support.http_client import TestClient
 
 UUID_W_PUB = "aaaa1111-1111-4111-8111-111111111111"
@@ -129,29 +128,6 @@ def _mount_line(
     return f"20 1 {device} / {mp} {opts} shared:1 - {fs} {source} {opts}\n"
 
 
-def _make_fake_ffprobe(tmp_path: Path) -> str:
-    """构造测试用模拟 ffprobe 可执行脚本，返回 0 B-frames h264 640x480 流。"""
-    script = tmp_path / "fake_ffprobe_api.py"
-    payload = {
-        "streams": [
-            {
-                "codec_name": "h264",
-                "width": 640,
-                "height": 480,
-                "has_b_frames": 0,
-                "duration": "2.0",
-            }
-        ],
-        "format": {"duration": "2.0"},
-    }
-    script.write_text(
-        f"#!{sys.executable}\nimport json\nprint(json.dumps({payload!r}))\n",
-        encoding="utf-8",
-    )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return str(script)
-
-
 def _write_lerobot_subset(root: Path, *, codebase_version: str = "v2.1") -> Path:
     """构造可通过 LingBot-VLA v2 准入检测的最小 LeRobot 数据子集。"""
     pa = import_module("pyarrow")
@@ -174,6 +150,7 @@ def _write_lerobot_subset(root: Path, *, codebase_version: str = "v2.1") -> Path
         "fps": 30.0,
         "total_episodes": 2,
         "total_frames": 120,
+        "splits": {"train": "0:2"},
         "total_tasks": 1,
         "chunks_size": 1000,
         "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
@@ -198,6 +175,7 @@ def _write_lerobot_subset(root: Path, *, codebase_version: str = "v2.1") -> Path
                 {
                     "episode_index": [ep] * 60,
                     "frame_index": list(range(60)),
+                    "index": list(range(ep * 60, (ep + 1) * 60)),
                     "timestamp": [f / 30.0 for f in range(60)],
                     "task_index": [0] * 60,
                     "observation.state": states,
@@ -209,7 +187,7 @@ def _write_lerobot_subset(root: Path, *, codebase_version: str = "v2.1") -> Path
         for idx in range(3):
             vf = root / f"videos/chunk-000/observation.images.cam_{idx}/episode_{ep:06d}.mp4"
             vf.parent.mkdir(parents=True, exist_ok=True)
-            vf.write_bytes(b"mp4")
+            vf.write_bytes(tiny_mp4())
     (root / "meta/episodes.jsonl").write_text("\n".join(episodes) + "\n", encoding="utf-8")
     (root / "meta/stats.json").write_text(json.dumps({"action": {"mean": [0.0]}}), encoding="utf-8")
     return root
@@ -333,7 +311,6 @@ def _model_api_env(tmp_path: Path) -> Generator[_ModelApiEnv]:
         DeviceNumber(8, 3): UUID_D_PUB,
         DeviceNumber(8, 4): UUID_D_SEC,
     }
-    ffprobe_bin = _make_fake_ffprobe(tmp_path)
 
     with api_case(state_dir) as base:
         base_registry = production_registry()
@@ -412,7 +389,7 @@ def _model_api_env(tmp_path: Path) -> Generator[_ModelApiEnv]:
             engine=base.engine,
             storage=checker,
             paths=paths,
-            ffprobe_bin=ffprobe_bin,
+            nav_root=install_validator(nav_root),
             transferring_grace_s=60.0,
         )
         registry = production_registry(model_registry_dependencies=model_deps)
@@ -596,7 +573,7 @@ def test_model_api_templates_settings_architecture_and_weights_lifecycle(tmp_pat
 
         # 9. 修改架构检测规范使 spec_version 递增；停用与恢复不删目录。
         new_spec = dict(arch_data["check_spec"])
-        new_spec["min_cameras_warn"] = 4
+        new_spec["manual_checklist"] = []
         patch_arch = env.case.client.patch(
             f"/api/models/architectures/{arch_id}",
             json={"name": "LingBot-VLA v2.1", "check_spec": new_spec},

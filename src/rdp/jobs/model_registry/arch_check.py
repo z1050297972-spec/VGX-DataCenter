@@ -1,13 +1,4 @@
-"""数据集多版本模型架构准入检测作业（dataset_arch_check，RecoveryMode.RESTART，M2-B）。
-
-严格遵守绝对分支中性红线：
-- 严禁导入 rdp.jobs.conversion、pillow、mcap 或 lerobot；
-- 所有 LeRobot 子集检测直接复用 M0 的 rdp.jobs._lerobot_inspect.inspect_lerobot_subset
-  与基础层 rdp.infra.fs_readonly；
-- 离线存储根下的子集统一记为 subset_skipped_offline，绝不误判为失败；若存在离线跳过，
-  保留已有有效 checked_data_signature 不被覆写；
-- 幂等 Upsert dataset_architecture_checks，完整保留既有人工复核清单与放行结论。
-"""
+"""数据集准入检测作业。沿用存储根离线、子集发现与人工复核记录，逐子集调用独立校验工具。"""
 
 import stat
 from collections import deque
@@ -15,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Self, cast
+from typing import Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
@@ -24,13 +15,13 @@ from sqlalchemy.orm import Session, defer
 from rdp.accounts.types import Role
 from rdp.infra.config import StorageRootConfig
 from rdp.infra.db.connection import session_scope
-from rdp.infra.diagnostics import DefectError
+from rdp.infra.diagnostics import DefectError, ExternalError, InputError, render_diagnostic
 from rdp.infra.fs_readonly import scan_directory
 from rdp.infra.storage import OFFLINE_REASON_LABELS, StorageRootStatus
 from rdp.infra.timeutil import ensure_utc
-from rdp.jobs._lerobot_inspect import SubsetInspectSpec, inspect_lerobot_subset
 from rdp.jobs.datasets.models import DatasetRow, EntryRow, LinkRow, SourceRow
 from rdp.jobs.execution import ExecutionContext
+from rdp.jobs.lerobot_validator import ValidatorRun
 from rdp.jobs.model_registry.dependencies import (
     DATASET_ARCH_CHECK_NAME,
     DATASET_ARCH_CHECK_TYPE,
@@ -38,10 +29,11 @@ from rdp.jobs.model_registry.dependencies import (
     job_input_error,
 )
 from rdp.jobs.policy import JOB_TEXT_MAX_CHARS
+from rdp.jobs.progress import ProgressReporter
 from rdp.jobs.registry import JobDefinition
 from rdp.jobs.types import ExecutionMode, JobProgress, RecoveryMode
 from rdp.models.models import DatasetArchitectureCheckRow, ModelArchitectureRow
-from rdp.models.schemas import AutoVerdict, CheckSpec
+from rdp.models.schemas import AutoVerdict
 from rdp.storage_access.reserved import HIDDEN_OR_TRASH_PREFIXES, is_staging_dir
 
 # 在多子集容器目录下广度优先探测 meta/info.json 的最大子层深度与目录条目预算（对齐 storage_sync 6 层深度，覆盖第 3~6 层深层嵌套 LeRobot 容器）。
@@ -121,30 +113,6 @@ class _DatasetCheckOutcome:
     report_payload: dict[str, object]
 
 
-def to_subset_inspect_spec(spec: CheckSpec) -> SubsetInspectSpec:
-    """将领域层 CheckSpec 无损映射为分支中性内核 SubsetInspectSpec。"""
-    return SubsetInspectSpec(
-        allowed_versions=spec.allowed_versions,
-        forbid_path_whitespace=spec.forbid_path_whitespace,
-        min_fps=spec.min_fps,
-        max_fps_warn=spec.max_fps_warn,
-        max_state_dim_warn=spec.max_state_dim_warn,
-        require_zero_b_frames=spec.require_zero_b_frames,
-        require_scalar_columns_unwrapped=spec.require_scalar_columns_unwrapped,
-        require_v3_tasks_string_index=spec.require_v3_tasks_string_index,
-        sample_episodes=spec.sample_episodes,
-        min_episode_frames_warn=spec.min_episode_frames_warn,
-        min_cameras_warn=spec.min_cameras_warn,
-        wide_aspect_ratio_warn=spec.wide_aspect_ratio_warn,
-        same_frame_overall_threshold=spec.same_frame_overall_threshold,
-        same_frame_dim_threshold=spec.same_frame_dim_threshold,
-        range_jump_ratio_warn=spec.range_jump_ratio_warn,
-        outlier_abs_warn=spec.outlier_abs_warn,
-        max_meta_bytes=spec.max_meta_bytes,
-        ffprobe_timeout_s=spec.ffprobe_timeout_s,
-    )
-
-
 @dataclass(frozen=True)
 class DatasetArchCheckExecutor:
     """绑定 Worker 依赖的架构准入检测执行器；Web 侧传 None。"""
@@ -172,18 +140,16 @@ class DatasetArchCheckExecutor:
                     actual=f"模型架构 #{params.arch_id} 不存在",
                     expected="已登记的模型架构编号",
                 )
-            check_spec = CheckSpec.model_validate(arch.check_spec_json)
             spec_version = arch.spec_version
 
-        inspect_spec = to_subset_inspect_spec(check_spec)
         run_ctx = _CheckRunContext(
             deps=deps,
-            inspect_spec=inspect_spec,
+            validator=ValidatorRun(deps.nav_root, context),
             spec_version=spec_version,
             deep=params.deep,
             root_paths_sorted=_sorted_root_configs(deps.storage.resolved_roots()),
             root_status_cache={},
-            checkpoint=context.reporter.check_cancelled,
+            reporter=context.reporter,
         )
 
         outcomes: list[_DatasetCheckOutcome] = []
@@ -342,12 +308,12 @@ class _CheckRunContext:
     """单次批量检测作业共享的只读配置与存储根在线状态缓存。"""
 
     deps: ModelRegistryDependencies
-    inspect_spec: SubsetInspectSpec
+    validator: ValidatorRun
     spec_version: int
     deep: bool
     root_paths_sorted: tuple[StorageRootConfig, ...]
     root_status_cache: dict[str, StorageRootStatus]
-    checkpoint: Callable[[], None]
+    reporter: ProgressReporter
 
 
 def _check_single_dataset(
@@ -357,14 +323,13 @@ def _check_single_dataset(
     checked_at: datetime,
     on_subset_progress: Callable[[int, int], None] | None = None,
 ) -> _DatasetCheckOutcome:
-    """对单个数据集收集全部数据块/链接目录并逐子集调用只读 LeRobot 检测内核。"""
+    """对单个数据集收集全部数据块/链接目录并逐子集调用只读 LeRobot 工具。"""
     deps = run_ctx.deps
-    inspect_spec = run_ctx.inspect_spec
     spec_version = run_ctx.spec_version
     deep = run_ctx.deep
     root_paths_sorted = run_ctx.root_paths_sorted
     root_status_cache = run_ctx.root_status_cache
-    checkpoint = run_ctx.checkpoint
+    checkpoint = run_ctx.reporter.check_cancelled
     with session_scope(deps.engine, read_only=True) as session:
         ds_row = session.get(DatasetRow, dataset_id)
         if ds_row is None:
@@ -378,7 +343,7 @@ def _check_single_dataset(
                 subset_failed=0,
                 subset_skipped_offline=0,
                 report_payload={
-                    "version": 1,
+                    "version": 2,
                     "deep": deep,
                     "spec_version": spec_version,
                     "checked_at": checked_at.isoformat(),
@@ -442,32 +407,24 @@ def _check_single_dataset(
             checkpoint()
             matched_root = cand.storage_root_name or _match_root_name(subset_dir, root_paths_sorted)
             try:
-                result = inspect_lerobot_subset(
-                    subset_dir,
-                    inspect_spec,
-                    deep=deep,
-                    ffprobe_bin=deps.ffprobe_bin,
-                    checkpoint=checkpoint,
-                )
+                result = run_ctx.validator.inspect(subset_dir)
                 subset_reports.append(
                     {
+                        **result.model_dump(mode="json"),
                         "subset_path": str(subset_dir),
                         "storage_root_name": matched_root,
                         "source_label": cand.source_label,
                         "status": result.verdict,
-                        "verdict": result.verdict,
-                        "coverage": result.coverage,
                         "offline_reason": None,
-                        "shallow": result.shallow.model_dump(mode="json"),
-                        "l1_checks": [item.model_dump(mode="json") for item in result.l1_checks],
-                        "l2_checks": [item.model_dump(mode="json") for item in result.l2_checks],
-                        "evidence": result.evidence.model_dump(mode="json"),
-                        "l1_fail_count": result.l1_fail_count,
-                        "l2_warn_count": result.l2_warn_count,
-                        "incomplete_count": result.incomplete_count,
+                        "l2_checks": [],
+                        "l2_warn_count": 0,
+                        "evidence": None,
                     }
                 )
-            except Exception as error:
+            except (InputError, ExternalError) as error:
+                # 诊断沿用作业日志与详情页的聚合机制，复检失败也要保存本次 error 报告。
+                for diagnostic in error.diagnostics:
+                    run_ctx.reporter.diagnostic(diagnostic)
                 subset_reports.append(
                     {
                         "subset_path": str(subset_dir),
@@ -476,7 +433,8 @@ def _check_single_dataset(
                         "status": "error",
                         "verdict": "error",
                         "offline_reason": None,
-                        "error": f"{type(error).__name__}: {error}",
+                        "error": "\n".join(render_diagnostic(item) for item in error.diagnostics),
+                        "diagnostics": [item.model_dump(mode="json") for item in error.diagnostics],
                         "shallow": None,
                         "l1_checks": [],
                         "l2_checks": [],
@@ -491,7 +449,6 @@ def _check_single_dataset(
     subset_passed = sum(1 for item in subset_reports if item["verdict"] == "pass")
     subset_warned = sum(1 for item in subset_reports if item["verdict"] == "warn")
     subset_failed = sum(1 for item in subset_reports if item["verdict"] == "fail")
-    subset_incomplete = sum(1 for item in subset_reports if item["verdict"] == "incomplete")
     subset_skipped_offline = sum(
         1 for item in subset_reports if item["verdict"] == "skipped_offline"
     )
@@ -504,26 +461,34 @@ def _check_single_dataset(
         subset_warned=subset_warned,
         subset_failed=subset_failed,
         subset_skipped_offline=subset_skipped_offline,
-        subset_errored=subset_errored + subset_incomplete,
-        discovery_capped=discovery_capped_any and deep,
+        subset_errored=subset_errored,
+        discovery_capped=discovery_capped_any or sampled_subsets_any,
     )
     report_payload: dict[str, object] = {
-        "version": 1,
+        "version": 2,
         "deep": deep,
         "spec_version": spec_version,
         "checked_at": checked_at.isoformat(),
         "subsets": subset_reports,
     }
-    if subset_incomplete > 0:
-        report_payload["subset_incomplete"] = subset_incomplete
+    if (
+        not subset_total
+        or subset_errored
+        or subset_skipped_offline
+        or discovery_capped_any
+        or any(item.get("coverage") == "incomplete" for item in subset_reports)
+    ):
+        report_payload["coverage"] = "incomplete"
+    else:
+        report_payload["coverage"] = "sampled" if sampled_subsets_any else "full"
+    if subset_errored:
+        report_payload["subset_errors"] = subset_errored
     if sampled_subsets_any:
         report_payload["sampled_subsets"] = True
         report_payload["discovered_total"] = discovered_total_sum
-    if discovery_capped_any and deep:
+    if discovery_capped_any:
         report_payload["discovery_capped"] = True
-        report_payload["warning"] = (
-            "深度模式下多子集目录发现触及条目上限，深层目录已截断（阻断放行）"
-        )
+        report_payload["warning"] = "子集发现未完成，不能按全量通过处理"
     return _DatasetCheckOutcome(
         dataset_id=dataset_id,
         current_data_signature=current_sig,
@@ -549,7 +514,7 @@ def _aggregate_verdict(
 ) -> AutoVerdict:
     """按逐子集统计推导数据集级自动准入结论；存在不完整或深度截断时严禁归为 pass/warning。"""
     if subset_total == 0:
-        return "fail"
+        return "error"
     if subset_errored > 0 and (subset_passed + subset_warned) == 0:
         return "error"
     if subset_skipped_offline == subset_total:
@@ -661,9 +626,9 @@ def _scan_bounded_child_dirs(
                     if entry.is_dir(follow_symlinks=False):
                         raw_dir_names.append(entry.name)
                 except OSError:
-                    continue
+                    capped = True
     except OSError:
-        return [], 0, False
+        return [], 0, True
 
     raw_dir_names.sort()
     if len(raw_dir_names) > budget:
@@ -718,12 +683,14 @@ def discover_lerobot_subsets(
                     break
             elif depth + 1 < _MAX_SUBSET_DISCOVER_DEPTH:
                 queue.append((child, depth + 1))
+            else:
+                capped = True
         if (not deep and len(found) >= early_stop_found) or visited >= total_limit:
             capped = capped or visited >= total_limit
             break
 
     if not found:
-        return SubsetDiscovery((candidate,), discovered_total=1, discovery_capped=capped and deep)
+        return SubsetDiscovery((candidate,), discovered_total=1, discovery_capped=capped)
 
     found.sort()
     discovered_total = len(found)
@@ -736,24 +703,29 @@ def discover_lerobot_subsets(
             subsets=sampled,
             discovered_total=discovered_total,
             sampled_subsets=True,
-            discovery_capped=False,
+            discovery_capped=capped,
         )
     return SubsetDiscovery(
         subsets=tuple(found),
         discovered_total=discovered_total,
         sampled_subsets=False,
-        discovery_capped=capped and deep,
+        discovery_capped=capped,
     )
 
 
 def _is_lerobot_dir(directory: Path) -> bool:
-    """只读判断目录是否包含非软链的 meta/info.json 标志文件（缺失时仅 1 次 lstat）。"""
+    """识别完整和缺少 info.json 的子集，避免容器中仅剩损坏子集未被工具检查。"""
     meta = directory / "meta"
     try:
-        st = (meta / "info.json").lstat()
+        if not stat.S_ISDIR(meta.lstat().st_mode):
+            return False
+        try:
+            (meta / "info.json").lstat()
+        except FileNotFoundError:
+            return stat.S_ISDIR((directory / "data").lstat().st_mode)
+        return True
     except OSError:
         return False
-    return stat.S_ISREG(st.st_mode) and not meta.is_symlink()
 
 
 def _sorted_root_configs(roots: tuple[StorageRootConfig, ...]) -> tuple[StorageRootConfig, ...]:
@@ -783,17 +755,3 @@ def build_arch_check_definition(
         execute=DatasetArchCheckExecutor(dependencies).execute,
         submission_role=Role.MEMBER,
     )
-
-
-# 仅为明确类型标注保留 Literal 导入引用，确保无未使用导入。
-_SUBSET_VERDICTS: tuple[
-    Literal["pass", "warn", "fail", "incomplete", "skipped_offline", "error"], ...
-] = (
-    "pass",
-    "warn",
-    "fail",
-    "incomplete",
-    "skipped_offline",
-    "error",
-)
-_ = cast(object, _SUBSET_VERDICTS)

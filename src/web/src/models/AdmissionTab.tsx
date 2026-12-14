@@ -492,10 +492,10 @@ export function AdmissionTab({ initialArchId, onArchIdChange }: AdmissionTabProp
         onSuccess: (res) => {
           const sampledHint =
             res.sampled_subset_dataset_ids.length > 0
-              ? `；其中 ${String(res.sampled_subset_dataset_ids.length)} 个多子集容器当前为 12 子集快速抽样，正式导出全量清单前建议勾选执行一次「深度全检」`
+              ? `。另有 ${String(res.sampled_subset_dataset_ids.length)} 个数据集仅完成抽样，请执行「深度全检」`
               : "";
           setNotice(
-            `已完成智能初审：共审 ${String(res.reviewed_count)} 个（放行「可进管线」 ${String(res.ready_count)} 个、标记「需适配」 ${String(res.needs_adaptation_count)} 个）${sampledHint}。`,
+            `已完成智能初审：共审 ${String(res.reviewed_count)} 个（放行「可进管线」 ${String(res.ready_count)} 个、标记「需适配」 ${String(res.needs_adaptation_count)} 个），跳过 ${String(res.skipped_count)} 个${sampledHint}。`,
           );
         },
       },
@@ -932,7 +932,7 @@ function AdmissionBatchCard({
                 </span>
                 <div className="models-step-title-text">
                   <Typography.Text strong>批量检查数据</Typography.Text>
-                  <span className="models-sub-caption">检查格式是否符合架构规则</span>
+                  <span className="models-sub-caption">所有架构统一执行 11 项校验</span>
                 </div>
               </div>
               <span className="models-step-pill-note">只看不改</span>
@@ -984,7 +984,7 @@ function AdmissionBatchCard({
                     </Button>
                   </Tooltip>
                 )}
-                <Tooltip title="对已完成自动检查但仍处于「待人工审核」的数据集自动给初审结论：必过基础项（L1）全过且无全维同帧拷贝的直接放行「可进管线」，其余标为「需适配」并写明原因（不会覆盖已审核记录）">
+                <Tooltip title="只处理待审的统一校验报告。全部通过可进管线，存在失败项需适配。跳过抽样、发现不完整、离线和执行异常的记录。">
                   <Button
                     disabled={autoReviewCount === 0 || autoReviewing || submitting}
                     loading={autoReviewing}

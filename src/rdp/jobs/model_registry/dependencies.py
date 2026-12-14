@@ -42,8 +42,8 @@ class ModelRegistryDependencies:
     engine: Engine
     storage: StorageAccessChecker
     paths: StatePaths
+    nav_root: Path
     transferring_grace_s: float = DEFAULT_TRANSFERRING_GRACE_S
-    ffprobe_bin: str = "ffprobe"
 
 
 def resolve_job_actor(session: Session, job_id: int) -> ActorRef:

@@ -226,7 +226,9 @@ def _job_registry(
         return production_registry()
     engine = rescan.engine
     model_registry = (
-        ModelRegistryDependencies(engine=engine, storage=rescan.storage, paths=paths)
+        ModelRegistryDependencies(
+            engine=engine, storage=rescan.storage, paths=paths, nav_root=rescan.nav_root
+        )
         if rescan.storage is not None
         else None
     )
