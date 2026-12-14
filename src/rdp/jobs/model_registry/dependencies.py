@@ -1,4 +1,4 @@
-"""模型架构目录准备、权重扫描与数据集准入检测作业的公共依赖与路径保护（领域层，M2-B）。
+"""模型架构目录准备、权重扫描与数据集检查作业的公共依赖与路径保护（领域层，M2-B）。
 
 严禁导入 rdp.jobs.conversion、pillow、mcap、lerobot 或 Web 框架。
 """
@@ -28,8 +28,8 @@ MODEL_ARCH_ENSURE_DIR_TYPE = "model_arch_ensure_dir"
 MODEL_ARCH_ENSURE_DIR_NAME = "创建模型架构目录"
 MODEL_WEIGHTS_SCAN_TYPE = "model_weights_scan"
 MODEL_WEIGHTS_SCAN_NAME = "扫描模型权重目录"
-DATASET_ARCH_CHECK_TYPE = "dataset_arch_check"
-DATASET_ARCH_CHECK_NAME = "检测数据集模型架构准入"
+DATASET_VALIDATION_TYPE = "dataset_validation"
+DATASET_VALIDATION_NAME = "数据集检查"
 
 # 默认权重传输中防呆静默窗口：目录内最近 60 秒有文件写入时标记为 transferring。
 DEFAULT_TRANSFERRING_GRACE_S = 60.0
@@ -37,7 +37,7 @@ DEFAULT_TRANSFERRING_GRACE_S = 60.0
 
 @dataclass(frozen=True)
 class ModelRegistryDependencies:
-    """仅 Worker 持有的模型目录、权重扫描与准入检查依赖；Web 登记时传 None。"""
+    """仅 Worker 持有的模型目录、权重扫描与检查依赖；Web 登记时传 None。"""
 
     engine: Engine
     storage: StorageAccessChecker

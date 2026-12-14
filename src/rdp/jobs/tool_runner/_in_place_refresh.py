@@ -6,8 +6,7 @@
 2. 锁外尽最大努力读取输入目录最新的可选 meta/info.json（不阻断非 LeRobot 目录）；
 3. 持导航写锁经 nav-journal 原子推进该数据集 `数据集信息.json` 的客观 `data_revision` 版本号
    与可选格式版本文本；
-4. 释放写锁后执行单条 dataset_id 的轻量 reindex，刷新 `datasets.data_signature`，
-   使 `/models` 准入矩阵自然联动翻为 `stale_data` 提醒复检。
+4. 释放写锁后执行单条 dataset_id 的轻量 reindex，刷新 `datasets.data_signature`。
 """
 
 from __future__ import annotations

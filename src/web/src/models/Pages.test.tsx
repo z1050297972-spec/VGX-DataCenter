@@ -9,8 +9,6 @@ import {
   memberAccount,
   readonlyRootArchitecture,
   sampleArchitecture,
-  sampleCheckDetail,
-  sampleMatrixItems,
   sampleScanSnapshot,
   sampleStorageRoots,
   sampleWeight,
@@ -36,11 +34,11 @@ describe("模型与权重页面（/models）", () => {
         "/models",
       );
 
-      fireEvent.click(screen.getByRole("tab", { name: "数据准入矩阵" }));
+      fireEvent.click(screen.getByRole("tab", { name: "数据集检查" }));
       await waitFor(() => {
         expect(page.router.state.location.search).toMatchObject({ tab: "admission" });
       });
-      expect(await screen.findByText("libero_10")).toBeTruthy();
+      expect(await screen.findByRole("button", { name: "开始检查" })).toBeTruthy();
 
       fireEvent.click(screen.getByRole("tab", { name: "权重仓库" }));
       await waitFor(() => {
@@ -80,7 +78,7 @@ describe("模型与权重页面（/models）", () => {
       fireEvent.click(screen.getByRole("button", { name: "新建架构" }));
       const modal = await screen.findByRole("dialog", { name: "新建模型架构" });
       expect(within(modal).getByDisplayValue("lingbot_vla_v2")).toBeTruthy();
-      expect(within(modal).getByText(/所有架构统一执行 LeRobot 11 项校验/)).toBeTruthy();
+      expect(within(modal).getByText(/LeRobot 11 项检查独立运行/)).toBeTruthy();
       expect(within(modal).queryByLabelText("校验标量列未包裹为 list")).toBeNull();
       expect(within(modal).queryByLabelText(/action==state/)).toBeNull();
 
@@ -223,146 +221,58 @@ describe("模型与权重页面（/models）", () => {
     }
   });
 
-  // 契约：Tab 2 准入矩阵支持仅看过期筛选、勾选批量快速/深度检查、一键重检过期、导出 ACL 清单及审核抽屉完整 L1/L2/L3 与保存。
-  it("Tab 2 准入矩阵筛选、批量/过期重检、导出清单与审核抽屉 L3 证据及保存", async () => {
-    const calls: RecordedCall[] = [];
-    const createUrlSpy = vi.fn(() => "blob:mock-manifest");
-    const revokeUrlSpy = vi.fn();
-    vi.stubGlobal(
-      "URL",
-      Object.assign(URL, { createObjectURL: createUrlSpy, revokeObjectURL: revokeUrlSpy }),
-    );
-
-    const page = mountPage("/models?tab=admission", createModelsFetch({ calls }));
-    try {
-      expect(await screen.findByText("libero_10")).toBeTruthy();
-      expect(screen.getByText("kitchen_stale")).toBeTruthy();
-      expect(screen.getByText("数据与规则均变更")).toBeTruthy();
-      expect(screen.getByText("3/4")).toBeTruthy();
-
-      // 勾选第一行发起深度全检。
-      const tableBody = document.querySelector("tbody");
-      expect(tableBody).not.toBeNull();
-      const firstRowBox = firstElement(within(tableBody as HTMLElement).getAllByRole("checkbox"));
-      fireEvent.click(firstRowBox);
-      fireEvent.click(screen.getByRole("button", { name: "深度全检" }));
-      expect(await screen.findByText(/已提交「批量深度全检」作业/)).toBeTruthy();
-      const deepCall = calls.find(
-        (c) => c.method === "POST" && c.pathname === "/api/models/architectures/1/checks",
-      );
-      expect(deepCall?.body).toEqual({ dataset_ids: ["dataset-14"], deep: true });
-
-      // 一键重检过期数据集仅提交 kitchen_stale (dataset-20)。
-      fireEvent.click(screen.getByRole("button", { name: /一键重检过期数据集/ }));
-      await waitFor(() => {
-        const staleCall = calls.filter(
-          (c) => c.method === "POST" && c.pathname === "/api/models/architectures/1/checks",
-        )[1];
-        expect(staleCall?.body).toEqual({ dataset_ids: ["dataset-20"], deep: false });
-      });
-
-      // 导出通过子集清单并校验 3 项筛选条件透传与 ACL 权限过滤提示。
-      const anchorClickSpy = vi
-        .spyOn(HTMLAnchorElement.prototype, "click")
-        .mockImplementation(() => undefined);
-      fireEvent.click(screen.getByRole("checkbox", { name: "仅已审核「可进管线」" }));
-      fireEvent.click(screen.getByRole("checkbox", { name: "排除已过期数据/规则" }));
-      fireEvent.click(screen.getByRole("checkbox", { name: "仅严格通过（不含告警）" }));
-      fireEvent.click(screen.getByRole("button", { name: "下载 JSON 清单" }));
-      expect(
-        await screen.findByText(/已按当前账号存储盘权限过滤并附带 data_signature/),
-      ).toBeTruthy();
-      const manifestGetCall = calls.find(
-        (c) => c.method === "GET" && c.pathname === "/api/models/architectures/1/manifest",
-      );
-      expect(manifestGetCall?.search).toContain("include_warn=false");
-      expect(manifestGetCall?.search).toContain("only_ready=true");
-      expect(manifestGetCall?.search).toContain("exclude_stale=true");
-      expect(createUrlSpy).toHaveBeenCalledTimes(1);
-      expect(anchorClickSpy).toHaveBeenCalledTimes(1);
-      anchorClickSpy.mockRestore();
-
-      // 保存至服务器并验证绝对路径展示、复制按钮及 3 个 lingbot_pretrain_utils 快捷直达链接。
-      const writeText = vi.fn().mockResolvedValue(undefined);
-      Object.defineProperty(navigator, "clipboard", {
-        value: { writeText },
-        configurable: true,
-      });
-      fireEvent.click(screen.getByRole("button", { name: "保存至服务器 / 送往 L4 工具" }));
-      const expectedSavedPath = "/var/lib/rdp/state/manifests/lingbot_vla_v2-v2-manifest.json";
-      expect(await screen.findByText(expectedSavedPath)).toBeTruthy();
-      const manifestSaveCall = calls.find(
-        (c) => c.method === "POST" && c.pathname === "/api/models/architectures/1/manifest/save",
-      );
-      expect(manifestSaveCall?.body).toEqual({
-        include_warn: false,
-        only_ready: true,
-        exclude_stale: true,
-      });
-      fireEvent.click(screen.getByRole("button", { name: "复制路径" }));
-      await waitFor(() => {
-        expect(writeText).toHaveBeenCalledWith(expectedSavedPath);
-      });
-      const expectedModes = [
-        ["verify_group", "前往 L4 管线验收（verify_group）"],
-        ["norm_stats", "前往计算归一化统计（norm_stats）"],
-        ["export_txt", "前往导出 .txt 清单（export_txt）"],
-      ] as const;
-      for (const [mode, label] of expectedModes) {
-        const href = screen.getByRole("link", { name: label }).getAttribute("href") ?? "";
-        const parsed = new URL(href, "http://localhost");
-        expect(parsed.pathname).toBe("/tools");
-        expect(parsed.searchParams.get("toolId")).toBe("lingbot_pretrain_utils");
-        expect(parsed.searchParams.get("mode")).toBe(mode);
-        expect(parsed.searchParams.get("manifest")).toBe(expectedSavedPath);
-        expect(parsed.searchParams.get("passOnly")).toBe("true");
-        expect(parsed.searchParams.get("onlyReady")).toBe("true");
-        expect(parsed.searchParams.get("excludeStale")).toBe("true");
+  // 契约：Tab 3 权重仓库严格遵守精简表单契约（无 weight_format/source_note/物理删盘），支持扫描 transferring 防呆与手动占位复制路径。
+  it("单击检查只提交数据集编号，作业完成后按路径切换工具 JSON 原文", async () => {
+    const base = createModelsFetch();
+    const raw = '{  "verdict": "fail", "新字段": 7 }\n';
+    let running = true;
+    let submitted: unknown;
+    const page = mountPage("/models?tab=admission", async (req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/api/jobs" && req.method === "POST") {
+        submitted = await req.json();
+        return Response.json({ ...baseRunningJob, job_id: "501" }, { status: 201 });
       }
-
-      // 点击「查看上集群 5 步流程」展开完整 5 步交付流程说明。
-      fireEvent.click(screen.getByRole("button", { name: "查看上集群 5 步流程" }));
-      expect(
-        await screen.findByText("从本页导出到传上远端 GPU 训练集群：完整 5 步交付流程"),
-      ).toBeTruthy();
-      expect(screen.getByText("构建发布并传训练集群")).toBeTruthy();
-
-      // 打开审核抽屉：验证左栏 L1/L2 与离线跳过，右栏 L3 证据、原文件直达链接与人工审核保存。
-      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "审核抽屉" })));
-      expect(await screen.findByText("LeRobot 版本允许")).toBeTruthy();
-      expect(screen.getByText("相机路数告警")).toBeTruthy();
-      expect(screen.getByText(/left_joint_0, gripper/)).toBeTruthy();
-      expect(screen.getByText("observation.images.top")).toBeTruthy();
-      expect(screen.getByText("640×480")).toBeTruthy();
-      expect(screen.getByText("0 B 帧")).toBeTruthy();
-      expect(screen.getByText("pick up the red block")).toBeTruthy();
-      expect(
-        screen.getByRole("link", { name: "前往数据集详情 / 原文件查看器" }).getAttribute("href"),
-      ).toContain("/datasets");
-
-      // 展开第二个离线跳过子集，确认展示离线跳过提示而非失败。
-      fireEvent.click(screen.getByText("/mnt/offline_nas/libero_10_sub2"));
-      expect(await screen.findByText("存储盘离线已跳过（未计为不通过）")).toBeTruthy();
-
-      // 填写备注并保存人工审核。
-      fireEvent.change(screen.getByLabelText("审核总备注"), {
-        target: { value: "视角与夹爪语义核验通过，可进管线" },
+      if (url.pathname === "/api/jobs/501")
+        return Response.json({ ...(running ? baseRunningJob : completedJob), job_id: "501" });
+      if (url.pathname === "/api/models/datasets/dataset-14/validations/501/reports")
+        return Response.json(["link/a/report.json", "link/b/report.json"]);
+      if (
+        url.pathname === "/api/datasets/dataset-14/file" &&
+        url.searchParams.get("link_name") === "link"
+      ) {
+        return new Response(
+          url.searchParams.get("path") === "a/report.json" ? raw : '{"other":true}',
+        );
+      }
+      return base(req);
+    });
+    try {
+      fireEvent.mouseDown(await screen.findByRole("combobox", { name: "选择数据集" }));
+      fireEvent.click(await screen.findByRole("option", { name: /libero_10/ }));
+      const button = screen.getByRole("button", { name: "开始检查" });
+      await waitFor(() => {
+        expect(button.hasAttribute("disabled")).toBe(false);
       });
-      fireEvent.click(screen.getByRole("button", { name: "保存人工审核" }));
-      expect(await screen.findByText("人工复核清单与准入结论已保存。")).toBeTruthy();
-      expect(
-        calls.some(
-          (c) =>
-            c.method === "PUT" &&
-            c.pathname === "/api/models/architectures/1/checks/dataset-14/review",
-        ),
-      ).toBe(true);
+      fireEvent.click(button);
+      await waitFor(() => {
+        expect(submitted).toEqual({
+          type_name: "dataset_validation",
+          parameters: { dataset_id: "dataset-14" },
+        });
+      });
+      expect(await screen.findByText(/数据集检查 #501/)).toBeTruthy();
+      running = false;
+      await page.cache.invalidateQueries({ queryKey: ["jobs"] });
+      expect((await screen.findByText(/新字段/)).textContent).toBe(raw);
+      fireEvent.mouseDown(screen.getByRole("combobox", { name: "报告路径" }));
+      fireEvent.click(await screen.findByTitle("link/b/report.json"));
+      expect(await screen.findByText('{"other":true}')).toBeTruthy();
     } finally {
       page.close();
     }
   });
 
-  // 契约：Tab 3 权重仓库严格遵守精简表单契约（无 weight_format/source_note/物理删盘），支持扫描 transferring 防呆与手动占位复制路径。
   it("Tab 3 权重仓库验证扫描 transferring 防呆、手动占位路径复制及无删盘/多余字段契约", async () => {
     const calls: RecordedCall[] = [];
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -445,446 +355,25 @@ describe("模型与权重页面（/models）", () => {
     }
   });
 
-  // 契约：数据集详情页嵌入「模型架构准入与关联权重」卡片，展示准入状态、支持快速检查与打开审核抽屉及权重反查跳转。
-  it("数据集详情页嵌入 DatasetModelsCard 并支持快速检查、审核抽屉与权重反查跳转", async () => {
+  it("数据集详情页嵌入 DatasetModelsCard 只展示关联权重与反查跳转", async () => {
     const calls: RecordedCall[] = [];
     const page = mountPage(
       "/datasets?selected=%E6%8C%89%E4%BB%BB%E5%8A%A1/libero_10",
       createModelsFetch({ calls }),
     );
     try {
-      const region = await screen.findByRole("region", { name: "模型架构准入与关联权重" });
-      expect((await within(region).findAllByText("LingBot-VLA v2")).length).toBeGreaterThan(0);
-      expect(within(region).getByText("部分通过")).toBeTruthy();
-      const weightLink = within(region).getByRole("link", { name: "LingBot-VLA v2 基座权重" });
+      const region = await screen.findByRole("region", { name: "关联权重" });
+      expect(within(region).queryByText("快速检查")).toBeNull();
+      const weightLink = await within(region).findByRole("link", {
+        name: "LingBot-VLA v2 基座权重",
+      });
       expect(weightLink.getAttribute("href")).toContain("/models?tab=weights");
-
-      fireEvent.click(within(region).getByRole("button", { name: "快速检查" }));
-      expect(
-        await within(region).findByText(/已提交「LingBot-VLA v2」快速准入检查作业/),
-      ).toBeTruthy();
-
-      fireEvent.click(within(region).getByRole("button", { name: "审核抽屉" }));
-      expect(await screen.findByText("LeRobot 版本允许")).toBeTruthy();
     } finally {
       page.close();
     }
   });
 
-  // 新版报告直接展示工具的项号和定位，抽样不显示为整库完成，也不提示补跑旧的证据卡。
-  it("展示统一校验的失败证据和未覆盖范围", async () => {
-    const checkDetail = {
-      ...sampleCheckDetail,
-      auto_verdict: "fail" as const,
-      auto_report: {
-        version: 2,
-        coverage: "sampled",
-        sampled_subsets: true,
-        discovered_total: 42,
-        subsets: [
-          {
-            subset_path: "/fake/part",
-            verdict: "fail",
-            l1_checks: [
-              {
-                number: 6,
-                code: "lerobot_06",
-                status: "fail",
-                title: "6. 帧编号、全局索引与分片",
-                detail: "data/file-003.parquet 行 5，index=7，期望 5",
-              },
-              {
-                number: 11,
-                code: "lerobot_11",
-                status: "incomplete",
-                title: "11. 时间步长与视频帧率",
-                detail: "视频流损坏，无法读取帧率",
-              },
-            ],
-          },
-        ],
-      },
-    };
-    let downloaded: Blob | undefined;
-    vi.stubGlobal(
-      "URL",
-      Object.assign(URL, {
-        createObjectURL: (blob: Blob) => {
-          downloaded = blob;
-          return "blob:validation";
-        },
-        revokeObjectURL: vi.fn(),
-      }),
-    );
-    let filename = "";
-    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
-      this: HTMLAnchorElement,
-    ) {
-      filename = this.download;
-    });
-    const page = mountPage("/models?tab=admission", createModelsFetch({ checkDetail }));
-    try {
-      expect(await screen.findByText("libero_10")).toBeTruthy();
-      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "审核抽屉" })));
-      expect(await screen.findByText("6. 帧编号、全局索引与分片")).toBeTruthy();
-      expect(screen.getByText(/file-003.parquet 行 5/)).toBeTruthy();
-      expect(screen.getByText("未完成")).toBeTruthy();
-      expect(screen.getByText("视频流损坏，无法读取帧率")).toBeTruthy();
-      expect(screen.getByText(/已发现至少 42 个/)).toBeTruthy();
-      expect(screen.queryByText(/暂无 L3/)).toBeNull();
-      // 下载保留失败项和覆盖度，不能误用仅含通过子集的训练清单。
-      fireEvent.click(screen.getByRole("button", { name: "下载校验报告 JSON" }));
-      expect(filename).toBe("dataset-14-validation-88.json");
-      if (!downloaded) throw new Error("未下载校验报告");
-      expect(downloaded.type).toContain("application/json");
-      expect(JSON.parse(await downloaded.text()) as unknown).toEqual({
-        ...checkDetail.auto_report,
-        dataset_id: checkDetail.dataset_id,
-        dataset_name: checkDetail.dataset_name,
-        arch_slug: checkDetail.arch_slug,
-        job_id: checkDetail.last_job_id,
-        verdict: "fail",
-      });
-    } finally {
-      click.mockRestore();
-      vi.unstubAllGlobals();
-      page.close();
-    }
-  });
-
-  // 契约：审核抽屉中 L1 标量 list 封装 / v3 tasks.parquet 索引失败项渲染带参直跳 /tools 的快捷修复链接，通过项不渲染。
-  it("审核抽屉 L1 失败项渲染带 toolId/mode/inputPath 的 /tools 快捷修复直达链接", async () => {
-    const brokenSubsetPath = "/mnt/dataset1/lerobot/libero_10_broken";
-    const failCheckDetail = {
-      ...sampleCheckDetail,
-      auto_verdict: "fail" as const,
-      subset_total: 1,
-      subset_passed: 0,
-      subset_failed: 1,
-      subset_skipped_offline: 0,
-      auto_report: {
-        version: 1,
-        deep: false,
-        spec_version: 2,
-        checked_at: "2026-12-05T09:00:00Z",
-        subsets: [
-          {
-            subset_path: brokenSubsetPath,
-            storage_root_name: "dataset1",
-            source_label: "broken",
-            status: "fail",
-            verdict: "fail",
-            offline_reason: null,
-            shallow: null,
-            l1_checks: [
-              {
-                layer: "L1",
-                code: "l1_scalar_column_list_type",
-                status: "fail",
-                title: "标量列未包裹为 list",
-                detail: "observation.timestamp 列类型为 fixed_size_list",
-                evidence: {
-                  recommended_tool_id: "lerobot_lingbot_adapters",
-                  recommended_mode: "fix_scalar",
-                },
-              },
-              {
-                layer: "L1",
-                code: "l1_v3_tasks_parquet_index",
-                status: "fail",
-                title: "v3.0 tasks.parquet 字符串索引",
-                detail: "meta/tasks.parquet 缺少字符串索引列",
-              },
-              {
-                layer: "L1",
-                code: "l1.version_allowed",
-                status: "pass",
-                title: "LeRobot 版本允许",
-                detail: "v3.0 符合允许列表",
-              },
-            ],
-            l2_checks: [],
-            evidence: null,
-            l1_fail_count: 2,
-            l2_warn_count: 0,
-          },
-        ],
-      },
-    };
-    const page = mountPage(
-      "/models?tab=admission",
-      createModelsFetch({ checkDetail: failCheckDetail }),
-    );
-    try {
-      expect(await screen.findByText("libero_10")).toBeTruthy();
-      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "审核抽屉" })));
-
-      const fixScalarLink = await screen.findByRole("link", {
-        name: "前往工具库修复（fix_scalar）",
-      });
-      const fixScalarUrl = new URL(fixScalarLink.getAttribute("href") ?? "", "http://localhost");
-      expect(fixScalarUrl.pathname).toBe("/tools");
-      expect(fixScalarUrl.searchParams.get("toolId")).toBe("lerobot_lingbot_adapters");
-      expect(fixScalarUrl.searchParams.get("mode")).toBe("fix_scalar");
-      expect(fixScalarUrl.searchParams.get("inputPath")).toBe(brokenSubsetPath);
-
-      const fixTasksLink = screen.getByRole("link", { name: "前往工具库修复（rw_rl）" });
-      const fixTasksUrl = new URL(fixTasksLink.getAttribute("href") ?? "", "http://localhost");
-      expect(fixTasksUrl.pathname).toBe("/tools");
-      expect(fixTasksUrl.searchParams.get("toolId")).toBe("lerobot_lingbot_adapters");
-      expect(fixTasksUrl.searchParams.get("mode")).toBe("rw_rl");
-      expect(fixTasksUrl.searchParams.get("inputPath")).toBe(brokenSubsetPath);
-      expect(screen.getAllByRole("link", { name: /前往工具库修复/ })).toHaveLength(2);
-    } finally {
-      page.close();
-    }
-  });
-
-  // 契约：多链接数据集精确命中目标链接时跳 /tools 传 datasetId + linkName（不传 inputPath）；容器链接内部子路径保留精确 inputPath（不传 datasetId/linkName）。
-  it("审核抽屉跳修：直连多链接精确传 datasetId+linkName，容器子路径保留精确 inputPath", async () => {
-    const multiLinkCheck = {
-      ...sampleCheckDetail,
-      dataset_id: "dataset-14",
-      auto_verdict: "fail" as const,
-      subset_total: 2,
-      subset_passed: 0,
-      subset_failed: 2,
-      subset_skipped_offline: 0,
-      dataset_links: [
-        { name: "主任务A", source_path: "/mnt/dataset1/lerobot/multi_a" },
-        { name: "故障子集B", source_path: "/mnt/dataset1/lerobot/multi_b" },
-        { name: "整库容器", source_path: "/mnt/dataset1/lerobot/container_box" },
-      ],
-      auto_report: {
-        version: 1,
-        deep: false,
-        spec_version: 2,
-        checked_at: "2026-12-05T09:00:00Z",
-        subsets: [
-          {
-            subset_path: "/mnt/dataset1/lerobot/multi_b/",
-            storage_root_name: "dataset1",
-            source_label: "故障子集B",
-            status: "fail",
-            verdict: "fail",
-            offline_reason: null,
-            shallow: null,
-            l1_checks: [
-              {
-                layer: "L1",
-                code: "l1_scalar_column_list_type",
-                status: "fail",
-                title: "标量列未包裹为 list",
-                detail: "multi_b 标量列异常",
-              },
-            ],
-            l2_checks: [],
-            evidence: null,
-            l1_fail_count: 1,
-            l2_warn_count: 0,
-          },
-          {
-            subset_path: "/mnt/dataset1/lerobot/container_box/sub_003",
-            storage_root_name: "dataset1",
-            source_label: "整库容器",
-            status: "fail",
-            verdict: "fail",
-            offline_reason: null,
-            shallow: null,
-            l1_checks: [
-              {
-                layer: "L1",
-                code: "l1_v3_tasks_parquet_index",
-                status: "fail",
-                title: "v3.0 tasks.parquet 字符串索引",
-                detail: "sub_003 tasks.parquet 异常",
-              },
-            ],
-            l2_checks: [],
-            evidence: null,
-            l1_fail_count: 1,
-            l2_warn_count: 0,
-          },
-        ],
-      },
-    };
-    const page = mountPage(
-      "/models?tab=admission",
-      createModelsFetch({ checkDetail: multiLinkCheck }),
-    );
-    try {
-      expect(await screen.findByText("libero_10")).toBeTruthy();
-      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "审核抽屉" })));
-
-      // 1. 首个面板默认展开：精确命中「故障子集B」导航链接，传 datasetId + linkName，不传 inputPath。
-      const directLink = await screen.findByRole("link", {
-        name: "前往工具库修复（fix_scalar）",
-      });
-      const directUrl = new URL(directLink.getAttribute("href") ?? "", "http://localhost");
-      expect(directUrl.pathname).toBe("/tools");
-      expect(directUrl.searchParams.get("toolId")).toBe("lerobot_lingbot_adapters");
-      expect(directUrl.searchParams.get("mode")).toBe("fix_scalar");
-      expect(directUrl.searchParams.get("datasetId")).toBe("dataset-14");
-      expect(directUrl.searchParams.get("linkName")).toBe("故障子集B");
-      expect(directUrl.searchParams.get("inputPath")).toBeNull();
-
-      // 2. 展开第二个面板：位于「整库容器」内部子路径，保留精确 inputPath，不传 datasetId/linkName。
-      fireEvent.click(screen.getByText("/mnt/dataset1/lerobot/container_box/sub_003"));
-      const containerLink = await screen.findByRole("link", {
-        name: "前往工具库修复（rw_rl）",
-      });
-      const containerUrl = new URL(containerLink.getAttribute("href") ?? "", "http://localhost");
-      expect(containerUrl.pathname).toBe("/tools");
-      expect(containerUrl.searchParams.get("toolId")).toBe("lerobot_lingbot_adapters");
-      expect(containerUrl.searchParams.get("mode")).toBe("rw_rl");
-      expect(containerUrl.searchParams.get("inputPath")).toBe(
-        "/mnt/dataset1/lerobot/container_box/sub_003",
-      );
-      expect(containerUrl.searchParams.get("datasetId")).toBeNull();
-      expect(containerUrl.searchParams.get("linkName")).toBeNull();
-    } finally {
-      page.close();
-    }
-  });
-
-  // 契约：失败或取消的模型作业绝不显示绿色「已完成」，运行中实时展示阶段进度与取消入口，失败后保留红色横幅与诊断卡。
-  it("准入矩阵运行中展示实时阶段进度，作业失败时展示错误横幅与诊断卡且绝不误报绿色已完成", async () => {
-    let jobPhase: "running" | "failed" = "running";
-    const runningCheckJob: Job = {
-      ...baseRunningJob,
-      job_id: "501",
-      type_name: "model_arch_check",
-      display_name: "模型架构准入检查",
-      state: "running",
-      progress: {
-        stage_index: 1,
-        stage_count: 2,
-        stage_name: "探测视频流编码",
-        done: 2,
-        total: 5,
-        unit: "子集",
-        total_items: 5,
-        failed_items: 0,
-        warning_count: 0,
-      },
-    };
-    const failedCheckJob: Job = {
-      ...completedJob,
-      job_id: "501",
-      type_name: "model_arch_check",
-      display_name: "模型架构准入检查",
-      state: "completed",
-      summary: {
-        state: "completed",
-        outcome: "failed",
-        progress: runningCheckJob.progress,
-        total_items: 5,
-        failed_items: 1,
-        warning_count: 0,
-        aborted: false,
-        artifacts: [],
-        tool_exit_code: 1,
-        elapsed_s: 6,
-      },
-      diagnostics: [
-        {
-          source: "arch_check",
-          rule: "VIDEO_PROBE_TIMEOUT",
-          total: 1,
-          error_count: 1,
-          warning_count: 0,
-          samples: [
-            {
-              level: "error",
-              category: "external",
-              stage: "L1",
-              source: "arch_check",
-              objects: [{ key: "dataset", value: "libero_10" }],
-              rule: "VIDEO_PROBE_TIMEOUT",
-              actual: "ffprobe 探测超时",
-              expected: "15 秒内返回视频编码信息",
-              consequence: "本次准入检测中止",
-              next_step: "检查存储盘响应后重新检测",
-              error_chain: [],
-            },
-          ],
-        },
-      ],
-    };
-    const baseFetch = createModelsFetch();
-    const page = mountPage("/models?tab=admission", (req) => {
-      const url = new URL(req.url);
-      if (url.pathname === "/api/jobs/501") {
-        return Promise.resolve(
-          Response.json(jobPhase === "running" ? runningCheckJob : failedCheckJob),
-        );
-      }
-      return baseFetch(req);
-    });
-    try {
-      expect(await screen.findByText("libero_10")).toBeTruthy();
-      fireEvent.click(firstElement(screen.getAllByRole("button", { name: "快速检查" })));
-
-      // 运行中可见阶段名、done/total 计数与内联「取消任务」按钮。
-      expect(await screen.findByText("探测视频流编码")).toBeTruthy();
-      expect(screen.getByText("2 / 5 子集")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "取消任务" })).toBeTruthy();
-
-      // 切换为失败终态并触发重取：绝不渲染绿色「已完成」，而是渲染错误摘要与诊断卡。
-      jobPhase = "failed";
-      await page.cache.invalidateQueries({ queryKey: ["jobs"] });
-      expect(await screen.findAllByText(/ffprobe 探测超时/)).toBeTruthy();
-      expect(screen.getAllByText(/VIDEO_PROBE_TIMEOUT/).length).toBeGreaterThan(0);
-      expect(screen.queryByText(/准入检测作业已完成/)).toBeNull();
-    } finally {
-      page.close();
-    }
-  });
-
-  // 契约：DatasetModelsCard 快速检查完成后自动刷新结论；WeightsTab 切换架构同步 URL archId 且切页签不回退旧架构。
-  it("DatasetModelsCard 追踪作业自动更新未检结论，且 WeightsTab 同步 URL archId 与刷新大小进度", async () => {
-    let settled = false;
-    const baseFetch = createModelsFetch({
-      checkDetail: { ...sampleCheckDetail, auto_verdict: "unchecked" },
-    });
-    const datasetPage = mountPage(
-      "/datasets?selected=%E6%8C%89%E4%BB%BB%E5%8A%A1/libero_10",
-      (req) => {
-        const url = new URL(req.url);
-        if (url.pathname === "/api/jobs/501") {
-          return Promise.resolve(
-            Response.json(
-              settled
-                ? { ...completedJob, job_id: "501" }
-                : { ...baseRunningJob, job_id: "501", state: "running" },
-            ),
-          );
-        }
-        if (settled && url.pathname.endsWith("/summary")) {
-          return Promise.resolve(
-            Response.json({
-              dataset_id: "dataset-14",
-              checks: [{ ...sampleCheckDetail, auto_verdict: "pass" }],
-              weights: [sampleWeight],
-            }),
-          );
-        }
-        return baseFetch(req);
-      },
-    );
-    try {
-      const region = await screen.findByRole("region", { name: "模型架构准入与关联权重" });
-      expect(await within(region).findByText("未检")).toBeTruthy();
-      fireEvent.click(within(region).getByRole("button", { name: "快速检查" }));
-      expect(await within(region).findByText(/快速准入检查 #/)).toBeTruthy();
-
-      settled = true;
-      await datasetPage.cache.invalidateQueries({ queryKey: ["jobs"] });
-      expect(await within(region).findByText("通过")).toBeTruthy();
-    } finally {
-      datasetPage.close();
-    }
-
+  it("权重架构筛选不传给数据集检查", async () => {
     // 验证 /models?tab=weights&archId=1 下切换架构筛选同步更新 URL，切页签来回不回弹到旧 archId=1。
     const weightsPage = mountPage("/models?tab=weights&archId=1", createModelsFetch());
     try {
@@ -897,12 +386,12 @@ describe("模型与权重页面（/models）", () => {
           archId: 2,
         });
       });
-      fireEvent.click(screen.getByRole("tab", { name: "数据准入矩阵" }));
+      fireEvent.click(screen.getByRole("tab", { name: "数据集检查" }));
       await waitFor(() => {
         expect(weightsPage.router.state.location.search).toMatchObject({
           tab: "admission",
-          archId: 2,
         });
+        expect(weightsPage.router.state.location.search).not.toHaveProperty("archId");
       });
       fireEvent.click(screen.getByRole("tab", { name: "权重仓库" }));
       await waitFor(() => {
@@ -911,8 +400,6 @@ describe("模型与权重页面（/models）", () => {
           archId: 2,
         });
       });
-
-      // 弹窗关闭状态下点击「刷新大小与磁盘状态」内联展示扫描进度横幅。
       fireEvent.click(screen.getByRole("button", { name: "刷新大小与磁盘状态" }));
       expect(await screen.findByText(/权重目录扫描 #/)).toBeTruthy();
     } finally {
@@ -920,8 +407,8 @@ describe("模型与权重页面（/models）", () => {
     }
   });
 
-  // 契约：WeightsScanModal 最近扫描失败且无快照时不显示「尚未执行过权重扫描」，且超过 50 项候选与子集自动开启分页。
-  it("WeightsScanModal 扫描失败无快照时展示错误横幅，且候选与审核子集超 50 项时分页渲染", async () => {
+  // 契约：WeightsScanModal 最近扫描失败且无快照时不显示「尚未执行过权重扫描」，且超过 50 项候选自动开启分页。
+  it("WeightsScanModal 扫描失败无快照时展示错误横幅，且候选超 50 项时分页渲染", async () => {
     const baseSummary = completedJob.summary;
     if (!baseSummary) throw new Error("测试样本缺失摘要");
     const failedScanJob: Job = {
@@ -958,20 +445,6 @@ describe("模型与权重页面（/models）", () => {
         },
       ],
     };
-    const manySubsets = Array.from({ length: 55 }, (_, idx) => ({
-      subset_path: `/mnt/dataset1/sub_${String(idx + 1).padStart(2, "0")}`,
-      storage_root_name: "dataset1",
-      source_label: `s${String(idx + 1)}`,
-      status: "pass",
-      verdict: "pass",
-      offline_reason: null,
-      shallow: null,
-      l1_checks: [],
-      l2_checks: [],
-      evidence: null,
-      l1_fail_count: 0,
-      l2_warn_count: 0,
-    }));
     const manyCandidates = Array.from({ length: 55 }, (_, idx) => ({
       storage_rel_path: `cand_${String(idx + 1).padStart(2, "0")}`,
       full_disk_path: `/mnt/nas_weights/cand_${String(idx + 1).padStart(2, "0")}`,
@@ -983,19 +456,7 @@ describe("模型与权重页面（/models）", () => {
     }));
 
     let returnManyCandidates = false;
-    const baseFetch = createModelsFetch({
-      checkDetail: {
-        ...sampleCheckDetail,
-        subset_total: 55,
-        auto_report: {
-          version: 1,
-          deep: false,
-          spec_version: 2,
-          checked_at: "2026-12-05T09:00:00Z",
-          subsets: manySubsets,
-        },
-      },
-    });
+    const baseFetch = createModelsFetch({});
     const page = mountPage("/models?tab=weights", (req) => {
       const url = new URL(req.url);
       if (url.pathname.endsWith("/weights/scan/latest")) {
@@ -1032,15 +493,6 @@ describe("模型与权重页面（/models）", () => {
       fireEvent.click(within(scanDialog).getByTitle("2"));
       expect(await within(scanDialog).findByText("cand_55")).toBeTruthy();
       fireEvent.click(within(scanDialog).getByRole("button", { name: "Close" }));
-
-      // 切到准入矩阵打开审核抽屉：验证 55 个子集同样按每页 50 条分页。
-      fireEvent.click(screen.getByRole("tab", { name: "数据准入矩阵" }));
-      fireEvent.click(firstElement(await screen.findAllByRole("button", { name: "审核抽屉" })));
-      expect(await screen.findByText("/mnt/dataset1/sub_01")).toBeTruthy();
-      expect(screen.queryByText("/mnt/dataset1/sub_55")).toBeNull();
-      const drawer = screen.getByRole("dialog", { name: /准入审核/ });
-      fireEvent.click(within(drawer).getByTitle("2"));
-      expect(await within(drawer).findByText("/mnt/dataset1/sub_55")).toBeTruthy();
     } finally {
       page.close();
     }
@@ -1110,127 +562,6 @@ describe("模型与权重页面（/models）", () => {
           dataset_ids: ["dataset-150", "dataset-200"],
         });
       });
-    } finally {
-      page.close();
-    }
-  });
-
-  // 契约：/models 准入页支持仅导出已勾选切片、按需导出 5 列 release-input.tsv（robot_config 留空）及超过 200 条按 200 分批提交重检。
-  it("Tab 2 支持勾选子集切片导出、5 列 release-input.tsv 与超过 200 条自动分批重检", async () => {
-    const calls: RecordedCall[] = [];
-    const blobTexts: string[] = [];
-    const createUrlSpy = vi.fn((blob: Blob) => {
-      void blob.text().then((text) => {
-        blobTexts.push(text);
-      });
-      return "blob:mock-tsv";
-    });
-    const revokeUrlSpy = vi.fn();
-    vi.stubGlobal(
-      "URL",
-      Object.assign(URL, { createObjectURL: createUrlSpy, revokeObjectURL: revokeUrlSpy }),
-    );
-    const anchorClickSpy = vi
-      .spyOn(HTMLAnchorElement.prototype, "click")
-      .mockImplementation(() => undefined);
-
-    const baseStale = sampleMatrixItems[1];
-    expect(baseStale).toBeDefined();
-    if (!baseStale) throw new Error("缺少 stale 夹具");
-    const manyStale = Array.from({ length: 205 }, (_, idx) => ({
-      ...baseStale,
-      dataset_id: `dataset-s-${String(idx + 1)}`,
-      dataset_name: `stale_ds_${String(idx + 1)}`,
-      freshness: "stale_data" as const,
-    }));
-
-    const page = mountPage(
-      "/models?tab=admission",
-      createModelsFetch({ calls, matrixItems: manyStale }),
-    );
-    try {
-      expect(await screen.findByText("stale_ds_1")).toBeTruthy();
-
-      // 勾选第一行后，自动启用「仅导出已勾选 (1)」，下载 TSV 与保存 L4 均透传 dataset_ids。
-      const tableBody = document.querySelector("tbody") as HTMLElement;
-      fireEvent.click(firstElement(within(tableBody).getAllByRole("checkbox")));
-      expect(screen.getByRole("checkbox", { name: "仅导出已勾选 (1)" })).toBeTruthy();
-
-      fireEvent.click(screen.getByRole("button", { name: "下载 release-input.tsv" }));
-      expect(await screen.findByText(/已导出 5 列 release-input\.tsv/)).toBeTruthy();
-      const tsvManifestCall = calls.find(
-        (c) => c.method === "GET" && c.pathname === "/api/models/architectures/1/manifest",
-      );
-      expect(tsvManifestCall?.search).toContain("dataset_ids=dataset-s-1");
-      await waitFor(() => {
-        expect(blobTexts[0]).toContain(
-          "source_group\trobot_config\tstorage_root\tsource_rel\ttarget_rel\n",
-        );
-        expect(blobTexts[0]).toContain(
-          "libero_10\t\tdataset1\tlerobot/libero_10_sub1\tlerobot/libero_10_sub1",
-        );
-      });
-
-      fireEvent.click(screen.getByRole("button", { name: "保存至服务器 / 送往 L4 工具" }));
-      await waitFor(() => {
-        const saveCall = calls.find(
-          (c) => c.method === "POST" && c.pathname === "/api/models/architectures/1/manifest/save",
-        );
-        expect(saveCall?.body).toEqual({
-          include_warn: true,
-          only_ready: false,
-          exclude_stale: false,
-          dataset_ids: ["dataset-s-1"],
-        });
-      });
-
-      // 205 条过期数据集一键重检自动按 200 + 5 顺序提交两次 POST /checks。
-      fireEvent.click(screen.getByRole("button", { name: /一键重检过期数据集 \(205\)/ }));
-      expect(await screen.findByText(/已按每批 200 条分 2 批提交/)).toBeTruthy();
-      const checkCalls = calls.filter(
-        (c) => c.method === "POST" && c.pathname === "/api/models/architectures/1/checks",
-      );
-      expect(checkCalls).toHaveLength(2);
-      expect((checkCalls[0]?.body as { dataset_ids: string[] }).dataset_ids).toHaveLength(200);
-      expect((checkCalls[1]?.body as { dataset_ids: string[] }).dataset_ids).toHaveLength(5);
-    } finally {
-      anchorClickSpy.mockRestore();
-      page.close();
-    }
-  });
-
-  // 契约：Tab 2 批量检查与清单导出采用双栏步骤卡片，实时胶囊标签联动反馈导出条件，并支持右上角展开三栏使用说明。
-  it("Tab 2 批量检查与导出面板展示双栏步骤卡片、联动标签与可展开使用说明", async () => {
-    const page = mountPage("/models?tab=admission", createModelsFetch());
-    try {
-      expect(await screen.findByText("libero_10")).toBeTruthy();
-      expect(screen.getByText("批量检查数据")).toBeTruthy();
-      expect(screen.getByText("筛选并导出清单")).toBeTruthy();
-      expect(screen.getByText("范围：全部已通过")).toBeTruthy();
-      expect(screen.getByText("结果：含警告")).toBeTruthy();
-      expect(screen.getByText("审核：不限")).toBeTruthy();
-      expect(screen.getByText("时效：含已过期")).toBeTruthy();
-
-      // 勾选表格行与过滤项后，胶囊标签同步切换为收紧态。
-      const tableBody = document.querySelector("tbody") as HTMLElement;
-      fireEvent.click(firstElement(within(tableBody).getAllByRole("checkbox")));
-      fireEvent.click(screen.getByRole("checkbox", { name: "仅已审核「可进管线」" }));
-      fireEvent.click(screen.getByRole("checkbox", { name: "排除已过期数据/规则" }));
-      fireEvent.click(screen.getByRole("checkbox", { name: "仅严格通过（不含告警）" }));
-      expect(screen.getByText("范围：已勾选 1 个")).toBeTruthy();
-      expect(screen.getByText("结果：仅严格通过")).toBeTruthy();
-      expect(screen.getByText("审核：仅可进管线")).toBeTruthy();
-      expect(screen.getByText("时效：仅最新")).toBeTruthy();
-
-      // 点击卡片右上角「使用说明」展开三栏使用说明面板，并可再次收起。
-      fireEvent.click(screen.getByRole("button", { name: "使用说明" }));
-      expect(await screen.findByText("如何检查并导出数据集")).toBeTruthy();
-      expect(
-        screen.getByText(/超过 32 个子集时.*抽取 12 个.*每个选中的子集都完整校验/),
-      ).toBeTruthy();
-      expect(screen.getByText(/故意留空，下载后按实际配置补填/)).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "收起使用说明" }));
-      expect(screen.queryByText("如何检查并导出数据集")).toBeNull();
     } finally {
       page.close();
     }

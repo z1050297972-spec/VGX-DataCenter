@@ -1,4 +1,4 @@
-// 模型架构、数据准入矩阵与权重仓库 React Query 钩子（M2-B）。
+// 模型架构、数据集检查与权重仓库 React Query 钩子（M2-B）。
 // 所有缓存均按当前登录账号隔离；作业活跃期间开启智能轮询，并在终态或写操作成功后联动刷新缓存。
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -13,18 +13,13 @@ import { getJob, type Job } from "../api/jobs";
 import { isJobSucceeded } from "../jobs/InlineJobProgressBanner";
 import { isJobTerminal } from "../jobs/progress";
 import {
-  autoReviewDatasetArchChecks,
   createModelArchitecture,
   createModelWeight,
   deleteModelArchitecture,
   ensureModelArchitectureDir,
-  exportModelPassedManifest,
-  getDatasetArchCheck,
   getDatasetModelSummary,
   getLatestModelWeightsScan,
   getLatestStandaloneWeightsScan,
-  getModelAdmissionMatrix,
-  getModelArchitecture,
   getModelSettings,
   listModelArchitectures,
   listModelTemplates,
@@ -34,25 +29,16 @@ import {
   MODEL_STALE_TIME_MS,
   reactivateModelArchitecture,
   retireModelArchitecture,
-  saveDatasetArchReview,
-  saveModelPassedManifest,
   scanModelArchitectureWeights,
   scanStandaloneModelWeights,
   setModelWeightStatus,
-  submitDatasetArchChecks,
   updateModelArchitecture,
   updateModelSettings,
   updateModelWeight,
-  type AdmissionMatrixQuery,
-  type AdmissionMatrixResult,
-  type AutoReviewInput,
-  type AutoReviewResult,
   type CreateArchitectureInput,
   type CreateWeightInput,
-  type DatasetArchCheck,
   type DatasetModelSummary,
   type DeleteModelArchitectureResult,
-  type ExportManifestQuery,
   type LatestWeightsScan,
   type ModelArchitecture,
   type ModelArchitecturesResponse,
@@ -61,11 +47,6 @@ import {
   type ModelWeight,
   type ModelWeightList,
   type ModelWeightQuery,
-  type PassedManifestExport,
-  type RunArchChecksInput,
-  type SaveManifestInput,
-  type SaveManualReviewInput,
-  type SavedManifestResult,
   type ScanModelWeightsInput,
   type ScanStandaloneWeightsInput,
   type SetWeightStatusInput,
@@ -74,15 +55,6 @@ import {
   type UpdateModelSettingsInput,
   type UpdateWeightInput,
 } from "../api/models";
-
-function safeIsTerminal(job: Job | null | undefined): boolean {
-  if (!job) return true;
-  try {
-    return isJobTerminal(job);
-  } catch {
-    return job.state === "completed" || job.state === "cancelled" || job.state === "interrupted";
-  }
-}
 
 /** 读取内置模型架构预设模板（只读常量数据，长新鲜期减少重复请求）。 */
 export function useModelTemplates(enabled = true): UseQueryResult<ModelTemplatesResponse> {
@@ -133,74 +105,7 @@ export function useModelArchitectures(
   });
 }
 
-/** 读取单个模型架构详情（供跨页面抽屉补齐 L3 人工清单定义）。 */
-export function useModelArchitecture(
-  archId: number | null,
-  enabled = true,
-): UseQueryResult<ModelArchitecture> {
-  const client = useAccountClient();
-  const identity = useCurrentAccount();
-  return useQuery({
-    queryKey: ["models", identity.data?.account_id, "architecture", archId],
-    enabled: enabled && archId !== null && !!identity.data,
-    queryFn: ({ signal }) =>
-      getModelArchitecture({ client, archId: archId ?? 0, payload: undefined, signal }),
-    staleTime: MODEL_STALE_TIME_MS,
-    gcTime: MODEL_GC_TIME_MS,
-    retry: false,
-    refetchOnWindowFocus: false,
-  });
-}
-
-/** 读取某架构下的可见数据集准入矩阵；当外部传入 polling=true 时按周期刷新。 */
-export function useModelAdmissionMatrix(
-  archId: number | null,
-  filters: AdmissionMatrixQuery,
-  enabled = true,
-  polling = false,
-): UseQueryResult<AdmissionMatrixResult> {
-  const client = useAccountClient();
-  const identity = useCurrentAccount();
-  return useQuery({
-    queryKey: ["models", identity.data?.account_id, "admission-matrix", archId, filters],
-    enabled: enabled && archId !== null && !!identity.data,
-    queryFn: ({ signal }) =>
-      getModelAdmissionMatrix({ client, archId: archId ?? 0, payload: filters, signal }),
-    staleTime: MODEL_STALE_TIME_MS,
-    gcTime: MODEL_GC_TIME_MS,
-    refetchInterval: polling ? MODEL_POLL_INTERVAL_MS : false,
-    retry: false,
-    refetchOnWindowFocus: false,
-  });
-}
-
-/** 读取单数据集单架构完整核验与人工审核详情。 */
-export function useDatasetArchCheck(
-  archId: number | null,
-  datasetId: string | null,
-  enabled = true,
-): UseQueryResult<DatasetArchCheck> {
-  const client = useAccountClient();
-  const identity = useCurrentAccount();
-  return useQuery({
-    queryKey: ["models", identity.data?.account_id, "check", archId, datasetId],
-    enabled: enabled && archId !== null && Boolean(datasetId) && !!identity.data,
-    queryFn: ({ signal }) =>
-      getDatasetArchCheck({
-        client,
-        archId: archId ?? 0,
-        datasetId: datasetId ?? "",
-        payload: undefined,
-        signal,
-      }),
-    staleTime: 0,
-    gcTime: MODEL_GC_TIME_MS,
-    retry: false,
-    refetchOnWindowFocus: false,
-  });
-}
-
-/** 读取单数据集的跨架构准入结论与关联权重摘要（数据集详情页嵌入卡片使用）。 */
+/** 读取单数据集的关联权重摘要（数据集详情页嵌入卡片使用）。 */
 export function useDatasetModelSummary(
   datasetId: string | null,
   enabled = true,
@@ -256,7 +161,7 @@ export function useLatestWeightsScan(
     gcTime: MODEL_GC_TIME_MS,
     refetchInterval: (current) => {
       const job = current.state.data?.job;
-      return job && !safeIsTerminal(job) ? MODEL_POLL_INTERVAL_MS : false;
+      return job && !isJobTerminal(job) ? MODEL_POLL_INTERVAL_MS : false;
     },
     retry: false,
     refetchOnWindowFocus: false,
@@ -265,7 +170,7 @@ export function useLatestWeightsScan(
   // 仅在扫描作业首次观察到进入终态时触发关联缓存失效，防止死循环请求。
   const settledJobIdRef = useRef<string | null>(null);
   const job = query.data?.job;
-  const terminal = safeIsTerminal(job);
+  const terminal = job && isJobTerminal(job);
   useEffect(() => {
     if (!job || !terminal) return;
     if (settledJobIdRef.current === job.job_id) return;
@@ -313,7 +218,7 @@ export function useLatestStandaloneWeightsScan(
     gcTime: MODEL_GC_TIME_MS,
     refetchInterval: (current) => {
       const job = current.state.data?.job;
-      return job && !safeIsTerminal(job) ? MODEL_POLL_INTERVAL_MS : false;
+      return job && !isJobTerminal(job) ? MODEL_POLL_INTERVAL_MS : false;
     },
     retry: false,
     refetchOnWindowFocus: false,
@@ -321,7 +226,7 @@ export function useLatestStandaloneWeightsScan(
 
   const settledJobIdRef = useRef<string | null>(null);
   const job = query.data?.job;
-  const terminal = safeIsTerminal(job);
+  const terminal = job && isJobTerminal(job);
   useEffect(() => {
     if (!job || !terminal) return;
     if (settledJobIdRef.current === job.job_id) return;
@@ -335,7 +240,7 @@ export function useLatestStandaloneWeightsScan(
 }
 
 /**
- * 追踪一个由模型页面提交的异步作业（如补建目录或批量准入检测），
+ * 追踪一个由模型页面提交的异步作业（如补建目录或数据集检查），
  * 运行期间自动轮询，抵达终态后回调刷新相关模型缓存。
  */
 export function useTrackedModelJob(
@@ -353,13 +258,13 @@ export function useTrackedModelJob(
     staleTime: 0,
     gcTime: MODEL_GC_TIME_MS,
     refetchInterval: (current) =>
-      current.state.data && safeIsTerminal(current.state.data) ? false : MODEL_POLL_INTERVAL_MS,
+      current.state.data && isJobTerminal(current.state.data) ? false : MODEL_POLL_INTERVAL_MS,
     retry: false,
     refetchOnWindowFocus: false,
   });
 
   const job = query.data;
-  const terminal = safeIsTerminal(job);
+  const terminal = job && isJobTerminal(job);
   useEffect(() => {
     if (!jobId) {
       settledRef.current = null;
@@ -418,7 +323,7 @@ export function useModelJobFeedback(
   const trackSubmittedJob = useCallback((job: Job) => {
     setFailedSettledJob(null);
     setTrackedJobId(job.job_id);
-    setSubmittedJob(safeIsTerminal(job) ? null : job);
+    setSubmittedJob(isJobTerminal(job) ? null : job);
   }, []);
 
   const clearJobFeedback = useCallback(() => {
@@ -430,7 +335,7 @@ export function useModelJobFeedback(
   const activeJob = trackedJobId ? (trackedQuery.data ?? submittedJob) : null;
   const bannerJob = activeJob ?? failedSettledJob;
   const isJobActive =
-    Boolean(trackedJobId) && (!trackedQuery.data || !safeIsTerminal(trackedQuery.data));
+    Boolean(trackedJobId) && (!trackedQuery.data || !isJobTerminal(trackedQuery.data));
 
   return {
     bannerJob,
@@ -578,112 +483,6 @@ export function useEnsureModelArchitectureDir(): UseMutationResult<Job, Error, n
       await queryClient.invalidateQueries({ queryKey: ["scheduling"] });
       await queryClient.invalidateQueries({ queryKey: ["models"] });
     },
-    retry: false,
-  });
-}
-
-/** 提交数据集准入检测作业（快速抽样或深度全检）。 */
-export function useSubmitDatasetArchChecks(): UseMutationResult<
-  Job,
-  Error,
-  { readonly archId: number; readonly payload: RunArchChecksInput }
-> {
-  const client = useAccountClient();
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ archId, payload }) =>
-      submitDatasetArchChecks({ client, archId, payload, signal: new AbortController().signal }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["jobs"] });
-      await queryClient.invalidateQueries({ queryKey: ["scheduling"] });
-      await queryClient.invalidateQueries({ queryKey: ["models"] });
-    },
-    retry: false,
-  });
-}
-
-/** 批量对已完成自动检测的「待人工审核」数据集执行智能初审。 */
-export function useAutoReviewDatasetArchChecks(): UseMutationResult<
-  AutoReviewResult,
-  Error,
-  { readonly archId: number; readonly payload: AutoReviewInput }
-> {
-  const client = useAccountClient();
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ archId, payload }) =>
-      autoReviewDatasetArchChecks({
-        client,
-        archId,
-        payload,
-        signal: new AbortController().signal,
-      }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["models"] });
-      await queryClient.invalidateQueries({ queryKey: ["audit"] });
-    },
-    retry: false,
-  });
-}
-
-/** 保存单数据集人工复核清单与放行结论。 */
-export function useSaveDatasetArchReview(): UseMutationResult<
-  DatasetArchCheck,
-  Error,
-  { readonly archId: number; readonly datasetId: string; readonly payload: SaveManualReviewInput }
-> {
-  const client = useAccountClient();
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ archId, datasetId, payload }) =>
-      saveDatasetArchReview({
-        client,
-        archId,
-        datasetId,
-        payload,
-        signal: new AbortController().signal,
-      }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["models"] });
-    },
-    retry: false,
-  });
-}
-
-/** 按需导出 ACL 过滤通过子集清单 JSON。 */
-export function useExportModelPassedManifest(): UseMutationResult<
-  PassedManifestExport,
-  Error,
-  { readonly archId: number; readonly query: ExportManifestQuery }
-> {
-  const client = useAccountClient();
-  return useMutation({
-    mutationFn: ({ archId, query }) =>
-      exportModelPassedManifest({
-        client,
-        archId,
-        payload: query,
-        signal: new AbortController().signal,
-      }),
-    retry: false,
-  });
-}
-
-/** 将 ACL 过滤通过子集清单原子保存至服务器受控目录，返回可直接送往 L4 工具的绝对路径。 */
-export function useSaveModelPassedManifest(): UseMutationResult<
-  SavedManifestResult,
-  Error,
-  { readonly archId: number; readonly payload: SaveManifestInput }
-> {
-  const client = useAccountClient();
-  return useMutation({
-    mutationFn: ({ archId, payload }) =>
-      saveModelPassedManifest({
-        client,
-        archId,
-        payload,
-        signal: new AbortController().signal,
-      }),
     retry: false,
   });
 }

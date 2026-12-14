@@ -1,4 +1,4 @@
-"""模型架构、权重仓库、准入矩阵与清单导出的领域模型（领域层，Platform v2 M2-B）。
+"""模型架构与权重仓库的领域模型（领域层，Platform v2 M2-B）。
 
 严格遵守 import-linter 分层边界：不依赖 rdp.jobs、rdp.infra.storage 或 Web 框架。
 CheckSpec 保留历史配置与人工清单，自动校验由独立工具统一执行。
@@ -6,24 +6,14 @@ CheckSpec 保留历史配置与人工清单，自动校验由独立工具统一�
 
 from typing import Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-# 架构目录状态、架构生命周期、权重分类、磁盘状态、权重状态、自动结论、人工决策与新鲜度枚举。
+# 架构目录状态、架构生命周期、权重分类、磁盘状态、权重状态与 LeRobot 版本枚举。
 ArchDirStatus = Literal["pending_create", "ready", "missing", "offline"]
 ArchStatus = Literal["active", "retired"]
 WeightKind = Literal["base", "pretrain", "posttrain", "teacher", "other"]
 WeightDiskStatus = Literal["unchecked", "present", "missing", "offline", "transferring"]
 WeightStatus = Literal["active", "archived", "retired"]
-AutoVerdict = Literal["unchecked", "pass", "partial_pass", "warning", "fail", "error"]
-PipelineDecision = Literal["pending_review", "ready", "needs_adaptation", "rejected"]
-FreshnessStatus = Literal[
-    "unchecked",
-    "fresh",
-    "stale_data",
-    "stale_spec",
-    "stale_both",
-    "dataset_removed",
-]
 LeRobotProfile = Literal[
     "lerobot_0_3",
     "lerobot_0_4",
@@ -31,7 +21,6 @@ LeRobotProfile = Literal[
     "lerobot_0_6_plus",
     "custom",
 ]
-ManualCheckStatus = Literal["pending", "pass", "warn", "fail", "na"]
 
 _FROZEN_MODEL = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 _VIEW_MODEL = ConfigDict(frozen=True, extra="forbid")
@@ -91,16 +80,6 @@ class CheckSpec(BaseModel):
     def to_storage_dict(self) -> dict[str, object]:
         """导出用于持久化进 check_spec_json 的确定性 JSON 字典。"""
         return self.model_dump(mode="json")
-
-
-class ManualChecklistAnswer(BaseModel):
-    """人工核验某条 L3 清单的复核结论与备注。"""
-
-    model_config = _FROZEN_MODEL
-
-    key: str = Field(min_length=1, max_length=64, pattern=CHECKLIST_KEY_PATTERN)
-    status: ManualCheckStatus = "pending"
-    note: str = Field(default="", max_length=1000)
 
 
 class ModelTemplate(BaseModel):
@@ -210,177 +189,10 @@ class ModelWeightListResult(BaseModel):
     total_size_bytes: int
 
 
-class DatasetArchLinkView(BaseModel):
-    """数据集规范数据集目录下的单条可见导航链接（供审核抽屉区分直连子集与容器内部子路径）。"""
-
-    model_config = _VIEW_MODEL
-
-    name: str
-    source_path: str
-
-
-class DatasetArchCheckView(BaseModel):
-    """单个数据集与单个模型架构的完整核验、证据包与人工复核视图。"""
-
-    model_config = _VIEW_MODEL
-
-    check_id: int | None
-    dataset_id: str
-    dataset_name: str | None
-    arch_id: int
-    arch_slug: str
-    arch_name: str
-    current_spec_version: int
-    current_data_signature: str | None
-    last_job_id: int | None
-    checked_data_signature: str | None
-    checked_spec_version: int | None
-    auto_verdict: AutoVerdict
-    subset_total: int
-    subset_passed: int
-    subset_warned: int
-    subset_failed: int
-    subset_skipped_offline: int
-    auto_report: dict[str, JsonValue] | None
-    manual_checklist: dict[str, JsonValue] | None
-    pipeline_decision: PipelineDecision
-    decision_note: str | None
-    freshness: FreshnessStatus
-    checked_at: AwareDatetime | None
-    reviewed_by_id: int | None
-    reviewed_by_name: str | None
-    reviewed_at: AwareDatetime | None
-    dataset_links: tuple[DatasetArchLinkView, ...] = ()
-
-
-class AdmissionMatrixItem(BaseModel):
-    """准入矩阵单行摘要（不含大体积逐子集明细 JSON，保障大库列表轻快）。"""
-
-    model_config = _VIEW_MODEL
-
-    dataset_id: str
-    dataset_name: str
-    data_origin: str | None
-    robot_model: str | None
-    fps: int | None
-    current_data_signature: str | None
-    check_id: int | None
-    last_job_id: int | None
-    checked_data_signature: str | None
-    checked_spec_version: int | None
-    auto_verdict: AutoVerdict
-    subset_total: int
-    subset_passed: int
-    subset_warned: int
-    subset_failed: int
-    subset_skipped_offline: int
-    pipeline_decision: PipelineDecision
-    decision_note: str | None
-    freshness: FreshnessStatus
-    checked_at: AwareDatetime | None
-    reviewed_by_name: str | None
-    reviewed_at: AwareDatetime | None
-    dataset_removed: bool = False
-
-
-class AdmissionMatrixResult(BaseModel):
-    """某模型架构下全部可见数据集的准入矩阵与聚合计数。"""
-
-    model_config = _VIEW_MODEL
-
-    arch_id: int
-    arch_slug: str
-    arch_name: str
-    spec_version: int
-    total_count: int
-    verdict_counts: dict[str, int]
-    freshness_counts: dict[str, int]
-    decision_counts: dict[str, int]
-    items: tuple[AdmissionMatrixItem, ...]
-
-
-class ManifestExportFilters(BaseModel):
-    """通过子集清单导出时实际生效的筛选条件回显。"""
-
-    model_config = _VIEW_MODEL
-
-    include_warn: bool = True
-    only_ready: bool = False
-    exclude_stale: bool = False
-    dataset_ids: tuple[str, ...] = ()
-    subset_paths: tuple[str, ...] = ()
-
-
-class PassedSubsetManifestEntry(BaseModel):
-    """清单导出中的单个通过子集条目（已按 ACL 裁剪）。"""
-
-    model_config = _VIEW_MODEL
-
-    subset_path: str
-    subset_rel_path: str | None = None
-    storage_root_name: str | None = None
-    verdict: Literal["pass", "warn"]
-    codebase_version: str | None = None
-    normalized_version: str | None = None
-    robot_type: str | None = None
-    fps: float | None = None
-    total_episodes: int | None = None
-    total_frames: int | None = None
-    state_dim: int | None = None
-    action_dim: int | None = None
-    camera_keys: tuple[str, ...] = ()
-
-
-class PassedDatasetManifestEntry(BaseModel):
-    """清单导出中的单个可见数据集及其通过子集列表。"""
-
-    model_config = _VIEW_MODEL
-
-    dataset_id: str
-    dataset_name: str | None
-    robot_model: str | None = None
-    data_signature: str | None
-    freshness: FreshnessStatus
-    auto_verdict: AutoVerdict
-    pipeline_decision: PipelineDecision
-    passed_subsets: tuple[PassedSubsetManifestEntry, ...]
-
-
-class PassedManifestExport(BaseModel):
-    """面向训练脚本直接消费的 ACL 过滤通过子集清单 JSON。"""
-
-    model_config = _VIEW_MODEL
-
-    schema_version: str = "1.0"
-    export_filters: ManifestExportFilters = Field(default_factory=ManifestExportFilters)
-    arch_id: int
-    arch_slug: str
-    arch_name: str
-    spec_version: int
-    exported_at: AwareDatetime
-    dataset_count: int
-    subset_count: int
-    datasets: tuple[PassedDatasetManifestEntry, ...]
-
-
 class DatasetModelSummary(BaseModel):
-    """供数据集详情页（/datasets/$id）嵌入卡片消费的跨架构准入与关联权重摘要。"""
+    """供数据集详情页（/datasets/$id）嵌入卡片消费的关联权重摘要。"""
 
     model_config = _VIEW_MODEL
 
     dataset_id: str
-    checks: tuple[DatasetArchCheckView, ...]
     weights: tuple[ModelWeightView, ...]
-
-
-class AutoReviewResult(BaseModel):
-    """对已完成自动检测的「待人工审核」数据集批量执行智能初审后的汇总响应。"""
-
-    model_config = _VIEW_MODEL
-
-    arch_id: int
-    reviewed_count: int
-    ready_count: int
-    needs_adaptation_count: int
-    skipped_count: int
-    sampled_subset_dataset_ids: tuple[str, ...] = ()

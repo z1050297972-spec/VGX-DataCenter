@@ -1,19 +1,11 @@
-"""模型架构、默认权重设置、权重台账、准入矩阵与清单导出领域服务测试（M2-B）。
-
-覆盖：
-1. 预置模板库（含 LingBot-VLA v2 与 5 项经典 VLA L3 清单）与静态依赖红线；
-2. 全局默认权重设置与模型架构 CRUD（留空/继承默认根、同根防重/防嵌套、spec_version 递增驱动 stale_spec、改目录重置 pending_create）；
-3. 权重台账精简契约（5 核心字段 + weight_kind + dataset_ids_json，绝无 weight_format/source_note，绝无物理删盘）；
-4. ACL 彻底隔离与跨根子集清单裁剪；
-5. data_signature 变化驱动 stale_data / stale_both，及重建数据集索引不丢失永久核验与人工审核结论。
-"""
+"""模型架构、默认设置与权重台账的服务契约，覆盖模板、变更和存储权限。"""
 
 import ast
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import Engine, delete, select
+from sqlalchemy import Engine, select
 
 from rdp.accounts.errors import AuthorizationError
 from rdp.accounts.models import AccountRow
@@ -27,14 +19,9 @@ from rdp.infra.state import initialize_state, state_paths
 from rdp.jobs.datasets.models import DatasetRow, DatasetScanRow, EntryRow, LinkRow, SourceRow
 from rdp.models import (
     ActorScope,
-    AdmissionMatrixFilter,
     CheckSpec,
     CreateArchitectureInput,
     CreateWeightInput,
-    DatasetArchitectureCheckRow,
-    ManifestExportOptions,
-    ManualChecklistAnswer,
-    ManualReviewInput,
     ModelConflictError,
     ModelInputError,
     ModelWeightRow,
@@ -44,21 +31,16 @@ from rdp.models import (
     WriteContext,
     create_architecture,
     create_weight,
-    export_passed_manifest,
     get_architecture,
-    get_dataset_arch_check,
     get_model_settings,
     get_template,
     get_weight,
-    list_admission_matrix,
     list_architectures,
-    list_checks_for_dataset,
     list_templates,
     list_weights,
     list_weights_for_dataset,
     reactivate_architecture,
     retire_architecture,
-    save_manual_review,
     set_weight_status,
     update_architecture,
     update_model_settings,
@@ -713,215 +695,5 @@ def test_weights_acl_isolation_and_no_disk_delete(tmp_path: Path) -> None:
             assert len(list_weights_for_dataset(session, "ds-visible", scope=admin_scope)) == 2
             member_ds_weights = list_weights_for_dataset(session, "ds-visible", scope=member_scope)
             assert [item.weight_id for item in member_ds_weights] == [w_pub.weight_id]
-    finally:
-        engine.dispose()
-
-
-def test_freshness_rebuild_index_persistence_and_cross_root_manifest_cropping(
-    tmp_path: Path,
-) -> None:
-    """契约：data_signature/spec_version 驱动 6 态新鲜度、重建索引保留核验记录、跨根清单裁剪禁访根子集。"""
-    engine = _build_engine(tmp_path)
-    try:
-        _seed_roots(engine)
-        # 跨根数据集：一个子集在可读根 disk_ds_a，另一个子集在禁访根 disk_ds_secret。
-        _seed_dataset(
-            engine,
-            dataset_id="ds-cross",
-            name="跨根数据集",
-            data_signature="sig-1",
-            sources=(
-                ("s-pub", "disk_ds_a", "/srv/fake_storage/ds_a/sub_pub"),
-                ("s-sec", "disk_ds_secret", "/srv/fake_storage/ds_secret/sub_sec"),
-            ),
-        )
-        _seed_dataset(
-            engine,
-            dataset_id="ds-only-secret",
-            name="纯禁访数据集",
-            data_signature="sig-sec",
-            sources=(("s-only", "disk_ds_secret", "/srv/fake_storage/ds_secret/only"),),
-        )
-        admin_ctx = WriteContext(actor=ADMIN_ACTOR, audit=AUDIT, now=T1, role="administrator")
-        admin_scope = ActorScope(account_id=1, role="administrator")
-        member_scope = ActorScope(account_id=2, role="member")
-
-        with session_scope(engine) as session:
-            arch = create_architecture(
-                session,
-                CreateArchitectureInput(
-                    slug="vla_check",
-                    name="VLA 核验架构",
-                    template_id="lingbot_vla_v2",
-                    inherit_default_storage=False,
-                ),
-                ctx=admin_ctx,
-            )
-            session.add(
-                DatasetArchitectureCheckRow(
-                    dataset_id="ds-cross",
-                    arch_id=arch.arch_id,
-                    last_job_id=10,
-                    checked_data_signature="sig-1",
-                    checked_spec_version=1,
-                    auto_verdict="pass",
-                    subset_total=2,
-                    subset_passed=2,
-                    subset_warned=0,
-                    subset_failed=0,
-                    subset_skipped_offline=0,
-                    auto_report_json={
-                        "version": 1,
-                        "subsets": [
-                            {
-                                "subset_path": "/srv/fake_storage/ds_a/libero_v3/sub_pub",
-                                "storage_root_name": "disk_ds_a",
-                                "verdict": "pass",
-                                "shallow": {
-                                    "codebase_version": "v2.1",
-                                    "fps": 30.0,
-                                    "state_shape": [14],
-                                    "action_shape": [7],
-                                },
-                            },
-                            {
-                                "subset_path": "/srv/fake_storage/ds_secret/sub_sec",
-                                "storage_root_name": "disk_ds_secret",
-                                "verdict": "pass",
-                                "shallow": {
-                                    "codebase_version": "v2.1",
-                                    "fps": 30.0,
-                                    "state_shape": [2, 4],
-                                    "action_shape": [8],
-                                },
-                            },
-                        ],
-                    },
-                    pipeline_decision="pending_review",
-                    checked_at=T1,
-                )
-            )
-            session.flush()
-
-            # 1. 人工复核保存与审计日志。
-            reviewed = save_manual_review(
-                session,
-                arch.arch_id,
-                "ds-cross",
-                ManualReviewInput(
-                    manual_checklist=(
-                        ManualChecklistAnswer(
-                            key="state_action_semantics", status="pass", note="维度顺序正确"
-                        ),
-                    ),
-                    pipeline_decision="ready",
-                    decision_note="准予进入训练",
-                ),
-                ctx=admin_ctx,
-            )
-            assert reviewed.freshness == "fresh"
-            assert reviewed.pipeline_decision == "ready"
-            assert reviewed.reviewed_by_name == "管理员"
-
-            # 2. 成员准入矩阵彻底隐藏纯禁访数据集，且跨根数据集的详情与清单裁剪禁访根子集！
-            member_matrix = list_admission_matrix(session, arch.arch_id, scope=member_scope)
-            assert [item.dataset_id for item in member_matrix.items] == ["ds-cross"]
-
-            with pytest.raises(AuthorizationError):
-                get_dataset_arch_check(session, arch.arch_id, "ds-only-secret", scope=member_scope)
-            with pytest.raises(AuthorizationError):
-                list_checks_for_dataset(session, "ds-only-secret", scope=member_scope)
-
-            member_detail = get_dataset_arch_check(
-                session, arch.arch_id, "ds-cross", scope=member_scope
-            )
-            assert member_detail.auto_report is not None
-            assert "/srv/fake_storage/ds_secret" not in str(member_detail.auto_report)
-            assert len(member_detail.dataset_links) == 1
-            assert "/srv/fake_storage/ds_secret" not in str(member_detail.dataset_links)
-            admin_detail = get_dataset_arch_check(
-                session, arch.arch_id, "ds-cross", scope=admin_scope
-            )
-            assert len(admin_detail.dataset_links) == 2
-
-            member_manifest = export_passed_manifest(
-                session,
-                arch.arch_id,
-                scope=member_scope,
-                now=T2,
-                options=ManifestExportOptions(only_ready=True, exclude_stale=True),
-            )
-            assert member_manifest.schema_version == "1.0"
-            assert member_manifest.export_filters.only_ready is True
-            assert member_manifest.export_filters.exclude_stale is True
-            assert member_manifest.export_filters.include_warn is True
-            assert member_manifest.dataset_count == 1
-            assert member_manifest.subset_count == 1
-            assert member_manifest.datasets[0].robot_model == "r1lite"
-            pub_sub = member_manifest.datasets[0].passed_subsets[0]
-            assert pub_sub.subset_path == "/srv/fake_storage/ds_a/libero_v3/sub_pub"
-            assert pub_sub.subset_rel_path == "libero_v3/sub_pub"
-            assert pub_sub.state_dim == 14
-            assert pub_sub.action_dim == 7
-
-            admin_manifest = export_passed_manifest(
-                session, arch.arch_id, scope=admin_scope, now=T2
-            )
-            assert admin_manifest.subset_count == 2
-            assert admin_manifest.datasets[0].passed_subsets[1].state_dim == 8
-            assert admin_manifest.datasets[0].passed_subsets[1].subset_rel_path == "sub_sec"
-
-            # 3. data_signature 变动 -> stale_data；再升 spec_version -> stale_both。
-            ds_row = session.get(DatasetRow, "ds-cross")
-            assert ds_row is not None
-            ds_row.data_signature = "sig-2"
-            session.flush()
-            assert (
-                get_dataset_arch_check(
-                    session, arch.arch_id, "ds-cross", scope=admin_scope
-                ).freshness
-                == "stale_data"
-            )
-
-            update_architecture(
-                session,
-                arch.arch_id,
-                UpdateArchitectureInput(
-                    check_spec=arch.check_spec.model_copy(update={"manual_checklist": ()})
-                ),
-                ctx=admin_ctx,
-            )
-            stale_both = get_dataset_arch_check(
-                session, arch.arch_id, "ds-cross", scope=admin_scope
-            )
-            assert stale_both.freshness == "stale_both"
-            stale_matrix = list_admission_matrix(
-                session,
-                arch.arch_id,
-                scope=admin_scope,
-                filters=AdmissionMatrixFilter(only_stale=True),
-            )
-            assert [item.dataset_id for item in stale_matrix.items] == ["ds-cross"]
-
-            # 4. 全量清空重建 datasets 索引表：永久核验与人工审核结论完好无损！
-            session.execute(delete(DatasetRow))
-            session.flush()
-            still_there = session.scalar(
-                select(DatasetArchitectureCheckRow).where(
-                    DatasetArchitectureCheckRow.dataset_id == "ds-cross",
-                    DatasetArchitectureCheckRow.arch_id == arch.arch_id,
-                )
-            )
-            assert still_there is not None
-            assert still_there.pipeline_decision == "ready"
-            assert still_there.decision_note == "准予进入训练"
-            removed_matrix = list_admission_matrix(
-                session,
-                arch.arch_id,
-                scope=admin_scope,
-                filters=AdmissionMatrixFilter(include_removed=True),
-            )
-            assert removed_matrix.items[0].freshness == "dataset_removed"
-            assert removed_matrix.items[0].dataset_removed is True
     finally:
         engine.dispose()

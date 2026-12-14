@@ -60,9 +60,7 @@ _GLOBAL_ROOT_JOB_TYPES: frozenset[str] = frozenset(
     }
 )
 # Platform v2 模型架构与权重相关作业类型（预留统一识别）。
-_MODEL_JOB_TYPES: frozenset[str] = frozenset(
-    {"model_weights_scan", "model_arch_ensure_dir", "dataset_arch_check"}
-)
+_MODEL_JOB_TYPES: frozenset[str] = frozenset({"model_weights_scan", "model_arch_ensure_dir"})
 # 关联工具运行父作业的参数键，用于识别活跃的 tool_ingest / tool_cleanup / 原地续跑作业占用。
 _PARENT_JOB_REF_KEYS: tuple[str, ...] = ("run_job_id", "resume_from_job_id")
 _MAX_PARENT_REF_DEPTH = 4
@@ -347,7 +345,7 @@ def _model_job_uses_root(
     arch_ids: frozenset[int],
     weight_ids: frozenset[int],
 ) -> bool:
-    """识别 model_weights_scan / model_arch_ensure_dir / dataset_arch_check 对目标根的占用。"""
+    """识别 model_weights_scan / model_arch_ensure_dir 对目标根的占用。"""
     arch_id = params.get("arch_id")
     if type(arch_id) is int and arch_id in arch_ids:
         return True

@@ -571,6 +571,6 @@ def test_large_receipt_over_2mib_and_dataset_meta_and_rdp_dl_incomplete_markers(
     # 验证第 2 项 同时捕获 .part 与 .rdp-dl-verified.json。
     (ds_dir / ".rdp-dl-verified.json").write_text("{}", encoding="utf-8")
     (ds_dir / "ep0.mp4.part").write_bytes(b"part")
-    report = ValidatorRun(install_validator(tmp_path / "nav")).inspect(ds_dir)
-    assert report.l1_checks[1].status == "fail"
-    assert report.l1_checks[1].evidence["count"] == 2
+    report = json.loads(ValidatorRun(install_validator(tmp_path / "nav")).inspect(ds_dir))
+    assert report["l1_checks"][1]["status"] == "fail"
+    assert report["l1_checks"][1]["evidence"]["count"] == 2

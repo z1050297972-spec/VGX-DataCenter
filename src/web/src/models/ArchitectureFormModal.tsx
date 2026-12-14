@@ -224,14 +224,14 @@ function ArchitectureFormBody({
           type="info"
           showIcon
           title="请确认新建的是「机器人训练准入架构」"
-          description="此处创建的架构会自动进入「数据准入矩阵」用于核验机器人数据集。若仅需登记 Qwen、FLUX、SAM 等通用视觉/多模态基座或工具模型权重，请关闭此窗口，前往「权重仓库 → 手动登记 / 占位」选择「独立模型（不绑定架构）」。"
+          description="数据集检查独立运行，无需创建架构。若仅需登记 Qwen、FLUX、SAM 等通用视觉/多模态基座或工具模型权重，请关闭此窗口，前往「权重仓库 → 手动登记 / 占位」选择「独立模型（不绑定架构）」。"
         />
       ) : (
         <Alert
           type="info"
           showIcon
           title="编辑模型架构提示"
-          description="修改名称不会改变磁盘目录。更新人工核对清单后，系统会升级规则版本，并将旧结果标记为“规则已升级”。"
+          description="修改名称不会改变磁盘目录。更新人工核对清单后，系统会升级规则版本，已有数据集报告保持不变。"
         />
       )}
       {activeError && <DiagnosticCard failure={toFailureView(activeError)} />}

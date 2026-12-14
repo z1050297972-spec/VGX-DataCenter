@@ -46,8 +46,8 @@ const WORKBENCH_ENTRIES: readonly WorkbenchEntry[] = [
   {
     to: "/models",
     title: "模型与权重",
-    tag: "模型准入",
-    description: "检查数据集能否用于训练，管理模型架构和权重文件。",
+    tag: "数据集检查",
+    description: "检查 LeRobot 数据集，管理模型架构和权重文件。",
   },
   {
     to: "/downloads",

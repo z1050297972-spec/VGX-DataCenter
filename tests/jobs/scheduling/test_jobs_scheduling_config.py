@@ -148,10 +148,10 @@ def test_production_types() -> None:
         )
         for item in definitions
     ] == [
-        ("dataset_arch_check", "检测数据集模型架构准入", "restart", 1, False),
         ("dataset_enrich_metadata", "自动补全数据集信息", "interrupt", 1, False),
         ("dataset_rescan", "重新扫描数据集", "restart", 1, False),
         ("dataset_sizing", "统计数据集大小", "restart", 1, False),
+        ("dataset_validation", "数据集检查", "restart", 1, False),
         ("example_count", "示例：数数", "interrupt", 1, False),
         ("example_gpu", "示例：占用 GPU", "interrupt", 1, True),
         ("example_navigation", "示例：写锁", "interrupt", 1, False),

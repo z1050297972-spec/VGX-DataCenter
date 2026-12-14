@@ -4,9 +4,8 @@
 不触碰宿主真实存储目录，全面验证 4 条跨功能契约链路：
 1. F3 动态改根路径（A -> B）→ F1 路径迁移精准折叠与勾选应用（100% 保留人工标注并收口迁移单）；
 2. F2 混合根建架构目录并登记权重 → F1 第 2 层动态排除（weight_dir 诊断）+ F3 删根/改用途硬阻断；
-3. F1 同步入库 → data_signature 驱动 F2 准入新鲜度（fresh / stale_data / stale_both / dataset_removed）
-   + 索引重建永久表持久性 + 安全移入 已移除/；
-4. F3 彻底隔离 ACL → F1 全端点 403、F2 矩阵/权重/跨根清单严格裁剪与 Worker 撤权前复验中止。
+3. 多子集检查、报告读取、索引重建与安全移除。
+4. 权重和报告按存储根隔离，撤权后禁止执行已排队作业。
 """
 
 from __future__ import annotations
@@ -51,6 +50,7 @@ from rdp.jobs.datasets.rebuild import clear_index, plan_rebuild
 from rdp.jobs.datasets.rescan import RescanDependencies
 from rdp.jobs.datasets.types import JsonObject
 from rdp.jobs.execution import ExecutionWork, ExecutorDependencies, execute_job
+from rdp.jobs.file_viewer import FileViewerService
 from rdp.jobs.model_registry import ModelRegistryDependencies
 from rdp.jobs.models import JobRow
 from rdp.jobs.navwrite.jsonio import dump_navigation_json
@@ -478,6 +478,9 @@ def _platform_v2_env(tmp_path: Path) -> Generator[PlatformV2Env]:
         app = create_app(None, database=base.engine, clock=base.clock)
         app.state.account_service = base.service
         configure_jobs(app, paths, web_registry, scheduling=scheduling)
+        app.state.file_viewer_service = FileViewerService(
+            base.engine, nav_root, inspector, checker.options
+        )
         configure_models(
             app,
             engine=base.engine,
@@ -742,35 +745,6 @@ def test_chain2_f2_weight_dir_f1_mixed_exclusion_and_f3_hard_block(tmp_path: Pat
         assert (weight_dir / "model.safetensors").read_bytes() == b"safetensors-payload"
 
 
-def _full_lingbot_manual_checklist() -> list[dict[str, str]]:
-    """构造 LingBot-VLA v2 全部 5 项 L3 人工复核清单通过载荷。"""
-    keys = (
-        "state_action_semantics",
-        "gripper_direction_range",
-        "camera_views_resolution",
-        "task_instruction_quality",
-        "coordinate_unit_consistency",
-    )
-    return [{"key": key, "status": "pass", "note": f"{key} 已核验"} for key in keys]
-
-
-def _matrix_row_for(
-    env: PlatformV2Env,
-    arch_id: int,
-    dataset_id: str,
-    *,
-    include_removed: bool = False,
-) -> dict[str, Any]:
-    """查询指定架构准入矩阵并返回目标数据集对应行。"""
-    params = {"include_removed": "true"} if include_removed else None
-    resp = env.api.client.get(
-        f"/api/models/architectures/{arch_id}/admission-matrix", params=params
-    )
-    assert resp.status_code == 200, resp.text
-    items = cast(list[dict[str, Any]], resp.json()["items"])
-    return next(row for row in items if row["dataset_id"] == dataset_id)
-
-
 def _assert_permanent_model_tables_intact(
     env: PlatformV2Env,
     *,
@@ -804,21 +778,13 @@ def _assert_permanent_model_tables_intact(
         assert persisted_weight.name == "LingBot C3 Weight"
         assert persisted_weight.dataset_ids_json == [dataset_id]
 
-    rebuilt_row = _matrix_row_for(env, arch_id, dataset_id)
-    assert rebuilt_row["freshness"] == "stale_both"
-    assert rebuilt_row["pipeline_decision"] == "ready"
     weights_resp = env.api.client.get("/api/models/weights", params={"arch_id": arch_id})
     assert weights_resp.status_code == 200
     assert [row["weight_id"] for row in weights_resp.json()["items"]] == [weight_id]
 
 
-def test_chain3_f1_sync_data_signature_f2_freshness_rebuild_and_safe_removal(
-    tmp_path: Path,
-) -> None:
-    """链路 3 契约：F1 新增同步 -> F2 LingBot-VLA v2 准入通过(fresh)与 L3 审核 -> 盘上增子集经 F1 增量同步
-    触发 data_signature 变更与 stale_data(保留人工审核) -> 改 check_spec 变 stale_both ->
-    全量索引重建不损永久表 -> 删盘经 F1 扫描(default_selected=False)与安全移入 已移除/ 后报 dataset_removed。
-    """
+def test_chain3_validation_reports_rebuild_and_safe_removal(tmp_path: Path) -> None:
+    """真实工具逐子集写报告，文件接口返回原文，索引重建不影响权重和既有历史记录。"""
     with _platform_v2_env(tmp_path) as env:
         assert env.api.login().status_code == 200
         review_note = "L3 五项人工复核全部放行"
@@ -861,7 +827,7 @@ def test_chain3_f1_sync_data_signature_f2_freshness_rebuild_and_safe_removal(
             sig_v1 = ds_row.data_signature
             assert sig_v1 is not None and len(sig_v1) == 64
 
-        # 2. 创建 LingBot-VLA v2 架构、建权重目录、登记 1 条关联权重，并运行 dataset_arch_check。
+        # 2. 创建 LingBot-VLA v2 架构、建权重目录、登记 1 条关联权重，并运行 dataset_validation。
         arch_resp = env.api.client.post(
             "/api/models/architectures",
             json={
@@ -893,33 +859,48 @@ def test_chain3_f1_sync_data_signature_f2_freshness_rebuild_and_safe_removal(
         assert weight_resp.status_code == 201, weight_resp.text
         weight_id = int(weight_resp.json()["weight_id"])
 
-        check_resp = env.api.client.post(
-            f"/api/models/architectures/{arch_id}/checks",
-            json={"dataset_ids": [dataset_id], "deep": False},
+        # 旧记录只用于验证升级后不会丢失，新的作业不再写此表。
+        with session_scope(env.api.engine) as session:
+            session.add(
+                DatasetArchitectureCheckRow(
+                    arch_id=arch_id,
+                    dataset_id=dataset_id,
+                    auto_verdict="pass",
+                    pipeline_decision="ready",
+                    decision_note=review_note,
+                    checked_data_signature=sig_v1,
+                )
+            )
+        response = env.api.client.post(
+            "/api/jobs",
+            json={"type_name": "dataset_validation", "parameters": {"dataset_id": dataset_id}},
         )
-        assert check_resp.status_code == 202, check_resp.text
-        check_rec = env.run_queued_job(check_resp.json()["job_id"])
-        assert check_rec.summary is not None and check_rec.summary.outcome is JobOutcome.SUCCEEDED
-
-        item1 = _matrix_row_for(env, arch_id, dataset_id)
-        assert item1["auto_verdict"] == "pass"
-        assert item1["subset_total"] == 2 and item1["subset_passed"] == 2
-        assert item1["freshness"] == "fresh"
-        assert item1["checked_data_signature"] == sig_v1
-
-        # 提交 L3 人工审核（pipeline_decision="ready"）。
-        review_resp = env.api.client.put(
-            f"/api/models/architectures/{arch_id}/checks/{dataset_id}/review",
-            json={
-                "pipeline_decision": "ready",
-                "decision_note": review_note,
-                "manual_checklist": _full_lingbot_manual_checklist(),
-            },
+        assert response.status_code == 201, response.text
+        job = env.run_queued_job(response.json()["job_id"])
+        assert job.summary is not None and job.summary.outcome == JobOutcome.SUCCEEDED, (
+            job.diagnostics
         )
-        assert review_resp.status_code == 200, review_resp.text
-        assert review_resp.json()["pipeline_decision"] == "ready"
+        reports = env.api.client.get(
+            f"/api/models/datasets/{dataset_id}/validations/{job.job_id}/reports"
+        )
+        assert reports.status_code == 200 and len(reports.json()) == 2, reports.text
+        for location in reports.json():
+            link, path = location.split("/", 1)
+            text = env.api.client.get(
+                f"/api/datasets/{dataset_id}/file", params={"link_name": link, "path": path}
+            )
+            assert text.status_code == 200, text.text
+            assert len(text.json()["l1_checks"]) == 11
+            assert text.content == (Path(text.json()["directory"]) / "report.json").read_bytes()
+        assert not (suite_dir / "report.json").exists()
+        summary = env.api.client.get(f"/api/models/datasets/{dataset_id}/summary").json()
+        assert "checks" not in summary and summary["weights"][0]["weight_id"] == weight_id
+        assert (
+            env.api.client.get(f"/api/models/architectures/{arch_id}/admission-matrix").status_code
+            == 404
+        )
 
-        # 3. 盘上新增第 3 个子集目录并经 F1 增量同步：data_signature 变更、F2 立刻推导 stale_data 且保留人工审核。
+        # 新增子集后重新索引，原有报告不影响扫描和签名更新。
         _build_lerobot_v3_subset(suite_dir / "sub_03", task_text="wipe table")
         scan2_id, report2 = env.run_sync_scan(["disk_c3"])
         upd_item = next(item for item in report2.existing_updates if item.dataset_id == dataset_id)
@@ -933,14 +914,7 @@ def test_chain3_f1_sync_data_signature_f2_freshness_rebuild_and_safe_removal(
             sig_v2 = ds_after_add.data_signature
             assert sig_v2 is not None and sig_v2 != sig_v1
 
-        item2 = _matrix_row_for(env, arch_id, dataset_id)
-        assert item2["freshness"] == "stale_data"
-        assert item2["current_data_signature"] == sig_v2
-        assert item2["checked_data_signature"] == sig_v1
-        assert item2["pipeline_decision"] == "ready"
-        assert item2["decision_note"] == review_note
-
-        # 4. 修改架构 check_spec（spec_version 1 -> 2），验证 freshness 推导为 stale_both。
+        # 4. 修改架构 check_spec（spec_version 1 -> 2）。
         updated_spec = dict(arch_data["check_spec"])
         updated_spec["manual_checklist"] = []
         patch_arch = env.api.client.patch(
@@ -948,10 +922,6 @@ def test_chain3_f1_sync_data_signature_f2_freshness_rebuild_and_safe_removal(
             json={"check_spec": updated_spec},
         )
         assert patch_arch.status_code == 200 and patch_arch.json()["spec_version"] == 2
-        item3 = _matrix_row_for(env, arch_id, dataset_id)
-        assert item3["freshness"] == "stale_both"
-        assert item3["pipeline_decision"] == "ready"
-
         # 5. 触发一次全量数据集索引清空重建（clear_index + replace_index），验证两张永久表记录完好无损。
         rebuild_plan = plan_rebuild(env.rescan, clock=env.clock)
         with session_scope(env.api.engine) as session:
@@ -968,7 +938,7 @@ def test_chain3_f1_sync_data_signature_f2_freshness_rebuild_and_safe_removal(
         )
 
         # 6. 删除 tmp_path 内盘上数据集目录 -> F1 扫描报 suspected_removals(default_selected=False)
-        #    -> 显式勾选应用安全移入 已移除/<dataset_id>_<name>/ -> F2 准入矩阵报告 dataset_removed。
+        #    -> 显式勾选应用安全移入 已移除/<dataset_id>_<name>/。
         shutil.rmtree(suite_dir)
         scan3_id, report3 = env.run_sync_scan(["disk_c3"])
         rem_item = next(
@@ -982,19 +952,6 @@ def test_chain3_f1_sync_data_signature_f2_freshness_rebuild_and_safe_removal(
         assert not (
             env.nav_root / "已移除" / f"{dataset_id}_vla_suite__格式_1" / "原始路径.json"
         ).is_file()
-
-        item4 = _matrix_row_for(env, arch_id, dataset_id, include_removed=True)
-        assert item4["freshness"] == "dataset_removed"
-        assert item4["dataset_removed"] is True
-        assert item4["pipeline_decision"] == "ready"
-
-        detail_removed = env.api.client.get(
-            f"/api/models/architectures/{arch_id}/checks/{dataset_id}"
-        )
-        assert detail_removed.status_code == 200
-        assert detail_removed.json()["freshness"] == "dataset_removed"
-        assert detail_removed.json()["current_data_signature"] is None
-        assert detail_removed.json()["pipeline_decision"] == "ready"
 
 
 def _assert_member_storage_sync_forbidden(env: PlatformV2Env, scan_id: int) -> None:
@@ -1014,16 +971,10 @@ def _assert_member_storage_sync_forbidden(env: PlatformV2Env, scan_id: int) -> N
     visible_types = {item["type_name"] for item in jobs_resp.json()["items"]}
     assert "storage_sync_scan" not in visible_types
     assert "storage_sync_apply" not in visible_types
-    assert "dataset_arch_check" not in visible_types
 
 
-def test_chain4_f3_acl_isolation_across_f1_f2_manifest_and_worker_recheck(
-    tmp_path: Path,
-) -> None:
-    """链路 4 契约：F3 配置成员 root_a=read / root_b=none 后，成员调用全部 /api/storage-sync/* 均 403；
-    F2 准入矩阵与权重列表严格隔离 root_b；跨 root_a+root_b 数据集清单导出仅保留 root_a 侧子集并携带
-    data_signature 与 UTC exported_at；成员排队 dataset_arch_check 后被撤权时 Worker 执行前复验拦截中止。
-    """
+def test_chain4_storage_report_acl_and_worker_recheck(tmp_path: Path) -> None:
+    """报告列表按根裁剪，成员无写权限或执行前被撤权不能发布报告。"""
     with _platform_v2_env(tmp_path) as env:
         alice = add_actor(env.api, name="alice")
         alice_id = alice.identity.account.account_id
@@ -1126,7 +1077,7 @@ def test_chain4_f3_acl_isolation_across_f1_f2_manifest_and_worker_recheck(
             cross_sig = rows_by_name["CrossAB"].data_signature
             assert cross_sig is not None and len(cross_sig) == 64
 
-        # 3. 分别在 root_a 与 root_b 上创建 F2 模型架构并登记权重，并由管理员跑完 3 个数据集的准入检测。
+        # 3. 分别在 root_a 与 root_b 上创建 F2 模型架构并登记权重，并由管理员检查跨根数据集。
         arch_a_id = int(
             env.api.client.post(
                 "/api/models/architectures",
@@ -1174,93 +1125,41 @@ def test_chain4_f3_acl_isolation_across_f1_f2_manifest_and_worker_recheck(
             ).json()["weight_id"]
         )
 
-        admin_check = env.api.client.post(
-            f"/api/models/architectures/{arch_a_id}/checks",
-            json={"dataset_ids": [ds_a_id, ds_b_id, ds_cross_id], "deep": False},
-        )
-        assert admin_check.status_code == 202
-        admin_check_rec = env.run_queued_job(admin_check.json()["job_id"])
-        assert admin_check_rec.summary is not None
-        assert admin_check_rec.summary.outcome is JobOutcome.SUCCEEDED
+        def submit(target: str):
+            return env.api.client.post(
+                "/api/jobs",
+                json={"type_name": "dataset_validation", "parameters": {"dataset_id": target}},
+            )
 
-        # 4. 切到普通成员 alice 验证 F1 & F2 全部 ACL 隔离边界。
+        admin_check = submit(ds_cross_id)
+        assert admin_check.status_code == 201
+        cross_job = env.run_queued_job(admin_check.json()["job_id"])
+        assert cross_job.summary and cross_job.summary.outcome == JobOutcome.SUCCEEDED
+        report_url = f"/api/models/datasets/{ds_cross_id}/validations/{cross_job.job_id}/reports"
+        assert env.api.client.get(report_url).json() == ["sub_a/report.json", "sub_b/report.json"]
         assert env.api.login("alice", _MEMBER_SECRET).status_code == 200
-
-        # 4a. 全部 /api/storage-sync/* 端点均返回 403，且作业列表隐藏管理员同步与含禁访数据集的检测作业。
         _assert_member_storage_sync_forbidden(env, scan_id)
-
-        # 4b. F2 准入矩阵仅见含 root_a 数据的条目（绝不见 root_b 专属数据集）；权重列表仅见 root_a 权重。
-        member_matrix = env.api.client.get(
-            f"/api/models/architectures/{arch_a_id}/admission-matrix"
-        )
-        assert member_matrix.status_code == 200, member_matrix.text
-        matrix_ids = {row["dataset_id"] for row in member_matrix.json()["items"]}
-        assert matrix_ids == {ds_a_id, ds_cross_id}
-        assert ds_b_id not in matrix_ids
-        assert (
-            env.api.client.get(
-                f"/api/models/architectures/{arch_a_id}/checks/{ds_b_id}"
-            ).status_code
-            == 403
-        )
-        assert (
-            env.api.client.post(
-                f"/api/models/architectures/{arch_a_id}/checks",
-                json={"dataset_ids": [ds_b_id], "deep": False},
-            ).status_code
-            == 403
-        )
-        cross_detail = env.api.client.get(
-            f"/api/models/architectures/{arch_a_id}/checks/{ds_cross_id}"
-        )
-        assert cross_detail.status_code == 200, cross_detail.text
-        assert {
-            sub["storage_root_name"] for sub in cross_detail.json()["auto_report"]["subsets"]
-        } == {"root_a"}
-        assert "cross_sub_b" not in cross_detail.text
-
+        assert env.api.client.get(report_url).json() == ["sub_a/report.json"]
+        assert submit(ds_b_id).status_code == 403
+        assert submit(ds_a_id).status_code == 403
         member_weights = env.api.client.get("/api/models/weights")
         assert member_weights.status_code == 200, member_weights.text
         assert [row["weight_id"] for row in member_weights.json()["items"]] == [weight_a_id]
         assert env.api.client.get(f"/api/models/weights/{weight_b_id}").status_code == 403
 
-        # 4c. 跨 root_a + root_b 导出 manifest：严密剔除 root_b 路径，保留 root_a 通过子集、data_signature 与 UTC exported_at。
-        manifest_resp = env.api.client.get(f"/api/models/architectures/{arch_a_id}/manifest")
-        assert manifest_resp.status_code == 200, manifest_resp.text
-        assert str(root_b_dir) not in manifest_resp.text
-        assert "cross_sub_b" not in manifest_resp.text
-        manifest_body = manifest_resp.json()
-        exported_at_raw = str(manifest_body["exported_at"])
-        exported_dt = datetime.fromisoformat(exported_at_raw.replace("Z", "+00:00"))
-        assert exported_dt.tzinfo == UTC
-
-        exported_by_id = {entry["dataset_id"]: entry for entry in manifest_body["datasets"]}
-        assert set(exported_by_id) == {ds_a_id, ds_cross_id}
-        cross_entry = exported_by_id[ds_cross_id]
-        assert cross_entry["data_signature"] == cross_sig
-        assert len(cross_entry["passed_subsets"]) == 1
-        assert cross_entry["passed_subsets"][0]["storage_root_name"] == "root_a"
-        assert cross_entry["passed_subsets"][0]["subset_path"] == str(cross_sub_a)
-
-        # 4d. 成员排队提交 dataset_arch_check 后被管理员撤权为 none -> Worker 执行前复验以结构化诊断拦截中止。
-        member_check_resp = env.api.client.post(
-            f"/api/models/architectures/{arch_a_id}/checks",
-            json={"dataset_ids": [ds_a_id], "deep": False},
+        assert env.api.login().status_code == 200
+        assert (
+            env.api.client.put(
+                "/api/storage-roots/root_a/permissions",
+                json={"permissions": {str(alice_id): "read_write"}},
+            ).status_code
+            == 200
         )
-        assert member_check_resp.status_code == 202, member_check_resp.text
-        revoked_job_id = int(member_check_resp.json()["job_id"])
-
-        with session_scope(env.api.engine, read_only=True) as session:
-            before_check = session.scalar(
-                select(DatasetArchitectureCheckRow).where(
-                    DatasetArchitectureCheckRow.arch_id == arch_a_id,
-                    DatasetArchitectureCheckRow.dataset_id == ds_a_id,
-                )
-            )
-            assert before_check is not None
-            before_job_id = before_check.last_job_id
-
-        # 管理员撤销 alice 对 root_a 的全部权限（read -> none）。
+        assert env.api.login("alice", _MEMBER_SECRET).status_code == 200
+        member_job = submit(ds_a_id)
+        assert member_job.status_code == 201, member_job.text
+        revoked_job_id = int(member_job.json()["job_id"])
+        # 管理员撤销 alice 对 root_a 的全部权限（read_write -> none）。
         assert env.api.login().status_code == 200
         revoke_resp = env.api.client.put(
             "/api/storage-roots/root_a/permissions",
@@ -1285,12 +1184,4 @@ def test_chain4_f3_acl_isolation_across_f1_f2_manifest_and_worker_recheck(
             and bool(sample.next_step)
             for sample in acl_samples
         )
-        with session_scope(env.api.engine, read_only=True) as session:
-            after_check = session.scalar(
-                select(DatasetArchitectureCheckRow).where(
-                    DatasetArchitectureCheckRow.arch_id == arch_a_id,
-                    DatasetArchitectureCheckRow.dataset_id == ds_a_id,
-                )
-            )
-            assert after_check is not None
-            assert after_check.last_job_id == before_job_id
+        assert not (root_a_dir / "ds_only_a/report.json").exists()

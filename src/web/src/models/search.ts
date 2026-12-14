@@ -7,6 +7,8 @@ export type ModelsTabKey = "architectures" | "admission" | "weights";
 export interface ModelsSearch {
   readonly tab?: ModelsTabKey;
   readonly archId?: number;
+  readonly datasetId?: string;
+  readonly jobId?: string;
 }
 
 /** 校验 `/models` 路由查询参数；非法值静默忽略并回退到默认页签。 */
@@ -14,6 +16,12 @@ export function validateModelsSearch(input: Record<string, unknown>): ModelsSear
   const result: { tab?: ModelsTabKey; archId?: number } = {};
   if (input.tab === "architectures" || input.tab === "admission" || input.tab === "weights") {
     result.tab = input.tab;
+  }
+  if (result.tab === "admission") {
+    const datasetId = typeof input.datasetId === "string" ? input.datasetId : undefined;
+    const jobId =
+      datasetId && /^[1-9]\d*$/u.test(String(input.jobId)) ? String(input.jobId) : undefined;
+    return { tab: result.tab, datasetId, jobId };
   }
   const rawArch = input.archId;
   if (typeof rawArch === "number" && Number.isSafeInteger(rawArch) && rawArch > 0) {

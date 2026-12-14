@@ -523,19 +523,24 @@ def _inspect_lerobot(command: Command, inputs: RuntimeInputs, *, console: Consol
         return 2
     nav_root = load_config(environ=inputs.environ, home=inputs.home).config.nav_root
     try:
-        result = ValidatorRun(nav_root).inspect(target)
+        # 仅本地命令需要读取 verdict 来保持退出码和 --arch 标签约定。
+        result: dict[str, object] = json.loads(ValidatorRun(nav_root).inspect(target))
+        verdict = result["verdict"]
+    except (ValueError, KeyError, TypeError) as error:
+        console.stderr.write(f"lerobot_validator 报告不可读，{error}\n")
+        return 1
     except (InputError, ExternalError) as error:
         for item in error.diagnostics:
             console.stderr.write(render_diagnostic(item) + "\n")
         return 1
-    payload = {"arch": command.inspect_arch, **result.model_dump(mode="json")}
+    payload = {"arch": command.inspect_arch, **result}
     # 只导出本次已解析的报告，数据不合格也要保留失败证据。
     content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     if report is not None:
         with report.open("x", encoding="utf-8") as stream:
             stream.write(content)
     console.stdout.write(content)
-    return 0 if result.verdict == "pass" else 2
+    return 0 if verdict == "pass" else 2
 
 
 def _failure_text(error: Exception) -> str:

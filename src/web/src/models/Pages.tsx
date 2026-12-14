@@ -1,12 +1,12 @@
-// 模型架构准入与权重仓库主页面（/models）：通过 URL query `tab` 在架构与规则、数据准入矩阵、权重仓库三页签间切换。
+// 模型架构准入与权重仓库主页面（/models）：通过 URL query `tab` 在架构与规则、数据集检查、权重仓库三页签间切换。
 import "./models.css";
-import type { ReactElement } from "react";
+import { useRef, type ReactElement } from "react";
 import { getRouteApi } from "@tanstack/react-router";
 import { Breadcrumb, Card, Tabs, Typography } from "antd";
 import { ArchitectureTab } from "./ArchitectureTab";
 import { AdmissionTab } from "./AdmissionTab";
 import { WeightsTab } from "./WeightsTab";
-import type { ModelsTabKey } from "./search";
+import type { ModelsSearch, ModelsTabKey } from "./search";
 
 const route = getRouteApi("/models");
 
@@ -16,12 +16,14 @@ export function ModelsPage(): ReactElement {
   const navigate = route.useNavigate();
   const activeTab: ModelsTabKey = search.tab ?? "architectures";
 
+  // 各页签独立记住筛选和正在跟踪的作业，切回检查页时可继续查看进度。
+  const tabs = useRef<Partial<Record<ModelsTabKey, ModelsSearch>>>({});
+
   function handleTabChange(nextKey: string): void {
     const tab: ModelsTabKey =
       nextKey === "admission" ? "admission" : nextKey === "weights" ? "weights" : "architectures";
-    void navigate({
-      search: search.archId !== undefined ? { tab, archId: search.archId } : { tab },
-    });
+    tabs.current[activeTab] = search;
+    void navigate({ search: { ...tabs.current[tab], tab } });
   }
 
   function handleArchIdChange(nextArchId: number | undefined): void {
@@ -42,7 +44,7 @@ export function ModelsPage(): ReactElement {
               模型与权重
             </Typography.Title>
             <div className="models-page-subtitle">
-              统一管理模型架构规则、数据集准入核验与权重目录台账
+              统一管理模型架构规则、数据集检查与权重目录台账
             </div>
           </div>
         </div>
@@ -55,16 +57,14 @@ export function ModelsPage(): ReactElement {
           onChange={handleTabChange}
           items={[
             { key: "architectures", label: "架构与规则" },
-            { key: "admission", label: "数据准入矩阵" },
+            { key: "admission", label: "数据集检查" },
             { key: "weights", label: "权重仓库" },
           ]}
         />
       </Card>
 
       {activeTab === "architectures" && <ArchitectureTab />}
-      {activeTab === "admission" && (
-        <AdmissionTab initialArchId={search.archId} onArchIdChange={handleArchIdChange} />
-      )}
+      {activeTab === "admission" && <AdmissionTab />}
       {activeTab === "weights" && (
         <WeightsTab initialArchId={search.archId} onArchIdChange={handleArchIdChange} />
       )}

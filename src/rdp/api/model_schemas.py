@@ -1,21 +1,18 @@
-"""模型架构、权重仓库与数据集准入检测 HTTP 请求与响应 Schema（入口层，M2-B）。
+"""模型架构与权重仓库 HTTP 请求与响应 Schema（入口层，M2-B）。
 
 复用领域层 rdp.models.schemas 的只读视图模型与作业层 WeightsScanSnapshot，
 统一启用 frozen + extra=forbid，请求模型启用 hide_input_in_errors=True。
 """
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from rdp.api.job_schemas import JobResponse
 from rdp.jobs.model_registry.weights_scan import WeightsScanSnapshot
 from rdp.models.schemas import (
     ARCH_SLUG_PATTERN,
     CheckSpec,
-    ManualChecklistAnswer,
     ModelArchitectureView,
     ModelTemplate,
-    PassedManifestExport,
-    PipelineDecision,
     WeightDiskStatus,
     WeightKind,
     WeightStatus,
@@ -78,33 +75,6 @@ class UpdateArchitectureRequest(BaseModel):
     base_rel_dir: str | None = Field(default=None, max_length=512)
     weights_rel_dir: str | None = Field(default=None, max_length=512)
     check_spec: CheckSpec | None = None
-
-
-class RunArchChecksRequest(BaseModel):
-    """提交数据集模型架构准入检测作业请求体。"""
-
-    model_config = _REQUEST_CONFIG
-
-    dataset_ids: tuple[str, ...] = Field(min_length=1, max_length=200)
-    deep: bool = False
-
-
-class SaveManualReviewRequest(BaseModel):
-    """保存数据集在指定模型架构下的人工复核清单与放行结论请求体。"""
-
-    model_config = _REQUEST_CONFIG
-
-    manual_checklist: tuple[ManualChecklistAnswer, ...] | None = None
-    pipeline_decision: PipelineDecision
-    decision_note: str | None = Field(default=None, max_length=4000)
-
-
-class AutoReviewChecksRequest(BaseModel):
-    """对已完成自动检测的「待人工审核」数据集批量执行智能初审请求体。"""
-
-    model_config = _REQUEST_CONFIG
-
-    dataset_ids: tuple[str, ...] = Field(default=(), max_length=500)
 
 
 class ListWeightsQuery(BaseModel):
@@ -187,41 +157,3 @@ class LatestWeightsScanResponse(BaseModel):
     base_rel_dir: str | None = None
     job: JobResponse | None = None
     snapshot: WeightsScanSnapshot | None = None
-
-
-class ExportManifestQuery(BaseModel):
-    """通过子集清单 GET 导出查询参数（支持按已勾选数据集或子集路径精确切片）。"""
-
-    model_config = _REQUEST_CONFIG
-
-    only_ready: bool = False
-    include_warn: bool = True
-    exclude_stale: bool = False
-    only_ready_decision: bool = False
-    only_fresh: bool = False
-    dataset_ids: list[str] | None = Field(default=None, max_length=2000)
-    subset_paths: list[str] | None = Field(default=None, max_length=5000)
-
-
-class SaveManifestRequest(BaseModel):
-    """将当前筛选条件（含可选勾选切片）下的通过子集清单原子保存到受控状态目录的请求体。"""
-
-    model_config = _REQUEST_CONFIG
-
-    include_warn: bool = True
-    only_ready: bool = False
-    exclude_stale: bool = False
-    dataset_ids: tuple[str, ...] | None = Field(default=None, max_length=2000)
-    subset_paths: tuple[str, ...] | None = Field(default=None, max_length=5000)
-
-
-class SavedManifestResponse(BaseModel):
-    """服务端受控落盘后的通过子集清单文件定位信息与完整清单内容。"""
-
-    model_config = _RESPONSE_CONFIG
-
-    file_path: str
-    filename: str
-    size_bytes: int = Field(ge=0)
-    exported_at: AwareDatetime
-    manifest: PassedManifestExport

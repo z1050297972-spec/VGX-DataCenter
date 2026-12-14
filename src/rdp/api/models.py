@@ -1,4 +1,4 @@
-"""模型架构准入检测与 NAS 权重仓库 HTTP 入口（入口层，M2-B）。
+"""模型架构与 NAS 权重仓库 HTTP 入口（入口层，M2-B）。
 
 严格遵守入口层边界：
 - 仅操作数据库、读取状态目录扫描快照与通过 JobService 提交异步作业，绝不直接触碰存储根或物理删除权重文件；
@@ -6,17 +6,7 @@
 - 成员端点全部执行 F3 存储根与数据集 ACL 严格过滤/拦截。
 """
 
-import json
-import os
-import secrets
-import stat
-import tempfile
-from collections import OrderedDict
-from contextlib import suppress
-from datetime import UTC, datetime
-from pathlib import Path
-from threading import Lock
-from time import monotonic as _monotonic
+from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Query, Request
@@ -31,20 +21,15 @@ from rdp.api.account_auth import (
     get_admin_context,
     get_authenticated_context,
 )
+from rdp.api.account_schemas import AccountId
 from rdp.api.job_schemas import JobResponse
 from rdp.api.model_schemas import (
-    AutoReviewChecksRequest,
     CreateArchitectureRequest,
     CreateWeightRequest,
-    ExportManifestQuery,
     LatestWeightsScanResponse,
     ListWeightsQuery,
     ModelArchitecturesResponse,
     ModelTemplatesResponse,
-    RunArchChecksRequest,
-    SavedManifestResponse,
-    SaveManifestRequest,
-    SaveManualReviewRequest,
     ScanModelWeightsRequest,
     ScanStandaloneWeightsRequest,
     SetWeightStatusRequest,
@@ -63,8 +48,9 @@ from rdp.infra.diagnostics import (
 )
 from rdp.infra.ids import MAX_SQLITE_INTEGER
 from rdp.infra.state import StatePaths
+from rdp.jobs.model_registry.dataset_validation import report_locations
 from rdp.jobs.model_registry.dependencies import (
-    DATASET_ARCH_CHECK_TYPE,
+    DATASET_VALIDATION_TYPE,
     MODEL_ARCH_ENSURE_DIR_TYPE,
     MODEL_WEIGHTS_SCAN_TYPE,
 )
@@ -75,48 +61,34 @@ from rdp.jobs.service import JobRequest, JobService
 from rdp.models.errors import model_conflict, model_input_error, model_not_found
 from rdp.models.models import ModelArchitectureRow, ModelSettingsRow
 from rdp.models.schemas import (
-    AdmissionMatrixResult,
-    AutoReviewResult,
-    AutoVerdict,
-    DatasetArchCheckView,
     DatasetModelSummary,
     DeleteModelArchitectureResult,
     ModelArchitectureView,
     ModelSettingsView,
     ModelWeightListResult,
     ModelWeightView,
-    PassedManifestExport,
-    PipelineDecision,
 )
 from rdp.models.service import (
     UNSET,
     ActorScope,
-    AdmissionMatrixFilter,
     CreateArchitectureInput,
     CreateWeightInput,
-    ManifestExportOptions,
-    ManualReviewInput,
     UpdateArchitectureInput,
     UpdateWeightInput,
     WeightFilter,
     WriteContext,
-    auto_review_pending_checks,
     create_architecture,
     create_weight,
     delete_architecture,
-    export_passed_manifest,
     get_architecture,
-    get_dataset_arch_check,
     get_dataset_model_summary,
     get_model_settings,
     get_weight,
-    list_admission_matrix,
     list_architectures,
     list_weights,
     reactivate_architecture,
     resolve_arch_weights_rel_dir,
     retire_architecture,
-    save_manual_review,
     set_weight_status,
     update_architecture,
     update_model_settings,
@@ -124,6 +96,7 @@ from rdp.models.service import (
 )
 from rdp.models.templates import list_templates
 from rdp.storage_access.acl import (
+    readable_root_names,
     require_dataset_visible,
     require_root_readable,
     require_root_writable,
@@ -135,13 +108,6 @@ router = APIRouter(prefix="/api/models", tags=["models"])
 AuthenticatedContext = Annotated[AccountRequestContext, Depends(get_authenticated_context)]
 AdminContext = Annotated[AccountRequestContext, Depends(get_admin_context)]
 _WEIGHT_USAGES = frozenset({StorageUsageKind.MODEL_WEIGHTS.value, StorageUsageKind.MIXED.value})
-# 受控状态目录中保存通过子集清单的子目录名与历史文件保留上限，防止状态盘无限增长（规范 2.7）。
-_MODEL_MANIFESTS_DIRNAME = "model-manifests"
-_MAX_SAVED_MANIFEST_FILES = 50
-# 追踪账号与架构最近一次保存清单单调时间的 LRU 映射，严格限定最多 256 项防止进程常驻内存泄漏。
-_MANIFEST_SAVE_TS_LIMIT = 256
-_MANIFEST_SAVE_LOCK = Lock()
-_MANIFEST_SAVE_TS: OrderedDict[tuple[int, int], float] = OrderedDict()
 
 
 def configure_models(
@@ -150,7 +116,6 @@ def configure_models(
     engine: Engine | None = None,
     job_service: JobService | None = None,
     paths: StatePaths | None = None,
-    state_dir: Path | None = None,
 ) -> None:
     """显式装配模型管理路由可选覆盖依赖；默认直接复用应用已配置的数据库与作业服务。"""
     if app.middleware_stack is not None:
@@ -161,8 +126,6 @@ def configure_models(
         app.state.models_job_service = job_service
     if paths is not None:
         app.state.models_paths = paths
-    if state_dir is not None:
-        app.state.models_state_dir = state_dir
 
 
 @router.get(
@@ -409,7 +372,6 @@ def delete_model_architecture_endpoint(
                     (
                         MODEL_ARCH_ENSURE_DIR_TYPE,
                         MODEL_WEIGHTS_SCAN_TYPE,
-                        DATASET_ARCH_CHECK_TYPE,
                     )
                 ),
                 func.json_extract(JobRow.parameters, "$.arch_id") == arch_id,
@@ -479,244 +441,31 @@ def post_ensure_model_architecture_dir(
 
 
 @router.get(
-    "/architectures/{arch_id}/admission-matrix",
-    response_model=AdmissionMatrixResult,
-    operation_id="get_model_admission_matrix",
+    "/datasets/{dataset_id}/validations/{job_id}/reports", operation_id="list_validation_reports"
 )
-def get_model_admission_matrix(
-    arch_id: int,
-    request: Request,
-    context: AuthenticatedContext,
-    only_stale: Annotated[bool, Query()] = False,
-    auto_verdict: Annotated[AutoVerdict | None, Query()] = None,
-    pipeline_decision: Annotated[PipelineDecision | None, Query()] = None,
-    search: Annotated[str | None, Query(max_length=128)] = None,
-    include_removed: Annotated[bool, Query()] = False,
-) -> AdmissionMatrixResult:
-    """获取某模型架构下的全部可见数据集准入矩阵与实时新鲜度（ACL 彻底隔离）。"""
-    _validate_positive_id(arch_id, "arch_id")
-    engine = _require_engine(request)
-    scope = _actor_scope(context)
-    with session_scope(engine, read_only=True) as session:
-        return list_admission_matrix(
-            session,
-            arch_id,
-            scope=scope,
-            filters=AdmissionMatrixFilter(
-                only_stale=only_stale,
-                auto_verdict=auto_verdict,
-                pipeline_decision=pipeline_decision,
-                search=search,
-                include_removed=include_removed,
-            ),
-        )
-
-
-@router.post(
-    "/architectures/{arch_id}/checks",
-    response_model=JobResponse,
-    status_code=202,
-    operation_id="submit_dataset_arch_checks",
-)
-def post_dataset_arch_checks(
-    arch_id: int,
-    body: RunArchChecksRequest,
-    request: Request,
-    context: AuthenticatedContext,
-) -> JobResponse:
-    """提交多版本 LeRobot 准入检测作业（校验架构存在且全部目标数据集对调用方可见）。"""
-    _validate_positive_id(arch_id, "arch_id")
-    engine = _require_engine(request)
-    job_service = _require_job_service(request)
-    actor_identity = identity(context)
-    scope = _actor_scope(context)
-
-    with session_scope(engine, read_only=True) as session:
-        _require_arch_row(session, arch_id, stage="提交准入检测")
-        for ds_id in body.dataset_ids:
-            require_dataset_visible(session, ds_id, account_id=scope.account_id, role=scope.role)
-
-    record = job_service.submit(
-        JobRequest(actor_identity, context.now, context.audit),
-        DATASET_ARCH_CHECK_TYPE,
-        {
-            "arch_id": arch_id,
-            "dataset_ids": list(body.dataset_ids),
-            "deep": body.deep,
-        },
+def list_validation_reports(
+    dataset_id: str, job_id: AccountId, request: Request, context: AuthenticatedContext
+) -> list[str]:
+    """列出本次已写入的报告位置。内容由原文件查看器按登记链接直接提供。"""
+    _validate_positive_id(int(job_id), "job_id")
+    job = _require_job_service(request).get(
+        JobRequest(identity(context), context.now, context.audit), int(job_id)
     )
-    return _job_response(record, role=actor_identity.account.role)
-
-
-@router.get(
-    "/architectures/{arch_id}/checks/{dataset_id}",
-    response_model=DatasetArchCheckView,
-    operation_id="get_dataset_arch_check",
-)
-def get_dataset_arch_check_detail(
-    arch_id: int, dataset_id: str, request: Request, context: AuthenticatedContext
-) -> DatasetArchCheckView:
-    """获取单数据集在指定模型架构下的自动检测报告与人工审核状态。"""
-    _validate_positive_id(arch_id, "arch_id")
-    engine = _require_engine(request)
-    scope = _actor_scope(context)
-    with session_scope(engine, read_only=True) as session:
-        return get_dataset_arch_check(session, arch_id, dataset_id, scope=scope)
-
-
-@router.put(
-    "/architectures/{arch_id}/checks/{dataset_id}/review",
-    response_model=DatasetArchCheckView,
-    operation_id="save_dataset_arch_review",
-)
-def put_dataset_arch_review(
-    arch_id: int,
-    dataset_id: str,
-    body: SaveManualReviewRequest,
-    request: Request,
-    context: AuthenticatedContext,
-) -> DatasetArchCheckView:
-    """保存人工复核清单与放行结论，并记录操作审计日志。"""
-    _validate_positive_id(arch_id, "arch_id")
-    engine = _require_engine(request)
-    with session_scope(engine) as session:
-        actor_row = authorize(session, identity(context), context.now, admin=False)
-        ctx = WriteContext(
-            actor=ActorRef(actor_row.account_id, actor_row.display_name),
-            audit=context.audit,
-            now=context.now,
-            role=actor_row.role,
+    if job.type_name != DATASET_VALIDATION_TYPE or job.parameters["dataset_id"] != dataset_id:
+        raise model_input_error(
+            stage="查看检查报告",
+            field="job_id",
+            actual=str(job_id),
+            expected="当前数据集的检查作业",
         )
-        return save_manual_review(
-            session,
-            arch_id,
-            dataset_id,
-            ManualReviewInput(
-                manual_checklist=body.manual_checklist,
-                pipeline_decision=body.pipeline_decision,
-                decision_note=body.decision_note,
-            ),
-            ctx=ctx,
-        )
-
-
-@router.post(
-    "/architectures/{arch_id}/checks/auto-review",
-    response_model=AutoReviewResult,
-    operation_id="auto_review_dataset_arch_checks",
-)
-def post_auto_review_dataset_arch_checks(
-    arch_id: int,
-    request: Request,
-    context: AuthenticatedContext,
-    body: AutoReviewChecksRequest | None = None,
-) -> AutoReviewResult:
-    """对当前账号可见且处于「待人工审核」的已检数据集按统一校验结果批量执行智能初审。"""
-    _validate_positive_id(arch_id, "arch_id")
-    payload = AutoReviewChecksRequest() if body is None else body
-    engine = _require_engine(request)
-    with session_scope(engine) as session:
-        actor_row = authorize(session, identity(context), context.now, admin=False)
-        ctx = WriteContext(
-            actor=ActorRef(actor_row.account_id, actor_row.display_name),
-            audit=context.audit,
-            now=context.now,
-            role=actor_row.role,
-        )
-        return auto_review_pending_checks(
-            session,
-            arch_id,
-            dataset_ids=payload.dataset_ids,
-            ctx=ctx,
-        )
-
-
-@router.get(
-    "/architectures/{arch_id}/manifest",
-    response_model=PassedManifestExport,
-    operation_id="export_model_passed_manifest",
-)
-def get_model_passed_manifest(
-    arch_id: int,
-    request: Request,
-    context: AuthenticatedContext,
-    query: Annotated[ExportManifestQuery, Query()],
-) -> PassedManifestExport:
-    """导出经 ACL 严格过滤、跨根子集裁剪及可选勾选切片后的通过子集清单 JSON。"""
-    _validate_positive_id(arch_id, "arch_id")
-    engine = _require_engine(request)
-    scope = _actor_scope(context)
-    effective_only_ready = query.only_ready or query.only_ready_decision
-    effective_exclude_stale = query.exclude_stale or query.only_fresh
-    with session_scope(engine, read_only=True) as session:
-        return export_passed_manifest(
-            session,
-            arch_id,
-            scope=scope,
-            now=context.now,
-            options=ManifestExportOptions(
-                only_ready=effective_only_ready,
-                include_warn=query.include_warn,
-                exclude_stale=effective_exclude_stale,
-                dataset_ids=tuple(query.dataset_ids or ()),
-                subset_paths=tuple(query.subset_paths or ()),
-            ),
-        )
-
-
-@router.post(
-    "/architectures/{arch_id}/manifest/save",
-    response_model=SavedManifestResponse,
-    operation_id="save_model_passed_manifest",
-)
-def post_save_model_passed_manifest(
-    arch_id: int,
-    request: Request,
-    context: AuthenticatedContext,
-    body: Annotated[SaveManifestRequest | None, Body()] = None,
-) -> SavedManifestResponse:
-    """将与 GET 完全同口径 ACL 过滤与切片后的通过子集清单原子保存到受控状态目录，供训练/工具直接读取。"""
-    _validate_positive_id(arch_id, "arch_id")
-    payload = body or SaveManifestRequest()
-    engine = _require_engine(request)
-    state_dir = _require_state_dir(request)
-    scope = _actor_scope(context)
-    with session_scope(engine, read_only=True) as session:
-        from rdp.storage_access.acl import (
-            is_acl_enforced_for_member,
-            readable_root_names,
-            storage_access_denied,
-        )
-
-        if is_acl_enforced_for_member(
-            session, account_id=scope.account_id, role=scope.role
-        ) and not readable_root_names(session, account_id=scope.account_id, role=scope.role):
-            raise storage_access_denied(
-                "当前账号未授权访问任何存储根，无法在服务端落盘保存训练清单",
-                stage="导出模型通过子集清单",
-            )
-        manifest = export_passed_manifest(
-            session,
-            arch_id,
-            scope=scope,
-            now=context.now,
-            options=ManifestExportOptions(
-                only_ready=payload.only_ready,
-                include_warn=payload.include_warn,
-                exclude_stale=payload.exclude_stale,
-                dataset_ids=payload.dataset_ids or (),
-                subset_paths=payload.subset_paths or (),
-            ),
-        )
-    file_path, filename, size_bytes = _write_saved_manifest(state_dir, manifest)
-    _record_manifest_save_timestamp(scope.account_id, arch_id)
-    return SavedManifestResponse(
-        file_path=str(file_path),
-        filename=filename,
-        size_bytes=size_bytes,
-        exported_at=manifest.exported_at,
-        manifest=manifest,
-    )
+    paths = _optional_paths(request)
+    if paths is None:
+        raise _service_unavailable("作业目录尚未装配")
+    actor = _actor_scope(context)
+    with session_scope(_require_engine(request), read_only=True) as session:
+        require_dataset_visible(session, dataset_id, account_id=actor.account_id, role=actor.role)
+        readable = readable_root_names(session, account_id=actor.account_id, role=actor.role)
+    return report_locations(paths, job.job_id, readable)
 
 
 @router.get(
@@ -727,7 +476,7 @@ def post_save_model_passed_manifest(
 def get_dataset_model_summary_endpoint(
     dataset_id: str, request: Request, context: AuthenticatedContext
 ) -> DatasetModelSummary:
-    """供数据集详情页嵌入卡片消费：返回各架构准入状态与 ACL 过滤后的关联权重列表。"""
+    """供数据集详情页嵌入卡片消费：返回 ACL 过滤后的关联权重列表。"""
     engine = _require_engine(request)
     scope = _actor_scope(context)
     with session_scope(engine, read_only=True) as session:
@@ -1324,129 +1073,6 @@ def _optional_paths(request: Request) -> StatePaths | None:
     if not isinstance(paths, StatePaths):
         raise DefectError()
     return paths
-
-
-def _require_state_dir(request: Request) -> Path:
-    """提取模型清单保存使用的受控状态根目录；未装配时返回结构化 502。"""
-    explicit = getattr(request.app.state, "models_state_dir", None)
-    if explicit is not None:
-        if not isinstance(explicit, Path):
-            raise DefectError()
-        return explicit
-    for attr in ("models_paths", "paths", "job_paths"):
-        candidate = getattr(request.app.state, attr, None)
-        if candidate is not None:
-            if not isinstance(candidate, StatePaths):
-                raise DefectError()
-            return candidate.root
-    raise _service_unavailable("状态目录尚未装配，无法保存模型通过子集清单文件")
-
-
-def _write_saved_manifest(state_dir: Path, manifest: PassedManifestExport) -> tuple[Path, str, int]:
-    """将通过子集清单原子写入 <state_dir>/model-manifests/ 并按修改时间清理超出上限的历史文件。"""
-    manifests_dir = state_dir / _MODEL_MANIFESTS_DIRNAME
-    if manifests_dir.is_symlink():
-        raise _manifest_save_error(
-            actual=f"受控清单目录 {manifests_dir} 为软链接，拒绝写入",
-            expected="位于平台状态目录下的普通目录",
-        )
-    timestamp = manifest.exported_at.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
-    filename = f"{manifest.arch_slug}-{timestamp}-{secrets.token_hex(4)}.json"
-    target = manifests_dir / filename
-    payload_bytes = (
-        json.dumps(manifest.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n"
-    ).encode("utf-8")
-    temporary: Path | None = None
-    try:
-        manifests_dir.mkdir(parents=True, exist_ok=True)
-        # 先写入同目录临时文件并 fsync，再原子替换，确保调用方绝不读到半截 JSON（规范 2.6）。
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=manifests_dir,
-            prefix=".manifest-",
-            suffix=".tmp",
-            delete=False,
-        ) as stream:
-            temporary = Path(stream.name)
-            stream.write(payload_bytes)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(target)
-    except OSError as error:
-        raise _manifest_save_error(
-            actual=f"写入清单文件失败：{error}",
-            expected="受控状态目录可写且磁盘空间充足",
-        ) from error
-    finally:
-        if temporary is not None:
-            with suppress(OSError):
-                temporary.unlink(missing_ok=True)
-    _prune_saved_manifests(manifests_dir, keep_path=target)
-    return target, filename, len(payload_bytes)
-
-
-def _record_manifest_save_timestamp(account_id: int, arch_id: int) -> None:
-    """记录账号在指定架构下最近一次保存清单的单调时间，并严格将缓存大小约束在 256 项以内。"""
-    key = (account_id, arch_id)
-    with _MANIFEST_SAVE_LOCK:
-        _MANIFEST_SAVE_TS[key] = _monotonic()
-        _MANIFEST_SAVE_TS.move_to_end(key)
-        while len(_MANIFEST_SAVE_TS) > _MANIFEST_SAVE_TS_LIMIT:
-            _MANIFEST_SAVE_TS.popitem(last=False)
-
-
-def _prune_saved_manifests(manifests_dir: Path, *, keep_path: Path) -> None:
-    """当历史清单文件超过保留上限时，按修改时间从旧到新清理多余文件，始终保留刚写入文件。"""
-    candidates: list[tuple[int, str, Path]] = []
-    try:
-        entries = list(manifests_dir.iterdir())
-    except OSError:
-        return
-    for entry in entries:
-        if entry.name.startswith(".") or not entry.name.endswith(".json") or entry.is_symlink():
-            continue
-        try:
-            stat_info = entry.lstat()
-        except OSError:
-            continue
-        if not stat.S_ISREG(stat_info.st_mode):
-            continue
-        candidates.append((stat_info.st_mtime_ns, entry.name, entry))
-    excess = len(candidates) - _MAX_SAVED_MANIFEST_FILES
-    if excess <= 0:
-        return
-    candidates.sort(key=lambda item: (item[0], item[1]))
-    removed = 0
-    for _, _, path in candidates:
-        if path == keep_path:
-            continue
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            continue
-        removed += 1
-        if removed >= excess:
-            break
-
-
-def _manifest_save_error(*, actual: str, expected: str) -> ExternalError:
-    """构造受控清单落盘失败的 502 结构化诊断。"""
-    return ExternalError(
-        (
-            Diagnostic(
-                level=DiagnosticLevel.ERROR,
-                category=DiagnosticCategory.EXTERNAL,
-                stage="保存通过子集清单",
-                source="平台",
-                objects=(),
-                rule="models.manifest.save",
-                actual=actual,
-                expected=expected,
-                consequence="本次清单未写入受控状态目录，既有历史文件保持不变",
-                next_step="检查平台状态目录权限与磁盘空间后重试",
-            ),
-        )
-    )
 
 
 def _service_unavailable(actual: str) -> ExternalError:

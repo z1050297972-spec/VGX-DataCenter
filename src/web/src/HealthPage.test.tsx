@@ -318,7 +318,7 @@ it("验证概览工作台：渲染八宫格快捷入口卡片并指向正确路�
     const link = workbench.getByRole("link", { name: new RegExp(`^${title}`) });
     expect(link.getAttribute("href")).toBe(href);
   }
-  expect(workbench.getByText("模型准入")).toBeTruthy();
+  expect(workbench.getByText("数据集检查")).toBeTruthy();
   expect(workbench.getByText("存储管理")).toBeTruthy();
 });
 

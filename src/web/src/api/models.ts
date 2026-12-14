@@ -1,4 +1,4 @@
-// 模型架构准入与权重仓库 HTTP 边界（M2-B）：全部使用 OpenAPI 生成类型与统一账号客户端。
+// 模型架构与权重仓库 HTTP 边界（M2-B）：全部使用 OpenAPI 生成类型与统一账号客户端。
 import type { AccountCall } from "./accounts";
 import type { Job } from "./jobs";
 import type { components, operations } from "./schema";
@@ -13,12 +13,10 @@ export type ModelSettings = components["schemas"]["ModelSettingsView"];
 /** 管理员更新全局默认权重存储配置请求体。 */
 export type UpdateModelSettingsInput = components["schemas"]["UpdateModelSettingsRequest"];
 
-/** L1/L2/L3 模型架构准入检测规范。 */
+/** L1/L2/L3 模型架构检测规范。 */
 export type CheckSpec = components["schemas"]["CheckSpec"];
 /** 人工核对清单（L3）条目定义。 */
 export type ManualChecklistItemDef = components["schemas"]["ManualChecklistItemDef"];
-/** 人工核对清单（L3）作答条目。 */
-export type ManualChecklistAnswer = components["schemas"]["ManualChecklistAnswer"];
 /** LeRobot 兼容档位枚举。 */
 export type LeRobotProfile = CheckSpec["lerobot_profile"];
 /** 模型架构目录状态枚举。 */
@@ -36,43 +34,7 @@ export type UpdateArchitectureInput = components["schemas"]["UpdateArchitectureR
 /** 管理员删除无关联权重的模型架构响应。 */
 export type DeleteModelArchitectureResult = components["schemas"]["DeleteModelArchitectureResult"];
 
-/** 数据集准入自动检测结论枚举。 */
-export type AutoVerdict = components["schemas"]["DatasetArchCheckView"]["auto_verdict"];
-/** 人工准入放行结论枚举。 */
-export type PipelineDecision = components["schemas"]["DatasetArchCheckView"]["pipeline_decision"];
-/** 核验结果时效枚举。 */
-export type FreshnessStatus = components["schemas"]["DatasetArchCheckView"]["freshness"];
-/** 单条人工复核项状态枚举。 */
-export type ManualCheckStatus = ManualChecklistAnswer["status"];
-/** 准入矩阵单行摘要。 */
-export type AdmissionMatrixItem = components["schemas"]["AdmissionMatrixItem"];
-/** 准入矩阵查询结果与汇总计数。 */
-export type AdmissionMatrixResult = components["schemas"]["AdmissionMatrixResult"];
-/** 准入矩阵查询参数。 */
-export type AdmissionMatrixQuery = NonNullable<
-  operations["get_model_admission_matrix"]["parameters"]["query"]
->;
-/** 提交准入检测作业请求体。 */
-export type RunArchChecksInput = components["schemas"]["RunArchChecksRequest"];
-/** 单数据集单架构完整核验与人工审核视图。 */
-export type DatasetArchCheck = components["schemas"]["DatasetArchCheckView"];
-/** 保存人工审核请求体。 */
-export type SaveManualReviewInput = components["schemas"]["SaveManualReviewRequest"];
-/** 批量智能初审请求体。 */
-export type AutoReviewInput = components["schemas"]["AutoReviewChecksRequest"];
-/** 批量智能初审响应结果。 */
-export type AutoReviewResult = components["schemas"]["AutoReviewResult"];
-/** 导出通过子集清单查询参数（支持 include_warn、only_ready、exclude_stale）。 */
-export type ExportManifestQuery = NonNullable<
-  operations["export_model_passed_manifest"]["parameters"]["query"]
->;
-/** ACL 过滤后的通过子集清单 JSON。 */
-export type PassedManifestExport = components["schemas"]["PassedManifestExport"];
-/** 将通过子集清单原子保存到服务端受控目录的请求体。 */
-export type SaveManifestInput = components["schemas"]["SaveManifestRequest"];
-/** 服务端保存通过子集清单后的路径与清单内容响应。 */
-export type SavedManifestResult = components["schemas"]["SavedManifestResponse"];
-/** 数据集详情页跨架构准入与关联权重摘要。 */
+/** 数据集详情页关联权重摘要。 */
 export type DatasetModelSummary = components["schemas"]["DatasetModelSummary"];
 
 /** 权重分类枚举。 */
@@ -114,12 +76,6 @@ export interface ArchCall<T = undefined> extends AccountCall<T> {
   archId: number;
 }
 
-/** 按架构与数据集定位的核验请求上下文。 */
-export interface ArchDatasetCall<T = undefined> extends ArchCall<T> {
-  /** 数据集永久编号。 */
-  datasetId: string;
-}
-
 /** 按权重编号定位的请求上下文。 */
 export interface WeightCall<T = undefined> extends AccountCall<T> {
   /** 权重记录主键编号。 */
@@ -156,43 +112,6 @@ export const ARCH_DIR_STATUS_LABELS: Record<ArchDirStatus, string> = {
 export const ARCH_STATUS_LABELS: Record<ArchStatus, string> = {
   active: "启用中",
   retired: "已停用",
-};
-
-/** 数据集自动准入检测结论中文标签。 */
-export const AUTO_VERDICT_LABELS: Record<AutoVerdict, string> = {
-  unchecked: "未检",
-  pass: "通过",
-  partial_pass: "部分通过",
-  warning: "告警",
-  fail: "不通过",
-  error: "异常",
-};
-
-/** 准入核验结果时效中文标签。 */
-export const FRESHNESS_LABELS: Record<FreshnessStatus, string> = {
-  unchecked: "未核验",
-  fresh: "最新",
-  stale_data: "数据已变更",
-  stale_spec: "规则已升级",
-  stale_both: "数据与规则均变更",
-  dataset_removed: "数据集已移除",
-};
-
-/** 人工准入结论中文标签。 */
-export const PIPELINE_DECISION_LABELS: Record<PipelineDecision, string> = {
-  pending_review: "待审核",
-  ready: "可进管线",
-  needs_adaptation: "需适配",
-  rejected: "不适用",
-};
-
-/** 单条 L3 人工清单状态中文标签。 */
-export const MANUAL_CHECK_STATUS_LABELS: Record<ManualCheckStatus, string> = {
-  pending: "待核对",
-  pass: "通过",
-  warn: "需注意",
-  fail: "不通过",
-  na: "不适用",
 };
 
 /** 权重类型中文标签。 */
@@ -250,16 +169,6 @@ export function listModelArchitectures(
   return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
     input.client.GET("/api/models/architectures", {
       params: { query: { include_retired: input.payload.includeRetired ?? false } },
-      signal,
-    }),
-  );
-}
-
-/** 读取单个模型架构详情。 */
-export function getModelArchitecture(input: ArchCall): Promise<ModelArchitecture> {
-  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
-    input.client.GET("/api/models/architectures/{arch_id}", {
-      params: { path: { arch_id: input.archId } },
       signal,
     }),
   );
@@ -327,97 +236,7 @@ export function ensureModelArchitectureDir(input: ArchCall): Promise<Job> {
   );
 }
 
-/** 获取指定模型架构下的 ACL 过滤准入矩阵与计数摘要。 */
-export function getModelAdmissionMatrix(
-  input: ArchCall<AdmissionMatrixQuery>,
-): Promise<AdmissionMatrixResult> {
-  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
-    input.client.GET("/api/models/architectures/{arch_id}/admission-matrix", {
-      params: {
-        path: { arch_id: input.archId },
-        query: cleanMatrixQuery(input.payload),
-      },
-      signal,
-    }),
-  );
-}
-
-/** 提交一个或多个数据集的多版本 LeRobot 准入检测作业。 */
-export function submitDatasetArchChecks(input: ArchCall<RunArchChecksInput>): Promise<Job> {
-  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
-    input.client.POST("/api/models/architectures/{arch_id}/checks", {
-      params: { path: { arch_id: input.archId } },
-      body: input.payload,
-      signal,
-    }),
-  );
-}
-
-/** 获取单数据集在指定模型架构下的完整自动检测报告（L1/L2/L3）与人工审核状态。 */
-export function getDatasetArchCheck(input: ArchDatasetCall): Promise<DatasetArchCheck> {
-  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
-    input.client.GET("/api/models/architectures/{arch_id}/checks/{dataset_id}", {
-      params: { path: { arch_id: input.archId, dataset_id: input.datasetId } },
-      signal,
-    }),
-  );
-}
-
-/** 保存单数据集在指定架构下的 人工核对清单（L3）与放行结论。 */
-export function saveDatasetArchReview(
-  input: ArchDatasetCall<SaveManualReviewInput>,
-): Promise<DatasetArchCheck> {
-  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
-    input.client.PUT("/api/models/architectures/{arch_id}/checks/{dataset_id}/review", {
-      params: { path: { arch_id: input.archId, dataset_id: input.datasetId } },
-      body: input.payload,
-      signal,
-    }),
-  );
-}
-
-/** 对当前账号可见且处于「待人工审核」的已检数据集批量执行智能初审。 */
-export function autoReviewDatasetArchChecks(
-  input: ArchCall<AutoReviewInput>,
-): Promise<AutoReviewResult> {
-  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
-    input.client.POST("/api/models/architectures/{arch_id}/checks/auto-review", {
-      params: { path: { arch_id: input.archId } },
-      body: input.payload,
-      signal,
-    }),
-  );
-}
-
-/** 导出当前账号可见范围内的通过子集清单 JSON（含 data_signature 与导出时间戳）。 */
-export function exportModelPassedManifest(
-  input: ArchCall<ExportManifestQuery>,
-): Promise<PassedManifestExport> {
-  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
-    input.client.GET("/api/models/architectures/{arch_id}/manifest", {
-      params: {
-        path: { arch_id: input.archId },
-        query: cleanExportManifestQuery(input.payload),
-      },
-      signal,
-    }),
-  );
-}
-
-/** 将当前筛选条件下的通过子集清单原子保存到服务端受控目录，供 L4 工具与训练脚本直接消费。 */
-export function saveModelPassedManifest(
-  input: ArchCall<SaveManifestInput>,
-): Promise<SavedManifestResult> {
-  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
-    input.client.POST("/api/models/architectures/{arch_id}/manifest/save", {
-      params: { path: { arch_id: input.archId } },
-      body: cleanSaveManifestInput(input.payload),
-      signal,
-    }),
-  );
-}
-
-/** 读取单数据集在各架构下的准入结论与关联权重反查摘要（供数据集详情页嵌入卡片使用）。 */
+/** 读取单数据集在关联权重摘要（供数据集详情页嵌入卡片使用）。 */
 export function getDatasetModelSummary(input: AccountCall<string>): Promise<DatasetModelSummary> {
   return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
     input.client.GET("/api/models/datasets/{dataset_id}/summary", {
@@ -523,53 +342,6 @@ export function getLatestStandaloneWeightsScan(
   );
 }
 
-// 仅传递显式指定的清单过滤参数与非空勾选切片，避免把空数组或 undefined 序列化到查询串中。
-function cleanExportManifestQuery(query: ExportManifestQuery): ExportManifestQuery {
-  const result: ExportManifestQuery = {};
-  if (typeof query.include_warn === "boolean") result.include_warn = query.include_warn;
-  if (typeof query.only_ready === "boolean") result.only_ready = query.only_ready;
-  if (typeof query.exclude_stale === "boolean") result.exclude_stale = query.exclude_stale;
-  if (typeof query.only_ready_decision === "boolean") {
-    result.only_ready_decision = query.only_ready_decision;
-  }
-  if (typeof query.only_fresh === "boolean") result.only_fresh = query.only_fresh;
-  if (Array.isArray(query.dataset_ids) && query.dataset_ids.length > 0) {
-    result.dataset_ids = query.dataset_ids;
-  }
-  if (Array.isArray(query.subset_paths) && query.subset_paths.length > 0) {
-    result.subset_paths = query.subset_paths;
-  }
-  return result;
-}
-
-// 仅在存在勾选切片时附带 dataset_ids / subset_paths，保持全量保存请求体简洁兼容。
-function cleanSaveManifestInput(payload: SaveManifestInput): SaveManifestInput {
-  const result: SaveManifestInput = {
-    include_warn: payload.include_warn,
-    only_ready: payload.only_ready,
-    exclude_stale: payload.exclude_stale,
-  };
-  if (Array.isArray(payload.dataset_ids) && payload.dataset_ids.length > 0) {
-    result.dataset_ids = payload.dataset_ids;
-  }
-  if (Array.isArray(payload.subset_paths) && payload.subset_paths.length > 0) {
-    result.subset_paths = payload.subset_paths;
-  }
-  return result;
-}
-
-// 过滤空字符串与空筛选字段，避免把空白查询参数传给后端校验。
-function cleanMatrixQuery(query: AdmissionMatrixQuery): AdmissionMatrixQuery {
-  const result: AdmissionMatrixQuery = {};
-  if (query.only_stale) result.only_stale = true;
-  if (query.auto_verdict) result.auto_verdict = query.auto_verdict;
-  if (query.pipeline_decision) result.pipeline_decision = query.pipeline_decision;
-  const trimmed = query.search?.trim();
-  if (trimmed) result.search = trimmed;
-  if (query.include_removed) result.include_removed = true;
-  return result;
-}
-
 // 清理权重筛选查询参数中的空值。
 function cleanWeightQuery(query: ModelWeightQuery): ModelWeightQuery {
   const result: ModelWeightQuery = {};
@@ -590,4 +362,26 @@ function cleanStandaloneScanQuery(query: StandaloneWeightsScanQuery): Standalone
   if (root) result.storage_root_name = root;
   if (typeof query.base_rel_dir === "string") result.base_rel_dir = query.base_rel_dir.trim();
   return result;
+}
+
+/** 单次检查只传数据集编号，直接复用作业提交接口。 */
+export function submitValidation(input: AccountCall<string>): Promise<Job> {
+  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.POST("/api/jobs", {
+      body: { type_name: "dataset_validation", parameters: { dataset_id: input.payload } },
+      signal,
+    }),
+  );
+}
+
+/** 仅获取本次已发布的报告位置，文件内容由查看器按原文读取。 */
+export function listValidationReports(
+  input: AccountCall<operations["list_validation_reports"]["parameters"]["path"]>,
+): Promise<string[]> {
+  return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
+    input.client.GET("/api/models/datasets/{dataset_id}/validations/{job_id}/reports", {
+      params: { path: input.payload },
+      signal,
+    }),
+  );
 }

@@ -694,20 +694,18 @@ def test_dirty_data_surrogates_bom_and_nan_resilience(tmp_path: Path) -> None:
     shallow_ok = inspect_lerobot_shallow(ds_dir)
     assert shallow_ok.is_complete is True and shallow_ok.robot_type == "aloha"
     nav_root = install_validator(tmp_path / "nav_validator")
-    subset_ok = ValidatorRun(nav_root).inspect(ds_dir)
-    assert subset_ok.verdict == "pass"
-    subset_ok.model_dump_json().encode("utf-8")
+    subset_ok = json.loads(ValidatorRun(nav_root).inspect(ds_dir))
+    assert subset_ok["verdict"] == "pass"
 
     # 注入畸形 episode_index / length 与 NaN stats.json，验证优雅降级为结构化检查失败/告警而非崩溃。
     (ds_dir / "meta" / "episodes.jsonl").write_bytes(
         b'{"episode_index": "bad_idx", "length": null}\n'
     )
     (ds_dir / "meta" / "stats.json").write_bytes(b'{"action": {"min": [NaN]}}\n')
-    subset_dirty = ValidatorRun(nav_root).inspect(ds_dir)
-    assert subset_dirty.verdict == "fail"
-    assert subset_dirty.l1_checks[3].status == "fail"
-    assert subset_dirty.l1_checks[4].status == "fail"
-    subset_dirty.model_dump_json().encode("utf-8")
+    subset_dirty = json.loads(ValidatorRun(nav_root).inspect(ds_dir))
+    assert subset_dirty["verdict"] == "fail"
+    assert subset_dirty["l1_checks"][3]["status"] == "fail"
+    assert subset_dirty["l1_checks"][4]["status"] == "fail"
 
     # info.json 含 NaN 时浅层检查记录 parse_error 而不崩溃。
     (ds_dir / "meta" / "info.json").write_bytes(b'{"codebase_version": "v2.1", "fps": NaN}')

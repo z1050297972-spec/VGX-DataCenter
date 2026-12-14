@@ -71,9 +71,7 @@ export function CheckSpecEditor({
 
   return (
     <div className="models-stack">
-      <Typography.Paragraph>
-        所有架构统一执行 LeRobot 11 项校验。模板仅提供架构信息和人工核对清单。
-      </Typography.Paragraph>
+      <Typography.Paragraph>LeRobot 11 项检查独立运行，不受架构模板影响。</Typography.Paragraph>
 
       <div className="models-soft-panel">
         <div className="models-panel-head">
@@ -82,7 +80,7 @@ export function CheckSpecEditor({
               人工核对清单（共 {value.manual_checklist.length} 项）
             </Typography.Text>
             <div className="models-sub-caption">
-              在准入审核抽屉中向审核员展示，用于逐项核对语义、视角、夹爪与任务指令。
+              记录架构的语义、视角、夹爪与任务指令要求，不参与数据集检查。
             </div>
           </div>
           <Button size="small" disabled={disabled} onClick={addChecklistItem}>

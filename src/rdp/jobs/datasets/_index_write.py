@@ -48,7 +48,7 @@ def compute_data_signature(
     """基于数据集目录的客观数据块、链接快照及原位工具修订代次计算确定性 SHA-256 签名。
 
     仅纳入客观数据结构、已测元信息与原位修改工具推进的 data_revision，
-    不纳入主观描述或标签字段，避免编辑文本误触发模型重检。
+    不纳入主观描述或标签字段，避免编辑文本改变数据签名。
     """
     ordered_sources = sorted(
         sources,

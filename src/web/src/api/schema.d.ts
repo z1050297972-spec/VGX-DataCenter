@@ -2560,106 +2560,6 @@ export interface paths {
         patch: operations["update_model_architecture"];
         trace?: never;
     };
-    "/api/models/architectures/{arch_id}/admission-matrix": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Model Admission Matrix
-         * @description 获取某模型架构下的全部可见数据集准入矩阵与实时新鲜度（ACL 彻底隔离）。
-         */
-        get: operations["get_model_admission_matrix"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/models/architectures/{arch_id}/checks": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Post Dataset Arch Checks
-         * @description 提交多版本 LeRobot 准入检测作业（校验架构存在且全部目标数据集对调用方可见）。
-         */
-        post: operations["submit_dataset_arch_checks"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/models/architectures/{arch_id}/checks/auto-review": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Post Auto Review Dataset Arch Checks
-         * @description 对当前账号可见且处于「待人工审核」的已检数据集按统一校验结果批量执行智能初审。
-         */
-        post: operations["auto_review_dataset_arch_checks"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/models/architectures/{arch_id}/checks/{dataset_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Dataset Arch Check Detail
-         * @description 获取单数据集在指定模型架构下的自动检测报告与人工审核状态。
-         */
-        get: operations["get_dataset_arch_check"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/models/architectures/{arch_id}/checks/{dataset_id}/review": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Put Dataset Arch Review
-         * @description 保存人工复核清单与放行结论，并记录操作审计日志。
-         */
-        put: operations["save_dataset_arch_review"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/models/architectures/{arch_id}/ensure-dir": {
         parameters: {
             query?: never;
@@ -2674,46 +2574,6 @@ export interface paths {
          * @description 提交创建架构物理目录作业（需对绑定权重根具备 read_write 权限或管理员角色）。
          */
         post: operations["ensure_model_architecture_dir"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/models/architectures/{arch_id}/manifest": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Model Passed Manifest
-         * @description 导出经 ACL 严格过滤、跨根子集裁剪及可选勾选切片后的通过子集清单 JSON。
-         */
-        get: operations["export_model_passed_manifest"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/models/architectures/{arch_id}/manifest/save": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Post Save Model Passed Manifest
-         * @description 将与 GET 完全同口径 ACL 过滤与切片后的通过子集清单原子保存到受控状态目录，供训练/工具直接读取。
-         */
-        post: operations["save_model_passed_manifest"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2809,9 +2669,29 @@ export interface paths {
         };
         /**
          * Get Dataset Model Summary Endpoint
-         * @description 供数据集详情页嵌入卡片消费：返回各架构准入状态与 ACL 过滤后的关联权重列表。
+         * @description 供数据集详情页嵌入卡片消费：返回 ACL 过滤后的关联权重列表。
          */
         get: operations["get_dataset_model_summary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/datasets/{dataset_id}/validations/{job_id}/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Validation Reports
+         * @description 列出本次已写入的报告位置。内容由原文件查看器按登记链接直接提供。
+         */
+        get: operations["list_validation_reports"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4681,100 +4561,6 @@ export interface components {
             name: string;
         };
         /**
-         * AdmissionMatrixItem
-         * @description 准入矩阵单行摘要（不含大体积逐子集明细 JSON，保障大库列表轻快）。
-         */
-        AdmissionMatrixItem: {
-            /**
-             * Auto Verdict
-             * @enum {string}
-             */
-            auto_verdict: "unchecked" | "pass" | "partial_pass" | "warning" | "fail" | "error";
-            /** Check Id */
-            check_id: number | null;
-            /** Checked At */
-            checked_at: string | null;
-            /** Checked Data Signature */
-            checked_data_signature: string | null;
-            /** Checked Spec Version */
-            checked_spec_version: number | null;
-            /** Current Data Signature */
-            current_data_signature: string | null;
-            /** Data Origin */
-            data_origin: string | null;
-            /** Dataset Id */
-            dataset_id: string;
-            /** Dataset Name */
-            dataset_name: string;
-            /**
-             * Dataset Removed
-             * @default false
-             */
-            dataset_removed: boolean;
-            /** Decision Note */
-            decision_note: string | null;
-            /** Fps */
-            fps: number | null;
-            /**
-             * Freshness
-             * @enum {string}
-             */
-            freshness: "unchecked" | "fresh" | "stale_data" | "stale_spec" | "stale_both" | "dataset_removed";
-            /** Last Job Id */
-            last_job_id: number | null;
-            /**
-             * Pipeline Decision
-             * @enum {string}
-             */
-            pipeline_decision: "pending_review" | "ready" | "needs_adaptation" | "rejected";
-            /** Reviewed At */
-            reviewed_at: string | null;
-            /** Reviewed By Name */
-            reviewed_by_name: string | null;
-            /** Robot Model */
-            robot_model: string | null;
-            /** Subset Failed */
-            subset_failed: number;
-            /** Subset Passed */
-            subset_passed: number;
-            /** Subset Skipped Offline */
-            subset_skipped_offline: number;
-            /** Subset Total */
-            subset_total: number;
-            /** Subset Warned */
-            subset_warned: number;
-        };
-        /**
-         * AdmissionMatrixResult
-         * @description 某模型架构下全部可见数据集的准入矩阵与聚合计数。
-         */
-        AdmissionMatrixResult: {
-            /** Arch Id */
-            arch_id: number;
-            /** Arch Name */
-            arch_name: string;
-            /** Arch Slug */
-            arch_slug: string;
-            /** Decision Counts */
-            decision_counts: {
-                [key: string]: number;
-            };
-            /** Freshness Counts */
-            freshness_counts: {
-                [key: string]: number;
-            };
-            /** Items */
-            items: components["schemas"]["AdmissionMatrixItem"][];
-            /** Spec Version */
-            spec_version: number;
-            /** Total Count */
-            total_count: number;
-            /** Verdict Counts */
-            verdict_counts: {
-                [key: string]: number;
-            };
-        };
-        /**
          * ApplyItemSelection
          * @description 管理员在阶段二提交的单条勾选与覆盖配置。
          */
@@ -4892,38 +4678,6 @@ export interface components {
             storage_writable?: boolean | null;
             /** Weight Kind */
             weight_kind?: ("base" | "pretrain" | "posttrain" | "teacher" | "other") | null;
-        };
-        /**
-         * AutoReviewChecksRequest
-         * @description 对已完成自动检测的「待人工审核」数据集批量执行智能初审请求体。
-         */
-        AutoReviewChecksRequest: {
-            /**
-             * Dataset Ids
-             * @default []
-             */
-            dataset_ids: string[];
-        };
-        /**
-         * AutoReviewResult
-         * @description 对已完成自动检测的「待人工审核」数据集批量执行智能初审后的汇总响应。
-         */
-        AutoReviewResult: {
-            /** Arch Id */
-            arch_id: number;
-            /** Needs Adaptation Count */
-            needs_adaptation_count: number;
-            /** Ready Count */
-            ready_count: number;
-            /** Reviewed Count */
-            reviewed_count: number;
-            /**
-             * Sampled Subset Dataset Ids
-             * @default []
-             */
-            sampled_subset_dataset_ids: string[];
-            /** Skipped Count */
-            skipped_count: number;
         };
         /**
          * BatchCancelRequest
@@ -5525,92 +5279,6 @@ export interface components {
          */
         DataOrigin: "real" | "umi" | "ego" | "simulation" | "open_source" | "unknown";
         /**
-         * DatasetArchCheckView
-         * @description 单个数据集与单个模型架构的完整核验、证据包与人工复核视图。
-         */
-        DatasetArchCheckView: {
-            /** Arch Id */
-            arch_id: number;
-            /** Arch Name */
-            arch_name: string;
-            /** Arch Slug */
-            arch_slug: string;
-            /** Auto Report */
-            auto_report: {
-                [key: string]: components["schemas"]["JsonValue"];
-            } | null;
-            /**
-             * Auto Verdict
-             * @enum {string}
-             */
-            auto_verdict: "unchecked" | "pass" | "partial_pass" | "warning" | "fail" | "error";
-            /** Check Id */
-            check_id: number | null;
-            /** Checked At */
-            checked_at: string | null;
-            /** Checked Data Signature */
-            checked_data_signature: string | null;
-            /** Checked Spec Version */
-            checked_spec_version: number | null;
-            /** Current Data Signature */
-            current_data_signature: string | null;
-            /** Current Spec Version */
-            current_spec_version: number;
-            /** Dataset Id */
-            dataset_id: string;
-            /**
-             * Dataset Links
-             * @default []
-             */
-            dataset_links: components["schemas"]["DatasetArchLinkView"][];
-            /** Dataset Name */
-            dataset_name: string | null;
-            /** Decision Note */
-            decision_note: string | null;
-            /**
-             * Freshness
-             * @enum {string}
-             */
-            freshness: "unchecked" | "fresh" | "stale_data" | "stale_spec" | "stale_both" | "dataset_removed";
-            /** Last Job Id */
-            last_job_id: number | null;
-            /** Manual Checklist */
-            manual_checklist: {
-                [key: string]: components["schemas"]["JsonValue"];
-            } | null;
-            /**
-             * Pipeline Decision
-             * @enum {string}
-             */
-            pipeline_decision: "pending_review" | "ready" | "needs_adaptation" | "rejected";
-            /** Reviewed At */
-            reviewed_at: string | null;
-            /** Reviewed By Id */
-            reviewed_by_id: number | null;
-            /** Reviewed By Name */
-            reviewed_by_name: string | null;
-            /** Subset Failed */
-            subset_failed: number;
-            /** Subset Passed */
-            subset_passed: number;
-            /** Subset Skipped Offline */
-            subset_skipped_offline: number;
-            /** Subset Total */
-            subset_total: number;
-            /** Subset Warned */
-            subset_warned: number;
-        };
-        /**
-         * DatasetArchLinkView
-         * @description 数据集规范数据集目录下的单条可见导航链接（供审核抽屉区分直连子集与容器内部子路径）。
-         */
-        DatasetArchLinkView: {
-            /** Name */
-            name: string;
-            /** Source Path */
-            source_path: string;
-        };
-        /**
          * DatasetCollection
          * @description 采集索引和当前登记名称的联合投影，robots 保留原编号顺序。
          */
@@ -5879,11 +5547,9 @@ export interface components {
         };
         /**
          * DatasetModelSummary
-         * @description 供数据集详情页（/datasets/$id）嵌入卡片消费的跨架构准入与关联权重摘要。
+         * @description 供数据集详情页（/datasets/$id）嵌入卡片消费的关联权重摘要。
          */
         DatasetModelSummary: {
-            /** Checks */
-            checks: components["schemas"]["DatasetArchCheckView"][];
             /** Dataset Id */
             dataset_id: string;
             /** Weights */
@@ -7274,56 +6940,6 @@ export interface components {
          */
         LoginResult: "success" | "wrong_password" | "disabled" | "waiting" | "account_missing" | "failure";
         /**
-         * ManifestExportFilters
-         * @description 通过子集清单导出时实际生效的筛选条件回显。
-         */
-        ManifestExportFilters: {
-            /**
-             * Dataset Ids
-             * @default []
-             */
-            dataset_ids: string[];
-            /**
-             * Exclude Stale
-             * @default false
-             */
-            exclude_stale: boolean;
-            /**
-             * Include Warn
-             * @default true
-             */
-            include_warn: boolean;
-            /**
-             * Only Ready
-             * @default false
-             */
-            only_ready: boolean;
-            /**
-             * Subset Paths
-             * @default []
-             */
-            subset_paths: string[];
-        };
-        /**
-         * ManualChecklistAnswer
-         * @description 人工核验某条 L3 清单的复核结论与备注。
-         */
-        ManualChecklistAnswer: {
-            /** Key */
-            key: string;
-            /**
-             * Note
-             * @default
-             */
-            note: string;
-            /**
-             * Status
-             * @default pending
-             * @enum {string}
-             */
-            status: "pending" | "pass" | "warn" | "fail" | "na";
-        };
-        /**
          * ManualChecklistItemDef
          * @description 架构模板定义的一条 L3 人工复核清单条目。
          */
@@ -7988,106 +7604,6 @@ export interface components {
             schema_only: boolean;
             /** Total Rows */
             total_rows: number;
-        };
-        /**
-         * PassedDatasetManifestEntry
-         * @description 清单导出中的单个可见数据集及其通过子集列表。
-         */
-        PassedDatasetManifestEntry: {
-            /**
-             * Auto Verdict
-             * @enum {string}
-             */
-            auto_verdict: "unchecked" | "pass" | "partial_pass" | "warning" | "fail" | "error";
-            /** Data Signature */
-            data_signature: string | null;
-            /** Dataset Id */
-            dataset_id: string;
-            /** Dataset Name */
-            dataset_name: string | null;
-            /**
-             * Freshness
-             * @enum {string}
-             */
-            freshness: "unchecked" | "fresh" | "stale_data" | "stale_spec" | "stale_both" | "dataset_removed";
-            /** Passed Subsets */
-            passed_subsets: components["schemas"]["PassedSubsetManifestEntry"][];
-            /**
-             * Pipeline Decision
-             * @enum {string}
-             */
-            pipeline_decision: "pending_review" | "ready" | "needs_adaptation" | "rejected";
-            /** Robot Model */
-            robot_model?: string | null;
-        };
-        /**
-         * PassedManifestExport
-         * @description 面向训练脚本直接消费的 ACL 过滤通过子集清单 JSON。
-         */
-        PassedManifestExport: {
-            /** Arch Id */
-            arch_id: number;
-            /** Arch Name */
-            arch_name: string;
-            /** Arch Slug */
-            arch_slug: string;
-            /** Dataset Count */
-            dataset_count: number;
-            /** Datasets */
-            datasets: components["schemas"]["PassedDatasetManifestEntry"][];
-            export_filters?: components["schemas"]["ManifestExportFilters"];
-            /**
-             * Exported At
-             * Format: date-time
-             */
-            exported_at: string;
-            /**
-             * Schema Version
-             * @default 1.0
-             */
-            schema_version: string;
-            /** Spec Version */
-            spec_version: number;
-            /** Subset Count */
-            subset_count: number;
-        };
-        /**
-         * PassedSubsetManifestEntry
-         * @description 清单导出中的单个通过子集条目（已按 ACL 裁剪）。
-         */
-        PassedSubsetManifestEntry: {
-            /** Action Dim */
-            action_dim?: number | null;
-            /**
-             * Camera Keys
-             * @default []
-             */
-            camera_keys: string[];
-            /** Codebase Version */
-            codebase_version?: string | null;
-            /** Fps */
-            fps?: number | null;
-            /** Normalized Version */
-            normalized_version?: string | null;
-            /** Robot Type */
-            robot_type?: string | null;
-            /** State Dim */
-            state_dim?: number | null;
-            /** Storage Root Name */
-            storage_root_name?: string | null;
-            /** Subset Path */
-            subset_path: string;
-            /** Subset Rel Path */
-            subset_rel_path?: string | null;
-            /** Total Episodes */
-            total_episodes?: number | null;
-            /** Total Frames */
-            total_frames?: number | null;
-            /**
-             * Verdict
-             * @enum {string}
-             */
-            verdict: "pass" | "warn";
         };
         /**
          * PathMigrationCandidate
@@ -8823,77 +8339,6 @@ export interface components {
             localhost_only: boolean;
             /** Setup Script */
             setup_script: string;
-        };
-        /**
-         * RunArchChecksRequest
-         * @description 提交数据集模型架构准入检测作业请求体。
-         */
-        RunArchChecksRequest: {
-            /** Dataset Ids */
-            dataset_ids: string[];
-            /**
-             * Deep
-             * @default false
-             */
-            deep: boolean;
-        };
-        /**
-         * SaveManifestRequest
-         * @description 将当前筛选条件（含可选勾选切片）下的通过子集清单原子保存到受控状态目录的请求体。
-         */
-        SaveManifestRequest: {
-            /** Dataset Ids */
-            dataset_ids?: string[] | null;
-            /**
-             * Exclude Stale
-             * @default false
-             */
-            exclude_stale: boolean;
-            /**
-             * Include Warn
-             * @default true
-             */
-            include_warn: boolean;
-            /**
-             * Only Ready
-             * @default false
-             */
-            only_ready: boolean;
-            /** Subset Paths */
-            subset_paths?: string[] | null;
-        };
-        /**
-         * SaveManualReviewRequest
-         * @description 保存数据集在指定模型架构下的人工复核清单与放行结论请求体。
-         */
-        SaveManualReviewRequest: {
-            /** Decision Note */
-            decision_note?: string | null;
-            /** Manual Checklist */
-            manual_checklist?: components["schemas"]["ManualChecklistAnswer"][] | null;
-            /**
-             * Pipeline Decision
-             * @enum {string}
-             */
-            pipeline_decision: "pending_review" | "ready" | "needs_adaptation" | "rejected";
-        };
-        /**
-         * SavedManifestResponse
-         * @description 服务端受控落盘后的通过子集清单文件定位信息与完整清单内容。
-         */
-        SavedManifestResponse: {
-            /**
-             * Exported At
-             * Format: date-time
-             */
-            exported_at: string;
-            /** File Path */
-            file_path: string;
-            /** Filename */
-            filename: string;
-            manifest: components["schemas"]["PassedManifestExport"];
-            /** Size Bytes */
-            size_bytes: number;
         };
         /**
          * ScanDiagnosticItem
@@ -18537,586 +17982,6 @@ export interface operations {
             };
         };
     };
-    get_model_admission_matrix: {
-        parameters: {
-            query?: {
-                only_stale?: boolean;
-                auto_verdict?: ("unchecked" | "pass" | "partial_pass" | "warning" | "fail" | "error") | null;
-                pipeline_decision?: ("pending_review" | "ready" | "needs_adaptation" | "rejected") | null;
-                search?: string | null;
-                include_removed?: boolean;
-            };
-            header?: never;
-            path: {
-                arch_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AdmissionMatrixResult"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Request Entity Too Large */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Too Many Requests */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Bad Gateway */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-        };
-    };
-    submit_dataset_arch_checks: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                arch_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RunArchChecksRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JobResponse"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Request Entity Too Large */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Too Many Requests */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Bad Gateway */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-        };
-    };
-    auto_review_dataset_arch_checks: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                arch_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": components["schemas"]["AutoReviewChecksRequest"] | null;
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AutoReviewResult"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Request Entity Too Large */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Too Many Requests */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Bad Gateway */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-        };
-    };
-    get_dataset_arch_check: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                arch_id: number;
-                dataset_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DatasetArchCheckView"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Request Entity Too Large */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Too Many Requests */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Bad Gateway */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-        };
-    };
-    save_dataset_arch_review: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                arch_id: number;
-                dataset_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SaveManualReviewRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DatasetArchCheckView"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Request Entity Too Large */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Too Many Requests */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Bad Gateway */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-        };
-    };
     ensure_model_architecture_dir: {
         parameters: {
             query?: never;
@@ -19135,242 +18000,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobResponse"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Request Entity Too Large */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Too Many Requests */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Bad Gateway */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-        };
-    };
-    export_model_passed_manifest: {
-        parameters: {
-            query?: {
-                only_ready?: boolean;
-                include_warn?: boolean;
-                exclude_stale?: boolean;
-                only_ready_decision?: boolean;
-                only_fresh?: boolean;
-                dataset_ids?: string[] | null;
-                subset_paths?: string[] | null;
-            };
-            header?: never;
-            path: {
-                arch_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PassedManifestExport"];
-                };
-            };
-            /** @description Bad Request */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Forbidden */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Conflict */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Request Entity Too Large */
-            413: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Too Many Requests */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-            /** @description Bad Gateway */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["ProblemResponse"];
-                };
-            };
-        };
-    };
-    save_model_passed_manifest: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                arch_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": components["schemas"]["SaveManifestRequest"] | null;
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SavedManifestResponse"];
                 };
             };
             /** @description Bad Request */
@@ -19935,6 +18564,119 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DatasetModelSummary"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemResponse"];
+                };
+            };
+        };
+    };
+    list_validation_reports: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                dataset_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
                 };
             };
             /** @description Bad Request */

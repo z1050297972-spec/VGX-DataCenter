@@ -282,7 +282,7 @@ def _collect_direct_fields(
     link_name = raw_link_name if isinstance(raw_link_name, str) and raw_link_name else None
     if isinstance(raw_dataset_id, str) and raw_dataset_id:
         acc.dataset_ids.add(raw_dataset_id)
-        if in_place_mutation:
+        if in_place_mutation or type_name == "dataset_validation":
             acc.mutating_dataset_ids.add(raw_dataset_id)
         if link_name is not None:
             _collect_dataset_link_targets(

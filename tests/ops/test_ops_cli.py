@@ -741,21 +741,8 @@ def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
     """验证契约（C5 回归 5）：rdp inspect-lerobot 直读本地目录无需数据库，与平台作业产出一致结论，fail/incomplete 退非零。"""
     import json
 
-    from sqlalchemy import select
-
-    from rdp.infra.db.connection import session_scope
-    from rdp.jobs.model_registry import DATASET_ARCH_CHECK_TYPE
-    from rdp.models import (
-        CreateArchitectureInput,
-        DatasetArchitectureCheckRow,
-        WriteContext,
-        create_architecture,
-    )
-    from rdp.models.templates import lingbot_vla_v2_spec
+    from rdp.jobs.model_registry import DATASET_VALIDATION_TYPE
     from tests.models.test_model_jobs import (
-        ADMIN,
-        AUDIT,
-        T1,
         build_lerobot_v2,
         insert_indexed_ds,
         run_model_job,
@@ -787,23 +774,15 @@ def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
     assert parsed_quick.inspect_deep is False
     assert parsed_quick.inspect_arch == "lerobot_0_5"
 
-    engine, paths, clock, model_deps, root_dirs = setup_worker_env(tmp_path / "platform_job")
+    engine, paths, clock, model_deps, root_dirs = setup_worker_env(
+        tmp_path / "platform_job", writable_data=True
+    )
     try:
         inputs = runtime_inputs(tmp_path / "no_db_env", migrated=False)
         (inputs.home / "nav").symlink_to(model_deps.nav_root, target_is_directory=True)
         ds_job_dir = build_lerobot_v2(
             root_dirs["ds_root_1"] / "cli job parity", codebase_version="v2.0", nan_frame=True
         )
-        with session_scope(engine) as session:
-            arch = create_architecture(
-                session,
-                CreateArchitectureInput(
-                    slug="lingbot_vla_v2",
-                    name="LingBot-VLA v2",
-                    check_spec=lingbot_vla_v2_spec(),
-                ),
-                ctx=WriteContext(actor=ADMIN, now=T1, audit=AUDIT),
-            )
         insert_indexed_ds(
             engine,
             dataset_id="ds-parity",
@@ -816,17 +795,10 @@ def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
             paths,
             clock,
             model_deps,
-            type_name=DATASET_ARCH_CHECK_TYPE,
-            parameters={"arch_id": arch.arch_id, "dataset_ids": ["ds-parity"], "deep": True},
+            type_name=DATASET_VALIDATION_TYPE,
+            parameters={"dataset_id": "ds-parity"},
         )
-        with session_scope(engine, read_only=True) as session:
-            row = session.scalar(
-                select(DatasetArchitectureCheckRow).where(
-                    DatasetArchitectureCheckRow.dataset_id == "ds-parity"
-                )
-            )
-            assert row is not None and row.auto_report_json is not None
-            job_subset = cast(list[dict[str, object]], row.auto_report_json["subsets"])[0]
+        job_subset = json.loads((ds_job_dir / "report.json").read_bytes())
         report_file = tmp_path / "check.json"
         cli_parity_console = _console()
         assert (
@@ -880,16 +852,13 @@ def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
             paths,
             clock,
             model_deps,
-            type_name=DATASET_ARCH_CHECK_TYPE,
-            parameters={"arch_id": arch.arch_id, "dataset_ids": ["ds-parity"]},
+            type_name=DATASET_VALIDATION_TYPE,
+            parameters={"dataset_id": "ds-parity"},
         )
-        with session_scope(engine, read_only=True) as session:
-            row = session.scalar(select(DatasetArchitectureCheckRow))
-            assert row and row.auto_verdict == "fail" and row.auto_report_json
-            assert (
-                cast(list[dict[str, object]], row.auto_report_json["subsets"])[0]["l1_checks"]
-                == current["l1_checks"]
-            )
+        assert (
+            json.loads((ds_job_dir / "report.json").read_bytes())["l1_checks"]
+            == current["l1_checks"]
+        )
     finally:
         engine.dispose()
 
@@ -928,12 +897,6 @@ def test_inspect_report_is_new_and_outside_input(tmp_path: Path, inside: bool) -
         "crash",
         "empty",
         "invalid",
-        "incomplete",
-        "wrong_path",
-        "duplicate",
-        "conflict",
-        "incomplete_item",
-        "unknown_verdict",
         "failed_report",
     ],
 )
@@ -965,18 +928,6 @@ def test_inspect_tool_report_contract(tmp_path: Path, scenario: str) -> None:
             incomplete_count=0,
             counts={},
         )
-        if scenario == "incomplete":
-            payload["coverage"] = "incomplete"
-        if scenario == "incomplete_item":
-            checks[0]["status"] = "incomplete"
-        if scenario == "unknown_verdict":
-            payload["verdict"] = "incomplete"
-        if scenario == "wrong_path":
-            payload["directory"] = "/different"
-        if scenario == "duplicate":
-            checks[-1]["number"] = 1
-        if scenario == "conflict":
-            checks[0]["status"] = "fail"
         if scenario == "failed_report":
             # 失败计数由工具提供。平台不按明细重算，也不将失败改判为执行错误。
             checks[2]["status"] = "fail"

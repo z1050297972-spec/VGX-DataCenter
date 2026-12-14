@@ -1,7 +1,5 @@
-"""Wave 2 模型准入矩阵列延迟加载、SQLite json_each 权重反查与快照锁外读取契约测试。"""
+"""Wave 2 SQLite json_each 权重反查与快照锁外读取契约测试。"""
 
-from collections import OrderedDict
-from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -29,11 +27,9 @@ from rdp.models import (
     CheckSpec,
     CreateArchitectureInput,
     CreateWeightInput,
-    DatasetArchitectureCheckRow,
     WriteContext,
     create_architecture,
     create_weight,
-    list_admission_matrix,
     list_weights_for_dataset,
 )
 from rdp.storage_access import StoragePermission, StorageRootRow, StorageUsageKind
@@ -50,10 +46,10 @@ from tests.models.test_model_jobs import (
 from tests.support.http_client import TestClient
 
 
-def test_list_admission_matrix_defers_heavy_json_and_list_weights_uses_json_each(
+def test_list_weights_uses_json_each(
     tmp_path: Path,
 ) -> None:
-    """验证契约：准入矩阵列表延迟加载大 JSON 列，按数据集反查权重通过 SQLite json_each 精确过滤。"""
+    """验证契约：按数据集反查权重通过 SQLite json_each 精确过滤。"""
     engine, _paths, _clock, _deps, root_dirs = setup_worker_env(tmp_path)
     try:
         ds1_path = root_dirs["ds_root_1"] / "ds_one"
@@ -108,30 +104,6 @@ def test_list_admission_matrix_defers_heavy_json_and_list_weights_uses_json_each
                 ),
                 ctx=ctx,
             )
-            session.add(
-                DatasetArchitectureCheckRow(
-                    dataset_id="ds-1",
-                    arch_id=arch.arch_id,
-                    last_job_id=None,
-                    checked_data_signature="sig-1",
-                    checked_spec_version=arch.spec_version,
-                    auto_verdict="pass",
-                    subset_total=1,
-                    subset_passed=1,
-                    subset_warned=0,
-                    subset_failed=0,
-                    subset_skipped_offline=0,
-                    auto_report_json={"huge": "x" * 64_000},
-                    manual_checklist_json={"q1": "y" * 16_000},
-                    pipeline_decision="ready",
-                    decision_note=None,
-                    checked_at=T1,
-                    reviewed_by_id=1,
-                    reviewed_by_name="管理员",
-                    reviewed_at=T1,
-                )
-            )
-
         captured_sql: list[str] = []
 
         def record_selects(
@@ -149,16 +121,9 @@ def test_list_admission_matrix_defers_heavy_json_and_list_weights_uses_json_each
         event.listen(engine, "before_cursor_execute", record_selects)
         try:
             with session_scope(engine, read_only=True) as session:
-                matrix = list_admission_matrix(session, arch.arch_id, scope=scope)
                 matched_weights = list_weights_for_dataset(session, "ds-1", scope=scope)
         finally:
             event.remove(engine, "before_cursor_execute", record_selects)
-
-        assert matrix.total_count == 2
-        check_selects = [s for s in captured_sql if "FROM dataset_architecture_checks" in s]
-        assert len(check_selects) == 1
-        assert "auto_report_json" not in check_selects[0]
-        assert "manual_checklist_json" not in check_selects[0]
 
         assert [w.weight_id for w in matched_weights] == [w1.weight_id]
         weight_selects = [s for s in captured_sql if "FROM model_weights" in s]
@@ -167,10 +132,10 @@ def test_list_admission_matrix_defers_heavy_json_and_list_weights_uses_json_each
         engine.dispose()
 
 
-def test_post_model_weight_reads_snapshot_before_begin_immediate_and_bounds_manifest_cache(
+def test_post_model_weight_reads_snapshot_before_begin_immediate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """验证契约：登记权重在进入 BEGIN IMMEDIATE 前读取扫描快照；清单保存时间戳 LRU 有界且清理异常被安全抑制。"""
+    """验证契约：登记权重在进入 BEGIN IMMEDIATE 前读取扫描快照。"""
     api_state = tmp_path / "api_state"
     weights_pub = tmp_path / "weights_pub"
     weights_pub.mkdir(parents=True)
@@ -253,7 +218,7 @@ def test_post_model_weight_reads_snapshot_before_begin_immediate_and_bounds_mani
         app = create_app(None, database=base.engine, clock=base.clock)
         app.state.account_service = base.service
         configure_jobs(app, api_paths, registry, scheduling=catalog_fixture(registry))
-        configure_models(app, engine=base.engine, paths=api_paths, state_dir=api_paths.root)
+        configure_models(app, engine=base.engine, paths=api_paths)
 
         in_write_txn = False
         snapshot_read_under_write_lock: list[bool] = []
@@ -302,27 +267,3 @@ def test_post_model_weight_reads_snapshot_before_begin_immediate_and_bounds_mani
             assert reg_resp.json()["disk_status"] == "present"
             assert reg_resp.json()["size_bytes"] == 256
             assert snapshot_read_under_write_lock == [False]
-
-            # 验证保存清单接口更新时间戳且容量严格不超过 256，并在 replace+unlink 双重 OSError 下平稳返回结构化 502。
-            mod_ns = vars(models_api)
-            record_fn = cast(Callable[[int, int], None], mod_ns["_record_manifest_save_timestamp"])
-            save_ts = cast(OrderedDict[tuple[int, int], float], mod_ns["_MANIFEST_SAVE_TS"])
-            save_ts.clear()
-            for idx in range(300):
-                record_fn(idx, api_arch_id)
-            assert len(save_ts) == 256
-
-            def fail_replace(_self: Path, _target: Path) -> Path:
-                raise OSError("模拟原子替换磁盘满")
-
-            def fail_unlink(_self: Path, missing_ok: bool = False) -> None:
-                _ = missing_ok
-                raise OSError("模拟临时文件清理失败")
-
-            monkeypatch.setattr(Path, "replace", fail_replace)
-            monkeypatch.setattr(Path, "unlink", fail_unlink)
-            err_resp = case.client.post(
-                f"/api/models/architectures/{api_arch_id}/manifest/save", json={}
-            )
-            assert err_resp.status_code == 502
-            assert err_resp.json()["diagnostics"][0]["rule"] == "models.manifest.save"

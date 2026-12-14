@@ -606,10 +606,10 @@ args = ["{output_dir}"]
         harness.close()
 
 
-def test_in_place_tool_auto_refreshes_dataset_signature_and_marks_model_stale(
+def test_in_place_tool_auto_refreshes_dataset_signature(
     tmp_path: Path, fake_nav: FakeNavigation
 ) -> None:
-    """契约：原位工具（modifies_input=True + ingest_mode=none + dataset_id + 退出码 0）完工自动刷新单数据集版本与 data_signature，驱动 /models 翻为 stale_data；非零退出或只读模式不触发刷新。"""
+    """契约：原位工具（modifies_input=True + ingest_mode=none + dataset_id + 退出码 0）完工自动刷新单数据集版本与 data_signature；非零退出或只读模式不触发刷新。"""
     import json
     from dataclasses import replace
 
@@ -621,8 +621,6 @@ def test_in_place_tool_auto_refreshes_dataset_signature_and_marks_model_stale(
         read_storage_root,
     )
     from rdp.jobs.datasets.models import DatasetRow
-    from rdp.models.models import DatasetArchitectureCheckRow
-    from rdp.models.service import compute_freshness
 
     # 1. 先安装“先产出一个位于可写根的新数据集，再对其执行原位清洗/失败/只读模式”的测试工具。
     seed_script = """
@@ -762,25 +760,6 @@ args = ["audit", "{input_path}"]
             assert ds_before is not None and ds_before.data_signature is not None
             initial_sig = ds_before.data_signature
 
-        # 模拟该数据集在 /models 准入矩阵已有 fresh 核验记录。
-        fake_check = DatasetArchitectureCheckRow(
-            dataset_id=dataset_id,
-            arch_id=1,
-            checked_spec_version=1,
-            checked_data_signature=initial_sig,
-            auto_verdict="pass",
-            checked_at=NOW,
-        )
-        assert (
-            compute_freshness(
-                dataset_exists=True,
-                current_data_signature=initial_sig,
-                current_spec_version=1,
-                check=fake_check,
-            )
-            == "fresh"
-        )
-
         # 3. 只读模式（modifies_input=False）成功退出：绝不误刷 data_revision 或 data_signature。
         audit_run = harness.run_job(
             TOOL_RUN_TYPE,
@@ -857,15 +836,6 @@ args = ["audit", "{input_path}"]
             new_sig = ds_after_clean.data_signature
             assert new_sig != initial_sig
 
-        assert (
-            compute_freshness(
-                dataset_exists=True,
-                current_data_signature=new_sig,
-                current_spec_version=1,
-                check=fake_check,
-            )
-            == "stale_data"
-        )
     finally:
         harness.close()
 

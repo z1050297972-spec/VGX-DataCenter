@@ -1,17 +1,12 @@
-// 模型架构准入与权重仓库页面测试夹具：纯内存 HTTP 替身，覆盖三页签、审核抽屉、扫描防呆与数据集嵌入卡片。
+// 模型架构准入与权重仓库页面测试夹具：纯内存 HTTP 替身，覆盖三页签、扫描防呆与数据集嵌入卡片。
 import type { FetchImplementation } from "../api/client";
 import type { Account } from "../api/accounts";
 import type {
-  AdmissionMatrixItem,
   CheckSpec,
-  DatasetArchCheck,
   ModelArchitecture,
   ModelSettings,
   ModelTemplate,
   ModelWeight,
-  PassedManifestExport,
-  SaveManifestInput,
-  SavedManifestResult,
   WeightsScanSnapshot,
 } from "../api/models";
 import type { StorageRoot } from "../api/storage";
@@ -191,210 +186,6 @@ export const readonlyRootArchitecture: ModelArchitecture = {
   spec_version: 1,
 };
 
-export const sampleMatrixItems: AdmissionMatrixItem[] = [
-  {
-    dataset_id: "dataset-14",
-    dataset_name: "libero_10",
-    data_origin: "open_source",
-    robot_model: "franka",
-    fps: 20,
-    current_data_signature: "sig-libero-1",
-    check_id: 10,
-    last_job_id: 88,
-    checked_data_signature: "sig-libero-1",
-    checked_spec_version: 2,
-    auto_verdict: "partial_pass",
-    subset_total: 4,
-    subset_passed: 2,
-    subset_warned: 1,
-    subset_failed: 0,
-    subset_skipped_offline: 1,
-    pipeline_decision: "pending_review",
-    decision_note: null,
-    freshness: "fresh",
-    checked_at: "2026-12-05T09:00:00Z",
-    reviewed_by_name: null,
-    reviewed_at: null,
-    dataset_removed: false,
-  },
-  {
-    dataset_id: "dataset-20",
-    dataset_name: "kitchen_stale",
-    data_origin: "real",
-    robot_model: "g2a",
-    fps: 30,
-    current_data_signature: "sig-new",
-    check_id: 11,
-    last_job_id: 89,
-    checked_data_signature: "sig-old",
-    checked_spec_version: 1,
-    auto_verdict: "pass",
-    subset_total: 2,
-    subset_passed: 2,
-    subset_warned: 0,
-    subset_failed: 0,
-    subset_skipped_offline: 0,
-    pipeline_decision: "ready",
-    decision_note: "旧版本已核验",
-    freshness: "stale_both",
-    checked_at: "2026-12-04T09:00:00Z",
-    reviewed_by_name: "管理员",
-    reviewed_at: "2026-12-04T10:00:00Z",
-    dataset_removed: false,
-  },
-];
-
-export const sampleCheckDetail: DatasetArchCheck = {
-  check_id: 10,
-  dataset_id: "dataset-14",
-  dataset_name: "libero_10",
-  arch_id: 1,
-  arch_slug: "lingbot_vla_v2",
-  arch_name: "LingBot-VLA v2",
-  current_spec_version: 2,
-  current_data_signature: "sig-libero-1",
-  last_job_id: 88,
-  checked_data_signature: "sig-libero-1",
-  checked_spec_version: 2,
-  auto_verdict: "partial_pass",
-  subset_total: 2,
-  subset_passed: 1,
-  subset_warned: 0,
-  subset_failed: 0,
-  subset_skipped_offline: 1,
-  auto_report: {
-    version: 1,
-    deep: false,
-    spec_version: 2,
-    checked_at: "2026-12-05T09:00:00Z",
-    subsets: [
-      {
-        subset_path: "/mnt/dataset1/lerobot/libero_10_sub1",
-        storage_root_name: "dataset1",
-        source_label: "sub1",
-        status: "pass",
-        verdict: "pass",
-        offline_reason: null,
-        shallow: {
-          codebase_version: "v2.1",
-          normalized_version: "2.1",
-          robot_type: "franka",
-          fps: 20,
-          total_episodes: 100,
-          total_frames: 24000,
-          total_tasks: 2,
-        },
-        l1_checks: [
-          {
-            layer: "L1",
-            code: "l1.version_allowed",
-            status: "pass",
-            title: "LeRobot 版本允许",
-            detail: "检测到 v2.1 符合允许列表",
-          },
-          {
-            layer: "L1",
-            code: "l1.zero_b_frames",
-            status: "pass",
-            title: "视频零 B 帧校验",
-            detail: "抽样视频均为 0 B 帧",
-          },
-        ],
-        l2_checks: [
-          {
-            layer: "L2",
-            code: "l2.camera_count",
-            status: "warn",
-            title: "相机路数告警",
-            detail: "当前仅 2 路相机，低于建议 3 路",
-          },
-        ],
-        evidence: {
-          state_names: ["left_joint_0", "gripper"],
-          action_names: ["act_joint_0", "act_gripper"],
-          state_dim_ranges: [
-            {
-              index: 0,
-              name: "left_joint_0",
-              min_value: -1.5,
-              p50_value: 0.1,
-              max_value: 1.5,
-              std_value: 0.42,
-            },
-            {
-              index: 1,
-              name: "gripper",
-              min_value: 0,
-              p50_value: 0.5,
-              max_value: 1,
-              std_value: 0.35,
-            },
-          ],
-          action_dim_ranges: [
-            {
-              index: 0,
-              name: "act_joint_0",
-              min_value: -1.4,
-              p50_value: 0.12,
-              max_value: 1.4,
-              std_value: 0.41,
-            },
-          ],
-          video_keys: [
-            {
-              key: "observation.images.top",
-              declared_shape: [480, 640, 3],
-              declared_height: 480,
-              declared_width: 640,
-              declared_codec: "h264",
-              declared_fps: 20,
-              is_depth_map: false,
-              aspect_ratio: 1.333,
-              probed_files: 3,
-              probed_codec: "h264",
-              probed_height: 480,
-              probed_width: 640,
-              has_b_frames: false,
-              probe_errors: [],
-            },
-          ],
-          sample_tasks: ["pick up the red block", "place cup on tray"],
-          sampled_episode_indices: [0, 1, 2],
-          sampled_frame_count: 600,
-        },
-        l1_fail_count: 0,
-        l2_warn_count: 1,
-      },
-      {
-        subset_path: "/mnt/offline_nas/libero_10_sub2",
-        storage_root_name: "offline_nas",
-        source_label: "sub2",
-        status: "skipped_offline",
-        verdict: "skipped_offline",
-        offline_reason: "not_mounted",
-        offline_detail: "存储盘「offline_nas」离线：没挂载",
-        shallow: null,
-        l1_checks: [],
-        l2_checks: [],
-        evidence: null,
-        l1_fail_count: 0,
-        l2_warn_count: 0,
-      },
-    ],
-  },
-  manual_checklist: {
-    items: [{ key: "state_action_semantics", status: "pass", note: "左臂顺序正确" }],
-  },
-  pipeline_decision: "pending_review",
-  decision_note: null,
-  freshness: "fresh",
-  checked_at: "2026-12-05T09:00:00Z",
-  reviewed_by_id: null,
-  reviewed_by_name: null,
-  reviewed_at: null,
-  dataset_links: [],
-};
-
 export const sampleWeight: ModelWeight = {
   weight_id: 101,
   arch_id: 1,
@@ -458,49 +249,6 @@ export const sampleScanSnapshot: WeightsScanSnapshot = {
   ],
 };
 
-export const sampleManifest: PassedManifestExport = {
-  schema_version: "1.0",
-  arch_id: 1,
-  arch_slug: "lingbot_vla_v2",
-  arch_name: "LingBot-VLA v2",
-  spec_version: 2,
-  exported_at: "2026-12-05T10:15:00Z",
-  export_filters: {
-    include_warn: true,
-    only_ready: false,
-    exclude_stale: false,
-    dataset_ids: [],
-    subset_paths: [],
-  },
-  dataset_count: 1,
-  subset_count: 1,
-  datasets: [
-    {
-      dataset_id: "dataset-14",
-      dataset_name: "libero_10",
-      data_signature: "sig-libero-1",
-      freshness: "fresh",
-      auto_verdict: "partial_pass",
-      pipeline_decision: "ready",
-      passed_subsets: [
-        {
-          subset_path: "/mnt/dataset1/lerobot/libero_10_sub1",
-          subset_rel_path: "lerobot/libero_10_sub1",
-          storage_root_name: "dataset1",
-          verdict: "pass",
-          codebase_version: "v2.1",
-          normalized_version: "2.1",
-          robot_type: "franka",
-          fps: 20,
-          total_episodes: 100,
-          total_frames: 24000,
-          camera_keys: ["observation.images.top"],
-        },
-      ],
-    },
-  ],
-};
-
 export interface RecordedCall {
   readonly method: string;
   readonly pathname: string;
@@ -514,8 +262,6 @@ export interface ModelsFixtureOptions {
   readonly architectures?: ModelArchitecture[];
   readonly weights?: ModelWeight[];
   readonly settings?: ModelSettings;
-  readonly matrixItems?: AdmissionMatrixItem[];
-  readonly checkDetail?: DatasetArchCheck;
   readonly scanSnapshot?: WeightsScanSnapshot | null;
   readonly calls?: RecordedCall[];
 }
@@ -533,10 +279,6 @@ export function createModelsFetch(options: ModelsFixtureOptions = {}): FetchImpl
     ? [...options.architectures]
     : [sampleArchitecture, readonlyRootArchitecture];
   let weightList: ModelWeight[] = options.weights ? [...options.weights] : [sampleWeight];
-  let checkDetail: DatasetArchCheck = options.checkDetail ?? sampleCheckDetail;
-  const matrixItems: AdmissionMatrixItem[] = options.matrixItems
-    ? [...options.matrixItems]
-    : [...sampleMatrixItems];
   const scanSnapshot =
     options.scanSnapshot === undefined ? sampleScanSnapshot : options.scanSnapshot;
   const calls = options.calls ?? [];
@@ -576,11 +318,6 @@ export function createModelsFetch(options: ModelsFixtureOptions = {}): FetchImpl
       setWeightList: (next) => {
         weightList = next;
       },
-      getCheckDetail: () => checkDetail,
-      setCheckDetail: (next) => {
-        checkDetail = next;
-      },
-      matrixItems,
       scanSnapshot,
     });
     if (handled) return handled;
@@ -599,9 +336,6 @@ function handleModelsApi(ctx: {
   readonly setArchList: (next: ModelArchitecture[]) => void;
   readonly getWeightList: () => ModelWeight[];
   readonly setWeightList: (next: ModelWeight[]) => void;
-  readonly getCheckDetail: () => DatasetArchCheck;
-  readonly setCheckDetail: (next: DatasetArchCheck) => void;
-  readonly matrixItems: readonly AdmissionMatrixItem[];
   readonly scanSnapshot: WeightsScanSnapshot | null;
 }): Response | null {
   const { pathname } = ctx.url;
@@ -630,7 +364,6 @@ function handleModelsApi(ctx: {
     const datasetId = pathname.slice("/api/models/datasets/".length, -"/summary".length);
     return Response.json({
       dataset_id: datasetId,
-      checks: [ctx.getCheckDetail()],
       weights: ctx.getWeightList().filter((w) => w.dataset_ids.includes(datasetId)),
     });
   }
@@ -643,9 +376,6 @@ interface ArchRouteCtx {
   readonly body: unknown;
   readonly getArchList: () => ModelArchitecture[];
   readonly setArchList: (next: ModelArchitecture[]) => void;
-  readonly getCheckDetail: () => DatasetArchCheck;
-  readonly setCheckDetail: (next: DatasetArchCheck) => void;
-  readonly matrixItems: readonly AdmissionMatrixItem[];
   readonly scanSnapshot: WeightsScanSnapshot | null;
 }
 
@@ -703,7 +433,7 @@ function handleArchSubroute(
     ctx.setArchList(ctx.getArchList().map((a) => (a.arch_id === archId ? updated : a)));
     return Response.json(updated);
   }
-  if (suffix === "/ensure-dir" || suffix === "/checks" || suffix === "/weights/scan") {
+  if (suffix === "/ensure-dir" || suffix === "/weights/scan") {
     return Response.json({ ...completedJob, job_id: "501" }, { status: 202 });
   }
   if (suffix === "/weights/scan/latest") {
@@ -713,43 +443,7 @@ function handleArchSubroute(
       snapshot: ctx.scanSnapshot,
     });
   }
-  if (suffix === "/manifest") return Response.json(sampleManifest);
-  if (suffix === "/manifest/save" && ctx.method === "POST") {
-    return handleManifestSaveRoute(ctx, archId, arch);
-  }
-  if (suffix === "/admission-matrix") return handleMatrixRoute(ctx, archId, arch);
-  if (suffix.startsWith("/checks/")) return handleCheckDetailRoute(ctx, suffix);
   return null;
-}
-
-function handleManifestSaveRoute(
-  ctx: ArchRouteCtx,
-  archId: number,
-  arch: ModelArchitecture,
-): Response {
-  const body = (ctx.body ?? {}) as Partial<SaveManifestInput>;
-  const filters = {
-    include_warn: body.include_warn ?? true,
-    only_ready: body.only_ready ?? false,
-    exclude_stale: body.exclude_stale ?? false,
-    dataset_ids: body.dataset_ids ?? [],
-    subset_paths: body.subset_paths ?? [],
-  };
-  const saved: SavedManifestResult = {
-    file_path: `/var/lib/rdp/state/manifests/${arch.slug}-v${String(arch.spec_version)}-manifest.json`,
-    filename: `${arch.slug}-v${String(arch.spec_version)}-manifest.json`,
-    size_bytes: 1024,
-    exported_at: sampleManifest.exported_at,
-    manifest: {
-      ...sampleManifest,
-      arch_id: archId,
-      arch_slug: arch.slug,
-      arch_name: arch.name,
-      spec_version: arch.spec_version,
-      export_filters: filters,
-    },
-  };
-  return Response.json(saved);
 }
 
 function handleArchDetailOrPatch(
@@ -776,50 +470,6 @@ function handleArchDetailOrPatch(
   };
   ctx.setArchList(ctx.getArchList().map((a) => (a.arch_id === archId ? updated : a)));
   return Response.json(updated);
-}
-
-function handleMatrixRoute(ctx: ArchRouteCtx, archId: number, arch: ModelArchitecture): Response {
-  const onlyStale = ctx.url.searchParams.get("only_stale") === "true";
-  const search = ctx.url.searchParams.get("search")?.toLowerCase() ?? "";
-  const filtered = ctx.matrixItems.filter(
-    (item) =>
-      (!onlyStale || item.freshness !== "fresh") &&
-      (!search ||
-        item.dataset_name.toLowerCase().includes(search) ||
-        item.dataset_id.toLowerCase().includes(search)),
-  );
-  return Response.json({
-    arch_id: archId,
-    arch_slug: arch.slug,
-    arch_name: arch.name,
-    spec_version: arch.spec_version,
-    total_count: filtered.length,
-    verdict_counts: { pass: 1, partial_pass: 1 },
-    freshness_counts: { fresh: 1, stale_both: 1 },
-    decision_counts: { pending_review: 1, ready: 1 },
-    items: filtered,
-  });
-}
-
-function handleCheckDetailRoute(ctx: ArchRouteCtx, suffix: string): Response {
-  if (suffix.endsWith("/review") && ctx.method === "PUT") {
-    const payload = ctx.body as {
-      pipeline_decision: DatasetArchCheck["pipeline_decision"];
-      decision_note?: string | null;
-      manual_checklist?: { key: string; status: string; note: string }[];
-    };
-    const updated: DatasetArchCheck = {
-      ...ctx.getCheckDetail(),
-      pipeline_decision: payload.pipeline_decision,
-      decision_note: payload.decision_note ?? null,
-      manual_checklist: { items: payload.manual_checklist ?? [] },
-      reviewed_by_name: "管理员",
-      reviewed_at: "2026-12-05T10:30:00Z",
-    };
-    ctx.setCheckDetail(updated);
-    return Response.json(updated);
-  }
-  return Response.json(ctx.getCheckDetail());
 }
 
 interface WeightRouteCtx {

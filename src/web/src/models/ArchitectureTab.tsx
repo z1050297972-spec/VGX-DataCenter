@@ -253,17 +253,9 @@ function buildArchitectureColumns(params: {
       ),
     },
     {
-      title: "数据校验",
-      key: "profile",
-      render: (_, arch) => (
-        <Flex vertical gap={2}>
-          <Tag>统一 11 项</Tag>
-          <span className="models-sub-caption">
-            人工清单
-            {String(arch.check_spec.manual_checklist.length)} 项
-          </span>
-        </Flex>
-      ),
+      title: "人工核对清单",
+      key: "manual_checklist",
+      render: (_, arch) => <span>{String(arch.check_spec.manual_checklist.length)} 项</span>,
     },
     {
       title: "规则版本",
@@ -546,8 +538,8 @@ export function ArchitectureTab(): ReactElement {
         title="这里只登记「机器人训练准入架构」，通用模型请直接放进「权重仓库」"
         description={
           <span>
-            「架构与规则」专用于需要对数据集做兼容性检查、进入「数据准入矩阵」的机器人策略架构（例如
-            LingBot-VLA、Pi0、ACT 等）。像 <strong>Qwen、FLUX、SAM</strong>{" "}
+            「架构与规则」用于管理机器人策略架构（例如 LingBot-VLA、Pi0、ACT 等）。像{" "}
+            <strong>Qwen、FLUX、SAM</strong>{" "}
             这类通用多模态基座、图像生成或分割组件模型不属于数据准入架构，无需在此新建架构，请直接切到{" "}
             <Link to="/models" search={{ tab: "weights" }}>
               「权重仓库」

@@ -73,8 +73,8 @@ BUILTIN_TEMPLATES: tuple[ModelTemplate, ...] = (
         template_id="lingbot_vla_v2",
         slug="lingbot_vla_v2",
         name="LingBot-VLA v2",
-        summary="统一 11 项校验，5 项人工核对",
-        description="所有架构使用相同的 LeRobot 校验工具。模板只提供架构信息和人工核对清单。",
+        summary="5 项人工核对",
+        description="模板提供架构信息和人工核对清单，数据集检查独立运行。",
         lerobot_profile="lerobot_0_4",
         check_spec=lingbot_vla_v2_spec(),
     ),
@@ -82,8 +82,8 @@ BUILTIN_TEMPLATES: tuple[ModelTemplate, ...] = (
         template_id="lerobot_0_3",
         slug="lerobot_0_3_base",
         name="LeRobot 0.3.x (v2.0)",
-        summary="统一 11 项校验，3 项人工核对",
-        description="所有架构使用相同的 LeRobot 校验工具。模板只提供架构信息和人工核对清单。",
+        summary="3 项人工核对",
+        description="模板提供架构信息和人工核对清单，数据集检查独立运行。",
         lerobot_profile="lerobot_0_3",
         check_spec=CheckSpec(
             lerobot_profile="lerobot_0_3", manual_checklist=_GENERIC_LEROBOT_CHECKLIST
@@ -93,8 +93,8 @@ BUILTIN_TEMPLATES: tuple[ModelTemplate, ...] = (
         template_id="lerobot_0_4",
         slug="lerobot_0_4_base",
         name="LeRobot 0.4.x (v2.1)",
-        summary="统一 11 项校验，3 项人工核对",
-        description="所有架构使用相同的 LeRobot 校验工具。模板只提供架构信息和人工核对清单。",
+        summary="3 项人工核对",
+        description="模板提供架构信息和人工核对清单，数据集检查独立运行。",
         lerobot_profile="lerobot_0_4",
         check_spec=CheckSpec(
             lerobot_profile="lerobot_0_4", manual_checklist=_GENERIC_LEROBOT_CHECKLIST
@@ -104,8 +104,8 @@ BUILTIN_TEMPLATES: tuple[ModelTemplate, ...] = (
         template_id="lerobot_0_5",
         slug="lerobot_0_5_base",
         name="LeRobot 0.5.x (v3.0)",
-        summary="统一 11 项校验，3 项人工核对",
-        description="所有架构使用相同的 LeRobot 校验工具。模板只提供架构信息和人工核对清单。",
+        summary="3 项人工核对",
+        description="模板提供架构信息和人工核对清单，数据集检查独立运行。",
         lerobot_profile="lerobot_0_5",
         check_spec=CheckSpec(
             lerobot_profile="lerobot_0_5", manual_checklist=_GENERIC_LEROBOT_CHECKLIST
@@ -115,8 +115,8 @@ BUILTIN_TEMPLATES: tuple[ModelTemplate, ...] = (
         template_id="lerobot_0_6_plus",
         slug="lerobot_0_6_plus_base",
         name="LeRobot 0.6.x+ (v3.0+/language)",
-        summary="统一 11 项校验，3 项人工核对",
-        description="所有架构使用相同的 LeRobot 校验工具。模板只提供架构信息和人工核对清单。",
+        summary="3 项人工核对",
+        description="模板提供架构信息和人工核对清单，数据集检查独立运行。",
         lerobot_profile="lerobot_0_6_plus",
         check_spec=CheckSpec(
             lerobot_profile="lerobot_0_6_plus", manual_checklist=_GENERIC_LEROBOT_CHECKLIST
@@ -126,8 +126,8 @@ BUILTIN_TEMPLATES: tuple[ModelTemplate, ...] = (
         template_id="blank",
         slug="custom_architecture",
         name="空白自定义模板",
-        summary="统一 11 项校验，0 项人工核对",
-        description="所有架构使用相同的 LeRobot 校验工具。模板只提供架构信息和人工核对清单。",
+        summary="0 项人工核对",
+        description="模板提供架构信息和人工核对清单，数据集检查独立运行。",
         lerobot_profile="custom",
         check_spec=CheckSpec(lerobot_profile="custom"),
     ),

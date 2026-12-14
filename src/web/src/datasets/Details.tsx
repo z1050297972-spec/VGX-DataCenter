@@ -155,9 +155,6 @@ function DetailSession(props: {
           editing={state}
           rawInfoOpen={rawInfoOpen}
           onRawInfoOpenChange={setRawInfoOpen}
-          onOpenFileViewer={() => {
-            setFileViewerMode("files");
-          }}
           onRefresh={props.refresh}
         />
         {state && <InlineEditActions state={state} onCancel={finish} />}
@@ -178,14 +175,12 @@ function DetailContent({
   editing,
   rawInfoOpen,
   onRawInfoOpenChange,
-  onOpenFileViewer,
   onRefresh,
 }: {
   detail: DatasetDetail;
   editing?: FieldEditingState;
   rawInfoOpen: boolean;
   onRawInfoOpenChange: (open: boolean) => void;
-  onOpenFileViewer: () => void;
   onRefresh: () => void;
 }): ReactElement {
   const client = useAccountClient();
@@ -309,11 +304,7 @@ function DetailContent({
           onSaved={onRefresh}
         />
       </div>
-      <DatasetModelsCard
-        datasetId={detail.entry.dataset_id}
-        entryPath={detail.entry.entry_path}
-        onOpenFileViewer={onOpenFileViewer}
-      />
+      <DatasetModelsCard datasetId={detail.entry.dataset_id} />
       <div className="browser-detail-section">
         <DatasetLinks links={detail.links} />
       </div>

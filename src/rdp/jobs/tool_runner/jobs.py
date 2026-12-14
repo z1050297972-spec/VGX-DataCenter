@@ -850,7 +850,7 @@ def _finalize_run_output(
                     rule="TOOL_IN_PLACE_REFRESH_FAILED",
                     actual=f"原位工具已成功，但自动刷新数据集信息版本/签名失败：{refresh_error}",
                     expected="成功更新数据集信息.json 版本并刷新单数据集索引签名",
-                    consequence="模型准入矩阵暂未自动翻为 stale_data",
+                    consequence="数据集索引中的签名可能尚未更新",
                     next_step="稍后对该数据集执行一次重新扫描以刷新 data_signature",
                 )
             )
