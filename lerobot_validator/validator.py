@@ -1,4 +1,4 @@
-"""LeRobot v2/v3 单子集只读校验。PyArrow、PyAV 负责解析，按集同步两个行流核对跨文件约束。
+"""LeRobot v2/v3 单子集校验。PyArrow、PyAV 负责解析，按集同步两个行流核对跨文件约束。
 
 只对 data 和 episodes 按分片编号排序，其他目录逐项处理。内存中仅保留当前目录、
 Arrow 批次、任务编号及文本有效性和当集状态，不缓存视频、整张帧表或全库 episode 元数据。
@@ -15,6 +15,7 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 from string import Formatter
+from tempfile import NamedTemporaryFile
 
 import av
 import pyarrow as pa
@@ -737,28 +738,28 @@ class Validation:
 def main():
     parser = argparse.ArgumentParser(
         prog="lerobot_validator",
-        description="只读校验一个 LeRobot v2/v3 数据集的 11 项内容，输出 JSON。",
+        description="校验一个 LeRobot v2/v3 数据集的 11 项内容，默认向标准输出写入 JSON。",
     )
     parser.add_argument("directory", type=Path)
     parser.add_argument(
         "--report",
         type=Path,
         metavar="FILE",
-        help="在数据集外新建 JSON 报告。写出成功返回 0，数据是否合格见 verdict",
+        help="校验结束后原子写入或覆盖 JSON 报告。写出成功返回 0，数据是否合格见 verdict",
     )
     args = parser.parse_args()
     root = args.directory.absolute()
-    if args.report and args.report.resolve().is_relative_to(root.resolve()):
-        parser.error("报告路径必须在数据集外")
-    if args.report and args.report.exists():
-        parser.error(f"报告文件已经存在，请另选文件名。{args.report}")
     report = Validation(root).run()
     payload = json.dumps(
         report, ensure_ascii=False, allow_nan=False, indent=2 if args.report else None
     )
     if args.report:
-        with args.report.open("x", encoding="utf-8") as output:
+        with NamedTemporaryFile(
+            "w", dir=args.report.parent, suffix=".tmp", encoding="utf-8", delete_on_close=False
+        ) as output:
             output.write(payload + "\n")
+            output.flush()
+            os.replace(output.name, args.report)
         return 0
     print(payload)
     return 0 if report["verdict"] == "pass" else 1

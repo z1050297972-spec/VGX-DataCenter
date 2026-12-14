@@ -1,6 +1,6 @@
 # LeRobot 统一 11 项校验
 
-输入为一个 LeRobot v2.x 或 v3.x 子集的根目录。工具只读数据集，按行读取 JSONL，按批解码所有 Parquet 列并逐流解码 MP4 并计数。无需导入训练框架或指定模型架构。
+输入为一个 LeRobot v2.x 或 v3.x 数据集或子集的根目录。平台每次检查一个目录，在其中写入 `report.json`，与 `data/`、`meta/`、`videos/` 同级。报告不存入 SQLite。工具按行读取 JSONL，按批解码所有 Parquet 列并逐流解码 MP4 并计数，不修改原始数据。无需导入训练框架或指定模型架构。
 
 1. 目录可读，info、episodes、tasks、data 和声明视频时的 videos 齐备。
 2. 权限、空文件及传输和编辑残留。
@@ -18,12 +18,17 @@
 
 ```bash
 bin/lerobot_validator --help
-bin/lerobot_validator "/path/to/subset" --report /tmp/subset.validation.json
-rdp inspect-lerobot "/path/to/subset" --report /tmp/subset.rdp.json
+bin/lerobot_validator "/path/to/subset" --report "/path/to/subset/report.json"
 python -m pytest -q tests
+ruff check .
+ruff format --check .
 ```
 
-终端向标准输出写一份 JSON。退出码 0 表示通过，1 且有完整报告表示数据不合格。独立工具的 `--report FILE` 在数据集外新建 JSON，文件已存在时不覆盖。此模式写出成功返回 0，包括数据不合格的报告。平台命令 `rdp inspect-lerobot --report FILE` 另存与标准输出相同的报告，通过返回 0，不合格返回 2，工具执行或报告异常返回 1。网页审核抽屉的「下载校验报告 JSON」保存当前账号可见的全部子集结果。读取 `verdict` 获取结论，`coverage` 标记覆盖情况。为兼容平台历史报告，11 项在 `l1_checks` 中，按 `number` 定位。行号从零开始，每项保留问题总数与前三个样例。
+平台按 `rdp-tool.toml` 传入 `--report <子集目录>/report.json`。全部检查完成后，工具在目标文件所在目录写完临时文件，再原子替换目标文件。重检时已有的完整报告不影响检查。写出成功时标准输出为空，`pass` 和 `fail` 均返回 0。执行或写入错误返回 2，此时不能把旧报告当作本次结果。
+
+省略 `--report` 时只向标准输出写一份 JSON，不创建或更新报告文件。通过返回 0，数据不合格返回 1。
+
+读取 `verdict` 获取结论，`coverage` 标记覆盖情况。11 项在 `l1_checks` 中，按 `number` 定位。行号从零开始，每项保留问题总数与前三个样例。
 
 第 3 项的 `evidence.video_frames` 记录帧数对比及不一致样例。分段视频未声明总帧数时，`declared_frames` 写为 `null`，`decoded_frames` 记录实际可解码帧数。未声明本身不影响通过。每路相机的 `difference_from_data` 是其实际解码总帧数减去数据表行数，正数表示富余，仅供说明。该差值不能证明哪些帧被引用，也不能抵消单个文件的损坏。要发现传输后的截断，须校验接收端实际文件。
 

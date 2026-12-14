@@ -2,7 +2,7 @@ schema_version = 1
 id = "lerobot_validator"
 name = "LeRobot 统一 11 项校验"
 version = "1.0.0"
-description = "只读校验一个 LeRobot v2/v3 子集的目录、分片、索引、任务、列结构、划分和时序，输出 JSON 报告。"
+description = "校验一个 LeRobot v2/v3 子集的目录、分片、索引、任务、列结构、划分和时序，在子集根目录写入或更新 report.json。"
 category = "cleaning_adapt"
 tool_dir = "."
 executable = "bin/lerobot_validator"
@@ -10,9 +10,9 @@ formats = ["lerobot"]
 requires_gpu = false
 requires_input = true
 allow_network = false
-modifies_input = false
+modifies_input = true
 default_ingest_mode = "none"
 timeout_s = 604800
 
 [run]
-args = ["{input_path}"]
+args = ["{input_path}", "--report", "{input_path}/report.json"]

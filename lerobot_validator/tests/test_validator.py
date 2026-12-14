@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from fractions import Fraction
 from pathlib import Path
 
@@ -529,14 +530,46 @@ def test_v2_cli_and_recheck(tmp_path, version):
     assert ok.returncode == 0 and json.loads(ok.stdout)["verdict"] == "pass", ok.stderr
     (root / "dirty.tmp").touch()
     assert call().returncode == 1
-    assert call("--report", str(root / "report.json")).returncode != 0
-    assert not (root / "report.json").exists()
     report = tmp_path / "report.json"
     assert call("--report", str(report)).returncode == 0
     saved = json.loads(report.read_text())
     assert saved["verdict"] == "fail" and len(saved["l1_checks"]) == 11
-    assert call("--report", str(report)).returncode != 0
-    assert json.loads(report.read_text()) == saved
+    (root / "dirty.tmp").unlink()
+    assert call("--report", str(report)).returncode == 0
+    assert json.loads(report.read_text())["verdict"] == "pass"
+
+
+def test_manifest_writes_and_replaces_dataset_report(root):
+    """按平台清单调用，修复数据后重检，旧报告不影响 11 项检查。"""
+    clip(root)
+    tool = Path(__file__).resolve().parents[1]
+    manifest = tomllib.loads((tool / "rdp-tool.toml").read_text())
+    assert manifest["modifies_input"] is True
+    args = [arg.format(input_path=root) for arg in manifest["run"]["args"]]
+    report = root / "report.json"
+
+    def run():
+        result = subprocess.run(
+            [tool / manifest["executable"], *args],
+            check=False,
+            env={**os.environ, "LEROBOT_VALIDATOR_PYTHON": sys.executable},
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert result.returncode == 0 and not result.stdout, result.stderr
+        return json.loads(report.read_text())
+
+    info(root, total_frames=5)
+    failed = run()
+    assert failed["verdict"] == "fail" and failed["l1_checks"][3]["status"] == "fail"
+    info(root, total_frames=4)
+    with report.open() as previous:
+        passed = run()
+        assert json.load(previous) == failed
+    assert passed["verdict"] == "pass"
+    assert [item["status"] for item in passed["l1_checks"]] == ["pass"] * 11
+    assert {p.name for p in root.iterdir()} == {"data", "meta", "videos", "report.json"}
 
 
 def test_blocked_checks_are_not_passed(root):
