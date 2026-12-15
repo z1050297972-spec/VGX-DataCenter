@@ -738,7 +738,7 @@ def test_drain_cli_parse_and_execution(tmp_path: Path) -> None:
 
 
 def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
-    """验证契约（C5 回归 5）：rdp inspect-lerobot 直读本地目录无需数据库，与平台作业产出一致结论，fail/incomplete 退非零。"""
+    """验证契约（C5 回归 5）：rdp inspect-lerobot 必填 --rate-tol，与平台作业一致，pass 返回 0、warn 返回 2。"""
     import json
 
     from rdp.jobs.model_registry import DATASET_VALIDATION_TYPE
@@ -749,29 +749,47 @@ def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
         setup_worker_env,
     )
 
-    # 1. 参数解析与非法参数返回 2。
+    # 1. 参数解析与非法参数返回 2（未传 --rate-tol 或范围非法必须拒绝，不设隐式默认值）。
     help_console = _console()
     with pytest.raises(SystemExit) as caught_help:
         parse_command(["inspect-lerobot", "--help"], console=help_console)
     assert caught_help.value.code == 0
-    assert "inspect-lerobot" in cast(io.StringIO, help_console.stdout).getvalue()
+    help_text = cast(io.StringIO, help_console.stdout).getvalue()
+    assert "inspect-lerobot" in help_text and "--rate-tol" in help_text
 
     for bad_args in (
         ["inspect-lerobot"],
-        ["inspect-lerobot", "--deep", "--quick", str(tmp_path)],
+        ["inspect-lerobot", str(tmp_path)],
+        ["inspect-lerobot", "--rate-tol", "-0.1", str(tmp_path)],
+        ["inspect-lerobot", "--rate-tol", "1.0", str(tmp_path)],
+        ["inspect-lerobot", "--rate-tol", "nan", str(tmp_path)],
+        ["inspect-lerobot", "--rate-tol", "0.001", "--deep", "--quick", str(tmp_path)],
     ):
         with pytest.raises(SystemExit) as caught_bad:
             parse_command(bad_args, console=_console())
         assert caught_bad.value.code == 2
 
-    parsed_default = parse_command(["inspect-lerobot", str(tmp_path)], console=_console())
+    parsed_default = parse_command(
+        ["inspect-lerobot", "--rate-tol", "0.001", str(tmp_path)], console=_console()
+    )
     assert parsed_default.name == "inspect-lerobot"
+    assert parsed_default.inspect_rate_tol == 0.001
     assert parsed_default.inspect_deep is True
     assert parsed_default.inspect_arch == "lingbot_vla_v2"
     parsed_quick = parse_command(
-        ["inspect-lerobot", "--quick", "--arch", "lerobot_0_5", str(tmp_path)], console=_console()
+        [
+            "inspect-lerobot",
+            "--quick",
+            "--rate-tol",
+            "0.005",
+            "--arch",
+            "lerobot_0_5",
+            str(tmp_path),
+        ],
+        console=_console(),
     )
     assert parsed_quick.inspect_deep is False
+    assert parsed_quick.inspect_rate_tol == 0.005
     assert parsed_quick.inspect_arch == "lerobot_0_5"
 
     engine, paths, clock, model_deps, root_dirs = setup_worker_env(
@@ -796,14 +814,22 @@ def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
             clock,
             model_deps,
             type_name=DATASET_VALIDATION_TYPE,
-            parameters={"dataset_id": "ds-parity"},
+            parameters={"dataset_id": "ds-parity", "rate_tol": 0.001},
         )
         job_subset = json.loads((ds_job_dir / "report.json").read_bytes())
         report_file = tmp_path / "check.json"
         cli_parity_console = _console()
         assert (
             run_cli(
-                ["inspect-lerobot", "--deep", str(ds_job_dir), "--report", str(report_file)],
+                [
+                    "inspect-lerobot",
+                    "--deep",
+                    "--rate-tol",
+                    "0.001",
+                    str(ds_job_dir),
+                    "--report",
+                    str(report_file),
+                ],
                 inputs=inputs,
                 console=cli_parity_console,
                 web=Mock(),
@@ -815,37 +841,39 @@ def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
         assert json.loads(report_file.read_text()) == cli_parity
         assert job_subset["verdict"] == cli_parity["verdict"] == "pass"
         assert job_subset["coverage"] == cli_parity["coverage"] == "full"
-        assert len(cli_parity["l1_checks"]) == 11
+        assert len(cli_parity["l1_checks"]) == 12
         frame_counts = cli_parity["l1_checks"][2]["evidence"]["video_frames"]
         assert frame_counts["declared_frames"] == frame_counts["decoded_frames"] == 36
         assert frame_counts["compared_streams"] == 9
         assert job_subset["l1_checks"] == cli_parity["l1_checks"]
         assert not (inputs.home / "state").exists()
-        # 在同一份数据中添加残留，复检和 CLI 都要实际重跑并返回新的失败证据。
+        # 在同一份数据中添加残留，复检和 CLI 都要实际重跑并返回新的告警结论（warn -> 退出码 2）。
         (ds_job_dir / "after.part").write_bytes(b"x")
-        failed = _console()
-        failed_file = tmp_path / "failed.json"
+        warn_console = _console()
+        warn_file = tmp_path / "warn.json"
         assert (
             run_cli(
                 [
                     "inspect-lerobot",
                     "--quick",
+                    "--rate-tol",
+                    "0.001",
                     "--arch",
                     "custom",
                     str(ds_job_dir),
                     "--report",
-                    str(failed_file),
+                    str(warn_file),
                 ],
                 inputs=inputs,
-                console=failed,
+                console=warn_console,
                 web=Mock(),
                 signals=lambda _: nullcontext(),
             )
             == 2
         )
-        current = json.loads(cast(io.StringIO, failed.stdout).getvalue())
-        assert json.loads(failed_file.read_text()) == current
-        assert current["verdict"] == "fail" and current["deep"] is True
+        current = json.loads(cast(io.StringIO, warn_console.stdout).getvalue())
+        assert json.loads(warn_file.read_text()) == current
+        assert current["verdict"] == "warn" and current["deep"] is True
         assert "after.part" in current["l1_checks"][1]["detail"]
         run_model_job(
             engine,
@@ -853,7 +881,7 @@ def test_inspect_lerobot_cli_consistency_and_exit_codes(tmp_path: Path) -> None:
             clock,
             model_deps,
             type_name=DATASET_VALIDATION_TYPE,
-            parameters={"dataset_id": "ds-parity"},
+            parameters={"dataset_id": "ds-parity", "rate_tol": 0.001},
         )
         assert (
             json.loads((ds_job_dir / "report.json").read_bytes())["l1_checks"]
@@ -877,7 +905,7 @@ def test_inspect_report_is_new_and_outside_input(tmp_path: Path, inside: bool) -
         path.write_text("previous")
     console = _console()
     code = run_cli(
-        ["inspect-lerobot", str(root), "--report", str(path)],
+        ["inspect-lerobot", "--rate-tol", "0.001", str(root), "--report", str(path)],
         inputs=inputs,
         console=console,
         web=Mock(),
@@ -897,11 +925,11 @@ def test_inspect_report_is_new_and_outside_input(tmp_path: Path, inside: bool) -
         "crash",
         "empty",
         "invalid",
-        "failed_report",
+        "warn_report",
     ],
 )
 def test_inspect_tool_report_contract(tmp_path: Path, scenario: str) -> None:
-    """无效报告或执行异常返回 1，工具明确判定的数据失败保留原始计数并返回 2。"""
+    """无效报告或执行异常返回 1 且透传 stderr，工具明确判定的数据告警（warn）保留原始计数并返回 2。"""
     import json
 
     from tests.jobs.validator_support import install_validator
@@ -913,49 +941,58 @@ def test_inspect_tool_report_contract(tmp_path: Path, scenario: str) -> None:
         tool = install_validator(inputs.home / "nav") / "工具/lerobot_validator"
         entry = tool / "bin/lerobot_validator"
         checks = [
-            dict(number=n, code=str(n), status="pass", title="测试", detail="通过", evidence={})
-            for n in range(1, 12)
+            dict(
+                number=n,
+                code=f"lerobot_{n:02d}",
+                status="pass",
+                title="测试",
+                detail="通过",
+                evidence={},
+            )
+            for n in range(1, 13)
         ]
         payload = dict(
             schema_version=1,
             directory=str(target),
             deep=True,
             coverage="full",
+            status="pass",
             verdict="pass",
             shallow={},
             l1_checks=checks,
-            l1_fail_count=0,
+            l1_warn_count=0,
             incomplete_count=0,
             counts={},
         )
-        if scenario == "failed_report":
-            # 失败计数由工具提供。平台不按明细重算，也不将失败改判为执行错误。
-            checks[2]["status"] = "fail"
-            checks[10]["status"] = "incomplete"
-            payload.update(
-                verdict="fail", coverage="incomplete", l1_fail_count=3, incomplete_count=1
-            )
+        if scenario == "warn_report":
+            # 告警计数由工具提供。平台不按明细重算，也不将告警改判为执行错误。
+            checks[2]["status"] = "warn"
+            checks[11]["status"] = "warn"
+            payload.update(status="warn", verdict="warn", l1_warn_count=2)
         raw = "{" if scenario == "invalid" else json.dumps(payload)
         body = f"from pathlib import Path\nimport sys\nPath(sys.argv[-1]).write_text({raw!r})"
         if scenario == "crash":
-            body += "\nsys.exit(7)"
+            body += "\nsys.stderr.write('RuntimeError: simulated crash\\n')\nsys.exit(7)"
         if scenario == "empty":
             body = "pass"
         entry.write_text(f"#!{sys.executable}\n{body}\n")
     console = _console()
     code = run_cli(
-        ["inspect-lerobot", str(target)],
+        ["inspect-lerobot", "--rate-tol", "0.001", str(target)],
         inputs=inputs,
         console=console,
         web=Mock(),
         signals=lambda _: nullcontext(),
     )
     stdout = cast(io.StringIO, console.stdout).getvalue()
-    if scenario == "failed_report":
+    stderr = cast(io.StringIO, console.stderr).getvalue()
+    if scenario == "warn_report":
         assert code == 2
         report = json.loads(stdout)
-        assert report["verdict"] == "fail" and report["coverage"] == "incomplete"
-        assert report["l1_fail_count"] == 3 and report["l1_checks"][10]["status"] == "incomplete"
+        assert report["verdict"] == "warn" and report["coverage"] == "full"
+        assert report["l1_warn_count"] == 2 and report["l1_checks"][11]["status"] == "warn"
     else:
         assert code == 1 and not stdout
-        assert "lerobot_validator" in cast(io.StringIO, console.stderr).getvalue()
+        assert "lerobot_validator" in stderr
+        if scenario == "crash":
+            assert "simulated crash" in stderr and "7" in stderr

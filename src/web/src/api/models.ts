@@ -364,11 +364,23 @@ function cleanStandaloneScanQuery(query: StandaloneWeightsScanQuery): Standalone
   return result;
 }
 
-/** 单次检查只传数据集编号，直接复用作业提交接口。 */
-export function submitValidation(input: AccountCall<string>): Promise<Job> {
+/** 数据集检查作业提交参数；偏差容限须由前端显式传给后端。 */
+export interface SubmitValidationInput {
+  readonly dataset_id: string;
+  readonly rate_tol: number;
+}
+
+/** 提交数据集检查作业（显式传入数据集编号与时间步长/视频帧率偏差比例）。 */
+export function submitValidation(input: AccountCall<SubmitValidationInput>): Promise<Job> {
   return requestData(input.signal, MODEL_REQUEST_TIMEOUT_MS, (signal) =>
     input.client.POST("/api/jobs", {
-      body: { type_name: "dataset_validation", parameters: { dataset_id: input.payload } },
+      body: {
+        type_name: "dataset_validation",
+        parameters: {
+          dataset_id: input.payload.dataset_id,
+          rate_tol: input.payload.rate_tol,
+        },
+      },
       signal,
     }),
   );

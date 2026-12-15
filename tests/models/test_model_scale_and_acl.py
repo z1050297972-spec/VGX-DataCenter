@@ -83,8 +83,10 @@ def test_validator_checks_late_shard_and_residue(tmp_path: Path) -> None:
         (images / f"frame{idx}").write_bytes(b"x")
     (images / "last.tmp").write_bytes(b"x")
     (subset / "data/chunk-000/episode_000059.parquet").write_bytes(b"truncated")
-    res = json.loads(ValidatorRun(install_validator(tmp_path / "nav")).inspect(subset))
-    assert res["verdict"] == "fail"
+    res = json.loads(
+        ValidatorRun(install_validator(tmp_path / "nav")).inspect(subset, rate_tol=0.001)
+    )
+    assert res["verdict"] == "warn"
     assert "last.tmp" in res["l1_checks"][1]["detail"]
     assert "000059" in res["l1_checks"][2]["detail"]
 

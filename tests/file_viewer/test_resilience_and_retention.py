@@ -656,8 +656,8 @@ def test_dirty_data_surrogates_bom_and_nan_resilience(tmp_path: Path) -> None:
         "splits": {"train": "0:1"},
         "total_tasks": 1,
         "features": {
-            "observation.state": {"dtype": "float32", "shape": [2]},
-            "action": {"dtype": "float32", "shape": [2]},
+            "observation.state": {"dtype": "float32", "shape": [2], "names": ["s0", "s1"]},
+            "action": {"dtype": "float32", "shape": [2], "names": ["a0", "a1"]},
         },
     }
     (ds_dir / "meta" / "info.json").write_bytes(bom + json.dumps(info_doc).encode("utf-8"))
@@ -694,18 +694,18 @@ def test_dirty_data_surrogates_bom_and_nan_resilience(tmp_path: Path) -> None:
     shallow_ok = inspect_lerobot_shallow(ds_dir)
     assert shallow_ok.is_complete is True and shallow_ok.robot_type == "aloha"
     nav_root = install_validator(tmp_path / "nav_validator")
-    subset_ok = json.loads(ValidatorRun(nav_root).inspect(ds_dir))
+    subset_ok = json.loads(ValidatorRun(nav_root).inspect(ds_dir, rate_tol=0.001))
     assert subset_ok["verdict"] == "pass"
 
-    # 注入畸形 episode_index / length 与 NaN stats.json，验证优雅降级为结构化检查失败/告警而非崩溃。
+    # 注入畸形 episode_index / length 与 NaN stats.json，验证优雅降级为结构化检查告警而非崩溃。
     (ds_dir / "meta" / "episodes.jsonl").write_bytes(
         b'{"episode_index": "bad_idx", "length": null}\n'
     )
     (ds_dir / "meta" / "stats.json").write_bytes(b'{"action": {"min": [NaN]}}\n')
-    subset_dirty = json.loads(ValidatorRun(nav_root).inspect(ds_dir))
-    assert subset_dirty["verdict"] == "fail"
-    assert subset_dirty["l1_checks"][3]["status"] == "fail"
-    assert subset_dirty["l1_checks"][4]["status"] == "fail"
+    subset_dirty = json.loads(ValidatorRun(nav_root).inspect(ds_dir, rate_tol=0.001))
+    assert subset_dirty["verdict"] == "warn"
+    assert subset_dirty["l1_checks"][3]["status"] == "warn"
+    assert subset_dirty["l1_checks"][4]["status"] == "warn"
 
     # info.json 含 NaN 时浅层检查记录 parse_error 而不崩溃。
     (ds_dir / "meta" / "info.json").write_bytes(b'{"codebase_version": "v2.1", "fps": NaN}')

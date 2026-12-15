@@ -38,7 +38,7 @@ from rdp.infra.state import StatePaths, initialize_state, state_paths
 from rdp.infra.timeutil import ensure_utc
 from rdp.infra.version import read_platform_version
 from rdp.jobs._storage import heartbeat_is_online
-from rdp.jobs.lerobot_validator import ValidatorRun
+from rdp.jobs.lerobot_validator import ValidatorRun, validate_rate_tol
 from rdp.jobs.navwrite.single_root_migration import migrate_nav
 from rdp.jobs.navwrite.snapshot import restore_nav_snapshot
 from rdp.jobs.types import WorkerHeartbeat
@@ -70,6 +70,8 @@ class Command:
         drain_timeout: drain --wait 的最长等待秒数；None 表示不限时长。
         api_only: 仅适用于 web，True 时不挂载前端构建产物而直接提供纯 API 服务。
         snapshot: restore-nav 的导航快照 .tar.gz 路径；其他命令为 None。
+        inspect_dir: inspect-lerobot 目标本地数据集目录；其他命令为 None。
+        inspect_rate_tol: inspect-lerobot 必填时间步长与视频帧率偏差容限；其他命令为 None。
     """
 
     name: Literal[
@@ -99,6 +101,7 @@ class Command:
     api_only: bool = False
     snapshot: str | None = None
     inspect_dir: str | None = None
+    inspect_rate_tol: float | None = None
     inspect_deep: bool = True
     inspect_arch: str = "lingbot_vla_v2"
     ffprobe_bin: str | None = None
@@ -160,6 +163,14 @@ def parse_command(argv: Sequence[str], *, console: Console) -> Command:
         if drain_timeout <= 0:
             parser.error("--timeout 必须大于 0")
     raw_inspect_deep = getattr(arguments, "inspect_deep", None)
+    inspect_rate_tol = getattr(arguments, "inspect_rate_tol", None)
+    if arguments.command == "inspect-lerobot":
+        if inspect_rate_tol is None:
+            parser.error("必须指定 --rate-tol")
+        try:
+            inspect_rate_tol = validate_rate_tol(inspect_rate_tol)
+        except ValueError as error:
+            parser.error(f"--rate-tol 无效：{error}")
     return Command(
         arguments.command,
         getattr(arguments, "no_stderr", False),
@@ -173,6 +184,7 @@ def parse_command(argv: Sequence[str], *, console: Console) -> Command:
         getattr(arguments, "api_only", False),
         getattr(arguments, "snapshot", None),
         getattr(arguments, "inspect_dir", None),
+        inspect_rate_tol,
         True if raw_inspect_deep is None else bool(raw_inspect_deep),
         getattr(arguments, "inspect_arch", "lingbot_vla_v2"),
         getattr(arguments, "ffprobe_bin", None),
@@ -371,18 +383,26 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _add_inspect_lerobot_arguments(child: _Parser) -> None:
-    """声明 inspect-lerobot 本地路径直检参数（每个目录统一执行 11 项）。"""
+    """声明 inspect-lerobot 本地路径直检参数（每个目录统一执行 12 项）。"""
     child.epilog = (
-        "输出结构化 JSON；通过返回 0，数据不合格或参数错误返回 2，工具执行或报告异常返回 1。"
+        "输出结构化 JSON；通过返回 0，存在告警或参数错误返回 2，工具执行或报告异常返回 1。"
         "直接只读本地目录，无需登记数据集或连接数据库。"
     )
     child.add_argument("inspect_dir", metavar="dir", help="本地 LeRobot 数据集目录路径")
+    child.add_argument(
+        "--rate-tol",
+        dest="inspect_rate_tol",
+        type=float,
+        required=True,
+        metavar="TOL",
+        help="时间步长与视频帧率相对 1/fps 的允许偏差比例（必填，[0, 1) 内有限非负浮点数，例如 0.001）",
+    )
     child.add_argument(
         "--report",
         dest="inspect_report",
         type=Path,
         metavar="FILE",
-        help="另存本次 11 项校验 JSON，路径须在数据集外且文件尚不存在",
+        help="另存本次 12 项校验 JSON，路径须在数据集外且文件尚不存在",
     )
     mode_group = child.add_mutually_exclusive_group(required=False)
     mode_group.add_argument(
@@ -396,7 +416,7 @@ def _add_inspect_lerobot_arguments(child: _Parser) -> None:
         "--quick",
         dest="inspect_deep",
         action="store_false",
-        help="兼容旧命令，单个目录仍完整执行 11 项",
+        help="兼容旧命令，单个目录仍完整执行 12 项",
     )
     child.add_argument(
         "--arch",
@@ -511,7 +531,7 @@ def _parser(console: Console) -> _Parser:
 
 def _inspect_lerobot(command: Command, inputs: RuntimeInputs, *, console: Console) -> int:
     """与 Worker 使用同一工具库和单子集报告，架构参数仅保留为历史标签。"""
-    if command.inspect_dir is None:
+    if command.inspect_dir is None or command.inspect_rate_tol is None:
         raise DefectError
     target = Path(command.inspect_dir)
     report = command.inspect_report
@@ -524,7 +544,9 @@ def _inspect_lerobot(command: Command, inputs: RuntimeInputs, *, console: Consol
     nav_root = load_config(environ=inputs.environ, home=inputs.home).config.nav_root
     try:
         # 仅本地命令需要读取 verdict 来保持退出码和 --arch 标签约定。
-        result: dict[str, object] = json.loads(ValidatorRun(nav_root).inspect(target))
+        result: dict[str, object] = json.loads(
+            ValidatorRun(nav_root).inspect(target, rate_tol=command.inspect_rate_tol)
+        )
         verdict = result["verdict"]
     except (ValueError, KeyError, TypeError) as error:
         console.stderr.write(f"lerobot_validator 报告不可读，{error}\n")

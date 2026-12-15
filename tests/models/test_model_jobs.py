@@ -811,7 +811,7 @@ def test_worker_acl_recheck_and_root_usage_blocking(tmp_path: Path) -> None:
                 session,
                 NewJob(
                     check_def,
-                    {"dataset_id": "id-ds1"},
+                    {"dataset_id": "id-ds1", "rate_tol": 0.001},
                     MEMBER,
                     T1,
                     None,
@@ -879,7 +879,7 @@ def test_validation_publishes_raw_reports_only_on_writable_roots(
                 clock,
                 deps,
                 type_name=DATASET_VALIDATION_TYPE,
-                parameters={"dataset_id": "ds-1"},
+                parameters={"dataset_id": "ds-1", "rate_tol": 0.001},
             )[1]
 
         report = directory / "report.json"
@@ -927,7 +927,7 @@ def test_validation_partial_failure_only_lists_current_reports(tmp_path: Path) -
             clock,
             deps,
             type_name=DATASET_VALIDATION_TYPE,
-            parameters={"dataset_id": "ds-1"},
+            parameters={"dataset_id": "ds-1", "rate_tol": 0.001},
         )
         assert outcome == JobOutcome.PARTIALLY_SUCCEEDED
         assert (root / "a/report.json").read_text() == "old"
@@ -963,7 +963,7 @@ def test_validation_distinguishes_readonly_root_from_missing_member_permission(
             clock_ro,
             deps_ro,
             type_name=DATASET_VALIDATION_TYPE,
-            parameters={"dataset_id": "ds-ro"},
+            parameters={"dataset_id": "ds-ro", "rate_tol": 0.001},
             actor=ADMIN,
         )
         assert ro_outcome == JobOutcome.FAILED
@@ -973,7 +973,7 @@ def test_validation_distinguishes_readonly_root_from_missing_member_permission(
         ro_diag = ro_job.diagnostics[0].samples[0]
         assert ro_diag.rule == "dataset_validation.readonly_root"
         assert "只读" in ro_diag.actual and "report.json" in ro_diag.actual
-        assert f"rdp inspect-lerobot --deep {ro_dir}" in ro_diag.next_step
+        assert f"rdp inspect-lerobot --deep {ro_dir} --rate-tol" in ro_diag.next_step
         assert "RDP_CONFIG" in ro_diag.next_step
         assert "nas_platform" in ro_diag.next_step
         assert "联系管理员" not in ro_diag.next_step
@@ -1018,7 +1018,7 @@ def test_validation_distinguishes_readonly_root_from_missing_member_permission(
             clock_rw,
             deps_rw,
             type_name=DATASET_VALIDATION_TYPE,
-            parameters={"dataset_id": "ds-rw"},
+            parameters={"dataset_id": "ds-rw", "rate_tol": 0.001},
             actor=MEMBER,
         )
         assert rw_outcome == JobOutcome.FAILED
@@ -1031,3 +1031,141 @@ def test_validation_distinguishes_readonly_root_from_missing_member_permission(
         assert "请联系管理员在存储根或账号权限页面授权" in rw_diag.next_step
     finally:
         engine_rw.dispose()
+
+
+def test_validation_requires_explicit_rate_tol_and_passes_to_tool(tmp_path: Path) -> None:
+    """验证契约：DatasetValidationParameters 必填 rate_tol（无默认 0.001），并按 --rate-tol 透传工具且落盘前不写 report.json。"""
+    from pydantic import ValidationError
+
+    from rdp.jobs.lerobot_validator import ValidatorRun
+    from rdp.jobs.model_registry.dataset_validation import DatasetValidationParameters
+
+    with pytest.raises(ValidationError):
+        DatasetValidationParameters.model_validate({"dataset_id": "ds-1"})
+    for bad_tol in (-0.01, 1.0, 1.5, math.nan, math.inf, True, "0.001"):
+        with pytest.raises(ValidationError):
+            DatasetValidationParameters.model_validate({"dataset_id": "ds-1", "rate_tol": bad_tol})
+    valid_zero = DatasetValidationParameters.model_validate({"dataset_id": "ds-1", "rate_tol": 0})
+    assert valid_zero.rate_tol == 0.0
+
+    with pytest.raises(ValueError, match="rate_tol"):
+        ValidatorRun(tmp_path).inspect(tmp_path, rate_tol=-0.1)
+
+    engine, paths, clock, deps, roots = setup_worker_env(tmp_path / "env", writable_data=True)
+    try:
+        subset = roots["ds_root_1"] / "tol_subset"
+        (subset / "meta").mkdir(parents=True)
+        (subset / "data").mkdir()
+        (subset / "meta/info.json").write_text("{}", encoding="utf-8")
+        insert_indexed_ds(
+            engine,
+            dataset_id="ds-tol",
+            name="tol_subset",
+            data_signature="sig-tol",
+            sources=(("src", "ds_root_1", subset),),
+        )
+        observed_args = tmp_path / "observed_args.json"
+        entry = deps.nav_root / "工具/lerobot_validator/bin/lerobot_validator"
+        # 工具运行期间验证数据集目录尚无 report.json 预占位，并记录收到的真实 argv。
+        entry.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "target = Path(sys.argv[1])\n"
+            "assert not (target / 'report.json').exists(), '落盘前不应预写 report.json'\n"
+            f"Path({str(observed_args)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+            "Path(sys.argv[-1]).write_text(json.dumps({'status': 'warn', 'verdict': 'warn'}), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        job_id, outcome = run_model_job(
+            engine,
+            paths,
+            clock,
+            deps,
+            type_name=DATASET_VALIDATION_TYPE,
+            parameters={"dataset_id": "ds-tol", "rate_tol": 0.005},
+        )
+        assert outcome == JobOutcome.SUCCEEDED
+        argv = json.loads(observed_args.read_text(encoding="utf-8"))
+        tol_idx = argv.index("--rate-tol")
+        assert argv[tol_idx + 1] == "0.005"
+        assert json.loads((subset / "report.json").read_text(encoding="utf-8"))["verdict"] == "warn"
+        with session_scope(engine, read_only=True) as session:
+            rec = find_job(session, job_id)
+            assert rec.parameters["rate_tol"] == 0.005
+    finally:
+        engine.dispose()
+
+
+def test_validation_fatal_errors_expose_debug_details_and_bound_stderr(tmp_path: Path) -> None:
+    """验证契约：工具非零退出与 IO 异常在 job.diagnostics 保留退出码、命令行、子集路径与有界 stderr 堆栈。"""
+    from rdp.jobs.lerobot_validator import VALIDATOR_DIAGNOSTIC_STDERR_MAX_CHARS
+
+    engine, paths, clock, deps, roots = setup_worker_env(tmp_path / "fatal", writable_data=True)
+    try:
+        container = roots["ds_root_1"] / "fatal_suite"
+        sub_err = container / "sub_err"
+        sub_long = container / "sub_long"
+        for sub in (sub_err, sub_long):
+            (sub / "meta").mkdir(parents=True)
+            (sub / "data").mkdir()
+            (sub / "meta/info.json").write_text("{}", encoding="utf-8")
+        insert_indexed_ds(
+            engine,
+            dataset_id="ds-fatal",
+            name="fatal_suite",
+            data_signature="sig-fatal",
+            sources=(("suite", "ds_root_1", container),),
+        )
+        entry = deps.nav_root / "工具/lerobot_validator/bin/lerobot_validator"
+        entry.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            "from pathlib import Path\n"
+            "target = Path(sys.argv[1])\n"
+            "if target.name == 'sub_err':\n"
+            "    sys.stderr.write('Traceback (most recent call last):\\n')\n"
+            "    sys.stderr.write('  File \"validator.py\", line 88, in run\\n')\n"
+            "    sys.stderr.write('PermissionError: [Errno 13] denied on info.json\\n')\n"
+            "    sys.exit(2)\n"
+            "sys.stderr.write('HEAD_MARKER ' + ('x' * 12000) + '\\nROOT_CAUSE_TAIL\\n')\n"
+            "sys.exit(9)\n",
+            encoding="utf-8",
+        )
+        job_id, outcome = run_model_job(
+            engine,
+            paths,
+            clock,
+            deps,
+            type_name=DATASET_VALIDATION_TYPE,
+            parameters={"dataset_id": "ds-fatal", "rate_tol": 0.002},
+        )
+        assert outcome == JobOutcome.FAILED
+        assert not (sub_err / "report.json").exists()
+        assert not (sub_long / "report.json").exists()
+        with session_scope(engine, read_only=True) as session:
+            rec = find_job(session, job_id)
+        samples = [sample for group in rec.diagnostics for sample in group.samples]
+        assert len(samples) == 2
+
+        by_dir = {
+            next(obj.value for obj in sample.objects if obj.key == "directory"): sample
+            for sample in samples
+        }
+        err_sample = by_dir[str(sub_err)]
+        err_objs = {obj.key: obj.value for obj in err_sample.objects}
+        assert err_objs["returncode"] == "2"
+        assert "--rate-tol 0.002" in err_objs["command"]
+        assert "PermissionError: [Errno 13] denied on info.json" in err_objs["stderr_tail"]
+        assert "退出码 2" in err_sample.actual
+        assert str(sub_err) in err_sample.actual
+
+        long_sample = by_dir[str(sub_long)]
+        long_objs = {obj.key: obj.value for obj in long_sample.objects}
+        assert long_objs["returncode"] == "9"
+        assert len(long_objs["stderr_tail"]) <= VALIDATOR_DIAGNOSTIC_STDERR_MAX_CHARS
+        assert "HEAD_MARKER" in long_objs["stderr_tail"]
+        assert "ROOT_CAUSE_TAIL" in long_objs["stderr_tail"]
+        assert "已截断" in long_objs["stderr_tail"]
+    finally:
+        engine.dispose()

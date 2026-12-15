@@ -251,45 +251,60 @@ interface DiagnosticEntriesProps {
 export function DiagnosticEntries(props: DiagnosticEntriesProps): ReactElement {
   return (
     <div className="diagnostic-entries">
-      {props.diagnostics.map((d, index) => (
-        <Card key={index} size="small" className="diagnostic-entry-card">
-          <div className="diagnostic-entry-meta">
-            {d.level === "error" ? "错误" : "警告"} · {CATEGORY_LABELS[d.category]} · {d.stage} ·
-            来源：{d.source}
-          </div>
-          <div className="diagnostic-fields">
-            <div className="diagnostic-field-actual">
-              实际：{d.actual}
-              {d.expected != null ? "；期望：" + d.expected : ""}
+      {props.diagnostics.map((d, index) => {
+        const debugEntries = d.objects.filter(
+          (item) => item.key === "stderr_tail" || item.key === "stderr",
+        );
+        const summaryObjects = debugEntries.length
+          ? d.objects.filter((item) => item.key !== "stderr_tail" && item.key !== "stderr")
+          : d.objects;
+        return (
+          <Card key={index} size="small" className="diagnostic-entry-card">
+            <div className="diagnostic-entry-meta">
+              {d.level === "error" ? "错误" : "警告"} · {CATEGORY_LABELS[d.category]} · {d.stage} ·
+              来源：{d.source}
             </div>
-            <div className="diagnostic-field-action">检查：{d.next_step}</div>
-            <div className="diagnostic-field-secondary">后果：{d.consequence}</div>
-            <div className="diagnostic-field-secondary">
-              对象：{d.objects.map((item) => item.key + "=" + item.value).join(" ") || "全局"}
+            <div className="diagnostic-fields">
+              <div className="diagnostic-field-actual">
+                实际：{d.actual}
+                {d.expected != null ? "；期望：" + d.expected : ""}
+              </div>
+              <div className="diagnostic-field-action">检查：{d.next_step}</div>
+              <div className="diagnostic-field-secondary">后果：{d.consequence}</div>
+              <div className="diagnostic-field-secondary">
+                对象：
+                {summaryObjects.map((item) => item.key + "=" + item.value).join(" ") || "全局"}
+              </div>
+              <div className="diagnostic-field-secondary">规则：{d.rule}</div>
             </div>
-            <div className="diagnostic-field-secondary">规则：{d.rule}</div>
-          </div>
-          {!!d.error_chain.length && (
-            <Collapse
-              ghost
-              size="small"
-              items={[
-                {
-                  key: "chain",
-                  label: `错误链（${String(d.error_chain.length)} 层）`,
-                  children: (
-                    <ol className="diagnostic-error-chain">
-                      {d.error_chain.map((layer, i) => (
-                        <li key={i}>{layer}</li>
-                      ))}
-                    </ol>
-                  ),
-                },
-              ]}
-            />
-          )}
-        </Card>
-      ))}
+            {debugEntries.map((item) => (
+              <div key={item.key} className="diagnostic-debug-block">
+                <div className="diagnostic-field-secondary">工具错误输出（{item.key}）：</div>
+                <pre className="diagnostic-defect-report">{item.value}</pre>
+              </div>
+            ))}
+            {!!d.error_chain.length && (
+              <Collapse
+                ghost
+                size="small"
+                items={[
+                  {
+                    key: "chain",
+                    label: `错误链（${String(d.error_chain.length)} 层）`,
+                    children: (
+                      <ol className="diagnostic-error-chain">
+                        {d.error_chain.map((layer, i) => (
+                          <li key={i}>{layer}</li>
+                        ))}
+                      </ol>
+                    ),
+                  },
+                ]}
+              />
+            )}
+          </Card>
+        );
+      })}
     </div>
   );
 }

@@ -40,9 +40,10 @@ describe("模型与权重页面（/models）", () => {
       });
       expect(await screen.findByRole("button", { name: "开始检查" })).toBeTruthy();
       expect(screen.getByText("一、你需要做什么")).toBeTruthy();
-      expect(screen.getByText("二、都会检查哪些内容（LeRobot 11 项）")).toBeTruthy();
+      expect(screen.getByText("二、都会检查哪些内容（LeRobot 12 项）")).toBeTruthy();
       expect(screen.getByText("三、你要注意什么")).toBeTruthy();
       expect(screen.getByText(/rdp inspect-lerobot --deep/)).toBeTruthy();
+      expect(screen.getByText(/--rate-tol 0\.001/)).toBeTruthy();
       expect(screen.getByText(/RDP_CONFIG/)).toBeTruthy();
 
       fireEvent.click(screen.getByRole("tab", { name: "权重仓库" }));
@@ -83,7 +84,7 @@ describe("模型与权重页面（/models）", () => {
       fireEvent.click(screen.getByRole("button", { name: "新建架构" }));
       const modal = await screen.findByRole("dialog", { name: "新建模型架构" });
       expect(within(modal).getByDisplayValue("lingbot_vla_v2")).toBeTruthy();
-      expect(within(modal).getByText(/LeRobot 11 项检查独立运行/)).toBeTruthy();
+      expect(within(modal).getByText(/LeRobot 12 项检查独立运行/)).toBeTruthy();
       expect(within(modal).queryByLabelText("校验标量列未包裹为 list")).toBeNull();
       expect(within(modal).queryByLabelText(/action==state/)).toBeNull();
 
@@ -226,11 +227,13 @@ describe("模型与权重页面（/models）", () => {
     }
   });
 
-  // 契约：Tab 3 权重仓库严格遵守精简表单契约（无 weight_format/source_note/物理删盘），支持扫描 transferring 防呆与手动占位复制路径。
-  it("单击检查只提交数据集编号，作业完成后按路径切换工具 JSON 原文", async () => {
+  // 契约：检查页默认填入 0.001 的 rate_tol（可编辑并做边界校验），运行中展示 incomplete（正在执行）而不提前读 report.json，完成后按原样展示 pass/warn 报告。
+  it("检查页校验并透传 rate_tol，运行态展示 incomplete，完成后原样切换报告", async () => {
     const base = createModelsFetch();
-    const raw = '{  "verdict": "fail", "新字段": 7 }\n';
+    const rawWarn = '{  "verdict": "warn", "新字段": 7 }\n';
+    const rawPass = '{"verdict":"pass","other":true}';
     let running = true;
+    let reportsRequested = false;
     let submitted: unknown;
     const page = mountPage("/models?tab=admission", async (req) => {
       const url = new URL(req.url);
@@ -240,16 +243,121 @@ describe("模型与权重页面（/models）", () => {
       }
       if (url.pathname === "/api/jobs/501")
         return Response.json({ ...(running ? baseRunningJob : completedJob), job_id: "501" });
-      if (url.pathname === "/api/models/datasets/dataset-14/validations/501/reports")
+      if (url.pathname === "/api/models/datasets/dataset-14/validations/501/reports") {
+        reportsRequested = true;
         return Response.json(["link/a/report.json", "link/b/report.json"]);
+      }
       if (
         url.pathname === "/api/datasets/dataset-14/file" &&
         url.searchParams.get("link_name") === "link"
       ) {
-        return new Response(
-          url.searchParams.get("path") === "a/report.json" ? raw : '{"other":true}',
-        );
+        return new Response(url.searchParams.get("path") === "a/report.json" ? rawWarn : rawPass);
       }
+      return base(req);
+    });
+    try {
+      const rateTolInput = await screen.findByRole<HTMLInputElement>("textbox", {
+        name: /时间步长与视频帧率偏差率/,
+      });
+      expect(rateTolInput.value).toBe("0.001");
+      expect(
+        screen.getByText(/视频帧率及相邻帧时间步长相对 1\/fps 的允许偏差比例；默认 0\.001/),
+      ).toBeTruthy();
+
+      fireEvent.mouseDown(screen.getByRole("combobox", { name: "选择数据集" }));
+      fireEvent.click(await screen.findByRole("option", { name: /libero_10/ }));
+      const button = screen.getByRole("button", { name: "开始检查" });
+      await waitFor(() => {
+        expect(button.hasAttribute("disabled")).toBe(false);
+      });
+
+      // 非法或空值时给出明确提示并禁止提交。
+      for (const bad of ["", "-0.1", "1.2"]) {
+        fireEvent.change(rateTolInput, { target: { value: bad } });
+        expect(screen.getByText(/请输入 \[0, 1\) 区间内的有限非负数值/)).toBeTruthy();
+        expect(button.hasAttribute("disabled")).toBe(true);
+      }
+
+      fireEvent.change(rateTolInput, { target: { value: "0.005" } });
+      await waitFor(() => {
+        expect(button.hasAttribute("disabled")).toBe(false);
+      });
+      fireEvent.click(button);
+      await waitFor(() => {
+        expect(submitted).toEqual({
+          type_name: "dataset_validation",
+          parameters: { dataset_id: "dataset-14", rate_tol: 0.005 },
+        });
+      });
+      expect(await screen.findByText(/数据集检查 #501/)).toBeTruthy();
+      expect(screen.getByText("incomplete（正在执行）")).toBeTruthy();
+      expect(reportsRequested).toBe(false);
+
+      running = false;
+      await page.cache.invalidateQueries({ queryKey: ["jobs"] });
+      expect((await screen.findByText(/新字段/)).textContent).toBe(rawWarn);
+      expect(screen.getByText("warn（存在告警）")).toBeTruthy();
+      fireEvent.mouseDown(screen.getByRole("combobox", { name: "报告路径" }));
+      fireEvent.click(await screen.findByTitle("link/b/report.json"));
+      expect(await screen.findByText(rawPass)).toBeTruthy();
+      expect(screen.getByText("pass（通过）")).toBeTruthy();
+    } finally {
+      page.close();
+    }
+  });
+
+  // 契约：默认填入 0.001 可直接提交，工具致命错误时展示包含命令行、退出码、子集路径与 stderr 的完整诊断卡片。
+  it("默认 rate_tol 可直接提交，致命错误时在诊断卡片完整透传 debug 原因", async () => {
+    const base = createModelsFetch();
+    let submitted: unknown;
+    const failedJob = {
+      ...completedJob,
+      job_id: "502",
+      state: "completed",
+      summary: { ...completedJob.summary, state: "completed", outcome: "failed" },
+      diagnostics: [
+        {
+          source: "lerobot_validator",
+          rule: "工具运行必须正常完成并产出合法 report.json",
+          total: 1,
+          samples: [
+            {
+              level: "error",
+              category: "external",
+              stage: "数据集检查",
+              source: "lerobot_validator",
+              objects: [
+                { key: "directory", value: "/tmp/ds/sub_err" },
+                { key: "returncode", value: "2" },
+                {
+                  key: "command",
+                  value: "python -m lerobot_validator /tmp/ds/sub_err --rate-tol 0.001",
+                },
+                {
+                  key: "stderr_tail",
+                  value: "Traceback (most recent call last):\nPermissionError: cannot read meta",
+                },
+              ],
+              actual: "工具退出码 2：PermissionError: cannot read meta",
+              expected: "12 项检查工具正常退出并返回 0 或 2",
+              consequence: "该子集未生成报告，检查作业终止",
+              rule: "工具运行必须正常完成并产出合法 report.json",
+              next_step: "结合 stderr 与退出码排查权限或参数问题",
+              error_chain: [],
+            },
+          ],
+        },
+      ],
+    };
+    const page = mountPage("/models?tab=admission", async (req) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/api/jobs" && req.method === "POST") {
+        submitted = await req.json();
+        return Response.json(failedJob, { status: 201 });
+      }
+      if (url.pathname === "/api/jobs/502") return Response.json(failedJob);
+      if (url.pathname === "/api/models/datasets/dataset-14/validations/502/reports")
+        return Response.json([]);
       return base(req);
     });
     try {
@@ -263,16 +371,22 @@ describe("模型与权重页面（/models）", () => {
       await waitFor(() => {
         expect(submitted).toEqual({
           type_name: "dataset_validation",
-          parameters: { dataset_id: "dataset-14" },
+          parameters: { dataset_id: "dataset-14", rate_tol: 0.001 },
         });
       });
-      expect(await screen.findByText(/数据集检查 #501/)).toBeTruthy();
-      running = false;
-      await page.cache.invalidateQueries({ queryKey: ["jobs"] });
-      expect((await screen.findByText(/新字段/)).textContent).toBe(raw);
-      fireEvent.mouseDown(screen.getByRole("combobox", { name: "报告路径" }));
-      fireEvent.click(await screen.findByTitle("link/b/report.json"));
-      expect(await screen.findByText('{"other":true}')).toBeTruthy();
+      expect(await screen.findByText(/实际：工具退出码 2：PermissionError/)).toBeTruthy();
+      expect(screen.getByText(/directory=\/tmp\/ds\/sub_err/)).toBeTruthy();
+      expect(
+        screen.getByText(
+          /command=python -m lerobot_validator \/tmp\/ds\/sub_err --rate-tol 0\.001/,
+        ),
+      ).toBeTruthy();
+      expect(screen.getByText(/工具错误输出（stderr_tail）/)).toBeTruthy();
+      expect(
+        screen.getByText(
+          /Traceback \(most recent call last\):\s*PermissionError: cannot read meta/,
+        ),
+      ).toBeTruthy();
     } finally {
       page.close();
     }
@@ -694,30 +808,33 @@ describe("模型与权重页面（/models）", () => {
     }
   });
 
-  // 契约：进入数据集检查页签默认展开引导卡片，完整交代 11 项校验、三步操作与可写/只读盘约束，且支持折叠收起。
-  it("进入数据集检查页默认展开 11 项校验与只读盘命令行引导并支持收起", async () => {
+  // 契约：进入数据集检查页签默认展开引导卡片，完整交代 12 项校验、三步操作与可写/只读盘约束，且支持折叠收起。
+  it("进入数据集检查页默认展开 12 项校验与只读盘命令行引导并支持收起", async () => {
     const page = mountPage("/models?tab=admission", createModelsFetch());
     try {
-      expect(await screen.findByText("数据集检查说明：LeRobot 11 项校验与注意事项")).toBeTruthy();
+      expect(await screen.findByText("数据集检查说明：LeRobot 12 项校验与注意事项")).toBeTruthy();
       expect(screen.getByText("一、你需要做什么")).toBeTruthy();
-      expect(screen.getByText("选择要检查的数据集")).toBeTruthy();
+      expect(screen.getByText("选择数据集与偏差率")).toBeTruthy();
       expect(screen.getByText("点击「开始检查」")).toBeTruthy();
       expect(screen.getByText("切换路径查看原样报告")).toBeTruthy();
 
-      expect(screen.getByText("二、都会检查哪些内容（LeRobot 11 项）")).toBeTruthy();
+      expect(screen.getByText("二、都会检查哪些内容（LeRobot 12 项）")).toBeTruthy();
       expect(screen.getByText("目录与核心文件")).toBeTruthy();
       expect(screen.getByText("Parquet 分片与 MP4 逐流解码帧数比对")).toBeTruthy();
       expect(screen.getByText("步长 1/fps 与视频帧率对齐")).toBeTruthy();
+      expect(screen.getByText("特征 names 声明完整")).toBeTruthy();
 
       expect(screen.getByText("三、你要注意什么")).toBeTruthy();
       expect(screen.getByText(/nas_platform/)).toBeTruthy();
       expect(screen.getByText(/dataset1/)).toBeTruthy();
-      expect(screen.getByText(/rdp inspect-lerobot --deep <数据集目录>/)).toBeTruthy();
+      expect(
+        screen.getByText(/rdp inspect-lerobot --deep <数据集目录> --rate-tol 0\.001/),
+      ).toBeTruthy();
       expect(screen.getByText(/RDP_CONFIG/)).toBeTruthy();
       expect(screen.getByText(/单子集失败不覆盖旧报告/)).toBeTruthy();
 
       // 支持按需折叠与重新展开。
-      fireEvent.click(screen.getByText("数据集检查说明：LeRobot 11 项校验与注意事项"));
+      fireEvent.click(screen.getByText("数据集检查说明：LeRobot 12 项校验与注意事项"));
       await waitFor(() => {
         const panel = document.querySelector(".models-guide-collapse .ant-collapse-item");
         expect(panel?.classList.contains("ant-collapse-item-active")).toBe(false);

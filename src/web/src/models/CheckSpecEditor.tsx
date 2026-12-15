@@ -71,7 +71,7 @@ export function CheckSpecEditor({
 
   return (
     <div className="models-stack">
-      <Typography.Paragraph>LeRobot 11 项检查独立运行，不受架构模板影响。</Typography.Paragraph>
+      <Typography.Paragraph>LeRobot 12 项检查独立运行，不受架构模板影响。</Typography.Paragraph>
 
       <div className="models-soft-panel">
         <div className="models-panel-head">

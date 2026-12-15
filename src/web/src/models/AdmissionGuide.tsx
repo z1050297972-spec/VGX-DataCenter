@@ -1,30 +1,32 @@
 // 数据集检查页（/models?tab=admission）静态展开式引导说明：
-// 说明 LeRobot 11 项校验内容、操作步骤与可写盘/只读盘替代命令行约束，默认展开以便首屏可见。
+// 说明 LeRobot 12 项校验内容、操作步骤与可写盘/只读盘替代命令行约束，默认展开以便首屏可见。
 import type { ReactElement } from "react";
 import { Collapse, Typography } from "antd";
 
 const ADMISSION_FLOW_STEPS = [
   {
     step: "1",
-    title: "选择要检查的数据集",
-    badge: "搜索选定",
-    detail: "在上方「选择数据集」下拉框按名称或 ID 搜索，选中目标数据集。",
+    title: "选择数据集与偏差率",
+    badge: "搜索与配置",
+    detail: "在上方选择目标数据集，并确认时间步长与视频帧率允许偏差比例 rate_tol（默认 0.001）。",
   },
   {
     step: "2",
     title: "点击「开始检查」",
     badge: "后台全检",
-    detail: "提交 dataset_validation 后台作业，由 Worker 逐子集执行校验并查看进度。",
+    detail:
+      "提交 dataset_validation 后台作业，由 Worker 逐子集执行校验；运行中界面展示 incomplete（正在执行）。",
   },
   {
     step: "3",
     title: "切换路径查看原样报告",
     badge: "查看 JSON",
-    detail: "完成后按子集路径查看原样 report.json，重点核对 verdict、coverage 与 l1_checks 明细。",
+    detail:
+      "完成后按子集路径查看原样 report.json（仅含 pass / warn），重点核对 verdict、coverage 与 l1_checks 明细。",
   },
 ] as const;
 
-const LEROBOT_ELEVEN_CHECKS = [
+const LEROBOT_TWELVE_CHECKS = [
   {
     title: "目录与核心文件",
     detail: "目录可读，info、episodes、tasks、data 及声明视频时的 videos 齐备。",
@@ -35,7 +37,8 @@ const LEROBOT_ELEVEN_CHECKS = [
   },
   {
     title: "Parquet 分片与 MP4 逐流解码帧数比对",
-    detail: "全量解析 Parquet 分片与 MP4，逐个视频流比对实际解码帧数与声明帧数。",
+    detail:
+      "全量解析 Parquet 分片与 MP4，逐个视频流比对实际解码帧数与声明帧数，不符时告警（warn）。",
   },
   {
     title: "info / 集表 / 帧表一致性",
@@ -67,12 +70,18 @@ const LEROBOT_ELEVEN_CHECKS = [
   },
   {
     title: "步长 1/fps 与视频帧率对齐",
-    detail: "相邻时间差与 1/fps 一致，且数据集视频流实际帧率与声明相符。",
+    detail:
+      "相邻时间差与 1/fps 一致，且数据集视频流实际帧率与声明相符（允许偏差由 rate_tol 指定）。",
+  },
+  {
+    title: "特征 names 声明完整",
+    detail:
+      "meta/info.json 中所有键名含 observation 或 action 的条目均须声明有效 names（不含缺失或 null）。",
   },
 ] as const;
 
 /**
- * 展示数据集检查的操作步骤、LeRobot 11 项校验清单及可写/只读存储盘约束。
+ * 展示数据集检查的操作步骤、LeRobot 12 项校验清单及可写/只读存储盘约束。
  * 默认展开核心内容，避免首次进入页面时下方空白；用户可按需收起。
  */
 export function AdmissionGuide(): ReactElement {
@@ -85,9 +94,9 @@ export function AdmissionGuide(): ReactElement {
           key: "admission-guide",
           label: (
             <div className="models-guide-header">
-              <Typography.Text strong>数据集检查说明：LeRobot 11 项校验与注意事项</Typography.Text>
+              <Typography.Text strong>数据集检查说明：LeRobot 12 项校验与注意事项</Typography.Text>
               <span className="models-guide-badges">
-                <span className="models-guide-pill">统一执行 LeRobot 11 项校验</span>
+                <span className="models-guide-pill">统一执行 LeRobot 12 项校验</span>
                 <span className="models-guide-pill">仅可写盘可写入 report.json</span>
                 <span className="models-guide-pill">只读盘改用 rdp inspect-lerobot</span>
               </span>
@@ -117,16 +126,16 @@ export function AdmissionGuide(): ReactElement {
 
               <div className="models-guide-columns">
                 <div className="models-guide-panel">
-                  <Typography.Text strong>二、都会检查哪些内容（LeRobot 11 项）</Typography.Text>
+                  <Typography.Text strong>二、都会检查哪些内容（LeRobot 12 项）</Typography.Text>
                   <p className="models-guide-lead">
                     统一调用独立工具{" "}
-                    <code className="models-guide-inline-code">lerobot_validator</code> 执行全部 11
+                    <code className="models-guide-inline-code">lerobot_validator</code> 执行全部 12
                     项校验（支持 LeRobot v2.x/v3.x，按批解码 Parquet 与逐流解码
                     MP4，不修改原始数据，也无需绑定模型架构），逐子集在根目录生成原始{" "}
                     <code className="models-guide-inline-code">report.json</code>：
                   </p>
                   <ol className="models-guide-checks">
-                    {LEROBOT_ELEVEN_CHECKS.map((item) => (
+                    {LEROBOT_TWELVE_CHECKS.map((item) => (
                       <li key={item.title}>
                         <strong>{item.title}</strong>：{item.detail}
                       </li>
@@ -153,7 +162,7 @@ export function AdmissionGuide(): ReactElement {
                       （即使管理员授权也无法写入），请改用终端只读命令检查具体的 LeRobot
                       子集目录，或先将数据迁移/转换到可写盘后检查：
                       <pre className="models-path-code models-guide-cmd">
-                        rdp inspect-lerobot --deep &lt;数据集目录&gt;
+                        rdp inspect-lerobot --deep &lt;数据集目录&gt; --rate-tol 0.001
                       </pre>
                       <span className="models-sub-caption">
                         多实例部署时请在命令前指定{" "}

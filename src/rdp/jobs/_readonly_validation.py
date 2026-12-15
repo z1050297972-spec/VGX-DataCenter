@@ -58,8 +58,8 @@ def readonly_validation_diagnostic(
         consequence="网页检查未执行，未在磁盘写入或修改任何 report.json",
         next_step=(
             f"该存储盘在平台中登记为只读，管理员授权也无法从网页写入 report.json。"
-            f"请改用终端只读命令检查：rdp inspect-lerobot --deep {cli_target}"
-            "（多子集请指向具体子集目录，多实例配置可加 RDP_CONFIG）；"
+            f"请改用终端只读命令检查：rdp inspect-lerobot --deep {cli_target} --rate-tol 0.001"
+            "（多子集请指向具体子集目录，--rate-tol 必填、示例 0.001 表示 0.1% 偏差，多实例配置可加 RDP_CONFIG）；"
             "或将数据迁移/转换到可写存储盘（如 nas_platform）后再从网页检查"
         ),
     )

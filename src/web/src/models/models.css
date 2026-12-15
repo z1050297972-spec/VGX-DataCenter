@@ -598,7 +598,51 @@
   margin-bottom: var(--rdp-space-1);
 }
 
+.models-admission-controls {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(280px, 1.4fr) auto;
+  gap: var(--rdp-space-3);
+  align-items: start;
+  min-width: 0;
+}
+
+.models-admission-submit {
+  margin-top: var(--rdp-space-5);
+}
+
+.models-rate-tol-field {
+  min-width: 0;
+}
+
+.models-rate-tol-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--rdp-space-2);
+  min-width: 0;
+}
+
+.models-rate-tol-input {
+  width: var(--rdp-width-audit-kind);
+  max-width: 100%;
+  font-family: var(--rdp-mono);
+}
+
+.models-validation-pending-card {
+  border-color: var(--rdp-accent-border);
+  background: var(--rdp-page);
+}
+
 @media (max-width: 960px) {
+  .models-admission-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .models-admission-submit {
+    margin-top: 0;
+    justify-self: start;
+  }
+
   .models-guide-flow-grid,
   .models-guide-columns {
     grid-template-columns: minmax(0, 1fr);

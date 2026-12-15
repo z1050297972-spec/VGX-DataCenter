@@ -364,3 +364,31 @@ it("验证契约：429 problem 携带 retryAfterSeconds 时直出醒目等待秒
   view.rerender(<DiagnosticCard failure={{ kind: "problem", problem: rateLimited }} />);
   expect(screen.queryByText(/请等待/)).toBeNull();
 });
+
+it("验证契约：诊断携带 stderr_tail 时在独立调试区保留多行输出，同时保持五要素主列表不变", () => {
+  const payload = problem();
+  payload.category = "external";
+  payload.status = 502;
+  payload.title = "Bad Gateway";
+  const diagnostic = payload.diagnostics[0];
+  if (!diagnostic) throw new Error("缺样例");
+  diagnostic.category = "external";
+  diagnostic.level = "error";
+  diagnostic.objects = [
+    { key: "directory", value: "/tmp/ds/subset_a" },
+    { key: "returncode", value: "2" },
+    {
+      key: "stderr_tail",
+      value: "Traceback (most recent call last):\nRuntimeError: missing rate-tol",
+    },
+  ];
+  const view = render(<DiagnosticCard failure={{ kind: "problem", problem: payload }} />);
+  const fields = view.container.querySelector(".diagnostic-fields");
+  expect(fields?.children).toHaveLength(5);
+  expect(screen.getByText(/directory=\/tmp\/ds\/subset_a returncode=2/)).toBeTruthy();
+  const debugBlock = view.container.querySelector(".diagnostic-debug-block");
+  expect(debugBlock?.textContent).toContain("工具错误输出（stderr_tail）：");
+  expect(debugBlock?.querySelector("pre")?.textContent).toBe(
+    "Traceback (most recent call last):\nRuntimeError: missing rate-tol",
+  );
+});

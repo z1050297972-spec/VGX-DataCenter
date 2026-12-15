@@ -873,7 +873,10 @@ def test_chain3_validation_reports_rebuild_and_safe_removal(tmp_path: Path) -> N
             )
         response = env.api.client.post(
             "/api/jobs",
-            json={"type_name": "dataset_validation", "parameters": {"dataset_id": dataset_id}},
+            json={
+                "type_name": "dataset_validation",
+                "parameters": {"dataset_id": dataset_id, "rate_tol": 0.001},
+            },
         )
         assert response.status_code == 201, response.text
         job = env.run_queued_job(response.json()["job_id"])
@@ -890,7 +893,7 @@ def test_chain3_validation_reports_rebuild_and_safe_removal(tmp_path: Path) -> N
                 f"/api/datasets/{dataset_id}/file", params={"link_name": link, "path": path}
             )
             assert text.status_code == 200, text.text
-            assert len(text.json()["l1_checks"]) == 11
+            assert len(text.json()["l1_checks"]) == 12
             assert text.content == (Path(text.json()["directory"]) / "report.json").read_bytes()
         assert not (suite_dir / "report.json").exists()
         summary = env.api.client.get(f"/api/models/datasets/{dataset_id}/summary").json()
@@ -1128,7 +1131,10 @@ def test_chain4_storage_report_acl_and_worker_recheck(tmp_path: Path) -> None:
         def submit(target: str):
             return env.api.client.post(
                 "/api/jobs",
-                json={"type_name": "dataset_validation", "parameters": {"dataset_id": target}},
+                json={
+                    "type_name": "dataset_validation",
+                    "parameters": {"dataset_id": target, "rate_tol": 0.001},
+                },
             )
 
         admin_check = submit(ds_cross_id)

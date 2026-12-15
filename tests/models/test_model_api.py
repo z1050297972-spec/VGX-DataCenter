@@ -665,20 +665,26 @@ def test_dataset_validation_readonly_root_vs_member_acl_errors(tmp_path: Path) -
         assert env.case.login("alice", _MEMBER_SECRET).status_code == 200
         member_ro_resp = env.case.client.post(
             "/api/jobs",
-            json={"type_name": "dataset_validation", "parameters": {"dataset_id": "dataset-ro"}},
+            json={
+                "type_name": "dataset_validation",
+                "parameters": {"dataset_id": "dataset-ro", "rate_tol": 0.001},
+            },
         )
         assert member_ro_resp.status_code == 403
         member_ro_diag = member_ro_resp.json()["diagnostics"][0]
         assert member_ro_diag["rule"] == "dataset_validation.readonly_root"
         assert "只读" in member_ro_diag["actual"]
-        assert f"rdp inspect-lerobot --deep {ro_dir}" in member_ro_diag["next_step"]
+        assert f"rdp inspect-lerobot --deep {ro_dir} --rate-tol" in member_ro_diag["next_step"]
         assert "nas_platform" in member_ro_diag["next_step"]
         assert "联系管理员" not in member_ro_diag["next_step"]
 
         # 2. 普通成员对可写盘但自身仅 read 权限的数据集提交检查：保留联系管理员授权引导。
         member_rw_resp = env.case.client.post(
             "/api/jobs",
-            json={"type_name": "dataset_validation", "parameters": {"dataset_id": "dataset-rw"}},
+            json={
+                "type_name": "dataset_validation",
+                "parameters": {"dataset_id": "dataset-rw", "rate_tol": 0.001},
+            },
         )
         assert member_rw_resp.status_code == 403
         member_rw_diag = member_rw_resp.json()["diagnostics"][0]
@@ -689,7 +695,10 @@ def test_dataset_validation_readonly_root_vs_member_acl_errors(tmp_path: Path) -
         assert env.case.login().status_code == 200
         admin_ro_resp = env.case.client.post(
             "/api/jobs",
-            json={"type_name": "dataset_validation", "parameters": {"dataset_id": "dataset-ro"}},
+            json={
+                "type_name": "dataset_validation",
+                "parameters": {"dataset_id": "dataset-ro", "rate_tol": 0.001},
+            },
         )
         assert admin_ro_resp.status_code == 201
         job_id = admin_ro_resp.json()["job_id"]
@@ -697,6 +706,72 @@ def test_dataset_validation_readonly_root_vs_member_acl_errors(tmp_path: Path) -
         job_detail = env.case.client.get(f"/api/jobs/{job_id}").json()
         admin_diag = job_detail["diagnostics"][0]["samples"][0]
         assert admin_diag["rule"] == "dataset_validation.readonly_root"
-        assert f"rdp inspect-lerobot --deep {ro_dir}" in admin_diag["next_step"]
+        assert f"rdp inspect-lerobot --deep {ro_dir} --rate-tol" in admin_diag["next_step"]
         assert "联系管理员" not in admin_diag["next_step"]
         assert alice_id > 0
+
+
+def test_dataset_validation_api_rate_tol_validation_and_debug_diagnostics(tmp_path: Path) -> None:
+    """验证契约：接口提交 dataset_validation 必填 rate_tol，运行态不落盘，致命退出保留完整诊断。"""
+    import sys
+
+    with _model_api_env(tmp_path) as env:
+        assert env.case.login().status_code == 200
+        ds_dir = env.weights_pub / "api_val_ds"
+        (ds_dir / "meta").mkdir(parents=True)
+        (ds_dir / "data").mkdir()
+        (ds_dir / "meta/info.json").write_text("{}", encoding="utf-8")
+        insert_indexed_ds(
+            env.case.engine,
+            dataset_id="dataset-api-val",
+            name="api_val_ds",
+            data_signature="sig-api-val",
+            sources=(("原始数据", "weights_pub", ds_dir),),
+        )
+
+        # 缺少或非法 rate_tol 必须在提交入口即被 422 拒绝，禁止默认填 0.001。
+        for bad_params in (
+            {"dataset_id": "dataset-api-val"},
+            {"dataset_id": "dataset-api-val", "rate_tol": -0.001},
+            {"dataset_id": "dataset-api-val", "rate_tol": 1.0},
+            {"dataset_id": "dataset-api-val", "rate_tol": "0.001"},
+            {"dataset_id": "dataset-api-val", "rate_tol": True},
+        ):
+            bad_resp = env.case.client.post(
+                "/api/jobs",
+                json={"type_name": "dataset_validation", "parameters": bad_params},
+            )
+            assert bad_resp.status_code == 422
+
+        # 合法参数提交后处于 queued，尚未写入任何 report.json。
+        ok_resp = env.case.client.post(
+            "/api/jobs",
+            json={
+                "type_name": "dataset_validation",
+                "parameters": {"dataset_id": "dataset-api-val", "rate_tol": 0.003},
+            },
+        )
+        assert ok_resp.status_code == 201
+        ok_job = ok_resp.json()
+        assert ok_job["state"] == "queued"
+        assert ok_job["parameters"]["rate_tol"] == 0.003
+        assert not (ds_dir / "report.json").exists()
+
+        # 模拟工具非零退出并输出错误堆栈到 stderr，验证接口返回的 job.diagnostics 完整保留 Debug 信息。
+        tool_bin = tmp_path / "nav/工具/lerobot_validator/bin/lerobot_validator"
+        tool_bin.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            "sys.stderr.write('lerobot_validator: error: simulated fatal error\\n')\n"
+            "sys.exit(2)\n",
+            encoding="utf-8",
+        )
+        assert env.run_job(ok_job["job_id"]) == JobOutcome.FAILED
+        assert not (ds_dir / "report.json").exists()
+        detail = env.case.client.get(f"/api/jobs/{ok_job['job_id']}").json()
+        diag = detail["diagnostics"][0]["samples"][0]
+        objs = {item["key"]: item["value"] for item in diag["objects"]}
+        assert objs["returncode"] == "2"
+        assert objs["directory"] == str(ds_dir)
+        assert "--rate-tol 0.003" in objs["command"]
+        assert "simulated fatal error" in objs["stderr_tail"]

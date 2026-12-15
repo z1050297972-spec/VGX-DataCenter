@@ -1,4 +1,4 @@
-"""数据集检查作业。Worker 只发布子集根目录的 report.json，11 项检查和报告格式归独立工具。"""
+"""数据集检查作业。Worker 只发布子集根目录的 report.json，12 项检查和报告格式归独立工具。"""
 
 import json
 from collections.abc import Callable, Iterator
@@ -6,12 +6,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from rdp.accounts.types import Role
 from rdp.infra.db.connection import session_scope
-from rdp.infra.diagnostics import DefectError, ExternalError, InputError
+from rdp.infra.diagnostics import (
+    DefectError,
+    Diagnostic,
+    DiagnosticCategory,
+    DiagnosticLevel,
+    DiagnosticObject,
+    ExternalError,
+    InputError,
+)
 from rdp.infra.fs_readonly import scan_directory
 from rdp.infra.state import StatePaths
 from rdp.jobs._readonly_validation import readonly_validation_diagnostic
@@ -40,10 +48,11 @@ from rdp.storage_access.reserved import HIDDEN_OR_TRASH_PREFIXES
 
 
 class DatasetValidationParameters(BaseModel):
-    """前端只提交登记编号，实际物理路径由 Worker 解析。"""
+    """前端只提交登记编号与时间步长/视频帧率偏差比例，实际物理路径由 Worker 解析。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
     dataset_id: DatasetId
+    rate_tol: float = Field(strict=True, ge=0.0, lt=1.0, allow_inf_nan=False)
 
 
 def discover_lerobot_subsets(directory: Path, checkpoint: Callable[[], None]) -> Iterator[Path]:
@@ -148,7 +157,7 @@ class DatasetValidationExecutor:
                         relative = Path(name) / subset.relative_to(directory) / "report.json"
                         targets.setdefault(subset, (root.name, root.path, str(relative)))
             except OSError as error:
-                raise _io_error(name, error) from error
+                raise _io_error(name, error, directory=directory) from error
         if not targets:
             raise job_external_error(
                 stage=DATASET_VALIDATION_NAME,
@@ -166,7 +175,7 @@ class DatasetValidationExecutor:
         for index, (subset, (root_name, root_path, location)) in enumerate(targets.items(), 1):
             checkpoint()
             try:
-                content = validator.inspect(subset)
+                content = validator.inspect(subset, rate_tol=params.rate_tol)
                 checkpoint()
                 # 检查可能耗时数小时。发布时再次确认写权限，并锁定目录描述符，避免跟随被替换的软链。
                 with session_scope(deps.engine, read_only=True) as session:
@@ -190,7 +199,11 @@ class DatasetValidationExecutor:
                 locations.setdefault(root_name, []).append(location)
             except (InputError, ExternalError, OSError) as error:
                 failed += 1
-                failure = _io_error(location, error) if isinstance(error, OSError) else error
+                failure = (
+                    _io_error(location, error, directory=subset)
+                    if isinstance(error, OSError)
+                    else error
+                )
                 for diagnostic in failure.diagnostics:
                     context.reporter.diagnostic(diagnostic)
             context.reporter.report(
@@ -211,14 +224,27 @@ class DatasetValidationExecutor:
         )
 
 
-def _io_error(location: str, error: OSError) -> ExternalError:
-    return job_external_error(
-        stage=DATASET_VALIDATION_NAME,
-        key="path",
-        value=location,
-        rule="dataset_validation.io",
-        actual=str(error),
-        expected="子集可读且允许写入 report.json",
+def _io_error(location: str, error: OSError, *, directory: Path | None = None) -> ExternalError:
+    objects: list[DiagnosticObject] = [DiagnosticObject(key="path", value=location)]
+    if directory is not None:
+        objects.append(DiagnosticObject(key="directory", value=str(directory)))
+    if error.errno is not None:
+        objects.append(DiagnosticObject(key="errno", value=str(error.errno)))
+    return ExternalError(
+        (
+            Diagnostic(
+                level=DiagnosticLevel.ERROR,
+                category=DiagnosticCategory.EXTERNAL,
+                stage=DATASET_VALIDATION_NAME,
+                source="平台",
+                objects=tuple(objects),
+                rule="dataset_validation.io",
+                actual=f"子集 {directory or location} 读写异常（{type(error).__name__}）：{error}",
+                expected="子集可读且允许原子写入 report.json",
+                consequence="此子集检查未能完成或未能写入报告（已有 report.json 保持原样）",
+                next_step="检查出错子集路径权限、挂载状态与磁盘空间后重试",
+            ),
+        )
     )
 
 

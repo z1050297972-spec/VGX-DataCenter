@@ -57,9 +57,17 @@
   background: var(--rdp-page);
   border: var(--rdp-line) solid var(--rdp-border);
   border-radius: var(--rdp-radius-control);
+  font-family: var(--rdp-mono);
+  font-size: var(--rdp-font-caption);
   overflow-x: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.diagnostic-debug-block {
+  display: grid;
+  gap: var(--rdp-space-1);
+  margin-top: var(--rdp-space-2);
 }
 
 .diagnostic-entries {
@@ -83,6 +91,7 @@
 .diagnostic-field-actual {
   color: var(--rdp-text);
   font-weight: 600;
+  white-space: pre-wrap;
 }
 
 .diagnostic-field-action {
