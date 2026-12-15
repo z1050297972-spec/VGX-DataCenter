@@ -1,4 +1,4 @@
-"""LeRobot v2/v3 单子集校验。PyArrow、PyAV 负责解析，按集同步两个行流核对跨文件约束。
+"""LeRobot v2/v3 单子集 12 项校验。PyArrow、PyAV 负责解析，按集同步两个行流核对跨文件约束。
 
 只对 data 和 episodes 按分片编号排序，其他目录逐项处理。内存中仅保留当前目录、
 Arrow 批次、任务编号及文本有效性和当集状态，不缓存视频、整张帧表或全库 episode 元数据。
@@ -12,6 +12,7 @@ import os
 import re
 import stat
 import sys
+import traceback
 from collections import Counter, defaultdict
 from pathlib import Path
 from string import Formatter
@@ -31,8 +32,6 @@ V2_DATA = "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet"
 V3_DATA = "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet"
 V2_VIDEO = "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
 V3_VIDEO = "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"
-# 允许 0.1% 的帧率舍入（例如 29.97 和 30000/1001），时间戳另计原始浮点量化误差。
-RATE_TOL = 0.001
 TITLES = (
     "目录与核心结构",
     "权限、空文件与残留",
@@ -45,6 +44,7 @@ TITLES = (
     "数据划分区间",
     "集内时间戳递增",
     "时间步长与视频帧率",
+    "observation/action 特征 names",
 )
 COLUMNS = ("episode_index", "frame_index", "index", "task_index", "timestamp")
 
@@ -57,6 +57,30 @@ def scalar(value):
 def integer(value):
     value = scalar(value)
     return value if type(value) is int else None
+
+
+def contains_null(value):
+    """递归检查列表或字典内部是否包含 null 元素。"""
+    if value is None:
+        return True
+    if isinstance(value, list):
+        return any(contains_null(item) for item in value)
+    if isinstance(value, dict):
+        return any(contains_null(item) for item in value.values())
+    return False
+
+
+def parse_rate_tol(raw):
+    """校验并转换 --rate-tol，仅接受有限非负浮点数。"""
+    if isinstance(raw, bool):
+        raise TypeError(f"--rate-tol 须为有限非负浮点数，实际为布尔值 {raw!r}")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"--rate-tol 须为有限非负浮点数，实际为 {raw!r}") from exc
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"--rate-tol 须为有限非负浮点数，实际为 {raw!r}")
+    return 0.0 if value == 0.0 else value
 
 
 def open_readonly(path, flags):
@@ -98,14 +122,23 @@ def declared_video_pattern(template, cameras):
     return re.compile("".join(parts))
 
 
+class ValidatorArgumentParser(argparse.ArgumentParser):
+    """将 CLI 参数解析失败统一抛出 ValueError，便于打印阶段与堆栈。"""
+
+    def error(self, message):
+        raise ValueError(message)
+
+
 class Validation:
-    def __init__(self, root):
+    def __init__(self, root, rate_tol, *, stage_ctx=None):
         self.root = root
+        self.rate_tol = parse_rate_tol(rate_tol)
+        self._stage_ctx = stage_ctx if stage_ctx is not None else {}
         self.errors = Counter()
-        self.blocked = set()
         self.samples = defaultdict(list)
         self.counts = Counter()
         self.info = {}
+        self.info_ok = False
         self.fps = None
         self.video_pattern = None
         self.video_counts = Counter()
@@ -117,21 +150,45 @@ class Validation:
         self.schema = None
         self.widths = {}
         self.core = set()
+        self.data_damaged = False
+        self.episodes_damaged = False
+        self.tasks_damaged = False
+        self.videos_damaged = False
+        self.missing_timestamp = False
+
+    def _set_stage(self, stage, target):
+        self._stage_ctx["stage"] = stage
+        self._stage_ctx["target"] = str(target)
 
     def issue(self, number, location, reason):
         self.errors[number] += 1
         if len(self.samples[number]) < EXAMPLES:
             self.samples[number].append(f"{location} · {reason}"[:512])
 
+    def _infer_v3_layout(self):
+        return (self.root / "meta/episodes").is_dir() or (
+            self.root / "meta/tasks.parquet"
+        ).is_file()
+
+    def _record_walk_error(self, target_path, exc):
+        self.issue(2, target_path, exc)
+        self.issue(3, target_path, f"目录或文件不可读，无法确认完整性：{exc}")
+        if target_path == Path("data") or target_path.is_relative_to("data"):
+            self.data_damaged = True
+        elif target_path == Path("meta/episodes") or target_path.is_relative_to("meta/episodes"):
+            self.episodes_damaged = True
+        elif target_path == Path("videos") or target_path.is_relative_to("videos"):
+            self.videos_damaged = True
+
     def walk(self, folder=Path("."), *, ordered=False):
         """一次遍历检查残留与权限。数据和集表留到两个生成器同步读取，目录软链不跟随。"""
+        self._set_stage("遍历目录", self.root / folder)
         try:
             fd = open_readonly(self.root / folder, os.O_RDONLY | os.O_DIRECTORY)
         except OSError as exc:
-            self.blocked.update(range(3, 12))
-            self.issue(2, folder, exc)
             if folder == Path("."):
-                self.issue(1, folder, "数据目录不可读")
+                raise
+            self._record_walk_error(folder, exc)
             return
         try:
             with os.scandir(fd) as entries:
@@ -169,16 +226,15 @@ class Validation:
                                 self.issue(2, path, "无读取权限")
                             yield path
                     except OSError as exc:
-                        self.blocked.update(range(3, 12))
-                        self.issue(2, path, exc)
+                        self._record_walk_error(path, exc)
         except OSError as exc:
-            self.blocked.update(range(3, 12))
-            self.issue(2, folder, exc)
+            self._record_walk_error(folder, exc)
         finally:
             os.close(fd)
 
     def load_info(self):
         path = self.root / "meta/info.json"
+        self._set_stage("加载 meta/info.json", path)
         try:
             if self.root.is_symlink() or path.parent.is_symlink() or not path.is_file():
                 raise ValueError("缺少可读取的 meta/info.json 或目录为软链")
@@ -187,14 +243,28 @@ class Validation:
             if not isinstance(info, dict):
                 raise TypeError("期望 JSON 对象")
             self.info = info
+            self.info_ok = True
         except (OSError, ValueError, TypeError) as exc:
-            self.blocked.update((4, 6, 9, 11))
+            self.info_ok = False
+            self.v3 = self._infer_v3_layout()
             self.issue(1, "meta/info.json", exc)
+            for check_no, reason in (
+                (4, "前置 meta/info.json 缺失或不可读，无法核对 total_episodes/total_frames"),
+                (6, "前置 meta/info.json 缺失或不可读，无法核对分片路径模板与布局"),
+                (9, "前置 meta/info.json 缺失或不可读，无法核对 splits 划分区间"),
+                (11, "前置 meta/info.json 缺失或不可读，无法获取 fps 基准"),
+                (12, "前置 meta/info.json 缺失或不可读，无法检查 observation/action 特征的 names"),
+            ):
+                self.issue(check_no, "meta/info.json", reason)
             return
         version = str(info.get("codebase_version", "")).strip().lstrip("vV")
-        self.v3 = version.startswith("3.")
-        if not (version.startswith("2.") or self.v3):
+        if version.startswith("3."):
+            self.v3 = True
+        elif version.startswith("2."):
+            self.v3 = False
+        else:
             self.issue(1, "meta/info.json", f"无法确定 v2/v3 布局，codebase_version={version!r}")
+            self.v3 = self._infer_v3_layout()
         fps = info.get("fps")
         if type(fps) in (int, float) and fps > 0 and math.isfinite(fps):
             self.fps = fps
@@ -212,8 +282,44 @@ class Validation:
                     9, f"meta/info.json splits.{key}", f"{value!r} 不符合 0 ≤ 起点 ≤ 终点 ≤ {total}"
                 )
 
+    def check_feature_names(self):
+        """第 12 项：检查 features 中键名含 observation 或 action 条目的 names 是否完整有效。"""
+        if not self.info_ok:
+            return
+        self._set_stage("检查特征 names", self.root / "meta/info.json")
+        raw_features = self.info.get("features")
+        if not isinstance(raw_features, dict):
+            self.issue(
+                12,
+                "meta/info.json",
+                "缺少有效的 features 映射，无法检查 observation/action 特征的 names",
+            )
+            return
+        for key, feat in raw_features.items():
+            if "observation" not in key and "action" not in key:
+                continue
+            where = f"meta/info.json features.{key}"
+            if not isinstance(feat, dict):
+                self.issue(12, where, f"feature {key} 定义不是对象，无法检查 names")
+                continue
+            if "names" not in feat:
+                self.issue(12, where, f"feature {key} 缺少 names 键")
+                continue
+            names = feat["names"]
+            if names is None:
+                self.issue(12, where, f"feature {key} 的 names 为 null")
+            elif not isinstance(names, (list, dict)):
+                self.issue(
+                    12,
+                    where,
+                    f"feature {key} 的 names 类型应为列表或字典，实际为 {type(names).__name__}",
+                )
+            elif contains_null(names):
+                self.issue(12, where, f"feature {key} 的 names 内部包含 null")
+
     def batches(self, path):
         """解码所有列，包括辅助分片和最后一个行组，不根据 footer 推断文件完整。"""
+        self._set_stage("读取 Parquet", self.root / path)
         self.counts["parquet"] += 1
         try:
             with open(self.root / path, "rb", opener=open_readonly) as stream:
@@ -225,17 +331,18 @@ class Validation:
                     if schema != self.schema or len(schema) != len(parquet.schema_arrow):
                         self.issue(8, path, f"列名或类型不一致，实际 {schema}，首片 {self.schema}")
                 yield from parquet.iter_batches(batch_size=BATCH_ROWS)
-        except (pa.ArrowInvalid, OSError, ValueError) as exc:
+        except (pa.ArrowException, OSError, ValueError) as exc:
             if path.parts[0] == "data":
-                self.blocked.update((4, 5, 6, 7, 8, 10, 11))
+                self.data_damaged = True
             elif path.parent == Path("meta") and path.name == "tasks.parquet":
-                self.blocked.add(7)
+                self.tasks_damaged = True
             elif path.is_relative_to("meta/episodes"):
-                self.blocked.update((4, 5, 6))
+                self.episodes_damaged = True
             self.issue(3, path, f"Parquet 解析失败，{exc}")
 
     def video(self, path):
         """每个 MP4 只打开一次，读完全部视频流。不能以包数或文件头推断实际帧数。"""
+        self._set_stage("解码视频", self.root / path)
         self.counts["mp4"] += 1
         match = self.video_pattern.fullmatch(path.as_posix()) if self.video_pattern else None
         camera = match.groupdict().get("video_key") if match else None
@@ -308,16 +415,22 @@ class Validation:
                             self.check_video_rate(path, track)
                         continue
                     if data_stream:
-                        self.blocked.add(11)
+                        self.issue(
+                            11,
+                            path,
+                            f"前置视频流 {track.index} 损坏或帧数异常，无法完整核对视频帧率",
+                        )
         except (av.error.FFmpegError, OSError, ValueError) as exc:
             if data_stream:
-                self.blocked.add(11)
+                self.issue(11, path, f"前置视频流损坏或不可读，无法核对视频帧率（{exc}）")
             self.issue(3, path, f"MP4 解析失败，{exc}")
 
     def check_video_rate(self, path, track):
         """仅数据集实际视频流参与第 11 项，辅助视频只做第 3 项。"""
         rate = track.average_rate or track.guessed_rate
-        if self.fps and (not rate or not math.isclose(float(rate), self.fps, rel_tol=RATE_TOL)):
+        if self.fps and (
+            not rate or not math.isclose(float(rate), self.fps, rel_tol=self.rate_tol)
+        ):
             self.issue(11, path, f"视频流 {track.index} 帧率 {rate}，声明 {self.fps} fps")
 
     def record_video_counts(self, camera, expected, actual):
@@ -348,12 +461,13 @@ class Validation:
             "cameras": {},
         }
         notes = []
+        data_complete = "data_parquet" in self.core and not self.data_damaged
         for camera, counts in sorted(self.camera_counts.items()):
             row = dict(counts)
             if counts["undeclared_streams"]:
                 row["declared_frames"] = None
             # 数据表读全后即可记录差值，其他相机损坏不影响这一项说明。
-            if 4 not in self.blocked:
+            if data_complete:
                 difference = counts["decoded_frames"] - self.counts["frames"]
                 row["difference_from_data"] = difference
                 if difference > 0:
@@ -400,10 +514,12 @@ class Validation:
                     )
                     selected = [key for key in fields if key in batch.schema.names]
                     if not selected:
+                        self.episodes_damaged = True
                         self.issue(1, path, "分片缺少集元数据")
                         continue
                     yield from batch.select(selected).to_pylist()
         else:
+            self._set_stage("读取 JSONL 元数据", self.root / path)
             try:
                 with open(
                     self.root / path, "r", encoding="utf-8-sig", opener=open_readonly
@@ -416,7 +532,10 @@ class Validation:
                             raise TypeError(f"第 {line_no} 行应为 JSON 对象")
                         yield row
             except (OSError, ValueError, TypeError) as exc:
-                self.blocked.update((7,) if path.name == "tasks.jsonl" else (4, 5, 6))
+                if path.name == "tasks.jsonl":
+                    self.tasks_damaged = True
+                else:
+                    self.episodes_damaged = True
                 self.issue(1, path, f"元数据读取失败，{exc}")
 
     def read_tasks(self, path):
@@ -533,6 +652,7 @@ class Validation:
             self.core.add("data_parquet")
             offset = 0
             for batch in self.batches(path):
+                self._set_stage("检查帧批次", self.root / path)
                 location = f"{path} 行 {offset}..{offset + batch.num_rows - 1}"
                 for name, array in zip(batch.schema.names, batch.columns):
                     self.column(array, name, location)
@@ -542,11 +662,10 @@ class Validation:
                     columns.append(
                         batch.column(i).to_pylist() if i >= 0 else [None] * batch.num_rows
                     )
-                stamp_type = (
-                    batch.schema.field("timestamp").type
-                    if batch.schema.get_field_index("timestamp") >= 0
-                    else None
-                )
+                stamp_idx = batch.schema.get_field_index("timestamp")
+                if stamp_idx < 0:
+                    self.missing_timestamp = True
+                stamp_type = batch.schema.field("timestamp").type if stamp_idx >= 0 else None
                 if stamp_type is not None and hasattr(stamp_type, "value_type"):
                     stamp_type = stamp_type.value_type
                 for pos, values in enumerate(zip(*columns), offset):
@@ -602,7 +721,7 @@ class Validation:
                             else math.ulp(scale)
                         )
                         if not math.isclose(
-                            delta, 1 / self.fps, rel_tol=RATE_TOL, abs_tol=tolerance
+                            delta, 1 / self.fps, rel_tol=self.rate_tol, abs_tol=tolerance
                         ):
                             self.issue(
                                 11, where, f"步长 {delta:.9g} 秒，期望 {1 / self.fps:.9g} 秒"
@@ -624,9 +743,53 @@ class Validation:
                     f"total_{key}={declared}，episodes 表 {meta}，data 实际 {actual}",
                 )
 
+    def _record_upstream_warnings(self, task_file, expects_video):
+        """为因前置核心数据缺失或损坏而受影响的关联项补齐明确告警原因，永不跳过或标为 incomplete。"""
+        ep_label = "meta/episodes/*.parquet" if self.v3 else "meta/episodes.jsonl"
+        if "episodes" not in self.core or self.episodes_damaged:
+            if "episodes" not in self.core:
+                self.issue(1, ep_label, "缺少核心文件")
+            for check_no, reason in (
+                (4, f"前置 {ep_label} 缺失或损坏，无法完整核对总集数与总帧数"),
+                (5, f"前置 {ep_label} 缺失或损坏，无法完整核对集编号与连续性"),
+                (6, f"前置 {ep_label} 缺失或损坏，无法核对集区间与分片位置"),
+            ):
+                self.issue(check_no, ep_label, reason)
+
+        if "data_parquet" not in self.core or self.data_damaged:
+            if "data_parquet" not in self.core:
+                self.issue(1, "data/**/*.parquet", "缺少核心文件")
+            for check_no, reason in (
+                (4, "前置 data Parquet 分片缺失或损坏，无法完整核对总集数与总帧数"),
+                (5, "前置 data Parquet 分片缺失或损坏，无法完整核对集编号与连续性"),
+                (6, "前置 data Parquet 分片缺失或损坏，无法完整核对帧编号与全局索引"),
+                (7, "前置 data Parquet 分片缺失或损坏，无法完整核对任务引用"),
+                (8, "前置 data Parquet 分片缺失或损坏，无法完整检查列类型、维度与空值"),
+                (10, "前置 data Parquet 分片缺失或损坏，无法完整检查集内时间戳递增"),
+                (11, "前置 data Parquet 分片缺失或损坏，无法完整核对数据时间步长"),
+            ):
+                self.issue(check_no, "data/", reason)
+
+        if self.missing_timestamp:
+            self.issue(11, "data/", "data 缺少 timestamp 列，无法核对时间步长")
+
+        if expects_video and "videos" not in self.core:
+            self.issue(1, "videos/", "已声明视频但目录内没有 MP4")
+            self.issue(11, "videos/", "前置视频文件缺失，无法核对视频流帧率")
+        elif self.videos_damaged:
+            self.issue(11, "videos/", "前置视频目录不可读，无法完整核对视频流帧率")
+
+        if task_file not in self.core:
+            self.issue(1, task_file, "缺少核心文件")
+
     def run(self):
-        """执行全部项目，数据问题写入报告，运行异常留给命令行边界处理。"""
+        """执行全部 12 项校验，数据问题写入报告，致命环境/参数异常留给入口边界处理。"""
+        self._set_stage("打开数据目录", self.root)
+        fd = open_readonly(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        os.close(fd)
+
         self.load_info()
+        self.check_feature_names()
         features = self.info.get("features")
         features = (
             {k: v for k, v in features.items() if isinstance(v, dict)}
@@ -652,32 +815,20 @@ class Validation:
             elif path.suffix.lower() == ".parquet":
                 for _ in self.batches(path):
                     pass
+        if task_file not in self.core or self.tasks_damaged:
+            self.issue(7, task_file, f"前置 {task_file} 缺失或损坏，无法完整核对任务引用")
         self.compare()
         if not self.v3:
             for path in self.files("meta/episodes"):
                 for _ in self.batches(path):
                     pass
-        for marker, name in (
-            (task_file, task_file),
-            ("episodes", "meta/episodes/*.parquet" if self.v3 else "meta/episodes.jsonl"),
-            ("data_parquet", "data/**/*.parquet"),
-        ):
-            if marker not in self.core:
-                self.issue(1, name, "缺少核心文件")
-                self.blocked.update(
-                    {
-                        task_file: (7,),
-                        "episodes": (4, 5, 6),
-                        "data_parquet": (4, 5, 6, 7, 8, 10, 11),
-                    }[marker]
-                )
         expects_video = (
             any(c["dtype"] == "video" for c in cameras)
             or (integer(self.info.get("total_videos")) or 0) > 0
         )
-        if expects_video and "videos" not in self.core:
-            self.blocked.add(11)
-            self.issue(1, "videos/", "已声明视频但目录内没有 MP4")
+        self._record_upstream_warnings(task_file, expects_video)
+
+        self._set_stage("生成报告", self.root)
         version = self.info.get("codebase_version")
         shallow = {
             k: self.info.get(k)
@@ -698,14 +849,16 @@ class Validation:
             has_lerobot_06_features="tools" in self.info
             or any(f.get("dtype") == "language" for f in features.values()),
         )
-        # 直接证据优先。缺失或损坏的上游分片可能让后续项目无法完成，不能显示为通过。
         checks = []
         for i, title in enumerate(TITLES, 1):
-            status, detail = "pass", "通过"
-            if self.errors[i]:
-                status, detail = "fail", "；".join(self.samples[i])
-            elif i in self.blocked:
-                status, detail = "incomplete", "所需数据缺失或不可读，未完成此项"
+            status, detail = (
+                ("warn", "；".join(self.samples[i]))
+                if self.errors[i]
+                else (
+                    "pass",
+                    "通过",
+                )
+            )
             evidence = {"count": self.errors[i], "examples": self.samples[i]}
             if i == 3 and self.counts["mp4"]:
                 evidence["video_frames"], notes = self.video_summary()
@@ -721,39 +874,63 @@ class Validation:
                     "evidence": evidence,
                 }
             )
+        overall = "warn" if self.errors else "pass"
         return {
             "schema_version": 1,
             "directory": str(self.root),
             "deep": True,
-            "coverage": "incomplete" if self.blocked else "full",
-            "verdict": "fail" if self.errors else "pass",
+            "coverage": "full",
+            "status": overall,
+            "verdict": overall,
             "shallow": shallow,
             "l1_checks": checks,
-            "l1_fail_count": len(self.errors),
-            "incomplete_count": sum(item["status"] == "incomplete" for item in checks),
+            "l1_warn_count": sum(item["status"] == "warn" for item in checks),
+            "incomplete_count": 0,
             "counts": dict(self.counts),
         }
 
 
-def main():
-    parser = argparse.ArgumentParser(
+def main(argv=None, *, stage_ctx=None):
+    ctx = stage_ctx if stage_ctx is not None else {}
+    ctx["stage"] = "参数解析"
+    ctx["target"] = " ".join(argv) if argv is not None else " ".join(sys.argv[1:])
+    parser = ValidatorArgumentParser(
         prog="lerobot_validator",
-        description="校验一个 LeRobot v2/v3 数据集的 11 项内容，默认向标准输出写入 JSON。",
+        description="校验一个 LeRobot v2/v3 数据集的 12 项内容，默认向标准输出写入 JSON。",
     )
     parser.add_argument("directory", type=Path)
+    parser.add_argument(
+        "--rate-tol",
+        required=True,
+        help="时间步长（对比 1/fps）与数据集视频流帧率（对比 fps）的相对误差容限（必填，有限非负浮点数）",
+    )
     parser.add_argument(
         "--report",
         type=Path,
         metavar="FILE",
-        help="校验结束后原子写入或覆盖 JSON 报告。写出成功返回 0，数据是否合格见 verdict",
+        help="全部 12 项校验结束后原子写入或覆盖 JSON 报告。写出成功返回 0，数据结论见 status/verdict",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    ctx["stage"] = "参数校验"
+    ctx["target"] = "--rate-tol"
+    rate_tol = parse_rate_tol(args.rate_tol)
     root = args.directory.absolute()
-    report = Validation(root).run()
+    if args.report:
+        ctx["stage"] = "检查报告输出路径"
+        ctx["target"] = str(args.report)
+        if not args.report.parent.is_dir():
+            raise FileNotFoundError(f"报告输出目录不存在: {args.report.parent}")
+        if args.report.exists() and args.report.is_dir():
+            raise IsADirectoryError(f"报告输出路径是目录: {args.report}")
+    report = Validation(root, rate_tol=rate_tol, stage_ctx=ctx).run()
+    ctx["stage"] = "序列化报告"
+    ctx["target"] = str(args.report or "stdout")
     payload = json.dumps(
         report, ensure_ascii=False, allow_nan=False, indent=2 if args.report else None
     )
     if args.report:
+        ctx["stage"] = "写入报告"
+        ctx["target"] = str(args.report)
         with NamedTemporaryFile(
             "w", dir=args.report.parent, suffix=".tmp", encoding="utf-8", delete_on_close=False
         ) as output:
@@ -765,10 +942,20 @@ def main():
     return 0 if report["verdict"] == "pass" else 1
 
 
-if __name__ == "__main__":
+def cli_main(argv=None):
+    stage_ctx = {"stage": "启动", "target": ""}
     try:
-        sys.exit(main())
-    except (OSError, ValueError, RuntimeError) as error:
-        # 保留非零退出语义，不能把程序或运行环境错误伪装为一份数据失败报告。
-        print(f"校验未完成，{type(error).__name__} {error}", file=sys.stderr)
-        sys.exit(2)
+        return main(argv, stage_ctx=stage_ctx)
+    except Exception as error:  # noqa: BLE001 - CLI 入口统一捕获致命异常并输出完整堆栈后返回 2。
+        # 保留非零退出语义，输出异常类型、出错阶段/目标路径与完整堆栈，绝不伪造成功或数据报告。
+        print(
+            f"校验未完成：阶段={stage_ctx['stage']}，目标={stage_ctx['target']}，"
+            f"异常类型={type(error).__name__}，原因={error}",
+            file=sys.stderr,
+        )
+        print(traceback.format_exc(), file=sys.stderr, end="")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(cli_main())

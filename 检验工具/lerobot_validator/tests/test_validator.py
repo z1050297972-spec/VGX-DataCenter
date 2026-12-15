@@ -1,4 +1,4 @@
-"""用真实小分片、合成视频和临时目录验证唯一一套校验规则。"""
+"""用真实小分片、合成视频和临时目录验证唯一一套 12 项校验规则。"""
 
 import json
 import os
@@ -13,12 +13,13 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from validator import Validation
+from validator import Validation, cli_main
 
 DATA = "data/chunk-000/file-000.parquet"
 EPISODES = "meta/episodes/chunk-000/file-000.parquet"
 TASKS = "meta/tasks.parquet"
 VIDEO = "videos/head/chunk-000/file-000.mp4"
+DEFAULT_TEST_TOL = 0.001
 
 
 def write(root, path, columns):
@@ -56,6 +57,20 @@ def info(root, **updates):
     path = root / "meta/info.json"
     payload = json.loads(path.read_text()) if path.exists() else {}
     path.write_text(json.dumps({**payload, **updates}))
+
+
+def assert_contract(report):
+    """完成后的报告只能有 pass / warn，绝不出现 fail 或 incomplete。"""
+    assert report["status"] in ("pass", "warn")
+    assert report["verdict"] == report["status"]
+    assert report["coverage"] == "full"
+    assert report["incomplete_count"] == 0
+    assert len(report["l1_checks"]) == 12
+    statuses = [item["status"] for item in report["l1_checks"]]
+    assert all(status in ("pass", "warn") for status in statuses)
+    expected = "warn" if "warn" in statuses else "pass"
+    assert report["status"] == expected
+    assert report["l1_warn_count"] == sum(status == "warn" for status in statuses)
 
 
 @pytest.fixture
@@ -99,25 +114,38 @@ def root(tmp_path):
     return base
 
 
-def fail(root, number, fragment):
-    result = Validation(root).run()
-    assert result["verdict"] == "fail", result
+def warn(root, number, fragment, *, rate_tol=DEFAULT_TEST_TOL):
+    result = Validation(root, rate_tol=rate_tol).run()
+    assert_contract(result)
+    assert result["status"] == "warn", result
     item = result["l1_checks"][number - 1]
-    assert item["status"] == "fail" and item["number"] == number, item
+    assert item["status"] == "warn" and item["number"] == number, item
     assert fragment in item["detail"] and item["evidence"]["count"] > 0, item
+    return result
 
 
-def test_only_eleven_and_read_only(root):
+def test_only_twelve_and_read_only(root):
     """路径空格、单相机、非标准字段、相等动作与状态、占位文本和统计异常均不增加规则。"""
     clip(root)
-    info(root, features={"head": {"dtype": "video"}, "speech": {"dtype": "language"}})
+    info(
+        root,
+        features={
+            "head": {"dtype": "video"},
+            "speech": {"dtype": "language"},
+            "observation.state": {"dtype": "float32", "shape": [1], "names": ["s0"]},
+            "action": {"dtype": "float32", "shape": [1], "names": ["a0"]},
+            "timestamp": {"dtype": "float32", "shape": [1], "names": None},
+            "next.reward": {"dtype": "float32", "shape": [1], "names": None},
+        },
+    )
     change(root, DATA, action=[[2.0]] * 4, **{"observation.state": [[2.0]] * 4})
     (root / "meta/stats.json").write_text('{"min": [NaN]}')
     before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-    result = Validation(root).run()
+    result = Validation(root, rate_tol=DEFAULT_TEST_TOL).run()
+    assert_contract(result)
     assert result["verdict"] == "pass", result
     assert [item["number"] for item in result["l1_checks"] if item["status"] == "pass"] == list(
-        range(1, 12)
+        range(1, 13)
     )
     assert before == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
@@ -133,12 +161,12 @@ def test_only_eleven_and_read_only(root):
     ],
 )
 def test_01_structure(root, name, where):
-    """核心文件缺失必须明确定位，未声明视频的正例无需 videos。"""
+    """核心文件缺失必须明确定位且全部 12 项均给出结果，未声明视频的正例无需 videos。"""
     if name == VIDEO:
         info(root, features={"head": {"dtype": "video"}})
     else:
         (root / name).unlink()
-    fail(root, 1, where)
+    warn(root, 1, where)
 
 
 @pytest.mark.parametrize(
@@ -165,7 +193,7 @@ def test_02_artifacts(root, name):
         path.write_bytes(b"" if name == "empty" else b"x")
         if name == "locked":
             path.chmod(0)
-    fail(root, 2, name)
+    warn(root, 2, name)
 
 
 @pytest.mark.parametrize("name", [DATA, EPISODES, TASKS, VIDEO, "meta/aux.parquet", "other.mp4"])
@@ -177,7 +205,7 @@ def test_03_truncated(root, name):
         path.write_bytes(path.read_bytes()[:-12])
     else:
         (root / name).write_bytes(b"bad")
-    fail(root, 3, name)
+    warn(root, 3, name)
 
 
 def test_video_extra_frames_are_reported_per_camera(root):
@@ -186,8 +214,9 @@ def test_video_extra_frames_are_reported_per_camera(root):
     clip(root, relative="videos/head/chunk-000/file-001.mp4", frames=2)
     clip(root, relative="videos/wrist/chunk-000/file-000.mp4", frames=4)
     clip(root, relative="preview.mp4", rate=24, frames=12)
-    report = Validation(root).run()
-    assert report["verdict"] == "pass" and len(report["l1_checks"]) == 11
+    report = Validation(root, rate_tol=DEFAULT_TEST_TOL).run()
+    assert_contract(report)
+    assert report["verdict"] == "pass"
     item = report["l1_checks"][2]
     assert "富余" in item["detail"] and "head" in item["detail"]
     frames = item["evidence"]["video_frames"]
@@ -201,7 +230,8 @@ def test_video_extra_frames_are_reported_per_camera(root):
 def test_fragmented_video_reports_no_declared_count(root):
     """分段容器不声明帧数时如实记录，只核对已能解码的内容。"""
     clip(root, frames=8, fragmented=True)
-    report = Validation(root).run()
+    report = Validation(root, rate_tol=DEFAULT_TEST_TOL).run()
+    assert_contract(report)
     assert report["verdict"] == "pass"
     item = report["l1_checks"][2]
     frames = item["evidence"]["video_frames"]
@@ -221,10 +251,11 @@ def test_faststart_truncation_is_located_even_with_extra_frames(root):
     clip(root, relative="videos/head/chunk-000/file-001.mp4", frames=4)
     with av.open(str(path)) as movie:
         assert movie.streams.video[0].frames == 30
-    result = Validation(root).run()
-    assert result["verdict"] == "fail"
+    result = Validation(root, rate_tol=DEFAULT_TEST_TOL).run()
+    assert_contract(result)
+    assert result["verdict"] == "warn"
     item = result["l1_checks"][2]
-    assert item["status"] == "fail" and VIDEO in item["detail"]
+    assert item["status"] == "warn" and VIDEO in item["detail"]
     frames = item["evidence"]["video_frames"]
     assert frames["mismatched_streams"] == 1
     assert frames["cameras"]["head"]["difference_from_data"] == 29
@@ -232,26 +263,27 @@ def test_faststart_truncation_is_located_even_with_extra_frames(root):
     assert mismatch["path"] == VIDEO and mismatch["stream_index"] == 0
     assert mismatch["declared_frames"] == 30 and mismatch["decoded_frames"] == 29
     assert "29" in item["detail"] and "30" in item["detail"]
-    assert result["l1_checks"][10]["status"] == "incomplete"
+    assert result["l1_checks"][10]["status"] == "warn"
+    assert VIDEO in result["l1_checks"][10]["detail"]
 
 
 @pytest.mark.parametrize("field", ["total_frames", "total_episodes", "length", "rows"])
 def test_04_three_sources(root, field):
-    """三方任意一方计数漂移均失败，集长相互抵消也能定位。"""
+    """三方任意一方计数漂移均告警，集长相互抵消也能定位。"""
     if field == "length":
         change(root, EPISODES, length=[1, 3])
     elif field == "rows":
         pq.write_table(pq.read_table(root / DATA).slice(0, 3), root / DATA)
     else:
         info(root, **{field: 7})
-    fail(root, 4, "length" if field == "length" else "total_")
+    warn(root, 4, "length" if field == "length" else "total_")
 
 
 @pytest.mark.parametrize("indices", [[0, 1, 0, 1], [0, 0, 2, 2], [1, 1, 0, 0]])
 def test_05_episode_order(root, indices):
     """交错、跳号或倒序均破坏集连续性。"""
     change(root, DATA, episode_index=indices)
-    fail(root, 5, "episode_index")
+    warn(root, 5, "episode_index")
 
 
 @pytest.mark.parametrize(
@@ -268,14 +300,15 @@ def test_05_episode_order(root, indices):
 def test_06_indices(root, path, key, values):
     """全局行、集内帧、半开区间与实际分片坐标分别核对。"""
     change(root, path, **{key: values})
-    fail(root, 6, path)
+    warn(root, 6, path)
 
 
 @pytest.mark.parametrize("placeholder", ["  ", "", None])
 def test_07_unreferenced_task_is_ignored(root, placeholder):
     """任务表多一条空占位记录时，两集四帧只引用 0 和 1，整库应通过。"""
     write(root, TASKS, {"task_index": [0, 1, 2], "__index_level_0__": ["ok", "test", placeholder]})
-    report = Validation(root).run()
+    report = Validation(root, rate_tol=DEFAULT_TEST_TOL).run()
+    assert_contract(report)
     assert report["verdict"] == "pass", report["l1_checks"][6]
     assert report["l1_checks"][6]["evidence"]["count"] == 0
 
@@ -288,9 +321,10 @@ def test_07_invalid_reference_is_reported_at_frame(root, task, placeholder, reas
     """仅末帧引用空白或缺失任务时，第 7 项只报告该帧一次，指出编号与原因。"""
     write(root, TASKS, {"task_index": [0, 1, 2], "__index_level_0__": ["ok", "test", placeholder]})
     change(root, DATA, task_index=[0, 0, 1, task])
-    report = Validation(root).run()
+    report = Validation(root, rate_tol=DEFAULT_TEST_TOL).run()
+    assert_contract(report)
     item = report["l1_checks"][6]
-    assert report["verdict"] == "fail" and item["status"] == "fail"
+    assert report["verdict"] == "warn" and item["status"] == "warn"
     assert item["evidence"]["count"] == 1
     assert f"{DATA} 行 3" in item["detail"] and f"task_index={task}" in item["detail"]
     assert reason in item["detail"]
@@ -316,9 +350,9 @@ def test_08_columns(root, bad):
     write(root, "data/chunk-000/file-001.parquet", second)
     change(root, EPISODES, **{"data/file_index": [0, 1]})
     if bad == "valid":
-        assert Validation(root).run()["verdict"] == "pass"
+        assert Validation(root, rate_tol=DEFAULT_TEST_TOL).run()["verdict"] == "pass"
     else:
-        fail(root, 8, "file-001")
+        warn(root, 8, "file-001")
 
 
 @pytest.mark.parametrize(
@@ -335,14 +369,14 @@ def test_08_columns(root, bad):
 def test_09_splits(root, splits):
     """拒绝负数、越界、倒序和无法解析的数据划分。"""
     info(root, splits=splits)
-    fail(root, 9, "splits")
+    warn(root, 9, "splits")
 
 
 @pytest.mark.parametrize("stamp", [0, -0.1])
 def test_10_monotone(root, stamp):
     """时间戳可在集之间重置，集内不能重复或倒退。"""
     change(root, DATA, timestamp=[0.0, 1 / 30, 0.0, stamp])
-    fail(root, 10, "行 3")
+    warn(root, 10, "行 3")
 
 
 @pytest.mark.parametrize("relative", ["preview.mp4", ".cache/extra.mp4"])
@@ -350,7 +384,8 @@ def test_preview_rate_does_not_affect_dataset(root, relative):
     """辅助 MP4 逐包检查，不参与数据集帧率比较，也不按名称或隐藏目录过滤。"""
     clip(root)
     clip(root, 24, relative=relative)
-    report = Validation(root).run()
+    report = Validation(root, rate_tol=DEFAULT_TEST_TOL).run()
+    assert_contract(report)
     assert report["counts"]["mp4"] == 2
     assert report["l1_checks"][10]["status"] == "pass"
     assert report["verdict"] == "pass"
@@ -358,17 +393,17 @@ def test_preview_rate_does_not_affect_dataset(root, relative):
 
 @pytest.mark.parametrize("relative", ["preview.mp4", ".cache/extra.mp4", VIDEO])
 def test_damaged_video_coverage(root, relative):
-    """损坏的 MP4 总是报第 3 项，只有数据流损坏时第 11 项无法完成。"""
+    """损坏的 MP4 总是报第 3 项，数据流损坏时第 11 项明确标为 warn 而非 incomplete。"""
     clip(root)
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"broken")
-    report = Validation(root).run()
-    assert report["verdict"] == "fail"
-    assert report["l1_checks"][2]["status"] == "fail"
+    report = Validation(root, rate_tol=DEFAULT_TEST_TOL).run()
+    assert_contract(report)
+    assert report["verdict"] == "warn"
+    assert report["l1_checks"][2]["status"] == "warn"
     assert relative in report["l1_checks"][2]["detail"]
-    assert report["l1_checks"][10]["status"] == ("incomplete" if relative == VIDEO else "pass")
-    assert report["coverage"] == ("incomplete" if relative == VIDEO else "full")
+    assert report["l1_checks"][10]["status"] == ("warn" if relative == VIDEO else "pass")
 
 
 @pytest.mark.parametrize(
@@ -386,9 +421,10 @@ def test_declared_stream_rate(root, layout, relative):
     info(root, video_path=layout, features={"head": {"dtype": "video"}})
     clip(root, 24, relative=relative)
     clip(root, 25, relative="preview.mp4")
-    report = Validation(root).run()
-    failed = [c["number"] for c in report["l1_checks"] if c["status"] == "fail"]
-    assert failed == [11]
+    report = Validation(root, rate_tol=DEFAULT_TEST_TOL).run()
+    assert_contract(report)
+    warned = [c["number"] for c in report["l1_checks"] if c["status"] == "warn"]
+    assert warned == [11]
     item = report["l1_checks"][10]
     assert item["evidence"]["count"] == 1 and relative in item["detail"]
 
@@ -399,23 +435,109 @@ def test_hidden_residue_is_still_checked(root):
     hidden.mkdir()
     (hidden / "empty").touch()
     (hidden / "transfer.part").write_bytes(b"unfinished")
-    item = Validation(root).run()["l1_checks"][1]
-    assert item["status"] == "fail" and item["evidence"]["count"] == 2
+    item = Validation(root, rate_tol=DEFAULT_TEST_TOL).run()["l1_checks"][1]
+    assert item["status"] == "warn" and item["evidence"]["count"] == 2
     assert "empty" in item["detail"] and "transfer.part" in item["detail"]
 
 
-def test_11_fps(root):
-    """分数帧率与长集 float32 舍入可接受，任意一步错钟或视频帧率不符均失败。"""
+def test_11_fps_and_rate_tol_parameterization(root):
+    """偏差率完全由 rate_tol 控制：29.97 vs 30000/1001 在 0.001 容限下通过，在 0 容限下告警。"""
     clip(root, Fraction(30000, 1001))
     info(root, fps=29.97)
     change(
         root, DATA, timestamp=pa.array([3600, 3600 + 1 / 29.97, 0, 1 / 29.97], type=pa.float32())
     )
-    assert Validation(root).run()["verdict"] == "pass"
+    assert Validation(root, rate_tol=0.001).run()["verdict"] == "pass"
+    # 严格容限 0 时，29.97 与 30000/1001 之间的 0.0001 相对偏差会触发第 11 项告警。
+    warn(root, 11, VIDEO, rate_tol=0.0)
     clip(root, 25)
-    fail(root, 11, VIDEO)
+    warn(root, 11, VIDEO)
     change(root, DATA, timestamp=[0.0, 1 / 30, 0.0, 0.15])
-    fail(root, 11, "步长")
+    warn(root, 11, "步长")
+
+
+@pytest.mark.parametrize(
+    "bad_features,expected_key",
+    [
+        (
+            {
+                "observation.images.image": {"dtype": "video", "names": None},
+                "timestamp": {"dtype": "float32", "names": None},
+            },
+            "observation.images.image",
+        ),
+        (
+            {
+                "observation.state": {"dtype": "float32", "shape": [2]},
+                "action": {"dtype": "float32", "shape": [2], "names": ["a", "b"]},
+            },
+            "observation.state",
+        ),
+        (
+            {
+                "observation.state": {"dtype": "float32", "names": ["x", "y"]},
+                "action": {"dtype": "float32", "names": ["dx", None]},
+            },
+            "action",
+        ),
+        (
+            {
+                "observation.effort": {"dtype": "float32", "names": {"axes": ["j0", None]}},
+            },
+            "observation.effort",
+        ),
+        (
+            {
+                "next.observation.state": {"dtype": "float32", "names": {"axes": None}},
+            },
+            "next.observation.state",
+        ),
+        (
+            {
+                "action.eef": None,
+            },
+            "action.eef",
+        ),
+    ],
+)
+def test_12_feature_names_warns_only_on_observation_or_action(root, bad_features, expected_key):
+    """第 12 项只检查键名含 observation 或 action 的 feature，覆盖 null、缺键及嵌套 null。"""
+    if "observation.images.image" in bad_features:
+        clip(root, relative="videos/observation.images.image/chunk-000/file-000.mp4")
+    info(root, features=bad_features)
+    result = warn(root, 12, expected_key)
+    warned = [c["number"] for c in result["l1_checks"] if c["status"] == "warn"]
+    assert warned == [12]
+
+
+def test_12_non_observation_action_null_names_ignored(root):
+    """timestamp、episode_index、frame_index、index、task_index、next.reward/done 的 names=null 不告警。"""
+    info(
+        root,
+        features={
+            "observation.state": {"dtype": "float32", "shape": [1], "names": ["s0"]},
+            "action": {"dtype": "float32", "shape": [1], "names": ["a0"]},
+            "timestamp": {"dtype": "float32", "shape": [1], "names": None},
+            "episode_index": {"dtype": "int64", "shape": [1], "names": None},
+            "frame_index": {"dtype": "int64", "shape": [1], "names": None},
+            "index": {"dtype": "int64", "shape": [1], "names": None},
+            "task_index": {"dtype": "int64", "shape": [1], "names": None},
+            "next.reward": {"dtype": "float32", "shape": [1], "names": None},
+            "next.done": {"dtype": "bool", "shape": [1]},
+        },
+    )
+    report = Validation(root, rate_tol=DEFAULT_TEST_TOL).run()
+    assert_contract(report)
+    assert report["verdict"] == "pass"
+    assert report["l1_checks"][11]["status"] == "pass"
+
+
+def test_12_missing_features_mapping_warns(root):
+    """meta/info.json 缺失 features 字段或不是对象时第 12 项告警。"""
+    payload = json.loads((root / "meta/info.json").read_text())
+    payload.pop("features", None)
+    (root / "meta/info.json").write_text(json.dumps(payload))
+    warn(root, 12, "features")
 
 
 def test_batch_boundary(root):
@@ -447,7 +569,7 @@ def test_batch_boundary(root):
             "timestamp": stamps,
         },
     )
-    fail(root, 10, "行 1024")
+    warn(root, 10, "行 1024")
 
 
 @pytest.mark.parametrize("folder", ["videos", "recordings"])
@@ -482,14 +604,14 @@ def test_v2_video_path_and_preview(tmp_path, folder):
     video = folder + "/chunk-000/camera.head/episode_000000.mp4"
     clip(root, relative=video)
     clip(root, 24, relative="preview.mp4")
-    assert Validation(root).run()["verdict"] == "pass"
+    assert Validation(root, rate_tol=DEFAULT_TEST_TOL).run()["verdict"] == "pass"
     clip(root, 24, relative=video)
-    fail(root, 11, video)
+    warn(root, 11, video)
 
 
 @pytest.mark.parametrize("version", ["v2.0", "v2.1"])
 def test_v2_cli_and_recheck(tmp_path, version):
-    """真实启动器兼容 v2 JSONL 与自定义分片模板，独立终端和机器报告可区分数据失败。"""
+    """真实启动器兼容 v2 JSONL 与自定义分片模板，独立终端和机器报告可区分数据告警。"""
     root = tmp_path / "v2"
     (root / "meta").mkdir(parents=True)
     info(
@@ -500,6 +622,10 @@ def test_v2_cli_and_recheck(tmp_path, version):
         fps=30,
         splits={"train": "0:1"},
         data_path="data/{episode_chunk}/ep_{episode_index}.parquet",
+        features={
+            "observation.state": {"dtype": "float32", "shape": [1], "names": ["x"]},
+            "action": {"dtype": "float32", "shape": [1], "names": ["a"]},
+        },
     )
     (root / "meta/episodes.jsonl").write_text(
         '{"episode_index":0,"length":2}\n', encoding="utf-8-sig"
@@ -526,26 +652,40 @@ def test_v2_cli_and_recheck(tmp_path, version):
             [*cmd, *args], check=False, capture_output=True, env=env, text=True, timeout=15
         )
 
-    ok = call()
-    assert ok.returncode == 0 and json.loads(ok.stdout)["verdict"] == "pass", ok.stderr
+    ok = call("--rate-tol", "0.001")
+    ok_json = json.loads(ok.stdout)
+    assert ok.returncode == 0 and ok_json["verdict"] == "pass" and ok_json["status"] == "pass", (
+        ok.stderr
+    )
+    assert_contract(ok_json)
     (root / "dirty.tmp").touch()
-    assert call().returncode == 1
+    assert call("--rate-tol", "0.001").returncode == 1
     report = tmp_path / "report.json"
-    assert call("--report", str(report)).returncode == 0
+    assert call("--rate-tol", "0.001", "--report", str(report)).returncode == 0
     saved = json.loads(report.read_text())
-    assert saved["verdict"] == "fail" and len(saved["l1_checks"]) == 11
+    assert_contract(saved)
+    assert saved["verdict"] == "warn" and saved["status"] == "warn"
     (root / "dirty.tmp").unlink()
-    assert call("--report", str(report)).returncode == 0
-    assert json.loads(report.read_text())["verdict"] == "pass"
+    assert call("--rate-tol", "0.001", "--report", str(report)).returncode == 0
+    passed = json.loads(report.read_text())
+    assert_contract(passed)
+    assert passed["verdict"] == "pass" and passed["status"] == "pass"
 
 
 def test_manifest_writes_and_replaces_dataset_report(root):
-    """按平台清单调用，修复数据后重检，旧报告不影响 11 项检查。"""
+    """按平台清单调用，校验 rate_tol 必填浮点参数，重检时旧报告不影响 12 项检查。"""
     clip(root)
     tool = Path(__file__).resolve().parents[1]
     manifest = tomllib.loads((tool / "rdp-tool.toml").read_text())
     assert manifest["modifies_input"] is True
+    params = {p["key"]: p for p in manifest["params"]}
+    rate_param = params["rate_tol"]
+    assert rate_param["kind"] == "float"
+    assert rate_param["required"] is True
+    assert rate_param["flag"] == "--rate-tol"
+    assert "default" not in rate_param
     args = [arg.format(input_path=root) for arg in manifest["run"]["args"]]
+    args.extend([rate_param["flag"], "0.001"])
     report = root / "report.json"
 
     def run():
@@ -561,40 +701,130 @@ def test_manifest_writes_and_replaces_dataset_report(root):
         return json.loads(report.read_text())
 
     info(root, total_frames=5)
-    failed = run()
-    assert failed["verdict"] == "fail" and failed["l1_checks"][3]["status"] == "fail"
+    warned = run()
+    assert_contract(warned)
+    assert warned["verdict"] == "warn" and warned["l1_checks"][3]["status"] == "warn"
     info(root, total_frames=4)
     with report.open() as previous:
         passed = run()
-        assert json.load(previous) == failed
-    assert passed["verdict"] == "pass"
-    assert [item["status"] for item in passed["l1_checks"]] == ["pass"] * 11
+        assert json.load(previous) == warned
+    assert_contract(passed)
+    assert passed["verdict"] == "pass" and passed["status"] == "pass"
+    assert [item["status"] for item in passed["l1_checks"]] == ["pass"] * 12
     assert {p.name for p in root.iterdir()} == {"data", "meta", "videos", "report.json"}
 
 
-def test_blocked_checks_are_not_passed(root):
-    """损坏主表仍是明确的数据失败，依赖帧内容却无法执行的检查不得显示为通过。"""
-    (root / DATA).write_bytes(b"broken")
-    result = Validation(root).run()
-    assert result["verdict"] == "fail"
-    assert result["coverage"] == "incomplete"
-    assert result["l1_checks"][2]["status"] == "fail"
-    assert result["l1_checks"][9]["status"] == "incomplete"
-    assert result["incomplete_count"] > 0
+def test_no_placeholder_report_written_before_completion(root, monkeypatch):
+    """落盘前绝不向数据集写入 status=incomplete 占位文件，中断失败也不残留报告。"""
+    report = root / "report.json"
+    observed_during_run = []
+
+    original_compare = Validation.compare
+
+    def spy_compare(self):
+        observed_during_run.append(report.exists())
+        return original_compare(self)
+
+    monkeypatch.setattr(Validation, "compare", spy_compare)
+    assert cli_main([str(root), "--rate-tol", "0.001", "--report", str(report)]) == 0
+    assert observed_during_run == [False]
+    assert report.exists()
+
+    # 若执行中途抛出未捕获运行时异常，不能覆盖旧报告或写占位文件，且应返回 2。
+    report.unlink()
+
+    def crash(self):
+        raise RuntimeError("simulated crash")
+
+    monkeypatch.setattr(Validation, "compare", crash)
+    assert cli_main([str(root), "--rate-tol", "0.001", "--report", str(report)]) == 2
+    assert not report.exists()
+
+
+@pytest.mark.parametrize("target", ["data", "info", "episodes", "tasks"])
+def test_upstream_damage_never_skips_or_marks_incomplete(root, target):
+    """任何前置核心文件损坏或缺失均扫完全部 12 项，受影响下游标 warn 且写明前置原因。"""
+    clip(root)
+    if target == "data":
+        (root / DATA).write_bytes(b"broken")
+        expected_warn = {3, 4, 5, 6, 7, 8, 10, 11}
+    elif target == "info":
+        (root / "meta/info.json").write_text("{bad json")
+        expected_warn = {1, 4, 6, 9, 11, 12}
+    elif target == "episodes":
+        (root / EPISODES).write_bytes(b"broken")
+        expected_warn = {3, 4, 5, 6}
+    else:
+        (root / TASKS).write_bytes(b"broken")
+        expected_warn = {3, 7}
+
+    result = Validation(root, rate_tol=DEFAULT_TEST_TOL).run()
+    assert_contract(result)
+    assert result["verdict"] == "warn"
+    actual_warn = {c["number"] for c in result["l1_checks"] if c["status"] == "warn"}
+    assert expected_warn.issubset(actual_warn), (expected_warn, actual_warn, result["l1_checks"])
+    for num in expected_warn:
+        assert result["l1_checks"][num - 1]["detail"] != "通过"
+
+
+def test_fatal_cli_errors_print_debug_traceback_and_exit_2(root, tmp_path):
+    """缺少或非法 --rate-tol、目录不存在/无权限、报告路径不可写时输出异常类型、阶段与堆栈并退出 2。"""
+    entry = str(Path(__file__).resolve().parents[1] / "bin/lerobot_validator")
+    env = {**os.environ, "LEROBOT_VALIDATOR_PYTHON": sys.executable}
+
+    def run_cli(*args):
+        return subprocess.run(
+            [entry, *args], check=False, capture_output=True, env=env, text=True, timeout=15
+        )
+
+    # 1. 未传 --rate-tol
+    r1 = run_cli(str(root))
+    assert r1.returncode == 2
+    assert "ValueError" in r1.stderr and "--rate-tol" in r1.stderr and "Traceback" in r1.stderr
+
+    # 2. 非法 --rate-tol
+    for bad_tol in ("-0.1", "nan", "inf", "abc"):
+        r_bad = run_cli(str(root), "--rate-tol", bad_tol)
+        assert r_bad.returncode == 2
+        assert "ValueError" in r_bad.stderr and "Traceback" in r_bad.stderr
+
+    # 3. 目标目录不存在
+    missing = tmp_path / "does_not_exist"
+    r_missing = run_cli(str(missing), "--rate-tol", "0.001")
+    assert r_missing.returncode == 2
+    assert "FileNotFoundError" in r_missing.stderr
+    assert str(missing) in r_missing.stderr and "Traceback" in r_missing.stderr
+
+    # 4. --report 父目录不存在或路径为目录
+    r_rep_missing = run_cli(
+        str(root), "--rate-tol", "0.001", "--report", str(tmp_path / "no_dir/report.json")
+    )
+    assert r_rep_missing.returncode == 2
+    assert "FileNotFoundError" in r_rep_missing.stderr and "Traceback" in r_rep_missing.stderr
+
+    ro_dir = tmp_path / "readonly_out"
+    ro_dir.mkdir()
+    ro_dir.chmod(0o555)
+    try:
+        r_ro = run_cli(str(root), "--rate-tol", "0.001", "--report", str(ro_dir / "report.json"))
+        assert r_ro.returncode == 2
+        assert "PermissionError" in r_ro.stderr and "Traceback" in r_ro.stderr
+    finally:
+        ro_dir.chmod(0o755)
 
 
 def test_named_tasks_and_v3_chunk_metadata(root):
     """支持具名字符串索引，v3 不依赖 v2 的 chunks_size，集表自身引用也须对齐。"""
     info(root, chunks_size=None)
     write(root, TASKS, {"task_index": [0, 1], "prompt": ["hello", "world"]})
-    assert Validation(root).run()["verdict"] == "pass"
+    assert Validation(root, rate_tol=DEFAULT_TEST_TOL).run()["verdict"] == "pass"
     change(
         root, EPISODES, **{"meta/episodes/chunk_index": [0, 0], "meta/episodes/file_index": [0, 1]}
     )
-    fail(root, 6, "分片坐标")
+    warn(root, 6, "分片坐标")
 
 
 def test_bad_task_not_masked_by_text_column(root):
     """任务列异常时不能用无关的备注列代替指令。"""
     write(root, TASKS, {"task_index": [0, 1], "task": [None, None], "note": ["ok", "ok"]})
-    fail(root, 7, "task_index")
+    warn(root, 7, "task_index")

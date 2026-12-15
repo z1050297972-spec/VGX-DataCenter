@@ -1,8 +1,8 @@
 schema_version = 1
 id = "lerobot_validator"
-name = "LeRobot 统一 11 项校验"
-version = "1.0.0"
-description = "校验一个 LeRobot v2/v3 子集的目录、分片、索引、任务、列结构、划分和时序，在子集根目录写入或更新 report.json。"
+name = "LeRobot 统一 12 项校验"
+version = "1.1.0"
+description = "校验一个 LeRobot v2/v3 子集的目录、分片、索引、任务、列结构、划分、时序与特征 names（12 项），在子集根目录写入或更新 report.json。"
 category = "检验工具"
 tool_dir = "."
 executable = "bin/lerobot_validator"
@@ -16,3 +16,11 @@ timeout_s = 604800
 
 [run]
 args = ["{input_path}", "--report", "{input_path}/report.json"]
+
+[[params]]
+key = "rate_tol"
+label = "帧率与步长相对偏差容限"
+kind = "float"
+required = true
+flag = "--rate-tol"
+help = "时间步长（对比 1/fps）与数据集视频流帧率（对比 fps）的相对误差容限，须为有限非负浮点数（例如 0.001 表示允许 0.1% 偏差）。"
